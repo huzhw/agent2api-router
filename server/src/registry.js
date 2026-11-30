@@ -1,6 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
+import { isPoolGroup, normalizePool, planGroupReconcile } from './groupReconciler.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -27,6 +28,23 @@ export function createRegistry(config) {
     let modelCatalogLoaded = false;
     let lastModelFingerprint = '';
     let providerOrderCache = new Map();
+    /** 池组名单（完整成员，只读） */
+    let poolList = [];
+    /** 单号组对账计划（阶段 1 只读，不写网关） */
+    let groupPlan = {
+        at: 0,
+        dryRun: true,
+        desired: 0,
+        existingAcct: 0,
+        unchanged: 0,
+        toCreate: [],
+        toUpdate: [],
+        extras: [],
+        skipped: [],
+        conflicts: []
+    };
+    let lastGroupSummary = '';
+    let lastGroupLoggedError = '';
 
     /** 账号基础数据（不含余额 / 连接数，这两份独立同步、统一组装） */
     let baseAccounts = [];
@@ -66,6 +84,21 @@ export function createRegistry(config) {
         accountFeatures: {},
         usageAt: 0,
         connectionsAt: 0,
+        pools: [],
+        groupsAt: 0,
+        groupsError: '',
+        groupPlan: {
+            at: 0,
+            dryRun: true,
+            desired: 0,
+            existingAcct: 0,
+            unchanged: 0,
+            toCreate: 0,
+            toUpdate: 0,
+            extras: 0,
+            skipped: 0,
+            conflicts: 0
+        },
         recentChanges: []
     };
 
@@ -987,12 +1020,91 @@ export function createRegistry(config) {
         }
     }
 
+    /**
+     * 路由组同步：读 8 个池组名单，跑单号组对账计划（只读，不写网关）。
+     * 账号表还没拉到时不做存在性过滤，保证计划仍能列出池成员展开的目标组数。
+     */
+    async function syncRoutingGroups() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const gateway = await client.routingGroups();
+            const pools = gateway.groups
+                .filter(isPoolGroup)
+                .map(normalizePool)
+                .filter(pool => pool.id && pool.model);
+            const plan = planGroupReconcile({
+                pools,
+                knownAccounts: baseAccounts.length > 0 ? baseAccounts : null,
+                gateway
+            });
+            poolList = pools;
+            groupPlan = plan;
+            state.pools = pools.map(pool => ({
+                id: pool.id,
+                name: pool.name,
+                model: pool.model,
+                strategy: pool.strategy,
+                sticky: pool.sticky,
+                revision: pool.revision,
+                memberCount: pool.memberCount,
+                accountCount: pool.accountCount
+            }));
+            state.groupsAt = Date.now();
+            state.groupsError = '';
+            state.groupPlan = {
+                at: plan.at,
+                dryRun: true,
+                desired: plan.desired,
+                existingAcct: plan.existingAcct,
+                unchanged: plan.unchanged,
+                toCreate: plan.toCreate.length,
+                toUpdate: plan.toUpdate.length,
+                extras: plan.extras.length,
+                skipped: plan.skipped.length,
+                conflicts: plan.conflicts.length
+            };
+            const summary = `单号组对账：目标 ${plan.desired} / 现有 ${plan.existingAcct} / 待建 ${plan.toCreate.length} / 待改 ${plan.toUpdate.length} / 多出 ${plan.extras.length}`;
+            if (summary !== lastGroupSummary) {
+                logLine('groups', summary);
+                lastGroupSummary = summary;
+            }
+            lastGroupLoggedError = '';
+        } catch (error) {
+            state.groupsError = error.message;
+            if (error.message !== lastGroupLoggedError) {
+                logLine('groups', `路由组同步失败：${error.message}`);
+                lastGroupLoggedError = error.message;
+            }
+        }
+    }
+
+    /**
+     * 完整对账计划：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
+     * 阶段 1 只读；页面和调试接口用。
+     */
+    function getGroupPlan() {
+        return {
+            at: groupPlan.at,
+            dryRun: true,
+            pools: poolList,
+            desired: groupPlan.desired,
+            existingAcct: groupPlan.existingAcct,
+            unchanged: groupPlan.unchanged,
+            toCreate: groupPlan.toCreate,
+            toUpdate: groupPlan.toUpdate,
+            extras: groupPlan.extras,
+            skipped: groupPlan.skipped,
+            conflicts: groupPlan.conflicts
+        };
+    }
+
     async function start() {
         // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），
         // 最后补渠道显示名、图标、余额快照与连接数
         await syncAccounts();
         await syncModels();
         await syncPlugins();
+        await syncRoutingGroups();
         syncIcons();
         syncUsage();
         syncConnections();
@@ -1002,6 +1114,7 @@ export function createRegistry(config) {
         setInterval(syncIcons, config.sync.iconsIntervalSec * 1000);
         setInterval(syncModels, config.sync.modelsIntervalSec * 1000);
         setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
+        setInterval(syncRoutingGroups, (config.sync.groupsIntervalSec ?? 30) * 1000);
     }
 
     /**
@@ -1012,10 +1125,11 @@ export function createRegistry(config) {
         await syncAccounts();
         await syncModels();
         await syncPlugins();
+        await syncRoutingGroups();
         await syncIcons();
         await syncUsage();
         await syncConnections();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncUsage, syncConnections, syncIcons, forceRefresh };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, forceRefresh, getGroupPlan };
 }

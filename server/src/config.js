@@ -37,6 +37,7 @@ const DEFAULTS = {
         iconsIntervalSec: 1800,
         modelsIntervalSec: 10800,
         pluginsIntervalSec: 300,
+        groupsIntervalSec: 30,
         requestTimeoutMs: 15000
     }
 };

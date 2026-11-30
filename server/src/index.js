@@ -6,10 +6,10 @@ import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
 import { createRegistry } from './registry.js';
 
 /**
- * Agent2API Router 后端入口（第一层）。
+ * Agent2API Router 后端入口（第一层 + 第二层骨架）。
  *
- * 对外提供：只读的状态接口 + 前端静态托管。
- * 不做路由决策、不写网关数据（第二层起才有）。
+ * 对外提供：只读的状态 / 对账接口 + 前端静态托管。
+ * 只读读网关组做单号组 dry-run 对账；不写网关，路由决策与透传在阶段 2。
  */
 
 const config = loadConfig();
@@ -50,10 +50,14 @@ app.get('/api/router/state', async () => ({
         lastChangedAt: registry.state.lastChangedAt,
         intervalSec: config.sync.accountsIntervalSec,
         usageAt: registry.state.usageAt,
-        connectionsAt: registry.state.connectionsAt
+        connectionsAt: registry.state.connectionsAt,
+        groupsAt: registry.state.groupsAt,
+        groupsError: registry.state.groupsError
     },
     summary: registry.state.summary,
     models: registry.state.modelCatalog.counts,
+    pools: registry.state.pools,
+    groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
     recentChanges: registry.state.recentChanges
 }));
@@ -100,6 +104,12 @@ app.post('/api/router/refresh', async () => {
 app.get('/api/router/models', async () => ({
     catalog: registry.state.modelCatalog
 }));
+
+/**
+ * 单号组对账计划（只读）：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
+ * 阶段 1 只跑计划，不写网关。
+ */
+app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON
 app.setNotFoundHandler((request, reply) => {

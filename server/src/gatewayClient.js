@@ -112,6 +112,19 @@ export function createGatewayClient(config) {
                 models: Array.isArray(data.models) ? data.models : [],
                 mappings: Array.isArray(data.mappings) ? data.mappings : []
             };
+        },
+        /**
+         * 拉路由组清单（GET /api/routing/groups）：
+         * groups 里既有 8 个池组，也有单号组；newRevision 只用于新建组。
+         */
+        async routingGroups() {
+            const payload = await getJson('/api/routing/groups');
+            const data = payload?.data ?? {};
+            return {
+                groups: Array.isArray(data.groups) ? data.groups : [],
+                newRevision: typeof data.newRevision === 'string' ? data.newRevision : '',
+                catalog: Array.isArray(data.catalog) ? data.catalog : []
+            };
         }
     };
 }
