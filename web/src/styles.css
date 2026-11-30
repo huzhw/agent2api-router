@@ -3521,3 +3521,54 @@ tr:last-child td {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+/* ── 渠道客户端参考页（ChannelClients.vue，只读） ───────────────────── */
+.plan-clients-table {
+    table-layout: fixed;
+}
+
+.plan-clients-table col.c-active { width: 64px; }
+.plan-clients-table col.c-channel { width: 160px; }
+.plan-clients-table col.c-ua { width: auto; }
+.plan-clients-table col.c-extra { width: 250px; }
+.plan-clients-table col.c-note { width: 230px; }
+
+/* UA 串与渠道 id 用等宽字体；UA 可能很长，允许折行 */
+.plan-clients-table .ua-ref-code {
+    display: block;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.plan-clients-table .channel-name {
+    font-weight: 600;
+}
+
+.plan-clients-table .channel-id {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    color: #6b7280;
+}
+
+.plan-clients-table td.extra-cell,
+.plan-clients-table td.note-cell {
+    font-size: 12px;
+    opacity: 0.85;
+    word-break: break-all;
+}
+
+/* 在用渠道整行淡蓝底 + 「在用」小徽标（与其它页的状态徽标同款圆角胶囊） */
+.plan-clients-table .row-active td {
+    background: #f5f8ff;
+}
+
+.plan-clients-table .active-tag {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: #e7f8ef;
+    color: #16794f;
+    font-size: 11px;
+    white-space: nowrap;
+}
