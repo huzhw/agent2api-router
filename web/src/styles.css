@@ -538,9 +538,12 @@ body {
 }
 
 .channel-card {
-    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
+    /* 渠道色相：页面用 providerTint(渠道 id) 写入 --ch-h，同一渠道全站同色 */
+    --ch-h: 232;
+    background: linear-gradient(160deg, hsl(var(--ch-h), 58%, 97.8%) 0%, #ffffff 68%);
+    border: 1px solid hsl(var(--ch-h), 42%, 89%);
+    border-left: 3px solid hsl(var(--ch-h), 52%, 76%);
+    border-radius: 15px;
     padding: 9px 12px;
     box-shadow: var(--shadow);
     display: flex;
@@ -657,12 +660,34 @@ body {
 
 /* ── 账号 / 模型表 ────────────────────────────────────── */
 .channel-section {
+    /* 渠道色相默认值：没传 --ch-h 的固定分区（调度参数、服务设置等）保持靛蓝中性色 */
+    --ch-h: 232;
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
     margin-bottom: 10px;
     overflow: hidden;
+}
+
+/* 按渠道分组的卡片：整块浅底 + 左侧色条，渠道之间一眼分得开 */
+.channel-section.channel-tinted {
+    background: hsl(var(--ch-h), 55%, 97.6%);
+    border: 1px solid hsl(var(--ch-h), 42%, 88%);
+    border-left: 3px solid hsl(var(--ch-h), 52%, 70%);
+    border-radius: 15px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 28px -24px hsl(var(--ch-h), 45%, 42%);
+}
+
+.channel-tinted .channel-section-head {
+    background: hsl(var(--ch-h), 52%, 95%);
+}
+
+/* 列头也走渠道色系，避免灰蓝表头把卡片底色切成两段 */
+.channel-tinted th {
+    background: hsl(var(--ch-h), 48%, 96.2%);
+    border-top-color: hsl(var(--ch-h), 42%, 90%);
+    border-bottom-color: hsl(var(--ch-h), 42%, 88%);
 }
 
 .channel-section-head {
@@ -1083,17 +1108,13 @@ tr:last-child td {
     padding: 12px;
 }
 
-/* 模型目录：分组区在卡片内部，不再各自套一层小卡片（连续表格） */
+/* 分组卡片：保留圆角与阴影，四周留白 + 卡片之间留间隔，不再拼成连续表格 */
 .acct-scroll .channel-section {
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    margin-bottom: 0;
-    border-top: 1px solid var(--line);
+    margin: 0 12px 10px;
 }
 
 .acct-scroll .channel-section:first-child {
-    border-top: none;
+    margin-top: 10px;
 }
 
 .acct-field {
@@ -1223,15 +1244,40 @@ tr:last-child td {
     text-align: center;
 }
 
-.grp-band td {
-    position: sticky;
-    top: 31px;
-    z-index: 2;
-    padding: 0;
-    background: #f7f8fb;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
+/* 账号分组卡片：一个渠道一张，圆角 15px，卡片之间留 10px 间隔 */
+.acct-group-card {
+    --ch-h: 232;
+    background: hsl(var(--ch-h), 55%, 97.6%);
+    border: 1px solid hsl(var(--ch-h), 42%, 88%);
+    border-left: 3px solid hsl(var(--ch-h), 52%, 70%);
+    border-radius: 15px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 28px -24px hsl(var(--ch-h), 45%, 42%);
+    margin: 0 12px 10px;
+    overflow: hidden;
+}
+
+.acct-scroll .acct-group-card:first-child {
+    margin-top: 10px;
+}
+
+/* 分组带就是卡片头部，比数据行深一档 */
+.acct-group-card .grp-band {
+    background: hsl(var(--ch-h), 50%, 94.5%);
+    border-bottom: 1px solid hsl(var(--ch-h), 45%, 88%);
     cursor: pointer;
+}
+
+/* 表头随卡片重复，不做吸顶（吸顶会飘出圆角卡片） */
+.acct-group-card th {
+    position: static;
+    background: hsl(var(--ch-h), 48%, 96.2%);
+    border-top: none;
+    border-bottom-color: hsl(var(--ch-h), 42%, 88%);
+}
+
+/* 悬停用同色系加深，避免蓝白 hover 把渠道底色盖掉 */
+.acct-group-card .acct-row:hover td {
+    background: hsl(var(--ch-h), 52%, 96.4%);
 }
 
 .grp-band-inner {
@@ -2368,7 +2414,7 @@ tr:last-child td {
     }
 
     .plan-rule-table col.c-caps {
-        width: 132px;
+        width: 148px;
     }
 
     .plan-rule-table col.c-tier {
@@ -2781,7 +2827,7 @@ tr:last-child td {
 }
 
 .mapping-table col.c-caps {
-    width: 96px;
+    width: 148px;
 }
 
 /* 成本列：与模型目录页同一套两行样式（单价 / 计价来源） */

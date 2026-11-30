@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { logoSource, presetMap } from '../icons.js';
+import { providerHue } from '../providerTint.js';
 
 /**
  * 提供商 logo：三档来源。
@@ -32,16 +33,13 @@ const initial = computed(() => (
 ));
 
 /**
- * 首字母色块：按 provider 哈希出一个稳定色相，同一家永远同色。
+ * 首字母色块：复用渠道配色的色相，和同渠道卡片底色保持一致，同一家永远同色。
  */
 const letterStyle = computed(() => {
-    let hash = 0;
-    for (let index = 0; index < props.provider.length; index += 1) {
-        hash = (hash * 31 + props.provider.charCodeAt(index)) % 360;
-    }
+    const hue = providerHue(props.provider);
     return {
-        background: `hsl(${hash}, 62%, 92%)`,
-        color: `hsl(${hash}, 48%, 34%)`
+        background: `hsl(${hue}, 62%, 92%)`,
+        color: `hsl(${hue}, 48%, 34%)`
     };
 });
 
