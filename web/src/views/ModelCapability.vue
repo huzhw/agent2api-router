@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { NCheckbox, NInput, NInputNumber, NSelect, useMessage } from 'naive-ui';
+import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fetchGroupPlan } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -19,7 +19,6 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
  * 没生效分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
  */
-const message = useMessage();
 const plan = ref({ pools: [] });
 const loadingPlan = ref(false);
 const keyword = ref('');
@@ -199,6 +198,8 @@ const rows = computed(() => {
         if (!map2.has(info.rowKey)) {
             map2.set(info.rowKey, {
                 key: info.rowKey,
+                // 独立行：行键不是知识库条目键（例如未配归类的归一 id 行），行名改用行键防和家族行重名
+                independent: info.meta ? info.meta.key !== info.rowKey : true,
                 version: info.meta?.version ?? '',
                 vendor: info.meta?.vendor ?? '',
                 bench: info.meta?.bench ?? null,
@@ -511,7 +512,6 @@ function confirmCleanup() {
         delete draft[entry.key];
     }
     cleanOpen.value = false;
-    message.success(`已清掉 ${list.length} 条冗余映射（草稿层），点底部「保存」才生效`);
 }
 
 /** 还原：配置回到上次装载值。 */
@@ -605,7 +605,7 @@ onMounted(() => {
                                                 :title="openRows[row.key] ? '收起成员' : '展开成员，逐条归类'"
                                                 @click="toggleRow(row.key)"
                                             >{{ openRows[row.key] ? '▾' : '▸' }}</button>
-                                            <span class="account-name model-name" :title="row.sample">{{ row.version ? row.version : row.key }}</span>
+                                            <span class="account-name model-name" :title="row.sample">{{ row.independent ? row.key : (row.version ? row.version : row.key) }}</span>
                                             <span v-if="row.explicitCount > 0" class="state-badge alias-badge" title="这一行有架构师配置的归类映射（展开成员可逐条改）">归类</span>
                                         </span>
                                         <span class="account-sub model-id" :title="rowMembersTitle(row)">
