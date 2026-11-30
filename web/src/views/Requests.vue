@@ -189,7 +189,7 @@ onBeforeUnmount(() => {
                                 <td>
                                     <div class="plan-ch">
                                         <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
-                                        <div>
+                                        <div :title="providerLabel(request.provider) + ' ' + request.upstreamModel">
                                             <span class="account-name">{{ providerLabel(request.provider) }}</span>
                                             <span class="account-sub">{{ request.upstreamModel }}</span>
                                         </div>
