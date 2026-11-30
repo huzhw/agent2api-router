@@ -1112,7 +1112,8 @@ export function lookupModelMeta(id) {
 /**
  * 归类映射解析（架构师配置的 modelAliases 优先于内置知识库的猜测）：
  *   - 键 = 「provider|归一化模型 id」（同 modelTiers 形状，但用途是归类不是档位），
- *     同一个模型在不同渠道可以各归各的行；
+ *     同一个模型在不同渠道可以各归各的行；provider 写 * = 通配所有渠道；
+ *   - 命中顺序：精确渠道条 > 通配条 > 内置猜法；
  *   - 值 = 归属行键：知识库条目键（如 ds-v41f-1017）= 并入那一行；
  *     任意其他 id（含模型自己的归一 id）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
  *   - 没配 = 行为与 lookupModelMeta 完全一致（精确别名 → 最长前缀），老配置零影响。
@@ -1125,11 +1126,20 @@ export function resolveModelGroup(provider, model, aliases = {}) {
     }
     const map = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases : {};
     const channel = String(provider ?? '').trim().toLowerCase();
-    const target = channel ? String(map[`${channel}|${normalized}`] ?? '').trim() : '';
-    if (target) {
-        // 配了归类：架构师断言生效，只认知识库条目键精确命中，不回退前缀猜测
-        const meta = ENTRIES[target] ? withVendor(ENTRIES[target], target) : null;
-        return { key: target, meta };
+    const exact = channel ? String(map[`${channel}|${normalized}`] ?? '').trim() : '';
+    if (exact) {
+        return aliasResolved(exact);
+    }
+    // 通配条 *|模型：一条管所有渠道；精确条优先于通配
+    const wildcard = String(map[`*|${normalized}`] ?? '').trim();
+    if (wildcard) {
+        return aliasResolved(wildcard);
     }
     return { key: normalized, meta: lookupModelMeta(normalized) };
+}
+
+/** 归类命中：架构师断言生效，只认知识库条目键精确命中，不回退前缀猜测。 */
+function aliasResolved(target) {
+    const meta = ENTRIES[target] ? withVendor(ENTRIES[target], target) : null;
+    return { key: target, meta };
 }

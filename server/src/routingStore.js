@@ -107,6 +107,7 @@ function normalizeModelCapability(input) {
 
 /**
  * 模型归类映射校验：键 = 「provider|归一化模型 id」（同 modelTiers 形状，用途是归类不是档位），
+ * provider 写 * = 通配所有渠道（解析见 shared/modelMeta.js resolveModelGroup，精确条优先于通配条），
  * 值 = 归属行键（≤120 字符，服务端再归一化一遍不信任前端）。
  * 缺「|」/ 空键值 / 超长的直接丢弃；最多 500 条。
  */

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { NInput, NInputNumber, NSelect } from 'naive-ui';
+import { NCheckbox, NInput, NInputNumber, NSelect, useMessage } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fetchGroupPlan } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -9,13 +9,17 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
 
 /**
  * 模型能力配置页：给池成员模型定「能力分」，调度器能力层按生效分挑模型。
- * 数据源 = 模型池成员（真被调度的那批），按归类映射 / 知识库条目归家族（-max 等变体并入各自家族）；
- * 归类映射（modelAliases）= 架构师断言「渠道上的模型归到哪一行」（键 = 渠道|模型，同模型不同渠道各归各），
- * 优先于内置猜法，弹窗照「加模型」三步向导（选渠道 → 选模型 → 归到哪行）编辑；
- * 双轨：权威参考分 = 知识库采集的官方基准分（只读，带基准名与来源；采不到如实显示「无」）；
+ * 主表 = 模型家族行（池成员按归类映射 / 知识库条目归家族，-max 等变体并入各自家族），按生效分排序；
+ * 每行可展开，成员（渠道 × 模型）逐条列出就地归类：来源三种——已配（精确渠道条）/ 通配（*|模型条，管所有渠道）/
+ * 内置（知识库猜法）；「改归属」就地下拉，勾「应用到全部渠道」写成通配条（命中顺序：精确条 > 通配条 > 内置猜法）；
+ * 冗余条 = 删掉也不改变任何成员归属的映射，标灰、右上「清理冗余」弹窗确认后清；
+ * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形。
+ * 归类映射（modelAliases）= 架构师断言，优先于内置猜法；
+ * 双轨：权威参考分 = 知识库采集的官方基准分（只读，采不到如实显示「无」）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
  * 没生效分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
  */
+const message = useMessage();
 const plan = ref({ pools: [] });
 const loadingPlan = ref(false);
 const keyword = ref('');
@@ -72,7 +76,7 @@ function cleanScores(input) {
     return result;
 }
 
-/** 只留合法归类映射：键 = 渠道|归一化模型 id，值 = 归属行键；空键值丢弃。 */
+/** 只留合法归类映射：键 = 渠道|归一化模型 id（渠道写 * = 通配全部渠道），值 = 归属行键；空键值丢弃。 */
 function cleanAliases(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         return {};
@@ -93,49 +97,139 @@ function cleanAliases(input) {
     return result;
 }
 
-/**
- * 模型家族行：池成员先过归类映射（架构师断言优先），没映射的按知识库条目归组
- * （-1017 / -max 各归各条），收齐渠道别名与可用数，接上权威参考分与自定义分。
- */
-const rows = computed(() => {
-    const aliasMap = cleanAliases(routing.value.modelAliases);
-    const map = new Map();
+/** 归类映射草稿（已归一化）：页面所有判定都吃这一份。 */
+const aliasMap = computed(() => cleanAliases(routing.value.modelAliases));
+
+/** 模型池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定共用。 */
+const poolMembers = computed(() => {
+    const out = [];
     for (const pool of plan.value.pools ?? []) {
         for (const member of pool.members ?? []) {
-            const resolved = resolveModelGroup(member.provider, member.model, aliasMap);
-            const meta = resolved.meta;
-            const key = meta ? meta.key : resolved.key;
-            if (!key) {
-                continue;
-            }
-            const mapped = Boolean(aliasMap[member.provider + '|' + normalizeModelId(member.model)]);
-            if (!map.has(key)) {
-                map.set(key, {
-                    key,
-                    mapped,
-                    version: meta?.version ?? '',
-                    vendor: meta?.vendor ?? '',
-                    bench: meta?.bench ?? null,
-                    sample: member.model,
-                    aliases: [],
-                    usableCount: 0
-                });
-            }
-            const row = map.get(key);
-            row.mapped = row.mapped || mapped;
-            const state = member.catalogState ?? 'ok';
-            row.aliases.push(`${member.provider} / ${member.model}${state !== 'ok' ? '（' + (state === 'disabled' ? '已停用' : '目录无此模型') + '）' : ''}`);
-            if (state === 'ok') {
-                row.usableCount += 1;
-            }
+            out.push(member);
         }
     }
-    return [...map.values()]
+    return out;
+});
+
+/**
+ * 冗余判定：把这条映射从草稿里删掉（其余原样），受影响成员的归属（行键 + 知识库条目）全部不变 = 冗余。
+ * 受影响成员：精确条 = 池里这一个渠道 × 模型；通配条 = 池里所有没配精确条的同模型成员。
+ * 池里找不到受影响成员（失效条）不判冗余，走「失效映射」区单独展示。
+ */
+function aliasRedundant(map, key) {
+    const separator = key.indexOf('|');
+    const provider = key.slice(0, separator);
+    const model = key.slice(separator + 1);
+    const affected = [];
+    if (provider === '*') {
+        for (const member of poolMembers.value) {
+            if (normalizeModelId(member.model) !== model) {
+                continue;
+            }
+            const p = String(member.provider ?? '').trim().toLowerCase();
+            // 精确条优先于通配条：有精确条的成员不受这条通配影响
+            if (Object.prototype.hasOwnProperty.call(map, `${p}|${model}`)) {
+                continue;
+            }
+            affected.push(member);
+        }
+    } else {
+        const member = poolMembers.value.find(m => String(m.provider ?? '').trim().toLowerCase() === provider
+            && normalizeModelId(m.model) === model);
+        if (member) {
+            affected.push(member);
+        }
+    }
+    if (affected.length === 0) {
+        return false;
+    }
+    const without = { ...map };
+    delete without[key];
+    for (const member of affected) {
+        const withAlias = resolveModelGroup(member.provider, member.model, map);
+        const withoutAlias = resolveModelGroup(member.provider, member.model, without);
+        if (withAlias.key !== withoutAlias.key
+            || (withAlias.meta?.key ?? null) !== (withoutAlias.meta?.key ?? null)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** 单个池成员的归类详情：来源（已配 / 通配 / 内置）、归属行、是否冗余。 */
+function memberInfo(member, map) {
+    const provider = String(member.provider ?? '').trim().toLowerCase();
+    const model = normalizeModelId(member.model);
+    const exactKey = `${provider}|${model}`;
+    const wildKey = `*|${model}`;
+    let source = 'built-in';
+    let aliasKey = null;
+    if (Object.prototype.hasOwnProperty.call(map, exactKey)) {
+        source = 'exact';
+        aliasKey = exactKey;
+    } else if (Object.prototype.hasOwnProperty.call(map, wildKey)) {
+        source = 'wild';
+        aliasKey = wildKey;
+    }
+    const resolved = resolveModelGroup(member.provider, member.model, map);
+    return {
+        provider: member.provider,
+        model: member.model,
+        state: member.catalogState ?? 'ok',
+        source,
+        redundant: aliasKey ? aliasRedundant(map, aliasKey) : false,
+        rowKey: resolved.key,
+        meta: resolved.meta
+    };
+}
+
+/**
+ * 模型家族行：成员先过归类映射（架构师断言优先），没映射的按知识库条目归组；
+ * 行键 = 调度器实际用的归属键（resolveModelGroup 的 key，能力分按它查找），
+ * 每行带成员明细与来源统计（已配 / 通配 / 冗余）。
+ */
+const rows = computed(() => {
+    const map = aliasMap.value;
+    const map2 = new Map();
+    for (const member of poolMembers.value) {
+        const info = memberInfo(member, map);
+        if (!info.rowKey) {
+            continue;
+        }
+        if (!map2.has(info.rowKey)) {
+            map2.set(info.rowKey, {
+                key: info.rowKey,
+                version: info.meta?.version ?? '',
+                vendor: info.meta?.vendor ?? '',
+                bench: info.meta?.bench ?? null,
+                sample: member.model,
+                members: [],
+                usableCount: 0,
+                exactCount: 0,
+                wildCount: 0,
+                redundantCount: 0
+            });
+        }
+        const row = map2.get(info.rowKey);
+        row.members.push(info);
+        if (info.state === 'ok') {
+            row.usableCount += 1;
+        }
+        if (info.source === 'exact') {
+            row.exactCount += 1;
+        } else if (info.source === 'wild') {
+            row.wildCount += 1;
+        }
+        if (info.redundant) {
+            row.redundantCount += 1;
+        }
+    }
+    return [...map2.values()]
         .map(row => {
             const custom = customOf(row.key);
             const reference = row.bench && Number.isFinite(Number(row.bench.score)) ? Number(row.bench.score) : null;
             const effective = custom ?? reference;
-            return { ...row, custom, reference, effective };
+            return { ...row, custom, reference, effective, explicitCount: row.exactCount + row.wildCount };
         })
         .sort((l, r) => {
             const left = l.effective ?? -1;
@@ -188,21 +282,107 @@ function referenceTitle(row) {
     ].join('\n');
 }
 
+/** 行头悬停：成员清单（渠道 / 模型）。 */
+function rowMembersTitle(row) {
+    return row.members.map(m => `${m.provider} / ${m.model}`).join('\n');
+}
+
+/** 成员来源徽标文案。 */
+function memberSourceText(info) {
+    if (info.source === 'exact') {
+        return '已配';
+    }
+    if (info.source === 'wild') {
+        return '通配';
+    }
+    return '内置';
+}
+
+/** 成员来源徽标样式。 */
+function memberSourceClass(info) {
+    if (info.source === 'exact') {
+        return 'cap-badge-exact';
+    }
+    if (info.source === 'wild') {
+        return 'cap-badge-wild';
+    }
+    return 'cap-badge-builtin';
+}
+
+/** 「清」按钮悬停文案：精确条与通配条删掉后的效果不同。 */
+function clearTitle(info) {
+    if (info.source === 'exact') {
+        return '删掉这条映射，该渠道该模型回到内置猜法（未保存可还原）';
+    }
+    return '删掉通配条，该模型所有未精确配的渠道回到内置猜法（未保存可还原）';
+}
+
 const filteredRows = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     if (!kw) {
         return rows.value;
     }
-    return rows.value.filter(row => `${row.key} ${row.version} ${row.vendor} ${row.aliases.join(' ')}`.toLowerCase().includes(kw));
+    return rows.value.filter(row => `${row.key} ${row.version} ${row.vendor} ${row.members.map(m => `${m.provider} / ${m.model}`).join(' ')}`.toLowerCase().includes(kw));
 });
 
 const scoredCount = computed(() => rows.value.filter(row => row.effective !== null && row.effective !== undefined).length);
 
-const stats = computed(() => ([
-    { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库条目归组' },
-    { label: '有生效分', value: scoredCount.value, hint: '自定义或权威参考' },
-    { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' }
-]));
+/* ── 冗余 / 失效映射治理 ─────────────────────────────── */
+
+/** 冗余条清单（弹窗用）：删掉也不改变任何成员归属的映射。 */
+const redundantEntries = computed(() => {
+    const map = aliasMap.value;
+    const out = [];
+    for (const [key, target] of Object.entries(map)) {
+        if (aliasRedundant(map, key)) {
+            const separator = key.indexOf('|');
+            out.push({
+                key,
+                provider: key.slice(0, separator),
+                model: key.slice(separator + 1),
+                target,
+                isWild: key.slice(0, separator) === '*'
+            });
+        }
+    }
+    return out;
+});
+
+/** 失效映射清单：指向的渠道 × 模型不在当前模型池里（不参与调度；池里出现会自动生效）。 */
+const orphanEntries = computed(() => {
+    const map = aliasMap.value;
+    const out = [];
+    for (const [key, target] of Object.entries(map)) {
+        const separator = key.indexOf('|');
+        const provider = key.slice(0, separator);
+        const model = key.slice(separator + 1);
+        if (provider === '*') {
+            const used = poolMembers.value.some(m => normalizeModelId(m.model) === model);
+            if (!used) {
+                out.push({ key, provider, model, target, isWild: true });
+            }
+        } else {
+            const used = poolMembers.value.some(m => String(m.provider ?? '').trim().toLowerCase() === provider
+                && normalizeModelId(m.model) === model);
+            if (!used) {
+                out.push({ key, provider, model, target, isWild: false });
+            }
+        }
+    }
+    return out;
+});
+
+const stats = computed(() => {
+    const aliasHint = redundantEntries.value.length === 0 && orphanEntries.value.length === 0
+        ? '全部在生效（展开家族行逐条可见）'
+        : `冗余 ${redundantEntries.value.length} · 失效 ${orphanEntries.value.length} · 右上「清理冗余」`;
+    return [
+        { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库条目归组' },
+        { label: '有生效分', value: scoredCount.value, hint: '自定义或权威参考' },
+        { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' },
+        { label: '归类映射', value: Object.keys(aliasMap.value).length, hint: aliasHint }
+    ];
+});
 
 /** 拉模型池成员（只读，失败保留上次数据）。 */
 async function pullPlan() {
@@ -217,111 +397,124 @@ async function pullPlan() {
     }
 }
 
-/* ── 归类弹窗：照「加模型」三步向导（选渠道 → 选模型 → 归到哪行）─────── */
-const aliasOpen = ref(false);
-const aliasStep = ref(1);
-const aliasProvider = ref('');
-const aliasModel = ref('');
-const aliasTarget = ref('');
-const aliasKeyword = ref('');
-const aliasDirty = computed(() => diffOf(routing.value.modelAliases, original.value.modelAliases));
+/* ── 家族行展开：成员逐条归类 ─────────────────────────── */
+
+/** 展开状态：行键 → 是否展开（草稿变化不重置，方便连续改）。 */
+const openRows = ref({});
+
+function toggleRow(key) {
+    openRows.value[key] = !openRows.value[key];
+}
+
+/* ── 就地改归属：一次只编辑一个成员 ───────────────────── */
+
+const editing = ref(null);   // { member }：正在改的成员详情（展开区里那条）
+const editTarget = ref('');
+const editAll = ref(false);
 
 /** 归属行下拉选项：现有能力行键；也允许直接输入新 id（独立成行）。 */
 const rowKeyOptions = computed(() => rows.value.map(row => ({ label: row.key, value: row.key })));
 
-/** 步骤 1 渠道卡片：池成员按渠道归组，带池模型数。 */
-const aliasProviders = computed(() => {
-    const map = new Map();
-    for (const pool of plan.value.pools ?? []) {
-        for (const member of pool.members ?? []) {
-            if (!map.has(member.provider)) {
-                map.set(member.provider, { id: member.provider, label: providerLabel(member.provider), models: new Set() });
-            }
-            map.get(member.provider).models.add(member.model);
-        }
+/** 正在改的模型已有的单渠道条数（勾「应用到全部渠道」时会一并清掉）。 */
+const editExactCount = computed(() => {
+    if (!editing.value) {
+        return 0;
     }
-    return [...map.values()]
-        .map(item => ({ id: item.id, label: item.label, count: item.models.size }))
-        .sort((left, right) => left.label.localeCompare(right.label));
-});
-
-/** 这个「渠道 × 模型」此刻归属哪一行（草稿映射优先，没配按内置猜法）。 */
-function mappedRowKey(provider, model) {
-    const resolved = resolveModelGroup(provider, model, cleanAliases(routing.value.modelAliases));
-    return resolved.meta ? resolved.meta.key : resolved.key;
-}
-
-/** 步骤 2 模型列表：选中渠道的池内模型（去重 + 搜索），带当前归属行。 */
-const aliasModels = computed(() => {
-    const kw = aliasKeyword.value.trim().toLowerCase();
-    const seen = new Set();
-    const out = [];
-    for (const pool of plan.value.pools ?? []) {
-        for (const member of pool.members ?? []) {
-            if (member.provider !== aliasProvider.value || !member.model || seen.has(member.model)) {
-                continue;
-            }
-            seen.add(member.model);
-            if (kw && !member.model.toLowerCase().includes(kw)) {
-                continue;
-            }
-            out.push({ model: member.model, row: mappedRowKey(member.provider, member.model) });
-        }
-    }
-    return out.sort((left, right) => left.model.localeCompare(right.model));
-});
-
-/** 已配归类列表（草稿）：渠道 / 模型 / 归到哪行。 */
-const aliasApplied = computed(() => {
-    return Object.entries(cleanAliases(routing.value.modelAliases)).map(([key, target]) => {
+    const model = normalizeModelId(editing.value.member.model);
+    let count = 0;
+    for (const key of Object.keys(aliasMap.value)) {
         const separator = key.indexOf('|');
-        return { key, provider: key.slice(0, separator), model: key.slice(separator + 1), target };
-    });
+        if (key.slice(0, separator) !== '*' && key.slice(separator + 1) === model) {
+            count += 1;
+        }
+    }
+    return count;
 });
 
-function openAlias() {
-    aliasStep.value = 1;
-    aliasProvider.value = '';
-    aliasModel.value = '';
-    aliasTarget.value = '';
-    aliasKeyword.value = '';
-    aliasOpen.value = true;
-}
-
-function pickAliasProvider(provider) {
-    aliasProvider.value = provider;
-    aliasKeyword.value = '';
-    aliasStep.value = 2;
-}
-
-function pickAliasModel(model) {
-    aliasModel.value = model;
-    aliasTarget.value = mappedRowKey(aliasProvider.value, model);
-    aliasStep.value = 3;
-}
-
-/** 加入归类：写进配置草稿（渠道|模型 → 行），回第 2 步继续配下一个。 */
-function applyAlias() {
-    if (!aliasProvider.value || !aliasModel.value || !aliasTarget.value) {
-        return;
+/** 勾「应用到全部渠道」时的说明：写成通配条，已有的单渠道条会优先于通配、必须一并清掉。 */
+const editAllHint = computed(() => {
+    if (!editing.value) {
+        return '';
     }
+    const model = normalizeModelId(editing.value.member.model);
+    return `写成通配条 *|${model} 管所有渠道；该模型已有的单渠道条 ${editExactCount.value} 条会一并清掉（否则它们优先，通配等于没写）`;
+});
+
+/** 归类草稿：确保 routing.modelAliases 是普通对象后返回它（改动都落这里，保存才生效）。 */
+function draftAliases() {
     if (!routing.value.modelAliases || typeof routing.value.modelAliases !== 'object' || Array.isArray(routing.value.modelAliases)) {
         routing.value.modelAliases = {};
     }
-    routing.value.modelAliases[`${aliasProvider.value}|${normalizeModelId(aliasModel.value)}`] = normalizeModelId(aliasTarget.value);
-    aliasModel.value = '';
-    aliasTarget.value = '';
-    aliasStep.value = 2;
+    return routing.value.modelAliases;
 }
 
-/** 删一条已配归类（草稿层删键）。 */
-function removeAlias(key) {
-    if (routing.value.modelAliases && typeof routing.value.modelAliases === 'object' && !Array.isArray(routing.value.modelAliases)) {
-        delete routing.value.modelAliases[key];
+function startEdit(member) {
+    editing.value = { member };
+    editTarget.value = member.rowKey;
+    editAll.value = false;
+}
+
+function closeEdit() {
+    editing.value = null;
+    editTarget.value = '';
+    editAll.value = false;
+}
+
+/** 保存改归属：写精确渠道条；勾「应用到全部渠道」则清掉该模型单渠道条后写通配条。 */
+function commitEdit() {
+    const member = editing.value?.member;
+    const target = normalizeModelId(editTarget.value);
+    if (!member || !target) {
+        return;
+    }
+    const model = normalizeModelId(member.model);
+    const provider = String(member.provider ?? '').trim().toLowerCase();
+    const draft = draftAliases();
+    if (editAll.value) {
+        // 通配条管所有渠道：先清掉该模型已有的单渠道条（否则它们优先，通配等于没写）
+        for (const key of Object.keys(draft)) {
+            if (key.slice(key.indexOf('|') + 1) === model) {
+                delete draft[key];
+            }
+        }
+        draft[`*|${model}`] = target;
+    } else {
+        draft[`${provider}|${model}`] = target;
+    }
+    closeEdit();
+}
+
+/** 清掉成员上的映射（草稿层删键；未保存可「还原」撤销）。 */
+function clearMemberAlias(member) {
+    const draft = draftAliases();
+    if (member.source === 'exact') {
+        delete draft[`${String(member.provider ?? '').trim().toLowerCase()}|${normalizeModelId(member.model)}`];
+    } else if (member.source === 'wild') {
+        delete draft[`*|${normalizeModelId(member.model)}`];
     }
 }
 
-/** 还原：配置回到上次装载值（弹窗每次打开重置向导，无需额外处理）。 */
+/* ── 冗余清理弹窗 / 失效映射删条 ─────────────────────── */
+
+const cleanOpen = ref(false);
+
+/** 删一条映射（草稿层删键；未保存可「还原」撤销）。 */
+function removeAliasKey(key) {
+    delete draftAliases()[key];
+}
+
+/** 全部清理：按弹窗里的清单快照删（删完清单会随计算属性缩短）。 */
+function confirmCleanup() {
+    const list = redundantEntries.value.slice(0);
+    const draft = draftAliases();
+    for (const entry of list) {
+        delete draft[entry.key];
+    }
+    cleanOpen.value = false;
+    message.success(`已清掉 ${list.length} 条冗余映射（草稿层），点底部「保存」才生效`);
+}
+
+/** 还原：配置回到上次装载值。 */
 function resetAll() {
     reset();
 }
@@ -349,16 +542,23 @@ onMounted(() => {
                         v-model:value="keyword"
                         size="small"
                         clearable
-                        placeholder="模型 / 厂牌…"
+                        placeholder="模型 / 厂牌 / 渠道…"
                         class="acct-search"
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底
+                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
-                    <button class="btn small" title="把「模型目录」的模型挂到能力行（弹窗编辑）" @click="openAlias">归类</button>
+                    <button
+                        class="btn small"
+                        :disabled="redundantEntries.length === 0"
+                        title="删掉「删了也不改变任何成员归属」的映射条（弹窗里确认）"
+                        @click="cleanOpen = true"
+                    >
+                        清理冗余<template v-if="redundantEntries.length > 0">（{{ redundantEntries.length }}）</template>
+                    </button>
                     <button class="btn small" :disabled="loadingPlan" @click="pullPlan">刷新</button>
                 </div>
             </div>
@@ -394,65 +594,154 @@ onMounted(() => {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="row in filteredRows" :key="row.key" :class="{ 'row-disabled': row.usableCount === 0 }">
-                            <td>
-                                <div class="model-cell">
-                                    <span class="plan-model-line">
-                                        <span class="account-name model-name" :title="row.sample">{{ row.version || row.key }}</span>
-                                        <span v-if="row.mapped" class="state-badge alias-badge" title="这一行由归类映射生成（归类弹窗 / 下方总览表可改）">归类</span>
-                                    </span>
-                                    <span class="account-sub model-id" :title="row.aliases.join('\n')">{{ row.key }} · 池成员 {{ row.aliases.length }} · 可用 {{ row.usableCount }}</span>
-                                </div>
-                            </td>
-                            <td>{{ row.vendor || '—' }}</td>
-                            <td class="meta-cell" :title="referenceTitle(row)">
-                                <span class="meta-main" :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
-                            </td>
-                            <td>
-                                <n-input-number
-                                    :value="row.custom"
-                                    size="small"
-                                    :min="0"
-                                    :max="100"
-                                    clearable
-                                    placeholder="留空用权威"
-                                    class="score-input"
-                                    @update:value="value => setScore(row, value)"
-                                />
-                            </td>
-                            <td>
-                                <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
-                                <span v-else class="muted-text">其他组</span>
-                            </td>
-                        </tr>
+                        <template v-for="row in filteredRows" :key="row.key">
+                            <tr :class="{ 'row-disabled': row.usableCount === 0 }">
+                                <td>
+                                    <div class="model-cell">
+                                        <span class="plan-model-line">
+                                            <button
+                                                type="button"
+                                                class="cap-toggle"
+                                                :title="openRows[row.key] ? '收起成员' : '展开成员，逐条归类'"
+                                                @click="toggleRow(row.key)"
+                                            >{{ openRows[row.key] ? '▾' : '▸' }}</button>
+                                            <span class="account-name model-name" :title="row.sample">{{ row.version ? row.version : row.key }}</span>
+                                            <span v-if="row.explicitCount > 0" class="state-badge alias-badge" title="这一行有架构师配置的归类映射（展开成员可逐条改）">归类</span>
+                                        </span>
+                                        <span class="account-sub model-id" :title="rowMembersTitle(row)">
+                                            {{ row.key }} · 成员 {{ row.members.length }} · 可用 {{ row.usableCount }}<template v-if="row.explicitCount > 0"> · 已配 {{ row.explicitCount }}</template><template v-if="row.redundantCount > 0"> · 冗余 {{ row.redundantCount }}</template>
+                                        </span>
+                                    </div>
+                                </td>
+                                <td>{{ row.vendor ? row.vendor : '—' }}</td>
+                                <td class="meta-cell" :title="referenceTitle(row)">
+                                    <span class="meta-main" :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
+                                </td>
+                                <td>
+                                    <n-input-number
+                                        :value="row.custom"
+                                        size="small"
+                                        :min="0"
+                                        :max="100"
+                                        clearable
+                                        placeholder="留空用权威"
+                                        class="score-input"
+                                        @update:value="value => setScore(row, value)"
+                                    />
+                                </td>
+                                <td>
+                                    <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
+                                    <span v-else class="muted-text">其他组</span>
+                                </td>
+                            </tr>
+                            <tr v-if="openRows[row.key]" class="cap-members-row">
+                                <td colspan="5">
+                                    <div class="cap-members">
+                                        <table class="cap-members-table">
+                                            <colgroup>
+                                                <col class="cap-col-provider" />
+                                                <col class="cap-col-model" />
+                                                <col class="cap-col-row" />
+                                                <col class="cap-col-source" />
+                                                <col class="cap-col-ops" />
+                                            </colgroup>
+                                            <thead>
+                                                <tr>
+                                                    <th>渠道</th>
+                                                    <th>模型</th>
+                                                    <th>归属行</th>
+                                                    <th>来源</th>
+                                                    <th>操作</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <tr v-for="(m, mi) in row.members" :key="mi" :class="{ 'cap-member-dim': m.redundant }">
+                                                    <td>
+                                                        <span class="cap-provider-cell">
+                                                            <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider)" :size="16" :radius="4" />
+                                                            <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider) }}</span>
+                                                        </span>
+                                                        <span class="account-sub">{{ m.provider }}</span>
+                                                    </td>
+                                                    <td>
+                                                        <span class="add-model-name" :title="m.model">{{ m.model }}</span>
+                                                        <span v-if="m.state !== 'ok'" class="account-sub">{{ m.state === 'disabled' ? '已停用' : '目录无此模型' }}</span>
+                                                    </td>
+                                                    <td>
+                                                        <span class="plan-tier">{{ m.rowKey }}</span>
+                                                        <span v-if="m.redundant" class="cap-redundant-note">与不配一致 · 删了不变</span>
+                                                    </td>
+                                                    <td>
+                                                        <span class="cap-badge" :class="memberSourceClass(m)">{{ memberSourceText(m) }}</span>
+                                                    </td>
+                                                    <td class="cap-member-ops">
+                                                        <button class="btn small" title="改这条的归属行（草稿，底部「保存」生效）" @click="startEdit(m)">改</button>
+                                                        <button
+                                                            v-if="m.source !== 'built-in'"
+                                                            class="btn small"
+                                                            :title="clearTitle(m)"
+                                                            @click="clearMemberAlias(m)"
+                                                        >清</button>
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+
+                                        <!-- 就地改归属编辑条：勾「应用到全部渠道」写成通配条 -->
+                                        <div v-if="editing && editing.member.rowKey === row.key" class="cap-member-editor">
+                                            <span class="cap-editor-label">改归属</span>
+                                            <span class="cap-editor-member" :title="editing.member.provider + ' / ' + editing.member.model">
+                                                {{ providerLabel(editing.member.provider) }} / {{ editing.member.model }}
+                                            </span>
+                                            <span class="muted-text">→</span>
+                                            <n-select
+                                                v-model:value="editTarget"
+                                                size="small"
+                                                filterable
+                                                tag
+                                                clearable
+                                                placeholder="现有行键 / 输入独立 id"
+                                                :options="rowKeyOptions"
+                                                class="cap-editor-select"
+                                            />
+                                            <label class="cap-editor-all" title="写成通配条 *|模型：一条管所有渠道（精确条优先于通配条）">
+                                                <n-checkbox v-model:checked="editAll" size="small" />
+                                                <span>应用到全部渠道</span>
+                                            </label>
+                                            <button class="btn small primary" :disabled="!editTarget" @click="commitEdit">保存改动</button>
+                                            <button class="btn small" @click="closeEdit">取消</button>
+                                            <span v-if="editAll" class="account-sub cap-editor-hint">{{ editAllHint }}</span>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        </template>
                     </tbody>
                 </table>
             </div>
 
-            <!-- 已配归类总览：哪个渠道的哪个模型归到哪行，主页一眼可见（未保存的也在里面） -->
-            <div v-if="aliasApplied.length > 0" class="alias-overview">
-                <div class="alias-applied-head">已配归类 {{ aliasApplied.length }} 条 · 未保存的也在里面，底部「保存」才生效</div>
-                <table class="plan-table alias-applied-table">
-                    <colgroup>
-                        <col class="c-provider" />
-                        <col class="c-model" />
-                        <col class="c-rule" />
-                        <col class="c-detail" />
-                    </colgroup>
+            <!-- 失效映射：指向的渠道 × 模型不在当前池里，不隐形、可删 -->
+            <div v-if="orphanEntries.length > 0" class="cap-orphan">
+                <div class="cap-orphan-head">失效映射 {{ orphanEntries.length }} 条 · 指向的渠道 × 模型不在当前模型池里，不参与调度；池里出现会自动生效</div>
+                <table class="plan-table">
                     <thead>
                         <tr>
                             <th>渠道</th>
                             <th>模型</th>
-                            <th>归到哪行</th>
+                            <th>归到</th>
                             <th>操作</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="item in aliasApplied" :key="item.key">
-                            <td>{{ providerLabel(item.provider) }}<span class="account-sub" :title="item.provider">{{ item.provider }}</span></td>
-                            <td class="add-model-name" :title="item.model">{{ item.model }}</td>
-                            <td><span class="plan-tier">{{ item.target }}</span></td>
-                            <td><button class="btn small" title="从草稿里删掉这条归类" @click="removeAlias(item.key)">删</button></td>
+                        <tr v-for="entry in orphanEntries" :key="entry.key">
+                            <td>
+                                <template v-if="entry.isWild">*（全部渠道）</template>
+                                <template v-else>{{ providerLabel(entry.provider) }}</template>
+                                <span class="account-sub">{{ entry.provider }}</span>
+                            </td>
+                            <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
+                            <td><span class="plan-tier">{{ entry.target }}</span></td>
+                            <td><button class="btn small" title="从草稿里删掉这条失效映射" @click="removeAliasKey(entry.key)">删</button></td>
                         </tr>
                     </tbody>
                 </table>
@@ -476,138 +765,43 @@ onMounted(() => {
                 <span class="footer-note">能力层排序：生效分 → 官方性 → 渠道顺位 → 粘性 → 负载</span>
             </div>
 
-            <!-- 归类弹窗：先选渠道，再选模型，最后归到能力行；改动写草稿，页面底部统一保存 -->
-            <div v-if="aliasOpen" class="acct-modal-mask" @click.self="aliasOpen = false">
-                <div class="acct-modal alias-modal" role="dialog" aria-label="归类">
+            <!-- 冗余清理弹窗：删前过目，确认才动草稿 -->
+            <div v-if="cleanOpen" class="acct-modal-mask" @click.self="cleanOpen = false">
+                <div class="acct-modal cap-clean-modal" role="dialog" aria-label="清理冗余映射">
                     <div class="acct-modal-head">
                         <div>
-                            <div class="acct-modal-title">归类：把「模型目录」的模型挂到能力行</div>
-                            <div class="acct-modal-sub">同模型不同渠道各归各 · 配了映射就不再按知识库前缀猜</div>
+                            <div class="acct-modal-title">清理冗余映射</div>
+                            <div class="acct-modal-sub">冗余 = 删掉也不改变任何成员归属（已配但与通配条 / 内置猜法一致）· 只动草稿，底部「保存」才生效</div>
                         </div>
-                        <button class="btn small" @click="aliasOpen = false">关闭</button>
+                        <button class="btn small" @click="cleanOpen = false">关闭</button>
                     </div>
-
-                    <div class="add-steps">
-                        <div class="add-step" :class="{ active: aliasStep === 1, done: aliasStep > 1 }">
-                            <span class="add-step-no">1</span>
-                            <span>选渠道</span>
-                        </div>
-                        <span class="add-step-line"></span>
-                        <div class="add-step" :class="{ active: aliasStep === 2, done: aliasStep > 2 }">
-                            <span class="add-step-no">2</span>
-                            <span>选模型</span>
-                        </div>
-                        <span class="add-step-line"></span>
-                        <div class="add-step" :class="{ active: aliasStep === 3 }">
-                            <span class="add-step-no">3</span>
-                            <span>归到哪行</span>
-                        </div>
-                        <span v-if="aliasStep === 2 && aliasProvider" class="add-step-picked">{{ providerLabel(aliasProvider) }}</span>
-                        <span v-if="aliasStep === 3" class="add-step-picked">{{ providerLabel(aliasProvider) }} · {{ aliasModel }}</span>
-                    </div>
-
-                    <template v-if="aliasStep === 1">
-                        <div v-if="aliasProviders.length === 0" class="empty acct-empty">还没读到模型池，先点右上角「刷新」</div>
-                        <div v-else class="add-provider-grid">
-                            <button
-                                v-for="provider in aliasProviders"
-                                :key="provider.id"
-                                type="button"
-                                class="add-provider-card"
-                                @click="pickAliasProvider(provider.id)"
-                            >
-                                <ProviderLogo :provider="provider.id" :label="provider.label" :size="24" :radius="6" />
-                                <span class="add-provider-main">
-                                    <span class="add-provider-name" :title="provider.label">{{ provider.label }}</span>
-                                    <span class="add-provider-id" :title="provider.id">{{ provider.id }}</span>
-                                </span>
-                                <span class="add-provider-meta">
-                                    <span class="add-provider-line"><b>{{ provider.count }}</b> 个池模型</span>
-                                </span>
-                            </button>
-                        </div>
-                    </template>
-
-                    <template v-else-if="aliasStep === 2">
-                        <div class="add-model-toolbar">
-                            <n-input
-                                v-model:value="aliasKeyword"
-                                size="small"
-                                clearable
-                                placeholder="搜模型 id…"
-                                class="acct-search"
-                            />
-                            <span class="muted-text">本渠道 {{ aliasModels.length }} 个池模型</span>
-                        </div>
-                        <div v-if="aliasModels.length === 0" class="empty acct-empty">没有匹配的模型</div>
-                        <div v-else class="add-model-scroll">
-                            <table class="add-model-table alias-model-table">
-                                <thead>
-                                    <tr>
-                                        <th>模型</th>
-                                        <th>当前归属行</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr v-for="item in aliasModels" :key="item.model">
-                                        <td class="add-model-name" :title="item.model">{{ item.model }}</td>
-                                        <td><span class="plan-tier">{{ item.row }}</span></td>
-                                        <td><button class="btn small" @click="pickAliasModel(item.model)">归类</button></td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <button class="btn small" @click="aliasStep = 1">← 重选渠道</button>
-                    </template>
-
-                    <template v-else>
-                        <div class="alias-pick-row">
-                            <span class="muted-text">把</span>
-                            <span class="alias-picked">{{ providerLabel(aliasProvider) }} / {{ aliasModel }}</span>
-                            <span class="muted-text">归到</span>
-                            <n-select
-                                v-model:value="aliasTarget"
-                                size="small"
-                                filterable
-                                tag
-                                clearable
-                                placeholder="现有能力行键 / 输入独立 id"
-                                :options="rowKeyOptions"
-                                class="alias-target-select"
-                            />
-                            <button class="btn small primary" :disabled="!aliasTarget" @click="applyAlias">加入归类</button>
-                        </div>
-                        <div class="alias-note">
-                            值填现有行键 = 并入那一行（共用该行的能力分）· 填模型自己的 id = 独立成行（权威分「无」，自己配分）
-                        </div>
-                        <div class="alias-applied">
-                            <div class="alias-applied-head">已配 {{ aliasApplied.length }} 条（保存前只是草稿）</div>
-                            <table class="plan-table alias-applied-table">
-                                <thead>
-                                    <tr>
-                                        <th>渠道</th>
-                                        <th>模型</th>
-                                        <th>归到</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr v-for="item in aliasApplied" :key="item.key">
-                                        <td>{{ providerLabel(item.provider) }}</td>
-                                        <td class="add-model-name" :title="item.model">{{ item.model }}</td>
-                                        <td>{{ item.target }}</td>
-                                        <td><button class="btn small" @click="removeAlias(item.key)">删</button></td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <button class="btn small" @click="aliasStep = 2">← 重选模型</button>
-                    </template>
-
-                    <div class="alias-foot">
-                        <span v-if="aliasDirty > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ aliasDirty }} 条归类</span>
-                        <span class="muted-text">关闭不丢改动 · 到页面底部点「保存」才生效</span>
+                    <div v-if="redundantEntries.length === 0" class="empty acct-empty">没有冗余条</div>
+                    <table v-else class="plan-table cap-clean-table">
+                        <thead>
+                            <tr>
+                                <th>渠道</th>
+                                <th>模型</th>
+                                <th>归到</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="entry in redundantEntries" :key="entry.key">
+                                <td>
+                                    <template v-if="entry.isWild">*（全部渠道）</template>
+                                    <template v-else>{{ providerLabel(entry.provider) }}</template>
+                                    <span class="account-sub">{{ entry.provider }}</span>
+                                </td>
+                                <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
+                                <td><span class="plan-tier">{{ entry.target }}</span></td>
+                                <td><button class="btn small" title="从草稿里删掉这条冗余映射" @click="removeAliasKey(entry.key)">删</button></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <div class="cap-clean-foot">
+                        <button class="btn small primary" :disabled="redundantEntries.length === 0" @click="confirmCleanup">
+                            全部清理（{{ redundantEntries.length }}）
+                        </button>
                     </div>
                 </div>
             </div>

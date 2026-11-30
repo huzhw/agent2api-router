@@ -2606,75 +2606,209 @@ tr:last-child td {
     background: #fffbeb;
 }
 
-/* 模型能力页归类弹窗：三步向导（选渠道 → 选模型 → 归到哪行） */
-.alias-modal {
-    width: min(920px, 94vw);
-}
-
-.alias-note {
+/* 模型能力页：家族行展开成员 + 归类徽标 / 编辑条（cap- 前缀防撞名） */
+.cap-toggle {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    background: none;
     color: var(--muted);
-    font-size: 10.5px;
-    line-height: 1.5;
-    margin-bottom: 10px;
+    cursor: pointer;
+    font-size: 10px;
+    line-height: 1;
+    padding: 0;
+    flex: none;
 }
 
-.alias-pick-row {
+.cap-toggle:hover {
+    color: var(--text);
+}
+
+.cap-members-row > td {
+    background: #fafbff;
+    padding: 0 12px 10px;
+}
+
+.cap-members {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    padding: 8px 10px;
+}
+
+.cap-members-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+}
+
+.cap-members-table th {
+    text-align: left;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 10.5px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+}
+
+.cap-members-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+}
+
+.cap-members-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.cap-members-table tbody tr:hover td {
+    background: #f6f7fd;
+}
+
+.cap-members-table .cap-col-provider {
+    width: 210px;
+}
+
+.cap-members-table .cap-col-row {
+    width: 240px;
+}
+
+.cap-members-table .cap-col-source {
+    width: 70px;
+}
+
+.cap-members-table .cap-col-ops {
+    width: 96px;
+}
+
+.cap-provider-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.cap-provider-cell .add-model-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.cap-member-ops {
+    white-space: nowrap;
+}
+
+.cap-member-ops .btn + .btn {
+    margin-left: 6px;
+}
+
+.cap-badge {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.6;
+}
+
+.cap-badge-exact {
+    background: #eef2ff;
+    color: #4338ca;
+}
+
+.cap-badge-wild {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.cap-badge-builtin {
+    background: #f1f5f9;
+    color: #64748b;
+}
+
+/* 冗余成员行整体压灰，归属行下挂一句琥珀提醒 */
+.cap-member-dim td {
+    color: var(--muted);
+}
+
+.cap-redundant-note {
+    display: block;
+    color: #b45309;
+    font-size: 10px;
+}
+
+/* 就地改归属编辑条 */
+.cap-member-editor {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    margin-bottom: 6px;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 8px;
+    background: #fbfbff;
 }
 
-.alias-picked {
-    font-size: 12px;
-    font-weight: 600;
-}
-
-.alias-target-select {
-    flex: 1 1 260px;
-    min-width: 0;
-}
-
-.alias-applied {
-    margin-top: 10px;
-}
-
-.alias-applied-head {
-    margin-bottom: 4px;
-    color: #475569;
+.cap-editor-label {
     font-size: 11px;
     font-weight: 600;
 }
 
-/* 主页已配归类总览：渠道 / 模型 / 归到哪行（列宽收紧，不铺满全宽） */
-.alias-overview {
+.cap-editor-member {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--brand);
+}
+
+.cap-editor-select {
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+.cap-editor-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.cap-editor-hint {
+    flex: 1 0 100%;
+    color: #b45309;
+}
+
+/* 失效映射区：指向不在池里的渠道 × 模型 */
+.cap-orphan {
     margin: 10px 12px 0;
     padding: 10px 12px;
     border: 1px dashed var(--line-strong);
     border-radius: 8px;
 }
 
-.alias-overview col.c-provider {
-    width: 240px;
+.cap-orphan-head {
+    margin-bottom: 6px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
 }
 
-.alias-overview col.c-model {
-    width: auto;
+/* 冗余清理弹窗 */
+.cap-clean-modal {
+    width: min(720px, 92vw);
 }
 
-.alias-overview col.c-rule {
-    width: 300px;
+.cap-clean-table {
+    margin-top: 4px;
 }
 
-.alias-overview col.c-detail {
-    width: 64px;
-}
-
-.alias-overview .account-sub {
-    display: block;
-    color: var(--muted);
-    font-size: 10px;
+.cap-clean-foot {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 10px;
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
 }
 
 /* 归类徽标：由映射生成的行 */
@@ -2688,15 +2822,6 @@ tr:last-child td {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.alias-foot {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 12px;
-    border-top: 1px solid var(--line);
-    padding-top: 10px;
 }
 
 /* 换号规则页流程轴：竖向序号轴 + 每环一卡（plan-sw-* 独立前缀防撞名） */
