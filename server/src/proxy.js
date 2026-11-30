@@ -163,7 +163,31 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             return { handled: false, error: '单号组缺失（还没对账）' };
         }
         const payload = { ...body, model: external };
+        const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? 60)) * 1000;
+        const slowChannelBackoffSec = Number(routing.slowChannelBackoffSec ?? 120);
+        const slowAccountCooldownSec = Number(routing.slowAccountCooldownSec ?? 300);
         const controller = new AbortController();
+        let slowHit = false;
+        let slowTimer = null;
+        /**
+         * 慢检测定时器：从发出请求开始计时，首块数据（流式）或完整响应（非流式）到达前超时就中断。
+         * 中断后由外层判断 slowHit，锁渠道 + 锁号并换渠道重试。
+         */
+        function armSlowTimer() {
+            if (slowFirstByteMs <= 0) {
+                return;
+            }
+            slowTimer = setTimeout(() => {
+                slowHit = true;
+                controller.abort();
+            }, slowFirstByteMs);
+        }
+        function clearSlowTimer() {
+            if (slowTimer) {
+                clearTimeout(slowTimer);
+                slowTimer = null;
+            }
+        }
         let clientGone = false;
         const onClose = () => {
             // reply.raw 的 close = 连接关闭或响应写完；用 writableEnded 区分「客户端提前断开」
@@ -173,6 +197,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         reply.raw.on('close', onClose);
 
         let response;
+        armSlowTimer();
         try {
             response = await fetch(`${config.gateway.baseUrl}/v1/chat/completions`, {
                 method: 'POST',
@@ -185,10 +210,18 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 signal: controller.signal
             });
         } catch (error) {
+            clearSlowTimer();
             reply.raw.off('close', onClose);
             if (clientGone) {
                 store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
                 return { handled: true };
+            }
+            if (slowHit) {
+                channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
+                channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
+                const reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
+                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
+                return { handled: false, error: reason };
             }
             channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
             store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: `上游连不上：${error.message}` }));
@@ -196,6 +229,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
 
         if (!response.ok) {
+            clearSlowTimer();
             reply.raw.off('close', onClose);
             const text = await response.text().catch(() => '');
             const status = response.status;
@@ -217,7 +251,28 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const isStream = payload.stream === true || contentType.includes('text/event-stream');
 
         if (!isStream) {
-            const json = await response.json().catch(() => null);
+            let json = null;
+            try {
+                json = await response.json();
+            } catch (error) {
+                clearSlowTimer();
+                reply.raw.off('close', onClose);
+                if (clientGone) {
+                    store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                    return { handled: true };
+                }
+                if (slowHit) {
+                    channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
+                    channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
+                    const reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
+                    store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
+                    return { handled: false, error: reason };
+                }
+                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+                store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游返回非 JSON' }));
+                return { handled: false, error: '上游返回非 JSON' };
+            }
+            clearSlowTimer();
             reply.raw.off('close', onClose);
             if (!json) {
                 channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
@@ -237,7 +292,37 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             return { handled: true };
         }
 
-        // SSE 直通：hijack 后逐块转发，边泵边抓最后的 usage 行（网关自带，无需改请求体）
+        // SSE：先等第一块数据再 hijack / 写响应头——首字超时还来得及换渠道；
+        // 收到首块后开始直通，之后的慢不再中断（客户端已经收到数据）。
+        const reader = response.body.getReader();
+        let firstChunk = null;
+        try {
+            firstChunk = await reader.read();
+        } catch (error) {
+            clearSlowTimer();
+            reply.raw.off('close', onClose);
+            if (clientGone) {
+                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                return { handled: true };
+            }
+            if (slowHit) {
+                channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
+                channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
+                const reason = `上游首字超时（超过 ${slowFirstByteMs / 1000} 秒）`;
+                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
+                return { handled: false, error: reason };
+            }
+            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+            store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: `上游流读取失败：${error.message}` }));
+            return { handled: false, error: `上游流读取失败：${error.message}` };
+        }
+        clearSlowTimer();
+        if (!firstChunk || firstChunk.done) {
+            reply.raw.off('close', onClose);
+            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+            store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游流为空' }));
+            return { handled: false, error: '上游流为空' };
+        }
         reply.hijack();
         const raw = reply.raw;
         raw.writeHead(response.status, {
@@ -251,10 +336,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let tail = '';
         let streamError = null;
         const decoder = new TextDecoder();
+        let chunk = firstChunk;
         try {
-            const reader = response.body.getReader();
             while (true) {
-                const { done, value } = await reader.read();
+                if (!chunk) {
+                    chunk = await reader.read();
+                }
+                const { done, value } = chunk;
+                chunk = null;
                 if (done) {
                     break;
                 }

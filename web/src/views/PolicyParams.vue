@@ -25,6 +25,9 @@ const GROUPS = [
             { key: 'accountCooldownSec', label: '账号被限流后暂停多少秒', hint: '被限流（429）或额度不足后的休息时间', min: 0, step: 10 },
             { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '被拒绝（403）后的长暂停，不影响同渠道其他账号', min: 0, step: 60 },
             { key: 'channelBackoffSec', label: '渠道出错后暂停多少秒', hint: '上游服务出错（5xx）后整条渠道暂时不用', min: 0, step: 1 },
+            { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
+            { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },
+            { key: 'slowAccountCooldownSec', label: '慢账号暂停多少秒', hint: '被判慢时当前号冷却多久，换个号再试', min: 0, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
         ]
     },
