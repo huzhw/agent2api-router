@@ -2780,6 +2780,10 @@ tr:last-child td {
     width: 130px;
 }
 
+.mapping-table col.c-caps {
+    width: 96px;
+}
+
 /* 成本列：与模型目录页同一套两行样式（单价 / 计价来源） */
 .mapping-table col.c-cost {
     width: 160px;

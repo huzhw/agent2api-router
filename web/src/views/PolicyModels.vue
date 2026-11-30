@@ -663,6 +663,7 @@ onMounted(() => {
                             <col class="c-custom" />
                             <col class="c-ctx" />
                             <col class="c-out" />
+                            <col class="c-caps" />
                             <col class="c-cost" />
                             <col class="c-acc" />
                             <col class="c-op" />
@@ -674,6 +675,7 @@ onMounted(() => {
                                 <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
                                 <th>上下文窗口</th>
                                 <th>最大输出 Token</th>
+                                <th title="文本=对话模型；视觉 / 思考 / 工具按模型目录声明">能力</th>
                                 <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                 <th>账号</th>
                                 <th></th>
@@ -714,6 +716,14 @@ onMounted(() => {
                                 </td>
                                 <td class="num" :title="String(row.capabilities?.maxOutputTokens ?? '')">
                                     {{ fmtTokens(row.capabilities?.maxOutputTokens) }}
+                                </td>
+                                <td>
+                                    <div class="cap-cell">
+                                        <span class="cap" :class="{ on: row.capabilities }">文本</span>
+                                        <span class="cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
+                                        <span class="cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
+                                        <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
+                                    </div>
                                 </td>
                                 <td class="cost-cell" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型目录里没有这个模型（或目录还没读到）'">
                                     <template v-if="row.pricing && row.pricing.priced">
@@ -829,6 +839,7 @@ onMounted(() => {
                                     <th>模型</th>
                                     <th>上下文窗口</th>
                                     <th>最大输出 Token</th>
+                                    <th title="文本=对话模型；视觉 / 思考 / 工具按模型目录声明">能力</th>
                                     <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                     <th>状态</th>
                                 </tr>
@@ -846,6 +857,14 @@ onMounted(() => {
                                     </td>
                                     <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
                                     <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
+                                    <td>
+                                        <div class="cap-cell">
+                                            <span class="cap on">文本</span>
+                                            <span class="cap" :class="{ on: model.supportsImages }">视觉</span>
+                                            <span class="cap" :class="{ on: model.supportsReasoning }">思考</span>
+                                            <span class="cap" :class="{ on: model.supportsToolCall }">工具</span>
+                                        </div>
+                                    </td>
                                     <td class="cost-cell" :title="model.pricing ? costTitle(model.pricing, catalogPricing) : '模型目录里没有定价'">
                                         <template v-if="model.pricing && model.pricing.priced">
                                             <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>

@@ -278,8 +278,10 @@ const catalogPricing = computed(() => catalog.value.pricing);
                                 </td>
                                 <td>
                                     <div class="cap-cell">
+                                        <span class="cap" :class="{ on: model.kind !== 'image' }">文本</span>
                                         <span class="cap" :class="{ on: model.supportsImages }">视觉</span>
                                         <span class="cap" :class="{ on: model.supportsReasoning }">思考</span>
+                                        <span class="cap" :class="{ on: model.supportsToolCall }">工具</span>
                                     </div>
                                 </td>
                             </tr>
