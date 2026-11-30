@@ -97,6 +97,7 @@ function fmtInterval(sec) {
                     <colgroup>
                         <col class="t-name" />
                         <col class="t-desc" />
+                        <col class="t-source" />
                         <col class="t-interval" />
                         <col class="t-last" />
                         <col class="t-ms" />
@@ -107,6 +108,7 @@ function fmtInterval(sec) {
                         <tr>
                             <th>任务</th>
                             <th>描述</th>
+                            <th>来源</th>
                             <th>间隔</th>
                             <th>上次跑</th>
                             <th>耗时</th>
@@ -117,7 +119,8 @@ function fmtInterval(sec) {
                     <tbody>
                         <tr v-for="task in tasks" :key="task.label">
                             <td>{{ task.label }}</td>
-                            <td class="task-desc" :title="task.descDetail || task.desc">{{ task.desc || '—' }}</td>
+                            <td class="task-desc">{{ task.descDetail || task.desc || '—' }}</td>
+                            <td class="task-source">{{ task.source || '—' }}</td>
                             <td>{{ fmtInterval(task.intervalSec) }}</td>
                             <td>{{ task.lastAt ? fmtClock(task.lastAt) : '—' }}</td>
                             <td>{{ task.lastMs != null ? task.lastMs + ' ms' : '—' }}</td>
@@ -129,7 +132,7 @@ function fmtInterval(sec) {
                             <td>{{ task.nextAt ? fmtClock(task.nextAt) : '—' }}</td>
                         </tr>
                         <tr v-if="tasks.length === 0">
-                            <td colspan="7" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
+                            <td colspan="8" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
                         </tr>
                     </tbody>
                 </table>

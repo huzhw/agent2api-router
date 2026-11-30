@@ -1499,7 +1499,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
         let book = taskBook.get(label);
         if (!book) {
             // 正常不会走到：start() 已按清单占位；这里兜底防漏
-            book = { desc: '', descDetail: '', intervalSec, lastFailReason: '', runs: [] };
+            book = { desc: '', descDetail: '', source: '', intervalSec, lastFailReason: '', runs: [] };
             taskBook.set(label, book);
         }
         book.intervalSec = intervalSec;
@@ -1536,6 +1536,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
                 label,
                 desc: book.desc ?? '',
                 descDetail: book.descDetail ?? '',
+                source: book.source ?? '',
                 intervalSec: book.intervalSec,
                 lastAt: last ? last.at : 0,
                 lastMs: last ? last.ms : null,
@@ -1552,40 +1553,49 @@ export function createRegistry(config, { routingStore = null } = {}) {
 
     async function start() {
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
-        // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述（表格一行放得下）, 详细说明（悬停提示）]。
+        // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明]。
         const plan = [
             ['调用数', 'callCountsIntervalSec', syncCallCounts, true,
                 '每渠道总调用次数，定渠道排先后',
-                '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面'],
+                '网关流水库（只读，与日报管家请求日志同源）',
+                '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据来自网关自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源'],
             ['账号', 'accountsIntervalSec', syncAccounts, true,
                 '重拉账号状态；账号明细页用',
+                '网关账号接口',
                 '回网关重拉全部账号状态（启用 / 限流 / 要重登 / 到期）与渠道官方顺序；账号明细页每行、总览健康度吃它'],
             ['模型目录', 'modelsIntervalSec', syncModels, true,
                 '重拉模型清单与计价；模型目录页用',
+                '网关模型目录接口',
                 '重拉各渠道的模型清单（上下文 / 输出上限 / 能力位 / 计价）；模型目录页整页、路由组对账的规格计算吃它'],
             ['插件目录', 'pluginsIntervalSec', syncPlugins, true,
                 '渠道全名与能力声明；渠道名用它',
+                '网关插件接口',
                 '重拉渠道插件清单：渠道显示全名与各家能力声明（会不会签到、能不能查余额）；渠道名显示与签到判断用它'],
             ['路由组', 'groupsIntervalSec', syncRoutingGroups, true,
                 '对账单号组与池组；通道对账页用',
+                '网关路由组接口',
                 '对账网关里的单号组与池组名单：该建的建、该改的改、多了的标出来；通道对账页与模型池成员页直接展示'],
             ['渠道图标', 'iconsIntervalSec', syncIcons, false,
                 '渠道 logo 头像缓存；全站头像用它',
+                '网关账号索引接口',
                 '拉各渠道 logo 的图标缓存（半小时一次够了）；所有页面渠道名旁边的小头像用它'],
             ['余额快照', 'usageIntervalSec', syncUsage, false,
                 '余额读数；账号明细余额列用',
+                '网关余额快照接口',
                 '读网关自己记好的余额快照（不触发上游真查），折成每号的可用读数；账号明细页的余额列用它'],
             ['连接数', 'connectionsIntervalSec', syncConnections, false,
                 '账号当前连接数；账号明细页用',
+                '网关连接数接口',
                 '回网关查每个账号此刻有几条连接在跑；账号明细页的连接数列用它'],
             ['对外模型', 'publicModelsIntervalSec', syncPublicModels, false,
                 '对外 /v1/models 的模型清单',
+                '网关 /v1/models 接口',
                 '重算对外下发的模型清单（只留模型池条目）；客户端拉 /v1/models 得到的就是它']
         ];
-        for (const [label, key, run, awaitFirst, desc, descDetail] of plan) {
+        for (const [label, key, run, awaitFirst, desc, source, descDetail] of plan) {
             const intervalSec = Number(config.sync[key]) || 1800;
             // 台账先占位：页面行序固定为这份清单的顺序，不随谁先跑完翻动
-            taskBook.set(label, { desc, descDetail, intervalSec, lastFailReason: '', runs: [] });
+            taskBook.set(label, { desc, descDetail, source, intervalSec, lastFailReason: '', runs: [] });
             if (awaitFirst) {
                 await runTask(label, intervalSec, run);
             } else {

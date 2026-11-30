@@ -2985,6 +2985,7 @@ tr:last-child td {
 }
 
 .settings-task-table col.t-name { width: 90px; }
+.settings-task-table col.t-source { width: 200px; }
 .settings-task-table col.t-interval { width: 90px; }
 .settings-task-table col.t-last { width: 110px; }
 .settings-task-table col.t-ms { width: 90px; }
@@ -2993,10 +2994,9 @@ tr:last-child td {
 .settings-task-table col.t-time { width: 160px; }
 .settings-task-table col.t-task { width: 110px; }
 
-/* 描述列：单行截断，完整说明悬停可见 */
+/* 描述列：放完整详细说明，宽列下一到两行，允许换行 */
 .settings-task-table td.task-desc {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
     opacity: 0.85;
 }
 
