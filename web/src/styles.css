@@ -2089,6 +2089,33 @@ tr:last-child td {
     white-space: nowrap;
 }
 
+/* 模型名 + 健康角标同一行：名字可截断，角标不压缩 */
+.plan-model-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.plan-model-line .plan-model {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+/* 池成员健康角标：已停用 / 目录无此模型 */
+.state-badge {
+    flex: 0 0 auto;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 9.5px;
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+
 .plan-pool {
     display: inline-block;
     max-width: 100%;

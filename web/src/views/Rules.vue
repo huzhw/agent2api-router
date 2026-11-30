@@ -130,6 +130,7 @@ const modelRows = computed(() => {
                     provider: member.provider,
                     model: member.model,
                     capabilities: member.capabilities ?? null,
+                    catalogState: member.catalogState ?? 'ok',
                     maxTier: Number(member.maxTier) || 0
                 });
             }
@@ -305,7 +306,16 @@ const modelRows = computed(() => {
                                     </div>
                                 </td>
                                 <td>
-                                    <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                    <div class="plan-model-line">
+                                        <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                        <span
+                                            v-if="row.catalogState !== 'ok'"
+                                            class="state-badge"
+                                            :title="row.catalogState === 'disabled'
+                                                ? '这个模型在渠道上已停用，调度时会被跳过'
+                                                : '模型目录里没有这个 id，池里的成员名可能已经过期'"
+                                        >{{ row.catalogState === 'disabled' ? '已停用' : '目录无此模型' }}</span>
+                                    </div>
                                 </td>
                                 <td class="num" :title="String(row.capabilities?.maxInputTokens ?? '')">
                                     {{ fmtTokens(row.capabilities?.maxInputTokens) }}

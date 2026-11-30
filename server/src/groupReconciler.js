@@ -299,7 +299,8 @@ export const USAGE_TIERS = [
 ];
 
 /**
- * 模型目录 → 能力映射：provider\0modelId(小写) → 上下文 / 输出 / 三个能力位。
+ * 模型目录 → 能力映射：provider\0modelId(小写) → 上下文 / 输出 / 三个能力位 / 启用态。
+ * enabled 跟能力值一起带出去，池成员靠它判断这个模型在渠道上还开不开。
  */
 export function buildCapabilityMap(modelCatalog) {
     const map = new Map();
@@ -313,11 +314,28 @@ export function buildCapabilityMap(modelCatalog) {
                 maxOutputTokens: Number(model.maxOutputTokens) || 0,
                 supportsImages: model.supportsImages === true,
                 supportsReasoning: model.supportsReasoning === true,
-                supportsToolCall: model.supportsToolCall === true
+                supportsToolCall: model.supportsToolCall === true,
+                enabled: model.enabled !== false
             });
         }
     }
     return map;
+}
+
+/**
+ * 池成员健康状态：
+ * ok = 正常；
+ * disabled = 目录里有这个模型但已停用（调度器会跳过，号等于白挂）；
+ * missing = 目录里根本没有这个 id（渠道模型改名后池里没跟上）。
+ */
+export function catalogStateOf(capabilities) {
+    if (!capabilities) {
+        return 'missing';
+    }
+    if (capabilities.enabled === false) {
+        return 'disabled';
+    }
+    return 'ok';
 }
 
 /**
@@ -356,6 +374,7 @@ export function rankPoolMembers(pool, capabilityMap, tiers = USAGE_TIERS, modelT
             ...member,
             gatewayOrder: index,
             capabilities,
+            catalogState: catalogStateOf(capabilities),
             maxTier
         };
     });

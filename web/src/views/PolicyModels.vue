@@ -109,6 +109,7 @@ const rows = computed(() => {
                     provider: member.provider,
                     model: member.model,
                     capabilities: member.capabilities ?? null,
+                    catalogState: member.catalogState ?? 'ok',
                     pricing: pricingOf(member.provider, member.model),
                     accounts: 0
                 });
@@ -117,7 +118,11 @@ const rows = computed(() => {
         }
     }
     return [...map.values()]
-        .map(row => ({ ...row, autoTier: autoTierOf(row.capabilities) }))
+        .map(row => ({
+            ...row,
+            autoTier: autoTierOf(row.capabilities),
+            fixTarget: fixTargetOf(row)
+        }))
         .sort((left, right) => (
             left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
         ));
@@ -509,6 +514,62 @@ async function doAdd() {
     }
 }
 
+/** 池成员健康状态的文案：正常不显示，另外两种说明为什么白挂。 */
+function catalogStateText(state) {
+    if (state === 'disabled') {
+        return '已停用';
+    }
+    if (state === 'missing') {
+        return '目录无此模型';
+    }
+    return '';
+}
+
+/**
+ * 失效成员的建议替换：同渠道里**已启用**、且名字以失效 id 开头的模型（xxx → xxx-max）。
+ * 多个候选取最短的那个，避免一上来就换成最长变体；找不到就不给建议，交给人判断。
+ */
+function fixTargetOf(row) {
+    if (!row.catalogState || row.catalogState === 'ok') {
+        return '';
+    }
+    const provider = catalogProviders.value.find(item => item.id === row.provider);
+    if (!provider) {
+        return '';
+    }
+    const current = String(row.model).toLowerCase();
+    const candidates = (provider.models ?? [])
+        .filter(model => String(model.id).toLowerCase().startsWith(current))
+        .filter(model => String(model.id).toLowerCase() !== current)
+        .sort((left, right) => String(left.id).length - String(right.id).length);
+    if (candidates.length === 0) {
+        return '';
+    }
+    return candidates[0].id;
+}
+
+/**
+ * 一键修正：先移出失效 id，再加入建议的启用 id，两步都经后端写网关池组。
+ * add 失败时（例如该渠道此刻没有可用账号）这个成员会从池里消失 —— 页面重读后直接看得到，不静默。
+ */
+async function doFix(row) {
+    const target = fixTargetOf(row);
+    if (!target) {
+        return;
+    }
+    acting.value = true;
+    actionError.value = '';
+    try {
+        await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove' });
+        await updatePoolModel({ provider: row.provider, model: target, action: 'add' });
+    } catch (e) {
+        actionError.value = e.message || String(e);
+    } finally {
+        await pullAll();
+        acting.value = false;
+    }
+}
+
 async function doRemove(row) {
     acting.value = true;
     actionError.value = '';
@@ -621,7 +682,16 @@ onMounted(() => {
                         <tbody>
                             <tr v-for="row in group.rows" :key="row.key">
                                 <td>
-                                    <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                    <div class="plan-model-line">
+                                        <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                        <span
+                                            v-if="row.catalogState !== 'ok'"
+                                            class="state-badge"
+                                            :title="row.catalogState === 'disabled'
+                                                ? '这个模型在渠道上已停用，调度器会跳过它，挂着的号用不上'
+                                                : '模型目录里没有这个 id，多半是渠道改了模型名、池里没跟上'"
+                                        >{{ catalogStateText(row.catalogState) }}</span>
+                                    </div>
                                 </td>
                                 <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型能力不满足任何一条规格'">
                                     <div v-if="row.autoTier > 0" class="spec-default">
@@ -655,6 +725,13 @@ onMounted(() => {
                                 </td>
                                 <td class="num">{{ row.accounts }}</td>
                                 <td>
+                                    <button
+                                        v-if="row.fixTarget"
+                                        class="btn small"
+                                        :disabled="acting"
+                                        :title="`移出失效的 ${row.model}，换成同渠道已启用的 ${row.fixTarget}`"
+                                        @click="doFix(row)"
+                                    >换成 {{ row.fixTarget }}</button>
                                     <button class="btn small danger-text" :disabled="acting" title="从模型池里移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
                                 </td>
                             </tr>
