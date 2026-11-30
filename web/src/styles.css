@@ -937,6 +937,11 @@ tr:last-child td {
     text-overflow: ellipsis;
 }
 
+/* 无法确认的判定置灰，不抢「厂牌官方」结论的视觉 */
+.meta-main.unknown {
+    color: var(--muted);
+}
+
 .meta-sub {
     display: block;
     color: var(--muted);

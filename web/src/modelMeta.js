@@ -759,7 +759,7 @@ const ENTRIES = {
     }
 };
 
-// 厂牌归属表：条目键 → 模型厂商短名（「精度 / 时间」列点名用，如 DeepSeek官方 · FP4+FP8）
+// 厂牌归属表：条目键 → 模型厂商短名（「精度判定」列点名用，如 GLM官方（智谱））
 const VENDORS = {
     'ds-v4f': 'DeepSeek',
     'ds-v4f-0731': 'DeepSeek',
@@ -870,6 +870,43 @@ const VENDORS = {
 // 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）
 function withVendor(entry, key) {
     return { ...entry, vendor: VENDORS[key] ?? '' };
+}
+
+// 厂牌 → 主体中文名（只收录有把握的，查无中文名的不硬凑，主行只写 XX官方）
+const COMPANY = {
+    DeepSeek: '深度求索',
+    GLM: '智谱',
+    Kimi: '月之暗面',
+    MiniMax: '稀宇科技',
+    Qwen: '阿里',
+    GPT: 'OpenAI',
+    Gemini: 'Google',
+    Claude: 'Anthropic',
+    Mistral: 'Mistral AI',
+    Nemotron: 'NVIDIA',
+    豆包: '字节跳动',
+    文心: '百度',
+    混元: '腾讯',
+    星火: '科大讯飞',
+    MiMo: '小米',
+    SenseNova: '商汤',
+    小浣熊: '商汤',
+    LongCat: '美团',
+    Step: '阶跃星辰',
+    书生: '上海AI实验室',
+    盘古: '华为'
+};
+
+/**
+ * 权重判定成立时的主行点名：厂牌官方（GLM官方（智谱））；
+ * 查无中文名的主体只写 XX官方，不硬凑。
+ */
+export function officialLabel(vendor) {
+    const name = COMPANY[vendor] ?? '';
+    if (!name) {
+        return `${vendor}官方`;
+    }
+    return `${vendor}官方（${name}）`;
 }
 
 // 精确匹配表：归一化后的完整 ID → 条目键（优先级高于前缀表）
@@ -1047,7 +1084,7 @@ function normalizeModelId(id) {
 
 /**
  * 按模型 ID 查知识库：精确别名优先，其次最长前缀；查不到返回 null（展示层显示「—」，不硬猜）。
- * 返回条目带 vendor 厂牌归属（DeepSeek / GLM / Kimi…），供「精度 / 时间」列点名官方归属。
+ * 返回条目带 vendor 厂牌归属（DeepSeek / GLM / Kimi…），供「精度判定」列点名官方归属。
  */
 export function lookupModelMeta(id) {
     const normalized = normalizeModelId(id);

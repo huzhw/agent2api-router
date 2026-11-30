@@ -1,20 +1,18 @@
 /**
  * 渠道级知识库：每个渠道的定性 + 转发形态 + 问题清单。
- * 转发形态（relay）决定模型目录「精度 / 时间」列的判定口径：
- *   - 'official'：官方转发渠道（官方网关 / 官方客户端 / 官方额度），实际精度 = 官方口径
- *   - 'unknown'：消费端转API / 黑箱 / 自接上游，实际精度未验证，verifiedAt 为 null
+ * 转发形态（relay）决定模型目录「精度判定」列的主行：
+ *   - 'official'：官方转发渠道（官方网关 / 官方客户端 / 官方套餐 / 额度转发），给到的是模型厂牌原版权重，主行点名厂牌（GLM官方（智谱）…）
+ *   - 'unknown'：消费端转API / 黑箱 / 自接上游，权重无证据，主行「无法确认」
+ * suspectModels：官方渠道上未见托管记录的第三方模型 ID 前缀，命中即强制「无法确认」；确认官方合作后手动移除。
  * 只描述渠道，不描述模型；模型本身的版本映射与官方口径在 modelMeta.js，两者不混写。
  * 渠道 × 模型的具体问题（如某渠道在售已下线型号）归入该渠道的 issues，挂在悬停明细里。
  * 数据截至 2026-11-30，来自当轮公开资料调研（官网 / 官方文档 / GitHub 逆向项目实录）。
  */
 
-// 真实数据验证时间：这批调研数据的核实完成日期（整批统一，之后重新调研时同步更新）
+// 渠道情报核实时间：这批调研数据的核实完成日期（整批统一，之后重新调研时同步更新）
 export const VERIFIED_AT = '2026-11-30';
 
-// 路由标记时间：本轮知识库标注写入日期（之后重标时同步更新）
-export const MARKED_AT = '2026-11-30';
-
-// 渠道条目：label 徽标文案 / desc 渠道定性 / relay 转发形态 / issues 问题清单
+// 渠道条目：label 徽标文案 / desc 渠道定性 / relay 转发形态 / issues 问题清单 / suspectModels 存疑模型前缀（可选）
 const CHANNELS = {
     officeace: {
         label: '官方网关',
@@ -111,6 +109,8 @@ const CHANNELS = {
         label: '官方平台',
         desc: '商汤日日新；官网当前在列 SenseNova 6.8 Flash / U1.6 Lite / U1 Pro',
         relay: 'official',
+        // 商汤自家（sensenova-*）按原版权重判；Kimi/GLM/DeepSeek/书生是第三方且官网未见托管记录，命中即降「无法确认」
+        suspectModels: ['kimi-', 'glm-', 'deepseek-', 'intern-'],
         issues: [
             'Intern-S1/S2 商汤官网未见托管记录'
         ]
@@ -172,4 +172,16 @@ export function lookupChannelMeta(providerId) {
         return null;
     }
     return CHANNELS[key] ?? null;
+}
+
+/**
+ * 该渠道是否把这个模型列为存疑（suspectModels 前缀命中即算）：
+ * 官方渠道上挂的非自家 / 未见托管记录的模型，权重判定降级「无法确认」。
+ */
+export function isSuspectModel(channel, modelId) {
+    const id = String(modelId ?? '').trim().toLowerCase();
+    if (!channel || !id) {
+        return false;
+    }
+    return (channel.suspectModels ?? []).some(prefix => id.startsWith(prefix));
 }
