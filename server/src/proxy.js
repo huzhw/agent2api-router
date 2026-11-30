@@ -5,7 +5,7 @@ import { externalModelId } from './groupReconciler.js';
  * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
  * 选路不看它(调度器按上下文/输出档位选渠道与号),所以池子/成员怎么变,这个名字都不用改。
  */
-const PUBLIC_MODEL_ID = 'dp4.1flash+glm5.3flash+m3.1flash-pool';
+const PUBLIC_MODEL_ID = 'Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool';
 
 /**
  * 对外 OpenAI 兼容接口（阶段 2）：
