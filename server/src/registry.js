@@ -1313,10 +1313,13 @@ export function createRegistry(config) {
             await syncRoutingGroups();
         } else {
             const plan = getGroupPlan();
-            const prefix = `a2a-acct-${slug(provider)}-`;
-            const modelSlug = slug(model);
+            // 单号组 id = a2a-acct-<渠道>_<模型 slug>_<8 位账号后缀>。
+            // 必须连后缀一起认：只比前缀会把 xxx-max 的单号组当成 xxx 的删掉。
+            const prefix = `a2a-acct-${slug(provider)}-${slug(model)}-`;
+            const suffixPattern = /^[0-9a-z]{8}$/;
             for (const extra of plan.extras ?? []) {
-                if (extra.id.startsWith(prefix) && extra.id.includes(`-${modelSlug}-`)) {
+                const suffix = String(extra.id).slice(prefix.length);
+                if (extra.id.startsWith(prefix) && suffixPattern.test(suffix)) {
                     try {
                         await client.putGroup({ id: extra.id, group: null, revision: extra.revision });
                         result.removedGroups += 1;
