@@ -153,9 +153,11 @@ const filteredProviders = computed(() => {
                 let precisionLine = '';
                 if (channel !== null && channel.relay === 'official') {
                     // 官方转发渠道：实际精度就是模型官方口径，点名厂牌（DeepSeek官方 / GLM官方…）
-                    // 模型未收录时给不出归属与口径，如实写未验证
-                    if (meta && meta.vendor) {
-                        precisionLine = `${meta.vendor}官方 · ${shortPrecision(meta.precision)}`;
+                    // 「未公开」= 查实官方不披露，保留厂牌；「未查到/口径未知」= 连厂商资料都没有（如 glm-x-preview），
+                    // 不挂厂牌硬标，如实写未验证；模型未收录同理
+                    const precision = meta ? String(meta.precision) : '';
+                    if (meta && meta.vendor && !precision.includes('未查到') && !precision.includes('口径未知')) {
+                        precisionLine = `${meta.vendor}官方 · ${shortPrecision(precision)}`;
                     } else {
                         precisionLine = '精度未验证';
                     }
