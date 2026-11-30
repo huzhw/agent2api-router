@@ -280,40 +280,42 @@ function limitMeta(account) {
 }
 
 /**
- * 模型列：账号可用数 / 该渠道授权数。
- * 网关未上报账号级权限（插件没有模型目录能力）时，直接显示该渠道的模型数，
- * 不把「不知道」写成「不限」。
+ * 模型列：整列统一「启用数 / 总模型数」，取该渠道模型目录的统计。
+ * 与网关模型目录页同一口径（启用的模型 / 渠道全部模型），不再混账号权限数。
+ * 目录未同步时两个都写 —，不拿 0 冒充。
  */
-function modelsText(account) {
-    if (!account.modelsKnown) {
-        const count = (providerModels.value.get(account.provider) ?? []).length;
-        return count > 0 ? String(count) : '—';
+function modelsText(account, group) {
+    const counts = group?.modelCounts;
+    if (!counts?.loaded || !counts.total) {
+        return '— / —';
     }
-    const usable = (account.models || []).length;
-    const allowed = (account.permissionModels || []).length;
-    if (allowed === 0) {
-        return `${usable}`;
-    }
-    return `${usable} / ${allowed}`;
+    return `${counts.enabled} / ${counts.total}`;
 }
 
 /**
- * 模型列的悬停说明：已知权限列账号模型；未知时列该渠道模型名，并说明账号级权限未上报。
+ * 模型列的悬停说明：渠道模型总数 / 启用数，另附账号可用清单和逐条模型启停。
  */
-function modelsTitle(account) {
-    if (!account.modelsKnown) {
-        const models = providerModels.value.get(account.provider) ?? [];
-        if (models.length === 0) {
-            return '网关没有上报该账号的模型权限，也没有该渠道的模型目录';
-        }
-        const enabled = models.filter(model => model.enabled).length;
-        const names = models.map(model => model.name || model.id).join('\n');
-        return `该渠道 ${models.length} 个模型（启用 ${enabled} / 停用 ${models.length - enabled}）\n`
-            + '账号级模型权限网关未上报（插件没有模型目录能力），这个数字是渠道模型数，不代表该账号全部可用\n\n'
-            + names;
+function modelsTitle(account, group) {
+    const counts = group?.modelCounts;
+    const models = providerModels.value.get(account.provider) ?? [];
+    const lines = [];
+    if (counts?.loaded && counts.total) {
+        lines.push(`该渠道 ${counts.total} 个模型，启用 ${counts.enabled} 个，停用 ${counts.disabled} 个`);
+    } else {
+        lines.push('模型目录尚未同步，取不到该渠道的模型数');
     }
-    const usable = (account.models || []).join('\n');
-    return usable ? `可用模型（${(account.models || []).length}）：\n${usable}` : '该账号当前没有可用模型';
+    if (account.modelsKnown) {
+        const usable = (account.models || []).join('\n');
+        lines.push(usable
+            ? `该账号可用模型（${(account.models || []).length}）：\n${usable}`
+            : '该账号当前没有可用模型');
+    } else {
+        lines.push('网关没有上报该账号的模型权限（插件没有模型目录能力）');
+    }
+    if (models.length > 0) {
+        lines.push(models.map(model => `${model.enabled ? '✓' : '✗'} ${model.name || model.id}`).join('\n'));
+    }
+    return lines.join('\n\n');
 }
 
 /**
@@ -464,14 +466,14 @@ function openDetail(account) {
 }
 
 /**
- * 详情弹层的渠道模型清单：账号权限未上报时，列出该渠道模型目录里的模型名；
- * 已知权限的账号不列（「可用模型」那一行已经给了数字与悬停明细）。
+ * 详情弹层的渠道模型清单：每行「✓/✗ 名称」，与模型列的「启用 / 总数」同源。
  */
 function detailModelNames(account) {
-    if (!account || account.modelsKnown) {
+    if (!account) {
         return [];
     }
-    return (providerModels.value.get(account.provider) ?? []).map(model => model.name || model.id);
+    return (providerModels.value.get(account.provider) ?? [])
+        .map(model => `${model.enabled ? '✓' : '✗'} ${model.name || model.id}`);
 }
 
 function detailRows(account) {
@@ -479,9 +481,10 @@ function detailRows(account) {
         return [];
     }
     const channelModels = providerModels.value.get(account.provider) ?? [];
-    const modelText = !account.modelsKnown
-        ? (channelModels.length > 0 ? `${channelModels.length} 个模型（账号权限未上报）` : '—')
-        : `${(account.models || []).length} / ${(account.permissionModels || []).length}`;
+    const enabledModels = channelModels.filter(model => model.enabled).length;
+    const modelText = channelModels.length > 0
+        ? `${enabledModels} / ${channelModels.length}（启用 / 总数）`
+        : '— / —';
     return [
         { label: '账号 ID', value: account.id },
         { label: '提供商', value: `${account.providerLabel || account.provider}（${account.provider}）` },
@@ -662,7 +665,7 @@ function detailRows(account) {
                                         <i class="chip-dot"></i>{{ limitMeta(account).text }}
                                     </span>
                                 </td>
-                                <td class="cell-models" :title="modelsTitle(account)">{{ modelsText(account) }}</td>
+                                <td class="cell-models" :title="modelsTitle(account, group)">{{ modelsText(account, group) }}</td>
                                 <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                                 <td class="cell-usage">
                                     <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
