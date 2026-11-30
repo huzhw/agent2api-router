@@ -432,7 +432,6 @@ const addProviders = computed(() => {
         list.push({
             id: provider.id,
             label: provider.label ?? provider.id,
-            total: models.length,
             inPool,
             available: models.length - inPool,
             accounts: accountsByProvider.value[provider.id] ?? 0
@@ -480,9 +479,11 @@ const addProviderLabel = computed(() => {
     return provider?.label ?? addProvider.value ?? '';
 });
 
-const addSelectedModel = computed(() => (
-    addModels.value.find(model => model.id === addModel.value) ?? null
-));
+/** 已选模型取自完整目录（不受第二步搜索过滤影响），避免选完再搜时提示丢失。 */
+const addSelectedModel = computed(() => {
+    const provider = catalogProviders.value.find(item => item.id === addProvider.value);
+    return (provider?.models ?? []).find(model => model.id === addModel.value) ?? null;
+});
 
 async function doAdd() {
     if (!addProvider.value || !addModel.value) {
@@ -702,8 +703,8 @@ onMounted(() => {
                         <span class="add-step-no">2</span>
                         <span>选模型</span>
                     </div>
-                    <span v-if="addStep === 2 && addProvider" class="add-step-picked" :title="addProvider">
-                        {{ addProviderLabel }}
+                    <span v-if="addStep === 2 && addProvider" class="add-step-picked" :title="addProviderLabel">
+                        {{ addProviderLabel }}<template v-if="addSelectedModel"> · {{ addSelectedModel.id }}</template>
                     </span>
                 </div>
 
@@ -789,7 +790,6 @@ onMounted(() => {
                 <div class="add-modal-foot">
                     <span class="add-modal-hint">
                         默认挂上这个渠道的全部可用账号；添加后自动补建单账号通道，马上就能被调度用上。
-                        当前选中：<b v-if="addSelectedModel">{{ addSelectedModel.id }}</b><span v-else class="muted-text">未选</span>
                     </span>
                     <div class="add-modal-actions">
                         <button v-if="addStep === 2" class="btn small" :disabled="acting" @click="addStep = 1">上一步</button>

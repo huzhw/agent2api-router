@@ -1722,7 +1722,7 @@ tr:last-child td {
 
 .add-step-picked {
     margin-left: auto;
-    max-width: 260px;
+    max-width: 340px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1905,11 +1905,6 @@ tr:last-child td {
     color: var(--muted);
     font-size: 11px;
     line-height: 1.5;
-}
-
-.add-modal-hint b {
-    color: var(--text);
-    font-weight: 600;
 }
 
 .add-modal-actions {
