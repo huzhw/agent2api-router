@@ -13,6 +13,7 @@ import PolicyModels from './views/PolicyModels.vue';
 import Rules from './views/Rules.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
+import Tasks from './views/Tasks.vue';
 import Settings from './views/Settings.vue';
 import { fetchConfig, fetchState } from './api.js';
 import { fmtClock } from './format.js';
@@ -58,6 +59,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'groups', label: '通道对账', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' },
             { id: 'pools', label: '模型池成员', icon: 'server', hint: '各模型池都有谁、还能加谁' },
+            { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' },
             { id: 'settings', label: '服务设置', icon: 'settings', hint: '配置来源 · 数据库状态 · 网关地址' }
         ]
     }
@@ -75,6 +77,7 @@ const VIEWS = {
     rules: Rules,
     groups: Groups,
     pools: Pools,
+    tasks: Tasks,
     settings: Settings
 };
 
@@ -90,6 +93,7 @@ const VIEW_META = {
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     groups: { title: '通道对账', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
+    tasks: { title: '定时任务', subtitle: '后台各同步任务的运行情况 · 失败写数据库留底' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 

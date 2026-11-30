@@ -82,6 +82,10 @@ const ICONS = {
         '<circle cx="9" cy="6.4" r="2"/>',
         '<circle cx="15.6" cy="12" r="2"/>',
         '<circle cx="7.6" cy="17.6" r="2"/>'
+    ],
+    clock: [
+        '<circle cx="12" cy="12" r="8.6"/>',
+        '<polyline points="12 7.2 12 12 15.2 14.1"/>'
     ]
 };
 
