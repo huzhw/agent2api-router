@@ -5,8 +5,12 @@ import { createBalanceReader } from './balanceReader.js';
 /**
  * 账号与渠道注册表（第一层）。
  *
- * 职责：定时从网关拉账号清单与渠道目录，归一化为前端可直接消费的结构；
- * 用指纹对比记录变化。只读，不保存任何凭证。
+ * 职责：定时从网关拉账号清单、渠道目录、余额快照、连接数与账号索引，
+ * 归一化为前端可直接消费的结构；用指纹对比记录变化。只读，不保存任何凭证。
+ *
+ * 余额口径：优先网关的余额快照（/api/accounts/usage/snapshot，只读记录、
+ * 不触发上游查询）；没有快照记录的账号再退回网关 sorting.balances 或只读库记录，
+ * 页面据此显示「可用 X / 未查询 / —」，绝不拿 0 冒充未知。
  */
 export function createRegistry(config) {
     const client = createGatewayClient(config);
@@ -16,10 +20,24 @@ export function createRegistry(config) {
     let lastFingerprint = '';
     let knownIds = new Set();
     let lastLoggedError = '';
+    let lastUsageLoggedError = '';
+    let lastConnLoggedError = '';
+    let lastIconsLoggedError = '';
     let enabledModelSet = new Map();
     let modelCatalogLoaded = false;
     let lastModelFingerprint = '';
     let providerOrderCache = new Map();
+
+    /** 账号基础数据（不含余额 / 连接数，这两份独立同步、统一组装） */
+    let baseAccounts = [];
+    /** accountId → 余额快照视图 */
+    let usageById = new Map();
+    /** accountId → 连接数 */
+    let connectionsById = new Map();
+    /** provider → 网关排序规则（credit / balance / added） */
+    let sortRules = {};
+    /** 自定义渠道 id → 预置图标键（网关不给它们图标，界面上按这个键找本地图） */
+    let presetMap = new Map();
 
     const state = {
         gatewayOk: false,
@@ -28,14 +46,43 @@ export function createRegistry(config) {
         lastChangedAt: 0,
         accounts: [],
         channels: [],
-        summary: { channels: 0, accounts: 0, enabled: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
+        summary: {
+            channels: 0,
+            accounts: 0,
+            enabled: 0,
+            enabledState: 0,
+            disabledState: 0,
+            ok: 0,
+            limited: 0,
+            limitNormal: 0,
+            relogin: 0,
+            expired: 0,
+            disabled: 0
+        },
         modelCatalog: { providers: [], counts: { total: 0, enabled: 0, disabled: 0 }, lastSyncAt: 0 },
+        providerIcons: {},
+        /** 自定义渠道 → 预置图标键（页面按它到本地 /provider-icons/ 找图） */
+        providerPresets: {},
+        accountFeatures: {},
+        usageAt: 0,
+        connectionsAt: 0,
         recentChanges: []
     };
 
     function numeric(value) {
         const result = Number(value);
         return Number.isFinite(result) ? result : 0;
+    }
+
+    /**
+     * 数值字段 → number 或 null（缺失一律当「不知道」，不能落成 0）。
+     */
+    function numericOrNull(value) {
+        if (value === null || value === undefined || value === '') {
+            return null;
+        }
+        const result = Number(value);
+        return Number.isFinite(result) ? result : null;
     }
 
     /**
@@ -165,6 +212,136 @@ export function createRegistry(config) {
     }
 
     /**
+     * 余额快照里的展示单位：优先带数值的额度来源，其次任意非百分比单位。
+     */
+    function usageUnitOf(usage) {
+        const sources = Array.isArray(usage?.quotaSources) ? usage.quotaSources : [];
+        for (const source of sources) {
+            if (source && typeof source.unit === 'string' && source.unit && source.unit !== '%'
+                && source.remaining !== null && source.remaining !== undefined) {
+                return source.unit;
+            }
+        }
+        for (const source of sources) {
+            if (source && typeof source.unit === 'string' && source.unit && source.unit !== '%') {
+                return source.unit;
+            }
+        }
+        const credits = Array.isArray(usage?.credits) ? usage.credits : [];
+        for (const credit of credits) {
+            if (credit && typeof credit.unit === 'string' && credit.unit) {
+                return credit.unit;
+            }
+        }
+        return '积分';
+    }
+
+    /**
+     * 同单位多份读数里取「余额最大」的一份用于展示；一份都没有时返回空读数。
+     */
+    function pickLargest(map) {
+        let best = { unit: '', sum: null, count: 0 };
+        for (const [unit, value] of map) {
+            if (best.sum === null || value.sum > best.sum) {
+                best = { unit, sum: Number(value.sum.toFixed(2)), count: value.count };
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 积分包到期汇总：返回「今天到期」与「7 天内到期」两份读数（同单位求和）。
+     * 单位缺失的积分包按账号主单位兜底（网关界面同样按「积分」呈现）。
+     */
+    function creditExpirySums(credits, fallbackUnit, now) {
+        const tomorrow = new Date(now);
+        tomorrow.setHours(24, 0, 0, 0);
+        const sevenDays = now + 7 * 86400000;
+        const sums = new Map();
+        const todaySums = new Map();
+        for (const credit of credits) {
+            if (!credit || credit.remain === null || credit.remain <= 0) {
+                continue;
+            }
+            const expireAt = credit.expireAt;
+            if (expireAt === null || !Number.isFinite(expireAt) || expireAt <= now || expireAt > sevenDays) {
+                continue;
+            }
+            const unit = credit.unit || fallbackUnit;
+            if (!unit || unit === '%') {
+                continue;
+            }
+            const entry = sums.get(unit) ?? { sum: 0, count: 0 };
+            entry.sum += credit.remain;
+            entry.count += 1;
+            sums.set(unit, entry);
+            if (expireAt < tomorrow.getTime()) {
+                const today = todaySums.get(unit) ?? { sum: 0, count: 0 };
+                today.sum += credit.remain;
+                today.count += 1;
+                todaySums.set(unit, today);
+            }
+        }
+        return {
+            soonExpiring: pickLargest(sums),
+            todayExpiring: pickLargest(todaySums)
+        };
+    }
+
+    /**
+     * 网关余额快照 → 页面可直接渲染的账号余额视图。
+     * 失败记录保留（error），页面显示「查询失败」而不是 0。
+     */
+    function buildUsageView(result) {
+        if (!result || typeof result !== 'object' || !result.id) {
+            return null;
+        }
+        if (result.error) {
+            return {
+                error: String(result.error),
+                at: numeric(result.at),
+                stale: result.stale === true
+            };
+        }
+        const raw = result.usage;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return null;
+        }
+        const unit = usageUnitOf(raw);
+        const credits = [];
+        for (const credit of Array.isArray(raw.credits) ? raw.credits : []) {
+            if (!credit || typeof credit !== 'object') {
+                continue;
+            }
+            const creditUnit = typeof credit.unit === 'string' && credit.unit
+                ? credit.unit
+                : (unit === '积分' || unit === 'credits' ? unit : '');
+            credits.push({
+                name: typeof credit.name === 'string' ? credit.name : '',
+                remain: numericOrNull(credit.remain),
+                total: numericOrNull(credit.total),
+                used: numericOrNull(credit.used),
+                unit: creditUnit,
+                expireAt: numericOrNull(credit.expireAt)
+            });
+        }
+        const now = Date.now();
+        const expiry = creditExpirySums(credits, unit, now);
+        return {
+            available: numericOrNull(raw.available),
+            unit,
+            unlimited: raw.unlimited === true,
+            credits,
+            soonExpiring: expiry.soonExpiring,
+            todayExpiring: expiry.todayExpiring,
+            error: null,
+            stale: result.stale === true,
+            at: numeric(result.at),
+            lastSuccessAt: numeric(result.lastSuccessAt)
+        };
+    }
+
+    /**
      * 账号可用模型：已知权限清单时取「清单 ∩ 渠道启用集」；
      * 未知（网关不限制）返回 null，页面显示「不限」。
      */
@@ -221,12 +398,22 @@ export function createRegistry(config) {
         } else if (raw?.listLimited === true) {
             limitedReason = 'gateway';
         }
+        const proxy = raw?.proxy && typeof raw.proxy === 'object'
+            ? {
+                label: typeof raw.proxy.label === 'string' ? raw.proxy.label : '',
+                source: String(raw.proxy.source ?? ''),
+                error: raw.proxy.error ? String(raw.proxy.error) : ''
+            }
+            : null;
         return {
             id,
             shortId: id.length > 8 ? id.slice(-8) : id,
-            provider: String(raw?.provider ?? ''),
-            providerLabel: labelMap.get(raw?.provider) ?? String(raw?.provider ?? ''),
+            provider,
+            providerLabel: labelMap.get(provider) ?? String(raw?.provider ?? ''),
             name: raw?.displayName ?? raw?.name ?? raw?.uid ?? id,
+            uid: raw?.uid === null || raw?.uid === undefined ? '' : String(raw.uid),
+            userId: raw?.userId === null || raw?.userId === undefined ? '' : String(raw.userId),
+            source: typeof raw?.source === 'string' ? raw.source : '',
             priority: numeric(raw?.priority),
             enabled: raw?.enabled !== false,
             hasCredentials: raw?.hasCredentials === true,
@@ -237,11 +424,13 @@ export function createRegistry(config) {
             limited,
             limitedReason,
             balance,
+            proxy,
             modelsKnown,
-            models: computeAccountModels(provider, modelsKnown, permissionModels),
             permissionModels,
             maxConcurrent: numeric(raw?.maxConcurrent),
             checkedInToday: raw?.checkedInToday === true,
+            checkedInAt: numeric(raw?.checkinAt),
+            streakDays: numeric(raw?.streakDays),
             addedAt: numeric(raw?.addedAt),
             updatedAt: numeric(raw?.updatedAt)
         };
@@ -272,8 +461,11 @@ export function createRegistry(config) {
             channels: 0,
             accounts: accounts.length,
             enabled: 0,
+            enabledState: 0,
+            disabledState: 0,
             ok: 0,
             limited: 0,
+            limitNormal: 0,
             relogin: 0,
             expired: 0,
             disabled: 0
@@ -285,36 +477,173 @@ export function createRegistry(config) {
             if (category !== 'disabled') {
                 summary.enabled += 1;
             }
+            if (account.enabled) {
+                summary.enabledState += 1;
+            } else {
+                summary.disabledState += 1;
+            }
             summary[category] += 1;
         }
         summary.channels = providers.size;
+        summary.limitNormal = accounts.length - summary.limited;
         return summary;
     }
 
     /**
-     * 按渠道分组：渠道 = provider，组内账号按优先级排序。
+     * 排序规则 → 一句人话（分组带上的标记）。规则来自网关 sorting.rules。
+     */
+    function sortRuleText(rules) {
+        const active = (Array.isArray(rules) ? rules : []).find(rule => rule && rule.on === true);
+        if (!active) {
+            return '';
+        }
+        if (active.key === 'credit') {
+            return active.dir === 'soon' ? '到期 近→远' : '到期 远→近';
+        }
+        if (active.key === 'balance') {
+            return active.dir === 'high' ? '余额 高→低' : '余额 低→高';
+        }
+        if (active.key === 'added') {
+            return active.dir === 'new' ? '新号 前→后' : '新号 后→前';
+        }
+        return '';
+    }
+
+    /**
+     * 分组余额合计：只累加同单位（以组内最多的单位为口径），
+     * 其它单位计入「未计入」提示，绝不混加。
+     */
+    function aggregateBalance(accounts) {
+        const unitCounts = new Map();
+        for (const account of accounts) {
+            const usage = account.usage;
+            if (!usage || usage.error) {
+                continue;
+            }
+            if (typeof usage.available === 'number' && usage.unit) {
+                unitCounts.set(usage.unit, (unitCounts.get(usage.unit) ?? 0) + 1);
+            }
+        }
+        let unit = '';
+        let best = 0;
+        for (const [candidate, count] of unitCounts) {
+            if (count > best || (count === best && candidate === '积分')) {
+                unit = candidate;
+                best = count;
+            }
+        }
+        const result = {
+            sum: null,
+            unit,
+            counted: 0,
+            total: accounts.length,
+            unlimited: 0,
+            soonSum: null,
+            soonCount: 0,
+            todaySum: null,
+            todayCount: 0
+        };
+        let sum = 0;
+        let soonSum = 0;
+        let todaySum = 0;
+        for (const account of accounts) {
+            const usage = account.usage;
+            if (!usage || usage.error) {
+                continue;
+            }
+            if (usage.unlimited === true) {
+                result.unlimited += 1;
+                continue;
+            }
+            if (!unit || usage.unit !== unit) {
+                continue;
+            }
+            if (typeof usage.available === 'number') {
+                sum += usage.available;
+                result.counted += 1;
+            }
+            if (usage.soonExpiring && usage.soonExpiring.unit === unit && typeof usage.soonExpiring.sum === 'number') {
+                soonSum += usage.soonExpiring.sum;
+                result.soonCount += usage.soonExpiring.count;
+            }
+            if (usage.todayExpiring && usage.todayExpiring.unit === unit && typeof usage.todayExpiring.sum === 'number') {
+                todaySum += usage.todayExpiring.sum;
+                result.todayCount += usage.todayExpiring.count;
+            }
+        }
+        if (result.counted > 0) {
+            result.sum = Number(sum.toFixed(2));
+        }
+        if (result.soonCount > 0) {
+            result.soonSum = Number(soonSum.toFixed(2));
+        }
+        if (result.todayCount > 0) {
+            result.todaySum = Number(todaySum.toFixed(2));
+        }
+        return result;
+    }
+
+    /**
+     * 按渠道分组：渠道 = provider，组内账号按网关官方顺序排序。
+     * 分组带读数：顺位、账号统计、余额合计、即将过期、排序规则。
      */
     function buildChannels(accounts) {
         const now = Date.now();
         const map = new Map();
         for (const account of accounts) {
             if (!map.has(account.provider)) {
+                const rank = providerOrderCache.get(account.provider);
                 map.set(account.provider, {
                     id: account.provider,
-                    label: labelMap.get(account.provider) ?? account.provider,
+                    label: labelMap.get(account.provider) ?? account.providerLabel ?? account.provider,
+                    rank: rank === undefined ? 0 : rank + 1,
                     accounts: [],
-                    counts: { total: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
+                    counts: {
+                        total: 0,
+                        enabledState: 0,
+                        disabledState: 0,
+                        ok: 0,
+                        limited: 0,
+                        relogin: 0,
+                        expired: 0,
+                        disabled: 0
+                    },
+                    balance: null,
+                    sortRule: sortRuleText(sortRules[account.provider]),
                     modelCounts: channelModelCounts(account.provider)
                 });
             }
             const channel = map.get(account.provider);
-            channel.accounts.push(account);
+            channel.accounts.push({ ...account, rank: channel.accounts.length + 1 });
             const category = categorize(account, now);
             channel.counts.total += 1;
             channel.counts[category] += 1;
+            if (account.enabled) {
+                channel.counts.enabledState += 1;
+            } else {
+                channel.counts.disabledState += 1;
+            }
         }
-        const channels = [...map.values()];
-        return channels;
+        for (const channel of map.values()) {
+            channel.balance = aggregateBalance(channel.accounts);
+        }
+        return [...map.values()];
+    }
+
+    /**
+     * 统一组装：基础账号 + 余额快照 + 连接数 + 模型视图 → 页面状态。
+     * 账号 / 余额 / 连接数 / 模型任何一路刷新后都走这里，保证四份读数同源同时刻。
+     */
+    function rebuild() {
+        const accounts = baseAccounts.map(account => ({
+            ...account,
+            models: computeAccountModels(account.provider, account.modelsKnown, account.permissionModels),
+            usage: usageById.get(account.id) ?? null,
+            connections: connectionsById.get(account.id) ?? 0
+        }));
+        state.accounts = accounts;
+        state.channels = buildChannels(accounts);
+        state.summary = summarizeAccounts(accounts);
     }
 
     /**
@@ -351,13 +680,7 @@ export function createRegistry(config) {
             const usageMap = balanceReader.snapshot();
             const { providerRank, accountRank } = buildRanks(sorting);
             providerOrderCache = providerRank;
-            // 账号同步拿到官方渠道顺序后，立即重排已有的模型目录（不用等下一轮模型同步）
-            if (state.modelCatalog.providers.length > 0) {
-                state.modelCatalog = {
-                    ...state.modelCatalog,
-                    providers: sortModelProviders(state.modelCatalog.providers)
-                };
-            }
+            sortRules = sorting?.rules && typeof sorting.rules === 'object' ? sorting.rules : {};
             const accounts = rawAccounts
                 .map(raw => normalizeAccount(raw, usageMap.get(String(raw?.id ?? '')), sorting))
                 .sort((left, right) => compareByGatewayOrder(left, right, providerRank, accountRank));
@@ -372,13 +695,12 @@ export function createRegistry(config) {
                 account.maxConcurrent,
                 account.priority
             ]));
-            state.accounts = accounts;
-            state.channels = buildChannels(accounts);
-            state.summary = summarizeAccounts(accounts);
+            baseAccounts = accounts;
             state.gatewayOk = true;
             state.lastError = null;
             state.lastSyncAt = Date.now();
             lastLoggedError = '';
+            rebuild();
             if (fingerprint !== lastFingerprint) {
                 pushChange(describeDiff(accounts));
                 lastFingerprint = fingerprint;
@@ -390,6 +712,87 @@ export function createRegistry(config) {
             if (error.message !== lastLoggedError) {
                 logLine('sync', `账号同步失败：${error.message}`);
                 lastLoggedError = error.message;
+            }
+        }
+    }
+
+    /**
+     * 余额快照同步（只读记录，不触发上游查询）。
+     * 失败保留上一份读数，页面继续显示上次结果的时间。
+     */
+    async function syncUsage() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const { results, at } = await client.usageSnapshot();
+            const next = new Map();
+            for (const result of results) {
+                const id = String(result?.id ?? '');
+                if (!id) {
+                    continue;
+                }
+                const view = buildUsageView(result);
+                if (view) {
+                    next.set(id, view);
+                }
+            }
+            usageById = next;
+            state.usageAt = at || Date.now();
+            lastUsageLoggedError = '';
+            rebuild();
+        } catch (error) {
+            if (error.message !== lastUsageLoggedError) {
+                logLine('usage', `余额快照读取失败：${error.message}`);
+                lastUsageLoggedError = error.message;
+            }
+        }
+    }
+
+    /**
+     * 连接数同步：网关没有在飞请求时返回空对象，页面据此留空（不显示 0）。
+     */
+    async function syncConnections() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const counts = await client.connections();
+            const next = new Map();
+            for (const [id, value] of Object.entries(counts)) {
+                const count = numeric(value);
+                if (count > 0) {
+                    next.set(String(id), count);
+                }
+            }
+            connectionsById = next;
+            state.connectionsAt = Date.now();
+            lastConnLoggedError = '';
+            rebuild();
+        } catch (error) {
+            if (error.message !== lastConnLoggedError) {
+                logLine('conn', `连接数读取失败：${error.message}`);
+                lastConnLoggedError = error.message;
+            }
+        }
+    }
+
+    /**
+     * 账号索引同步：提供商图标与账号能力位（图标约 700KB，低频拉取）。
+     */
+    async function syncIcons() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const { providerIcons, accountFeatures } = await client.accountsIndex();
+            state.providerIcons = providerIcons;
+            state.accountFeatures = accountFeatures;
+            // 自定义渠道：网关没有图标，用预置键映射到本地图标（页面侧拼 /provider-icons/<键>.png）
+            const presets = {};
+            for (const [provider, presetKey] of presetMap) {
+                presets[provider] = presetKey;
+            }
+            state.providerPresets = presets;
+            lastIconsLoggedError = '';
+        } catch (error) {
+            if (error.message !== lastIconsLoggedError) {
+                logLine('icons', `账号索引（图标 / 能力位）读取失败：${error.message}`);
+                lastIconsLoggedError = error.message;
             }
         }
     }
@@ -506,11 +909,7 @@ export function createRegistry(config) {
                 lastModelFingerprint = fingerprint;
             }
             // 账号模型视图依赖启用集，模型刷新后立即重算
-            state.accounts = state.accounts.map(account => ({
-                ...account,
-                models: computeAccountModels(account.provider, account.modelsKnown, account.permissionModels)
-            }));
-            state.channels = buildChannels(state.accounts);
+            rebuild();
         } catch (error) {
             logLine('models', `模型目录同步失败：${error.message}`);
         }
@@ -528,6 +927,25 @@ export function createRegistry(config) {
                     }
                 }
             }
+            // 自定义渠道不在插件目录里，单独拉一份名字补进同一张标签表
+            try {
+                const customProviders = await client.customProviders();
+                const nextPreset = new Map();
+                for (const provider of customProviders) {
+                    if (!provider?.id) {
+                        continue;
+                    }
+                    if (provider.name) {
+                        nextMap.set(provider.id, String(provider.name));
+                    }
+                    if (typeof provider.presetKey === 'string' && provider.presetKey) {
+                        nextPreset.set(provider.id, provider.presetKey);
+                    }
+                }
+                presetMap = nextPreset;
+            } catch {
+                // 自定义渠道读失败不影响插件目录：沿用上一次的标签
+            }
             labelMap = nextMap;
             if (state.modelCatalog.providers.length > 0) {
                 state.modelCatalog = {
@@ -538,36 +956,41 @@ export function createRegistry(config) {
                     }))
                 };
             }
-            const accounts = state.accounts.map(account => ({
-                ...account,
-                providerLabel: nextMap.get(account.provider) ?? account.provider
-            }));
-            state.accounts = accounts;
-            state.channels = buildChannels(accounts);
+            rebuild();
         } catch (error) {
             logLine('plugins', `渠道目录同步失败：${error.message}`);
         }
     }
 
     async function start() {
-        // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），最后补渠道显示名
+        // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），
+        // 最后补渠道显示名、图标、余额快照与连接数
         await syncAccounts();
         await syncModels();
         await syncPlugins();
+        syncIcons();
+        syncUsage();
+        syncConnections();
         setInterval(syncAccounts, config.sync.accountsIntervalSec * 1000);
+        setInterval(syncUsage, config.sync.usageIntervalSec * 1000);
+        setInterval(syncConnections, config.sync.connectionsIntervalSec * 1000);
+        setInterval(syncIcons, config.sync.iconsIntervalSec * 1000);
         setInterval(syncModels, config.sync.modelsIntervalSec * 1000);
         setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
     }
 
     /**
-     * 手动刷新：强制把账号、模型、渠道目录从网关重拉一遍再返回。
-     * 页面「刷新」按钮走这里；自动定时仍按各自间隔。
+     * 手动刷新：强制把账号、模型、渠道目录、余额快照、连接数、图标从网关重拉一遍再返回。
+     * 页面「同步」按钮走这里；自动定时仍按各自间隔。
      */
     async function forceRefresh() {
         await syncAccounts();
         await syncModels();
         await syncPlugins();
+        await syncIcons();
+        await syncUsage();
+        await syncConnections();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, forceRefresh };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncUsage, syncConnections, syncIcons, forceRefresh };
 }

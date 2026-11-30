@@ -36,8 +36,8 @@ app.get('/healthz', async () => ({
 }));
 
 /**
- * 页面主数据：一次返回网关状态、同步信息、汇总、渠道与账号。
- * 前端每 5 秒轮询此接口。
+ * 页面主数据：一次返回网关状态、同步信息、汇总、渠道与账号（含余额与连接数读数）。
+ * 前端按页面各自节奏轮询此接口。
  */
 app.get('/api/router/state', async () => ({
     gateway: {
@@ -48,13 +48,29 @@ app.get('/api/router/state', async () => ({
     sync: {
         lastSyncAt: registry.state.lastSyncAt,
         lastChangedAt: registry.state.lastChangedAt,
-        intervalSec: config.sync.accountsIntervalSec
+        intervalSec: config.sync.accountsIntervalSec,
+        usageAt: registry.state.usageAt,
+        connectionsAt: registry.state.connectionsAt
     },
     summary: registry.state.summary,
     models: registry.state.modelCatalog.counts,
     channels: registry.state.channels,
     recentChanges: registry.state.recentChanges
 }));
+
+/**
+ * 提供商图标（base64 data URL，约 700KB）：低频拉取、单独下发，
+ * 不随 15 秒的状态轮询搬运。页面拉一次即可，失败回落首字母头像。
+ * `presets` 是「自定义渠道 → 预置图标键」的映射（网关不给自定义渠道图标，
+ * 界面按这个键到本地 /provider-icons/<键>.png 找图）。
+ */
+app.get('/api/router/provider-icons', async (request, reply) => {
+    reply.header('Cache-Control', 'public, max-age=1800');
+    return {
+        icons: registry.state.providerIcons,
+        presets: registry.state.providerPresets
+    };
+});
 
 app.get('/api/router/channels', async () => ({
     channels: registry.state.channels

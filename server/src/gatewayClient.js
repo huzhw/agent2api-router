@@ -1,7 +1,7 @@
 /**
  * 网关只读客户端（第一层）。
  *
- * 只调用 GET 接口：账号清单、渠道目录。
+ * 只调用 GET 接口：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）。
  * 红线：不写 agent2api.db、不改网关配置、不保存任何账号凭证。
  */
 export function createGatewayClient(config) {
@@ -40,6 +40,61 @@ export function createGatewayClient(config) {
                 accounts: Array.isArray(data.accounts) ? data.accounts : [],
                 sorting: data.sorting && typeof data.sorting === 'object' ? data.sorting : null
             };
+        },
+        /**
+         * 拉余额快照（GET /api/accounts/usage/snapshot）。
+         * 只读网关已经落好的查询记录，**不会触发任何上游查询**；
+         * 从没查过余额的账号在这里就没有记录，页面显示「未查询」。
+         */
+        async usageSnapshot() {
+            const payload = await getJson('/api/accounts/usage/snapshot');
+            const data = payload?.data ?? {};
+            return {
+                results: Array.isArray(data.results) ? data.results : [],
+                at: Number(data.at ?? 0),
+                limiterStates: data.limiterStates && typeof data.limiterStates === 'object' ? data.limiterStates : {},
+                tokenUsage: data.tokenUsage && typeof data.tokenUsage === 'object' ? data.tokenUsage : {}
+            };
+        },
+        /** 拉各账号此刻的活跃连接数（GET /api/accounts/connections）。 */
+        async connections() {
+            const payload = await getJson('/api/accounts/connections');
+            const counts = payload?.data?.counts;
+            if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
+                return {};
+            }
+            return counts;
+        },
+        /**
+         * 拉账号索引视图（GET /api/accounts?view=index）：只取提供商图标与账号能力位。
+         * 图标有两种写法：base64 data URL，或网关静态路径 `/plugins/script-icons/<sha>.svg`。
+         * 相对路径在这里就补成网关绝对地址 —— 页面跑在 18796，不补会请求到自己身上 404。
+         */
+        async accountsIndex() {
+            const payload = await getJson('/api/accounts?view=index');
+            const data = payload?.data ?? {};
+            const rawIcons = data.providerIcons && typeof data.providerIcons === 'object' ? data.providerIcons : {};
+            const providerIcons = {};
+            for (const [provider, value] of Object.entries(rawIcons)) {
+                if (typeof value !== 'string' || !value) {
+                    continue;
+                }
+                if (value.startsWith('data:')) {
+                    providerIcons[provider] = value;
+                } else if (value.startsWith('/')) {
+                    providerIcons[provider] = `${baseUrl}${value}`;
+                }
+            }
+            return {
+                providerIcons,
+                accountFeatures: data.accountFeatures && typeof data.accountFeatures === 'object' ? data.accountFeatures : {}
+            };
+        },
+        /** 拉自定义渠道记录（取 name 做显示名；插件目录里没有它们）。 */
+        async customProviders() {
+            const payload = await getJson('/api/custom-providers');
+            const list = payload?.data?.providers;
+            return Array.isArray(list) ? list : [];
         },
         /** 拉渠道目录（取 providerDocs[].providers[] 的 id/label 做显示名）。 */
         async plugins() {

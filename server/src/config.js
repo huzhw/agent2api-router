@@ -32,6 +32,9 @@ const DEFAULTS = {
     },
     sync: {
         accountsIntervalSec: 15,
+        usageIntervalSec: 60,
+        connectionsIntervalSec: 15,
+        iconsIntervalSec: 1800,
         modelsIntervalSec: 10800,
         pluginsIntervalSec: 300,
         requestTimeoutMs: 15000
