@@ -1,12 +1,30 @@
 /**
  * 后端状态接口薄封装：只读，不缓存（每次拿最新快照）。
+ * 公共帮手 requestJson 统一「判状态码 + 取后端错话」，各接口函数只写路径与方法。
+ * 展示口径的格式化函数在 format.js，这里不再放 fmtClock。
+ */
+
+/**
+ * 统一请求帮手：非 2xx 抛错；错话优先取 Fastify 的 message（网关原话），
+ * 再取后端手工回的 error（配置接口），都没有报 HTTP 状态码。
+ * 成功返回解析好的 JSON；JSON 解析失败按空对象处理。
+ */
+async function requestJson(url, options = {}) {
+    const response = await fetch(url, { cache: 'no-store', ...options });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+    }
+    return payload;
+}
+
+/**
+ * 后端状态快照：网关可达性、账号汇总、渠道列表、最近变化。
  */
 export async function fetchState() {
-    const response = await fetch('/api/router/state', { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson('/api/router/state');
 }
 
 /**
@@ -36,62 +54,36 @@ export function emptyState() {
 }
 
 /**
- * 时间戳转 hh:mm:ss（页面「更新于」展示用）。
- */
-export function fmtClock(ts) {
-    if (!ts) {
-        return '—';
-    }
-    return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
-}
-
-/**
  * 手动刷新：让后端强制回网关重拉账号 / 模型 / 渠道目录。
  * 页面「刷新」按钮先调这里，再拉各自的数据接口。
  */
 export async function forceRefresh() {
-    const response = await fetch('/api/router/refresh', {
+    return requestJson('/api/router/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}'
     });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
 }
 
 /**
  * 模型目录（按渠道分组的模型清单，含启停状态）。
  */
 export async function fetchModels() {
-    const response = await fetch('/api/router/models', { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson('/api/router/models');
 }
 
 /**
- * 现在状态：各渠道正在用的号、在飞件数、换号锁、冷却表 + 路由参数。
+ * 实时状态：各渠道正在用的号、在飞件数、换号锁、冷却表 + 路由参数。
  */
 export async function fetchStatus() {
-    const response = await fetch('/api/router/status', { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson('/api/router/status');
 }
 
 /**
  * 最近的请求流水（内存环形，默认 50 条）。
  */
 export async function fetchRequests(limit = 50) {
-    const response = await fetch(`/api/router/requests?limit=${limit}`, { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson(`/api/router/requests?limit=${limit}`);
 }
 
 /**
@@ -99,11 +91,7 @@ export async function fetchRequests(limit = 50) {
  * PUT 写 MySQL 并立即生效，revision 对不上时后端返回 409。
  */
 export async function fetchConfig() {
-    const response = await fetch('/api/router/config', { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson('/api/router/config');
 }
 
 export async function saveConfig(routing, revision) {
@@ -111,33 +99,26 @@ export async function saveConfig(routing, revision) {
     if (revision !== undefined && revision !== null) {
         body.revision = revision;
     }
-    const response = await fetch('/api/router/config', {
+    return requestJson('/api/router/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
     });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        const error = new Error(payload.error || `HTTP ${response.status}`);
-        error.status = response.status;
-        throw error;
-    }
-    return payload;
 }
 
 /**
  * 池组成员管理：加 / 移出模型（写网关池组名单）。
  * 加模型自动补建它的单号组；移出自动清掉遗留组。
+ * HTTP 200 但 ok=false 也是业务失败（如「已经在池里」），同样抛错。
  */
 export async function updatePoolModel(payload) {
-    const response = await fetch('/api/router/pool/models', {
+    const json = await requestJson('/api/router/pool/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
     });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json.ok === false) {
-        throw new Error(json.message || json.error || `HTTP ${response.status}`);
+    if (json.ok === false) {
+        throw new Error(json.message || json.error || '网关拒绝了这个操作');
     }
     return json;
 }
@@ -147,11 +128,7 @@ export async function updatePoolModel(payload) {
  * 阶段 1 只读，不写网关。
  */
 export async function fetchGroupPlan() {
-    const response = await fetch('/api/router/groups/plan', { cache: 'no-store' });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response.json();
+    return requestJson('/api/router/groups/plan');
 }
 
 /**
@@ -160,11 +137,7 @@ export async function fetchGroupPlan() {
  */
 export async function fetchProviderIcons() {
     try {
-        const response = await fetch('/api/router/provider-icons', { cache: 'no-store' });
-        if (!response.ok) {
-            return { icons: {}, presets: {} };
-        }
-        const payload = await response.json();
+        const payload = await requestJson('/api/router/provider-icons');
         return {
             icons: payload?.icons && typeof payload.icons === 'object' ? payload.icons : {},
             presets: payload?.presets && typeof payload.presets === 'object' ? payload.presets : {}

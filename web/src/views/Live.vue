@@ -2,16 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchState, fetchStatus, fmtClock } from '../api.js';
+import { fetchStatus } from '../api.js';
+import { fmtClock, accountShort } from '../format.js';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
- * 现在状态页（大白话）：谁在干活 · 哪些号在歇着。
+ * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
  * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「请求流水」页。
+ * 渠道显示名与账号短 id 走公共帮手（useChannelMeta / format），本页不再各抄一份。
  */
 const REFRESH_MS = 5000;
 
 const channels = ref([]);
-const labels = ref({});
 const updatedAt = ref(0);
 const loading = ref(false);
 let timer = null;
@@ -29,27 +31,11 @@ async function pull() {
     }
 }
 
-/** 渠道全名只拉一次（label 很少变），不跟 5 秒轮询一起跑。 */
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        for (const channel of state.channels || []) {
-            next[channel.id] = channel.label;
-        }
-        labels.value = next;
-    } catch {
-        // 读不到就先显示 id
-    }
-}
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
 onMounted(() => {
     pull();
-    pullLabels();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 id
+    });
     ensureIcons();
     timer = setInterval(pull, REFRESH_MS);
 });
@@ -59,13 +45,6 @@ onBeforeUnmount(() => {
         clearInterval(timer);
     }
 });
-
-function shortId(accountId) {
-    const text = String(accountId ?? '');
-    const match = text.match(/-account-([0-9a-f]+)$/i);
-    const hash = match ? match[1] : text;
-    return hash.slice(0, 8) || '—';
-}
 
 /** 只显示「有动静」的渠道：有活跃号 / 在干 / 换号锁 / 冷却。 */
 const busyChannels = computed(() => (
@@ -101,7 +80,7 @@ function coolingText(channel) {
 
 function coolingTitle(channel) {
     return (channel.cooldowns ?? [])
-        .map(item => `${shortId(item.accountId)} 歇到 ${fmtClock(item.until)}`)
+        .map(item => `${accountShort(item.accountId)} 歇到 ${fmtClock(item.until)}`)
         .join('，');
 }
 </script>
@@ -186,7 +165,7 @@ function coolingTitle(channel) {
                                     </div>
                                 </td>
                                 <td class="plan-mono" :title="channel.activeAccountId || ''">
-                                    {{ shortId(channel.activeAccountId) }}
+                                    {{ accountShort(channel.activeAccountId) }}
                                 </td>
                                 <td>
                                     <span class="chip status" :class="channel.inFlight > 0 ? 'ok' : 'muted'">

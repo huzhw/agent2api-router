@@ -2,10 +2,10 @@
 import { computed, onMounted } from 'vue';
 import { NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fmtClock } from '../api.js';
+import { fmtClock } from '../format.js';
 
 /**
- * 调度参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
+ * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
  * 保存写 MySQL，立即生效；数据库不可用时页面顶部有降级提示。
  */
 const GROUPS = [

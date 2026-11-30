@@ -1,16 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
-import { fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { fetchGroupPlan, forceRefresh } from '../api.js';
+import { fmtClock, accountShort } from '../format.js';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
- * 模型池名单页（开发用）：8 个模型池的成员、可选账号与策略。
+ * 模型池成员页（开发用）：8 个模型池的成员、可选账号与策略。
  * 只读；数据来自 router 的对账计划，不写网关。
+ * 渠道显示名与账号短 id 走公共帮手（useChannelMeta / format）。
  */
 const REFRESH_MS = 60 * 1000;
 
 const pools = ref([]);
-const labels = ref({});
 const keyword = ref('');
 const loading = ref(false);
 const error = ref('');
@@ -22,20 +24,6 @@ async function pullFromRouter() {
     const payload = await fetchGroupPlan();
     pools.value = Array.isArray(payload.pools) ? payload.pools : [];
     updatedAt.value = Date.now();
-}
-
-/** 渠道显示名：读 state.channels 的 label；读不到回落到 provider id。 */
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        for (const channel of state.channels || []) {
-            next[channel.id] = channel.label;
-        }
-        labels.value = next;
-    } catch {
-        // 标签读不到不影响模型池数据
-    }
 }
 
 async function refreshLocal() {
@@ -56,7 +44,8 @@ async function syncNow() {
     try {
         await forceRefresh();
         await pullFromRouter();
-        await pullLabels();
+        // 同步后顺手刷新渠道名；失败不影响池数据
+        await ensureChannelMeta().catch(() => {});
     } catch (e) {
         error.value = e.message || String(e);
     } finally {
@@ -66,7 +55,9 @@ async function syncNow() {
 
 onMounted(() => {
     refreshLocal();
-    pullLabels();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 provider id
+    });
     timer = setInterval(refreshLocal, REFRESH_MS);
 });
 
@@ -75,18 +66,6 @@ onBeforeUnmount(() => {
         clearInterval(timer);
     }
 });
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
-/** 账号短 id：与单号组后缀同一口径（-account- 后哈希前 8 位）。 */
-function accountShort(accountId) {
-    const text = String(accountId ?? '');
-    const match = text.match(/-account-([0-9a-f]+)$/i);
-    const hash = match ? match[1] : text;
-    return hash.slice(0, 8) || '—';
-}
 
 const filteredPools = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
@@ -213,7 +192,7 @@ const stats = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">模型池 {{ pools.length }} 个 · 可选账号 {{ stats.accounts }} 条</span>
-                <span class="footer-note">只读 · 改模型池成员去「模型分档」页</span>
+                <span class="footer-note">只读 · 改模型池成员去「模型档位」页</span>
             </div>
         </section>
     </div>

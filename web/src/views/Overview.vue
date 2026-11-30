@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { emptyState, fetchState, forceRefresh } from '../api.js';
+import { fmtClock } from '../format.js';
 
 /**
  * 总览页：健康度环形图 + 关键数 + 渠道卡片（logo + 分段条）+ 最近变化。
@@ -183,7 +185,12 @@ const statCards = computed(() => {
 
                 <div class="section-title">渠道概览</div>
                 <div class="channel-grid">
-                    <div v-for="channel in state.channels" :key="channel.id" class="channel-card">
+                    <div
+                        v-for="channel in state.channels"
+                        :key="channel.id"
+                        class="channel-card"
+                        :style="providerTint(channel.id)"
+                    >
                         <div class="channel-head">
                             <div class="channel-head-left">
                                 <ProviderLogo :provider="channel.id" :label="channel.label" :size="28" :radius="8" />

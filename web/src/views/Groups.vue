@@ -3,11 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { providerTint } from '../providerTint.js';
+import { fetchGroupPlan, forceRefresh } from '../api.js';
+import { fmtClock, accountShort } from '../format.js';
+import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
- * 账号通道对账明细（开发用，平时不用看）：
- * 单号组对账计划 + 失效引用。池组名单在「池组名单」页，调度规则的大白话版在「选路规则」页。
+ * 通道对账页（开发用，平时不用看）：
+ * 单号组对账计划 + 失效引用。模型池成员在「模型池成员」页，路由规则的大白话版在「路由规则」页。
+ * 渠道显示名 / 顺位 / 账号短 id 都走公共帮手（useChannelMeta / format）。
  */
 const REFRESH_MS = 60 * 1000;
 
@@ -28,8 +32,6 @@ const EMPTY_PLAN = {
 };
 
 const plan = ref({ ...EMPTY_PLAN });
-const labels = ref({});
-const providerOrder = ref({});
 const keyword = ref('');
 const tab = ref('groups');
 const status = ref('all');
@@ -61,25 +63,6 @@ async function pullFromRouter() {
 }
 
 /**
- * 渠道显示名：读 state.channels 的 label；读不到回落到 provider id。
- */
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        const order = {};
-        (state.channels || []).forEach((channel, index) => {
-            next[channel.id] = channel.label;
-            order[channel.id] = index;
-        });
-        labels.value = next;
-        providerOrder.value = order;
-    } catch {
-        // 标签读不到不影响对账数据，页面回落到 provider id
-    }
-}
-
-/**
  * 刷新：只重读 router 本地计划（不访问网关）。
  */
 async function refreshLocal() {
@@ -103,7 +86,8 @@ async function syncNow() {
     try {
         await forceRefresh();
         await pullFromRouter();
-        await pullLabels();
+        // 同步后顺手刷新渠道名；失败不影响对账数据
+        await ensureChannelMeta().catch(() => {});
     } catch (e) {
         error.value = e.message || String(e);
     } finally {
@@ -113,7 +97,9 @@ async function syncNow() {
 
 onMounted(() => {
     refreshLocal();
-    pullLabels();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 provider id
+    });
     ensureIcons();
     timer = setInterval(refreshLocal, REFRESH_MS);
 });
@@ -123,29 +109,6 @@ onBeforeUnmount(() => {
         clearInterval(timer);
     }
 });
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
-/**
- * 渠道顺位：与账号页 / 模型目录页同一口径（网关官方 providerOrder）。
- * 不在状态表里的渠道排最后，再按 id 兜底。
- */
-function providerRank(provider) {
-    const rank = providerOrder.value[provider];
-    return Number.isInteger(rank) ? rank : Number.MAX_SAFE_INTEGER;
-}
-
-/**
- * 账号短 id：与单号组后缀同一口径（-account- 后哈希前 8 位）。
- */
-function accountShort(accountId) {
-    const text = String(accountId ?? '');
-    const match = text.match(/-account-([0-9a-f]+)$/i);
-    const hash = match ? match[1] : text;
-    return hash.slice(0, 8) || '—';
-}
 
 function statusText(value) {
     if (value === 'create') {
@@ -422,7 +385,8 @@ const detailJson = computed(() => (
                         <section
                             v-for="provider in groupsByProvider"
                             :key="provider.id"
-                            class="channel-section"
+                            class="channel-section channel-tinted"
+                            :style="providerTint(provider.id)"
                         >
                             <div class="channel-section-head">
                                 <div class="channel-head-left">

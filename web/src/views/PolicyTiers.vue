@@ -2,11 +2,12 @@
 import { computed, onMounted } from 'vue';
 import { NInput, NInputNumber } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fmtClock } from '../api.js';
+import { fmtTokens, fmtClock } from '../format.js';
 
 /**
- * 请求规格页：每次请求按「从小到大」挑第一条够用的规格。
+ * 规格档位页：每次请求按「从小到大」挑第一条够用的规格。
  * 支持增删、上下移动、改名称、上下文窗口/最大输出与适用场景；保存写数据库。
+ * token 格式化走公共帮手（format.js）。
  */
 const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refresh, reset, save } = useRoutingConfig({
     pick(current) {
@@ -25,20 +26,6 @@ const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refres
         return count;
     }
 });
-
-function fmtTokens(value) {
-    const num = Number(value);
-    if (!num) {
-        return '—';
-    }
-    if (num >= 1000000) {
-        return `${(num / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
-    }
-    if (num >= 1000) {
-        return `${Math.round(num / 1000)}K`;
-    }
-    return String(num);
-}
 
 const stats = computed(() => {
     const tiers = routing.value.tiers ?? [];

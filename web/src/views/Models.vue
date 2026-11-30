@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchModels, fmtClock, forceRefresh } from '../api.js';
+import { providerTint } from '../providerTint.js';
+import { fetchModels, forceRefresh } from '../api.js';
+import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 
 /**
@@ -11,6 +13,7 @@ import { costTitle, priceText, sourceLabel } from '../pricing.js';
  * 成本列第一行输入 / 输出单价、第二行计价来源，悬停看缓存与完整明细。
  * 版面与账号页同一套：一张卡片、工具栏在卡片内、整页滚动。
  * 本页刷新：每 3 小时自动拉一次（切页不重复请求），也可手动点刷新。
+ * token 用粗显示（fmtTokensCoarse），目录是浏览清单，整数更好扫读。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
 
@@ -114,19 +117,6 @@ function levelsTitle(model) {
     return levels.length > 0 ? `可用档位：${levels.join(' / ')}` : '上游未声明可用档位';
 }
 
-function fmtTokens(value) {
-    if (!value) {
-        return '—';
-    }
-    if (value >= 1000000) {
-        return `${Math.round(value / 1000000)}M`;
-    }
-    if (value >= 1000) {
-        return `${Math.round(value / 1000)}K`;
-    }
-    return String(value);
-}
-
 const filteredProviders = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     const result = [];
@@ -202,7 +192,8 @@ const catalogPricing = computed(() => catalog.value.pricing);
                 <section
                     v-for="provider in filteredProviders"
                     :key="provider.id"
-                    class="channel-section"
+                    class="channel-section channel-tinted"
+                    :style="providerTint(provider.id)"
                 >
                     <div class="channel-section-head">
                         <div class="channel-head-left">
@@ -263,8 +254,8 @@ const catalogPricing = computed(() => catalog.value.pricing);
                                         <i class="chip-dot"></i>{{ model.enabled ? '启用' : '停用' }}
                                     </span>
                                 </td>
-                                <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
-                                <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
+                                <td class="num">{{ fmtTokensCoarse(model.maxInputTokens) }}</td>
+                                <td class="num">{{ fmtTokensCoarse(model.maxOutputTokens) }}</td>
                                 <td class="cost-cell" :title="costTitle(model.pricing, catalogPricing)">
                                     <template v-if="model.pricing && model.pricing.priced">
                                         <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>

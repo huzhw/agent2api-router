@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { providerTint } from '../providerTint.js';
+import { emptyState, fetchState, forceRefresh } from '../api.js';
+import { fmtClock, fmtAmount, toMillis } from '../format.js';
 
 /**
- * 账号页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
+ * 账号明细页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
  *
  * 本页是只读快照：
  * - 启停开关、代理下拉、添加账号、查询余额、设置等写入口一律不出现；
@@ -14,6 +16,7 @@ import { emptyState, fetchState, fmtClock, forceRefresh } from '../api.js';
  * - 余额读网关已经落好的查询快照，从没查过的账号显示「未查询」，不拿 0 冒充。
  *
  * 本页独立刷新：每 15 秒自动拉一次，也可手动点刷新 / 同步。
+ * 时间 / 金额 / 到期归一走公共帮手（format.js），本页不再各抄一份。
  */
 const REFRESH_MS = 15000;
 
@@ -201,32 +204,9 @@ function toggleAllGroups() {
 /* ─── 显示口径 ─────────────────────────────────────────── */
 
 /**
- * 到期值统一归一到毫秒：网关大多给 13 位毫秒，个别家（Trae）给 10 位秒。
+ * 到期值统一归一到毫秒：走 format.js 的 toMillis（10 位秒 / 13 位毫秒通吃）。
+ * 金额格式化也走公共的 fmtAmount（亿 / 万），本页不再各抄一份。
  */
-function toMillis(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number) || number <= 0) {
-        return 0;
-    }
-    return number < 1e12 ? number * 1000 : number;
-}
-
-function fmtAmount(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) {
-        return '—';
-    }
-    if (number >= 100000000) {
-        return `${(number / 100000000).toFixed(1).replace(/\.0$/, '')}亿`;
-    }
-    if (number >= 10000) {
-        return `${(number / 10000).toFixed(1).replace(/\.0$/, '')}万`;
-    }
-    if (Number.isInteger(number)) {
-        return String(number);
-    }
-    return number.toFixed(2).replace(/\.?0+$/, '');
-}
 
 function fmtFullTime(ts) {
     const time = toMillis(ts);
@@ -578,68 +558,67 @@ function detailRows(account) {
             <div v-if="filteredGroups.length === 0" class="empty acct-empty">没有匹配的账号</div>
 
             <div v-else class="acct-scroll">
-                <table class="acct-table">
-                    <colgroup>
-                        <col class="col-order" />
-                        <col class="col-account" />
-                        <col class="col-proxy" />
-                        <col class="col-conn" />
-                        <col class="col-status" />
-                        <col class="col-limit" />
-                        <col class="col-models" />
-                        <col class="col-expiry" />
-                        <col class="col-usage" />
-                        <col class="col-checkin" />
-                        <col class="col-detail" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th class="ta-center">顺序</th>
-                            <th>账号</th>
-                            <th class="ta-center">代理</th>
-                            <th class="ta-center">连接数</th>
-                            <th class="ta-center">状态</th>
-                            <th class="ta-center">限流</th>
-                            <th class="ta-center">模型</th>
-                            <th class="ta-center">有效期</th>
-                            <th class="ta-center">余额</th>
-                            <th class="ta-center">今日已签</th>
-                            <th class="ta-center">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody
-                        v-for="group in groups"
-                        :key="group.id"
-                        class="acct-group"
-                    >
-                        <tr class="grp-band" @click="toggleGroup(group.id)">
-                            <td colspan="11">
-                                <div class="grp-band-inner">
-                                    <span class="grp-grip" title="只读快照：组顺位与组内顺序由网关决定">⠿</span>
-                                    <span class="grp-rank">第 {{ group.rank || '—' }} 顺位</span>
-                                    <ProviderLogo :provider="group.id" :label="group.label" :size="20" :radius="5" />
-                                    <span class="grp-name">{{ group.label }}</span>
-                                    <span class="grp-stat">
-                                        {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
-                                    </span>
-                                    <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
-                                    <span class="grp-balance" :class="{ muted: group.balance.sum === null && !group.balance.unlimited }">
-                                        <span class="k">可用合计</span>
-                                        <b class="v">{{ group.balance.unlimited > 0 ? '∞' : (group.balance.sum === null ? '—' : fmtAmount(group.balance.sum)) }}</b>
-                                        <span v-if="group.balance.sum !== null && group.balance.unit" class="u">{{ group.balance.unit }}</span>
-                                        <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
-                                    </span>
-                                    <span
-                                        v-if="group.sortRule"
-                                        class="grp-sort"
-                                        title="网关当前启用的排序规则（只读，改规则请到 Agent2API 网关）"
-                                    >↕ {{ group.sortRule }}</span>
-                                    <span class="grp-spacer"></span>
-                                    <span class="grp-fold">{{ collapsed.has(group.id) ? '▸' : '▾' }}</span>
-                                </div>
-                            </td>
-                        </tr>
-                        <template v-if="!collapsed.has(group.id)">
+                <section
+                    v-for="group in groups"
+                    :key="group.id"
+                    class="acct-group-card"
+                    :style="providerTint(group.id)"
+                >
+                    <div class="grp-band" @click="toggleGroup(group.id)">
+                        <div class="grp-band-inner">
+                            <span class="grp-grip" title="只读快照：组顺位与组内顺序由网关决定">⠿</span>
+                            <span class="grp-rank">第 {{ group.rank || '—' }} 顺位</span>
+                            <ProviderLogo :provider="group.id" :label="group.label" :size="20" :radius="5" />
+                            <span class="grp-name">{{ group.label }}</span>
+                            <span class="grp-stat">
+                                {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
+                            </span>
+                            <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
+                            <span class="grp-balance" :class="{ muted: group.balance.sum === null && !group.balance.unlimited }">
+                                <span class="k">可用合计</span>
+                                <b class="v">{{ group.balance.unlimited > 0 ? '∞' : (group.balance.sum === null ? '—' : fmtAmount(group.balance.sum)) }}</b>
+                                <span v-if="group.balance.sum !== null && group.balance.unit" class="u">{{ group.balance.unit }}</span>
+                                <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
+                            </span>
+                            <span
+                                v-if="group.sortRule"
+                                class="grp-sort"
+                                title="网关当前启用的排序规则（只读，改规则请到 Agent2API 网关）"
+                            >↕ {{ group.sortRule }}</span>
+                            <span class="grp-spacer"></span>
+                            <span class="grp-fold">{{ collapsed.has(group.id) ? '▸' : '▾' }}</span>
+                        </div>
+                    </div>
+                    <table v-if="!collapsed.has(group.id)" class="acct-table">
+                        <colgroup>
+                            <col class="col-order" />
+                            <col class="col-account" />
+                            <col class="col-proxy" />
+                            <col class="col-conn" />
+                            <col class="col-status" />
+                            <col class="col-limit" />
+                            <col class="col-models" />
+                            <col class="col-expiry" />
+                            <col class="col-usage" />
+                            <col class="col-checkin" />
+                            <col class="col-detail" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th class="ta-center">顺序</th>
+                                <th>账号</th>
+                                <th class="ta-center">代理</th>
+                                <th class="ta-center">连接数</th>
+                                <th class="ta-center">状态</th>
+                                <th class="ta-center">限流</th>
+                                <th class="ta-center">模型</th>
+                                <th class="ta-center">有效期</th>
+                                <th class="ta-center">余额</th>
+                                <th class="ta-center">今日已签</th>
+                                <th class="ta-center">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
                             <tr
                                 v-for="account in group.pageAccounts"
                                 :key="account.id"
@@ -698,9 +677,9 @@ function detailRows(account) {
                                     <button class="btn small" title="查看该账号的只读详情" @click="openDetail(account)">详情</button>
                                 </td>
                             </tr>
-                        </template>
-                    </tbody>
-                </table>
+                        </tbody>
+                    </table>
+                </section>
             </div>
 
             <div class="acct-footer">

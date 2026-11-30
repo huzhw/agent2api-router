@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchConfig, fetchState, fmtClock } from '../api.js';
+import { fetchConfig, fetchState } from '../api.js';
+import { fmtClock } from '../format.js';
 
 /**
  * 服务设置页（只读）：配置来源与数据库状态、网关地址、同步频率、监听地址。
@@ -163,7 +164,7 @@ const syncRows = computed(() => ([
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 端口和网关地址改本地配置文件后重启</span>
-                <span class="footer-note">路由策略在「调度参数 / 请求规格 / 模型规格」页改</span>
+                <span class="footer-note">路由策略在「运行参数 / 规格档位 / 模型档位」页改</span>
             </div>
         </section>
     </div>

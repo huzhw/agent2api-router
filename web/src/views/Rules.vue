@@ -3,38 +3,23 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchConfig, fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { fetchConfig, fetchGroupPlan, forceRefresh } from '../api.js';
+import { fmtTokens, fmtClock } from '../format.js';
+import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
- * 调度规则页（大白话）：讲清「先选渠道 → 选账号 → 定规格 → 挑模型」的顺序。
- * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「路由组核对」页。
+ * 路由规则页（大白话）：讲清「先选渠道 → 选账号 → 定规格 → 挑模型」的顺序。
+ * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「通道对账」页。
+ * 渠道显示名 / 顺位与 token 格式化走公共帮手（useChannelMeta / format）。
  */
 const REFRESH_MS = 60 * 1000;
 
 const plan = ref({ tiers: [], pools: [] });
 const routing = ref({});
-const labels = ref({});
-const providerOrder = ref({});
 const keyword = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
 let timer = null;
-
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        const order = {};
-        (state.channels || []).forEach((channel, index) => {
-            next[channel.id] = channel.label;
-            order[channel.id] = index;
-        });
-        labels.value = next;
-        providerOrder.value = order;
-    } catch {
-        // 读不到就先显示 id
-    }
-}
 
 async function pullConfig() {
     try {
@@ -80,7 +65,9 @@ async function syncNow() {
 onMounted(() => {
     refreshLocal();
     pullConfig();
-    pullLabels();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 id
+    });
     ensureIcons();
     timer = setInterval(refreshLocal, REFRESH_MS);
 });
@@ -90,24 +77,6 @@ onBeforeUnmount(() => {
         clearInterval(timer);
     }
 });
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
-function fmtTokens(value) {
-    const num = Number(value);
-    if (!num) {
-        return '—';
-    }
-    if (num >= 1000000) {
-        return `${(num / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
-    }
-    if (num >= 1000) {
-        return `${Math.round(num / 1000)}K`;
-    }
-    return String(num);
-}
 
 /**
  * 「渠道 × 模型」清单：同一模型可能进多个模型池，按渠道去重合并。
@@ -148,8 +117,8 @@ const modelRows = computed(() => {
         ));
     }
     return rows.sort((left, right) => {
-        const leftRank = providerOrder.value[left.provider] ?? Number.MAX_SAFE_INTEGER;
-        const rightRank = providerOrder.value[right.provider] ?? Number.MAX_SAFE_INTEGER;
+        const leftRank = providerRank(left.provider);
+        const rightRank = providerRank(right.provider);
         if (leftRank !== rightRank) {
             return leftRank - rightRank;
         }
@@ -325,9 +294,10 @@ const modelRows = computed(() => {
                                 </td>
                                 <td>
                                     <div class="cap-cell">
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsImages }">看图</span>
+                                        <span class="cap" :class="{ on: row.capabilities }">文本</span>
+                                        <span class="cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
                                         <span class="cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">调工具</span>
+                                        <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
                                     </div>
                                 </td>
                                 <td>
@@ -343,7 +313,7 @@ const modelRows = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">取用顺序：先选渠道 → 选账号 → 定规格 → 挑模型</span>
-                <span class="footer-note">只读说明页 · 想改数字去「调度参数」页</span>
+                <span class="footer-note">只读说明页 · 想改数字去「运行参数」页</span>
             </div>
         </section>
     </div>

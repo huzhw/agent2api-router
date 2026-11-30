@@ -3,26 +3,26 @@ import { computed, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
+import { providerTint } from '../providerTint.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
+import { fmtClock, fmtTokens, toMillis } from '../format.js';
 import {
     fetchGroupPlan,
     fetchModels,
-    fetchState,
-    fmtClock,
     updatePoolModel
 } from '../api.js';
 
 /**
- * 模型规格页：每个模型用哪条规格。
+ * 模型档位页：每个模型用哪条规格。
  * 默认显示「最高可服务档位」（按能力算，5% 容差，和后端同口径）；
  * 够到第 N 档就等于第 1–N 档都能服务，人工指定只是把这个上限往下调。
  * 成本列与模型目录页同一套口径：按「渠道 × 模型」join 模型目录的 pricing。
  * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
+ * 渠道显示名 / 顺位走共享缓存（useChannelMeta），可用账号数从共享 channels 现算。
  */
 const plan = ref({ pools: [], tiers: [] });
-const labels = ref({});
-const providerOrder = ref({});
 const keyword = ref('');
 const filter = ref('all');
 const collapsed = ref({});
@@ -36,8 +36,16 @@ const addKeyword = ref('');
 const catalogProviders = ref([]);
 const addProvider = ref(null);
 const addModel = ref(null);
+/** 共享渠道列表：labels / 顺位由公共层维护，这里只按渠道数可用账号 */
+const { channels } = useChannelMeta();
 /** 渠道 → 可用账号数（启用、未限流、不用重登、没过期），渠道卡上做提示 */
-const accountsByProvider = ref({});
+const accountsByProvider = computed(() => {
+    const map = {};
+    for (const channel of channels.value) {
+        map[channel.id] = (channel.accounts ?? []).filter(isAccountUsable).length;
+    }
+    return map;
+});
 /** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
 const catalogPricing = ref({ currency: 'cny', fxRate: null });
 /** 「渠道\0模型小写」→ 该模型的计价；池成员靠它 join 成本 */
@@ -127,24 +135,6 @@ const rows = computed(() => {
             left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
         ));
 });
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
-function fmtTokens(value) {
-    const num = Number(value);
-    if (!num) {
-        return '—';
-    }
-    if (num >= 1000000) {
-        return `${(num / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
-    }
-    if (num >= 1000) {
-        return `${Math.round(num / 1000)}K`;
-    }
-    return String(num);
-}
 
 /** 自动选规格：按能力挑第一条够用的（5% 容差，和后端同口径）。 */
 function autoTierOf(capabilities) {
@@ -248,8 +238,8 @@ const groups = computed(() => {
         }
     }
     return [...map.values()].sort((left, right) => {
-        const leftRank = providerOrder.value[left.id] ?? Number.MAX_SAFE_INTEGER;
-        const rightRank = providerOrder.value[right.id] ?? Number.MAX_SAFE_INTEGER;
+        const leftRank = providerRank(left.id);
+        const rightRank = providerRank(right.id);
         if (leftRank !== rightRank) {
             return leftRank - rightRank;
         }
@@ -316,6 +306,7 @@ async function pullCatalog() {
 
 /**
  * 账号可用判定：与账号页状态口径一致（启用、未限流、不用重登、凭证没过期）。
+ * 到期归一走 format.js 的 toMillis（10 位秒 / 13 位毫秒通吃）。
  * 后端加模型时会跳过不可用账号，这里只用来给渠道卡做提示，不参与拦截。
  */
 function isAccountUsable(account) {
@@ -325,38 +316,22 @@ function isAccountUsable(account) {
     if (account.limited || account.needsRelogin) {
         return false;
     }
-    const expiresAt = Number(account.expiresAt ?? 0);
-    if (Number.isFinite(expiresAt) && expiresAt > 0) {
-        const millis = expiresAt < 1e12 ? expiresAt * 1000 : expiresAt;
-        if (millis <= Date.now()) {
-            return false;
-        }
+    const millis = toMillis(account.expiresAt);
+    if (millis > 0 && millis <= Date.now()) {
+        return false;
     }
     return true;
 }
 
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        const order = {};
-        const accounts = {};
-        (state.channels || []).forEach((channel, index) => {
-            next[channel.id] = channel.label;
-            order[channel.id] = index;
-            accounts[channel.id] = (channel.accounts ?? []).filter(isAccountUsable).length;
-        });
-        labels.value = next;
-        providerOrder.value = order;
-        accountsByProvider.value = accounts;
-    } catch {
-        // 读不到就先显示 id
-    }
-}
-
 /** 页面刷新：配置 + 对账计划 + 渠道名 + 模型目录一起重读。 */
 async function pullAll() {
-    await Promise.all([refresh(), pullPlan(), pullLabels(), pullCatalog()]);
+    await Promise.all([
+        refresh(),
+        pullPlan(),
+        // 渠道名失败不影响页面（回落 provider id）
+        ensureChannelMeta().catch(() => {}),
+        pullCatalog()
+    ]);
 }
 
 /** 池成员键：渠道 + \u0000 + 模型 id 小写，大小写不一致也能对上。 */
@@ -451,8 +426,8 @@ const addProviders = computed(() => {
             }
             return 1;
         }
-        const leftRank = providerOrder.value[left.id] ?? Number.MAX_SAFE_INTEGER;
-        const rightRank = providerOrder.value[right.id] ?? Number.MAX_SAFE_INTEGER;
+        const leftRank = providerRank(left.id);
+        const rightRank = providerRank(right.id);
         if (leftRank !== rightRank) {
             return leftRank - rightRank;
         }
@@ -637,7 +612,12 @@ onMounted(() => {
             <div v-if="groups.length === 0" class="empty acct-empty">没有匹配的模型</div>
 
             <div v-else class="acct-scroll">
-                <section v-for="group in groups" :key="group.id" class="channel-section">
+                <section
+                    v-for="group in groups"
+                    :key="group.id"
+                    class="channel-section channel-tinted"
+                    :style="providerTint(group.id)"
+                >
                     <div class="channel-section-head">
                         <div class="channel-head-left">
                             <ProviderLogo :provider="group.id" :label="group.label" :size="24" :radius="6" />

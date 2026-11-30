@@ -3,16 +3,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchRequests, fetchState, fmtClock } from '../api.js';
+import { fetchRequests } from '../api.js';
+import { fmtClock } from '../format.js';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
  * 请求流水页（大白话）：谁接的活 · 成没成功 · 花了多少 token。
  * 5 秒自动刷新；只读，数据来自 router 内存环形流水。
+ * 渠道显示名走共享缓存（useChannelMeta），进页刷一次即可。
  */
 const REFRESH_MS = 5000;
 
 const requests = ref([]);
-const labels = ref({});
 const keyword = ref('');
 const filter = ref('all');
 const updatedAt = ref(0);
@@ -30,31 +32,6 @@ async function pull() {
     } finally {
         loading.value = false;
     }
-}
-
-/** 渠道全名只拉一次（label 很少变），不跟 5 秒轮询一起跑。 */
-async function pullLabels() {
-    try {
-        const state = await fetchState();
-        const next = {};
-        for (const channel of state.channels || []) {
-            next[channel.id] = channel.label;
-        }
-        labels.value = next;
-    } catch {
-        // 读不到就先显示 id
-    }
-}
-
-function providerLabel(provider) {
-    return labels.value[provider] || provider || '—';
-}
-
-function fmtTime(ts) {
-    if (!ts) {
-        return '—';
-    }
-    return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
 }
 
 function isSuccess(request) {
@@ -113,7 +90,9 @@ const stats = computed(() => {
 
 onMounted(() => {
     pull();
-    pullLabels();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 id
+    });
     ensureIcons();
     timer = setInterval(pull, REFRESH_MS);
 });
@@ -206,7 +185,7 @@ onBeforeUnmount(() => {
                         </thead>
                         <tbody>
                             <tr v-for="(request, index) in filteredRequests" :key="request.ts + '-' + index">
-                                <td class="num">{{ fmtTime(request.ts) }}</td>
+                                <td class="num">{{ fmtClock(request.ts) }}</td>
                                 <td>
                                     <div class="plan-ch">
                                         <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
@@ -235,7 +214,7 @@ onBeforeUnmount(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 5 秒自动刷新</span>
-                <span class="footer-note">想调规则去「调度参数」「档位表」「模型分档」</span>
+                <span class="footer-note">想调规则去「运行参数」「规格档位」「模型档位」</span>
             </div>
         </section>
     </div>
