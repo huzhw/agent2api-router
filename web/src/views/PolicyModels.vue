@@ -15,7 +15,8 @@ import {
 
 /**
  * 模型规格页：每个模型用哪条规格。
- * 默认按能力自动选（5% 容差，和后端同口径）；人工选了规格就按人工的来。
+ * 默认显示「最高可服务档位」（按能力算，5% 容差，和后端同口径）；
+ * 够到第 N 档就等于第 1–N 档都能服务，人工指定只是把这个上限往下调。
  * 成本列与模型目录页同一套口径：按「渠道 × 模型」join 模型目录的 pricing。
  * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
  */
@@ -150,6 +151,17 @@ function autoTierOf(capabilities) {
     return best;
 }
 
+/**
+ * 覆盖范围文案：够到第 N 条，就意味着第 1–N 条都能服务；
+ * 只够一档时写明只覆盖第一条，避免和「最高第1条」重复。
+ */
+function coverageText(tierNo) {
+    if (tierNo <= 1) {
+        return '只覆盖第1条';
+    }
+    return `覆盖第1–${tierNo}条（最高第${tierNo}条）`;
+}
+
 /** 当前人工指定值；越界（规格表被删短）按自动显示。 */
 function tierValue(row) {
     const tierNo = Number(routing.value.modelTiers?.[row.key] ?? 0);
@@ -180,7 +192,7 @@ function setTier(row, value) {
 function tierOptionsFor(row) {
     const auto = autoTierOf(row.capabilities);
     const defaultOption = {
-        label: auto > 0 ? `跟随默认（第${auto}条）` : '跟随默认（没有够用的规格）',
+        label: auto > 0 ? `跟随默认（最高第${auto}条）` : '跟随默认（没有够用的规格）',
         value: 0
     };
     const rest = tiers.value.map((tier, index) => ({
@@ -479,8 +491,8 @@ onMounted(() => {
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th>默认规格（按能力）</th>
-                                <th>自定义规格（不选=默认）</th>
+                                <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高可服务规格（按能力）</th>
+                                <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
                                 <th>上下文窗口</th>
                                 <th>最大输出 Token</th>
                                 <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
@@ -493,10 +505,10 @@ onMounted(() => {
                                 <td>
                                     <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
                                 </td>
-                                <td>
+                                <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型能力不满足任何一条规格'">
                                     <div v-if="row.autoTier > 0" class="spec-default">
-                                        <span class="spec-name">第{{ row.autoTier }}条 · {{ tiers[row.autoTier - 1]?.label }}</span>
-                                        <span class="spec-param">上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
+                                        <span class="spec-name">{{ coverageText(row.autoTier) }}</span>
+                                        <span class="spec-param">{{ tiers[row.autoTier - 1]?.label }} · 上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
                                     </div>
                                     <span v-else class="muted-text">没有够用的规格</span>
                                 </td>
