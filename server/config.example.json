@@ -3,6 +3,13 @@
         "host": "127.0.0.1",
         "port": 18796
     },
+    "db": {
+        "host": "127.0.0.1",
+        "port": 13306,
+        "user": "root",
+        "password": "",
+        "database": "daily_panel"
+    },
     "gateway": {
         "baseUrl": "http://127.0.0.1:18795",
         "apiKeyFile": "~/.dsh/.credentials.yaml",

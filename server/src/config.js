@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 /**
  * 配置装载与运行时工具。
  *
- * 配置优先级：server/config.json（可选，gitignore） > 内置默认值。
+ * 启动引导配置（监听、网关、数据库连接）来自 server/config.json（可选，gitignore）
+ * 与内置默认值；路由策略配置以 MySQL 为唯一真源（见 routingStore.js）。
  * 网关 Key 只从 DSH 凭据文件或环境变量读取，不写入本服务的任何文件。
  */
 
@@ -19,10 +20,17 @@ export const DATA_DIR = path.join(ROOT_DIR, 'data');
 
 const CONFIG_FILE = path.join(ROOT_DIR, 'config.json');
 
-const DEFAULTS = {
+export const DEFAULTS = {
     listen: {
         host: '127.0.0.1',
         port: 18796
+    },
+    db: {
+        host: '127.0.0.1',
+        port: 13306,
+        user: 'root',
+        password: '',
+        database: 'daily_panel'
     },
     gateway: {
         baseUrl: 'http://127.0.0.1:18795',
@@ -53,7 +61,16 @@ const DEFAULTS = {
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
         tierUpgradeContext: 200000,
-        groupApplyDelayMs: 60
+        groupApplyDelayMs: 60,
+        modelTiers: {},
+        tiers: [
+            { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
+            { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },
+            { id: 't3', label: '标准', context: 1000000, output: 60000, enter: '输出 3 万–6 万' },
+            { id: 't4', label: '中等输出', context: 1000000, output: 100000, enter: '输出 6 万–10 万' },
+            { id: 't5', label: '大输出', context: 1000000, output: 200000, enter: '输出 10 万–20 万' },
+            { id: 't6', label: '超大输出', context: 1000000, output: 300000, enter: '输出 20 万–30 万' }
+        ]
     }
 };
 

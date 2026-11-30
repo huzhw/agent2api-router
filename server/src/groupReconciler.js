@@ -286,15 +286,16 @@ export function planGroupReconcile({ pools, knownAccounts, gateway }) {
 }
 
 /**
- * 模型取用档位（五档）：按上下文 / 单次输出划档，取用顺序按档位从小到大。
- * ① 300K/33K 小档 → ⑤ 1M/300K 超大输出；>200K 上下文必须 ≥1M 档，300K 是硬顶。
+ * 模型取用规格（兜底表）：按上下文 / 单次输出划规格，取用顺序按输出从小到大。
+ * ① 300K/30K 小请求 → ⑥ 1M/300K 超大输出；>200K 上下文必须 ≥1M 规格，300K 是硬顶。
  */
 export const USAGE_TIERS = [
-    { id: 't1', label: '300K 小档', context: 300000, output: 33000, enter: '新会话；上下文 ≤200K 且输出 ≤33K' },
-    { id: 't2', label: '1M 标准', context: 1000000, output: 65000, enter: '上下文 >200K，或输出 33K–65K' },
-    { id: 't3', label: '1M 中输出', context: 1000000, output: 100000, enter: '输出 65K–100K' },
-    { id: 't4', label: '1M 大输出', context: 1000000, output: 200000, enter: '输出 100K–200K' },
-    { id: 't5', label: '1M 超大输出', context: 1000000, output: 300000, enter: '输出 200K–300K' }
+    { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
+    { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },
+    { id: 't3', label: '标准', context: 1000000, output: 60000, enter: '输出 3 万–6 万' },
+    { id: 't4', label: '中等输出', context: 1000000, output: 100000, enter: '输出 6 万–10 万' },
+    { id: 't5', label: '大输出', context: 1000000, output: 200000, enter: '输出 10 万–20 万' },
+    { id: 't6', label: '超大输出', context: 1000000, output: 300000, enter: '输出 20 万–30 万' }
 ];
 
 /**
@@ -329,7 +330,7 @@ export function maxTierOf(capabilities, tiers = USAGE_TIERS) {
     }
     let best = 0;
     tiers.forEach((tier, index) => {
-        // 档位线允许 5% 容差：64K 输出按 65K 档算，1M 上下文按 0.95M 起算
+        // 规格线允许 5% 容差：63K 输出按 60K 规格算，1M 上下文按 0.95M 起算
         const contextOk = capabilities.maxInputTokens >= tier.context * 0.95;
         const outputOk = capabilities.maxOutputTokens >= tier.output * 0.95;
         if (contextOk && outputOk) {
@@ -343,14 +344,19 @@ export function maxTierOf(capabilities, tiers = USAGE_TIERS) {
  * 给池成员补能力与档位：
  * gatewayOrder 保留网关池内原顺序；rankedMembers 按能力从省到费排（阶段 2 取用梯子用）。
  */
-export function rankPoolMembers(pool, capabilityMap) {
+export function rankPoolMembers(pool, capabilityMap, tiers = USAGE_TIERS, modelTiers = null) {
     const members = pool.members.map((member, index) => {
         const capabilities = capabilityMap?.get(`${member.provider}\u0000${member.model.toLowerCase()}`) ?? null;
+        // 人工指定档位优先；没指定按能力自动归档（最高能干满的那档）
+        const override = Number(modelTiers?.[`${member.provider}|${member.model}`] ?? 0);
+        const maxTier = override > 0
+            ? Math.min(Math.max(1, Math.round(override)), tiers.length)
+            : maxTierOf(capabilities, tiers);
         return {
             ...member,
             gatewayOrder: index,
             capabilities,
-            maxTier: maxTierOf(capabilities)
+            maxTier
         };
     });
     const rankedMembers = [...members].sort((left, right) => {

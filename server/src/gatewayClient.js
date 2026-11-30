@@ -110,7 +110,11 @@ export function createGatewayClient(config) {
             const data = payload?.data ?? {};
             return {
                 models: Array.isArray(data.models) ? data.models : [],
-                mappings: Array.isArray(data.mappings) ? data.mappings : []
+                mappings: Array.isArray(data.mappings) ? data.mappings : [],
+                /** 计价展示口径：默认币种与汇率（模型单价原币种见各条 pricing.currency） */
+                pricingSettings: data.pricingSettings && typeof data.pricingSettings === 'object'
+                    ? data.pricingSettings
+                    : null
             };
         },
         /**

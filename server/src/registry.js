@@ -1,7 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
-import { applyGroupPlan, buildCapabilityMap, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, USAGE_TIERS } from './groupReconciler.js';
+import { applyGroupPlan, buildCapabilityMap, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -79,7 +79,12 @@ export function createRegistry(config) {
             expired: 0,
             disabled: 0
         },
-        modelCatalog: { providers: [], counts: { total: 0, enabled: 0, disabled: 0 }, lastSyncAt: 0 },
+        modelCatalog: {
+            providers: [],
+            counts: { total: 0, enabled: 0, disabled: 0 },
+            pricing: { currency: 'cny', fxRate: null },
+            lastSyncAt: 0
+        },
         providerIcons: {},
         /** 自定义渠道 → 预置图标键（页面按它到本地 /provider-icons/ 找图） */
         providerPresets: {},
@@ -851,7 +856,33 @@ export function createRegistry(config) {
     }
 
     /**
-     * 归一化模型条目（渠道 × 模型，含启停状态、能力位与思考档位）。
+     * 归一化计价信息：只取「当前生效价」（网关 UI 成本列同一口径），
+     * 未定价时 priced=false、各价一律 null，页面显示「未定价」而不是 0。
+     */
+    function normalizePricing(raw) {
+        const pricing = raw?.pricing ?? null;
+        const effective = pricing?.effective ?? null;
+        const currency = typeof effective?.currency === 'string' && effective.currency
+            ? effective.currency
+            : (typeof pricing?.currency === 'string' ? pricing.currency : '');
+        return {
+            priced: pricing?.priced === true && effective !== null,
+            source: typeof pricing?.source === 'string' ? pricing.source : '',
+            currency,
+            input: numericOrNull(effective?.input),
+            output: numericOrNull(effective?.output),
+            cacheRead: numericOrNull(effective?.cacheRead),
+            cacheWrite: numericOrNull(effective?.cacheWrite),
+            cacheWrite1h: numericOrNull(effective?.cacheWrite1h),
+            /** 长上下文阶梯定价的档数（0 = 不分档） */
+            tiers: Array.isArray(effective?.tiers) ? effective.tiers.length : 0,
+            priceRate: numericOrNull(pricing?.priceRate),
+            inPeak: pricing?.inPeak === true
+        };
+    }
+
+    /**
+     * 归一化模型条目（渠道 × 模型，含启停状态、能力位、思考档位与计价）。
      * defaultLevelMap 为「默认绑定」的思考等级（来自 mappings），键 provider\u0000modelId。
      */
     function normalizeModel(raw, defaultLevelMap) {
@@ -874,7 +905,8 @@ export function createRegistry(config) {
             reasoningSource: raw?.reasoningSource ?? '',
             upstreamDefaultLevel: raw?.reasoningDefaultLevel ?? null,
             fixedLevel: raw?.reasoningFixedLevel ?? null,
-            boundReasoning: defaultLevelMap.get(key) ?? null
+            boundReasoning: defaultLevelMap.get(key) ?? null,
+            pricing: normalizePricing(raw)
         };
     }
 
@@ -885,7 +917,7 @@ export function createRegistry(config) {
     async function syncModels() {
         try {
             client.setKey(readGatewayKey(config));
-            const { models, mappings } = await client.modelManage();
+            const { models, mappings, pricingSettings } = await client.modelManage();
             // 自定义渠道的模型不在 /api/models/manage 里，单独从 /api/custom-providers 取，
             // 并排到目录末尾（网关原生页把它们归在「自定义提供商」一组）
             let customProviders = [];
@@ -956,9 +988,14 @@ export function createRegistry(config) {
             const providers = sortModelProviders(rawProviders);
             const total = normalized.length;
             const enabledTotal = normalized.filter(model => model.enabled).length;
+            // 计价展示口径：网关默认币种 + 汇率（USD 计价模型按它折算展示）
+            const displayCurrency = typeof pricingSettings?.currency === 'string' && pricingSettings.currency
+                ? pricingSettings.currency
+                : 'cny';
             state.modelCatalog = {
                 providers,
                 counts: { total, enabled: enabledTotal, disabled: total - enabledTotal },
+                pricing: { currency: displayCurrency, fxRate: numericOrNull(pricingSettings?.fx?.rate) },
                 lastSyncAt: Date.now()
             };
             const fingerprint = JSON.stringify(providers.map(provider => [
@@ -1033,11 +1070,14 @@ export function createRegistry(config) {
             client.setKey(readGatewayKey(config));
             const gateway = await client.routingGroups();
             const capabilityMap = buildCapabilityMap(state.modelCatalog);
+            const tiers = Array.isArray(config.routing?.tiers) && config.routing.tiers.length > 0
+                ? config.routing.tiers
+                : undefined;
             const pools = gateway.groups
                 .filter(isPoolGroup)
                 .map(normalizePool)
                 .filter(pool => pool.id && pool.model)
-                .map(pool => rankPoolMembers(pool, capabilityMap));
+                .map(pool => rankPoolMembers(pool, capabilityMap, tiers, config.routing?.modelTiers ?? {}));
             const plan = planGroupReconcile({
                 pools,
                 knownAccounts: baseAccounts.length > 0 ? baseAccounts : null,
@@ -1093,7 +1133,7 @@ export function createRegistry(config) {
             at: groupPlan.at,
             dryRun: true,
             pools: poolList,
-            tiers: USAGE_TIERS,
+            tiers: Array.isArray(config.routing?.tiers) ? config.routing.tiers : USAGE_TIERS,
             desired: groupPlan.desired,
             existingAcct: groupPlan.existingAcct,
             unchanged: groupPlan.unchanged,
@@ -1168,6 +1208,98 @@ export function createRegistry(config) {
         return result;
     }
 
+    /**
+     * 池组成员管理（加 / 移出模型）：写网关池组的成员名单，别的字段一律不动。
+     * 加：号默认挂这家全部可用号；写完自动补建该模型缺的单号组。
+     * 移出：顺手清掉这个模型遗留的单号组（按组名精确匹配，不误删）。
+     */
+    async function updatePoolModel({ provider, model, action, poolId } = {}) {
+        client.setKey(readGatewayKey(config));
+        if (!provider || !model || (action !== 'add' && action !== 'remove')) {
+            throw new Error('参数不完整：provider / model / action(add|remove)');
+        }
+        const groups = await client.routingGroups();
+        const pools = groups.groups.filter(isPoolGroup);
+        if (pools.length === 0) {
+            throw new Error('网关里没有池组');
+        }
+        const targetId = poolId ?? String(pools[0].group?.id ?? pools[0].id ?? '');
+        const target = pools.find(pool => String(pool.group?.id ?? pool.id ?? '') === targetId);
+        if (!target) {
+            throw new Error(`池组不存在：${targetId}`);
+        }
+        const group = JSON.parse(JSON.stringify(target.group ?? target));
+        const result = { ok: true, changed: true, action, created: 0, removedGroups: 0 };
+        if (action === 'add') {
+            if (group.members.some(member => member.provider === provider && member.model === model)) {
+                result.changed = false;
+                result.message = '这个模型已经在池里';
+                return result;
+            }
+            const accounts = state.accounts
+                .filter(account => account.provider === provider && isAccountRoutable(account))
+                .map(account => account.id);
+            if (accounts.length === 0) {
+                throw new Error(`这家没有可用账号：${provider}`);
+            }
+            group.members.push({
+                id: `${provider}-${slug(model)}`.slice(0, 128),
+                provider,
+                model,
+                included: true,
+                accounts
+            });
+        } else {
+            const before = group.members.length;
+            group.members = group.members.filter(member => !(member.provider === provider && member.model === model));
+            if (group.members.length === before) {
+                result.changed = false;
+                result.message = '池里没有这个模型';
+                return result;
+            }
+        }
+        // 写回：用该组自己的 revision；冲突重取一次再试
+        let revision = String(target.revision ?? '');
+        try {
+            await client.putGroup({ id: group.id, group, revision });
+        } catch {
+            const fresh = await client.routingGroups();
+            const freshTarget = fresh.groups.find(pool => String(pool.group?.id ?? pool.id ?? '') === group.id);
+            if (!freshTarget) {
+                throw new Error('写池组失败：组不见了');
+            }
+            await client.putGroup({ id: group.id, group, revision: String(freshTarget.revision ?? '') });
+        }
+        logLine('groups', `池组成员${action === 'add' ? '新增' : '移出'}：${provider}/${model}（池 ${group.id}）`);
+        await syncRoutingGroups();
+        if (action === 'add') {
+            const plan = getGroupPlan();
+            const apply = await applyGroupPlan({ plan, client, delayMs: config.routing?.groupApplyDelayMs ?? 60 });
+            result.created = apply.created;
+            result.failed = apply.failed;
+            await syncRoutingGroups();
+        } else {
+            const plan = getGroupPlan();
+            const prefix = `a2a-acct-${slug(provider)}-`;
+            const modelSlug = slug(model);
+            for (const extra of plan.extras ?? []) {
+                if (extra.id.startsWith(prefix) && extra.id.includes(`-${modelSlug}-`)) {
+                    try {
+                        await client.putGroup({ id: extra.id, group: null, revision: extra.revision });
+                        result.removedGroups += 1;
+                    } catch {
+                        // 清理失败不阻断，对账页能看到多出的组
+                    }
+                }
+            }
+            if (result.removedGroups > 0) {
+                logLine('groups', `清理移出模型遗留单号组：${result.removedGroups} 个`);
+                await syncRoutingGroups();
+            }
+        }
+        return result;
+    }
+
     async function start() {
         // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），
         // 最后补渠道显示名、图标、余额快照与连接数
@@ -1204,5 +1336,5 @@ export function createRegistry(config) {
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, applyGroups };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, applyGroups, updatePoolModel };
 }

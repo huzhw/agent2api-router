@@ -3,6 +3,7 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
+import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
 import { createScheduler } from './scheduler.js';
@@ -18,6 +19,20 @@ import { registerProxy } from './proxy.js';
 
 const config = loadConfig();
 ensureDataDir();
+
+// 路由配置以 MySQL 为唯一真源；库不可用时降级到 config.json/默认值，代理照跑
+const routingStore = createRoutingStore(config);
+let configSource = 'file';
+try {
+    const routing = await routingStore.init();
+    Object.assign(config.routing, routing);
+    configSource = 'mysql';
+    const info = routingStore.info(true);
+    logLine('config', `路由配置已从 MySQL 载入：${info.host}/${info.database} · revision ${info.revision}`);
+} catch (error) {
+    logLine('config', `MySQL 不可用，降级用 config.json/默认值：${error.message}`);
+}
+
 const registry = createRegistry(config);
 const channelState = createChannelState(config);
 const scheduler = createScheduler({ config, channelState, registry });
@@ -124,6 +139,76 @@ app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
  * 建组 revision 是常量（revision(None)），不会因别的组变动 409；只碰 a2a-acct-*。
  */
 app.post('/api/router/groups/apply', async () => registry.applyGroups());
+
+/**
+ * 池组成员管理：加 / 移出模型（写网关池组名单，别的字段不动）。
+ * 加模型自动补建它的单号组；移出自动清掉遗留组。
+ */
+app.post('/api/router/pool/models', async (request) => registry.updatePoolModel(request.body ?? {}));
+
+/**
+ * 策略配置读写：GET 取当前值；PUT 与内存合并后写 MySQL，成功后原地生效。
+ * 数据库恢复时 GET 会自动重新读库，切回 mysql 真源。
+ * 档位变了立刻重算对账计划（rank / 计划条数跟着变）。
+ */
+app.get('/api/router/config', async () => {
+    if (configSource === 'file') {
+        const reloaded = await routingStore.tryReload();
+        if (reloaded) {
+            Object.assign(config.routing, reloaded);
+            configSource = 'mysql';
+            logLine('config', 'MySQL 已恢复，路由配置切回数据库真源');
+        }
+    }
+    const connected = await routingStore.ping();
+    return {
+        routing: config.routing,
+        source: configSource,
+        db: routingStore.info(connected),
+        gateway: {
+            baseUrl: config.gateway.baseUrl,
+            apiKeyFile: config.gateway.apiKeyFile,
+            dbFile: config.gateway.dbFile
+        },
+        sync: config.sync,
+        listen: config.listen
+    };
+});
+
+app.put('/api/router/config', async (request, reply) => {
+    const body = request.body ?? {};
+    const patch = body.routing ?? body;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：routing 必须是对象' });
+        return;
+    }
+
+    // 页面按分区提交，先与内存里的当前配置合并，避免把别的分区重置成默认值
+    const merged = { ...config.routing, ...patch };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        logLine('config', `策略已保存到 MySQL（revision ${saved.revision}）：并发 ${saved.routing.maxInFlightPerChannel} / 升级线 ${saved.routing.tierUpgradeContext} / ${saved.routing.tiers.length} 档`);
+        await registry.syncRoutingGroups();
+        return {
+            ok: true,
+            routing: config.routing,
+            source: configSource,
+            db: routingStore.info(true)
+        };
+    } catch (error) {
+        if (error.code === 'REVISION_CONFLICT') {
+            reply.code(409).send({ error: error.message });
+            return;
+        }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
 
 /**
  * 运行时状态：各渠道活跃号、在飞、换号锁、冷却表 + 路由参数。

@@ -1,0 +1,387 @@
+import { DEFAULTS } from './config.js';
+import { createDb } from './db.js';
+
+/**
+ * 路由配置的 MySQL 存储（唯一真源）。
+ *
+ * 表结构：
+ * - router_setting：标量参数，一键一行（加参数不用改表）
+ * - router_tier：请求规格表，sort_no 决定顺序
+ * - router_model_tier：每个模型的人工指定
+ * - router_meta：revision 乐观锁 + 最后保存时间
+ *
+ * 首次启动（router_meta 没有记录）用 config.json/默认值灌种子；
+ * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
+ */
+
+/** 标量参数键：routing 里除 tiers / modelTiers 之外的全部键。 */
+const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
+    .filter(key => key !== 'tiers' && key !== 'modelTiers');
+
+/** 允许的溢出策略：其他值一律回落到 queue。 */
+const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
+
+/** 规格数量上限：防止页面误加出几百条。 */
+const MAX_TIERS = 20;
+
+/** 深拷贝：避免调用方改到默认值或库里的返回对象。 */
+function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+
+/** JSON 列读取：mysql2 可能返回字符串，也可能已经解析成对象。 */
+function parseJson(value) {
+    if (typeof value === 'string') {
+        try {
+            return JSON.parse(value);
+        } catch {
+            return null;
+        }
+    }
+    return value;
+}
+
+/** 校验失败：统一抛 VALIDATION，调用方映射成 400。 */
+function validationError(message) {
+    const error = new Error(message);
+    error.code = 'VALIDATION';
+    return error;
+}
+
+/**
+ * 把外部传入的 routing 归一化：只认白名单键、数字转数字、规格做基本校验。
+ * 缺的键用默认值补齐，保证写库后读出来的形状稳定。
+ */
+function normalizeRouting(input) {
+    const source = input && typeof input === 'object' ? input : {};
+    const routing = {};
+
+    for (const key of SCALAR_KEYS) {
+        const fallback = DEFAULTS.routing[key];
+        const value = source[key];
+        if (typeof fallback === 'number') {
+            const num = Number(value);
+            routing[key] = Number.isFinite(num) && num >= 0 ? num : fallback;
+        } else {
+            routing[key] = typeof value === 'string' && value ? value : fallback;
+        }
+    }
+
+    // 溢出策略只允许 queue / reject，别的一律当 queue
+    if (OVERFLOW_POLICIES.has(source.overflowPolicy)) {
+        routing.overflowPolicy = source.overflowPolicy;
+    } else {
+        routing.overflowPolicy = 'queue';
+    }
+
+    routing.tiers = normalizeTiers(source.tiers);
+    routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length);
+    return routing;
+}
+
+/**
+ * 规格表校验：至少一条、每条上下文/输出大于 0、id 唯一、数量有上限。
+ * 返回按页面顺序排好的数组（数组下标 +1 就是规格序号）。
+ */
+function normalizeTiers(input) {
+    const list = Array.isArray(input) ? input : DEFAULTS.routing.tiers;
+    if (list.length === 0) {
+        throw validationError('至少要保留一条规格');
+    }
+    if (list.length > MAX_TIERS) {
+        throw validationError(`规格最多 ${MAX_TIERS} 条`);
+    }
+
+    const usedIds = new Set();
+    return list.map((tier, index) => {
+        const context = Number(tier?.context);
+        const output = Number(tier?.output);
+        if (!Number.isFinite(context) || context <= 0) {
+            throw validationError(`第 ${index + 1} 条规格的「上下文窗口」必须大于 0`);
+        }
+        if (!Number.isFinite(output) || output <= 0) {
+            throw validationError(`第 ${index + 1} 条规格的「最大输出 Token」必须大于 0`);
+        }
+
+        let id = typeof tier?.id === 'string' ? tier.id.trim() : '';
+        if (!id || usedIds.has(id)) {
+            id = `t${index + 1}`;
+        }
+        usedIds.add(id);
+
+        const label = String(tier?.label ?? '').trim() || `第${index + 1}条规格`;
+        const enter = String(tier?.enter ?? '').trim();
+        // 编码防护：外部请求若用错编码，中文会被解成替换字符；宁可拒收也别写进库
+        if (label.includes('\uFFFD') || enter.includes('\uFFFD')) {
+            throw validationError(`第 ${index + 1} 条规格的文字编码不对，请重新输入`);
+        }
+        return {
+            id,
+            label: label.slice(0, 64),
+            context: Math.round(context),
+            output: Math.round(output),
+            enter: enter.slice(0, 500)
+        };
+    });
+}
+
+/**
+ * 人工指定校验：键必须是「provider|model」，规格号在 1..规格总数之间。
+ * 0 或越界的条目直接丢弃（等价于回到自动选择）。
+ */
+function normalizeModelTiers(input, tierCount) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [key, value] of Object.entries(input)) {
+        const separator = key.indexOf('|');
+        if (separator <= 0 || separator === key.length - 1) {
+            continue;
+        }
+        const tierNo = Number(value);
+        if (!Number.isInteger(tierNo) || tierNo < 1 || tierNo > tierCount) {
+            continue;
+        }
+        result[key] = tierNo;
+    }
+    return result;
+}
+
+/**
+ * 创建配置存储：init 失败不抛给调用方，交给入口决定是否降级到文件配置。
+ */
+export function createRoutingStore(config) {
+    const db = createDb(config);
+    let source = 'file';
+    let revision = 0;
+    let updatedAt = '';
+
+    /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
+    async function seed(routing) {
+        const conn = await db.pool.getConnection();
+        try {
+            await conn.beginTransaction();
+            await conn.query(
+                'INSERT INTO router_meta (id, revision, updated_at) VALUES (1, 1, NOW())'
+            );
+            for (const key of SCALAR_KEYS) {
+                await conn.query(
+                    'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+                    [key, JSON.stringify(routing[key])]
+                );
+            }
+            for (let index = 0; index < routing.tiers.length; index += 1) {
+                const tier = routing.tiers[index];
+                await conn.query(
+                    `INSERT INTO router_tier
+                        (id, sort_no, label, context_tokens, output_tokens, enter_text)
+                     VALUES (?, ?, ?, ?, ?, ?)`,
+                    [tier.id, index + 1, tier.label, tier.context, tier.output, tier.enter]
+                );
+            }
+            for (const [key, tierNo] of Object.entries(routing.modelTiers)) {
+                const separator = key.indexOf('|');
+                await conn.query(
+                    `INSERT INTO router_model_tier (provider, model, tier_no, updated_at)
+                     VALUES (?, ?, ?, NOW())`,
+                    [key.slice(0, separator), key.slice(separator + 1), tierNo]
+                );
+            }
+            await conn.commit();
+        } catch (error) {
+            await conn.rollback();
+            throw error;
+        } finally {
+            conn.release();
+        }
+    }
+
+    /** 从库里读全量配置，组装成与 config.routing 相同的形状。 */
+    async function load() {
+        const [settingRows] = await db.pool.query(
+            'SELECT k, v_json FROM router_setting'
+        );
+        const [tierRows] = await db.pool.query(
+            `SELECT id, label, context_tokens, output_tokens, enter_text
+             FROM router_tier ORDER BY sort_no ASC`
+        );
+        const [modelRows] = await db.pool.query(
+            'SELECT provider, model, tier_no FROM router_model_tier'
+        );
+        const [metaRows] = await db.pool.query(
+            `SELECT revision, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at
+             FROM router_meta WHERE id = 1`
+        );
+
+        const routing = clone(DEFAULTS.routing);
+        for (const row of settingRows) {
+            if (!SCALAR_KEYS.includes(row.k)) {
+                continue;
+            }
+            const value = parseJson(row.v_json);
+            if (value !== null) {
+                routing[row.k] = value;
+            }
+        }
+
+        if (tierRows.length > 0) {
+            routing.tiers = tierRows.map(row => ({
+                id: row.id,
+                label: row.label,
+                context: Number(row.context_tokens),
+                output: Number(row.output_tokens),
+                enter: row.enter_text
+            }));
+        }
+
+        const modelTiers = {};
+        for (const row of modelRows) {
+            modelTiers[`${row.provider}|${row.model}`] = Number(row.tier_no);
+        }
+        routing.modelTiers = modelTiers;
+
+        return {
+            routing,
+            revision: metaRows.length > 0 ? Number(metaRows[0].revision) : 0,
+            updatedAt: metaRows.length > 0 ? metaRows[0].updated_at : ''
+        };
+    }
+
+    /**
+     * 启动装载：建表 → 首次灌种子 → 读库。
+     * 数据库不可用时抛错，入口降级到 config.json/默认值。
+     */
+    async function init() {
+        await db.ensureSchema();
+        const [metaRows] = await db.pool.query('SELECT id FROM router_meta WHERE id = 1');
+        if (metaRows.length === 0) {
+            await seed(normalizeRouting(config.routing));
+        }
+        const loaded = await load();
+        source = 'mysql';
+        revision = loaded.revision;
+        updatedAt = loaded.updatedAt;
+        return loaded.routing;
+    }
+
+    /**
+     * 数据库恢复后重新读库（页面刷新时调用）：
+     * 成功则切回 mysql 真源，失败保持文件模式。
+     */
+    async function tryReload() {
+        try {
+            const loaded = await load();
+            source = 'mysql';
+            revision = loaded.revision;
+            updatedAt = loaded.updatedAt;
+            return loaded.routing;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * 保存全量 routing（调用方先与内存里的当前配置合并好再传进来）。
+     * expectedRevision 传数字时做乐观锁；对不上抛 REVISION_CONFLICT。
+     */
+    async function save(inputRouting, expectedRevision) {
+        const routing = normalizeRouting(inputRouting);
+        const conn = await db.pool.getConnection();
+        try {
+            await conn.beginTransaction();
+            const [metaRows] = await conn.query(
+                'SELECT revision FROM router_meta WHERE id = 1 FOR UPDATE'
+            );
+            const current = metaRows.length > 0 ? Number(metaRows[0].revision) : 0;
+
+            if (expectedRevision !== undefined && expectedRevision !== null
+                && Number(expectedRevision) !== current) {
+                const conflict = new Error('配置已被别处修改，请刷新后再保存');
+                conflict.code = 'REVISION_CONFLICT';
+                throw conflict;
+            }
+
+            const next = current + 1;
+            if (metaRows.length === 0) {
+                await conn.query(
+                    'INSERT INTO router_meta (id, revision, updated_at) VALUES (1, ?, NOW())',
+                    [next]
+                );
+            } else {
+                await conn.query(
+                    'UPDATE router_meta SET revision = ?, updated_at = NOW() WHERE id = 1',
+                    [next]
+                );
+            }
+
+            await conn.query('DELETE FROM router_setting');
+            for (const key of SCALAR_KEYS) {
+                await conn.query(
+                    'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+                    [key, JSON.stringify(routing[key])]
+                );
+            }
+
+            await conn.query('DELETE FROM router_tier');
+            for (let index = 0; index < routing.tiers.length; index += 1) {
+                const tier = routing.tiers[index];
+                await conn.query(
+                    `INSERT INTO router_tier
+                        (id, sort_no, label, context_tokens, output_tokens, enter_text)
+                     VALUES (?, ?, ?, ?, ?, ?)`,
+                    [tier.id, index + 1, tier.label, tier.context, tier.output, tier.enter]
+                );
+            }
+
+            await conn.query('DELETE FROM router_model_tier');
+            for (const [key, tierNo] of Object.entries(routing.modelTiers)) {
+                const separator = key.indexOf('|');
+                await conn.query(
+                    `INSERT INTO router_model_tier (provider, model, tier_no, updated_at)
+                     VALUES (?, ?, ?, NOW())`,
+                    [key.slice(0, separator), key.slice(separator + 1), tierNo]
+                );
+            }
+
+            await conn.commit();
+            source = 'mysql';
+            revision = next;
+            updatedAt = new Date().toLocaleString('sv-SE').replace('T', ' ');
+            return { routing, revision, updatedAt };
+        } catch (error) {
+            await conn.rollback();
+            if (error.code === 'REVISION_CONFLICT' || error.code === 'VALIDATION') {
+                throw error;
+            }
+            const wrapped = new Error(`数据库写入失败：${error.message}`);
+            wrapped.code = 'DB_UNAVAILABLE';
+            throw wrapped;
+        } finally {
+            conn.release();
+        }
+    }
+
+    /** 探活：设置页/配置接口显示数据库当前是否可达。 */
+    async function ping() {
+        try {
+            await db.pool.query('SELECT 1');
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /** 接口展示用的数据库信息（不含密码）。 */
+    function info(connected) {
+        return {
+            host: config.db?.host ?? '127.0.0.1',
+            database: config.db?.database ?? 'daily_panel',
+            connected: Boolean(connected),
+            revision,
+            updatedAt
+        };
+    }
+
+    return { init, tryReload, save, ping, info };
+}

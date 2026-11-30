@@ -46,10 +46,11 @@ export function createScheduler({ config, channelState, registry }) {
      * 输出超过最高档（300K）返回 null，由模型选择兜底挑最大输出的条目。
      */
     function tierFor(contextTokens, outputTokens) {
+        const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
         const contextNeed = contextTokens > Number(routing.tierUpgradeContext ?? 200000)
-            ? 1000000
-            : 300000;
-        for (const tier of USAGE_TIERS) {
+            ? (tiers.length > 1 ? tiers[tiers.length - 1].context : 1000000)
+            : (tiers[0]?.context ?? 300000);
+        for (const tier of tiers) {
             if (tier.context >= contextNeed && tier.output >= outputTokens) {
                 return tier;
             }
@@ -65,10 +66,13 @@ export function createScheduler({ config, channelState, registry }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputTokens = outputNeed(body);
+        const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
         const tier = tierFor(contextTokens, outputTokens);
+        const tierIdx = tier ? tiers.indexOf(tier) + 1 : 0;
         const accountById = new Map((accounts ?? []).map(account => [account.id, account]));
 
-        // 每个渠道的可服务模型条目（档位过滤 + 启用过滤），账号只留当前可用账号
+        // 每个渠道的可服务模型条目：档位按「归档」过滤（人工指定优先），
+        // 归档号小于需求档的条目直接淘汰；账号只留当前可用账号
         const byProvider = new Map();
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
@@ -76,9 +80,8 @@ export function createScheduler({ config, channelState, registry }) {
                 if (!caps) {
                     continue;
                 }
-                const serves = tier
-                    ? (caps.maxInputTokens >= tier.context && caps.maxOutputTokens >= tier.output)
-                    : true;
+                const memberTier = Number(member.maxTier) || 0;
+                const serves = tier ? (memberTier >= tierIdx) : true;
                 if (!serves) {
                     continue;
                 }
@@ -97,6 +100,7 @@ export function createScheduler({ config, channelState, registry }) {
                     model: member.model,
                     accounts: usableAccounts,
                     capabilities: caps,
+                    maxTier: memberTier,
                     gatewayOrder: member.gatewayOrder ?? 0
                 });
                 byProvider.set(member.provider, list);
@@ -163,10 +167,13 @@ export function createScheduler({ config, channelState, registry }) {
             }
         }
 
-        // 模型：该账号能服务这档的条目里取“最小够用”（超档兜底取最大输出）
+        // 模型：该账号能服务这档的条目里，先取归档最低（最省）的，再取能力最小的
         const modelEntries = picked.entries
             .filter(entry => entry.accounts.includes(accountId))
             .sort((left, right) => {
+                if (left.maxTier !== right.maxTier) {
+                    return left.maxTier - right.maxTier;
+                }
                 if (left.capabilities.maxInputTokens !== right.capabilities.maxInputTokens) {
                     return left.capabilities.maxInputTokens - right.capabilities.maxInputTokens;
                 }
