@@ -60,7 +60,10 @@ const eff = computed(() => {
         maxInFlight: numOr(r.maxInFlightPerChannel, 2),
         acctCd: numOr(r.accountCooldownSec, 300),
         hardCd: numOr(r.accountHardBlockSec, 1800),
-        backoff: numOr(r.channelBackoffSec, 10),
+            backoff: numOr(r.channelBackoffSec, 10),
+            slowSec: numOr(r.slowFirstByteSec, 60),
+            slowBackoff: numOr(r.slowChannelBackoffSec, 120),
+            slowAcctCd: numOr(r.slowAccountCooldownSec, 300),
         attempts: Math.max(1, numOr(r.proxyAttempts, 3)),
         queueSec: numOr(r.queueTimeoutSec, 45),
         charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
@@ -100,10 +103,10 @@ const overflowLine = computed(() => {
 const stageTitles = computed(() => {
     const e = eff.value;
     const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出：客户端传的 max_tokens / max_completion_tokens，不传按 ${fmtTokens(e.defaultMaxTokens)} 兜底；\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出需求顺次找第一条「上下文够 && 输出够」的规格（可能是 t2–t6，不一定是最小档）；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
-    const stage2 = `渠道候选 7 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 有号可用：该「渠道×模型」下至少 1 个账号过 9 道门；\n④ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑤ 没在换号：换号互斥；\n⑥ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）已到期；\n⑦ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
+    const stage2 = `渠道候选 7 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 有号可用：该「渠道×模型」下至少 1 个账号过 9 道门；\n④ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑤ 没在换号：换号互斥；\n⑥ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑦ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
     const stage3 = `渠道内先挑「代表模型」：能力分高 → 官方直转 → 归档最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 网关顺位。\n再跨渠道排主次：能力分高 → 官方直转 → 渠道顺位（第几个池；当前只有一个池，这一键恒为 0）→ 粘性档（直连 > 激活 > 换号）→ 在飞最少 → 最久没服务 → 渠道名。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
     const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这单直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${e.lock} 秒；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 在飞清零）→ 换 → 再锁 ${e.lock} 秒。\n挑号：从轮换游标位置起挑下一个过门卫的号，挑之前再核 8 道门卫（单号组不重核），全不中整单重选。`;
-    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；\n401 / 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n400 等 / 单号组缺失 → 该号短冷却 60 秒（固定）；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
+    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；\n401 / 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n400 等 / 单号组缺失 → 该号短冷却 60 秒（固定）；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
     return { stage1, stage2, stage3, stage4, stage5 };
 });
 
@@ -118,27 +121,27 @@ const sortStages = computed(() => {
             label: '渠道内挑模型',
             lead: '每个有票渠道先选出「代表模型条目」，一个渠道只出一个代表',
             rows: [
-                { k: '能力分', pill: '能力分高', d: '生效分五步取：① 归类目标键（配了归类时）或归一模型 id 的自定义分 → ② 知识库条目键（模型能力页行键）的自定义分 → ③ 权威参考分（灰字）→ ④ 历史配置里的最长前缀自定义分 → ⑤ 全没有归「其他」组垫底' },
-                { k: '官方直转', pill: '官方直转', d: '渠道是官方转发 且 这个模型不是「存疑模型」→ 算 1（厂牌原版权重）；中转无法确认算 0' },
-                { k: '归档最小', pill: '归档最小', d: '「模型档位」页算出的「最高可服务规格」（人工指定优先），挑最小够用的，省成本' },
-                { k: '上下文最小', pill: '上下文最小', d: '模型标称的最大输入 token，小者优先' },
-                { k: '输出最小', pill: '输出最小', d: '模型标称的最大输出 token，小者优先' },
-                { k: '网关顺位', pill: '网关顺位', d: '池成员表里的顺序，小者优先；全平按池表原序' }
+                { k: '能力分', pill: '能力分高', d: '看「模型能力」页：\n① 先取这一行的「自定义分」\n② 没配就用「权威参考分」\n③ 都没配归「其他」组垫底\n归类（展开成员里的「归到」）决定它算哪一行的分\n官方直转渠道维持原分，中转站渠道减 5 分（模型排序页显示的是减完的分）' },
+                { k: '官方直转', pill: '官方直转', d: '看「模型目录」页「精度判定」列：点名厂牌（如 GLM官方（智谱））= 1；「无法确认 · 无权重证据」或「无法确认 · 该渠道未见此模型托管记录」= 0。官方渠道上「未收录该模型」的，调度仍算 1' },
+                { k: '归档最小', pill: '归档最小', d: '看「模型档位」页「最高可服务规格（按能力）」列（人工指定优先），挑最小够用的，省成本' },
+                { k: '上下文最小', pill: '上下文最小', d: '看「模型目录」页「上下文窗口」列，小的优先' },
+                { k: '输出最小', pill: '输出最小', d: '看「模型目录」页「最大输出 Token」列，小的优先' },
+                { k: '网关顺位', pill: '网关顺位', d: '看「模型排序」页「网关顺位」列：同一个池里，成员表从上往下的行号（0 起），小的优先；全平按池表原序' }
             ],
-            special: '输出比最大规格还大：每个渠道内改挑输出最大的条目（其他键让位）；跨渠道仍按能力分等正常排序'
+            special: '输出需求比最大规格还大：每个渠道内改挑输出最大的条目（其他键让位）；跨渠道仍按上面的键正常排'
         },
         {
             key: 'cross',
             label: '跨渠道挑冠军',
             lead: '各渠道带着自己的代表条目同场比拼，选出冠军渠道',
             rows: [
-                { k: '能力分', pill: '能力分高', d: '代表条目的生效分（渠道内第 1 键选出来的那个），高者优先' },
-                { k: '官方直转', pill: '官方直转', d: '官方转发渠道且非存疑模型算 1（厂牌原版权重），无法确认算 0' },
-                { k: '渠道顺位', pill: '渠道顺位', d: '第几个池（0 起）；当前只有一个池时这一键恒为 0，实际不参与比较' },
-                { k: '粘性档', pill: '粘性档', d: '直连 0 < 首次激活 1 < 换号 2 —— 注意排在渠道顺位后面：别的渠道能力分更高照样换渠道，粘性只在同分内防反复换号', warn: true },
-                { k: '在飞最少', pill: '在飞最少', d: '渠道此刻没跑完的请求数，少者优先' },
-                { k: '最久没服务', pill: '最久没服务', d: '上一单结束的时刻，更早的优先（雨露均沾）' },
-                { k: '渠道名', pill: '渠道名', d: '字典序，最后兜底' }
+                { k: '能力分', pill: '能力分高', d: '看「模型能力」页「生效分」列（代表模型那一行），高的优先\n官方直转渠道不减分，中转站渠道减 5 分（模型能力页显示的是模型基础分）' },
+                { k: '官方直转', pill: '官方直转', d: '看「模型目录」页「精度判定」列（代表模型那一行）：点名厂牌 = 1，否则 0' },
+                { k: '渠道顺位', pill: '渠道顺位', d: '看「模型排序」页「渠道顺位」列：当前只有一个池（a2a-flash-mix），所有渠道都是 0，实际不比；池多了才看渠道最早出现在第几个池（0 起）' },
+                { k: '粘性档', pill: '粘性档', d: '看「模型排序」页「粘性档」列：活跃号能直连 = 0，首次激活 = 1，要换号 = 2，小的优先。它排在渠道顺位后面——别的渠道分更高照样换渠道，粘性只在同分内防反复换号', warn: true },
+                { k: '在飞最少', pill: '在飞最少', d: '看「模型排序」页「在飞」列（实时状态页「进行中」同源）：该渠道此刻没跑完的请求数，少的优先' },
+                { k: '最久没服务', pill: '最久没服务', d: '看「模型排序」页「最久没服务」列：上一单结束得最早的优先（轮流用）' },
+                { k: '渠道名', pill: '渠道名', d: '看「模型排序」页「渠道」列：还平就按渠道名排序，纯兜底' }
             ],
             special: null
         }
@@ -325,8 +328,7 @@ onBeforeUnmount(() => {
                             </tbody>
                         </table>
                         <div class="plan-sw-cap">第 3 关拆开看：账号上岗前过 9 道门（8 道门卫 + 单号组就绪）· 一道不过该号就被过滤掉，条目里还有别的号就继续</div>
-                        <details class="plan-sw-more">
-                            <summary>9 道门卫明细（点开看）</summary>
+                        <div class="plan-sw-more">
                         <table class="plan-table plan-switch-table">
                             <colgroup>
                                 <col class="c-gate" />
@@ -388,7 +390,7 @@ onBeforeUnmount(() => {
                                 </tr>
                             </tbody>
                         </table>
-                        </details>
+                        </div>
                     </div>
                 </div>
 
@@ -417,8 +419,7 @@ onBeforeUnmount(() => {
                                     <span v-if="idx < stage.rows.length - 1" class="sw-arrow">→</span>
                                 </template>
                             </div>
-                            <details class="plan-sw-more">
-                                <summary>排序键明细（点开看）</summary>
+                            <div class="plan-sw-more">
                             <table class="plan-table plan-switch-table">
                                 <colgroup>
                                     <col class="c-key" />
@@ -440,7 +441,7 @@ onBeforeUnmount(() => {
                                     </tr>
                                 </tbody>
                             </table>
-                            </details>
+                            </div>
                             <div v-if="stage.special" class="plan-sw-sub">
                                 <span class="sw-chip warn">特例</span>
                                 {{ stage.special }}
@@ -621,6 +622,12 @@ onBeforeUnmount(() => {
                                     <td class="num">{{ eff.backoff }} 秒</td>
                                     <td>渠道里所有号</td>
                                 </tr>
+                                <tr class="row-chan">
+                                    <td>响应慢（超过 {{ eff.slowSec }} 秒没首块）</td>
+                                    <td>整渠道 + 该号</td>
+                                    <td class="num">渠道 {{ eff.slowBackoff }} 秒 / 号 {{ eff.slowAcctCd }} 秒</td>
+                                    <td>锁整渠道，同时换掉当前号；本单换渠道重试</td>
+                                </tr>
                                 <tr class="row-none">
                                     <td>客户端先断开</td>
                                     <td>—</td>
@@ -636,8 +643,7 @@ onBeforeUnmount(() => {
                             </tbody>
                         </table>
                         <div class="plan-sw-cap">重试与兜底</div>
-                        <details class="plan-sw-more">
-                            <summary>重试与兜底明细（点开看）</summary>
+                        <div class="plan-sw-more">
                         <table class="plan-table plan-switch-table">
                             <colgroup>
                                 <col class="c-case" />
@@ -655,6 +661,10 @@ onBeforeUnmount(() => {
                                     <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401·403 / 400：只歇该号，本单重新选路时原渠道仍可能入选并换号</td>
                                 </tr>
                                 <tr>
+                                    <td>上游慢</td>
+                                    <td>超过 {{ eff.slowSec }} 秒没首块 / 完整响应：中断本次，锁渠道 {{ eff.slowBackoff }} 秒、锁号 {{ eff.slowAcctCd }} 秒，换渠道重试；已开始输出的流不中断</td>
+                                </tr>
+                                <tr>
                                     <td>并发被抢</td>
                                     <td>选好渠道去抢并发名额，没抢到重新选路，不计入重试次数</td>
                                 </tr>
@@ -668,7 +678,7 @@ onBeforeUnmount(() => {
                                 </tr>
                             </tbody>
                         </table>
-                        </details>
+                        </div>
                     </div>
                 </div>
             </div>

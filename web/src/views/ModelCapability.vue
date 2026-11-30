@@ -436,7 +436,7 @@ const stats = computed(() => {
         ? '全部在生效（展开家族行逐条可见）'
         : `冗余 ${redundantEntries.value.length} · 失效 ${orphanEntries.value.length} · 右上「清理冗余」`;
     return [
-        { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库条目归组' },
+        { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 内置条目归组' },
         { label: '有生效分', value: scoredCount.value, hint: '自定义或权威参考' },
         { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' },
         { label: '归类映射', value: Object.keys(aliasMap.value).length, hint: aliasHint }
@@ -605,7 +605,7 @@ onMounted(() => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类
+                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方直转渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「模型排序」页
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
@@ -647,9 +647,9 @@ onMounted(() => {
                         <tr>
                             <th>模型</th>
                             <th>厂牌</th>
-                            <th title="知识库采集的官方基准分（只读）。各家口径不同，跨模型比分数仅供参考">权威参考分</th>
+                            <th title="内置收集的官方基准分（只读）。各家口径不同，跨模型比分数仅供参考">权威参考分</th>
                             <th title="0–100，留空 = 用权威参考分；清空 = 回到权威参考分或「其他」组">自定义分</th>
-                            <th title="调度器能力层实际用的分：自定义 ?? 权威参考；同分再按官方性 → 渠道顺位 → 粘性排">生效分</th>
+                            <th title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型排序」页。同分再按官方直转 → 渠道顺位 → 粘性排">生效分</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -828,7 +828,7 @@ onMounted(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
-                <span class="footer-note">能力层排序：生效分 → 官方性 → 渠道顺位 → 粘性 → 负载</span>
+                <span class="footer-note">能力层排序：生效分 → 官方直转 → 渠道顺位 → 粘性 → 负载 · 生效分按模型行算，官方/中转同分，差别在官方直转键</span>
             </div>
 
             <!-- 冗余清理弹窗：删前过目，确认才动草稿 -->

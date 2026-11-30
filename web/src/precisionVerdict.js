@@ -33,7 +33,7 @@ export function verdictOf(providerId, modelId, aliases = {}) {
         basisLine = `${channel.label}直转`;
     } else {
         // 官方渠道但知识库未收录该模型，点不出厂牌
-        basisLine = '知识库未收录';
+        basisLine = '未收录该模型';
     }
     return { verdictLine, basisLine, unknown: verdictLine === '无法确认', meta };
 }

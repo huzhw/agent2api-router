@@ -197,7 +197,7 @@ function precisionTitle(provider, model) {
             lines.push(`来源：${meta.source}`);
         }
     } else {
-        lines.push('归属版本：知识库未收录该模型，版本未知');
+        lines.push('归属版本：未收录该模型，版本未知');
     }
     lines.push(`权重判定：${model.verdictLine}`);
     lines.push(`判定依据：${model.basisLine}（渠道形态 + 公开资料，非实测权重比对）`);

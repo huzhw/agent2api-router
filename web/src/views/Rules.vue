@@ -145,7 +145,7 @@ const modelRows = computed(() => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    能力分 → 官方性 → 渠道顺位 → 选号 → 定规格 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
+                    能力分 → 官方直转 → 渠道顺位 → 选号 → 定规格 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -156,24 +156,26 @@ const modelRows = computed(() => {
 
             <div class="plan-steps">
                 <div class="plan-step" title="选路排序从主到次：
-① 能力分：模型能力页的生效分（自定义 ?? 权威参考），没分的归「其他」组垫底；
-② 官方性：官方直转（给的是厂牌原版权重）优先于「无法确认」；
-③ 渠道顺位：池表里渠道第一次出现的先后；
-④ 粘性：活跃号直连 > 首次激活 > 换号（组内平局，防止同偏好内反复换号）；
-⑤ 负载平局：在飞最少 → 最久没服务 → 渠道名。
+① 能力分：看「模型能力」页「生效分」列（自定义 ?? 权威参考），没分的归「其他」组垫底；
+② 官方直转：看「模型目录」页「精度判定」列，点名厂牌 = 1，无法确认 = 0；官方渠道上「未收录该模型」的仍算 1；
+③ 渠道顺位：看「模型排序」页「渠道顺位」列（当前只有一个池，恒为 0，实际不比）；
+④ 粘性：看「模型排序」页「粘性档」列（活跃号直连 0 > 首次激活 1 > 换号 2，组内平局防反复换号）；
+⑤ 负载平局：看「模型排序」页「在飞 / 最久没服务」列，再平按渠道名。
 先踢掉的：并发满（每渠道 {{ routing.maxInFlightPerChannel ?? '—' }} 个）、正在换号、失败冷却中的渠道。">
                     <span class="plan-step-num">1</span>
                     <div>
                         <b>先选渠道</b>
-                        <span>按「能力分 → 官方性 → 渠道顺位」排 · 能力分在模型能力页配 · 官方直转优先 · 悬停看完整排序</span>
+                        <span>按「能力分 → 官方直转 → 渠道顺位」排 · 每个键去哪看，悬停有完整指向</span>
                     </div>
                 </div>
                 <div class="plan-step" title="账号要过 8 道门卫才算可用，一道不过就出局：
-① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 300 秒 / 401·403 长冷却 1800 秒 / 400 短冷却 60 秒）⑧ 没限流；
+① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 300 秒 / 401·403 长冷却 1800 秒 / 400 短冷却 60 秒 / 上游慢 {{ routing.slowAccountCooldownSec ?? 300 }} 秒）⑧ 没限流；
 再加第 9 道：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 10 分钟则放行）。
 选号：优先沿用当前活跃号（粘性），没有才从游标位置轮换挑下一个。
 换号两段式：拿锁 → 换 → 再锁 {{ routing.switchLockSec ?? '—' }} 秒（首次激活同样上锁）；
-同渠道失败不换号，换渠道重试（429 → 号冷却 300 秒；5xx → 渠道退避 10 秒）。">
+同渠道失败不换号，换渠道重试（429 → 号冷却 300 秒；5xx → 渠道退避 10 秒）。
+上游慢（超过 {{ routing.slowFirstByteSec ?? 60 }} 秒没首块 / 完整响应）→ 渠道退避 {{ routing.slowChannelBackoffSec ?? 120 }} 秒 + 号冷却 {{ routing.slowAccountCooldownSec ?? 300 }} 秒，换渠道重试；已开始输出的流不中断。
+每道门去哪看：账号自身状态（①–⑤、⑧）看「账号明细」；冷却、在飞、换号锁看「实时状态」；单号组就绪看「通道对账」；「模型排序」页「可选账号」列看该渠道×模型挂了多少号（未过门卫筛选）。">
                     <span class="plan-step-num">2</span>
                     <div>
                         <b>再选账号</b>
@@ -188,12 +190,16 @@ const modelRows = computed(() => {
                         <span>请求越小越先用小规格 · 超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 才换更大的规格</span>
                     </div>
                 </div>
-                <div class="plan-step" title="渠道内挑模型：能力分高者优先 → 官方性 → 同分挑规格最省的（最小档 / 最小上下文 / 最小输出）；
+                <div class="plan-step" title="渠道内挑模型：
+① 能力分：看「模型能力」页「生效分」列，高者优先；
+② 官方直转：看「模型目录」页「精度判定」列，点名厂牌优先；
+③ 同分挑规格最省的：看「模型档位」页「最高可服务规格（按能力）」，再比上下文、输出；
+④ 全平按「模型排序」页「网关顺位」列。
 没配能力分的归「其他」组按最小够用兜底。-1017 结尾的和普通版是两个条目，各算各的。">
                     <span class="plan-step-num">4</span>
                     <div>
                         <b>挑模型</b>
-                        <span>能力分高的优先 · 同分挑规格最省的 · 没配分的归「其他」组</span>
+                        <span>能力分高的优先 · 同分挑规格最省的 · 没配分的归「其他」组 · 每个键去哪看，悬停有完整指向</span>
                     </div>
                 </div>
             </div>
@@ -325,7 +331,7 @@ const modelRows = computed(() => {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">取用顺序：能力分 → 官方性 → 渠道顺位 → 粘性 → 负载平局 → 选账号</span>
+                <span class="footer-note">取用顺序：能力分 → 官方直转 → 渠道顺位 → 粘性 → 负载平局 → 选账号</span>
                 <span class="footer-note">只读说明页 · 能力分去「模型能力」页改，其他数字去「运行参数」页</span>
             </div>
         </section>
