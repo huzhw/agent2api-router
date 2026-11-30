@@ -1,0 +1,259 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { NInput } from 'naive-ui';
+import { fetchModels, fmtClock, forceRefresh } from '../api.js';
+
+/**
+ * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位与能力位。
+ * 本页刷新：每 3 小时自动拉一次（切页不重复请求），也可手动点刷新。
+ */
+const REFRESH_MS = 3 * 60 * 60 * 1000;
+
+const catalog = ref({
+    providers: [],
+    counts: { total: 0, enabled: 0, disabled: 0 },
+    lastSyncAt: 0
+});
+const keyword = ref('');
+// 默认只看启用的模型；要看停用的再切「仅停用」
+const filter = ref('enabled');
+const loading = ref(false);
+const updatedAt = ref(0);
+let timer = null;
+let lastLoadAt = 0;
+
+/**
+ * 拉 router 本地目录并记录时间（不访问网关）。
+ */
+async function pullFromRouter() {
+    const payload = await fetchModels();
+    catalog.value = payload.catalog;
+    lastLoadAt = Date.now();
+    updatedAt.value = lastLoadAt;
+}
+
+/**
+ * 刷新：只重读 router 本地目录（跳过 3 小时缓存判断，但仍不访问网关）。
+ */
+async function refreshLocal() {
+    loading.value = true;
+    try {
+        await pullFromRouter();
+    } catch {
+        // 失败保留上次数据；页面显示「更新于」旧时间
+    } finally {
+        loading.value = false;
+    }
+}
+
+/**
+ * 同步：先强制回 Agent2API 网关重拉模型目录，再重读页面。
+ */
+async function syncNow() {
+    loading.value = true;
+    try {
+        await forceRefresh();
+        await pullFromRouter();
+    } catch {
+        // 失败保留上次数据
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    // 切页不重复请求：距上次拉取不足 3 小时就不再拉
+    if (!lastLoadAt || Date.now() - lastLoadAt >= REFRESH_MS) {
+        refreshLocal();
+    }
+    timer = setInterval(refreshLocal, REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
+
+/**
+ * 网关的档位名带下划线（extra_high），展示时统一换成空格，与网关 UI 一致。
+ */
+function fmtLevel(level) {
+    if (!level || typeof level !== 'string') {
+        return '';
+    }
+    return level.replace(/_/g, ' ');
+}
+
+/**
+ * 该模型的思考档位：默认绑定等级优先，其次上游固定等级，最后上游声明默认。
+ */
+function levelOf(model) {
+    if (model.boundReasoning) {
+        return fmtLevel(model.boundReasoning);
+    }
+    if (model.fixedLevel) {
+        return `固定 ${fmtLevel(model.fixedLevel)}`;
+    }
+    if (model.upstreamDefaultLevel) {
+        return fmtLevel(model.upstreamDefaultLevel);
+    }
+    return '';
+}
+
+function levelsTitle(model) {
+    const levels = (model.reasoningLevels || []).map(fmtLevel);
+    return levels.length > 0 ? `可用档位：${levels.join(' / ')}` : '上游未声明可用档位';
+}
+
+function fmtTokens(value) {
+    if (!value) {
+        return '—';
+    }
+    if (value >= 1000000) {
+        return `${Math.round(value / 1000000)}M`;
+    }
+    if (value >= 1000) {
+        return `${Math.round(value / 1000)}K`;
+    }
+    return String(value);
+}
+
+function avatarStyle(id) {
+    let hash = 0;
+    for (let index = 0; index < id.length; index += 1) {
+        hash = (hash * 31 + id.charCodeAt(index)) % 360;
+    }
+    return {
+        background: `hsl(${hash}, 62%, 93%)`,
+        color: `hsl(${hash}, 52%, 36%)`
+    };
+}
+
+const filteredProviders = computed(() => {
+    const kw = keyword.value.trim().toLowerCase();
+    const result = [];
+    for (const provider of catalog.value.providers) {
+        let models = provider.models;
+        if (filter.value === 'enabled') {
+            models = models.filter(model => model.enabled);
+        } else if (filter.value === 'disabled') {
+            models = models.filter(model => !model.enabled);
+        }
+        if (kw) {
+            models = models.filter(model => {
+                const text = `${model.id} ${model.name} ${provider.label} ${provider.id}`.toLowerCase();
+                return text.includes(kw);
+            });
+        }
+        if (models.length === 0) {
+            continue;
+        }
+        const enabled = models.filter(model => model.enabled).length;
+        result.push({
+            ...provider,
+            displayModels: models,
+            displayCounts: { total: models.length, enabled, disabled: models.length - enabled }
+        });
+    }
+    return result;
+});
+
+const shownTotal = computed(() => (
+    filteredProviders.value.reduce((sum, provider) => sum + provider.displayModels.length, 0)
+));
+</script>
+
+<template>
+    <div>
+        <div class="toolbar">
+            <n-input
+                v-model:value="keyword"
+                size="small"
+                clearable
+                placeholder="搜索模型 / 渠道…"
+                style="max-width: 240px"
+            />
+            <div class="seg">
+                <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+                <button class="seg-btn" :class="{ active: filter === 'enabled' }" @click="filter = 'enabled'">仅启用</button>
+                <button class="seg-btn" :class="{ active: filter === 'disabled' }" @click="filter = 'disabled'">仅停用</button>
+            </div>
+            <span class="muted-text">
+                显示 {{ shownTotal }} · 全量 {{ catalog.counts.total }}（启用 {{ catalog.counts.enabled }} / 停用 {{ catalog.counts.disabled }}）
+            </span>
+            <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+            <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
+            <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型目录，再重读页面" @click="syncNow">同步</button>
+        </div>
+
+        <div v-if="filteredProviders.length === 0" class="empty">没有匹配的模型</div>
+
+        <section
+            v-for="provider in filteredProviders"
+            :key="provider.id"
+            class="channel-section"
+        >
+            <div class="channel-section-head">
+                <div class="channel-head-left">
+                    <div class="avatar" :style="avatarStyle(provider.id)">
+                        {{ provider.label.slice(0, 1) }}
+                    </div>
+                    <div>
+                        <div class="channel-name">{{ provider.label }}</div>
+                        <div class="channel-id">{{ provider.id }}</div>
+                    </div>
+                </div>
+                <div class="channel-counts">
+                    <span class="chip status ok"><i class="chip-dot"></i>启用 {{ provider.displayCounts.enabled }}</span>
+                    <span v-if="provider.displayCounts.disabled" class="chip status muted">
+                        <i class="chip-dot"></i>停用 {{ provider.displayCounts.disabled }}
+                    </span>
+                </div>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>模型</th>
+                        <th>类型</th>
+                        <th>状态</th>
+                        <th>上下文</th>
+                        <th>单次输出</th>
+                        <th>思考档位</th>
+                        <th>能力位</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr
+                        v-for="model in provider.displayModels"
+                        :key="model.id"
+                        :class="{ 'row-disabled': !model.enabled }"
+                    >
+                        <td>
+                            <span class="account-name">{{ model.name }}</span>
+                            <span class="account-sub">{{ model.id }}</span>
+                        </td>
+                        <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
+                        <td>
+                            <span class="chip status" :class="model.enabled ? 'ok' : 'muted'">
+                                <i class="chip-dot"></i>{{ model.enabled ? '启用' : '停用' }}
+                            </span>
+                        </td>
+                        <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
+                        <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
+                        <td :title="levelsTitle(model)">
+                            <span v-if="levelOf(model)" class="level-badge">{{ levelOf(model) }}</span>
+                            <span v-else class="muted-text">—</span>
+                        </td>
+                        <td>
+                            <div class="cap-cell">
+                                <span class="cap" :class="{ on: model.supportsImages }">视觉</span>
+                                <span class="cap" :class="{ on: model.supportsReasoning }">思考</span>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+    </div>
+</template>

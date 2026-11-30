@@ -1,23 +1,59 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
+import { emptyState, fetchState, fmtClock, forceRefresh } from '../api.js';
 
 /**
  * 总览页：健康度环形图 + 关键数 + 渠道卡片（头像 + 分段条）+ 最近变化。
- * 所有图形用内联 SVG / CSS 绘制，无图表依赖、无动效。
+ * 本页独立刷新：每 30 秒自动拉一次，也可手动点刷新。
  */
-const props = defineProps({
-    state: { type: Object, required: true }
+const REFRESH_MS = 30000;
+
+const state = ref(emptyState());
+const errorText = ref('');
+const loading = ref(false);
+const updatedAt = ref(0);
+let timer = null;
+
+async function load(force = false) {
+    loading.value = true;
+    try {
+        if (force) {
+            await forceRefresh();
+        }
+        const data = await fetchState();
+        state.value = data;
+        updatedAt.value = Date.now();
+        if (data.gateway.ok) {
+            errorText.value = '';
+        } else {
+            errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
+        }
+    } catch (error) {
+        errorText.value = `接口请求失败：${error.message}`;
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    load();
+    timer = setInterval(() => load(false), REFRESH_MS);
 });
 
-const summary = computed(() => props.state.summary);
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
+
+const summary = computed(() => state.value.summary);
 
 const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 /**
  * 环形图分段：可用（绿）/ 受限（琥珀）/ 其他（灰）。
- * dashoffset 用累计长度取负，沿顺时针排布。
  */
 const donutSegments = computed(() => {
     const s = summary.value;
@@ -48,9 +84,6 @@ const availableRate = computed(() => {
     return Math.round((s.ok / s.accounts) * 100);
 });
 
-/**
- * 渠道头像底色：按 id 哈希到固定色相，保证同一渠道颜色稳定。
- */
 function avatarStyle(id) {
     let hash = 0;
     for (let index = 0; index < id.length; index += 1) {
@@ -62,9 +95,6 @@ function avatarStyle(id) {
     };
 }
 
-/**
- * 渠道分段条：可用 / 受限 / 重登到期 / 停用按比例铺开。
- */
 function barSegments(counts) {
     const total = Math.max(counts.total, 1);
     const raw = [
@@ -94,6 +124,15 @@ const statCards = computed(() => {
 
 <template>
     <div>
+        <div class="page-toolbar">
+            <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+            <div class="toolbar-actions">
+                <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
+                <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面" @click="load(true)">同步</button>
+            </div>
+        </div>
+        <div v-if="errorText" class="banner error">{{ errorText }}</div>
+
         <div class="hero-grid">
             <div class="hero-card">
                 <div class="donut-wrap">
@@ -181,7 +220,7 @@ const statCards = computed(() => {
             <div class="section-title">最近变化</div>
             <div class="change-list">
                 <div v-for="(item, index) in state.recentChanges" :key="index" class="change-item">
-                    <span class="change-time">{{ new Date(item.ts).toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
+                    <span class="change-time">{{ fmtClock(item.ts) }}</span>
                     <span>{{ item.text }}</span>
                 </div>
             </div>

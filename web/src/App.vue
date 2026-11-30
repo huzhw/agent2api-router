@@ -4,12 +4,13 @@ import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
 import Channels from './views/Channels.vue';
+import Models from './views/Models.vue';
 import Placeholder from './views/Placeholder.vue';
-import { fetchState } from './api.js';
+import { fetchState, fmtClock } from './api.js';
 
 /**
  * 应用外壳：侧栏导航 + 顶栏（网关状态胶囊）+ 内容区。
- * 数据每 5 秒轮询一次后端 /api/router/state，网关不可达时显示错误横幅。
+ * 各页面自己管理数据刷新（间隔写在页面上）；外壳只每 30 秒轻量刷新网关状态胶囊。
  */
 
 const themeOverrides = {
@@ -24,22 +25,16 @@ const themeOverrides = {
 const navItems = [
     { id: 'overview', label: '总览', icon: 'overview' },
     { id: 'channels', label: '渠道与账号', icon: 'channels' },
+    { id: 'models', label: '模型目录', icon: 'models' },
     { id: 'policy', label: '策略配置', icon: 'policy', pending: true },
     { id: 'flow', label: '请求流水', icon: 'flow', pending: true },
     { id: 'settings', label: '设置', icon: 'settings', pending: true }
 ];
 
 const VIEW_META = {
-    overview: {
-        title: '总览',
-        subtitle: '网关账号与渠道的只读快照，每 5 秒与网关对齐',
-        placeholder: ''
-    },
-    channels: {
-        title: '渠道与账号',
-        subtitle: '按渠道分组的账号明细，只读展示',
-        placeholder: ''
-    },
+    overview: { title: '总览', subtitle: '账号与渠道的只读快照', placeholder: '' },
+    channels: { title: '渠道与账号', subtitle: '按渠道分组的账号明细', placeholder: '' },
+    models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态', placeholder: '' },
     policy: {
         title: '策略配置',
         subtitle: '渠道窗口、并发与冷却参数',
@@ -57,51 +52,24 @@ const VIEW_META = {
     }
 };
 
-const activeView = ref('overview');
-const state = ref(emptyState());
-const errorText = ref('');
-const loading = ref(false);
+const activeView = ref('models');
+const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
+const statusAt = ref(0);
 let timer = null;
 
-/**
- * 初始空状态：字段与后端返回保持一致，避免模板到处判空。
- */
-function emptyState() {
-    return {
-        gateway: { ok: false, baseUrl: '', lastError: '尚未同步' },
-        sync: { lastSyncAt: 0, lastChangedAt: 0, intervalSec: 5 },
-        summary: { channels: 0, accounts: 0, enabled: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
-        channels: [],
-        recentChanges: []
-    };
-}
-
-async function loadState() {
-    loading.value = true;
+async function loadGateway() {
     try {
-        state.value = await fetchState();
-        if (state.value.gateway.ok) {
-            errorText.value = '';
-        } else {
-            const stale = state.value.sync.lastSyncAt
-                ? '（页面显示的是上次成功同步的数据）'
-                : '';
-            errorText.value = `网关不可达：${state.value.gateway.lastError || '未知错误'}${stale}`;
-        }
+        const state = await fetchState();
+        gateway.value = state.gateway;
+        statusAt.value = Date.now();
     } catch (error) {
-        errorText.value = `接口请求失败：${error.message}`;
-    } finally {
-        loading.value = false;
+        gateway.value = { ok: false, baseUrl: gateway.value.baseUrl, lastError: error.message };
     }
 }
 
-function refreshNow() {
-    loadState();
-}
-
 onMounted(() => {
-    loadState();
-    timer = setInterval(loadState, 5000);
+    loadGateway();
+    timer = setInterval(loadGateway, 30000);
 });
 
 onBeforeUnmount(() => {
@@ -110,21 +78,16 @@ onBeforeUnmount(() => {
     }
 });
 
-const viewMeta = computed(() => VIEW_META[activeView.value] ?? VIEW_META.overview);
+const viewMeta = computed(() => VIEW_META[activeView.value] ?? VIEW_META.models);
 
-const syncClock = computed(() => {
-    const ts = state.value.sync.lastSyncAt;
-    if (!ts) {
-        return '等待同步';
+const statusPillText = computed(() => {
+    if (!gateway.value.ok) {
+        return '网关不可达';
     }
-    return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+    return `网关正常 · ${fmtClock(statusAt.value)}`;
 });
 
-const statusPillText = computed(() => (
-    state.value.gateway.ok ? `网关正常 · ${syncClock.value}` : '网关不可达'
-));
-
-const syncDotClass = computed(() => (state.value.gateway.ok ? 'dot ok' : 'dot err'));
+const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
 </script>
 
 <template>
@@ -142,7 +105,7 @@ const syncDotClass = computed(() => (state.value.gateway.ok ? 'dot ok' : 'dot er
                 <nav class="nav">
                     <div class="nav-section">工作台</div>
                     <button
-                        v-for="item in navItems.slice(0, 2)"
+                        v-for="item in navItems.slice(0, 3)"
                         :key="item.id"
                         class="nav-item"
                         :class="{ active: activeView === item.id }"
@@ -153,7 +116,7 @@ const syncDotClass = computed(() => (state.value.gateway.ok ? 'dot ok' : 'dot er
                     </button>
                     <div class="nav-section">后续版本</div>
                     <button
-                        v-for="item in navItems.slice(2)"
+                        v-for="item in navItems.slice(3)"
                         :key="item.id"
                         class="nav-item"
                         :class="{ active: activeView === item.id }"
@@ -165,7 +128,7 @@ const syncDotClass = computed(() => (state.value.gateway.ok ? 'dot ok' : 'dot er
                     </button>
                 </nav>
                 <div class="sidebar-foot">
-                    <div>{{ state.gateway.baseUrl || '网关地址未配置' }}</div>
+                    <div>{{ gateway.baseUrl || '网关地址未配置' }}</div>
                     <div>v0.1.0 · 第一层 · 只读快照</div>
                 </div>
             </aside>
@@ -176,16 +139,15 @@ const syncDotClass = computed(() => (state.value.gateway.ok ? 'dot ok' : 'dot er
                         <p class="sub">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
-                        <div class="status-pill" :class="{ bad: !state.gateway.ok }">
+                        <div class="status-pill" :class="{ bad: !gateway.ok }">
                             <span :class="syncDotClass"></span>
                             <span>{{ statusPillText }}</span>
                         </div>
-                        <button class="btn" :disabled="loading" @click="refreshNow">刷新</button>
                     </div>
                 </header>
-                <div v-if="errorText" class="banner error">{{ errorText }}</div>
-                <Overview v-if="activeView === 'overview'" :state="state" />
-                <Channels v-else-if="activeView === 'channels'" :state="state" />
+                <Overview v-if="activeView === 'overview'" />
+                <Channels v-else-if="activeView === 'channels'" />
+                <Models v-else-if="activeView === 'models'" />
                 <Placeholder
                     v-else
                     :title="viewMeta.title"

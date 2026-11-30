@@ -1,16 +1,20 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
+import { emptyState, fetchState, fmtClock, forceRefresh } from '../api.js';
 
 /**
- * 渠道与账号页：按渠道分组展示账号明细，支持关键字过滤。
- * 状态分类口径与后端一致：停用 > 要重登 > 已到期 > 受限 > 正常。
+ * 渠道与账号页：按渠道分组展示账号明细。
+ * 本页独立刷新：每 15 秒自动拉一次，也可手动点刷新。
  */
-const props = defineProps({
-    state: { type: Object, required: true }
-});
+const REFRESH_MS = 15000;
 
+const state = ref(emptyState());
 const keyword = ref('');
+const errorText = ref('');
+const loading = ref(false);
+const updatedAt = ref(0);
+let timer = null;
 
 const STATUS_META = {
     ok: { text: '正常', cls: 'ok' },
@@ -19,6 +23,38 @@ const STATUS_META = {
     expired: { text: '已到期', cls: 'danger' },
     disabled: { text: '停用', cls: 'muted' }
 };
+
+async function load(force = false) {
+    loading.value = true;
+    try {
+        if (force) {
+            await forceRefresh();
+        }
+        const data = await fetchState();
+        state.value = data;
+        updatedAt.value = Date.now();
+        if (data.gateway.ok) {
+            errorText.value = '';
+        } else {
+            errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
+        }
+    } catch (error) {
+        errorText.value = `接口请求失败：${error.message}`;
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    load();
+    timer = setInterval(() => load(false), REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
 
 function statusKey(account) {
     if (!account.enabled) {
@@ -60,7 +96,6 @@ function countOf(accounts) {
 
 /**
  * 余额展示：读不到显示「—」，无限额显示「不限」，绝不拿 0 冒充。
- * 返回数值与单位两段，模板分开渲染（单位弱化显示）。
  */
 function balanceParts(account) {
     if (!account.balance) {
@@ -95,9 +130,6 @@ function fmtTime(ts) {
     });
 }
 
-/**
- * 渠道头像底色：按 id 哈希到固定色相，保证同一渠道颜色稳定。
- */
 function avatarStyle(id) {
     let hash = 0;
     for (let index = 0; index < id.length; index += 1) {
@@ -109,9 +141,6 @@ function avatarStyle(id) {
     };
 }
 
-/**
- * 渠道分段条：可用 / 受限 / 重登到期 / 停用按比例铺开。
- */
 function barSegments(counts) {
     const total = Math.max(counts.total, 1);
     const raw = [
@@ -131,7 +160,7 @@ function barSegments(counts) {
 const filteredChannels = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     const result = [];
-    for (const channel of props.state.channels) {
+    for (const channel of state.value.channels) {
         const accounts = kw
             ? channel.accounts.filter(account => {
                 const fields = [account.name, account.id, channel.label, channel.id];
@@ -162,12 +191,16 @@ const filteredChannels = computed(() => {
                 size="small"
                 clearable
                 placeholder="搜索账号 / 渠道…"
-                style="max-width: 280px"
+                style="max-width: 240px"
             />
             <span class="muted-text">
                 共 {{ state.summary.channels }} 个渠道 · {{ state.summary.accounts }} 个账号
             </span>
+            <span class="refresh-note">每 15 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+            <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
+            <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面" @click="load(true)">同步</button>
         </div>
+        <div v-if="errorText" class="banner error">{{ errorText }}</div>
 
         <div v-if="filteredChannels.length === 0" class="empty">没有匹配的账号</div>
 
@@ -200,6 +233,9 @@ const filteredChannels = computed(() => {
                     <span v-if="channel.displayCounts.disabled" class="chip status muted">
                         <i class="chip-dot"></i>停用 {{ channel.displayCounts.disabled }}
                     </span>
+                    <span v-if="channel.modelCounts && channel.modelCounts.loaded" class="chip info">
+                        <i class="chip-dot"></i>模型 {{ channel.modelCounts.enabled }}/{{ channel.modelCounts.total }}
+                    </span>
                 </div>
             </div>
             <div class="channel-bar">
@@ -214,6 +250,7 @@ const filteredChannels = computed(() => {
                     <tr>
                         <th>账号</th>
                         <th>状态</th>
+                        <th>模型</th>
                         <th>优先级</th>
                         <th>余额</th>
                         <th>并发上限</th>
@@ -225,13 +262,17 @@ const filteredChannels = computed(() => {
                 <tbody>
                     <tr v-for="account in channel.displayAccounts" :key="account.id">
                         <td>
-                            <div class="account-name">{{ account.name }}</div>
-                            <div class="account-id">{{ account.shortId }}</div>
+                            <span class="account-name">{{ account.name }}</span>
+                            <span class="account-sub">{{ account.shortId }}</span>
                         </td>
                         <td>
                             <span class="chip status" :class="statusMeta(account).cls">
                                 <i class="chip-dot"></i>{{ statusMeta(account).text }}
                             </span>
+                        </td>
+                        <td class="num" :title="account.modelsKnown ? (account.models || []).slice(0, 12).join('\n') : '网关不限制该号的模型'">
+                            <template v-if="account.modelsKnown">{{ (account.models || []).length }}</template>
+                            <template v-else>不限</template>
                         </td>
                         <td class="num">{{ account.priority }}</td>
                         <td class="num" :class="{ 'balance-zero': account.limitedReason === 'balance' }">
