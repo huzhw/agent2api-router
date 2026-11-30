@@ -1110,26 +1110,15 @@ export function lookupModelMeta(id) {
 }
 
 /**
- * 只认精确别名的知识库查询：resolveModelGroup 并行用，不前缀猜。
- */
-function lookupModelMetaExact(id) {
-    const exactKey = EXACT_MAP[id];
-    if (exactKey) {
-        return withVendor(ENTRIES[exactKey], exactKey);
-    }
-    return null;
-}
-
-/**
  * 归类映射解析（架构师配置的 modelAliases 优先于内置知识库的猜测）：
  *   - 键 = 「provider|归一化模型 id」（同 modelTiers 形状，但用途是归类不是档位），
  *     同一个模型在不同渠道可以各归各的行；provider 写 * = 通配所有渠道；
  *   - 命中顺序：精确渠道条 > 通配条 > 内置猜法；
  *   - 值 = 归属行键：知识库条目键（如 ds-v41f-1017）= 并入那一行；
- *     任意其他 id（含模型自己的归一 id）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）；
- *   - 没配归类 = 知识库「精确命中」才并入条目键家族行（行键与调度器取分键一致，渠道拼写漂移不再裂出行）；
- *     只前缀命中的一律不并入（行键 = 归一 id，豆包 261017 被前缀糊进 1017 家族的教训，
- *     千问 plain flash 独立 96 分的编排也靠这条守住），meta 照挂供展示。
+ *     任意其他 id（含模型自己的归一 id）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
+ *   - 没配归类 = 内置猜法不并入任何家族行（行键 = 归一 id，meta 照挂供展示）——
+ *     方案 A 定过「不改内置知识库」：千问 plain flash 独立 96 分这类编排
+ *     靠架构师显式配归类（精确条 / 通配条）表达，内置猜法不代做并入决定。
  * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 该行上的知识库条目（可为 null）。
  */
 export function resolveModelGroup(provider, model, aliases = {}) {
@@ -1148,11 +1137,7 @@ export function resolveModelGroup(provider, model, aliases = {}) {
     if (wildcard) {
         return aliasResolved(wildcard);
     }
-    // 没配归类：精确命中并入家族行，只前缀命中维持归一 id 行键（不前缀猜并入）
-    const exactMeta = lookupModelMetaExact(normalized);
-    if (exactMeta) {
-        return { key: exactMeta.key, meta: exactMeta };
-    }
+    // 没配归类：不并入，行键 = 归一 id（内置猜法不代做并入决定，见方案 A）
     return { key: normalized, meta: lookupModelMeta(normalized) };
 }
 

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fetchGroupPlan } from '../api.js';
+import { fetchGroupPlan, updatePoolModel } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
@@ -11,9 +11,11 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 模型能力配置页：给池成员模型定「能力分」，调度器能力层按生效分挑模型。
  * 主表 = 模型家族行（池成员按归类映射 / 知识库条目归家族，-max 等变体并入各自家族），按生效分排序；
  * 每行可展开，成员（渠道 × 模型）逐条列出就地归类：来源三种——已配（精确渠道条）/ 通配（*|模型条，管所有渠道）/
- * 内置（知识库猜法）；「改归属」就地下拉，勾「应用到全部渠道」写成通配条（命中顺序：精确条 > 通配条 > 内置猜法）；
+ * 内置（知识库精确命中并入家族行，只前缀命中不并入）；「改归属」就地下拉，勾「应用到全部渠道」写成通配条
+ * （命中顺序：精确条 > 通配条 > 内置猜法）；独立行（行键不是知识库条目键）行名直接显示行键，防与家族行重名；
  * 冗余条 = 删掉也不改变任何成员归属的映射，标灰、右上「清理冗余」弹窗确认后清；
- * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形。
+ * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形；
+ * 死成员（目录无此模型 / 已停用）行内直接「删」——直写网关池组并重读计划；活成员不动（管理走「模型池成员」页）。
  * 归类映射（modelAliases）= 架构师断言，优先于内置猜法；
  * 双轨：权威参考分 = 知识库采集的官方基准分（只读，采不到如实显示「无」）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
@@ -99,12 +101,12 @@ function cleanAliases(input) {
 /** 归类映射草稿（已归一化）：页面所有判定都吃这一份。 */
 const aliasMap = computed(() => cleanAliases(routing.value.modelAliases));
 
-/** 模型池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定共用。 */
+/** 模型池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定 / 删成员共用（带池 id）。 */
 const poolMembers = computed(() => {
     const out = [];
     for (const pool of plan.value.pools ?? []) {
         for (const member of pool.members ?? []) {
-            out.push(member);
+            out.push({ ...member, poolId: pool.id ?? '' });
         }
     }
     return out;
@@ -174,6 +176,7 @@ function memberInfo(member, map) {
     return {
         provider: member.provider,
         model: member.model,
+        poolId: member.poolId ?? '',
         state: member.catalogState ?? 'ok',
         source,
         redundant: aliasKey ? aliasRedundant(map, aliasKey) : false,
@@ -318,6 +321,39 @@ function clearTitle(info) {
     return '删掉通配条，该模型所有未精确配的渠道回到内置猜法（未保存可还原）';
 }
 
+/** 成员状态文案：死成员（已停用 / 目录无此模型）行内可「删」。 */
+function memberStateText(info) {
+    if (info.state === 'disabled') {
+        return '已停用';
+    }
+    return '目录无此模型';
+}
+
+/* ── 删死成员：直写网关池组，不走本页草稿保存 ─────────── */
+
+/** 正在删的成员键（provider|模型|池）与失败提示。 */
+const removing = ref('');
+const memberError = ref('');
+
+/** 成员唯一键：渠道|模型|池（删除按钮忙碌态用）。 */
+function memberKey(info) {
+    return `${info.provider}|${info.model}|${info.poolId}`;
+}
+
+/** 从池里删掉一个死成员（目录无此模型 / 已停用）：直写网关池组，成功后重读计划。 */
+async function removeMember(m) {
+    removing.value = memberKey(m);
+    memberError.value = '';
+    try {
+        await updatePoolModel({ provider: m.provider, model: m.model, action: 'remove', poolId: m.poolId });
+        await pullPlan();
+    } catch (e) {
+        memberError.value = `删成员失败：${e.message || e}`;
+    } finally {
+        removing.value = '';
+    }
+}
+
 const filteredRows = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     if (!kw) {
@@ -372,6 +408,28 @@ const orphanEntries = computed(() => {
     }
     return out;
 });
+
+/** 无主的自定义分：键不对应任何当前家族行（行并掉 / 成员走光后的残留），列出来可删。 */
+const orphanScores = computed(() => {
+    if (poolMembers.value.length === 0) {
+        return [];   // 池还没读到：行不齐，先不判无主
+    }
+    const rowKeys = new Set(rows.value.map(row => row.key));
+    const out = [];
+    for (const [key, value] of Object.entries(cleanScores(routing.value.modelCapability))) {
+        if (!rowKeys.has(key)) {
+            out.push({ key, value });
+        }
+    }
+    return out;
+});
+
+/** 删一条无主的自定义分（草稿层删键）。 */
+function removeScoreKey(key) {
+    if (routing.value.modelCapability && typeof routing.value.modelCapability === 'object' && !Array.isArray(routing.value.modelCapability)) {
+        delete routing.value.modelCapability[key];
+    }
+}
 
 const stats = computed(() => {
     const aliasHint = redundantEntries.value.length === 0 && orphanEntries.value.length === 0
@@ -553,17 +611,18 @@ onMounted(() => {
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
                     <button
                         class="btn small"
-                        :disabled="redundantEntries.length === 0"
-                        title="删掉「删了也不改变任何成员归属」的映射条（弹窗里确认）"
+                        :disabled="redundantEntries.length === 0 && orphanScores.length === 0"
+                        title="删掉冗余映射 / 无主的自定义分（弹窗里确认）"
                         @click="cleanOpen = true"
                     >
-                        清理冗余<template v-if="redundantEntries.length > 0">（{{ redundantEntries.length }}）</template>
+                        清理冗余<template v-if="redundantEntries.length > 0 || orphanScores.length > 0">（{{ redundantEntries.length + orphanScores.length }}）</template>
                     </button>
                     <button class="btn small" :disabled="loadingPlan" @click="pullPlan">刷新</button>
                 </div>
             </div>
 
             <div v-if="error" class="plan-notice danger">{{ error }}</div>
+            <div v-if="memberError" class="plan-notice danger">{{ memberError }}</div>
 
             <div class="stat-grid stat-grid-4">
                 <div v-for="item in stats" :key="item.label" class="stat-card">
@@ -665,7 +724,7 @@ onMounted(() => {
                                                     </td>
                                                     <td>
                                                         <span class="add-model-name" :title="m.model">{{ m.model }}</span>
-                                                        <span v-if="m.state !== 'ok'" class="account-sub">{{ m.state === 'disabled' ? '已停用' : '目录无此模型' }}</span>
+                                                        <span v-if="m.state !== 'ok'" class="account-sub">{{ memberStateText(m) }}</span>
                                                     </td>
                                                     <td>
                                                         <span class="plan-tier">{{ m.rowKey }}</span>
@@ -682,6 +741,13 @@ onMounted(() => {
                                                             :title="clearTitle(m)"
                                                             @click="clearMemberAlias(m)"
                                                         >清</button>
+                                                        <button
+                                                            v-if="m.state !== 'ok'"
+                                                            class="btn small"
+                                                            :disabled="removing === memberKey(m)"
+                                                            title="从网关池组里删掉这个死成员（目录无此模型 / 已停用）：直写网关，不走本页草稿保存"
+                                                            @click="removeMember(m)"
+                                                        >{{ removing === memberKey(m) ? '删中…' : '删' }}</button>
                                                     </td>
                                                 </tr>
                                             </tbody>
@@ -770,39 +836,63 @@ onMounted(() => {
                 <div class="acct-modal cap-clean-modal" role="dialog" aria-label="清理冗余映射">
                     <div class="acct-modal-head">
                         <div>
-                            <div class="acct-modal-title">清理冗余映射</div>
-                            <div class="acct-modal-sub">冗余 = 删掉也不改变任何成员归属（已配但与通配条 / 内置猜法一致）· 只动草稿，底部「保存」才生效</div>
+                            <div class="acct-modal-title">清理冗余</div>
+                            <div class="acct-modal-sub">冗余映射 = 删掉也不改变任何成员归属 · 无主分 = 没有成员再用到 · 只动草稿，底部「保存」才生效</div>
                         </div>
                         <button class="btn small" @click="cleanOpen = false">关闭</button>
                     </div>
-                    <div v-if="redundantEntries.length === 0" class="empty acct-empty">没有冗余条</div>
-                    <table v-else class="plan-table cap-clean-table">
-                        <thead>
-                            <tr>
-                                <th>渠道</th>
-                                <th>模型</th>
-                                <th>归到</th>
-                                <th>操作</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="entry in redundantEntries" :key="entry.key">
-                                <td>
-                                    <template v-if="entry.isWild">*（全部渠道）</template>
-                                    <template v-else>{{ providerLabel(entry.provider) }}</template>
-                                    <span class="account-sub">{{ entry.provider }}</span>
-                                </td>
-                                <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
-                                <td><span class="plan-tier">{{ entry.target }}</span></td>
-                                <td><button class="btn small" title="从草稿里删掉这条冗余映射" @click="removeAliasKey(entry.key)">删</button></td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    <div class="cap-clean-foot">
-                        <button class="btn small primary" :disabled="redundantEntries.length === 0" @click="confirmCleanup">
-                            全部清理（{{ redundantEntries.length }}）
-                        </button>
-                    </div>
+                    <div v-if="redundantEntries.length === 0 && orphanScores.length === 0" class="empty acct-empty">没有冗余条，也没有无主的分</div>
+                    <template v-else>
+                        <template v-if="redundantEntries.length > 0">
+                            <div class="cap-clean-section">冗余归类映射 {{ redundantEntries.length }} 条</div>
+                            <table class="plan-table cap-clean-table">
+                                <thead>
+                                    <tr>
+                                        <th>渠道</th>
+                                        <th>模型</th>
+                                        <th>归到</th>
+                                        <th>操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="entry in redundantEntries" :key="entry.key">
+                                        <td>
+                                            <template v-if="entry.isWild">*（全部渠道）</template>
+                                            <template v-else>{{ providerLabel(entry.provider) }}</template>
+                                            <span class="account-sub">{{ entry.provider }}</span>
+                                        </td>
+                                        <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
+                                        <td><span class="plan-tier">{{ entry.target }}</span></td>
+                                        <td><button class="btn small" title="从草稿里删掉这条冗余映射" @click="removeAliasKey(entry.key)">删</button></td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                            <div class="cap-clean-foot">
+                                <button class="btn small primary" @click="confirmCleanup">
+                                    全部清理（{{ redundantEntries.length }}）
+                                </button>
+                            </div>
+                        </template>
+                        <template v-if="orphanScores.length > 0">
+                            <div class="cap-clean-section">无主的自定义分 {{ orphanScores.length }} 条 · 没有成员再用到这个键，可删</div>
+                            <table class="plan-table cap-clean-table">
+                                <thead>
+                                    <tr>
+                                        <th>行键</th>
+                                        <th>分数</th>
+                                        <th>操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="item in orphanScores" :key="item.key">
+                                        <td class="add-model-name" :title="item.key">{{ item.key }}</td>
+                                        <td>{{ item.value }}</td>
+                                        <td><button class="btn small" title="从草稿里删掉这条无主分" @click="removeScoreKey(item.key)">删</button></td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </template>
+                    </template>
                 </div>
             </div>
         </section>
