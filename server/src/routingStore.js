@@ -157,6 +157,36 @@ export function createRoutingStore(config) {
     let revision = 0;
     let updatedAt = '';
 
+    /**
+     * 全量写三张配置表（settings / tiers / model_tiers），seed 与 save 共用。
+     * 只管 INSERT，DELETE 与事务边界由调用方负责（seed 灌空表，save 先 DELETE 再灌）。
+     */
+    async function writeRoutingTables(conn, routing) {
+        for (const key of SCALAR_KEYS) {
+            await conn.query(
+                'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+                [key, JSON.stringify(routing[key])]
+            );
+        }
+        for (let index = 0; index < routing.tiers.length; index += 1) {
+            const tier = routing.tiers[index];
+            await conn.query(
+                `INSERT INTO router_tier
+                    (id, sort_no, label, context_tokens, output_tokens, enter_text)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [tier.id, index + 1, tier.label, tier.context, tier.output, tier.enter]
+            );
+        }
+        for (const [key, tierNo] of Object.entries(routing.modelTiers)) {
+            const separator = key.indexOf('|');
+            await conn.query(
+                `INSERT INTO router_model_tier (provider, model, tier_no, updated_at)
+                 VALUES (?, ?, ?, NOW())`,
+                [key.slice(0, separator), key.slice(separator + 1), tierNo]
+            );
+        }
+    }
+
     /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
     async function seed(routing) {
         const conn = await db.pool.getConnection();
@@ -165,29 +195,7 @@ export function createRoutingStore(config) {
             await conn.query(
                 'INSERT INTO router_meta (id, revision, updated_at) VALUES (1, 1, NOW())'
             );
-            for (const key of SCALAR_KEYS) {
-                await conn.query(
-                    'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
-                    [key, JSON.stringify(routing[key])]
-                );
-            }
-            for (let index = 0; index < routing.tiers.length; index += 1) {
-                const tier = routing.tiers[index];
-                await conn.query(
-                    `INSERT INTO router_tier
-                        (id, sort_no, label, context_tokens, output_tokens, enter_text)
-                     VALUES (?, ?, ?, ?, ?, ?)`,
-                    [tier.id, index + 1, tier.label, tier.context, tier.output, tier.enter]
-                );
-            }
-            for (const [key, tierNo] of Object.entries(routing.modelTiers)) {
-                const separator = key.indexOf('|');
-                await conn.query(
-                    `INSERT INTO router_model_tier (provider, model, tier_no, updated_at)
-                     VALUES (?, ?, ?, NOW())`,
-                    [key.slice(0, separator), key.slice(separator + 1), tierNo]
-                );
-            }
+            await writeRoutingTables(conn, routing);
             await conn.commit();
         } catch (error) {
             await conn.rollback();
@@ -316,33 +324,9 @@ export function createRoutingStore(config) {
             }
 
             await conn.query('DELETE FROM router_setting');
-            for (const key of SCALAR_KEYS) {
-                await conn.query(
-                    'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
-                    [key, JSON.stringify(routing[key])]
-                );
-            }
-
             await conn.query('DELETE FROM router_tier');
-            for (let index = 0; index < routing.tiers.length; index += 1) {
-                const tier = routing.tiers[index];
-                await conn.query(
-                    `INSERT INTO router_tier
-                        (id, sort_no, label, context_tokens, output_tokens, enter_text)
-                     VALUES (?, ?, ?, ?, ?, ?)`,
-                    [tier.id, index + 1, tier.label, tier.context, tier.output, tier.enter]
-                );
-            }
-
             await conn.query('DELETE FROM router_model_tier');
-            for (const [key, tierNo] of Object.entries(routing.modelTiers)) {
-                const separator = key.indexOf('|');
-                await conn.query(
-                    `INSERT INTO router_model_tier (provider, model, tier_no, updated_at)
-                     VALUES (?, ?, ?, NOW())`,
-                    [key.slice(0, separator), key.slice(separator + 1), tierNo]
-                );
-            }
+            await writeRoutingTables(conn, routing);
 
             await conn.commit();
             source = 'mysql';
