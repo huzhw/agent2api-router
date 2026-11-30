@@ -2,8 +2,14 @@ import { readGatewayKey } from './config.js';
 import { externalModelId } from './groupReconciler.js';
 
 /**
+ * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
+ * 选路不看它(调度器按上下文/输出档位选渠道与号),所以池子/成员怎么变,这个名字都不用改。
+ */
+const PUBLIC_MODEL_ID = 'dp4.1flash+glm5.3flash+m3.1flash-pool';
+
+/**
  * 对外 OpenAI 兼容接口（阶段 2）：
- * - GET  /v1/models：只下发池组条目（acct-* 过滤掉）；
+ * - GET  /v1/models：固定下发一个统一代理模型（客户端不感知池与成员）；
  * - POST /v1/chat/completions：调度选路 → 转发到 acct-* 单号组 → SSE 不缓冲直通。
  *
  * 失败处理：429/额度 → 账号软冷却；401/403 → 账号长冷却；5xx/网络 → 渠道短退避；
@@ -36,10 +42,48 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         };
     }
 
-    app.get('/v1/models', async () => ({
-        object: 'list',
-        data: registry.state.publicModels
-    }));
+    /**
+     * 对外模型清单:只下发一个统一代理模型(2026-11-30 起)。
+     * 规格取所有池条目的最大值,能力位取交集 —— 与调度器「先按档位筛成员」同一口径。
+     * source_model 只给面板按网关原组补成员清单用,不参与选路。
+     */
+    app.get('/v1/models', async () => {
+        const list = (Array.isArray(registry.state.publicModels) ? registry.state.publicModels : [])
+            .filter(entry => entry && entry.id);
+        if (list.length === 0) {
+            return { object: 'list', data: [] };
+        }
+        const maxOf = (key) => {
+            const nums = list
+                .map(entry => Number(entry?.[key]))
+                .filter(n => Number.isFinite(n) && n > 0);
+            return nums.length > 0 ? Math.max(...nums) : null;
+        };
+        const every = (key) => list.every(entry => entry?.[key] === true);
+        const images = every('supports_images');
+        const baseName = String(list[0].name || '').replace(/^1M/, '').trim();
+        return {
+            object: 'list',
+            data: [{
+                object: 'model',
+                id: PUBLIC_MODEL_ID,
+                name: baseName || PUBLIC_MODEL_ID,
+                created: 0,
+                kind: 'chat',
+                owned_by: 'routing-group',
+                routing_group: true,
+                is_default: true,
+                source_model: String(list[0].id || ''),
+                max_input_tokens: maxOf('max_input_tokens'),
+                max_output_tokens: maxOf('max_output_tokens'),
+                supports_images: images,
+                supports_reasoning: every('supports_reasoning'),
+                supports_tool_call: every('supports_tool_call'),
+                supports_video: every('supports_video'),
+                input_modalities: ['text', ...(images ? ['image'] : [])]
+            }]
+        };
+    });
 
     app.post('/v1/chat/completions', async (request, reply) => {
         const body = request.body ?? {};
