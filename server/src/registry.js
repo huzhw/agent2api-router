@@ -888,10 +888,10 @@ export function createRegistry(config, { routingStore = null } = {}) {
         const next = balanceReader.callCounts();
         if (next.size === 0) {
             if (lastCallsLoggedError !== 'unreadable') {
-                logLine('callCounts', '调用数没读到（网关库不可读或还没有流水），渠道先按官方顺序排');
+                logLine('callCounts', '渠道排序数据没读到（Agent2API 库不可读或还没有流水），渠道先按官方顺序排');
                 lastCallsLoggedError = 'unreadable';
             }
-            return '调用数没读到（网关库不可读或还没有流水）';
+            return '渠道排序数据没读到（Agent2API 库不可读或还没有流水）';
         }
         callCountsByProvider = next;
         state.callCountsAt = Date.now();
@@ -1555,7 +1555,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
         // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明]。
         const plan = [
-            ['调用数', 'callCountsIntervalSec', syncCallCounts, true,
+            ['渠道排序', 'callCountsIntervalSec', syncCallCounts, true,
                 '每渠道总调用次数，定渠道排先后',
                 '日报管家 + Agent2API',
                 '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据直接读 Agent2API 自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源'],
