@@ -7,6 +7,10 @@ import { externalModelId } from './groupReconciler.js';
  */
 const PUBLIC_MODEL_ID = 'Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool';
 
+/** 对外统一模型固定上报的规格：1M 上下文 / 300K 输出（2026-11-30 定）。选路仍按成员能力与档位，不看这两个数。 */
+const PUBLIC_MAX_INPUT_TOKENS = 1000000;
+const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
+
 /**
  * 对外 OpenAI 兼容接口（阶段 2）：
  * - GET  /v1/models：固定下发一个统一代理模型（客户端不感知池与成员）；
@@ -53,12 +57,6 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (list.length === 0) {
             return { object: 'list', data: [] };
         }
-        const maxOf = (key) => {
-            const nums = list
-                .map(entry => Number(entry?.[key]))
-                .filter(n => Number.isFinite(n) && n > 0);
-            return nums.length > 0 ? Math.max(...nums) : null;
-        };
         const every = (key) => list.every(entry => entry?.[key] === true);
         const images = every('supports_images');
         const baseName = String(list[0].name || '').replace(/^1M/, '').trim();
@@ -74,8 +72,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 routing_group: true,
                 is_default: true,
                 source_model: String(list[0].id || ''),
-                max_input_tokens: maxOf('max_input_tokens'),
-                max_output_tokens: maxOf('max_output_tokens'),
+                max_input_tokens: PUBLIC_MAX_INPUT_TOKENS,
+                max_output_tokens: PUBLIC_MAX_OUTPUT_TOKENS,
                 supports_images: images,
                 supports_reasoning: every('supports_reasoning'),
                 supports_tool_call: every('supports_tool_call'),
@@ -135,6 +133,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     });
 
     /**
+     * 透传给网关的请求头：只带调用方的 User-Agent（来源列才能显示真实客户端）。
+     * 其余身份头（x-title / x-client-type / x-agent2api-client 等）一律不透传——
+     * 会与网关按账号配的客户端身份混在一起串到上游，触发风控。
+     * 只透传不补默认：调用方没发 UA 就不加；头值带控制字符（\r\n\0）会令
+     * fetch 抛错，直接丢弃。
+     */
+    function forwardHeaders(request) {
+        const headers = {};
+        const userAgent = request.headers['user-agent'];
+        if (typeof userAgent === 'string' && userAgent.trim() && !/[\r\n\0]/.test(userAgent)) {
+            headers['user-agent'] = userAgent.trim();
+        }
+        return headers;
+    }
+
+    /**
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
@@ -164,7 +178,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${readGatewayKey(config)}`,
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    ...forwardHeaders(request)
                 },
                 body: JSON.stringify(payload),
                 signal: controller.signal
