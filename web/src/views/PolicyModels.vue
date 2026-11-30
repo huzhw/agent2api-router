@@ -4,6 +4,7 @@ import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import {
     fetchGroupPlan,
     fetchModels,
@@ -15,6 +16,7 @@ import {
 /**
  * 模型规格页：每个模型用哪条规格。
  * 默认按能力自动选（5% 容差，和后端同口径）；人工选了规格就按人工的来。
+ * 成本列与模型目录页同一套口径：按「渠道 × 模型」join 模型目录的 pricing。
  * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
  */
 const plan = ref({ pools: [], tiers: [] });
@@ -30,6 +32,10 @@ const showAdd = ref(false);
 const catalogProviders = ref([]);
 const addProvider = ref(null);
 const addModel = ref(null);
+/** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
+const catalogPricing = ref({ currency: 'cny', fxRate: null });
+/** 「渠道\0模型小写」→ 该模型的计价；池成员靠它 join 成本 */
+const pricingMap = ref(new Map());
 
 const {
     routing,
@@ -76,6 +82,15 @@ function cleanAssignments(input) {
 
 const tiers = computed(() => (Array.isArray(routing.value.tiers) ? routing.value.tiers : []));
 
+/**
+ * 取某个「渠道 × 模型」的计价。
+ * 键与后端能力表同口径（provider + \0 + 模型 id 小写），大小写不一致也能对上。
+ */
+function pricingOf(provider, model) {
+    const key = `${provider}\u0000${String(model).toLowerCase()}`;
+    return pricingMap.value.get(key) ?? null;
+}
+
 /** 模型清单（按渠道去重）：规格下拉框的数据源。 */
 const rows = computed(() => {
     const map = new Map();
@@ -88,6 +103,7 @@ const rows = computed(() => {
                     provider: member.provider,
                     model: member.model,
                     capabilities: member.capabilities ?? null,
+                    pricing: pricingOf(member.provider, member.model),
                     accounts: 0
                 });
             }
@@ -249,6 +265,33 @@ async function pullPlan() {
     }
 }
 
+/**
+ * 拉模型目录：成本列靠它 join 计价，顺带给「加模型」表单备好渠道 / 模型清单。
+ * 失败保留上次数据（成本列显示「—」），不影响规格配置本身。
+ */
+async function pullCatalog() {
+    try {
+        const payload = await fetchModels();
+        const providers = payload?.catalog?.providers ?? [];
+        const map = new Map();
+        for (const provider of providers) {
+            for (const model of provider.models ?? []) {
+                const key = `${provider.id}\u0000${String(model.id).toLowerCase()}`;
+                map.set(key, model.pricing ?? null);
+            }
+        }
+        pricingMap.value = map;
+        catalogPricing.value = payload?.catalog?.pricing ?? { currency: 'cny', fxRate: null };
+        catalogProviders.value = providers.map(provider => ({
+            id: provider.id,
+            label: provider.label ?? provider.id,
+            models: (provider.models ?? []).filter(model => model.enabled !== false && model.kind !== 'image')
+        }));
+    } catch {
+        // 目录读不到就保留旧映射，成本列显示「—」
+    }
+}
+
 async function pullLabels() {
     try {
         const state = await fetchState();
@@ -265,9 +308,9 @@ async function pullLabels() {
     }
 }
 
-/** 页面刷新：配置 + 对账计划 + 渠道名一起重读。 */
+/** 页面刷新：配置 + 对账计划 + 渠道名 + 模型目录一起重读。 */
 async function pullAll() {
-    await Promise.all([refresh(), pullPlan(), pullLabels()]);
+    await Promise.all([refresh(), pullPlan(), pullLabels(), pullCatalog()]);
 }
 
 /** 加模型：展开表单并准备模型目录（只列启用的对话模型）。 */
@@ -277,14 +320,8 @@ async function openAdd() {
     addProvider.value = null;
     addModel.value = null;
     if (catalogProviders.value.length === 0) {
-        try {
-            const payload = await fetchModels();
-            catalogProviders.value = (payload?.catalog?.providers ?? []).map(provider => ({
-                id: provider.id,
-                label: provider.label ?? provider.id,
-                models: (provider.models ?? []).filter(model => model.enabled !== false && model.kind !== 'image')
-            }));
-        } catch {
+        await pullCatalog();
+        if (catalogProviders.value.length === 0) {
             actionError.value = '模型目录读不到，稍后再试';
         }
     }
@@ -435,6 +472,7 @@ onMounted(() => {
                             <col class="c-custom" />
                             <col class="c-ctx" />
                             <col class="c-out" />
+                            <col class="c-cost" />
                             <col class="c-acc" />
                             <col class="c-op" />
                         </colgroup>
@@ -445,6 +483,7 @@ onMounted(() => {
                                 <th>自定义规格（不选=默认）</th>
                                 <th>上下文窗口</th>
                                 <th>最大输出 Token</th>
+                                <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                 <th>账号</th>
                                 <th></th>
                             </tr>
@@ -475,6 +514,14 @@ onMounted(() => {
                                 </td>
                                 <td class="num" :title="String(row.capabilities?.maxOutputTokens ?? '')">
                                     {{ fmtTokens(row.capabilities?.maxOutputTokens) }}
+                                </td>
+                                <td class="cost-cell" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型目录里没有这个模型（或目录还没读到）'">
+                                    <template v-if="row.pricing && row.pricing.priced">
+                                        <span class="cost-text">{{ priceText(row.pricing.input, row.pricing, catalogPricing) }} / {{ priceText(row.pricing.output, row.pricing, catalogPricing) }}</span>
+                                        <span class="cost-source">{{ sourceLabel(row.pricing.source) }}</span>
+                                    </template>
+                                    <span v-else-if="row.pricing" class="muted-text">未定价</span>
+                                    <span v-else class="muted-text">—</span>
                                 </td>
                                 <td class="num">{{ row.accounts }}</td>
                                 <td>

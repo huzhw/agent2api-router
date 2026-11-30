@@ -4,6 +4,7 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchModels, fmtClock, forceRefresh } from '../api.js';
+import { costTitle, priceText, sourceLabel } from '../pricing.js';
 
 /**
  * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
@@ -16,6 +17,7 @@ const REFRESH_MS = 3 * 60 * 60 * 1000;
 const catalog = ref({
     providers: [],
     counts: { total: 0, enabled: 0, disabled: 0 },
+    pricing: { currency: 'cny', fxRate: null },
     lastSyncAt: 0
 });
 const keyword = ref('');
@@ -125,136 +127,6 @@ function fmtTokens(value) {
     return String(value);
 }
 
-/** 计价来源 → 页面文案（与网关「成本」单元格同一套） */
-const PRICING_SOURCE_LABELS = {
-    official: '官方基准',
-    custom: '自定义',
-    provider_wildcard: '提供商默认价',
-    model_wildcard: '全局覆盖',
-    same_as: '同款参考'
-};
-
-function sourceLabel(source) {
-    const label = PRICING_SOURCE_LABELS[source];
-    if (label) {
-        return label;
-    }
-    return '未定价';
-}
-
-const CURRENCY_SYMBOLS = { cny: '¥', usd: '$' };
-
-/**
- * 展示币种：网关目录默认币种优先；原币种与它不同时必须拿到汇率才折，
- * 拿不到就退回原币种显示（宁可显示 $，不能拿错汇率算）。
- */
-function displayCurrencyOf(model) {
-    const pricing = catalog.value.pricing;
-    const target = pricing?.currency;
-    const from = model.pricing?.currency;
-    if (!target || !from || target === from) {
-        return from || target || 'cny';
-    }
-    const rate = pricing?.fxRate;
-    const convertible = (from === 'usd' && target === 'cny') || (from === 'cny' && target === 'usd');
-    if (convertible && rate > 0) {
-        return target;
-    }
-    return from;
-}
-
-/**
- * 价格换算：按网关口径把模型原币种折成展示币种；汇率缺失时返回原值（由展示币种兜底）。
- */
-function convertPrice(value, model) {
-    const from = model.pricing?.currency;
-    const to = displayCurrencyOf(model);
-    if (value === null || value === undefined) {
-        return null;
-    }
-    if (!from || !to || from === to) {
-        return value;
-    }
-    const rate = catalog.value.pricing?.fxRate;
-    if (from === 'usd' && to === 'cny') {
-        return value * rate;
-    }
-    if (from === 'cny' && to === 'usd') {
-        return value / rate;
-    }
-    return value;
-}
-
-/**
- * 价格数字格式化：与网关 `nd()` 一致 —— 同币种 ≥0.01 保留 3 位、更小 4 位；
- * 跨币种折算后按 ≥0.05 两位、≥0.005 三位、更小四位；尾零一律去掉。
- */
-function fmtPriceNumber(value, crossCurrency) {
-    if (value === null || value === undefined) {
-        return '—';
-    }
-    if (value === 0) {
-        return '0';
-    }
-    if (crossCurrency) {
-        if (value >= 0.05) {
-            return String(Number(value.toFixed(2)));
-        }
-        if (value >= 0.005) {
-            return String(Number(value.toFixed(3)));
-        }
-        return String(Number(value.toFixed(4)));
-    }
-    if (value >= 0.01) {
-        return String(Number(value.toFixed(3)));
-    }
-    return String(Number(value.toFixed(4)));
-}
-
-function priceText(value, model) {
-    const converted = convertPrice(value, model);
-    if (converted === null) {
-        return '—';
-    }
-    const from = model.pricing?.currency;
-    const to = displayCurrencyOf(model);
-    const crossCurrency = Boolean(from && to && from !== to);
-    const symbol = CURRENCY_SYMBOLS[to] ?? '';
-    return `${symbol}${fmtPriceNumber(converted, crossCurrency)}`;
-}
-
-/**
- * 成本单元格悬停明细：来源、输入、输出、缓存读 / 写与阶梯提示（与网关成本单元格一致）。
- */
-function costTitle(model) {
-    const pricing = model.pricing;
-    if (!pricing || !pricing.priced) {
-        return '网关里这个模型没有配置计价';
-    }
-    const lines = [`来源：${sourceLabel(pricing.source)}`];
-    lines.push(`输入：${priceText(pricing.input, model)} / M`);
-    lines.push(`输出：${priceText(pricing.output, model)} / M`);
-    if (pricing.cacheRead > 0) {
-        lines.push(`缓存读：${priceText(pricing.cacheRead, model)} / M`);
-    }
-    if (pricing.cacheWrite > 0) {
-        lines.push(`缓存写：${priceText(pricing.cacheWrite, model)} / M`);
-    }
-    if (pricing.cacheWrite1h > 0) {
-        lines.push(`缓存写 1h：${priceText(pricing.cacheWrite1h, model)} / M`);
-    }
-    if (pricing.tiers > 0) {
-        lines.push(`含 ${pricing.tiers} 档长上下文阶梯定价`);
-    }
-    if (pricing.priceRate !== null && pricing.priceRate !== 1) {
-        lines.push(`提供商倍率：×${pricing.priceRate}`);
-    }
-    if (pricing.inPeak) {
-        lines.push('当前处于高峰时段 (2×)');
-    }
-    return lines.join('\n');
-}
-
 const filteredProviders = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     const result = [];
@@ -287,6 +159,9 @@ const filteredProviders = computed(() => {
 const shownTotal = computed(() => (
     filteredProviders.value.reduce((sum, provider) => sum + provider.displayModels.length, 0)
 ));
+
+/** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
+const catalogPricing = computed(() => catalog.value.pricing);
 </script>
 
 <template>
@@ -390,9 +265,9 @@ const shownTotal = computed(() => (
                                 </td>
                                 <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
                                 <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
-                                <td class="cost-cell" :title="costTitle(model)">
+                                <td class="cost-cell" :title="costTitle(model.pricing, catalogPricing)">
                                     <template v-if="model.pricing && model.pricing.priced">
-                                        <span class="cost-text">{{ priceText(model.pricing.input, model) }} / {{ priceText(model.pricing.output, model) }}</span>
+                                        <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>
                                         <span class="cost-source">{{ sourceLabel(model.pricing.source) }}</span>
                                     </template>
                                     <span v-else class="muted-text">未定价</span>
