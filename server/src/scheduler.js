@@ -19,11 +19,17 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
  */
 
 /**
+ * 中转站渠道的能力分扣减：官方直转渠道维持模型原分，其余（中转站 / 渠道未收录 / 存疑）减 5 分。
+ * 这样同一个模型在官方直转渠道上天然排在前面；扣减后的分才是调度排序用的「生效分」。
+ */
+const RELAY_PENALTY = 5;
+
+/**
  * 模型基础能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
  * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
  * 归类走 resolveModelGroup（渠道×模型粒度）：架构师配的 modelAliases 优先，没配时与内置猜法完全一致。
  */
-export function capabilityScoreOf(provider, model, conf, aliases) {
+function baseCapabilityScoreOf(provider, model, conf, aliases) {
     const resolved = resolveModelGroup(provider, model, aliases);
     if (!resolved.key) {
         return null;
@@ -53,6 +59,21 @@ export function capabilityScoreOf(provider, model, conf, aliases) {
         }
     }
     return best ? best.score : null;
+}
+
+/**
+ * 调度用的生效能力分：模型基础分再按渠道形态调整——
+ * 官方直转渠道维持原分，中转站渠道减 RELAY_PENALTY。
+ */
+export function capabilityScoreOf(provider, model, conf, aliases) {
+    const base = baseCapabilityScoreOf(provider, model, conf, aliases);
+    if (base === null) {
+        return null;
+    }
+    if (officialnessOf(provider, model) === 1) {
+        return base;
+    }
+    return base - RELAY_PENALTY;
 }
 
 /** 官方性：官方转发渠道且非存疑模型 = 1（给到的是厂牌原版权重），其余 0（无法确认）。 */
