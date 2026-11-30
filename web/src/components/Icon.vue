@@ -44,6 +44,13 @@ const ICONS = {
         '<path d="M12 3.2l8.6 4.6L12 12.4 3.4 7.8 12 3.2z"/>',
         '<path d="M3.4 12.2l8.6 4.6 8.6-4.6"/>',
         '<path d="M3.4 16.6l8.6 4.6 8.6-4.6"/>'
+    ],
+    groups: [
+        '<rect x="3.4" y="4.2" width="17.2" height="6" rx="2"/>',
+        '<rect x="3.4" y="13.8" width="17.2" height="6" rx="2"/>',
+        '<path d="M7.2 7.2h4.2M7.2 16.8h4.2"/>',
+        '<circle cx="16.1" cy="7.2" r="0.9" fill="currentColor" stroke="none"/>',
+        '<circle cx="16.1" cy="16.8" r="0.9" fill="currentColor" stroke="none"/>'
     ]
 };
 

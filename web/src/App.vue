@@ -2,9 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
-import Overview from './views/Overview.vue';
 import Accounts from './views/Accounts.vue';
 import Models from './views/Models.vue';
+import Groups from './views/Groups.vue';
+import Live from './views/Live.vue';
+import Rules from './views/Rules.vue';
 import Placeholder from './views/Placeholder.vue';
 import { fetchState, fmtClock } from './api.js';
 
@@ -23,27 +25,25 @@ const themeOverrides = {
 };
 
 const navItems = [
-    { id: 'overview', label: '总览', icon: 'overview' },
+    { id: 'live', label: '现在状态', icon: 'overview' },
+    { id: 'rules', label: '调度规则', icon: 'flow' },
     { id: 'accounts', label: '账号', icon: 'channels' },
     { id: 'models', label: '模型目录', icon: 'models' },
+    { id: 'groups', label: '对账明细', icon: 'groups' },
     { id: 'policy', label: '策略配置', icon: 'policy', pending: true },
-    { id: 'flow', label: '请求流水', icon: 'flow', pending: true },
     { id: 'settings', label: '设置', icon: 'settings', pending: true }
 ];
 
 const VIEW_META = {
-    overview: { title: '总览', subtitle: '账号与渠道的只读快照', placeholder: '' },
+    live: { title: '现在状态', subtitle: '谁在干活 · 哪些号在歇着 · 最近请求', placeholder: '' },
+    rules: { title: '调度规则', subtitle: '先选家 → 选号 → 定档 → 挑模型', placeholder: '' },
     accounts: { title: '账号', subtitle: '按提供商分组的账号明细（只读快照）', placeholder: '' },
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态', placeholder: '' },
+    groups: { title: '对账明细', subtitle: '单号组对账与池组名单（开发用，平时不用看）', placeholder: '' },
     policy: {
         title: '策略配置',
-        subtitle: '渠道窗口、并发与冷却参数',
-        placeholder: '渠道并发、账号并发、窗口时长与冷却策略将在第二层接入，在这里配置。'
-    },
-    flow: {
-        title: '请求流水',
-        subtitle: '路由决策与请求明细',
-        placeholder: '每次请求的渠道 / 账号 / 状态 / 耗时与 token 会在路由层接入后在这里展示。'
+        subtitle: '并发、冷却与档位参数',
+        placeholder: '并发、冷却与档位参数将在后续版本开放，在这里配置。'
     },
     settings: {
         title: '设置',
@@ -52,7 +52,7 @@ const VIEW_META = {
     }
 };
 
-const activeView = ref('accounts');
+const activeView = ref('live');
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
 let timer = null;
@@ -99,13 +99,13 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                     <div class="brand-mark">A2</div>
                     <div class="brand-text">
                         <strong>Agent2API</strong>
-                        <small>Router · 第一层</small>
+                        <small>Router · 第二层骨架</small>
                     </div>
                 </div>
                 <nav class="nav">
-                    <div class="nav-section">工作台</div>
+                    <div class="nav-section">日常</div>
                     <button
-                        v-for="item in navItems.slice(0, 3)"
+                        v-for="item in navItems.slice(0, 4)"
                         :key="item.id"
                         class="nav-item"
                         :class="{ active: activeView === item.id }"
@@ -114,9 +114,9 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                         <Icon :name="item.icon" />
                         <span class="nav-label">{{ item.label }}</span>
                     </button>
-                    <div class="nav-section">后续版本</div>
+                    <div class="nav-section">开发</div>
                     <button
-                        v-for="item in navItems.slice(3)"
+                        v-for="item in navItems.slice(4)"
                         :key="item.id"
                         class="nav-item"
                         :class="{ active: activeView === item.id }"
@@ -129,7 +129,7 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                 </nav>
                 <div class="sidebar-foot">
                     <div>{{ gateway.baseUrl || '网关地址未配置' }}</div>
-                    <div>v0.1.0 · 第一层 · 只读快照</div>
+                    <div>v0.1.0 · 只读对账</div>
                 </div>
             </aside>
             <main class="main">
@@ -145,9 +145,11 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                         </div>
                     </div>
                 </header>
-                <Overview v-if="activeView === 'overview'" />
+                <Live v-if="activeView === 'live'" />
+                <Rules v-else-if="activeView === 'rules'" />
                 <Accounts v-else-if="activeView === 'accounts'" />
                 <Models v-else-if="activeView === 'models'" />
+                <Groups v-else-if="activeView === 'groups'" />
                 <Placeholder
                     v-else
                     :title="viewMeta.title"

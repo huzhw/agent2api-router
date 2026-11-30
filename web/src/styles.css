@@ -1592,3 +1592,508 @@ tr:last-child td {
         gap: 10px;
     }
 }
+
+/* ── 路由组页（只读对账） ───────────────────────────── */
+.plan-summary {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9ff 100%);
+}
+
+.plan-stat {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    min-width: 84px;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 1px 1px rgba(15, 23, 42, 0.02);
+}
+
+.plan-stat b {
+    font-size: 18px;
+    line-height: 1.1;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+
+.plan-stat span {
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.plan-stat.warn b {
+    color: #b45309;
+}
+
+.plan-stat.info b {
+    color: #0369a1;
+}
+
+.plan-stat.ok b {
+    color: #15803d;
+}
+
+.plan-stat.danger b {
+    color: #b91c1c;
+}
+
+.plan-stat.muted b {
+    color: #64748b;
+}
+
+.plan-readonly {
+    margin-left: auto;
+    align-self: center;
+    padding: 4px 9px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.plan-table {
+    table-layout: fixed;
+}
+
+.plan-table th,
+.plan-table td {
+    padding: 5px 8px;
+    vertical-align: middle;
+}
+
+.plan-table col.c-status {
+    width: 82px;
+}
+
+.plan-table col.c-model {
+    width: 280px;
+}
+
+.plan-table col.c-account {
+    width: 96px;
+}
+
+.plan-table col.c-group {
+    width: auto;
+}
+
+.plan-table col.c-pools {
+    width: 132px;
+}
+
+.plan-table col.c-detail {
+    width: 64px;
+}
+
+.plan-pool-table col.c-provider {
+    width: 220px;
+}
+
+.plan-pool-table col.c-model {
+    width: auto;
+}
+
+.plan-pool-table col.c-count {
+    width: 88px;
+}
+
+.plan-pool-table col.c-accounts {
+    width: 280px;
+}
+
+.plan-stale-table col.c-provider {
+    width: 220px;
+}
+
+.plan-stale-table col.c-account {
+    width: 120px;
+}
+
+.plan-stale-table col.c-count {
+    width: 70px;
+}
+
+.plan-stale-table col.c-models {
+    width: auto;
+}
+
+.plan-stale-table col.c-pools {
+    width: 260px;
+}
+
+.plan-mono {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    color: #475569;
+}
+
+.plan-mono-sub {
+    margin-top: 1px;
+    color: #94a3b8;
+    font-size: 10px;
+}
+
+.plan-model {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.plan-pool {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 10.5px;
+}
+
+.plan-accounts,
+.plan-clip {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #475569;
+    font-size: 10.5px;
+}
+
+.plan-notice {
+    margin: 10px 12px;
+    padding: 9px 12px;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #92400e;
+    font-size: 11.5px;
+    line-height: 1.6;
+}
+
+.plan-notice b {
+    color: #78350f;
+}
+
+.plan-notice.danger {
+    border-color: #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+.plan-pool-badge {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.plan-detail-modal {
+    width: min(760px, 94vw);
+}
+
+@media (max-width: 1180px) {
+    .plan-table col.c-model {
+        width: 220px;
+    }
+
+    .plan-table col.c-group {
+        width: auto;
+    }
+
+    .plan-table col.c-pools {
+        width: 110px;
+    }
+
+    .plan-table col.c-account {
+        width: 84px;
+    }
+
+    .plan-table col.c-status {
+        width: 74px;
+    }
+
+    .plan-table col.c-detail {
+        width: 56px;
+    }
+
+    .plan-pool-table col.c-provider {
+        width: 180px;
+    }
+
+    .plan-pool-table col.c-accounts {
+        width: 220px;
+    }
+
+    .plan-stale-table col.c-provider {
+        width: 180px;
+    }
+
+    .plan-stale-table col.c-pools {
+        width: 200px;
+    }
+}
+
+/* 取用规则视图：四步流程 + 五档表 + 渠道 × 模型 */
+.plan-steps {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 12px 0;
+}
+
+.plan-step {
+    flex: 1 1 220px;
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.plan-step-num {
+    flex: 0 0 20px;
+    height: 20px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #4f46e5;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.plan-step b {
+    display: block;
+    font-size: 12px;
+}
+
+.plan-step span {
+    display: block;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.5;
+    margin-top: 2px;
+}
+
+.plan-notice.info {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.plan-tier {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #f1f3f8;
+    color: #475569;
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+
+.plan-tier.t1 {
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+.plan-tier.t2 {
+    background: #fff7ed;
+    color: #b45309;
+}
+
+.plan-tier.t3 {
+    background: #fefce8;
+    color: #a16207;
+}
+
+.plan-tier.t4 {
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.plan-tier.t5 {
+    background: #ecfdf5;
+    color: #047857;
+}
+
+.plan-tier-table col.c-tier {
+    width: 140px;
+}
+
+.plan-tier-table col.c-ctx {
+    width: 110px;
+}
+
+.plan-tier-table col.c-out {
+    width: 110px;
+}
+
+.plan-tier-table col.c-enter {
+    width: auto;
+}
+
+.plan-rule-table col.c-provider {
+    width: 200px;
+}
+
+.plan-rule-table col.c-model {
+    width: auto;
+}
+
+.plan-rule-table col.c-ctx {
+    width: 100px;
+}
+
+.plan-rule-table col.c-out {
+    width: 100px;
+}
+
+.plan-rule-table col.c-caps {
+    width: 150px;
+}
+
+.plan-rule-table col.c-tier {
+    width: 84px;
+}
+
+.plan-rule-table col.c-pools {
+    width: 200px;
+}
+
+.plan-rule-table col.c-accounts {
+    width: 90px;
+}
+
+@media (max-width: 1180px) {
+    .plan-rule-table col.c-provider {
+        width: 160px;
+    }
+
+    .plan-rule-table col.c-ctx {
+        width: 86px;
+    }
+
+    .plan-rule-table col.c-out {
+        width: 86px;
+    }
+
+    .plan-rule-table col.c-caps {
+        width: 132px;
+    }
+
+    .plan-rule-table col.c-tier {
+        width: 72px;
+    }
+
+    .plan-rule-table col.c-pools {
+        width: 160px;
+    }
+
+    .plan-tier-table col.c-tier {
+        width: 120px;
+    }
+
+    .plan-tier-table col.c-ctx {
+        width: 96px;
+    }
+
+    .plan-tier-table col.c-out {
+        width: 96px;
+    }
+}
+
+/* 现在状态页（大白话） */
+.plan-ch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.plan-ch .account-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.plan-live-table td {
+    padding: 4px 8px;
+}
+
+.plan-live-table col.c-ch {
+    width: 200px;
+}
+
+.plan-live-table col.c-acc {
+    width: 140px;
+}
+
+.plan-live-table col.c-doing {
+    width: 110px;
+}
+
+.plan-live-table col.c-lock {
+    width: 150px;
+}
+
+.plan-live-table col.c-rest {
+    width: auto;
+}
+
+.plan-live-table col.c-time {
+    width: 90px;
+}
+
+.plan-live-table col.c-provider {
+    width: 200px;
+}
+
+.plan-live-table col.c-model {
+    width: auto;
+}
+
+.plan-live-table col.c-result {
+    width: 96px;
+}
+
+.plan-live-table col.c-cost {
+    width: 90px;
+}
+
+.plan-live-table col.c-tokens {
+    width: 90px;
+}
+
+.plan-live-table col.c-memo {
+    width: auto;
+}

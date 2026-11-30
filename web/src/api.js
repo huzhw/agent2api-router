@@ -73,6 +73,40 @@ export async function fetchModels() {
 }
 
 /**
+ * 现在状态：各渠道正在用的号、在飞件数、换号锁、冷却表 + 路由参数。
+ */
+export async function fetchStatus() {
+    const response = await fetch('/api/router/status', { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return response.json();
+}
+
+/**
+ * 最近的请求流水（内存环形，默认 50 条）。
+ */
+export async function fetchRequests(limit = 50) {
+    const response = await fetch(`/api/router/requests?limit=${limit}`, { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return response.json();
+}
+
+/**
+ * 路由组只读对账计划：8 个池组名单 + 单号组目标 / 待建 / 待改 / 失效引用。
+ * 阶段 1 只读，不写网关。
+ */
+export async function fetchGroupPlan() {
+    const response = await fetch('/api/router/groups/plan', { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return response.json();
+}
+
+/**
  * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
  * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
  */
