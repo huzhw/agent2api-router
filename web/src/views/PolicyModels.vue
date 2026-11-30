@@ -30,9 +30,14 @@ const loadingPlan = ref(false);
 const acting = ref(false);
 const actionError = ref('');
 const showAdd = ref(false);
+/** 加模型弹窗走两步：1 = 选渠道，2 = 选模型 */
+const addStep = ref(1);
+const addKeyword = ref('');
 const catalogProviders = ref([]);
 const addProvider = ref(null);
 const addModel = ref(null);
+/** 渠道 → 可用账号数（启用、未限流、不用重登、没过期），渠道卡上做提示 */
+const accountsByProvider = ref({});
 /** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
 const catalogPricing = ref({ currency: 'cny', fxRate: null });
 /** 「渠道\0模型小写」→ 该模型的计价；池成员靠它 join 成本 */
@@ -304,17 +309,41 @@ async function pullCatalog() {
     }
 }
 
+/**
+ * 账号可用判定：与账号页状态口径一致（启用、未限流、不用重登、凭证没过期）。
+ * 后端加模型时会跳过不可用账号，这里只用来给渠道卡做提示，不参与拦截。
+ */
+function isAccountUsable(account) {
+    if (!account || !account.enabled) {
+        return false;
+    }
+    if (account.limited || account.needsRelogin) {
+        return false;
+    }
+    const expiresAt = Number(account.expiresAt ?? 0);
+    if (Number.isFinite(expiresAt) && expiresAt > 0) {
+        const millis = expiresAt < 1e12 ? expiresAt * 1000 : expiresAt;
+        if (millis <= Date.now()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 async function pullLabels() {
     try {
         const state = await fetchState();
         const next = {};
         const order = {};
+        const accounts = {};
         (state.channels || []).forEach((channel, index) => {
             next[channel.id] = channel.label;
             order[channel.id] = index;
+            accounts[channel.id] = (channel.accounts ?? []).filter(isAccountUsable).length;
         });
         labels.value = next;
         providerOrder.value = order;
+        accountsByProvider.value = accounts;
     } catch {
         // 读不到就先显示 id
     }
@@ -325,9 +354,31 @@ async function pullAll() {
     await Promise.all([refresh(), pullPlan(), pullLabels(), pullCatalog()]);
 }
 
-/** 加模型：展开表单并准备模型目录（只列启用的对话模型）。 */
+/** 池成员键：渠道 + \u0000 + 模型 id 小写，大小写不一致也能对上。 */
+function poolKey(provider, model) {
+    return `${String(provider).toLowerCase()}\u0000${String(model).toLowerCase()}`;
+}
+
+/** 对账计划里的池成员集合：用来判断「已在池」，加模型时标灰。 */
+const poolMemberKeys = computed(() => {
+    const keys = new Set();
+    for (const pool of plan.value.pools ?? []) {
+        for (const member of pool.members ?? []) {
+            keys.add(poolKey(member.provider, member.model));
+        }
+    }
+    return keys;
+});
+
+function isInPool(provider, model) {
+    return poolMemberKeys.value.has(poolKey(provider, model));
+}
+
+/** 加模型：打开弹窗并回到第一步；目录没读到就现拉一次。 */
 async function openAdd() {
     showAdd.value = true;
+    addStep.value = 1;
+    addKeyword.value = '';
     actionError.value = '';
     addProvider.value = null;
     addModel.value = null;
@@ -339,14 +390,99 @@ async function openAdd() {
     }
 }
 
-const providerOptions = computed(() => (
-    catalogProviders.value.map(provider => ({ label: provider.label, value: provider.id }))
-));
+function closeAdd() {
+    showAdd.value = false;
+    addStep.value = 1;
+    addKeyword.value = '';
+    addProvider.value = null;
+    addModel.value = null;
+}
 
-const addModelOptions = computed(() => {
-    const provider = catalogProviders.value.find(item => item.id === addProvider.value);
-    return (provider?.models ?? []).map(model => ({ label: model.name || model.id, value: model.id }));
+function pickProvider(provider) {
+    addProvider.value = provider.id;
+    addModel.value = null;
+    addKeyword.value = '';
+    addStep.value = 2;
+}
+
+function pickModel(model) {
+    if (model.inPool) {
+        return;
+    }
+    addModel.value = model.id;
+}
+
+/**
+ * 第一步的渠道卡：算出可加 / 已在池 / 可用账号。
+ * 一个可加模型都没有的渠道排到最后；目录里没有任何对话模型的渠道不显示。
+ */
+const addProviders = computed(() => {
+    const list = [];
+    for (const provider of catalogProviders.value) {
+        const models = provider.models ?? [];
+        if (models.length === 0) {
+            continue;
+        }
+        let inPool = 0;
+        for (const model of models) {
+            if (isInPool(provider.id, model.id)) {
+                inPool += 1;
+            }
+        }
+        list.push({
+            id: provider.id,
+            label: provider.label ?? provider.id,
+            total: models.length,
+            inPool,
+            available: models.length - inPool,
+            accounts: accountsByProvider.value[provider.id] ?? 0
+        });
+    }
+    return list.sort((left, right) => {
+        const leftHas = left.available > 0;
+        const rightHas = right.available > 0;
+        if (leftHas !== rightHas) {
+            if (leftHas) {
+                return -1;
+            }
+            return 1;
+        }
+        const leftRank = providerOrder.value[left.id] ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = providerOrder.value[right.id] ?? Number.MAX_SAFE_INTEGER;
+        if (leftRank !== rightRank) {
+            return leftRank - rightRank;
+        }
+        return left.label.localeCompare(right.label);
+    });
 });
+
+/** 第二步的模型行：目录里该渠道的启用对话模型，带「已在池」标记和搜索过滤。 */
+const addModels = computed(() => {
+    const provider = catalogProviders.value.find(item => item.id === addProvider.value);
+    const kw = addKeyword.value.trim().toLowerCase();
+    const list = [];
+    for (const model of provider?.models ?? []) {
+        if (kw) {
+            const text = `${model.id} ${model.name ?? ''}`.toLowerCase();
+            if (!text.includes(kw)) {
+                continue;
+            }
+        }
+        list.push({ ...model, inPool: isInPool(provider.id, model.id) });
+    }
+    return list;
+});
+
+const addCandidateCount = computed(() => addModels.value.filter(model => !model.inPool).length);
+
+const addProviderLabel = computed(() => {
+    const provider = addProviders.value.find(item => item.id === addProvider.value);
+    return provider?.label ?? addProvider.value ?? '';
+});
+
+const addSelectedModel = computed(() => (
+    addModels.value.find(model => model.id === addModel.value) ?? null
+));
 
 async function doAdd() {
     if (!addProvider.value || !addModel.value) {
@@ -355,10 +491,15 @@ async function doAdd() {
     acting.value = true;
     actionError.value = '';
     try {
-        await updatePoolModel({ provider: addProvider.value, model: addModel.value, action: 'add' });
-        showAdd.value = false;
-        addProvider.value = null;
-        addModel.value = null;
+        const result = await updatePoolModel({ provider: addProvider.value, model: addModel.value, action: 'add' });
+        // 后端判定已在池：不关窗，提示并把这一行就地标灰
+        if (result.changed === false) {
+            actionError.value = result.message || '这个模型已经在池里';
+            addModel.value = null;
+            await pullPlan();
+            return;
+        }
+        closeAdd();
         await pullAll();
     } catch (e) {
         actionError.value = e.message || String(e);
@@ -422,30 +563,6 @@ onMounted(() => {
             </div>
             <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
             <div v-if="actionError" class="plan-notice danger">操作失败：{{ actionError }}</div>
-
-            <div v-if="showAdd" class="plan-notice info">
-                <div class="cfg-add">
-                    <n-select
-                        v-model:value="addProvider"
-                        size="small"
-                        :options="providerOptions"
-                        filterable
-                        placeholder="选渠道"
-                        class="cfg-select"
-                    />
-                    <n-select
-                        v-model:value="addModel"
-                        size="small"
-                        :options="addModelOptions"
-                        filterable
-                        placeholder="选模型"
-                        class="cfg-select"
-                    />
-                    <button class="btn small" :disabled="acting || !addProvider || !addModel" @click="doAdd">添加并写网关</button>
-                    <button class="btn small" @click="showAdd = false">取消</button>
-                </div>
-                默认挂上这个渠道的全部可用账号；添加后会自动创建对应的单账号通道，马上就能被调度用上。
-            </div>
 
             <div class="stat-grid stat-grid-4">
                 <div v-for="item in stats" :key="item.label" class="stat-card">
@@ -563,5 +680,126 @@ onMounted(() => {
                 <span class="footer-note">改错了点「刷新」能拿回当前保存的值</span>
             </div>
         </section>
+
+        <!-- 加模型弹窗：先选渠道，再选模型，数据都来自模型目录 -->
+        <div v-if="showAdd" class="acct-modal-mask" @click.self="closeAdd">
+            <div class="acct-modal add-modal" role="dialog" aria-label="加模型">
+                <div class="acct-modal-head">
+                    <div>
+                        <div class="acct-modal-title">加模型</div>
+                        <div class="acct-modal-sub">从模型目录里挑「渠道 × 模型」加入池 · 只列启用的对话模型</div>
+                    </div>
+                    <button class="btn small" @click="closeAdd">关闭</button>
+                </div>
+
+                <div class="add-steps">
+                    <div class="add-step" :class="{ active: addStep === 1, done: addStep > 1 }">
+                        <span class="add-step-no">1</span>
+                        <span>选渠道</span>
+                    </div>
+                    <span class="add-step-line"></span>
+                    <div class="add-step" :class="{ active: addStep === 2 }">
+                        <span class="add-step-no">2</span>
+                        <span>选模型</span>
+                    </div>
+                    <span v-if="addStep === 2 && addProvider" class="add-step-picked" :title="addProvider">
+                        {{ addProviderLabel }}
+                    </span>
+                </div>
+
+                <div v-if="actionError" class="plan-notice danger">{{ actionError }}</div>
+
+                <template v-if="addStep === 1">
+                    <div v-if="addProviders.length === 0" class="empty acct-empty">模型目录读不到，稍后再试</div>
+                    <div v-else class="add-provider-grid">
+                        <button
+                            v-for="provider in addProviders"
+                            :key="provider.id"
+                            type="button"
+                            class="add-provider-card"
+                            @click="pickProvider(provider)"
+                        >
+                            <ProviderLogo :provider="provider.id" :label="provider.label" :size="24" :radius="6" />
+                            <span class="add-provider-main">
+                                <span class="add-provider-name" :title="provider.label">{{ provider.label }}</span>
+                                <span class="add-provider-id" :title="provider.id">{{ provider.id }}</span>
+                            </span>
+                            <span class="add-provider-meta">
+                                <span class="add-provider-line"><b>{{ provider.available }}</b> 可加<template v-if="provider.inPool"> · 已在池 {{ provider.inPool }}</template></span>
+                                <span class="add-provider-line" :class="{ none: provider.accounts === 0 }" title="启用、未限流、不用重登的账号数">{{ provider.accounts }} 个可用账号</span>
+                            </span>
+                        </button>
+                    </div>
+                </template>
+
+                <template v-else>
+                    <div class="add-model-toolbar">
+                        <n-input
+                            v-model:value="addKeyword"
+                            size="small"
+                            clearable
+                            placeholder="搜模型名 / id…"
+                            class="acct-search"
+                        />
+                        <span class="muted-text">本渠道 {{ addModels.length }} 个 · 可加 {{ addCandidateCount }} 个</span>
+                    </div>
+                    <div v-if="addModels.length === 0" class="empty acct-empty">没有匹配的模型</div>
+                    <div v-else class="add-model-scroll">
+                        <table class="add-model-table">
+                            <thead>
+                                <tr>
+                                    <th>模型</th>
+                                    <th>上下文窗口</th>
+                                    <th>最大输出 Token</th>
+                                    <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
+                                    <th>状态</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr
+                                    v-for="model in addModels"
+                                    :key="model.id"
+                                    :class="{ selected: addModel === model.id, 'in-pool': model.inPool }"
+                                    @click="pickModel(model)"
+                                >
+                                    <td>
+                                        <div class="add-model-name" :title="model.name">{{ model.name || model.id }}</div>
+                                        <div v-if="model.name && model.name !== model.id" class="add-model-id" :title="model.id">{{ model.id }}</div>
+                                    </td>
+                                    <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
+                                    <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
+                                    <td class="cost-cell" :title="model.pricing ? costTitle(model.pricing, catalogPricing) : '模型目录里没有定价'">
+                                        <template v-if="model.pricing && model.pricing.priced">
+                                            <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>
+                                            <span class="cost-source">{{ sourceLabel(model.pricing.source) }}</span>
+                                        </template>
+                                        <span v-else class="muted-text">未定价</span>
+                                    </td>
+                                    <td>
+                                        <span v-if="model.inPool" class="chip status muted"><i class="chip-dot"></i>已在池</span>
+                                        <span v-else-if="addModel === model.id" class="chip status info"><i class="chip-dot"></i>已选</span>
+                                        <span v-else class="muted-text">可选</span>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </template>
+
+                <div class="add-modal-foot">
+                    <span class="add-modal-hint">
+                        默认挂上这个渠道的全部可用账号；添加后自动补建单账号通道，马上就能被调度用上。
+                        当前选中：<b v-if="addSelectedModel">{{ addSelectedModel.id }}</b><span v-else class="muted-text">未选</span>
+                    </span>
+                    <div class="add-modal-actions">
+                        <button v-if="addStep === 2" class="btn small" :disabled="acting" @click="addStep = 1">上一步</button>
+                        <button class="btn small" :disabled="acting" @click="closeAdd">取消</button>
+                        <button class="btn small primary" :disabled="acting || !addProvider || !addModel" @click="doAdd">
+                            {{ acting ? '添加中…' : '添加并写网关' }}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
