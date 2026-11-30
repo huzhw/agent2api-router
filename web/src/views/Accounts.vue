@@ -4,7 +4,7 @@ import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, forceRefresh } from '../api.js';
+import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, usageUnitLabel } from '../usageReadings.js';
 
@@ -35,6 +35,8 @@ const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
 const detailAccount = ref(null);
+/** 渠道模型清单：provider → 模型数组。账号权限未上报时用它的条数当模型数。 */
+const providerModels = ref(new Map());
 let timer = null;
 
 async function load(force = false) {
@@ -58,8 +60,27 @@ async function load(force = false) {
     }
 }
 
+/**
+ * 读一次渠道模型清单（/api/router/models）。
+ * 只给「网关未上报账号模型权限」的账号用：那里拿不到账号级权限，
+ * 就按渠道模型数显示并列出模型名。读失败保持空表，模型列落回「—」。
+ */
+async function loadModelCatalog() {
+    try {
+        const payload = await fetchModels();
+        const map = new Map();
+        for (const provider of payload.catalog?.providers ?? []) {
+            map.set(provider.id, Array.isArray(provider.models) ? provider.models : []);
+        }
+        providerModels.value = map;
+    } catch {
+        // 目录读不到不阻断账号页
+    }
+}
+
 onMounted(async () => {
     load();
+    loadModelCatalog();
     await ensureIcons();
     timer = setInterval(() => load(false), REFRESH_MS);
 });
@@ -259,11 +280,14 @@ function limitMeta(account) {
 }
 
 /**
- * 模型列：可用模型数 / 该渠道授权模型数；网关不限制时显示「不限」。
+ * 模型列：账号可用数 / 该渠道授权数。
+ * 网关未上报账号级权限（插件没有模型目录能力）时，直接显示该渠道的模型数，
+ * 不把「不知道」写成「不限」。
  */
 function modelsText(account) {
     if (!account.modelsKnown) {
-        return '不限';
+        const count = (providerModels.value.get(account.provider) ?? []).length;
+        return count > 0 ? String(count) : '—';
     }
     const usable = (account.models || []).length;
     const allowed = (account.permissionModels || []).length;
@@ -273,9 +297,20 @@ function modelsText(account) {
     return `${usable} / ${allowed}`;
 }
 
+/**
+ * 模型列的悬停说明：已知权限列账号模型；未知时列该渠道模型名，并说明账号级权限未上报。
+ */
 function modelsTitle(account) {
     if (!account.modelsKnown) {
-        return '网关不限制该账号可用的模型';
+        const models = providerModels.value.get(account.provider) ?? [];
+        if (models.length === 0) {
+            return '网关没有上报该账号的模型权限，也没有该渠道的模型目录';
+        }
+        const enabled = models.filter(model => model.enabled).length;
+        const names = models.map(model => model.name || model.id).join('\n');
+        return `该渠道 ${models.length} 个模型（启用 ${enabled} / 停用 ${models.length - enabled}）\n`
+            + '账号级模型权限网关未上报（插件没有模型目录能力），这个数字是渠道模型数，不代表该账号全部可用\n\n'
+            + names;
     }
     const usable = (account.models || []).join('\n');
     return usable ? `可用模型（${(account.models || []).length}）：\n${usable}` : '该账号当前没有可用模型';
@@ -428,12 +463,24 @@ function openDetail(account) {
     detailAccount.value = account;
 }
 
+/**
+ * 详情弹层的渠道模型清单：账号权限未上报时，列出该渠道模型目录里的模型名；
+ * 已知权限的账号不列（「可用模型」那一行已经给了数字与悬停明细）。
+ */
+function detailModelNames(account) {
+    if (!account || account.modelsKnown) {
+        return [];
+    }
+    return (providerModels.value.get(account.provider) ?? []).map(model => model.name || model.id);
+}
+
 function detailRows(account) {
     if (!account) {
         return [];
     }
+    const channelModels = providerModels.value.get(account.provider) ?? [];
     const modelText = !account.modelsKnown
-        ? '不限'
+        ? (channelModels.length > 0 ? `${channelModels.length} 个模型（账号权限未上报）` : '—')
         : `${(account.models || []).length} / ${(account.permissionModels || []).length}`;
     return [
         { label: '账号 ID', value: account.id },
@@ -684,6 +731,10 @@ function detailRows(account) {
                         <dd :title="row.value">{{ row.value }}</dd>
                     </div>
                 </dl>
+                <div v-if="detailModelNames(detailAccount).length" class="acct-detail-usage">
+                    <div class="acct-detail-label">渠道模型（{{ detailModelNames(detailAccount).length }} 个）</div>
+                    <pre class="acct-detail-pre">{{ detailModelNames(detailAccount).join('\n') }}</pre>
+                </div>
                 <div class="acct-detail-usage">
                     <div class="acct-detail-label">余额明细</div>
                     <dl v-if="detailUsageLines(detailAccount).length" class="acct-detail-list">
