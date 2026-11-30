@@ -119,8 +119,8 @@ function fmtInterval(sec) {
                     <tbody>
                         <tr v-for="task in tasks" :key="task.label">
                             <td>{{ task.label }}</td>
-                            <td class="task-desc">{{ task.descDetail || task.desc || '—' }}</td>
-                            <td class="task-source">{{ task.source || '—' }}</td>
+                            <td class="task-desc" :title="task.descDetail || task.desc">{{ task.descDetail || task.desc || '—' }}</td>
+                            <td class="task-source" :title="task.source">{{ task.source || '—' }}</td>
                             <td>{{ fmtInterval(task.intervalSec) }}</td>
                             <td>{{ task.lastAt ? fmtClock(task.lastAt) : '—' }}</td>
                             <td>{{ task.lastMs != null ? task.lastMs + ' ms' : '—' }}</td>
