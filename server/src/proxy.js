@@ -1,0 +1,269 @@
+import { readGatewayKey } from './config.js';
+import { externalModelId } from './groupReconciler.js';
+
+/**
+ * 对外 OpenAI 兼容接口（阶段 2）：
+ * - GET  /v1/models：只下发池组条目（acct-* 过滤掉）；
+ * - POST /v1/chat/completions：调度选路 → 转发到 acct-* 单号组 → SSE 不缓冲直通。
+ *
+ * 失败处理：429/额度 → 账号软冷却；401/403 → 账号长冷却；5xx/网络 → 渠道短退避；
+ * 同渠道失败不换号，失败后换渠道重试（次数上限 proxyAttempts），全失败回 502。
+ */
+export function registerProxy({ app, config, registry, scheduler, channelState, store }) {
+    const routing = config.routing ?? {};
+
+    function sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function noChannelError(poolModel) {
+        return {
+            error: {
+                message: `没有可用渠道承接 ${poolModel}（并发 / 冷却 / 换号约束）`,
+                type: 'router_no_channel',
+                code: 'no_channel'
+            }
+        };
+    }
+
+    function upstreamError(poolModel, error) {
+        return {
+            error: {
+                message: `上游转发失败：${error ?? '未知'}`,
+                type: 'upstream_error',
+                code: 'upstream_error'
+            }
+        };
+    }
+
+    app.get('/v1/models', async () => ({
+        object: 'list',
+        data: registry.state.publicModels
+    }));
+
+    app.post('/v1/chat/completions', async (request, reply) => {
+        const body = request.body ?? {};
+        const poolModel = String(body?.model ?? '');
+        const deadline = Date.now() + Number(routing.queueTimeoutSec ?? 45) * 1000;
+        const maxAttempts = Math.max(1, Number(routing.proxyAttempts ?? 3));
+        let attempt = 0;
+        let lastError = null;
+
+        while (true) {
+            const picked = scheduler.select({
+                pools: registry.getPools(),
+                accounts: registry.state.accounts,
+                body
+            });
+            if (!picked) {
+                if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                    return reply.code(429).send(noChannelError(poolModel));
+                }
+                await sleep(500);
+                continue;
+            }
+            if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
+                continue;
+            }
+            try {
+                if (picked.score === 1) {
+                    channelState.activate(picked.provider, picked.accountId);
+                } else if (picked.score === 2) {
+                    if (!channelState.beginSwitch(picked.provider)) {
+                        continue;
+                    }
+                    channelState.completeSwitch(picked.provider, picked.accountId);
+                }
+                const outcome = await forwardOnce({ body, picked, request, reply, attempt });
+                if (outcome.handled) {
+                    return;
+                }
+                lastError = outcome.error;
+            } finally {
+                channelState.release(picked.provider);
+            }
+            attempt += 1;
+            if (attempt >= maxAttempts) {
+                break;
+            }
+        }
+        return reply.code(502).send(upstreamError(poolModel, lastError));
+    });
+
+    /**
+     * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
+     * handled=false 表示这次尝试失败，外层换渠道重试。
+     */
+    async function forwardOnce({ body, picked, request, reply, attempt }) {
+        const started = Date.now();
+        const poolModel = String(body?.model ?? '');
+        const external = externalModelId(picked.provider, picked.model, picked.accountId);
+        if (!external) {
+            // 组还没对账出来：短冷却该号，换渠道试
+            channelState.cooldownAccount(picked.provider, picked.accountId, 60);
+            store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '单号组缺失' }));
+            return { handled: false, error: '单号组缺失（还没对账）' };
+        }
+        const payload = { ...body, model: external };
+        const controller = new AbortController();
+        let clientGone = false;
+        const onClose = () => {
+            // reply.raw 的 close = 连接关闭或响应写完；用 writableEnded 区分「客户端提前断开」
+            clientGone = !reply.raw.writableEnded;
+            controller.abort();
+        };
+        reply.raw.on('close', onClose);
+
+        let response;
+        try {
+            response = await fetch(`${config.gateway.baseUrl}/v1/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${readGatewayKey(config)}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(payload),
+                signal: controller.signal
+            });
+        } catch (error) {
+            reply.raw.off('close', onClose);
+            if (clientGone) {
+                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                return { handled: true };
+            }
+            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+            store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: `上游连不上：${error.message}` }));
+            return { handled: false, error: `上游连不上：${error.message}` };
+        }
+
+        if (!response.ok) {
+            reply.raw.off('close', onClose);
+            const text = await response.text().catch(() => '');
+            const status = response.status;
+            if (status === 429) {
+                channelState.cooldownAccount(picked.provider, picked.accountId, Number(routing.accountCooldownSec ?? 300));
+            } else if (status === 401 || status === 403) {
+                channelState.cooldownAccount(picked.provider, picked.accountId, Number(routing.accountHardBlockSec ?? 1800));
+            } else if (status >= 500) {
+                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+            } else {
+                // 400 等：可能是组缺失 / 参数问题，短冷却换渠道试
+                channelState.cooldownAccount(picked.provider, picked.accountId, 60);
+            }
+            store.record(attemptRecord({ started, body, picked, attempt, status, error: text.slice(0, 160) }));
+            return { handled: false, error: `上游 ${status}：${text.slice(0, 160)}`, status };
+        }
+
+        const contentType = response.headers.get('content-type') ?? '';
+        const isStream = payload.stream === true || contentType.includes('text/event-stream');
+
+        if (!isStream) {
+            const json = await response.json().catch(() => null);
+            reply.raw.off('close', onClose);
+            if (!json) {
+                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
+                store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游返回非 JSON' }));
+                return { handled: false, error: '上游返回非 JSON' };
+            }
+            const usage = json.usage ?? null;
+            store.record(attemptRecord({
+                started, body, picked, attempt,
+                status: response.status,
+                promptTokens: usage?.prompt_tokens ?? null,
+                completionTokens: usage?.completion_tokens ?? null,
+                totalTokens: usage?.total_tokens ?? null,
+                stream: false
+            }));
+            reply.code(response.status).header('content-type', contentType || 'application/json').send(json);
+            return { handled: true };
+        }
+
+        // SSE 直通：hijack 后逐块转发，边泵边抓最后的 usage 行（网关自带，无需改请求体）
+        reply.hijack();
+        const raw = reply.raw;
+        raw.writeHead(response.status, {
+            'content-type': contentType || 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive'
+        });
+        const startedAt = started;
+        let firstAt = null;
+        let usage = null;
+        let tail = '';
+        let streamError = null;
+        const decoder = new TextDecoder();
+        try {
+            const reader = response.body.getReader();
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                if (!firstAt) {
+                    firstAt = Date.now();
+                }
+                raw.write(Buffer.from(value));
+                tail += decoder.decode(value, { stream: true });
+                const lines = tail.split('\n');
+                tail = lines.pop() ?? '';
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith('data:')) {
+                        continue;
+                    }
+                    const dataPart = trimmed.slice(5).trim();
+                    if (!dataPart || dataPart === '[DONE]') {
+                        continue;
+                    }
+                    if (dataPart.includes('"usage"') && dataPart.includes('total_tokens')) {
+                        try {
+                            const parsed = JSON.parse(dataPart);
+                            if (parsed.usage) {
+                                usage = parsed.usage;
+                            }
+                        } catch {
+                            // 半行 JSON 忽略，等下一块
+                        }
+                    }
+                }
+            }
+            raw.end();
+        } catch (error) {
+            streamError = error;
+            try {
+                raw.end();
+            } catch {
+                // 客户端已断开
+            }
+        } finally {
+            reply.raw.off('close', onClose);
+        }
+        store.record(attemptRecord({
+            started: startedAt, body, picked, attempt,
+            status: response.status,
+            firstResponseMs: firstAt ? firstAt - startedAt : null,
+            promptTokens: usage?.prompt_tokens ?? null,
+            completionTokens: usage?.completion_tokens ?? null,
+            totalTokens: usage?.total_tokens ?? null,
+            stream: true,
+            error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
+        }));
+        return { handled: true };
+    }
+
+    function attemptRecord({ started, body, picked, attempt, status, error = null, ...rest }) {
+        return {
+            poolModel: String(body?.model ?? ''),
+            provider: picked.provider,
+            account: picked.accountId,
+            upstreamModel: picked.model,
+            tier: picked.tier?.id ?? null,
+            score: picked.score,
+            status,
+            durationMs: Date.now() - started,
+            error,
+            attempt,
+            ...rest
+        };
+    }
+}

@@ -125,6 +125,34 @@ export function createGatewayClient(config) {
                 newRevision: typeof data.newRevision === 'string' ? data.newRevision : '',
                 catalog: Array.isArray(data.catalog) ? data.catalog : []
             };
+        },
+        /**
+         * 写路由组（PUT /api/routing/groups）：建组用 newRevision，改组用该组自己的 revision。
+         * 只允许写 a2a-acct-*（调用方保证），池组一律不碰。
+         */
+        async putGroup(payload) {
+            const response = await fetch(`${baseUrl}/api/routing/groups`, {
+                method: 'PUT',
+                headers: {
+                    'Authorization': `Bearer ${apiKey}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(config.sync.requestTimeoutMs)
+            });
+            if (!response.ok) {
+                const body = await response.text().catch(() => '');
+                throw new Error(`HTTP ${response.status} ${body.slice(0, 160)}`);
+            }
+            return response.json().catch(() => ({}));
+        },
+        /**
+         * 网关对外模型清单（GET /v1/models）：含池组和 acct-* 单号组的对外条目。
+         * router 只对外下发池组条目，acct-* 在 registry 过滤。
+         */
+        async publicModels() {
+            const payload = await getJson('/v1/models');
+            return Array.isArray(payload?.data) ? payload.data : [];
         }
     };
 }

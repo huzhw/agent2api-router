@@ -178,6 +178,7 @@ export function buildDesiredGroups(pools, knownAccounts) {
                         id: identity.id,
                         group,
                         pool: pool.id,
+                        pools: [pool.id],
                         provider: member.provider,
                         model: member.model,
                         account: accountId
@@ -192,6 +193,10 @@ export function buildDesiredGroups(pools, knownAccounts) {
                         account: accountId,
                         reason: `组 id 与池 ${previous.pool} 的 ${previous.provider}/${previous.model} 冲突`
                     });
+                    continue;
+                }
+                if (!previous.pools.includes(pool.id)) {
+                    previous.pools.push(pool.id);
                 }
             }
         }
@@ -222,19 +227,24 @@ export function planGroupReconcile({ pools, knownAccounts, gateway }) {
     const toCreate = [];
     const toUpdate = [];
     const unchanged = [];
+    const groups = [];
     for (const item of desired.groups) {
         const found = byId.get(item.id);
         if (!found) {
-            toCreate.push({ ...item, revision: gateway?.newRevision ?? '' });
+            const entry = { ...item, status: 'create', revision: gateway?.newRevision ?? '' };
+            toCreate.push(entry);
+            groups.push(entry);
             continue;
         }
         const currentGroup = found.group ?? found;
         if (canonical(currentGroup) === canonical(item.group)) {
             unchanged.push(item.id);
+            groups.push({ ...item, status: 'exists', revision: String(found.revision ?? '') });
             continue;
         }
-        toUpdate.push({
+        const entry = {
             ...item,
+            status: 'update',
             revision: String(found.revision ?? ''),
             current: {
                 id: currentGroup.id,
@@ -242,7 +252,9 @@ export function planGroupReconcile({ pools, knownAccounts, gateway }) {
                 strategy: currentGroup.strategy,
                 sticky: currentGroup.sticky
             }
-        });
+        };
+        toUpdate.push(entry);
+        groups.push(entry);
     }
     const desiredIds = new Set(desired.groups.map(item => item.id));
     const extras = [];
@@ -265,8 +277,159 @@ export function planGroupReconcile({ pools, knownAccounts, gateway }) {
         unchanged: unchanged.length,
         toCreate,
         toUpdate,
+        unchanged,
+        groups,
         extras,
         skipped: desired.skipped,
         conflicts: desired.conflicts
     };
+}
+
+/**
+ * 模型取用档位（五档）：按上下文 / 单次输出划档，取用顺序按档位从小到大。
+ * ① 300K/33K 小档 → ⑤ 1M/300K 超大输出；>200K 上下文必须 ≥1M 档，300K 是硬顶。
+ */
+export const USAGE_TIERS = [
+    { id: 't1', label: '300K 小档', context: 300000, output: 33000, enter: '新会话；上下文 ≤200K 且输出 ≤33K' },
+    { id: 't2', label: '1M 标准', context: 1000000, output: 65000, enter: '上下文 >200K，或输出 33K–65K' },
+    { id: 't3', label: '1M 中输出', context: 1000000, output: 100000, enter: '输出 65K–100K' },
+    { id: 't4', label: '1M 大输出', context: 1000000, output: 200000, enter: '输出 100K–200K' },
+    { id: 't5', label: '1M 超大输出', context: 1000000, output: 300000, enter: '输出 200K–300K' }
+];
+
+/**
+ * 模型目录 → 能力映射：provider\0modelId(小写) → 上下文 / 输出 / 三个能力位。
+ */
+export function buildCapabilityMap(modelCatalog) {
+    const map = new Map();
+    for (const provider of modelCatalog?.providers ?? []) {
+        for (const model of provider.models ?? []) {
+            if (!model?.id) {
+                continue;
+            }
+            map.set(`${provider.id}\u0000${String(model.id).toLowerCase()}`, {
+                maxInputTokens: Number(model.maxInputTokens) || 0,
+                maxOutputTokens: Number(model.maxOutputTokens) || 0,
+                supportsImages: model.supportsImages === true,
+                supportsReasoning: model.supportsReasoning === true,
+                supportsToolCall: model.supportsToolCall === true
+            });
+        }
+    }
+    return map;
+}
+
+/**
+ * 模型最高可服务档位：上下文 / 单次输出同时满足档位线才算；
+ * 一档都不满足返回 0（页面显示「—」）。
+ */
+export function maxTierOf(capabilities, tiers = USAGE_TIERS) {
+    if (!capabilities) {
+        return 0;
+    }
+    let best = 0;
+    tiers.forEach((tier, index) => {
+        // 档位线允许 5% 容差：64K 输出按 65K 档算，1M 上下文按 0.95M 起算
+        const contextOk = capabilities.maxInputTokens >= tier.context * 0.95;
+        const outputOk = capabilities.maxOutputTokens >= tier.output * 0.95;
+        if (contextOk && outputOk) {
+            best = Math.max(best, index + 1);
+        }
+    });
+    return best;
+}
+
+/**
+ * 给池成员补能力与档位：
+ * gatewayOrder 保留网关池内原顺序；rankedMembers 按能力从省到费排（阶段 2 取用梯子用）。
+ */
+export function rankPoolMembers(pool, capabilityMap) {
+    const members = pool.members.map((member, index) => {
+        const capabilities = capabilityMap?.get(`${member.provider}\u0000${member.model.toLowerCase()}`) ?? null;
+        return {
+            ...member,
+            gatewayOrder: index,
+            capabilities,
+            maxTier: maxTierOf(capabilities)
+        };
+    });
+    const rankedMembers = [...members].sort((left, right) => {
+        const leftCaps = left.capabilities;
+        const rightCaps = right.capabilities;
+        if (!leftCaps && !rightCaps) {
+            return left.gatewayOrder - right.gatewayOrder;
+        }
+        if (!leftCaps) {
+            return 1;
+        }
+        if (!rightCaps) {
+            return -1;
+        }
+        if (leftCaps.maxInputTokens !== rightCaps.maxInputTokens) {
+            return leftCaps.maxInputTokens - rightCaps.maxInputTokens;
+        }
+        if (leftCaps.maxOutputTokens !== rightCaps.maxOutputTokens) {
+            return leftCaps.maxOutputTokens - rightCaps.maxOutputTokens;
+        }
+        return left.gatewayOrder - right.gatewayOrder;
+    });
+    return { ...pool, members, rankedMembers };
+}
+
+/**
+ * 由（渠道, 模型, 账号）反查单号组对外 model id（调度转发时用）。
+ * 组不存在（如账号刚加还没对账）返回 null。
+ */
+export function externalModelId(provider, model, accountId) {
+    const identity = groupIdentity(provider, model, accountId);
+    return identity ? identity.model : null;
+}
+
+/**
+ * 真写：把 dry-run 计划里的待建 / 待改组写到网关。
+ * 建组的 revision 是 revision(None)（常量），不会因为别的组变动而 409；
+ * 改组用该组自己的 revision，冲突时重取一次再试。
+ * 只碰 a2a-acct-*（计划生成时就过滤过），串行写 + 每笔小延时。
+ */
+export async function applyGroupPlan({ plan, client, delayMs = 60, onProgress }) {
+    const result = { created: 0, updated: 0, failed: [] };
+    const items = [
+        ...(plan?.toCreate ?? []).map(item => ({ ...item, action: 'create' })),
+        ...(plan?.toUpdate ?? []).map(item => ({ ...item, action: 'update' }))
+    ];
+    for (const item of items) {
+        try {
+            await client.putGroup({ id: item.id, group: item.group, revision: item.revision });
+            if (item.action === 'create') {
+                result.created += 1;
+            } else {
+                result.updated += 1;
+            }
+            onProgress?.(item, null);
+        } catch (error) {
+            let recovered = false;
+            if (item.action === 'update') {
+                try {
+                    const fresh = await client.routingGroups();
+                    const found = fresh.groups.find(entry => String(entry?.group?.id ?? entry?.id ?? '') === item.id);
+                    if (found) {
+                        await client.putGroup({ id: item.id, group: item.group, revision: String(found.revision ?? '') });
+                        result.updated += 1;
+                        recovered = true;
+                        onProgress?.(item, null);
+                    }
+                } catch {
+                    // 重试失败按原错误记录
+                }
+            }
+            if (!recovered) {
+                result.failed.push({ id: item.id, action: item.action, error: error.message });
+                onProgress?.(item, error.message);
+            }
+        }
+        if (delayMs > 0) {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+    }
+    return result;
 }

@@ -38,7 +38,22 @@ const DEFAULTS = {
         modelsIntervalSec: 10800,
         pluginsIntervalSec: 300,
         groupsIntervalSec: 30,
+        publicModelsIntervalSec: 300,
         requestTimeoutMs: 15000
+    },
+    routing: {
+        maxInFlightPerChannel: 2,
+        switchLockSec: 20,
+        accountCooldownSec: 300,
+        accountHardBlockSec: 1800,
+        channelBackoffSec: 10,
+        proxyAttempts: 3,
+        queueTimeoutSec: 45,
+        overflowPolicy: 'queue',
+        estimateCharsPerToken: 1.5,
+        defaultMaxTokens: 16000,
+        tierUpgradeContext: 200000,
+        groupApplyDelayMs: 60
     }
 };
 

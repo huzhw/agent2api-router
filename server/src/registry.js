@@ -1,7 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
-import { isPoolGroup, normalizePool, planGroupReconcile } from './groupReconciler.js';
+import { applyGroupPlan, buildCapabilityMap, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, USAGE_TIERS } from './groupReconciler.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -39,12 +39,14 @@ export function createRegistry(config) {
         unchanged: 0,
         toCreate: [],
         toUpdate: [],
+        groups: [],
         extras: [],
         skipped: [],
         conflicts: []
     };
     let lastGroupSummary = '';
     let lastGroupLoggedError = '';
+    let lastPublicLoggedError = '';
 
     /** 账号基础数据（不含余额 / 连接数，这两份独立同步、统一组装） */
     let baseAccounts = [];
@@ -87,6 +89,8 @@ export function createRegistry(config) {
         pools: [],
         groupsAt: 0,
         groupsError: '',
+        publicModels: [],
+        publicModelsAt: 0,
         groupPlan: {
             at: 0,
             dryRun: true,
@@ -1028,10 +1032,12 @@ export function createRegistry(config) {
         try {
             client.setKey(readGatewayKey(config));
             const gateway = await client.routingGroups();
+            const capabilityMap = buildCapabilityMap(state.modelCatalog);
             const pools = gateway.groups
                 .filter(isPoolGroup)
                 .map(normalizePool)
-                .filter(pool => pool.id && pool.model);
+                .filter(pool => pool.id && pool.model)
+                .map(pool => rankPoolMembers(pool, capabilityMap));
             const plan = planGroupReconcile({
                 pools,
                 knownAccounts: baseAccounts.length > 0 ? baseAccounts : null,
@@ -1056,7 +1062,7 @@ export function createRegistry(config) {
                 dryRun: true,
                 desired: plan.desired,
                 existingAcct: plan.existingAcct,
-                unchanged: plan.unchanged,
+                unchanged: plan.unchanged.length,
                 toCreate: plan.toCreate.length,
                 toUpdate: plan.toUpdate.length,
                 extras: plan.extras.length,
@@ -1087,15 +1093,79 @@ export function createRegistry(config) {
             at: groupPlan.at,
             dryRun: true,
             pools: poolList,
+            tiers: USAGE_TIERS,
             desired: groupPlan.desired,
             existingAcct: groupPlan.existingAcct,
             unchanged: groupPlan.unchanged,
+            groups: groupPlan.groups ?? [],
             toCreate: groupPlan.toCreate,
             toUpdate: groupPlan.toUpdate,
             extras: groupPlan.extras,
             skipped: groupPlan.skipped,
             conflicts: groupPlan.conflicts
         };
+    }
+
+    /**
+     * 对外模型清单同步：网关 /v1/models 的池组条目（acct-* 过滤掉），
+     * router 的 /v1/models 原样下发，客户端只认池 id。
+     */
+    async function syncPublicModels() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const list = await client.publicModels();
+            // 只下发池组条目：客户端只认池 id；池组还没同步到就先按非 acct-* 兜底
+            const poolModels = new Set(poolList.map(pool => pool.model));
+            const fallback = list.filter(entry => !String(entry?.id ?? '').startsWith('acct-'));
+            state.publicModels = poolList.length > 0
+                ? list.filter(entry => poolModels.has(String(entry?.id ?? '')))
+                : fallback;
+            state.publicModelsAt = Date.now();
+            lastPublicLoggedError = '';
+        } catch (error) {
+            if (error.message !== lastPublicLoggedError) {
+                logLine('models', `对外模型清单读取失败：${error.message}`);
+                lastPublicLoggedError = error.message;
+            }
+        }
+    }
+
+    /**
+     * 模型是否在渠道启用集里（模型目录还没同步时放行，不做误杀）。
+     */
+    function isModelEnabled(provider, modelId) {
+        if (!modelCatalogLoaded) {
+            return true;
+        }
+        const enabled = enabledModelSet.get(provider);
+        if (!enabled) {
+            return true;
+        }
+        return enabled.has(String(modelId).toLowerCase());
+    }
+
+    /**
+     * 账号是否可参与取用：只有「正常」档（未停用 / 未要重登 / 未过期 / 未受限）。
+     */
+    function isAccountRoutable(account) {
+        return account ? categorize(account, Date.now()) === 'ok' : false;
+    }
+
+    /** 完整池组名单（含成员 / 能力 / 档位），调度器每请求取用。 */
+    function getPools() {
+        return poolList;
+    }
+
+    /**
+     * 真写：把 dry-run 计划落到网关（建 / 改单号组），写完立刻重拉对账。
+     */
+    async function applyGroups() {
+        client.setKey(readGatewayKey(config));
+        const plan = getGroupPlan();
+        const result = await applyGroupPlan({ plan, client, delayMs: config.routing?.groupApplyDelayMs ?? 60 });
+        logLine('groups', `单号组真写：新建 ${result.created} / 修改 ${result.updated} / 失败 ${result.failed.length}`);
+        await syncRoutingGroups();
+        return result;
     }
 
     async function start() {
@@ -1108,6 +1178,7 @@ export function createRegistry(config) {
         syncIcons();
         syncUsage();
         syncConnections();
+        syncPublicModels();
         setInterval(syncAccounts, config.sync.accountsIntervalSec * 1000);
         setInterval(syncUsage, config.sync.usageIntervalSec * 1000);
         setInterval(syncConnections, config.sync.connectionsIntervalSec * 1000);
@@ -1115,6 +1186,7 @@ export function createRegistry(config) {
         setInterval(syncModels, config.sync.modelsIntervalSec * 1000);
         setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
         setInterval(syncRoutingGroups, (config.sync.groupsIntervalSec ?? 30) * 1000);
+        setInterval(syncPublicModels, (config.sync.publicModelsIntervalSec ?? 300) * 1000);
     }
 
     /**
@@ -1129,7 +1201,8 @@ export function createRegistry(config) {
         await syncIcons();
         await syncUsage();
         await syncConnections();
+        await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, forceRefresh, getGroupPlan };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, applyGroups };
 }

@@ -4,20 +4,28 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
 import { createRegistry } from './registry.js';
+import { createChannelState } from './channelState.js';
+import { createScheduler } from './scheduler.js';
+import { createStateStore } from './stateStore.js';
+import { registerProxy } from './proxy.js';
 
 /**
- * Agent2API Router 后端入口（第一层 + 第二层骨架）。
+ * Agent2API Router 后端入口（阶段 2：调度 + 透传）。
  *
- * 对外提供：只读的状态 / 对账接口 + 前端静态托管。
- * 只读读网关组做单号组 dry-run 对账；不写网关，路由决策与透传在阶段 2。
+ * 对外：/v1/models、/v1/chat/completions（SSE 不缓冲直通）+ 管理台 API + 前端静态托管。
+ * 取用顺序：渠道 → 账号 → 档位 → 模型；只写 a2a-acct-* 单号组，池组一律不碰。
  */
 
 const config = loadConfig();
 ensureDataDir();
 const registry = createRegistry(config);
+const channelState = createChannelState(config);
+const scheduler = createScheduler({ config, channelState, registry });
+const store = createStateStore(config);
 registry.start();
 
-const app = Fastify({ logger: false });
+// bodyLimit 放宽：长会话（几十万 token）的请求体可能好几 MB
+const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 });
 
 // 前端构建产物：web/dist（不存在时接口照常可用，页面提示先构建）
 const webDistDir = path.join(ROOT_DIR, '..', 'web', 'dist');
@@ -32,7 +40,7 @@ if (hasWebDist) {
 app.get('/healthz', async () => ({
     ok: true,
     service: 'agent2api-router',
-    version: '0.1.0'
+    version: '0.2.0'
 }));
 
 /**
@@ -85,8 +93,8 @@ app.get('/api/router/accounts', async () => ({
 }));
 
 /**
- * 手动刷新：强制回网关重拉账号 / 模型 / 渠道目录。
- * 页面「刷新」按钮调用，随后页面再拉各自的数据接口即可看到最新值。
+ * 手动刷新：强制把账号、模型、渠道目录、余额快照、连接数、图标从网关重拉一遍再返回。
+ * 页面「同步」按钮调用，随后页面再拉各自的数据接口即可看到最新值。
  */
 app.post('/api/router/refresh', async () => {
     await registry.forceRefresh();
@@ -107,14 +115,40 @@ app.get('/api/router/models', async () => ({
 
 /**
  * 单号组对账计划（只读）：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
- * 阶段 1 只跑计划，不写网关。
+ * 真写走 POST /api/router/groups/apply。
  */
 app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
+
+/**
+ * 单号组真写：把 dry-run 计划里的待建 / 待改组写到网关。
+ * 建组 revision 是常量（revision(None)），不会因别的组变动 409；只碰 a2a-acct-*。
+ */
+app.post('/api/router/groups/apply', async () => registry.applyGroups());
+
+/**
+ * 运行时状态：各渠道活跃号、在飞、换号锁、冷却表 + 路由参数。
+ */
+app.get('/api/router/status', async () => ({
+    channels: channelState.snapshot(),
+    routing: config.routing,
+    pools: registry.state.pools,
+    publicModelsAt: registry.state.publicModelsAt
+}));
+
+/**
+ * 请求流水尾部（内存环形 + data/requests-YYYYMMDD.jsonl）。
+ */
+app.get('/api/router/requests', async (request) => ({
+    requests: store.recentRequests(Number(request.query?.limit ?? 50))
+}));
+
+// 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
+registerProxy({ app, config, registry, scheduler, channelState, store });
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON
 app.setNotFoundHandler((request, reply) => {
     const url = request.raw.url ?? '';
-    if (url.startsWith('/api/')) {
+    if (url.startsWith('/api/') || url.startsWith('/v1/')) {
         reply.code(404).send({ error: 'not found' });
         return;
     }
