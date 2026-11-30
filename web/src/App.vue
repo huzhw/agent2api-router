@@ -14,11 +14,13 @@ import Rules from './views/Rules.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Settings from './views/Settings.vue';
-import { fetchConfig, fetchState, fmtClock } from './api.js';
+import { fetchConfig, fetchState } from './api.js';
+import { fmtClock } from './format.js';
 
 /**
  * 应用外壳：侧栏导航（日常 / 配置 / 维护三组）+ 顶栏（网关与配置源状态）+ 内容区。
  * 各页面自己管理数据刷新；外壳每 30 秒刷新一次网关状态和配置来源。
+ * 菜单名与页面名刻意口语化，且每项带悬停说明（hint）——站在菜单前就知道每页管什么。
  */
 
 const themeOverrides = {
@@ -30,33 +32,33 @@ const themeOverrides = {
     }
 };
 
-/** 菜单三组：日常看状态、配置改策略、维护查对账。 */
+/** 菜单三组：日常看状态、配置改策略、维护查对账。hint = 悬停一句话说明。 */
 const NAV_GROUPS = [
     {
         title: '日常',
         items: [
-            { id: 'overview', label: '总览', icon: 'overview' },
-            { id: 'live', label: '现在状态', icon: 'pulse' },
-            { id: 'requests', label: '请求流水', icon: 'list' },
-            { id: 'accounts', label: '账号', icon: 'channels' },
-            { id: 'models', label: '模型目录', icon: 'models' }
+            { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 关键数字 · 最近变化' },
+            { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
+            { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
+            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '65 个号的余额 / 到期 / 状态（只读）' },
+            { id: 'models', label: '模型目录', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
         ]
     },
     {
         title: '配置',
         items: [
-            { id: 'params', label: '调度参数', icon: 'sliders' },
-            { id: 'tiers', label: '请求规格', icon: 'stack' },
-            { id: 'mapping', label: '模型规格', icon: 'policy' },
-            { id: 'rules', label: '调度规则', icon: 'flow' }
+            { id: 'params', label: '运行参数', icon: 'sliders', hint: '并发、换号锁、暂停、排队这些开关' },
+            { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
+            { id: 'mapping', label: '模型档位', icon: 'policy', hint: '每个模型最高能上哪一档' },
+            { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' }
         ]
     },
     {
         title: '维护',
         items: [
-            { id: 'groups', label: '账号通道核对', icon: 'groups' },
-            { id: 'pools', label: '模型池名单', icon: 'server' },
-            { id: 'settings', label: '服务设置', icon: 'settings' }
+            { id: 'groups', label: '通道对账', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' },
+            { id: 'pools', label: '模型池成员', icon: 'server', hint: '各模型池都有谁、还能加谁' },
+            { id: 'settings', label: '服务设置', icon: 'settings', hint: '配置来源 · 数据库状态 · 网关地址' }
         ]
     }
 ];
@@ -78,16 +80,16 @@ const VIEWS = {
 
 const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
-    live: { title: '现在状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
+    live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 花了多少 token' },
-    accounts: { title: '账号', subtitle: '按提供商分组的账号明细（只读快照）' },
+    accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
-    params: { title: '调度参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
-    tiers: { title: '请求规格', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
-    mapping: { title: '模型规格', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    rules: { title: '调度规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
-    groups: { title: '账号通道核对', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
-    pools: { title: '模型池名单', subtitle: '各模型池的成员与可选账号' },
+    params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
+    tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
+    mapping: { title: '模型档位', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
+    rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
+    groups: { title: '通道对账', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
+    pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 
@@ -161,6 +163,7 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                             :key="item.id"
                             class="nav-item"
                             :class="{ active: activeView === item.id }"
+                            :title="item.hint"
                             @click="activeView = item.id"
                         >
                             <Icon :name="item.icon" />
