@@ -84,7 +84,7 @@ const VIEW_META = {
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '调度参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '请求规格', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
-    mapping: { title: '模型规格', subtitle: '默认规格按能力自动选 · 自定义不选就走默认' },
+    mapping: { title: '模型规格', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
     rules: { title: '调度规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     groups: { title: '账号通道核对', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池名单', subtitle: '各模型池的成员与可选账号' },
@@ -169,7 +169,7 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                     </template>
                 </nav>
                 <div class="sidebar-foot">
-                    <div>{{ gateway.baseUrl || '网关地址未配置' }}</div>
+                    <div>网关 {{ gateway.baseUrl || '地址未配置' }}</div>
                     <div>v0.2.0 · 配置入库</div>
                 </div>
             </aside>
