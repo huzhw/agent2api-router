@@ -58,6 +58,9 @@ export function createRegistry(config) {
     let sortRules = {};
     /** 自定义渠道 id → 预置图标键（网关不给它们图标，界面上按这个键找本地图） */
     let presetMap = new Map();
+    /** provider → 历史累计调用数（网关 requests 表聚合；空 Map = 一次都没读到，渠道按官方顺序排） */
+    let callCountsByProvider = new Map();
+    let lastCallsLoggedError = '';
 
     const state = {
         gatewayOk: false,
@@ -91,6 +94,8 @@ export function createRegistry(config) {
         accountFeatures: {},
         usageAt: 0,
         connectionsAt: 0,
+        /** 每渠道累计调用数最近一次读到的时刻（渠道排序口径的数据时间） */
+        callCountsAt: 0,
         pools: [],
         groupsAt: 0,
         groupsError: '',
@@ -626,7 +631,10 @@ export function createRegistry(config) {
     }
 
     /**
-     * 按渠道分组：渠道 = provider，组内账号按网关官方顺序排序。
+     * 按渠道分组：渠道 = provider。
+     * 渠道先后 = 历史累计调用从多到少（跟日报管家同一口径，架构师 2026-11-30 定）；
+     * 没读到调用数的渠道垫底、按网关官方顺序接在后面。顺位 rank 按最终排列重编。
+     * 组内账号仍按网关官方顺序排序。
      * 分组带读数：顺位、账号统计、余额合计、即将过期、排序规则。
      */
     function buildChannels(accounts) {
@@ -634,11 +642,10 @@ export function createRegistry(config) {
         const map = new Map();
         for (const account of accounts) {
             if (!map.has(account.provider)) {
-                const rank = providerOrderCache.get(account.provider);
                 map.set(account.provider, {
                     id: account.provider,
                     label: labelMap.get(account.provider) ?? account.providerLabel ?? account.provider,
-                    rank: rank === undefined ? 0 : rank + 1,
+                    rank: 0,
                     accounts: [],
                     counts: {
                         total: 0,
@@ -669,7 +676,12 @@ export function createRegistry(config) {
         for (const channel of map.values()) {
             channel.balance = aggregateBalance(channel.accounts);
         }
-        return [...map.values()];
+        const list = [...map.values()];
+        list.sort(compareByTotalCalls);
+        list.forEach((channel, index) => {
+            channel.rank = index + 1;
+        });
+        return list;
     }
 
     /**
@@ -790,6 +802,32 @@ export function createRegistry(config) {
     }
 
     /**
+     * 每渠道累计调用数同步（渠道排序用，30 分钟一轮）。
+     * 失败 / 读不到时保留上一份读数不清零：顺序宁可沿用旧的，也别退回官方顺序翻牌。
+     */
+    async function syncCallCounts() {
+        const next = balanceReader.callCounts();
+        if (next.size === 0) {
+            if (lastCallsLoggedError !== 'unreadable') {
+                logLine('callCounts', '调用数没读到（网关库不可读或还没有流水），渠道先按官方顺序排');
+                lastCallsLoggedError = 'unreadable';
+            }
+            return;
+        }
+        callCountsByProvider = next;
+        state.callCountsAt = Date.now();
+        lastCallsLoggedError = '';
+        rebuild();
+        // 模型目录最长 3 小时才刷一次，等不起：目录已建好时就地重排它的渠道列表
+        if (state.modelCatalog.providers.length > 0) {
+            state.modelCatalog = {
+                ...state.modelCatalog,
+                providers: sortModelProviders(state.modelCatalog.providers)
+            };
+        }
+    }
+
+    /**
      * 连接数同步：网关没有在飞请求时返回空对象，页面据此留空（不显示 0）。
      */
     async function syncConnections() {
@@ -840,18 +878,35 @@ export function createRegistry(config) {
     }
 
     /**
-     * 按网关官方渠道顺序排列模型目录的渠道列表（与渠道页同一口径）。
+     * 渠道排序比较器（跟日报管家同一口径）：历史累计调用从多到少；
+     * 没读到调用数的渠道垫底、按网关官方顺序接在后面（不把「没读到」当 0 次）。
+     * 渠道对象与模型目录条目都用 .id 存 provider，一套比较器两处通用。
+     */
+    function compareByTotalCalls(left, right) {
+        const leftCalls = callCountsByProvider.get(left.id);
+        const rightCalls = callCountsByProvider.get(right.id);
+        const leftKnown = Number.isFinite(leftCalls);
+        const rightKnown = Number.isFinite(rightCalls);
+        if (leftKnown && rightKnown && leftCalls !== rightCalls) {
+            return rightCalls - leftCalls;
+        }
+        if (leftKnown !== rightKnown) {
+            return leftKnown ? -1 : 1;
+        }
+        const leftRank = providerOrderCache.get(left.id) ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = providerOrderCache.get(right.id) ?? Number.MAX_SAFE_INTEGER;
+        if (leftRank !== rightRank) {
+            return leftRank - rightRank;
+        }
+        return left.id.localeCompare(right.id);
+    }
+
+    /**
+     * 排列模型目录的渠道列表（与渠道页同一口径：历史累计调用从多到少）。
      */
     function sortModelProviders(providers) {
         const sorted = [...providers];
-        sorted.sort((left, right) => {
-            const leftRank = providerOrderCache.get(left.id) ?? Number.MAX_SAFE_INTEGER;
-            const rightRank = providerOrderCache.get(right.id) ?? Number.MAX_SAFE_INTEGER;
-            if (leftRank !== rightRank) {
-                return leftRank - rightRank;
-            }
-            return left.id.localeCompare(right.id);
-        });
+        sorted.sort(compareByTotalCalls);
         return sorted;
     }
 
@@ -1337,8 +1392,9 @@ export function createRegistry(config) {
     }
 
     async function start() {
-        // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），
-        // 最后补渠道显示名、图标、余额快照与连接数
+        // 先读每渠道累计调用数（渠道排序口径），再同步账号（拿官方顺序兜底），再同步模型
+        //（用同一口径排目录），最后补渠道显示名、图标、余额快照与连接数
+        await syncCallCounts();
         await syncAccounts();
         await syncModels();
         await syncPlugins();
@@ -1355,6 +1411,7 @@ export function createRegistry(config) {
         setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
         setInterval(syncRoutingGroups, (config.sync.groupsIntervalSec ?? 30) * 1000);
         setInterval(syncPublicModels, (config.sync.publicModelsIntervalSec ?? 300) * 1000);
+        setInterval(syncCallCounts, (config.sync.callCountsIntervalSec ?? 1800) * 1000);
     }
 
     /**

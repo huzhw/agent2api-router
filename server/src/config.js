@@ -47,6 +47,8 @@ export const DEFAULTS = {
         pluginsIntervalSec: 300,
         groupsIntervalSec: 30,
         publicModelsIntervalSec: 300,
+        /** 每渠道累计调用数（网关 requests 表聚合）：渠道排序用，30 分钟一轮 */
+        callCountsIntervalSec: 1800,
         requestTimeoutMs: 15000
     },
     routing: {

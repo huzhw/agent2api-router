@@ -74,6 +74,7 @@ app.get('/api/router/state', async () => ({
         intervalSec: config.sync.accountsIntervalSec,
         usageAt: registry.state.usageAt,
         connectionsAt: registry.state.connectionsAt,
+        callCountsAt: registry.state.callCountsAt,
         groupsAt: registry.state.groupsAt,
         groupsError: registry.state.groupsError
     },

@@ -4,12 +4,12 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
 import { fmtClock, accountShort } from '../format.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
  * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
  * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「请求流水」页。
- * 渠道显示名与账号短 id 走公共帮手（useChannelMeta / format），本页不再各抄一份。
+ * 渠道显示名 / 顺位与账号短 id 走公共帮手（useChannelMeta / format），本页不再各抄一份。
  */
 const REFRESH_MS = 5000;
 
@@ -46,12 +46,14 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 只显示「有动静」的渠道：有活跃号 / 在干 / 换号锁 / 冷却。 */
+/** 只显示「有动静」的渠道：有活跃号 / 在干 / 换号锁 / 冷却；先后跟渠道顺位（累计调用口径）。 */
 const busyChannels = computed(() => (
-    (channels.value || []).filter(channel => (
-        channel.activeAccountId || channel.inFlight > 0 || channel.switching
-        || channel.switchLocked || channel.channelCooling || (channel.cooldowns?.length > 0)
-    ))
+    (channels.value || [])
+        .filter(channel => (
+            channel.activeAccountId || channel.inFlight > 0 || channel.switching
+            || channel.switchLocked || channel.channelCooling || (channel.cooldowns?.length > 0)
+        ))
+        .sort((left, right) => providerRank(left.provider) - providerRank(right.provider))
 ));
 
 /** 顶部读数：在干活的家数、在飞总件数、换号锁、冷却中的号。 */
