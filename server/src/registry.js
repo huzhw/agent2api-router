@@ -882,6 +882,29 @@ export function createRegistry(config) {
     }
 
     /**
+     * 收集「默认绑定」的思考等级：映射条目标记 isDefault 且启用时，reasoning
+     * 就是网关 UI 显示的默认档位（转发时真正注入的等级）。
+     * providerOverride 为空时用条目自己的 provider；自定义渠道传渠道 id。
+     */
+    function collectDefaultLevels(mappings, providerOverride, into) {
+        for (const mapping of mappings) {
+            if (!mapping || mapping.enabled === false || mapping.isDefault !== true) {
+                continue;
+            }
+            let provider = providerOverride ?? '';
+            if (!provider) {
+                provider = typeof mapping.provider === 'string' ? mapping.provider : '';
+            }
+            const target = typeof mapping.target === 'string' ? mapping.target : '';
+            const reasoning = typeof mapping.reasoning === 'string' ? mapping.reasoning.trim() : '';
+            if (!provider || !target || !reasoning) {
+                continue;
+            }
+            into.set(`${provider}\u0000${target.toLowerCase()}`, reasoning);
+        }
+    }
+
+    /**
      * 归一化模型条目（渠道 × 模型，含启停状态、能力位、思考档位与计价）。
      * defaultLevelMap 为「默认绑定」的思考等级（来自 mappings），键 provider\u0000modelId。
      */
@@ -926,35 +949,45 @@ export function createRegistry(config) {
             } catch {
                 // 自定义渠道读失败只影响那一组，插件目录照常
             }
+            // 默认绑定思考等级：mappings 里 isDefault 且启用的那条，reasoning 就是
+            // 网关 UI 显示的「默认档位」（转发时真正注入的等级）。
+            const defaultLevelMap = new Map();
+            collectDefaultLevels(mappings, '', defaultLevelMap);
+            // 自定义渠道的映射随 /api/custom-providers 一起下发（结构同网关映射表），
+            // 并进同一张默认档位表，以后在网关给自定义渠道配默认映射也能读到。
+            for (const provider of customProviders) {
+                if (!provider?.id) {
+                    continue;
+                }
+                collectDefaultLevels(
+                    Array.isArray(provider.mappings) ? provider.mappings : [],
+                    provider.id,
+                    defaultLevelMap
+                );
+            }
+            // 自定义渠道的模型条目字段名与 /api/models/manage 不同：能力在
+            // effectiveCapabilities、默认思考档位在 reasoning；必须整条透传进归一化，
+            // 只留 id 与启停会让能力=0、价格未定价、思考档位全空。
             const customModels = [];
             for (const provider of customProviders) {
                 for (const model of Array.isArray(provider?.models) ? provider.models : []) {
-                    if (!model?.id) {
+                    if (!model?.id || !provider?.id) {
                         continue;
                     }
                     customModels.push(normalizeModel({
                         id: model.id,
-                        name: model.id,
+                        name: model.name ?? model.id,
                         provider: provider.id,
                         enabled: model.enabled !== false,
-                        kind: 'chat'
-                    }, new Map()));
+                        kind: 'chat',
+                        capabilities: model.effectiveCapabilities ?? model.capabilities ?? {},
+                        pricing: model.pricing ?? null,
+                        reasoningLevels: Array.isArray(model.reasoningLevels) ? model.reasoningLevels : [],
+                        reasoningSource: typeof model.reasoningSource === 'string' ? model.reasoningSource : '',
+                        reasoningDefaultLevel: typeof model.reasoning === 'string' ? model.reasoning : null,
+                        reasoningFixedLevel: typeof model.reasoningFixedLevel === 'string' ? model.reasoningFixedLevel : null
+                    }, defaultLevelMap));
                 }
-            }
-            // 默认绑定思考等级：mappings 里 isDefault 且启用的那条，reasoning 就是
-            // 网关 UI 显示的「默认档位」（转发时真正注入的等级）。
-            const defaultLevelMap = new Map();
-            for (const mapping of mappings) {
-                if (!mapping || mapping.enabled === false || mapping.isDefault !== true) {
-                    continue;
-                }
-                const provider = typeof mapping.provider === 'string' ? mapping.provider : '';
-                const target = typeof mapping.target === 'string' ? mapping.target : '';
-                const reasoning = typeof mapping.reasoning === 'string' ? mapping.reasoning.trim() : '';
-                if (!provider || !target || !reasoning) {
-                    continue;
-                }
-                defaultLevelMap.set(`${provider}\u0000${target.toLowerCase()}`, reasoning);
             }
             const normalized = [...models.map(model => normalizeModel(model, defaultLevelMap)), ...customModels];
             const enabledSet = new Map();
