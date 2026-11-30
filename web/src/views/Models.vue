@@ -7,10 +7,14 @@ import { providerTint } from '../providerTint.js';
 import { fetchModels, forceRefresh } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
+import { lookupModelMeta } from '../modelMeta.js';
+import { lookupChannelMeta } from '../channelMeta.js';
 
 /**
  * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
  * 成本列第一行输入 / 输出单价、第二行计价来源，悬停看缓存与完整明细。
+ * 版本 / 精度列来自静态知识库 modelMeta.js（只含模型事实，数据截至 2026-11-30），
+ * 渠道定性徽标来自 channelMeta.js（只含渠道形态与问题清单），两者分层不混写。
  * 版面与账号页同一套：一张卡片、工具栏在卡片内、整页滚动。
  * 本页刷新：每 3 小时自动拉一次（切页不重复请求），也可手动点刷新。
  * token 用粗显示（fmtTokensCoarse），目录是浏览清单，整数更好扫读。
@@ -139,7 +143,8 @@ const filteredProviders = computed(() => {
         const enabled = models.filter(model => model.enabled).length;
         result.push({
             ...provider,
-            displayModels: models,
+            // meta 为模型级知识库条目（modelMeta.js）；查不到为 null，展示层显示「—」
+            displayModels: models.map(model => ({ ...model, meta: lookupModelMeta(model.id) })),
             displayCounts: { total: models.length, enabled, disabled: models.length - enabled }
         });
     }
@@ -152,6 +157,47 @@ const shownTotal = computed(() => (
 
 /** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
 const catalogPricing = computed(() => catalog.value.pricing);
+
+/**
+ * 模型级知识库悬停明细：版本 / 发布时间 / 精度 + 备注 + 来源。
+ * 只含模型本身的事实，不含渠道信息（泾渭分明）。
+ */
+function metaTitle(model) {
+    const meta = model.meta;
+    if (!meta) {
+        return '知识库未收录该模型（数据截至 2026-11-30，查不到不硬猜）';
+    }
+    const lines = [`${meta.version} · ${meta.released} 发布 · ${meta.precision}`];
+    if (meta.note) {
+        lines.push(meta.note);
+    }
+    if (meta.source) {
+        lines.push(`来源：${meta.source}`);
+    }
+    return lines.join('\n');
+}
+
+/**
+ * 渠道级知识库条目（channelMeta.js）：渠道定性 + 问题清单。
+ * 只含渠道信息，挂在渠道标题徽标上，不进模型行。
+ */
+function channelMetaOf(provider) {
+    return lookupChannelMeta(provider.id);
+}
+
+/** 渠道徽标悬停明细：定性描述 + 问题清单 + 数据口径说明 */
+function channelBadgeTitle(provider) {
+    const meta = channelMetaOf(provider);
+    if (!meta) {
+        return '';
+    }
+    const lines = [meta.desc];
+    for (const issue of meta.issues ?? []) {
+        lines.push(`⚠ ${issue}`);
+    }
+    lines.push('', '渠道情报截至 2026-11-30，公开资料调研口径');
+    return lines.join('\n');
+}
 </script>
 
 <template>
@@ -204,6 +250,14 @@ const catalogPricing = computed(() => catalog.value.pricing);
                             </div>
                         </div>
                         <div class="channel-counts">
+                            <span
+                                v-if="channelMetaOf(provider)"
+                                class="chip channel-badge"
+                                :class="{ warn: channelMetaOf(provider).issues.length > 0 }"
+                                :title="channelBadgeTitle(provider)"
+                            >
+                                <i class="chip-dot"></i>{{ channelMetaOf(provider).label }}
+                            </span>
                             <span v-if="provider.custom" class="chip info" title="自定义提供商：模型清单来自网关的自定义渠道记录">
                                 <i class="chip-dot"></i>自定义
                             </span>
@@ -216,6 +270,7 @@ const catalogPricing = computed(() => catalog.value.pricing);
                     <table class="models-table">
                         <colgroup>
                             <col class="c-model" />
+                            <col class="c-meta" />
                             <col class="c-kind" />
                             <col class="c-status" />
                             <col class="c-context" />
@@ -227,6 +282,7 @@ const catalogPricing = computed(() => catalog.value.pricing);
                         <thead>
                             <tr>
                                 <th>模型</th>
+                                <th title="版本 · 发布时间 · 精度（官方口径），悬停看备注与来源；渠道相关情报见渠道标题徽标">版本 / 精度</th>
                                 <th>类型</th>
                                 <th>状态</th>
                                 <th>上下文窗口</th>
@@ -247,6 +303,13 @@ const catalogPricing = computed(() => catalog.value.pricing);
                                         <span class="account-name model-name" :title="model.name">{{ model.name }}</span>
                                         <span class="account-sub model-id" :title="model.id">{{ model.id }}</span>
                                     </div>
+                                </td>
+                                <td class="meta-cell" :title="metaTitle(model)">
+                                    <template v-if="model.meta">
+                                        <span class="meta-main">{{ model.meta.version }} · {{ model.meta.precision }}</span>
+                                        <span class="meta-sub">{{ model.meta.released }}</span>
+                                    </template>
+                                    <span v-else class="muted-text">—</span>
                                 </td>
                                 <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
                                 <td>

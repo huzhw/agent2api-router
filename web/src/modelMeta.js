@@ -1,0 +1,953 @@
+/**
+ * 模型级知识库：每个模型家族的版本 / 发布时间 / 精度（官方口径）。
+ * 只描述模型本身的事实，不含任何渠道信息；渠道定性与其问题清单在 channelMeta.js，两者不混写。
+ * 数据截至 2026-11-30，来自当轮公开资料调研（官方公告 / HuggingFace / OpenRouter / 官方文档）；
+ * 查不到的字段如实写「未查到 / 未公开」，不推断、不硬猜。
+ */
+
+// 匹配前剥离的渠道托管前缀：同一模型在不同渠道会被加私有前缀（模型家族与前缀无关）
+const STRIP_PREFIXES = ['person-', 'sn-', 'gateway-', 'ms-'];
+
+// 知识库条目：version 版本名 / released 发布时间 / precision 精度（官方口径）/ note 备注 / source 来源
+const ENTRIES = {
+    // ── DeepSeek ──
+    'ds-v4f': {
+        version: 'V4-Flash（Preview）',
+        released: '2026-04-24',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: 'V4 系预览版，284B-A13B，1M 上下文；vision-exp 实验视觉版已于 2026-09-10 下线',
+        source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash'
+    },
+    'ds-v4f-0731': {
+        version: 'V4-Flash-0731',
+        released: '2026-07-31',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: '取代 Preview 的正式版，同结构 + DSpark 投机解码，284B-A13B',
+        source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731'
+    },
+    'ds-v4p': {
+        version: 'V4-Pro（Preview）',
+        released: '2026-04-24',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: '1.6T-A49B；2026-09 起官方 API 已逐步把 v4-pro 请求路由到 V4.1-Flash，属退场中型号',
+        source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro'
+    },
+    'ds-v4p-0813': {
+        version: 'V4-Pro-0813',
+        released: '2026-08-13',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: 'V4-Pro 正式版（GA），1.6T-A49B',
+        source: 'https://api-docs.deepseek.com/zh-cn/news/news260813/'
+    },
+    'ds-v41f': {
+        version: 'V4.1-Flash',
+        released: '2026-09-10',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: '官方 API 名 deepseek-flash；CED 架构原生多模态，552B 骨干 + 196B Engram；-economy/-max 非官方型号（max 是推理档位）',
+        source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash'
+    },
+    'ds-v41f-1017': {
+        version: 'V4.1-Flash-1017',
+        released: '2026-10-17',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: '1017 快照（项目开发能力增强），官方当前默认版',
+        source: 'https://api-docs.deepseek.com/zh-cn/news/news261017/'
+    },
+
+    // ── 智谱 GLM ──
+    'glm-47-flash': {
+        version: '4.7-Flash',
+        released: '2026-01-19',
+        precision: '未公开',
+        note: 'GLM-4.7 轻量 Flash 版，约 30B 级，面向 agentic coding',
+        source: 'https://openrouter.ai/api/v1/models/z-ai/glm-4.7-flash/endpoints'
+    },
+    'glm-5': {
+        version: 'GLM-5',
+        released: '2026-02-11',
+        precision: 'FP8',
+        note: '744B 总参 / 40B 激活，5.x 系基座',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/text/glm-5'
+    },
+    'glm-51': {
+        version: 'GLM-5.1',
+        released: '2026-04-07',
+        precision: 'FP8',
+        note: '长程编码能力强化版',
+        source: 'https://openrouter.ai/api/v1/models/z-ai/glm-5.1/endpoints'
+    },
+    'glm-52': {
+        version: 'GLM-5.2',
+        released: '2026-06-16',
+        precision: 'FP4 / FP8（按端点）',
+        note: '1M 上下文；sft-harmony 变体未查到公开资料',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2'
+    },
+    'glm-53': {
+        version: 'GLM-5.3',
+        released: '2026-08-18',
+        precision: 'FP4 / FP8（按端点）',
+        note: '与 5.2 同基座、主要靠后训练区分；「-max」为推理档位非独立型号',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2'
+    },
+    'glm-53-flash': {
+        version: '5.3-Flash',
+        released: '2026-08-26',
+        precision: 'W8A8 混合（INT8/FP8/BF16）',
+        note: '320B-A18B 原生多模态',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
+    },
+    'glm-53-flashx': {
+        version: '5.3-FlashX',
+        released: '2026-09-18',
+        precision: 'W8A8 混合',
+        note: '约 200 tok/s 高速版；-legal 为法律向（2026-11-02）；「-max」为推理档位',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
+    },
+    'glm-54': {
+        version: 'GLM-5.4',
+        released: '2026-11-23',
+        precision: '未公开',
+        note: '首款 Loop Transformer（28 层循环两轮），750B 级，原生视觉 1M 上下文；发布时仅 Coding Plan 开放',
+        source: 'https://docs.bigmodel.cn/cn/guide/models/glm-5.4'
+    },
+    'glm-x-preview': {
+        version: 'GLM-x-preview',
+        released: '未查到',
+        precision: '未查到',
+        note: '智谱预览通道模型，非正式 5.4；公开资料未查到独立模型卡',
+        source: ''
+    },
+    'glm-5v': {
+        version: 'GLM-5V-Turbo',
+        released: '2026-04-01',
+        precision: 'FP8',
+        note: '原生多模态（文/图/视频输入），面向视觉编程与 Agent',
+        source: 'https://openrouter.ai/api/v1/models/z-ai/glm-5v-turbo/endpoints'
+    },
+
+    // ── 月之暗面 Kimi ──
+    'kimi-k25': {
+        version: 'K2.5',
+        released: '2026-01-29',
+        precision: 'INT4（原生量化权重）',
+        note: 'MoE 1T-A32B，256K 上下文；官方已停止此型号',
+        source: 'https://huggingface.co/moonshotai/Kimi-K2.5'
+    },
+    'kimi-k26': {
+        version: 'K2.6',
+        released: '2026-04-14',
+        precision: 'INT4（原生量化权重）',
+        note: 'MoE 1T-A32B，256K；官方已停新用户，2026-12 底全面下线',
+        source: 'https://huggingface.co/moonshotai/Kimi-K2.6'
+    },
+    'kimi-k27c': {
+        version: 'K2.7-Code',
+        released: '2026-06-11',
+        precision: 'INT4（原生量化权重）',
+        note: '基于 K2.6 的编码专用版，思考 token 约省 30%',
+        source: 'https://huggingface.co/moonshotai/Kimi-K2.7-Code'
+    },
+    'kimi-k28p': {
+        version: 'K2.8-Preview',
+        released: '未查到',
+        precision: '未查到',
+        note: '官方文档、HuggingFace、公开报道均未发现此型号',
+        source: ''
+    },
+    'kimi-k3': {
+        version: 'K3',
+        released: '2026-10-24',
+        precision: 'MXFP4 权重 + MXFP8 激活（QAT）',
+        note: 'MoE 2.8T-A104B，1M 上下文，896 专家激活 16；「-max」为推理档位',
+        source: 'https://huggingface.co/moonshotai/Kimi-K3'
+    },
+    'kimi-k31': {
+        version: 'K3.1-Pro',
+        released: '2026-11',
+        precision: 'MXFP4 权重 + MXFP8 激活（QAT）',
+        note: '2.8T-A104B（官方称 3T 级）；highspeed 为提速版（同权重约 2-3 倍速）；「-max」为推理档位',
+        source: 'https://platform.kimi.com/docs/'
+    },
+
+    // ── MiniMax ──
+    'mm-m1': {
+        version: 'M1-80k',
+        released: '2025-06-16',
+        precision: 'BF16',
+        note: '456B-A45.9B 老款，40k/80k 两档 thinking budget',
+        source: 'https://arxiv.org/abs/2506.13585'
+    },
+    'mm-m25': {
+        version: 'M2.5',
+        released: '2026-02-12',
+        precision: 'FP8（E4M3）',
+        note: '约 230B-A10B（与 M2 同架构）',
+        source: 'https://www.minimax.io/blog/minimax-m25'
+    },
+    'mm-m27': {
+        version: 'M2.7',
+        released: '2026-03-18',
+        precision: 'FP8（E4M3）',
+        note: '约 230B-A10B（与 M2.5 同构）',
+        source: 'https://www.minimax.io/blog/minimax-m27'
+    },
+    'mm-m3': {
+        version: 'M3',
+        released: '2026-06-01',
+        precision: 'BF16（开源权重，另有 MXFP8 量化仓库）',
+        note: '428B-A23B 原生多模态（文/图/视频输入），1M 上下文',
+        source: 'https://www.minimax.io/blog/minimax-m3'
+    },
+    'mm-m31f': {
+        version: 'M3.1-Flash',
+        released: '2026-10-19',
+        precision: 'MXFP8（8-bit QAT）',
+        note: '428B-A23B；稀疏注意力 + DSpark 投机解码',
+        source: 'https://www.minimax.io/blog/minimax-m31f'
+    },
+    'mm-h3': {
+        version: 'H3',
+        released: '2026-07-31',
+        precision: 'BF16',
+        note: '33B 稠密视频/音视频基座；「H3-Max」为社区变体非官方',
+        source: 'https://www.minimax.io/blog/minimax-h3-family'
+    },
+    'mm-hailuo': {
+        version: 'Hailuo-2.3',
+        released: '未查到',
+        precision: '未公开',
+        note: '旧版视频模型，已被 H3 系取代',
+        source: 'https://openrouter.ai/minimax/hailuo-2.3'
+    },
+    'mm-image': {
+        version: 'Image（image-01）',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方图像线为 image-01/image-01-live，现役为 H3-Image（2026-11-11）',
+        source: 'https://platform.minimax.io/docs/guides/models-intro'
+    },
+
+    // ── 阿里 Qwen ──
+    'qw-35': {
+        version: 'Qwen3.5',
+        released: '2026-02',
+        precision: '开源 BF16（另发 FP8、GPTQ-Int4）',
+        note: '开源档 27B / 35B-A3B / 122B-A10B / 397B-A17B；plus = 397B 托管版（快照 2026-02-15）；3.5 代无 Max 档',
+        source: 'https://huggingface.co/Qwen/Qwen3.5-397B-A17B'
+    },
+    'qw-36p': {
+        version: 'Qwen3.6-Plus',
+        released: '2026-04-02',
+        precision: '未公开',
+        note: '商用多模态，快照 qwen3.6-plus-2026-04-02',
+        source: 'https://help.aliyun.com/zh/model-studio/qwen3-6-plus'
+    },
+    'qw-37': {
+        version: 'Qwen3.7',
+        released: '2026-05',
+        precision: '未公开',
+        note: 'Max = 闭源旗舰（05-20，06-08 快照增视觉）；Plus = 多模态（05-26）；另有 Flash（07-15）',
+        source: 'https://help.aliyun.com/zh/model-studio/qwen3-7-max'
+    },
+    'qw-38-27b': {
+        version: 'Qwen3.8-27B',
+        released: '2026-08-05',
+        precision: 'BF16（另发 FP8）',
+        note: '开源稠密 27B',
+        source: 'https://huggingface.co/Qwen/Qwen3.8-27B'
+    },
+    'qw-38-max': {
+        version: 'Qwen3.8-Max',
+        released: '2026-09-02',
+        precision: '未公开（开源同代 BF16/FP8）',
+        note: '2.4T-A95B 旗舰，视觉 + 1M 上下文（快照 qwen3.8-max-0902）；「-max-max」多出的 max 是推理档位',
+        source: 'https://help.aliyun.com/zh/model-studio/qwen3-8-max'
+    },
+    'qw-38-flash': {
+        version: 'Qwen3.8-Flash',
+        released: '未查到',
+        precision: '未公开',
+        note: 'Flash-Next 商用托管版（基座约 180B：125B-A6B + 51B n-gram + 4B MTP）',
+        source: 'https://www.qwencloud.com/models/qwen3.8-flash'
+    },
+    'qw-38-omni': {
+        version: 'Qwen3.8-Omni-Flash',
+        released: '未查到',
+        precision: '未公开',
+        note: '全模态商用版，基于 Flash-Next 架构',
+        source: 'https://www.qwencloud.com/models/qwen3.8-omni-flash'
+    },
+    'qw-38fn': {
+        version: 'Qwen3.8-Flash-Next',
+        released: '2026-08-24',
+        precision: 'BF16（另发 FP8）',
+        note: '开源，Qwen3.8-Flash 的基座',
+        source: 'https://huggingface.co/Qwen/Qwen3.8-Flash-Next'
+    },
+    'qw-4-max': {
+        version: 'Qwen4-Max',
+        released: '2026-11-16',
+        precision: '未公开',
+        note: '闭源旗舰，2.4T-A71B（媒体口径，官方未披露）',
+        source: 'https://blog.csdn.net/aidoudoulong/article/details/170856391'
+    },
+    'qw-image-edit': {
+        version: 'Qwen-Image-Edit',
+        released: '2025-08-19',
+        precision: 'BF16（开源权重）',
+        note: '20B；2509 快照支持多图 + ControlNet，2511 快照融合社区 LoRA',
+        source: 'https://qwenlm.github.io/blog/qwen-image-edit/'
+    },
+
+    // ── Anthropic Claude ──
+    'cl-fable5': {
+        version: 'Fable-5',
+        released: '未查到',
+        precision: '未公开',
+        note: '旧版：官方直链已 404，现役为 Fable-5.2（2026-11-09）',
+        source: 'https://anthropic.com/news'
+    },
+    'cl-fable51': {
+        version: 'Fable-5.1',
+        released: '未查到',
+        precision: '未公开',
+        note: '旧版：官方直链已 404，现役为 Fable-5.2（2026-11-09）',
+        source: 'https://anthropic.com/news'
+    },
+    'cl-haiku55': {
+        version: 'Haiku-5.5',
+        released: '2026-10-07',
+        precision: '未公开',
+        note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
+        source: 'https://anthropic.com/claude-haiku-5-5'
+    },
+    'cl-opus55': {
+        version: 'Opus-5.5',
+        released: '2026-09-22',
+        precision: '未公开',
+        note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
+        source: 'https://anthropic.com/claude-opus-5-5'
+    },
+    'cl-sonnet55': {
+        version: 'Sonnet-5.5',
+        released: '2026-09-28',
+        precision: '未公开',
+        note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
+        source: 'https://anthropic.com/claude-sonnet-5-5'
+    },
+    'cl-opus5': {
+        version: 'Opus-5',
+        released: '未查到',
+        precision: '未公开',
+        note: '上一代 Opus（kiro 渠道分发），本轮调研未查到发布资料',
+        source: ''
+    },
+
+    // ── OpenAI GPT ──
+    'gpt-56': {
+        version: 'GPT-5.6',
+        released: '2026-07-09',
+        precision: '未公开',
+        note: 'Luna = 最快最便宜档，Sol = 旗舰档（同系另有 Terra 均衡档）',
+        source: 'https://openai.com/index/gpt-5-6'
+    },
+    'gpt-6': {
+        version: 'GPT-6',
+        released: '未查到',
+        precision: '未公开',
+        note: 'Luna / Sol / Astra 三档同代，官方只写 rolling out 未给日历日期',
+        source: 'https://openai.com/index/gpt-6-astra'
+    },
+    'gpt-61': {
+        version: 'GPT-6.1-Sol',
+        released: '2026 年内',
+        precision: '未公开',
+        note: 'Ultrafast 版公告称 coming days',
+        source: 'https://openai.com/index/introducing-gpt-6-1-sol'
+    },
+    'gpt-62': {
+        version: 'GPT-6.2',
+        released: '2026-11-17（推定）',
+        precision: '未公开',
+        note: 'Sol / Astra；日期依据 6-Astra 页 2026-11-17 更新公告推定',
+        source: 'https://openai.com/index/gpt-6-astra'
+    },
+    'gpt-image-2': {
+        version: 'GPT-Image-2',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方 index 未见条目',
+        source: ''
+    },
+    'gpt-image-25': {
+        version: 'GPT-Image-2.5',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方 index 未见条目',
+        source: ''
+    },
+
+    // ── Google Gemini ──
+    'gm-25f': {
+        version: 'Gemini-2.5-Flash',
+        released: '未查到',
+        precision: '未公开',
+        note: 'nothinking = 关闭思考的档位后缀；旧款',
+        source: ''
+    },
+    'gm-3f': {
+        version: 'Gemini-3-Flash',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方模型页已不列 3.x（只剩 4 系），疑似已下架旧版',
+        source: 'https://deepmind.google/models'
+    },
+    'gm-3proimg': {
+        version: 'Gemini-3-Pro-Image',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方模型页已不列 3.x，疑似已下架旧版',
+        source: 'https://deepmind.google/models'
+    },
+    'gm-31fl': {
+        version: 'Gemini-3.1-Flash-Lite',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方模型页已不列 3.x，疑似已下架旧版',
+        source: 'https://deepmind.google/models'
+    },
+    'gm-31pro': {
+        version: 'Gemini-3.1-Pro',
+        released: '未查到',
+        precision: '未公开',
+        note: '仅官方客户证言提及，官方模型页未列',
+        source: 'https://deepmind.google/models/gemini'
+    },
+    'gm-35f': {
+        version: 'Gemini-3.5-Flash',
+        released: '未查到',
+        precision: '未公开',
+        note: '未出现在官方模型页',
+        source: 'https://deepmind.google/models'
+    },
+    'gm-4argon': {
+        version: 'Gemini-4-Argon',
+        released: '2026-09',
+        precision: '未公开',
+        note: '4 系代号档，2026-10 有更新（定位/安全/机器人方向）',
+        source: 'https://deepmind.google/models/gemini'
+    },
+    'gm-4carbon': {
+        version: 'Gemini-4-Carbon',
+        released: '2026-10',
+        precision: '未公开',
+        note: '4 系代号档，2026-11 开放可用',
+        source: 'https://deepmind.google/models/gemini'
+    },
+    'gm-4hydrogen': {
+        version: 'Gemini-4-Hydrogen',
+        released: '2026-11',
+        precision: '未公开',
+        note: '4 系代号档，与 4-Neon 同月',
+        source: 'https://deepmind.google/models/gemini'
+    },
+    'gm-nanobanana': {
+        version: 'Nano-Banana-2.1',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方只列 Nano Banana / Gemini Image，无 2.1 版号',
+        source: 'https://deepmind.google/models'
+    },
+
+    // ── 字节豆包 ──
+    'db-20': {
+        version: 'Seed-2.0',
+        released: '未查到',
+        precision: '未公开',
+        note: 'lite / pro / code 档；ID 尾 260215 = 2026-02-15 日期戳（无页面可交叉验证）',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-21pro': {
+        version: 'Seed-2.1-Pro',
+        released: '未查到',
+        precision: '未公开',
+        note: '官方确认 2.1 有 Pro / Turbo 两尺寸；260628 / 260915 为日期戳',
+        source: 'https://research.doubao.com/zh/seed2_1'
+    },
+    'db-21turbo': {
+        version: 'Seed-2.1-Turbo',
+        released: '未查到',
+        precision: '未公开',
+        note: '2.1 提速档；Trae 定价页点名参与折扣',
+        source: 'https://research.doubao.com/zh/seed2_1'
+    },
+    'db-evolving': {
+        version: 'Seed-Evolving',
+        released: '未查到',
+        precision: '未公开',
+        note: '进化版，公开资料未查到规格',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-code': {
+        version: 'Seed-Code',
+        released: '未查到',
+        precision: '未公开',
+        note: 'Trae 定价页点名参与折扣',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-sr5': {
+        version: 'Seedream-5',
+        released: '未查到',
+        precision: '未公开',
+        note: '旧版：官网现役 Seedream 5.5（2026-11-09）；lite 为同代轻量',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-sr55': {
+        version: 'Seedream-5.5',
+        released: '2026-11-09',
+        precision: '未公开',
+        note: '现役图像生成',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-sa20': {
+        version: 'Seedance-2.0',
+        released: '未查到',
+        precision: '未公开',
+        note: '旧版：官网现役 Seedance 2.5；fast 为快档',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-sa25': {
+        version: 'Seedance-2.5',
+        released: '2026-11-16',
+        precision: '未公开',
+        note: '现役视频生成（同日发布 Seed Audio 1.0）',
+        source: 'https://seed.bytedance.com'
+    },
+    'db-lite7b': {
+        version: 'Seed-Lite-7B',
+        released: '未查到',
+        precision: '未查到',
+        note: '轻量 7B，公开资料未查到',
+        source: ''
+    },
+    'db-image': {
+        version: 'Doubao-Image',
+        released: '未查到',
+        precision: '未公开',
+        note: '豆包图像线',
+        source: ''
+    },
+
+    // ── 其他厂商 ──
+    'ernie-51': {
+        version: 'ERNIE-5.1',
+        released: '未查到',
+        precision: '未公开',
+        note: '百度文心新一代，本轮调研未查到发布资料',
+        source: ''
+    },
+    'ernie-45': {
+        version: 'ERNIE-4.5（开源系列）',
+        released: '未查到',
+        precision: '未查到',
+        note: '0.3B / 21B-A3B / 300B-A47B / VL-28B-A3B 开源 PT 档',
+        source: ''
+    },
+    'hy3': {
+        version: 'Hunyuan-3（hy3）',
+        released: '未查到',
+        precision: '未查到',
+        note: '腾讯混元 3 代，本轮调研未查到资料',
+        source: ''
+    },
+    'hy4': {
+        version: 'Hunyuan-4（hy4）',
+        released: '未查到',
+        precision: '未查到',
+        note: '腾讯混元 4 代；Flash 为提速档',
+        source: ''
+    },
+    'hy-image': {
+        version: 'Hunyuan-Image-3.5',
+        released: '未查到',
+        precision: '未查到',
+        note: '混元图像 3.5 preview',
+        source: ''
+    },
+    'mimo-26': {
+        version: 'MiMo-v2.6',
+        released: '未查到',
+        precision: '未查到',
+        note: '小米 MiMo；flash / pro 双档（max 为推理档位）',
+        source: ''
+    },
+    'longcat-20': {
+        version: 'LongCat-2.0',
+        released: '2026-07-28',
+        precision: '未公开（1.6T 总参 / 约 48B 激活）',
+        note: '美团 LongCat；Flash-Lite 为轻量档',
+        source: 'https://tech.meituan.com/2026/07/28/CatPaw-LongCat.html'
+    },
+    'longcat-25': {
+        version: 'LongCat-2.5',
+        released: '未查到',
+        precision: '未查到',
+        note: '仅官网站内推荐标题提及，正文无规格',
+        source: 'https://catpaw.meituan.com/'
+    },
+    'lumen': {
+        version: 'Lumen-Alpha',
+        released: '未查到',
+        precision: '未查到',
+        note: 'flash 为提速档，全网未查到资料',
+        source: ''
+    },
+    'ling-31f': {
+        version: 'Ling-3.1-Flash',
+        released: '未查到',
+        precision: '未查到',
+        note: '按命名推断属蚂蚁百灵系，未查到资料',
+        source: ''
+    },
+    'sn-68': {
+        version: 'SenseNova-6.8',
+        released: '未查到',
+        precision: '未公开',
+        note: '商汤日日新；官网当前在列 6.8 Flash / U1.6 Lite / U1 Pro',
+        source: 'https://www.sensenova.cn/'
+    },
+    'sn-u15': {
+        version: 'SenseNova-U1.5-Lite',
+        released: '未查到',
+        precision: '未公开',
+        note: '官网现役为 U1.6 Lite / U1 Pro，本型号疑似旧款',
+        source: 'https://www.sensenova.cn/'
+    },
+    'spark-x26': {
+        version: 'Spark-X2.6',
+        released: '未查到',
+        precision: '未查到',
+        note: '按命名推断为讯飞星火 X2.6，未查到资料',
+        source: ''
+    },
+    'step': {
+        version: 'Step（阶跃）',
+        released: '未查到',
+        precision: '未查到',
+        note: '3.5-Flash / 3.7-Flash / 5-Preview 三档；max 为推理档位',
+        source: ''
+    },
+    'tianfu': {
+        version: 'Tianfu-T1',
+        released: '未查到',
+        precision: '未查到',
+        note: '35B-A3B 档 ID 尾 20260811 为日期戳',
+        source: ''
+    },
+    'openpangu-21': {
+        version: 'OpenPangu-2.1-Pro',
+        released: '未查到',
+        precision: '未查到',
+        note: '华为盘古开源系，未查到资料',
+        source: ''
+    },
+    'raccoon-work': {
+        version: 'Raccoon-Work',
+        released: '未查到',
+        precision: '未查到',
+        note: '商汤小浣熊 Work 系；哈希后缀为应用内版本戳（260817 为日期戳）',
+        source: 'https://xiaohuanxiong.com/'
+    },
+    'nemotron-35': {
+        version: 'Nemotron-3.5',
+        released: '未查到',
+        precision: '未查到',
+        note: 'NVIDIA 开源系；lightning-free / super-vl 为档位',
+        source: ''
+    },
+    'internvl-35': {
+        version: 'InternVL-3.5',
+        released: '未查到',
+        precision: '未查到',
+        note: '上海AI实验室书生多模态，241B-A28B 开源',
+        source: ''
+    },
+    'intern-s1': {
+        version: 'Intern-S1',
+        released: '未查到',
+        precision: '未查到',
+        note: '书生系；mini 为轻量档',
+        source: ''
+    },
+    'intern-s2': {
+        version: 'Intern-S2-Preview',
+        released: '未查到',
+        precision: '未查到',
+        note: '书生系预览版',
+        source: ''
+    },
+    'xiyan-sql': {
+        version: 'XiYanSQL-QwenCoder-32B',
+        released: '2412 = 2024-12 / 2504 = 2025-04 快照',
+        precision: '未查到',
+        note: '阿里熙玥 Text2SQL 模型',
+        source: ''
+    },
+    'mistral-2407': {
+        version: 'Mistral-Large-Instruct-2407',
+        released: '未查到（2407 为 2024-07 命名惯例）',
+        precision: '未查到',
+        note: 'Mistral 老款',
+        source: ''
+    },
+    'judger': {
+        version: 'CompassJudger-1-32B',
+        released: '未查到',
+        precision: '未查到',
+        note: 'OpenCompass 评测裁判模型',
+        source: ''
+    },
+    'nex-n25': {
+        version: 'Nex-N2.5',
+        released: '未查到',
+        precision: '未查到',
+        note: 'mini / pro 双档，未查到资料',
+        source: ''
+    },
+    'speedai-s1': {
+        version: 'SpeedAI-S1-35B-A3B',
+        released: '未查到',
+        precision: '未查到',
+        note: 'speedai.com（科搭 Codar 同主体）',
+        source: ''
+    },
+    'xing-41': {
+        version: 'Xing4.1-Preview',
+        released: '未查到',
+        precision: '未查到',
+        note: '按命名推断为讯飞星辰系，未查到资料',
+        source: ''
+    },
+    'antangelmed': {
+        version: 'AntAngelMed',
+        released: '未查到',
+        precision: '未查到',
+        note: 'MedAIBase 组织发布，推断为蚂蚁医疗向，未查到资料',
+        source: ''
+    },
+    'dumate-image': {
+        version: 'DuMate-Image-2.2',
+        released: '未查到',
+        precision: '未查到',
+        note: '百度搭子图像线，无公开资料',
+        source: ''
+    },
+    'codar-c1': {
+        version: 'Codar-C1',
+        released: '未查到',
+        precision: '未查到',
+        note: '科搭自有编号（ID 尾 20261121 为日期戳），无公开模型卡',
+        source: 'https://codar.speedai.com/'
+    },
+    'ea-29b': {
+        version: 'EA-29B-A4B',
+        released: '未查到',
+        precision: '未查到',
+        note: 'early-access 渠道内部编号，未查到资料',
+        source: ''
+    }
+};
+
+// 精确匹配表：归一化后的完整 ID → 条目键（优先级高于前缀表）
+const EXACT_MAP = {
+    // DeepSeek：API 名与变体别名
+    'deepseek-flash': 'ds-v41f',
+    'deepseek-v41-flash': 'ds-v41f',
+    'deepseek-v4-1-flash': 'ds-v41f',
+    'deepseek-v4-1-flash-1017': 'ds-v41f-1017',
+    'deepseek-v4-1-flash-261017': 'ds-v41f-1017',
+    'deepseek-v4-flash-1017': 'ds-v41f-1017',
+    'deepseek-v4-flash-0731': 'ds-v4f-0731',
+    'deepseek-v4-flash-vision-exp': 'ds-v4f',
+    'deepseek-v4-pro-ga-260813': 'ds-v4p-0813',
+    // GLM：历史写法别名
+    'glm-53': 'glm-53',
+    'glm-53-flash': 'glm-53-flash',
+    'glm5-3-flash': 'glm-53-flash',
+    // Kimi：无点写法
+    'kimi-k31': 'kimi-k31',
+    'kimi-k2-5': 'kimi-k25',
+    'kimi-k2-6': 'kimi-k26',
+    // MiniMax：老款
+    'minimax-m1-80k': 'mm-m1',
+    'minimax-m2-5': 'mm-m25',
+    'minimax-m2-7': 'mm-m27',
+    'minimax-hailuo-2-3': 'mm-hailuo',
+    'minimax-image': 'mm-image',
+    // Qwen：带点/不带点混写
+    'qwen-3-5': 'qw-35',
+    'qwen3-5-plus': 'qw-35',
+    'qwen-3-6-plus': 'qw-36p',
+    'qwen3-6-plus': 'qw-36p',
+    'qwen-3-7-max': 'qw-37',
+    'qwen-3-7-plus': 'qw-37',
+    'qwen3-7-max': 'qw-37',
+    'qwen3-7-plus': 'qw-37',
+    'qwen3-8-27b': 'qw-38-27b',
+    'qwen3-8-flash-next': 'qw-38fn',
+    'qwen3-8-omni-flash': 'qw-38-omni',
+    'qwen38-flash': 'qw-38-flash',
+    'qwen-image-edit': 'qw-image-edit',
+    // Claude：旧版 Fable 直连 ID 与 kiro 渠道的上一代 Opus
+    'claude-fable-5': 'cl-fable5',
+    'claude-fable-5-1': 'cl-fable51',
+    'claude-opus-5-kiro': 'cl-opus5',
+    // GPT / Gemini：虚拟档名
+    'gpt-6-luna': 'gpt-6',
+    'gpt-6-sol': 'gpt-6',
+    'gpt-6-astra': 'gpt-6',
+    'gemini-2-5-flash-nothinking': 'gm-25f',
+    'gemini-nano-banana-2-1': 'gm-nanobanana',
+    // 豆包与其他
+    'seed-lite-7b': 'db-lite7b',
+    'doubao-image': 'db-image',
+    'ernie-5-1': 'ernie-51',
+    'hy3': 'hy3',
+    'hy4': 'hy4',
+    'longcat-2-0': 'longcat-20',
+    'longcat-2-5': 'longcat-25',
+    'ling-3-1-flash': 'ling-31f',
+    'sensenova-u1-5-lite': 'sn-u15',
+    'spark-x2-6': 'spark-x26',
+    'openpangu-2-1-pro': 'openpangu-21',
+    'speedai-s1-35b-a3b': 'speedai-s1',
+    'xing4-1-preview': 'xing-41',
+    'antangelmed': 'antangelmed',
+    'dumate-image2-2': 'dumate-image',
+    'ea-29b-a4b': 'ea-29b'
+};
+
+// 前缀匹配表：归一化后按前缀命中 → 条目键（初始化时按前缀长度降序，长的优先）
+const PREFIX_MAP = {
+    'deepseek-v4-flash': 'ds-v4f',
+    'deepseek-v4-pro': 'ds-v4p',
+    'deepseek-v4-1-flash': 'ds-v41f',
+    'glm-4-7-flash': 'glm-47-flash',
+    'glm-5v-turbo': 'glm-5v',
+    'glm-x-preview': 'glm-x-preview',
+    'glm-5-3-flashx': 'glm-53-flashx',
+    'glm-5-3-flash': 'glm-53-flash',
+    'glm-5-3': 'glm-53',
+    'glm-5-4': 'glm-54',
+    'glm-5-2': 'glm-52',
+    'glm-5-1': 'glm-51',
+    'glm-5': 'glm-5',
+    'kimi-k3-1-pro': 'kimi-k31',
+    'kimi-k3': 'kimi-k3',
+    'kimi-k2-7': 'kimi-k27c',
+    'kimi-k2-8': 'kimi-k28p',
+    'minimax-m3-1-flash': 'mm-m31f',
+    'minimax-m3': 'mm-m3',
+    'minimax-h3': 'mm-h3',
+    'qwen3-8-flash': 'qw-38-flash',
+    'qwen3-8-max': 'qw-38-max',
+    'qwen3-5': 'qw-35',
+    'qwen4-max': 'qw-4-max',
+    'claude-haiku-5-5': 'cl-haiku55',
+    'claude-opus-5-5': 'cl-opus55',
+    'claude-sonnet-5-5': 'cl-sonnet55',
+    'gpt-5-6': 'gpt-56',
+    'gpt-6-2': 'gpt-62',
+    'gpt-6-1': 'gpt-61',
+    'gpt-image-2-5': 'gpt-image-25',
+    'gpt-image-2': 'gpt-image-2',
+    'gemini-3-1-flash-lite': 'gm-31fl',
+    'gemini-3-pro-image': 'gm-3proimg',
+    'gemini-3-5-flash': 'gm-35f',
+    'gemini-3-flash': 'gm-3f',
+    'gemini-3-1-pro': 'gm-31pro',
+    'gemini-4-argon': 'gm-4argon',
+    'gemini-4-carbon': 'gm-4carbon',
+    'gemini-4-hydrogen': 'gm-4hydrogen',
+    'doubao-seed-2-1-pro': 'db-21pro',
+    'doubao-seed-2-1-turbo': 'db-21turbo',
+    'doubao-seed-2-0': 'db-20',
+    'doubao-seed-evolving': 'db-evolving',
+    'doubao-seed-code': 'db-code',
+    'doubao-seedream-5-5': 'db-sr55',
+    'doubao-seedream-5': 'db-sr5',
+    'seedance-2-0': 'db-sa20',
+    'seedance-2-5': 'db-sa25',
+    'ernie-4-5': 'ernie-45',
+    'hy4-flash': 'hy4',
+    'hy-image': 'hy-image',
+    'mimo-v2-6': 'mimo-26',
+    'longcat-flash-lite': 'longcat-20',
+    'lumen-alpha': 'lumen',
+    'sensenova-6-8': 'sn-68',
+    'step-5-preview': 'step',
+    'step-3-7-flash': 'step',
+    'step-3-5-flash': 'step',
+    'tianfu-t1': 'tianfu',
+    'raccoon': 'raccoon-work',
+    'nemotron-3-5': 'nemotron-35',
+    'internvl3-5': 'internvl-35',
+    'intern-s2': 'intern-s2',
+    'intern-s1': 'intern-s1',
+    'xiyan-sql': 'xiyan-sql',
+    'xiyansql': 'xiyan-sql',
+    'mistral-large': 'mistral-2407',
+    'compassjudger': 'judger',
+    'nex-n2-5': 'nex-n25',
+    'codar-c1': 'codar-c1'
+};
+
+// 前缀按长度降序，保证 flashx 先于 flash、image-2-5 先于 image-2、opus-5-5 先于 opus-5
+const PREFIX_RULES = Object.entries(PREFIX_MAP).sort((a, b) => b[0].length - a[0].length);
+
+/**
+ * 归一化模型 ID：去组织路径（org/model）、渠道私有前缀，分隔符统一成短横线。
+ * 例：person-deepseek-v4-1-flash-261017 → deepseek-v4-1-flash-261017；
+ * 　　BaiZhiCloud/monkeycode-basic/glm-5.3-flash → glm-5-3-flash；
+ * 　　OpenGVLab/InternVL3_5-241B-A28B → internvl3-5-241b-a28b。
+ */
+function normalizeModelId(id) {
+    let text = String(id ?? '').trim().toLowerCase();
+    if (!text) {
+        return '';
+    }
+    // 组织路径只留最后一段（支持 org/sub/model 两层前缀）
+    const slash = text.lastIndexOf('/');
+    if (slash >= 0) {
+        text = text.slice(slash + 1);
+    }
+    // 渠道私有前缀只剥一层
+    for (const prefix of STRIP_PREFIXES) {
+        if (text.startsWith(prefix)) {
+            text = text.slice(prefix.length);
+            break;
+        }
+    }
+    return text.replace(/[._]/g, '-');
+}
+
+/**
+ * 按模型 ID 查知识库：精确别名优先，其次最长前缀；查不到返回 null（展示层显示「—」，不硬猜）。
+ */
+export function lookupModelMeta(id) {
+    const normalized = normalizeModelId(id);
+    if (!normalized) {
+        return null;
+    }
+    const exactKey = EXACT_MAP[normalized];
+    if (exactKey) {
+        return ENTRIES[exactKey];
+    }
+    for (const [prefix, key] of PREFIX_RULES) {
+        if (normalized.startsWith(prefix)) {
+            return ENTRIES[key];
+        }
+    }
+    return null;
+}

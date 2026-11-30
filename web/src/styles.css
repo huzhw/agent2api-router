@@ -832,13 +832,18 @@ tr:last-child td {
 /* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ── */
 .models-table {
     width: 100%;
-    min-width: 1240px;
+    min-width: 1420px;
     table-layout: fixed;
     border-collapse: collapse;
 }
 
 .models-table col.c-model {
-    width: 600px;
+    width: 440px;
+}
+
+/* 版本 / 精度列：模型级知识库（modelMeta.js）的版本 · 精度与发布时间 */
+.models-table col.c-meta {
+    width: 210px;
 }
 
 .models-table col.c-kind {
@@ -897,6 +902,41 @@ tr:last-child td {
 /* 成本列：第一行输入 / 输出单价，第二行计价来源，悬停看完整明细 */
 .cost-cell {
     font-variant-numeric: tabular-nums;
+}
+
+/* 版本 / 精度列：第一行版本 · 精度，第二行发布时间，悬停看备注与来源；超长省略，全文在 title */
+.meta-cell {
+    font-variant-numeric: tabular-nums;
+}
+
+.meta-main {
+    display: block;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.meta-sub {
+    display: block;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 渠道定性徽标：默认信息蓝；带问题清单时叠加 .warn 转警示黄，悬停看问题明细 */
+.chip.channel-badge {
+    background: var(--info-soft);
+    color: var(--info);
+    cursor: help;
+}
+
+.chip.channel-badge.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
 }
 
 .cost-text {
