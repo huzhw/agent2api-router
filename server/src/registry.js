@@ -1557,7 +1557,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
         const plan = [
             ['调用数', 'callCountsIntervalSec', syncCallCounts, true,
                 '每渠道总调用次数，定渠道排先后',
-                'Agent2API 流水库（日志同源）',
+                '日报管家 + Agent2API',
                 '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据直接读 Agent2API 自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源'],
             ['账号', 'accountsIntervalSec', syncAccounts, true,
                 '重拉账号状态；账号明细页用',
