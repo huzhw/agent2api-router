@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
-import Channels from './views/Channels.vue';
+import Accounts from './views/Accounts.vue';
 import Models from './views/Models.vue';
 import Placeholder from './views/Placeholder.vue';
 import { fetchState, fmtClock } from './api.js';
@@ -24,7 +24,7 @@ const themeOverrides = {
 
 const navItems = [
     { id: 'overview', label: '总览', icon: 'overview' },
-    { id: 'channels', label: '渠道与账号', icon: 'channels' },
+    { id: 'accounts', label: '账号', icon: 'channels' },
     { id: 'models', label: '模型目录', icon: 'models' },
     { id: 'policy', label: '策略配置', icon: 'policy', pending: true },
     { id: 'flow', label: '请求流水', icon: 'flow', pending: true },
@@ -33,7 +33,7 @@ const navItems = [
 
 const VIEW_META = {
     overview: { title: '总览', subtitle: '账号与渠道的只读快照', placeholder: '' },
-    channels: { title: '渠道与账号', subtitle: '按渠道分组的账号明细', placeholder: '' },
+    accounts: { title: '账号', subtitle: '按提供商分组的账号明细（只读快照）', placeholder: '' },
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态', placeholder: '' },
     policy: {
         title: '策略配置',
@@ -52,7 +52,7 @@ const VIEW_META = {
     }
 };
 
-const activeView = ref('models');
+const activeView = ref('accounts');
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
 let timer = null;
@@ -146,7 +146,7 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                     </div>
                 </header>
                 <Overview v-if="activeView === 'overview'" />
-                <Channels v-else-if="activeView === 'channels'" />
+                <Accounts v-else-if="activeView === 'accounts'" />
                 <Models v-else-if="activeView === 'models'" />
                 <Placeholder
                     v-else

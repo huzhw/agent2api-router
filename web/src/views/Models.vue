@@ -1,10 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { ensureIcons } from '../icons.js';
 import { fetchModels, fmtClock, forceRefresh } from '../api.js';
 
 /**
  * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位与能力位。
+ * 版面与账号页同一套：一张卡片、工具栏在卡片内、整页滚动。
  * 本页刷新：每 3 小时自动拉一次（切页不重复请求），也可手动点刷新。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
@@ -66,6 +69,8 @@ onMounted(() => {
     if (!lastLoadAt || Date.now() - lastLoadAt >= REFRESH_MS) {
         refreshLocal();
     }
+    // 渠道 logo 与账号页共用同一份缓存，只拉一次
+    ensureIcons();
     timer = setInterval(refreshLocal, REFRESH_MS);
 });
 
@@ -119,17 +124,6 @@ function fmtTokens(value) {
     return String(value);
 }
 
-function avatarStyle(id) {
-    let hash = 0;
-    for (let index = 0; index < id.length; index += 1) {
-        hash = (hash * 31 + id.charCodeAt(index)) % 360;
-    }
-    return {
-        background: `hsl(${hash}, 62%, 93%)`,
-        color: `hsl(${hash}, 52%, 36%)`
-    };
-}
-
 const filteredProviders = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     const result = [];
@@ -165,95 +159,110 @@ const shownTotal = computed(() => (
 </script>
 
 <template>
-    <div>
-        <div class="toolbar">
-            <n-input
-                v-model:value="keyword"
-                size="small"
-                clearable
-                placeholder="搜索模型 / 渠道…"
-                style="max-width: 240px"
-            />
-            <div class="seg">
-                <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
-                <button class="seg-btn" :class="{ active: filter === 'enabled' }" @click="filter = 'enabled'">仅启用</button>
-                <button class="seg-btn" :class="{ active: filter === 'disabled' }" @click="filter = 'disabled'">仅停用</button>
-            </div>
-            <span class="muted-text">
-                显示 {{ shownTotal }} · 全量 {{ catalog.counts.total }}（启用 {{ catalog.counts.enabled }} / 停用 {{ catalog.counts.disabled }}）
-            </span>
-            <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
-            <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
-            <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型目录，再重读页面" @click="syncNow">同步</button>
-        </div>
-
-        <div v-if="filteredProviders.length === 0" class="empty">没有匹配的模型</div>
-
-        <section
-            v-for="provider in filteredProviders"
-            :key="provider.id"
-            class="channel-section"
-        >
-            <div class="channel-section-head">
-                <div class="channel-head-left">
-                    <div class="avatar" :style="avatarStyle(provider.id)">
-                        {{ provider.label.slice(0, 1) }}
-                    </div>
-                    <div>
-                        <div class="channel-name">{{ provider.label }}</div>
-                        <div class="channel-id">{{ provider.id }}</div>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <div class="acct-field">
+                    <span class="acct-field-label">搜索</span>
+                    <n-input
+                        v-model:value="keyword"
+                        size="small"
+                        clearable
+                        placeholder="模型 / 渠道…"
+                        class="acct-search"
+                    />
+                </div>
+                <div class="acct-field">
+                    <span class="acct-field-label">状态</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+                        <button class="seg-btn" :class="{ active: filter === 'enabled' }" @click="filter = 'enabled'">仅启用</button>
+                        <button class="seg-btn" :class="{ active: filter === 'disabled' }" @click="filter = 'disabled'">仅停用</button>
                     </div>
                 </div>
-                <div class="channel-counts">
-                    <span class="chip status ok"><i class="chip-dot"></i>启用 {{ provider.displayCounts.enabled }}</span>
-                    <span v-if="provider.displayCounts.disabled" class="chip status muted">
-                        <i class="chip-dot"></i>停用 {{ provider.displayCounts.disabled }}
-                    </span>
+                <span class="muted-text acct-toolbar-note">
+                    {{ shownTotal }} 个模型 · 全量 {{ catalog.counts.total }}（启用 {{ catalog.counts.enabled }} / 停用 {{ catalog.counts.disabled }}）
+                </span>
+                <div class="acct-toolbar-actions">
+                    <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
+                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型目录，再重读页面" @click="syncNow">同步</button>
                 </div>
             </div>
-            <table>
-                <thead>
-                    <tr>
-                        <th>模型</th>
-                        <th>类型</th>
-                        <th>状态</th>
-                        <th>上下文</th>
-                        <th>单次输出</th>
-                        <th>思考档位</th>
-                        <th>能力位</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr
-                        v-for="model in provider.displayModels"
-                        :key="model.id"
-                        :class="{ 'row-disabled': !model.enabled }"
-                    >
-                        <td>
-                            <span class="account-name">{{ model.name }}</span>
-                            <span class="account-sub">{{ model.id }}</span>
-                        </td>
-                        <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
-                        <td>
-                            <span class="chip status" :class="model.enabled ? 'ok' : 'muted'">
-                                <i class="chip-dot"></i>{{ model.enabled ? '启用' : '停用' }}
-                            </span>
-                        </td>
-                        <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
-                        <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
-                        <td :title="levelsTitle(model)">
-                            <span v-if="levelOf(model)" class="level-badge">{{ levelOf(model) }}</span>
-                            <span v-else class="muted-text">—</span>
-                        </td>
-                        <td>
-                            <div class="cap-cell">
-                                <span class="cap" :class="{ on: model.supportsImages }">视觉</span>
-                                <span class="cap" :class="{ on: model.supportsReasoning }">思考</span>
+
+            <div v-if="filteredProviders.length === 0" class="empty acct-empty">没有匹配的模型</div>
+
+            <div v-else class="acct-scroll">
+                <section
+                    v-for="provider in filteredProviders"
+                    :key="provider.id"
+                    class="channel-section"
+                >
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <ProviderLogo :provider="provider.id" :label="provider.label" :size="24" :radius="6" />
+                            <div>
+                                <div class="channel-name">{{ provider.label }}</div>
+                                <div class="channel-id">{{ provider.id }}</div>
                             </div>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
+                        </div>
+                        <div class="channel-counts">
+                            <span class="chip status ok"><i class="chip-dot"></i>启用 {{ provider.displayCounts.enabled }}</span>
+                            <span v-if="provider.displayCounts.disabled" class="chip status muted">
+                                <i class="chip-dot"></i>停用 {{ provider.displayCounts.disabled }}
+                            </span>
+                        </div>
+                    </div>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>模型</th>
+                                <th>类型</th>
+                                <th>状态</th>
+                                <th>上下文</th>
+                                <th>单次输出</th>
+                                <th>思考档位</th>
+                                <th>能力位</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr
+                                v-for="model in provider.displayModels"
+                                :key="model.id"
+                                :class="{ 'row-disabled': !model.enabled }"
+                            >
+                                <td>
+                                    <span class="account-name">{{ model.name }}</span>
+                                    <span class="account-sub">{{ model.id }}</span>
+                                </td>
+                                <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
+                                <td>
+                                    <span class="chip status" :class="model.enabled ? 'ok' : 'muted'">
+                                        <i class="chip-dot"></i>{{ model.enabled ? '启用' : '停用' }}
+                                    </span>
+                                </td>
+                                <td class="num">{{ fmtTokens(model.maxInputTokens) }}</td>
+                                <td class="num">{{ fmtTokens(model.maxOutputTokens) }}</td>
+                                <td :title="levelsTitle(model)">
+                                    <span v-if="levelOf(model)" class="level-badge">{{ levelOf(model) }}</span>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                                <td>
+                                    <div class="cap-cell">
+                                        <span class="cap" :class="{ on: model.supportsImages }">视觉</span>
+                                        <span class="cap" :class="{ on: model.supportsReasoning }">思考</span>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            </div>
+
+            <div class="acct-footer">
+                <span class="footer-note">显示 {{ shownTotal }} 个模型 · 全量 {{ catalog.counts.total }} · {{ filteredProviders.length }} 家</span>
+                <span class="footer-note">只读快照 · 启停请到 Agent2API 网关操作</span>
+            </div>
         </section>
     </div>
 </template>

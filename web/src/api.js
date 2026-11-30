@@ -15,8 +15,20 @@ export async function fetchState() {
 export function emptyState() {
     return {
         gateway: { ok: false, baseUrl: '', lastError: '尚未同步' },
-        sync: { lastSyncAt: 0, lastChangedAt: 0, intervalSec: 0 },
-        summary: { channels: 0, accounts: 0, enabled: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
+        sync: { lastSyncAt: 0, lastChangedAt: 0, intervalSec: 0, usageAt: 0, connectionsAt: 0 },
+        summary: {
+            channels: 0,
+            accounts: 0,
+            enabled: 0,
+            enabledState: 0,
+            disabledState: 0,
+            ok: 0,
+            limited: 0,
+            limitNormal: 0,
+            relogin: 0,
+            expired: 0,
+            disabled: 0
+        },
         models: { total: 0, enabled: 0, disabled: 0 },
         channels: [],
         recentChanges: []
@@ -58,4 +70,24 @@ export async function fetchModels() {
         throw new Error(`HTTP ${response.status}`);
     }
     return response.json();
+}
+
+/**
+ * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
+ * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
+ */
+export async function fetchProviderIcons() {
+    try {
+        const response = await fetch('/api/router/provider-icons', { cache: 'no-store' });
+        if (!response.ok) {
+            return { icons: {}, presets: {} };
+        }
+        const payload = await response.json();
+        return {
+            icons: payload?.icons && typeof payload.icons === 'object' ? payload.icons : {},
+            presets: payload?.presets && typeof payload.presets === 'object' ? payload.presets : {}
+        };
+    } catch {
+        return { icons: {}, presets: {} };
+    }
 }

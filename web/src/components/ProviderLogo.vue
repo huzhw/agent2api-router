@@ -1,0 +1,90 @@
+<script setup>
+import { computed, ref } from 'vue';
+import { logoSource, presetMap } from '../icons.js';
+
+/**
+ * 提供商 logo：三档来源。
+ * 1. 网关图标（data URL 或已补绝对路径的网关静态图）；
+ * 2. 自定义渠道：按 presetKey 映射到本地 /provider-icons/<键>.png（如 sensenova）；
+ * 3. 都没有（或加载失败）：首字母色块，同一家永远同色。
+ *
+ * 尺寸由调用方通过 `size` 与 `radius` 控制，字号随尺寸等比缩放。
+ */
+const props = defineProps({
+    provider: { type: String, required: true },
+    label: { type: String, default: '' },
+    size: { type: Number, default: 20 },
+    radius: { type: Number, default: 5 }
+});
+
+const presets = presetMap();
+const failed = ref(false);
+
+const source = computed(() => {
+    if (failed.value) {
+        return '';
+    }
+    return logoSource(props.provider, presets.value[props.provider] || '');
+});
+
+const initial = computed(() => (
+    String(props.label || props.provider || '?').trim().slice(0, 1).toUpperCase()
+));
+
+/**
+ * 首字母色块：按 provider 哈希出一个稳定色相，同一家永远同色。
+ */
+const letterStyle = computed(() => {
+    let hash = 0;
+    for (let index = 0; index < props.provider.length; index += 1) {
+        hash = (hash * 31 + props.provider.charCodeAt(index)) % 360;
+    }
+    return {
+        background: `hsl(${hash}, 62%, 92%)`,
+        color: `hsl(${hash}, 48%, 34%)`
+    };
+});
+
+const boxStyle = computed(() => ({
+    width: `${props.size}px`,
+    height: `${props.size}px`,
+    borderRadius: `${props.radius}px`
+}));
+
+const letterFontSize = computed(() => `${Math.max(9, Math.round(props.size * 0.52))}px`);
+</script>
+
+<template>
+    <span class="provider-logo" :style="boxStyle">
+        <img v-if="source" :src="source" alt="" loading="lazy" @error="failed = true" />
+        <span v-else class="provider-logo-txt" :style="{ ...letterStyle, fontSize: letterFontSize }">{{ initial }}</span>
+    </span>
+</template>
+
+<style scoped>
+.provider-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: #eef1f7;
+}
+
+.provider-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.provider-logo-txt {
+    width: 100%;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    line-height: 1;
+}
+</style>

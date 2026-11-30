@@ -951,3 +951,644 @@ tr:last-child td {
         padding: 12px 14px 22px;
     }
 }
+
+/* ── 账号页（只读，内容对齐 Agent2API 原生「账号」页） ─────── */
+/* 版面自然增长，整页交给浏览器滚动（不在页面里再套一层滚动窗口） */
+.account-page {
+    display: flex;
+    flex-direction: column;
+}
+
+/* 工具栏与表格同属一张卡片：栏内缩进一致，中间不再多一条横幅 */
+.acct-panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+}
+
+.acct-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: #fbfcff;
+}
+
+.acct-banner {
+    margin: 8px 12px 0;
+}
+
+.acct-empty {
+    margin: 12px;
+}
+
+.acct-toolbar-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+/* 总览页内容区：与卡片边缘留白，不与工具栏贴死 */
+.ov-body {
+    padding: 12px;
+}
+
+/* 模型目录：分组区在卡片内部，不再各自套一层小卡片（连续表格） */
+.acct-scroll .channel-section {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    margin-bottom: 0;
+    border-top: 1px solid var(--line);
+}
+
+.acct-scroll .channel-section:first-child {
+    border-top: none;
+}
+
+.acct-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.acct-field-label {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.provider-select {
+    width: 210px;
+}
+
+.acct-search {
+    width: 220px;
+}
+
+.seg-count {
+    margin-left: 2px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.seg-btn.active .seg-count {
+    color: var(--brand);
+}
+
+.acct-toolbar-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ro-chip {
+    font-size: 10.5px;
+    color: #64748b;
+    background: #f1f3f8;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 1px 8px;
+    white-space: nowrap;
+}
+
+/* 表格区：不设 overflow（否则会变成吸顶参考物，表头跟着滚走）；
+   窄屏放不下时由整页横向滚动承担 */
+.acct-scroll {
+    min-width: 0;
+}
+
+/* 表格铺满内容区宽度：多出来的宽度给账号列，不再两侧留白 */
+.acct-table {
+    width: 100%;
+    min-width: 1180px;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.acct-table col.col-order {
+    width: 76px;
+}
+
+/* 账号列吃剩余宽度：名字 + uid/编号两行，多出来的宽度留给它，读数才不至于挤在中间 */
+.acct-table col.col-account {
+    width: auto;
+}
+
+.acct-table col.col-proxy {
+    width: 116px;
+}
+
+.acct-table col.col-conn {
+    width: 62px;
+}
+
+.acct-table col.col-status {
+    width: 88px;
+}
+
+.acct-table col.col-limit {
+    width: 142px;
+}
+
+.acct-table col.col-models {
+    width: 82px;
+}
+
+.acct-table col.col-expiry {
+    width: 100px;
+}
+
+.acct-table col.col-usage {
+    width: 360px;
+}
+
+.acct-table col.col-checkin {
+    width: 84px;
+}
+
+.acct-table col.col-detail {
+    width: 84px;
+}
+
+.acct-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: #f8fafc;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--line-strong);
+    white-space: nowrap;
+}
+
+.acct-table th.ta-center {
+    text-align: center;
+}
+
+.grp-band td {
+    position: sticky;
+    top: 31px;
+    z-index: 2;
+    padding: 0;
+    background: #f7f8fb;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+}
+
+.grp-band-inner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    font-size: 11.5px;
+    color: #475569;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.grp-grip {
+    color: #94a3b8;
+    font-size: 13px;
+    cursor: default;
+}
+
+.grp-rank {
+    color: #64748b;
+    font-size: 11px;
+}
+
+.grp-logo {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    border-radius: 5px;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #eef1f7;
+}
+
+.grp-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.grp-logo-txt {
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+}
+
+.grp-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text);
+}
+
+.grp-stat {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.grp-balance {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+}
+
+.grp-balance .k {
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.grp-balance .v {
+    font-size: 12px;
+    font-weight: 700;
+    color: #15803d;
+    font-variant-numeric: tabular-nums;
+}
+
+.grp-balance .u {
+    font-size: 10px;
+    color: var(--muted);
+}
+
+.grp-balance .n.soon {
+    font-size: 10.5px;
+    color: #b45309;
+}
+
+.grp-balance.muted .v {
+    color: #94a3b8;
+}
+
+.grp-sort {
+    font-size: 10.5px;
+    color: var(--brand);
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    padding: 1px 8px;
+    white-space: nowrap;
+}
+
+.grp-spacer {
+    flex: 1;
+}
+
+.grp-fold {
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+.acct-row td {
+    padding: 7px 10px;
+    border-bottom: 1px solid #f0f2f7;
+    font-size: 12px;
+    vertical-align: middle;
+}
+
+.acct-row:hover td {
+    background: #fafbff;
+}
+
+.acct-row.row-disabled td {
+    color: #9aa3b5;
+}
+
+.cell-order {
+    text-align: center;
+}
+
+.order-rank {
+    color: var(--muted);
+    font-size: 11px;
+    font-family: ui-monospace, Consolas, monospace;
+}
+
+.cell-account {
+    text-align: center;
+    min-width: 0;
+}
+
+.acct-name {
+    font-weight: 600;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.acct-sub {
+    margin-top: 1px;
+    color: var(--muted);
+    font-size: 10px;
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.acct-sub .mono {
+    font-family: ui-monospace, Consolas, monospace;
+}
+
+.cell-proxy,
+.cell-status,
+.cell-limit,
+.cell-models,
+.cell-checkin,
+.cell-expiry,
+.cell-detail {
+    text-align: center;
+}
+
+.cell-empty {
+    color: #cbd5e1;
+    font-size: 11.5px;
+}
+
+.proxy-pill {
+    display: inline-block;
+    max-width: 100%;
+    border: 1px solid var(--line-strong);
+    background: #fff;
+    border-radius: 6px;
+    padding: 1px 8px;
+    font-size: 11px;
+    color: #475569;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cell-conn {
+    text-align: center;
+}
+
+.conn-count {
+    display: inline-block;
+    min-width: 22px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: #eef2ff;
+    color: var(--brand);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.cell-expiry {
+    color: #475569;
+    font-size: 11.5px;
+}
+
+.usage-box {
+    border: 1px solid #e2e8f0;
+    background: #f8fafc;
+    border-radius: 7px;
+    padding: 4px 8px 5px;
+    min-height: 34px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    cursor: default;
+    /* 余额列定宽 360：读数条与积分明细都在这一格内，不再无限拉长 */
+    max-width: 360px;
+    margin: 0 auto;
+    box-sizing: border-box;
+}
+
+.usage-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.usage-sum {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--ok);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.usage-box.muted .usage-sum {
+    color: var(--muted);
+    font-weight: 500;
+}
+
+.usage-box.bad .usage-sum {
+    color: var(--danger);
+}
+
+.usage-box.warn .usage-sum {
+    color: var(--warn);
+}
+
+.usage-today {
+    color: var(--danger);
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.usage-meter {
+    height: 3px;
+    border-radius: 99px;
+    background: #e5e7eb;
+    overflow: hidden;
+    display: flex;
+}
+
+.usage-meter-rest {
+    display: block;
+    height: 100%;
+    background: #22c55e;
+}
+
+.usage-meter-soon {
+    display: block;
+    height: 100%;
+    background: #ef4444;
+}
+
+/* 积分明细行：名称与读数两端对齐，字号压小（明细只作补充，不抢主读数） */
+.usage-credit {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10.5px;
+    color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.usage-credit-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.usage-credit-val {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+    color: #475569;
+}
+
+.acct-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 12px;
+    border-top: 1px solid var(--line);
+    background: #fbfcff;
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.footer-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.page-size {
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--text);
+    font-size: 11.5px;
+    padding: 2px 4px;
+}
+
+.page-now {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 只读详情弹层 */
+.acct-modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 60;
+}
+
+.acct-modal {
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 24px 64px -24px rgba(15, 23, 42, 0.45);
+    width: min(680px, 92vw);
+    max-height: 82vh;
+    overflow: auto;
+    padding: 14px 16px 16px;
+}
+
+.acct-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 10px;
+}
+
+.acct-modal-title {
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.acct-modal-sub {
+    margin-top: 3px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.acct-detail-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+    margin: 12px 0;
+}
+
+.acct-detail-row {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+}
+
+.acct-detail-row dt {
+    flex: 0 0 72px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.acct-detail-row dd {
+    flex: 1;
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--text);
+    word-break: break-all;
+}
+
+.acct-detail-usage {
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+}
+
+.acct-detail-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.acct-detail-pre {
+    margin: 6px 0 0;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+    line-height: 1.7;
+    color: #475569;
+    white-space: pre-wrap;
+    font-family: inherit;
+}
+
+@media (max-width: 1440px) {
+    .provider-select {
+        width: 180px;
+    }
+
+    .acct-search {
+        width: 190px;
+    }
+
+    .acct-toolbar {
+        gap: 10px;
+    }
+}
