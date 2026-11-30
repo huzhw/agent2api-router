@@ -1563,27 +1563,43 @@ tr:last-child td {
     background: #ef4444;
 }
 
-/* 积分明细行：名称与读数两端对齐，字号压小（明细只作补充，不抢主读数） */
-.usage-credit {
+/* 逐窗口读数行：窗口名与读数两端对齐，细线在下方（Tabbit / 豆包工作等百分比额度） */
+.usage-window {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.usage-window-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
     font-size: 10.5px;
-    color: #64748b;
     white-space: nowrap;
     overflow: hidden;
 }
 
-.usage-credit-name {
+.usage-window-label {
     overflow: hidden;
     text-overflow: ellipsis;
+    color: #64748b;
 }
 
-.usage-credit-val {
+.usage-window-view {
     flex: 0 0 auto;
     font-variant-numeric: tabular-nums;
     color: #475569;
+    font-weight: 600;
+}
+
+.usage-window.warn .usage-window-view {
+    color: var(--warn);
+}
+
+.usage-window.muted .usage-window-view {
+    color: var(--muted);
+    font-weight: 500;
 }
 
 .acct-footer {

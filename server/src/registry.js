@@ -265,28 +265,23 @@ export function createRegistry(config, { routingStore = null } = {}) {
     }
 
     /**
-     * 余额快照里的展示单位：优先带数值的额度来源，其次任意非百分比单位。
+     * 只拷白名单字段：raw / transactions / modelQuotas 这类大块不进前端快照。
      */
-    function usageUnitOf(usage) {
-        const sources = Array.isArray(usage?.quotaSources) ? usage.quotaSources : [];
-        for (const source of sources) {
-            if (source && typeof source.unit === 'string' && source.unit && source.unit !== '%'
-                && source.remaining !== null && source.remaining !== undefined) {
-                return source.unit;
+    function pickFields(source, keys) {
+        const out = {};
+        for (const key of keys) {
+            if (source[key] !== undefined) {
+                out[key] = source[key];
             }
         }
-        for (const source of sources) {
-            if (source && typeof source.unit === 'string' && source.unit && source.unit !== '%') {
-                return source.unit;
-            }
-        }
-        const credits = Array.isArray(usage?.credits) ? usage.credits : [];
-        for (const credit of credits) {
-            if (credit && typeof credit.unit === 'string' && credit.unit) {
-                return credit.unit;
-            }
-        }
-        return '积分';
+        return out;
+    }
+
+    /** 数组型字段：只留对象项，避免前端拿到半截形状。 */
+    function objectList(value) {
+        return Array.isArray(value)
+            ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item))
+            : [];
     }
 
     /**
@@ -313,7 +308,11 @@ export function createRegistry(config, { routingStore = null } = {}) {
         const sums = new Map();
         const todaySums = new Map();
         for (const credit of credits) {
-            if (!credit || credit.remain === null || credit.remain <= 0) {
+            // 快照读数（可用 / 冻结 / 今日发放）不是积分包，不参与到期汇总。
+            if (!credit || credit.snapshot === true) {
+                continue;
+            }
+            if (credit.remain === null || credit.remain <= 0) {
                 continue;
             }
             const expireAt = credit.expireAt;
@@ -343,6 +342,11 @@ export function createRegistry(config, { routingStore = null } = {}) {
 
     /**
      * 网关余额快照 → 页面可直接渲染的账号余额视图。
+     *
+     * 只做「字段白名单 + 数值归一」：主读数、逐窗口读数、积分包与到期汇总的
+     * 判定口径统一在前端 usageReadings.js（与网关原生同一套规则），后端不再
+     * 自己猜单位或兜底 —— 同一份数据只有一处写法。
+     *
      * 失败记录保留（error），页面显示「查询失败」而不是 0。
      */
     function buildUsageView(result) {
@@ -360,31 +364,61 @@ export function createRegistry(config, { routingStore = null } = {}) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
             return null;
         }
-        const unit = usageUnitOf(raw);
-        const credits = [];
-        for (const credit of Array.isArray(raw.credits) ? raw.credits : []) {
-            if (!credit || typeof credit !== 'object') {
-                continue;
-            }
-            const creditUnit = typeof credit.unit === 'string' && credit.unit
-                ? credit.unit
-                : (unit === '积分' || unit === 'credits' ? unit : '');
-            credits.push({
-                name: typeof credit.name === 'string' ? credit.name : '',
-                remain: numericOrNull(credit.remain),
-                total: numericOrNull(credit.total),
-                used: numericOrNull(credit.used),
-                unit: creditUnit,
-                expireAt: numericOrNull(credit.expireAt)
-            });
-        }
-        const now = Date.now();
-        const expiry = creditExpirySums(credits, unit, now);
+        // 积分包：快照项（可用 / 冻结 / 今日发放）靠 snapshot 标记区分，
+        // 前端据此决定「只展示」还是「参与到期 / 耗尽计算」。
+        const credits = objectList(raw.credits).map(credit => ({
+            ...pickFields(credit, ['name', 'unit', 'snapshot', 'daily', 'key']),
+            remain: numericOrNull(credit.remain),
+            total: numericOrNull(credit.total),
+            used: numericOrNull(credit.used),
+            balance: numericOrNull(credit.balance),
+            remainingPercent: numericOrNull(credit.remainingPercent),
+            expireAt: numericOrNull(credit.expireAt),
+            resetsAt: numericOrNull(credit.resetsAt)
+        }));
+        const wallets = objectList(raw.wallets).map(wallet => ({
+            ...pickFields(wallet, ['type', 'displayName', 'unit', 'balanceView', 'snapshot']),
+            balance: numericOrNull(wallet.balance),
+            percent: numericOrNull(wallet.percent),
+            remainingPercent: numericOrNull(wallet.remainingPercent),
+            total: numericOrNull(wallet.total)
+        }));
+        const windows = objectList(raw.windows).map(row => ({
+            ...pickFields(row, ['group', 'window', 'label', 'unit', 'view', 'unlimited', 'aside']),
+            remaining: numericOrNull(row.remaining),
+            limit: numericOrNull(row.limit),
+            remainingPercent: numericOrNull(row.remainingPercent),
+            resetsAt: numericOrNull(row.resetsAt),
+            expiresAt: numericOrNull(row.expiresAt)
+        }));
+        const quotaSources = objectList(raw.quotaSources).map(source => ({
+            ...pickFields(source, ['id', 'label', 'provider', 'unit', 'unlimited', 'planName']),
+            remaining: numericOrNull(source.remaining),
+            total: numericOrNull(source.total),
+            used: numericOrNull(source.used),
+            remainingPercent: numericOrNull(source.remainingPercent)
+        }));
+        const subscription = raw.subscription && typeof raw.subscription === 'object'
+            ? pickFields(raw.subscription, ['planName', 'status', 'expireAt', 'state'])
+            : null;
+        const expiry = creditExpirySums(credits, typeof raw.unit === 'string' ? raw.unit : '', Date.now());
         return {
             available: numericOrNull(raw.available),
-            unit,
+            availableView: typeof raw.availableView === 'string' ? raw.availableView : '',
+            totalLeft: numericOrNull(raw.totalLeft),
+            unit: typeof raw.unit === 'string' ? raw.unit : '',
             unlimited: raw.unlimited === true,
+            empty: raw.empty === true,
+            emptyText: typeof raw.emptyText === 'string' ? raw.emptyText : '',
             credits,
+            wallets,
+            windows,
+            quotaSources,
+            subscription,
+            warnings: Array.isArray(raw.warnings)
+                ? raw.warnings.filter(item => typeof item === 'string' && item.trim())
+                : [],
+            statisticsError: typeof raw.statisticsError === 'string' && raw.statisticsError ? raw.statisticsError : '',
             soonExpiring: expiry.soonExpiring,
             todayExpiring: expiry.todayExpiring,
             error: null,
@@ -563,34 +597,19 @@ export function createRegistry(config, { routingStore = null } = {}) {
     }
 
     /**
-     * 分组余额合计：只累加同单位（以组内最多的单位为口径），
-     * 其它单位计入「未计入」提示，绝不混加。
+     * 分组余额合计：与网关原生同一口径。
+     * 绝对值（单位不是 %）按同类单位求和；比例型（单位 % 或拿不到绝对值）
+     * 取组内最紧的一条。绝不把 100% 当成 100 积分相加。
      */
     function aggregateBalance(accounts) {
-        const unitCounts = new Map();
-        for (const account of accounts) {
-            const usage = account.usage;
-            if (!usage || usage.error) {
-                continue;
-            }
-            if (typeof usage.available === 'number' && usage.unit) {
-                unitCounts.set(usage.unit, (unitCounts.get(usage.unit) ?? 0) + 1);
-            }
-        }
-        let unit = '';
-        let best = 0;
-        for (const [candidate, count] of unitCounts) {
-            if (count > best || (count === best && candidate === '积分')) {
-                unit = candidate;
-                best = count;
-            }
-        }
         const result = {
+            mode: null,
             sum: null,
-            unit,
+            unit: '',
             counted: 0,
             total: accounts.length,
             unlimited: 0,
+            percent: null,
             soonSum: null,
             soonCount: 0,
             todaySum: null,
@@ -608,23 +627,54 @@ export function createRegistry(config, { routingStore = null } = {}) {
                 result.unlimited += 1;
                 continue;
             }
-            if (!unit || usage.unit !== unit) {
+            // totalLeft 只在 workbuddy 上有值；其它渠道透传的是 null，按值判断。
+            const totalLeft = numericOrNull(usage.totalLeft);
+            const value = totalLeft !== null ? totalLeft : numericOrNull(usage.available);
+            const ratio = tightestPercent(usage.windows);
+            const unit = String(usage.unit || '积分').trim();
+            let mode = null;
+            if (value !== null || ratio !== null) {
+                // 单位是 % 或拿不到绝对值 → 这一组按比例合计，不能求和。
+                mode = unit === '%' || value === null ? 'ratio' : 'additive';
+            }
+            if (mode === null) {
                 continue;
             }
-            if (typeof usage.available === 'number') {
-                sum += usage.available;
-                result.counted += 1;
+            if (result.mode === null) {
+                result.mode = mode;
             }
-            if (usage.soonExpiring && usage.soonExpiring.unit === unit && typeof usage.soonExpiring.sum === 'number') {
+            // 绝对值与百分比、不同单位的余额不能混加。
+            if (result.mode !== mode) {
+                continue;
+            }
+            if (mode === 'additive' && result.unit && unit !== result.unit) {
+                continue;
+            }
+            if (!result.unit) {
+                result.unit = unit;
+            }
+            result.counted += 1;
+            if (mode === 'additive') {
+                sum += value;
+            } else {
+                // 比例型：窗口读数优先；没有窗口时把 available 当百分数（单位是 % 的渠道）。
+                const percentValue = ratio !== null
+                    ? ratio
+                    : value === null ? null : Math.max(0, Math.min(100, value));
+                if (percentValue !== null && (result.percent === null || percentValue < result.percent)) {
+                    result.percent = percentValue;
+                }
+            }
+            if (usage.soonExpiring && usage.soonExpiring.unit === result.unit && typeof usage.soonExpiring.sum === 'number') {
                 soonSum += usage.soonExpiring.sum;
                 result.soonCount += usage.soonExpiring.count;
             }
-            if (usage.todayExpiring && usage.todayExpiring.unit === unit && typeof usage.todayExpiring.sum === 'number') {
+            if (usage.todayExpiring && usage.todayExpiring.unit === result.unit && typeof usage.todayExpiring.sum === 'number') {
                 todaySum += usage.todayExpiring.sum;
                 result.todayCount += usage.todayExpiring.count;
             }
         }
-        if (result.counted > 0) {
+        if (result.mode === 'additive' && result.counted > 0) {
             result.sum = Number(sum.toFixed(2));
         }
         if (result.soonCount > 0) {
@@ -634,6 +684,27 @@ export function createRegistry(config, { routingStore = null } = {}) {
             result.todaySum = Number(todaySum.toFixed(2));
         }
         return result;
+    }
+
+    /**
+     * 窗口读数里最紧的剩余比例（aside 行是旁注，不算主额度；不限按 100% 计）。
+     */
+    function tightestPercent(windows) {
+        let percent = null;
+        for (const row of Array.isArray(windows) ? windows : []) {
+            if (!row || row.aside === true) {
+                continue;
+            }
+            const value = row.unlimited === true ? 100 : numericOrNull(row.remainingPercent);
+            if (value === null) {
+                continue;
+            }
+            const clamped = Math.max(0, Math.min(100, value));
+            if (percent === null || clamped < percent) {
+                percent = clamped;
+            }
+        }
+        return percent;
     }
 
     /**

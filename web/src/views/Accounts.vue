@@ -6,6 +6,7 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, toMillis } from '../format.js';
+import { usageSummary, usageDetailLines, usageTitleOf, usageUnitLabel } from '../usageReadings.js';
 
 /**
  * 账号明细页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
@@ -341,74 +342,37 @@ function proxyTitle(account) {
 }
 
 /**
- * 余额读数：
- * 1. 有余额快照 → 可用 X 单位 + 今天到期徽章 + 进度细线；
- * 2. 没有快照但网关 sorting.balances 有数 → 可用 X（无进度与到期）；
- * 3. 都没有 → 未查询 / —（绝不显示 0）。
+ * 余额格读数：口径交给 usageReadings（与网关原生同一套规则）。
+ * 有逐窗口读数的渠道（Tabbit / 豆包工作 / DuMate 等）画窗口行，
+ * 其余画一条主读数；明细全部收进「详情」弹层，不在格内铺开。
  */
 function usageState(account) {
-    const usage = account.usage;
-    if (!usage) {
-        const balance = account.balance;
-        if (balance && balance.unlimited) {
-            return { text: '不限', tone: 'ok', meter: null, title: '该账号余额不限' };
-        }
-        if (balance && balance.remaining !== null && Number.isFinite(Number(balance.remaining))) {
-            const unit = balance.unit ? ` ${balance.unit}` : '';
-            return {
-                text: `可用 ${fmtAmount(balance.remaining)}${unit}`,
-                tone: 'ok',
-                meter: null,
-                title: '读数来自网关账号快照（尚未拿到余额查询明细）'
-            };
-        }
-        return { text: '未查询', tone: 'muted', meter: null, title: '网关还没有这个账号的余额查询记录（只读快照不会主动触发查询）' };
+    const view = usageSummary(account.usage);
+    if (account.usage) {
+        return view;
     }
-    if (usage.error) {
-        return { text: '查询失败', tone: 'bad', meter: null, title: usage.error };
+    // 没有查询记录时退回网关账号快照（sorting.balances）里的读数。
+    const balance = account.balance;
+    if (balance && balance.unlimited) {
+        return { kind: 'ok', text: '不限', title: '该账号余额不限', windows: [], percent: null };
     }
-    if (usage.unlimited) {
-        return { text: '不限', tone: 'ok', meter: null, title: '该账号余额不限' };
+    if (balance && balance.remaining !== null && Number.isFinite(Number(balance.remaining))) {
+        return {
+            kind: 'ok',
+            text: `可用 ${fmtAmount(balance.remaining)}${balance.unit ? ` ${balance.unit}` : ''}`,
+            title: '读数来自网关账号快照（尚未拿到余额查询明细）',
+            windows: [],
+            percent: null
+        };
     }
-    if (usage.available === null || usage.available === undefined) {
-        return { text: '—', tone: 'muted', meter: null, title: '上游没有返回可读的剩余量' };
-    }
-    const available = Number(usage.available);
-    const unit = usage.unit ? ` ${usage.unit}` : '';
-    const today = usage.todayExpiring && typeof usage.todayExpiring.sum === 'number' ? usage.todayExpiring.sum : null;
-    const expiringPercent = today !== null && available > 0 ? Math.min(100, Math.max(0, (today / available) * 100)) : 0;
-    return {
-        text: `可用 ${fmtAmount(available)}${unit}`,
-        tone: 'ok',
-        meter: available > 0 ? expiringPercent : null,
-        title: usageTitle(account)
-    };
+    return view;
 }
 
 /**
- * 余额格的悬停说明：逐份积分（名称、剩余/总量、到期时刻）。
+ * 余额格的悬停说明：逐条明细（快照读数 / 积分包 / 钱包补充）+ 警告 + 上次成功时刻。
  */
 function usageTitle(account) {
-    const usage = account.usage;
-    if (!usage || usage.error) {
-        return usage && usage.error ? usage.error : '未查询';
-    }
-    const lines = [];
-    if (usage.stale) {
-        lines.push('读数已过期（账号的余额查询配置变过，需要网关重新查询）');
-    }
-    for (const credit of usage.credits || []) {
-        const total = credit.total === null ? '' : ` / ${fmtAmount(credit.total)}`;
-        const expire = credit.expireAt ? `，${fmtFullTime(credit.expireAt)} 到期` : '';
-        lines.push(`${credit.name || '积分'}：剩 ${fmtAmount(credit.remain ?? 0)}${total}${expire}`);
-    }
-    if (usage.todayExpiring && usage.todayExpiring.sum !== null) {
-        lines.push(`今天到期：${fmtAmount(usage.todayExpiring.sum)}（${usage.todayExpiring.count} 份）`);
-    }
-    if (usage.lastSuccessAt) {
-        lines.push(`上次成功查询：${fmtFullTime(usage.lastSuccessAt)}`);
-    }
-    return lines.join('\n') || '没有可读的积分明细';
+    return usageTitleOf(account.usage);
 }
 
 /**
@@ -426,34 +390,36 @@ function todayBadge(account) {
 }
 
 /**
- * 余额格里的积分明细行：最多列前 3 份「有剩余」的积分包（名称 + 剩/总 + 到期日）。
- * 只做展示，不参与合计；更多份与完整时刻在悬停说明里。
+ * 详情弹层的余额明细行：快照读数在前、积分包在后，与原生「积分明细」同序。
  */
-const CREDIT_ROWS_LIMIT = 3;
+function detailUsageLines(account) {
+    return usageDetailLines(account.usage);
+}
 
-function creditLines(account) {
-    const usage = account.usage;
-    if (!usage || usage.error) {
-        return [];
+/**
+ * 分组余额读数文案：绝对值求和与「最紧比例」是两种口径，不能混着写。
+ */
+function balanceViewOf(balance) {
+    if (!balance) {
+        return { label: '可用合计', value: '—', unit: '', muted: true };
     }
-    const credits = (usage.credits || []).filter(credit => (
-        typeof credit.remain === 'number' && credit.remain > 0
-    ));
-    return credits.slice(0, CREDIT_ROWS_LIMIT).map(credit => {
-        const unit = credit.unit ? ` ${credit.unit}` : '';
-        const total = credit.total === null || credit.total === undefined
-            ? ''
-            : ` / ${fmtAmount(credit.total)}${unit}`;
-        const remain = `${fmtAmount(credit.remain)}${unit}`;
-        const expire = credit.expireAt
-            ? ` · ${new Date(toMillis(credit.expireAt)).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })} 到期`
-            : '';
+    if (balance.mode === 'ratio') {
         return {
-            name: credit.name || '积分',
-            value: `${remain}${total}${expire}`,
-            title: `${credit.name || '积分'}：剩 ${remain}${total}${expire}`
+            label: '最紧额度',
+            value: balance.percent === null ? '—' : `${fmtAmount(balance.percent)}%`,
+            unit: '',
+            muted: balance.percent === null
         };
-    });
+    }
+    if (balance.unlimited > 0) {
+        return { label: '可用合计', value: '∞', unit: '', muted: false };
+    }
+    return {
+        label: '可用合计',
+        value: balance.sum === null ? '—' : fmtAmount(balance.sum),
+        unit: balance.unit ? usageUnitLabel(balance.unit) : '',
+        muted: balance.sum === null
+    };
 }
 
 /* ─── 详情弹层（只读） ─────────────────────────────────── */
@@ -574,10 +540,10 @@ function detailRows(account) {
                                 {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
                             </span>
                             <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
-                            <span class="grp-balance" :class="{ muted: group.balance.sum === null && !group.balance.unlimited }">
-                                <span class="k">可用合计</span>
-                                <b class="v">{{ group.balance.unlimited > 0 ? '∞' : (group.balance.sum === null ? '—' : fmtAmount(group.balance.sum)) }}</b>
-                                <span v-if="group.balance.sum !== null && group.balance.unit" class="u">{{ group.balance.unit }}</span>
+                            <span class="grp-balance" :class="{ muted: balanceViewOf(group.balance).muted }">
+                                <span class="k">{{ balanceViewOf(group.balance).label }}</span>
+                                <b class="v">{{ balanceViewOf(group.balance).value }}</b>
+                                <span v-if="balanceViewOf(group.balance).unit" class="u">{{ balanceViewOf(group.balance).unit }}</span>
                                 <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
                             </span>
                             <span
@@ -652,19 +618,34 @@ function detailRows(account) {
                                 <td class="cell-models" :title="modelsTitle(account)">{{ modelsText(account) }}</td>
                                 <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                                 <td class="cell-usage">
-                                    <div class="usage-box" :class="usageState(account).tone" :title="usageState(account).title">
-                                        <div class="usage-line">
-                                            <span class="usage-sum">{{ usageState(account).text }}</span>
-                                            <span v-if="todayBadge(account)" class="usage-today">今天 {{ todayBadge(account) }}</span>
-                                        </div>
-                                        <div v-if="usageState(account).meter !== null" class="usage-meter">
-                                            <span class="usage-meter-rest" :style="{ width: `${100 - usageState(account).meter}%` }"></span>
-                                            <span v-if="usageState(account).meter > 0" class="usage-meter-soon" :style="{ width: `${usageState(account).meter}%` }"></span>
-                                        </div>
-                                        <div v-for="row in creditLines(account)" :key="row.name" class="usage-credit" :title="row.title">
-                                            <span class="usage-credit-name">{{ row.name }}</span>
-                                            <span class="usage-credit-val">{{ row.value }}</span>
-                                        </div>
+                                    <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
+                                        <!-- 窗口型额度（Tabbit / 豆包工作 / DuMate 等）：逐窗口一行 -->
+                                        <template v-if="usageState(account).windows.length">
+                                            <div
+                                                v-for="row in usageState(account).windows"
+                                                :key="row.id"
+                                                class="usage-window"
+                                                :class="row.tone"
+                                            >
+                                                <div class="usage-window-head">
+                                                    <span class="usage-window-label">{{ row.label }}</span>
+                                                    <span class="usage-window-view">{{ row.percentText || row.view }}</span>
+                                                </div>
+                                                <div v-if="row.percent !== null" class="usage-meter">
+                                                    <span class="usage-meter-rest" :style="{ width: `${row.percent}%` }"></span>
+                                                </div>
+                                            </div>
+                                        </template>
+                                        <!-- 单读数：可用 X 单位（或上游给的紧凑串） -->
+                                        <template v-else>
+                                            <div class="usage-line">
+                                                <span class="usage-sum">{{ usageState(account).text }}</span>
+                                                <span v-if="todayBadge(account)" class="usage-today">今天 {{ todayBadge(account) }}</span>
+                                            </div>
+                                            <div v-if="usageState(account).percent !== null" class="usage-meter">
+                                                <span class="usage-meter-rest" :style="{ width: `${usageState(account).percent}%` }"></span>
+                                            </div>
+                                        </template>
                                     </div>
                                 </td>
                                 <td class="cell-checkin">
@@ -705,7 +686,17 @@ function detailRows(account) {
                 </dl>
                 <div class="acct-detail-usage">
                     <div class="acct-detail-label">余额明细</div>
-                    <pre class="acct-detail-pre">{{ usageTitle(detailAccount) }}</pre>
+                    <dl v-if="detailUsageLines(detailAccount).length" class="acct-detail-list">
+                        <div
+                            v-for="line in detailUsageLines(detailAccount)"
+                            :key="`${line.name}-${line.view}`"
+                            class="acct-detail-row"
+                        >
+                            <dt>{{ line.name }}</dt>
+                            <dd>{{ line.view }}</dd>
+                        </div>
+                    </dl>
+                    <pre v-else class="acct-detail-pre">{{ usageTitle(detailAccount) }}</pre>
                 </div>
             </div>
         </div>
