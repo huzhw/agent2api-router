@@ -45,6 +45,7 @@ const ENTRIES = {
         released: '2026-09-10',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '官方 API 名 deepseek-flash；CED 架构原生多模态，552B 骨干 + 196B Engram；-economy/-max 非官方型号（max 是推理档位）',
+        bench: { metric: 'DeepSWE v1.1', score: 74.2, unit: '%', source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash', checkedAt: '2026-11-30' },
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash'
     },
     'ds-v41f-1017': {
@@ -52,6 +53,7 @@ const ENTRIES = {
         released: '2026-10-17',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '1017 快照（项目开发能力增强），官方当前默认版',
+        bench: { metric: 'DeepSWE v1.1', score: 77.0, unit: '%', source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017', checkedAt: '2026-11-30' },
         source: 'https://api-docs.deepseek.com/zh-cn/news/news261017/'
     },
 
@@ -96,7 +98,7 @@ const ENTRIES = {
         released: '2026-08-26',
         precision: 'W8A8 混合（INT8/FP8/BF16）',
         note: '320B-A18B 原生多模态',
-        bench: { metric: 'AA 智能指数', score: 57, source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash', checkedAt: '2026-11-30' },
+        bench: { metric: 'DeepSWE v1.1', score: 63.4, unit: '%', source: 'https://huggingface.co/zai-org/GLM-5.3-Flash', checkedAt: '2026-11-30' },
         source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
     },
     'glm-53-flashx': {
@@ -162,6 +164,7 @@ const ENTRIES = {
         released: '2026-10-24',
         precision: 'MXFP4 权重 + MXFP8 激活（QAT）',
         note: 'MoE 2.8T-A104B，1M 上下文，896 专家激活 16；「-max」为推理档位',
+        bench: { metric: 'DeepSWE', score: 67.5, unit: '%', source: 'https://huggingface.co/moonshotai/Kimi-K3', checkedAt: '2026-11-30' },
         source: 'https://huggingface.co/moonshotai/Kimi-K3'
     },
     'kimi-k31': {
