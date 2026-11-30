@@ -35,9 +35,9 @@ const CHANNELS = {
         ]
     },
     'minimax-code': {
-        label: '套餐/聚合',
-        desc: 'MiniMax 编程套餐形态，但混卖 GLM/Kimi/Qwen/DeepSeek 多厂商模型，更像聚合转售',
-        relay: 'unknown',
+        label: '官方套餐',
+        desc: 'MiniMax 官方编程套餐（MiniMax Code 官方入口），架构师确认归属官方',
+        relay: 'official',
         issues: [
             'kimi-k2.5 官方已下线，该渠道仍在售',
             'kimi-k2.6 官方已停新用户，2026-12 底全面下线'

@@ -759,6 +759,119 @@ const ENTRIES = {
     }
 };
 
+// 厂牌归属表：条目键 → 模型厂商短名（「精度 / 时间」列点名用，如 DeepSeek官方 · FP4+FP8）
+const VENDORS = {
+    'ds-v4f': 'DeepSeek',
+    'ds-v4f-0731': 'DeepSeek',
+    'ds-v4p': 'DeepSeek',
+    'ds-v4p-0813': 'DeepSeek',
+    'ds-v41f': 'DeepSeek',
+    'ds-v41f-1017': 'DeepSeek',
+    'glm-47-flash': 'GLM',
+    'glm-5': 'GLM',
+    'glm-51': 'GLM',
+    'glm-52': 'GLM',
+    'glm-53': 'GLM',
+    'glm-53-flash': 'GLM',
+    'glm-53-flashx': 'GLM',
+    'glm-54': 'GLM',
+    'glm-x-preview': 'GLM',
+    'glm-5v': 'GLM',
+    'kimi-k25': 'Kimi',
+    'kimi-k26': 'Kimi',
+    'kimi-k27c': 'Kimi',
+    'kimi-k28p': 'Kimi',
+    'kimi-k3': 'Kimi',
+    'kimi-k31': 'Kimi',
+    'mm-m1': 'MiniMax',
+    'mm-m25': 'MiniMax',
+    'mm-m27': 'MiniMax',
+    'mm-m3': 'MiniMax',
+    'mm-m31f': 'MiniMax',
+    'mm-h3': 'MiniMax',
+    'mm-hailuo': 'MiniMax',
+    'mm-image': 'MiniMax',
+    'qw-35': 'Qwen',
+    'qw-36p': 'Qwen',
+    'qw-37': 'Qwen',
+    'qw-38-27b': 'Qwen',
+    'qw-38-max': 'Qwen',
+    'qw-38-flash': 'Qwen',
+    'qw-38-omni': 'Qwen',
+    'qw-38fn': 'Qwen',
+    'qw-4-max': 'Qwen',
+    'qw-image-edit': 'Qwen',
+    'cl-fable5': 'Claude',
+    'cl-fable51': 'Claude',
+    'cl-haiku55': 'Claude',
+    'cl-opus55': 'Claude',
+    'cl-sonnet55': 'Claude',
+    'cl-opus5': 'Claude',
+    'gpt-56': 'GPT',
+    'gpt-6': 'GPT',
+    'gpt-61': 'GPT',
+    'gpt-62': 'GPT',
+    'gpt-image-2': 'GPT',
+    'gpt-image-25': 'GPT',
+    'gm-25f': 'Gemini',
+    'gm-3f': 'Gemini',
+    'gm-3proimg': 'Gemini',
+    'gm-31fl': 'Gemini',
+    'gm-31pro': 'Gemini',
+    'gm-35f': 'Gemini',
+    'gm-4argon': 'Gemini',
+    'gm-4carbon': 'Gemini',
+    'gm-4hydrogen': 'Gemini',
+    'gm-nanobanana': 'Gemini',
+    'db-20': '豆包',
+    'db-21pro': '豆包',
+    'db-21turbo': '豆包',
+    'db-evolving': '豆包',
+    'db-code': '豆包',
+    'db-sr5': '豆包',
+    'db-sr55': '豆包',
+    'db-sa20': '豆包',
+    'db-sa25': '豆包',
+    'db-lite7b': '豆包',
+    'db-image': '豆包',
+    'ernie-51': '文心',
+    'ernie-45': '文心',
+    'hy3': '混元',
+    'hy4': '混元',
+    'hy-image': '混元',
+    'mimo-26': 'MiMo',
+    'longcat-20': 'LongCat',
+    'longcat-25': 'LongCat',
+    'lumen': 'Lumen',
+    'ling-31f': 'Ling',
+    'sn-68': 'SenseNova',
+    'sn-u15': 'SenseNova',
+    'spark-x26': '星火',
+    'step': 'Step',
+    'tianfu': '天府',
+    'openpangu-21': '盘古',
+    'raccoon-work': '小浣熊',
+    'nemotron-35': 'Nemotron',
+    'internvl-35': '书生',
+    'intern-s1': '书生',
+    'intern-s2': '书生',
+    'xiyan-sql': '熙玥',
+    'mistral-2407': 'Mistral',
+    'judger': 'Judger',
+    'nex-n25': 'Nex',
+    'speedai-s1': 'SpeedAI',
+    'xing-41': '星辰',
+    'antangelmed': 'AntAngelMed',
+    'dumate-image': 'DuMate',
+    'codar-c1': 'Codar',
+    'ea-29b': 'EA'
+};
+
+// 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）
+function withVendor(entry, key) {
+    return { ...entry, vendor: VENDORS[key] ?? '' };
+}
+
 // 精确匹配表：归一化后的完整 ID → 条目键（优先级高于前缀表）
 const EXACT_MAP = {
     // DeepSeek：API 名与变体别名
@@ -934,6 +1047,7 @@ function normalizeModelId(id) {
 
 /**
  * 按模型 ID 查知识库：精确别名优先，其次最长前缀；查不到返回 null（展示层显示「—」，不硬猜）。
+ * 返回条目带 vendor 厂牌归属（DeepSeek / GLM / Kimi…），供「精度 / 时间」列点名官方归属。
  */
 export function lookupModelMeta(id) {
     const normalized = normalizeModelId(id);
@@ -942,11 +1056,11 @@ export function lookupModelMeta(id) {
     }
     const exactKey = EXACT_MAP[normalized];
     if (exactKey) {
-        return ENTRIES[exactKey];
+        return withVendor(ENTRIES[exactKey], exactKey);
     }
     for (const [prefix, key] of PREFIX_RULES) {
         if (normalized.startsWith(prefix)) {
-            return ENTRIES[key];
+            return withVendor(ENTRIES[key], key);
         }
     }
     return null;

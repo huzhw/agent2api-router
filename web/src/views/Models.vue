@@ -152,8 +152,13 @@ const filteredProviders = computed(() => {
                 const verifiedLine = `验证 ${VERIFIED_AT} · 标记 ${MARKED_AT}`;
                 let precisionLine = '';
                 if (channel !== null && channel.relay === 'official') {
-                    // 官方转发渠道：实际精度就是官方口径（列里只留主干，全量口径在悬停）
-                    precisionLine = `官方转发 · ${shortPrecision(meta ? meta.precision : '口径未知')}`;
+                    // 官方转发渠道：实际精度就是模型官方口径，点名厂牌（DeepSeek官方 / GLM官方…）
+                    // 模型未收录时给不出归属与口径，如实写未验证
+                    if (meta && meta.vendor) {
+                        precisionLine = `${meta.vendor}官方 · ${shortPrecision(meta.precision)}`;
+                    } else {
+                        precisionLine = '精度未验证';
+                    }
                 } else {
                     precisionLine = '精度未验证';
                 }
@@ -193,7 +198,8 @@ function precisionTitle(provider, model) {
         lines.push('版本映射：知识库未收录该模型，官方口径未知');
     }
     if (channel !== null && channel.relay === 'official') {
-        lines.push(`精度判定：官方转发渠道，实际精度 = 官方口径（数据验证 ${VERIFIED_AT}）`);
+        const owner = meta && meta.vendor ? `${meta.vendor}官方` : '模型官方';
+        lines.push(`精度判定：${owner}口径（判定依据：${channel.label}；数据验证 ${VERIFIED_AT}）`);
     } else if (channel !== null) {
         lines.push(`精度判定：未验证（渠道形态：${channel.label}，官方口径仅供参考）`);
     } else {
@@ -324,7 +330,7 @@ function channelBadgeTitle(provider) {
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th title="中转实际精度判定 + 数据验证时间 / 路由标记时间；悬停看版本映射与官方口径参考">精度 / 时间</th>
+                                <th title="中转实际精度判定（模型官方口径或未验证）+ 数据验证时间 / 路由标记时间；悬停看版本映射与判定依据">精度 / 时间</th>
                                 <th>类型</th>
                                 <th>状态</th>
                                 <th>上下文窗口</th>
