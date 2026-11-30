@@ -3036,6 +3036,67 @@ tr:last-child td {
     color: #94a3b8;
 }
 
+/* 换号规则页五环导航 + 折叠明细 */
+.plan-sw-nav {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 12px 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #f8fafc;
+}
+
+.plan-sw-nav-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: #334155;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.plan-sw-nav-item:hover {
+    background: #eef2ff;
+    color: #4338ca;
+}
+
+.plan-sw-nav-no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #4f46e5;
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 700;
+}
+
+.plan-sw-more {
+    margin-top: 8px;
+}
+
+.plan-sw-more > summary {
+    cursor: pointer;
+    color: #4338ca;
+    font-size: 11px;
+    font-weight: 600;
+    user-select: none;
+}
+
+.plan-sw-more[open] > summary {
+    margin-bottom: 4px;
+}
+
 @media (max-width: 1180px) {
     .plan-rule-table col.c-provider {
         width: 160px;
