@@ -266,9 +266,9 @@ function limitMeta(account) {
     }
     if (account.limitedReason === 'cooldown') {
         return {
-            text: '冷却中',
+            text: '暂停中',
             cls: 'warn',
-            title: account.coolingUntil ? `冷却至 ${fmtFullTime(account.coolingUntil)}` : '上游 429 / 限流冷却中'
+            title: account.coolingUntil ? `暂停至 ${fmtFullTime(account.coolingUntil)}` : '上游 429 / 限流暂停中'
         };
     }
     if (account.limitedReason === 'gateway') {
@@ -499,7 +499,7 @@ function detailRows(account) {
         { label: '并发上限', value: account.maxConcurrent > 0 ? String(account.maxConcurrent) : '不限' },
         { label: '可用模型', value: modelText },
         { label: '有效期', value: account.expiresAt ? `${expiryText(account)}（${fmtFullTime(account.expiresAt)}）` : '—' },
-        { label: '冷却至', value: account.coolingUntil ? fmtFullTime(account.coolingUntil) : '—' },
+        { label: '暂停至', value: account.coolingUntil ? fmtFullTime(account.coolingUntil) : '—' },
         { label: '今日已签', value: account.checkedInToday ? `已签（${fmtFullTime(account.checkedInAt)}）` : '未签' },
         { label: '连续签到', value: account.streakDays > 0 ? `${account.streakDays} 天` : '—' },
         { label: '加入时间', value: fmtFullTime(account.addedAt) },
@@ -560,7 +560,7 @@ function detailRows(account) {
                     </div>
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    {{ summary.accounts }} 个账号 · {{ summary.channels }} 家 · 显示 {{ totalVisible }} 行
+                    {{ summary.accounts }} 个账号 · {{ summary.channels }} 个渠道 · 显示 {{ totalVisible }} 行
                 </span>
                 <button class="btn small" :disabled="filteredGroups.length === 0" @click="toggleAllGroups">
                     {{ allCollapsed ? '展开全部' : '折叠全部' }}
@@ -704,7 +704,7 @@ function detailRows(account) {
             </div>
 
             <div class="acct-footer">
-                    <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ filteredGroups.length }} 家</span>
+                    <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ filteredGroups.length }} 个渠道</span>
                     <span class="footer-note">只读快照 · 不参与转发决策</span>
                 </div>
         </section>

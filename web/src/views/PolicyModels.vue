@@ -1,0 +1,490 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import { NInput, NSelect } from 'naive-ui';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { ensureIcons } from '../icons.js';
+import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import {
+    fetchGroupPlan,
+    fetchModels,
+    fetchState,
+    fmtClock,
+    updatePoolModel
+} from '../api.js';
+
+/**
+ * 模型规格页：每个模型用哪条规格。
+ * 默认按能力自动选（5% 容差，和后端同口径）；人工选了规格就按人工的来。
+ * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
+ */
+const plan = ref({ pools: [], tiers: [] });
+const labels = ref({});
+const keyword = ref('');
+const filter = ref('all');
+const collapsed = ref({});
+const loadingPlan = ref(false);
+const acting = ref(false);
+const actionError = ref('');
+const showAdd = ref(false);
+const catalogProviders = ref([]);
+const addProvider = ref(null);
+const addModel = ref(null);
+
+const {
+    routing,
+    original,
+    loading,
+    saving,
+    error,
+    savedAt,
+    dirtyCount,
+    source,
+    db,
+    refresh,
+    reset,
+    save
+} = useRoutingConfig({
+    pick(current) {
+        return { modelTiers: cleanAssignments(current.modelTiers) };
+    },
+    diff(current, originalRouting) {
+        const left = cleanAssignments(current.modelTiers);
+        const right = cleanAssignments(originalRouting.modelTiers);
+        const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+        let count = 0;
+        for (const key of keys) {
+            if (Number(left[key] ?? 0) !== Number(right[key] ?? 0)) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+});
+
+/** 只保留 >0 的人工指定；0 等于「自动」。 */
+function cleanAssignments(input) {
+    const result = {};
+    for (const [key, value] of Object.entries(input ?? {})) {
+        const tierNo = Number(value);
+        if (Number.isInteger(tierNo) && tierNo > 0) {
+            result[key] = tierNo;
+        }
+    }
+    return result;
+}
+
+const tiers = computed(() => (Array.isArray(routing.value.tiers) ? routing.value.tiers : []));
+
+/** 模型清单（按渠道去重）：规格下拉框的数据源。 */
+const rows = computed(() => {
+    const map = new Map();
+    for (const pool of plan.value.pools ?? []) {
+        for (const member of pool.members ?? []) {
+            const key = `${member.provider}|${member.model}`;
+            if (!map.has(key)) {
+                map.set(key, {
+                    key,
+                    provider: member.provider,
+                    model: member.model,
+                    capabilities: member.capabilities ?? null,
+                    accounts: 0
+                });
+            }
+            map.get(key).accounts += (member.accounts ?? []).length;
+        }
+    }
+    return [...map.values()].sort((left, right) => (
+        left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
+    ));
+});
+
+function providerLabel(provider) {
+    return labels.value[provider] || provider || '—';
+}
+
+function fmtTokens(value) {
+    const num = Number(value);
+    if (!num) {
+        return '—';
+    }
+    if (num >= 1000000) {
+        return `${(num / 1000000).toFixed(2).replace(/\.?0+$/, '')}M`;
+    }
+    if (num >= 1000) {
+        return `${Math.round(num / 1000)}K`;
+    }
+    return String(num);
+}
+
+/** 自动选规格：按能力挑第一条够用的（5% 容差，和后端同口径）。 */
+function autoTierOf(capabilities) {
+    if (!capabilities) {
+        return 0;
+    }
+    let best = 0;
+    tiers.value.forEach((tier, index) => {
+        if (capabilities.maxInputTokens >= tier.context * 0.95
+            && capabilities.maxOutputTokens >= tier.output * 0.95) {
+            best = Math.max(best, index + 1);
+        }
+    });
+    return best;
+}
+
+/** 当前人工指定值；越界（规格表被删短）按自动显示。 */
+function tierValue(row) {
+    const tierNo = Number(routing.value.modelTiers?.[row.key] ?? 0);
+    if (!Number.isInteger(tierNo) || tierNo < 1 || tierNo > tiers.value.length) {
+        return 0;
+    }
+    return tierNo;
+}
+
+function setTier(row, value) {
+    const tierNo = Number(value);
+    if (!Number.isInteger(tierNo) || tierNo <= 0) {
+        if (routing.value.modelTiers) {
+            delete routing.value.modelTiers[row.key];
+        }
+        return;
+    }
+    if (!routing.value.modelTiers) {
+        routing.value.modelTiers = {};
+    }
+    routing.value.modelTiers[row.key] = tierNo;
+}
+
+/** 每行的下拉选项：「自动」= 按能力选第一条够用的规格；其余算人工指定。 */
+function tierOptionsFor(row) {
+    const auto = autoTierOf(row.capabilities);
+    const defaultOption = {
+        label: auto > 0 ? `自动（第${auto}条）` : '自动（没有够用的规格）',
+        value: 0
+    };
+    const rest = tiers.value.map((tier, index) => ({
+        label: `第${index + 1}条 · ${tier.label}`,
+        value: index + 1
+    }));
+    return [defaultOption, ...rest];
+}
+
+function isCustom(row) {
+    return tierValue(row) > 0;
+}
+
+/** 按家分组 + 搜索 + 筛选，组内按模型名排序。 */
+const groups = computed(() => {
+    const kw = keyword.value.trim().toLowerCase();
+    const map = new Map();
+    for (const row of rows.value) {
+        if (filter.value === 'custom' && !isCustom(row)) {
+            continue;
+        }
+        if (filter.value === 'default' && isCustom(row)) {
+            continue;
+        }
+        if (kw) {
+            const text = `${row.provider} ${providerLabel(row.provider)} ${row.model}`.toLowerCase();
+            if (!text.includes(kw)) {
+                continue;
+            }
+        }
+        if (!map.has(row.provider)) {
+            map.set(row.provider, {
+                id: row.provider,
+                label: providerLabel(row.provider),
+                rows: [],
+                customCount: 0
+            });
+        }
+        const group = map.get(row.provider);
+        group.rows.push(row);
+        if (isCustom(row)) {
+            group.customCount += 1;
+        }
+    }
+    return [...map.values()].sort((left, right) => left.label.localeCompare(right.label));
+});
+
+const shownRows = computed(() => groups.value.reduce((sum, group) => sum + group.rows.length, 0));
+const customRows = computed(() => rows.value.filter(isCustom).length);
+
+const stats = computed(() => ([
+    { label: '模型数量', value: rows.value.length, hint: '按「渠道 × 模型」去重' },
+    { label: '人工指定', value: customRows.value, hint: '其余按能力自动选' },
+    { label: '自动选择', value: rows.value.length - customRows.value, hint: '跟着规格表走' },
+    { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' }
+]));
+
+function toggleProvider(provider) {
+    collapsed.value[provider] = !collapsed.value[provider];
+}
+
+/** 从对账计划里读池组成员（不访问网关，用 router 本地快照）。 */
+async function pullPlan() {
+    loadingPlan.value = true;
+    try {
+        const payload = await fetchGroupPlan();
+        plan.value = {
+            pools: Array.isArray(payload.pools) ? payload.pools : [],
+            tiers: Array.isArray(payload.tiers) ? payload.tiers : []
+        };
+    } catch {
+        // 保留上次数据
+    } finally {
+        loadingPlan.value = false;
+    }
+}
+
+async function pullLabels() {
+    try {
+        const state = await fetchState();
+        const next = {};
+        for (const channel of state.channels || []) {
+            next[channel.id] = channel.label;
+        }
+        labels.value = next;
+    } catch {
+        // 读不到就先显示 id
+    }
+}
+
+/** 页面刷新：配置 + 对账计划 + 渠道名一起重读。 */
+async function pullAll() {
+    await Promise.all([refresh(), pullPlan(), pullLabels()]);
+}
+
+/** 加模型：展开表单并准备模型目录（只列启用的对话模型）。 */
+async function openAdd() {
+    showAdd.value = true;
+    actionError.value = '';
+    addProvider.value = null;
+    addModel.value = null;
+    if (catalogProviders.value.length === 0) {
+        try {
+            const payload = await fetchModels();
+            catalogProviders.value = (payload?.catalog?.providers ?? []).map(provider => ({
+                id: provider.id,
+                label: provider.label ?? provider.id,
+                models: (provider.models ?? []).filter(model => model.enabled !== false && model.kind !== 'image')
+            }));
+        } catch {
+            actionError.value = '模型目录读不到，稍后再试';
+        }
+    }
+}
+
+const providerOptions = computed(() => (
+    catalogProviders.value.map(provider => ({ label: provider.label, value: provider.id }))
+));
+
+const addModelOptions = computed(() => {
+    const provider = catalogProviders.value.find(item => item.id === addProvider.value);
+    return (provider?.models ?? []).map(model => ({ label: model.name || model.id, value: model.id }));
+});
+
+async function doAdd() {
+    if (!addProvider.value || !addModel.value) {
+        return;
+    }
+    acting.value = true;
+    actionError.value = '';
+    try {
+        await updatePoolModel({ provider: addProvider.value, model: addModel.value, action: 'add' });
+        showAdd.value = false;
+        addProvider.value = null;
+        addModel.value = null;
+        await pullAll();
+    } catch (e) {
+        actionError.value = e.message || String(e);
+    } finally {
+        acting.value = false;
+    }
+}
+
+async function doRemove(row) {
+    acting.value = true;
+    actionError.value = '';
+    try {
+        await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove' });
+        await pullAll();
+    } catch (e) {
+        actionError.value = e.message || String(e);
+    } finally {
+        acting.value = false;
+    }
+}
+
+onMounted(() => {
+    pullAll();
+    ensureIcons();
+});
+</script>
+
+<template>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <div class="acct-field">
+                    <span class="acct-field-label">搜索</span>
+                    <n-input
+                        v-model:value="keyword"
+                        size="small"
+                        clearable
+                        placeholder="渠道 / 模型…"
+                        class="acct-search"
+                    />
+                </div>
+                <div class="acct-field">
+                    <span class="acct-field-label">选择方式</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+                        <button class="seg-btn" :class="{ active: filter === 'default' }" @click="filter = 'default'">自动</button>
+                        <button class="seg-btn" :class="{ active: filter === 'custom' }" @click="filter = 'custom'">人工</button>
+                    </div>
+                </div>
+                <span class="muted-text acct-toolbar-note">显示 {{ shownRows }} / {{ rows.length }} 个模型</span>
+                <div class="acct-toolbar-actions">
+                    <span v-if="savedAt" class="refresh-note">已保存 · {{ fmtClock(savedAt) }}</span>
+                    <span class="refresh-note">配置版本 {{ db?.revision ?? '—' }}</span>
+                    <button class="btn small" :disabled="loadingPlan" @click="pullAll">刷新</button>
+                    <button class="btn small" @click="openAdd">加模型</button>
+                </div>
+            </div>
+
+            <div v-if="source === 'file'" class="plan-notice danger">
+                数据库不可用，当前使用本地文件配置；保存会失败，等数据库恢复后点「刷新」再改。
+            </div>
+            <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
+            <div v-if="actionError" class="plan-notice danger">操作失败：{{ actionError }}</div>
+
+            <div v-if="showAdd" class="plan-notice info">
+                <div class="cfg-add">
+                    <n-select
+                        v-model:value="addProvider"
+                        size="small"
+                        :options="providerOptions"
+                        filterable
+                        placeholder="选渠道"
+                        class="cfg-select"
+                    />
+                    <n-select
+                        v-model:value="addModel"
+                        size="small"
+                        :options="addModelOptions"
+                        filterable
+                        placeholder="选模型"
+                        class="cfg-select"
+                    />
+                    <button class="btn small" :disabled="acting || !addProvider || !addModel" @click="doAdd">添加并写网关</button>
+                    <button class="btn small" @click="showAdd = false">取消</button>
+                </div>
+                默认挂上这个渠道的全部可用账号；添加后会自动创建对应的单账号通道，马上就能被调度用上。
+            </div>
+
+            <div class="stat-grid stat-grid-4">
+                <div v-for="item in stats" :key="item.label" class="stat-card">
+                    <div class="stat-label">{{ item.label }}</div>
+                    <div class="stat-value">{{ item.value }}</div>
+                    <div class="stat-hint">{{ item.hint }}</div>
+                </div>
+            </div>
+
+            <div v-if="groups.length === 0" class="empty acct-empty">没有匹配的模型</div>
+
+            <div v-else class="acct-scroll">
+                <section v-for="group in groups" :key="group.id" class="channel-section">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <ProviderLogo :provider="group.id" :label="group.label" :size="24" :radius="6" />
+                            <div>
+                                <div class="channel-name">{{ group.label }}</div>
+                                <div class="channel-id">{{ group.id }}</div>
+                            </div>
+                        </div>
+                        <div class="channel-counts">
+                            <span class="chip status info"><i class="chip-dot"></i>{{ group.rows.length }} 个模型</span>
+                            <span v-if="group.customCount" class="chip status warn">
+                                <i class="chip-dot"></i>人工 {{ group.customCount }}
+                            </span>
+                            <button class="btn small" @click="toggleProvider(group.id)">
+                                {{ collapsed[group.id] ? '展开' : '折叠' }}
+                            </button>
+                        </div>
+                    </div>
+                    <table v-if="!collapsed[group.id]" class="plan-table plan-cfg-table mapping-table">
+                        <colgroup>
+                            <col class="c-model" />
+                            <col class="c-state" />
+                            <col class="c-assign" />
+                            <col class="c-ctx" />
+                            <col class="c-out" />
+                            <col class="c-acc" />
+                            <col class="c-op" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>模型</th>
+                                <th>选择方式</th>
+                                <th>用哪条规格</th>
+                                <th>上下文窗口</th>
+                                <th>最大输出 Token</th>
+                                <th>账号</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in group.rows" :key="row.key">
+                                <td>
+                                    <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                </td>
+                                <td>
+                                    <span class="chip status" :class="isCustom(row) ? 'warn' : 'muted'">
+                                        <i class="chip-dot"></i>{{ isCustom(row) ? '人工指定' : '自动' }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <n-select
+                                        :value="tierValue(row)"
+                                        size="small"
+                                        :options="tierOptionsFor(row)"
+                                        class="cfg-select"
+                                        @update:value="value => setTier(row, value)"
+                                    />
+                                </td>
+                                <td class="num" :title="String(row.capabilities?.maxInputTokens ?? '')">
+                                    {{ fmtTokens(row.capabilities?.maxInputTokens) }}
+                                </td>
+                                <td class="num" :title="String(row.capabilities?.maxOutputTokens ?? '')">
+                                    {{ fmtTokens(row.capabilities?.maxOutputTokens) }}
+                                </td>
+                                <td class="num">{{ row.accounts }}</td>
+                                <td>
+                                    <button class="btn small danger-text" :disabled="acting" title="从模型池里移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            </div>
+
+            <div class="save-bar">
+                <div class="save-bar-text">
+                    <span v-if="dirtyCount > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ dirtyCount }} 处修改</span>
+                    <span v-else class="muted-text">没有未保存的修改</span>
+                </div>
+                <div class="save-bar-actions">
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
+                    <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
+                        {{ saving ? '保存中…' : '保存' }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="acct-footer">
+                <span class="footer-note">保存后立即生效；「加模型 / 移出」会同步到网关</span>
+                <span class="footer-note">改错了点「刷新」能拿回当前保存的值</span>
+            </div>
+        </section>
+    </div>
+</template>

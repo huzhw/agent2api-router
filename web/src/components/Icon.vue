@@ -51,6 +51,37 @@ const ICONS = {
         '<path d="M7.2 7.2h4.2M7.2 16.8h4.2"/>',
         '<circle cx="16.1" cy="7.2" r="0.9" fill="currentColor" stroke="none"/>',
         '<circle cx="16.1" cy="16.8" r="0.9" fill="currentColor" stroke="none"/>'
+    ],
+    pulse: [
+        '<polyline points="3 12.4 7.4 12.4 9.6 6.8 13.2 17.4 15.4 12.4 21 12.4"/>'
+    ],
+    list: [
+        '<line x1="9.4" y1="6.4" x2="20.4" y2="6.4"/>',
+        '<line x1="9.4" y1="12" x2="20.4" y2="12"/>',
+        '<line x1="9.4" y1="17.6" x2="20.4" y2="17.6"/>',
+        '<circle cx="5" cy="6.4" r="0.9" fill="currentColor" stroke="none"/>',
+        '<circle cx="5" cy="12" r="0.9" fill="currentColor" stroke="none"/>',
+        '<circle cx="5" cy="17.6" r="0.9" fill="currentColor" stroke="none"/>'
+    ],
+    stack: [
+        '<rect x="4" y="3.6" width="16" height="5.2" rx="1.6"/>',
+        '<rect x="4" y="10.4" width="16" height="5.2" rx="1.6"/>',
+        '<rect x="4" y="17.2" width="16" height="3.2" rx="1.6"/>'
+    ],
+    server: [
+        '<rect x="3.4" y="4.2" width="17.2" height="6" rx="2"/>',
+        '<rect x="3.4" y="13.8" width="17.2" height="6" rx="2"/>',
+        '<path d="M7.2 7.2h2.4M7.2 16.8h2.4"/>',
+        '<circle cx="16.6" cy="7.2" r="0.9" fill="currentColor" stroke="none"/>',
+        '<circle cx="16.6" cy="16.8" r="0.9" fill="currentColor" stroke="none"/>'
+    ],
+    sliders: [
+        '<line x1="4" y1="6.4" x2="20" y2="6.4"/>',
+        '<line x1="4" y1="12" x2="20" y2="12"/>',
+        '<line x1="4" y1="17.6" x2="20" y2="17.6"/>',
+        '<circle cx="9" cy="6.4" r="2"/>',
+        '<circle cx="15.6" cy="12" r="2"/>',
+        '<circle cx="7.6" cy="17.6" r="2"/>'
     ]
 };
 

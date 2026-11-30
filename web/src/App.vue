@@ -2,17 +2,23 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
+import Overview from './views/Overview.vue';
+import Live from './views/Live.vue';
+import Requests from './views/Requests.vue';
 import Accounts from './views/Accounts.vue';
 import Models from './views/Models.vue';
-import Groups from './views/Groups.vue';
-import Live from './views/Live.vue';
+import PolicyParams from './views/PolicyParams.vue';
+import PolicyTiers from './views/PolicyTiers.vue';
+import PolicyModels from './views/PolicyModels.vue';
 import Rules from './views/Rules.vue';
-import Placeholder from './views/Placeholder.vue';
-import { fetchState, fmtClock } from './api.js';
+import Groups from './views/Groups.vue';
+import Pools from './views/Pools.vue';
+import Settings from './views/Settings.vue';
+import { fetchConfig, fetchState, fmtClock } from './api.js';
 
 /**
- * 应用外壳：侧栏导航 + 顶栏（网关状态胶囊）+ 内容区。
- * 各页面自己管理数据刷新（间隔写在页面上）；外壳只每 30 秒轻量刷新网关状态胶囊。
+ * 应用外壳：侧栏导航（日常 / 配置 / 维护三组）+ 顶栏（网关与配置源状态）+ 内容区。
+ * 各页面自己管理数据刷新；外壳每 30 秒刷新一次网关状态和配置来源。
  */
 
 const themeOverrides = {
@@ -24,40 +30,78 @@ const themeOverrides = {
     }
 };
 
-const navItems = [
-    { id: 'live', label: '现在状态', icon: 'overview' },
-    { id: 'rules', label: '调度规则', icon: 'flow' },
-    { id: 'accounts', label: '账号', icon: 'channels' },
-    { id: 'models', label: '模型目录', icon: 'models' },
-    { id: 'groups', label: '对账明细', icon: 'groups' },
-    { id: 'policy', label: '策略配置', icon: 'policy', pending: true },
-    { id: 'settings', label: '设置', icon: 'settings', pending: true }
+/** 菜单三组：日常看状态、配置改策略、维护查对账。 */
+const NAV_GROUPS = [
+    {
+        title: '日常',
+        items: [
+            { id: 'overview', label: '总览', icon: 'overview' },
+            { id: 'live', label: '现在状态', icon: 'pulse' },
+            { id: 'requests', label: '请求流水', icon: 'list' },
+            { id: 'accounts', label: '账号', icon: 'channels' },
+            { id: 'models', label: '模型目录', icon: 'models' }
+        ]
+    },
+    {
+        title: '配置',
+        items: [
+            { id: 'params', label: '调度参数', icon: 'sliders' },
+            { id: 'tiers', label: '请求规格', icon: 'stack' },
+            { id: 'mapping', label: '模型规格', icon: 'policy' },
+            { id: 'rules', label: '调度规则', icon: 'flow' }
+        ]
+    },
+    {
+        title: '维护',
+        items: [
+            { id: 'groups', label: '账号通道核对', icon: 'groups' },
+            { id: 'pools', label: '模型池名单', icon: 'server' },
+            { id: 'settings', label: '服务设置', icon: 'settings' }
+        ]
+    }
 ];
 
-const VIEW_META = {
-    live: { title: '现在状态', subtitle: '谁在干活 · 哪些号在歇着 · 最近请求', placeholder: '' },
-    rules: { title: '调度规则', subtitle: '先选家 → 选号 → 定档 → 挑模型', placeholder: '' },
-    accounts: { title: '账号', subtitle: '按提供商分组的账号明细（只读快照）', placeholder: '' },
-    models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态', placeholder: '' },
-    groups: { title: '对账明细', subtitle: '单号组对账与池组名单（开发用，平时不用看）', placeholder: '' },
-    policy: {
-        title: '策略配置',
-        subtitle: '并发、冷却与档位参数',
-        placeholder: '并发、冷却与档位参数将在后续版本开放，在这里配置。'
-    },
-    settings: {
-        title: '设置',
-        subtitle: '服务配置',
-        placeholder: '端口、同步频率、网关地址等配置项将在后续版本开放。'
-    }
+const VIEWS = {
+    overview: Overview,
+    live: Live,
+    requests: Requests,
+    accounts: Accounts,
+    models: Models,
+    params: PolicyParams,
+    tiers: PolicyTiers,
+    mapping: PolicyModels,
+    rules: Rules,
+    groups: Groups,
+    pools: Pools,
+    settings: Settings
 };
 
-const activeView = ref('live');
+const VIEW_META = {
+    overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
+    live: { title: '现在状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
+    requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 花了多少 token' },
+    accounts: { title: '账号', subtitle: '按提供商分组的账号明细（只读快照）' },
+    models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
+    params: { title: '调度参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
+    tiers: { title: '请求规格', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
+    mapping: { title: '模型规格', subtitle: '每个模型用哪条规格 · 默认按能力自动选' },
+    rules: { title: '调度规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
+    groups: { title: '账号通道核对', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
+    pools: { title: '模型池名单', subtitle: '各模型池的成员与可选账号' },
+    settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
+};
+
+const activeView = ref('overview');
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
+const configSource = ref('mysql');
 let timer = null;
 
-async function loadGateway() {
+/**
+ * 外壳状态：网关可达性 + 配置来源。
+ * 两个请求互不牵连，配置接口失败时保留上一次的来源显示。
+ */
+async function loadShell() {
     try {
         const state = await fetchState();
         gateway.value = state.gateway;
@@ -65,11 +109,17 @@ async function loadGateway() {
     } catch (error) {
         gateway.value = { ok: false, baseUrl: gateway.value.baseUrl, lastError: error.message };
     }
+    try {
+        const config = await fetchConfig();
+        configSource.value = config.source === 'mysql' ? 'mysql' : 'file';
+    } catch {
+        // 接口失败不覆盖上次来源
+    }
 }
 
 onMounted(() => {
-    loadGateway();
-    timer = setInterval(loadGateway, 30000);
+    loadShell();
+    timer = setInterval(loadShell, 30000);
 });
 
 onBeforeUnmount(() => {
@@ -78,7 +128,7 @@ onBeforeUnmount(() => {
     }
 });
 
-const viewMeta = computed(() => VIEW_META[activeView.value] ?? VIEW_META.models);
+const viewMeta = computed(() => VIEW_META[activeView.value] ?? VIEW_META.overview);
 
 const statusPillText = computed(() => {
     if (!gateway.value.ok) {
@@ -88,6 +138,7 @@ const statusPillText = computed(() => {
 });
 
 const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
+const configSourceText = computed(() => (configSource.value === 'mysql' ? '配置：数据库' : '配置：本地文件'));
 </script>
 
 <template>
@@ -99,37 +150,27 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                     <div class="brand-mark">A2</div>
                     <div class="brand-text">
                         <strong>Agent2API</strong>
-                        <small>Router · 第二层骨架</small>
+                        <small>Router · 单账号路由</small>
                     </div>
                 </div>
                 <nav class="nav">
-                    <div class="nav-section">日常</div>
-                    <button
-                        v-for="item in navItems.slice(0, 4)"
-                        :key="item.id"
-                        class="nav-item"
-                        :class="{ active: activeView === item.id }"
-                        @click="activeView = item.id"
-                    >
-                        <Icon :name="item.icon" />
-                        <span class="nav-label">{{ item.label }}</span>
-                    </button>
-                    <div class="nav-section">开发</div>
-                    <button
-                        v-for="item in navItems.slice(4)"
-                        :key="item.id"
-                        class="nav-item"
-                        :class="{ active: activeView === item.id }"
-                        @click="activeView = item.id"
-                    >
-                        <Icon :name="item.icon" />
-                        <span class="nav-label">{{ item.label }}</span>
-                        <span v-if="item.pending" class="nav-badge">待接入</span>
-                    </button>
+                    <template v-for="group in NAV_GROUPS" :key="group.title">
+                        <div class="nav-section">{{ group.title }}</div>
+                        <button
+                            v-for="item in group.items"
+                            :key="item.id"
+                            class="nav-item"
+                            :class="{ active: activeView === item.id }"
+                            @click="activeView = item.id"
+                        >
+                            <Icon :name="item.icon" />
+                            <span class="nav-label">{{ item.label }}</span>
+                        </button>
+                    </template>
                 </nav>
                 <div class="sidebar-foot">
                     <div>{{ gateway.baseUrl || '网关地址未配置' }}</div>
-                    <div>v0.1.0 · 只读对账</div>
+                    <div>v0.2.0 · 配置入库</div>
                 </div>
             </aside>
             <main class="main">
@@ -139,22 +180,17 @@ const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
                         <p class="sub">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
+                        <div class="status-pill" :class="{ bad: configSource !== 'mysql' }">
+                            <span :class="configSource === 'mysql' ? 'dot ok' : 'dot err'"></span>
+                            <span>{{ configSourceText }}</span>
+                        </div>
                         <div class="status-pill" :class="{ bad: !gateway.ok }">
                             <span :class="syncDotClass"></span>
                             <span>{{ statusPillText }}</span>
                         </div>
                     </div>
                 </header>
-                <Live v-if="activeView === 'live'" />
-                <Rules v-else-if="activeView === 'rules'" />
-                <Accounts v-else-if="activeView === 'accounts'" />
-                <Models v-else-if="activeView === 'models'" />
-                <Groups v-else-if="activeView === 'groups'" />
-                <Placeholder
-                    v-else
-                    :title="viewMeta.title"
-                    :hint="viewMeta.placeholder"
-                />
+                <component :is="VIEWS[activeView]" />
             </main>
         </div>
     </n-config-provider>

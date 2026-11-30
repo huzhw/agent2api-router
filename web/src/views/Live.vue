@@ -2,16 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchRequests, fetchState, fetchStatus, fmtClock } from '../api.js';
+import { fetchState, fetchStatus, fmtClock } from '../api.js';
 
 /**
- * 现在状态页（大白话）：谁在干活 · 哪些号在歇着 · 最近请求。
- * 5 秒自动刷新；数据来自后台运行时状态和请求流水，只读。
+ * 现在状态页（大白话）：谁在干活 · 哪些号在歇着。
+ * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「请求流水」页。
  */
 const REFRESH_MS = 5000;
 
 const channels = ref([]);
-const requests = ref([]);
 const labels = ref({});
 const updatedAt = ref(0);
 const loading = ref(false);
@@ -20,9 +19,8 @@ let timer = null;
 async function pull() {
     loading.value = true;
     try {
-        const [status, flow] = await Promise.all([fetchStatus(), fetchRequests(30)]);
+        const status = await fetchStatus();
         channels.value = Array.isArray(status.channels) ? status.channels : [];
-        requests.value = Array.isArray(flow.requests) ? flow.requests : [];
         updatedAt.value = Date.now();
     } catch {
         // 失败保留上次数据
@@ -69,36 +67,6 @@ function shortId(accountId) {
     return hash.slice(0, 8) || '—';
 }
 
-function fmtTime(ts) {
-    if (!ts) {
-        return '—';
-    }
-    return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
-}
-
-function outcome(request) {
-    if (request.status >= 200 && request.status < 300) {
-        return '成功';
-    }
-    if (request.status === 429) {
-        return '太忙了';
-    }
-    if (request.status === 403) {
-        return '号被拒';
-    }
-    if (request.status > 0) {
-        return `出错 ${request.status}`;
-    }
-    return request.error ? '失败' : '—';
-}
-
-function outcomeClass(request) {
-    if (request.status >= 200 && request.status < 300) {
-        return 'ok';
-    }
-    return 'danger';
-}
-
 /** 只显示「有动静」的渠道：有活跃号 / 在干 / 换号锁 / 冷却。 */
 const busyChannels = computed(() => (
     (channels.value || []).filter(channel => (
@@ -106,6 +74,21 @@ const busyChannels = computed(() => (
         || channel.switchLocked || channel.channelCooling || (channel.cooldowns?.length > 0)
     ))
 ));
+
+/** 顶部读数：在干活的家数、在飞总件数、换号锁、冷却中的号。 */
+const stats = computed(() => {
+    let inFlight = 0;
+    let locked = 0;
+    let cooling = 0;
+    for (const channel of busyChannels.value) {
+        inFlight += Number(channel.inFlight) || 0;
+        if (channel.switchLocked) {
+            locked += 1;
+        }
+        cooling += channel.cooldowns?.length ?? 0;
+    }
+    return { channels: busyChannels.value.length, inFlight, locked, cooling };
+});
 
 function coolingText(channel) {
     const count = channel.cooldowns?.length ?? 0;
@@ -128,7 +111,7 @@ function coolingTitle(channel) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    每个家同时只用一个号、最多干 2 件事；号出错会歇一会儿再上岗
+                    每个渠道同时只用一个账号、最多处理 2 个请求；账号出错会暂停一会儿再恢复
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -136,8 +119,31 @@ function coolingTitle(channel) {
                 </div>
             </div>
 
+            <div class="stat-grid stat-grid-4">
+                <div class="stat-card">
+                    <div class="stat-label">活跃渠道</div>
+                    <div class="stat-value">{{ stats.channels }}</div>
+                    <div class="stat-hint">有正在使用的账号或请求</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">进行中的请求</div>
+                    <div class="stat-value">{{ stats.inFlight }}</div>
+                    <div class="stat-hint">全部渠道合计</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">换账号后锁定</div>
+                    <div class="stat-value">{{ stats.locked }}</div>
+                    <div class="stat-hint">刚换过账号的渠道</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">暂停中的账号</div>
+                    <div class="stat-value">{{ stats.cooling }}</div>
+                    <div class="stat-hint">被限流或拒绝后暂停</div>
+                </div>
+            </div>
+
             <div v-if="busyChannels.length === 0" class="empty acct-empty">
-                还没有请求进来。等 DSH / ZCode 开始用这个后台，这里就会显示谁在干活。
+                还没有请求进来。等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。
             </div>
 
             <div v-else class="acct-scroll">
@@ -146,12 +152,12 @@ function coolingTitle(channel) {
                         <div class="channel-head-left">
                             <div class="plan-pool-badge">干</div>
                             <div>
-                                <div class="channel-name">谁在干活</div>
-                                <div class="channel-id">一家一个号 · 一家最多同时干 2 件</div>
+                                <div class="channel-name">活跃渠道</div>
+                                <div class="channel-id">一个渠道一个账号 · 一个渠道最多同时处理 2 个请求</div>
                             </div>
                         </div>
                         <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ busyChannels.length }} 家</span>
+                            <span class="chip status info"><i class="chip-dot"></i>{{ busyChannels.length }} 个渠道</span>
                         </div>
                     </div>
                     <table class="plan-table plan-live-table">
@@ -164,11 +170,11 @@ function coolingTitle(channel) {
                         </colgroup>
                         <thead>
                             <tr>
-                                <th>家</th>
-                                <th>正在用的号</th>
-                                <th>正在干</th>
-                                <th>换号锁</th>
-                                <th>歇着的号</th>
+                                <th>渠道</th>
+                                <th>当前账号</th>
+                                <th>进行中</th>
+                                <th>换账号后锁定</th>
+                                <th>暂停中的账号</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -188,7 +194,7 @@ function coolingTitle(channel) {
                                     </span>
                                 </td>
                                 <td>
-                                    <span v-if="channel.switchLocked" class="chip status warn" title="刚换过号，短时间内不会再换">
+                                    <span v-if="channel.switchLocked" class="chip status warn" title="刚换过账号，短时间内不会再换">
                                         <i class="chip-dot"></i>{{ fmtClock(channel.switchLockUntil) }} 前解
                                     </span>
                                     <span v-else class="muted-text">—</span>
@@ -205,68 +211,9 @@ function coolingTitle(channel) {
                 </section>
             </div>
 
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">流</div>
-                        <div>
-                            <div class="channel-name">最近的请求</div>
-                            <div class="channel-id">谁接的活 · 成没成功 · 花了多少 token</div>
-                        </div>
-                    </div>
-                    <div class="channel-counts">
-                        <span class="chip status info"><i class="chip-dot"></i>{{ requests.length }} 条</span>
-                    </div>
-                </div>
-                <table class="plan-table plan-live-table">
-                    <colgroup>
-                        <col class="c-time" />
-                        <col class="c-provider" />
-                        <col class="c-model" />
-                        <col class="c-result" />
-                        <col class="c-cost" />
-                        <col class="c-tokens" />
-                        <col class="c-memo" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>时间</th>
-                            <th>家</th>
-                            <th>模型</th>
-                            <th>结果</th>
-                            <th>耗时</th>
-                            <th>Token</th>
-                            <th>备注</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-if="requests.length === 0">
-                            <td colspan="7" class="muted-text">还没有请求</td>
-                        </tr>
-                        <tr v-for="(request, index) in requests" :key="request.ts + '-' + index">
-                            <td class="num">{{ fmtTime(request.ts) }}</td>
-                            <td>
-                                <span class="account-name">{{ providerLabel(request.provider) }}</span>
-                                <span class="account-sub">{{ request.upstreamModel }}</span>
-                            </td>                            <td class="plan-mono" :title="request.poolModel">{{ request.poolModel }}</td>
-                            <td>
-                                <span class="chip status" :class="outcomeClass(request)">
-                                    <i class="chip-dot"></i>{{ outcome(request) }}
-                                </span>
-                            </td>
-                            <td class="num">{{ request.durationMs != null ? `${request.durationMs}ms` : '—' }}</td>
-                            <td class="num">{{ request.totalTokens != null ? request.totalTokens : '—' }}</td>
-                            <td :title="request.error || ''">
-                                <span class="plan-clip">{{ request.error || '—' }}</span>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </section>
-
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 5 秒自动刷新</span>
-                <span class="footer-note">想调规则或数字，去 Agent2API 网关</span>
+                <span class="footer-note">请求明细去「请求流水」页看</span>
             </div>
         </section>
     </div>

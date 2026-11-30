@@ -108,8 +108,8 @@ const statCards = computed(() => {
     const s = summary.value;
     return [
         { key: 'accounts', label: '账号总数', value: s.accounts, hint: `启用 ${s.enabledState} · 禁用 ${s.disabledState}`, icon: 'channels', tone: 'indigo' },
-        { key: 'ok', label: '可用', value: s.ok, hint: '无冷却、无重登、未到期', icon: 'overview', tone: 'green' },
-        { key: 'limited', label: '受限 / 冷却', value: s.limited, hint: '余额不足或冷却中', icon: 'policy', tone: 'amber' },
+        { key: 'ok', label: '可用', value: s.ok, hint: '无暂停、无重登、未到期', icon: 'overview', tone: 'green' },
+        { key: 'limited', label: '受限 / 暂停', value: s.limited, hint: '余额不足或正在暂停', icon: 'policy', tone: 'amber' },
         { key: 'risk', label: '重登 / 到期 / 停用', value: s.relogin + s.expired + s.disabled, hint: `重登 ${s.relogin} · 到期 ${s.expired} · 停用 ${s.disabled}`, icon: 'flow', tone: 'slate' }
     ];
 });
@@ -189,7 +189,7 @@ const statCards = computed(() => {
                                 <ProviderLogo :provider="channel.id" :label="channel.label" :size="28" :radius="8" />
                                 <div>
                                     <div class="channel-name">{{ channel.label }}</div>
-                                    <div class="channel-id">{{ channel.id }} · {{ channel.counts.total }} 个号</div>
+                                    <div class="channel-id">{{ channel.id }} · {{ channel.counts.total }} 个账号</div>
                                 </div>
                             </div>
                         </div>

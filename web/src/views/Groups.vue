@@ -6,8 +6,8 @@ import { ensureIcons } from '../icons.js';
 import { fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
 
 /**
- * 路由组对账明细（开发用，平时不用看）：
- * 单号组对账计划 + 网关池组名单 + 失效引用。调度规则的大白话版在「调度规则」页。
+ * 账号通道对账明细（开发用，平时不用看）：
+ * 单号组对账计划 + 失效引用。池组名单在「池组名单」页，调度规则的大白话版在「选路规则」页。
  */
 const REFRESH_MS = 60 * 1000;
 
@@ -31,7 +31,7 @@ const plan = ref({ ...EMPTY_PLAN });
 const labels = ref({});
 const providerOrder = ref({});
 const keyword = ref('');
-const view = ref('groups');
+const tab = ref('groups');
 const status = ref('all');
 const loading = ref(false);
 const error = ref('');
@@ -253,16 +253,6 @@ const shownGroups = computed(() => (
     groupsByProvider.value.reduce((sum, provider) => sum + provider.groups.length, 0)
 ));
 
-const filteredPools = computed(() => {
-    const kw = keyword.value.trim().toLowerCase();
-    if (!kw) {
-        return plan.value.pools;
-    }
-    return plan.value.pools.filter(pool => (
-        `${pool.id} ${pool.name} ${pool.model}`.toLowerCase().includes(kw)
-    ));
-});
-
 /**
  * 失效引用按账号归并：一个号一条，带上涉及模型、所在池与引用次数。
  */
@@ -310,31 +300,21 @@ const filteredStale = computed(() => {
 });
 
 const toolbarNote = computed(() => {
-    if (view.value === 'pools') {
-        return `${filteredPools.value.length} / ${plan.value.pools.length} 个池组`;
-    }
-    if (view.value === 'stale') {
+    if (tab.value === 'stale') {
         return `${filteredStale.value.length} / ${staleAccounts.value.length} 个失效账号`;
     }
-    return `显示 ${shownGroups.value} / ${plan.value.desired} 个单号组`;
+    return `显示 ${shownGroups.value} / ${plan.value.desired} 个账号通道`;
 });
 
 const footerNote = computed(() => {
-    if (view.value === 'pools') {
-        const accounts = plan.value.pools.reduce((sum, pool) => sum + (pool.accountCount || 0), 0);
-        return `池组 ${plan.value.pools.length} 个 · 账号候选 ${accounts} 条`;
-    }
-    if (view.value === 'stale') {
+    if (tab.value === 'stale') {
         return `${staleAccounts.value.length} 个失效账号 · ${plan.value.skipped.length} 条引用`;
     }
     return `目标 ${plan.value.desired} 个 · 待建 ${statusCounts.value.create} · 待改 ${statusCounts.value.update} · 已存在 ${statusCounts.value.exists}`;
 });
 
 const searchPlaceholder = computed(() => {
-    if (view.value === 'pools') {
-        return '池组 / 模型 / 渠道…';
-    }
-    if (view.value === 'stale') {
+    if (tab.value === 'stale') {
         return '渠道 / 账号 / 模型…';
     }
     return '组 id / 对外 model / 渠道 / 模型 / 账号…';
@@ -379,27 +359,26 @@ const detailJson = computed(() => (
                 <div class="acct-field">
                     <span class="acct-field-label">视图</span>
                     <div class="seg">
-                        <button class="seg-btn" :class="{ active: view === 'groups' }" @click="view = 'groups'">单号组</button>
-                        <button class="seg-btn" :class="{ active: view === 'pools' }" @click="view = 'pools'">池组</button>
-                        <button class="seg-btn" :class="{ active: view === 'stale' }" @click="view = 'stale'">失效引用</button>
+                        <button class="seg-btn" :class="{ active: tab === 'groups' }" @click="tab = 'groups'">账号通道</button>
+                        <button class="seg-btn" :class="{ active: tab === 'stale' }" @click="tab = 'stale'">失效账号引用</button>
                     </div>
                 </div>
                 <span class="muted-text acct-toolbar-note">{{ toolbarNote }}</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
-                    <button class="btn small" :disabled="loading" title="重读 router 本地计划，不访问网关" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉池组，再重读计划" @click="syncNow">同步</button>
+                    <button class="btn small" :disabled="loading" title="重读本地核对结果，不访问网关" @click="refreshLocal">刷新</button>
+                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池，再重读核对结果" @click="syncNow">同步</button>
                 </div>
             </div>
 
             <div class="plan-summary">
                 <div class="plan-stat">
                     <b>{{ plan.desired }}</b>
-                    <span>目标单号组</span>
+                    <span>目标账号通道</span>
                 </div>
                 <div class="plan-stat muted">
                     <b>{{ plan.existingAcct }}</b>
-                    <span>现有单号组</span>
+                    <span>现有账号通道</span>
                 </div>
                 <div class="plan-stat warn">
                     <b>{{ statusCounts.create }}</b>
@@ -415,26 +394,30 @@ const detailJson = computed(() => (
                 </div>
                 <div class="plan-stat muted">
                     <b>{{ plan.extras.length }}</b>
-                    <span>多出单号组</span>
+                    <span>多余账号通道</span>
                 </div>
                 <div class="plan-stat danger">
                     <b>{{ plan.skipped.length }}</b>
-                    <span>失效引用</span>
+                    <span>失效账号引用</span>
                 </div>
                 <div class="plan-stat">
                     <b>{{ plan.conflicts.length }}</b>
                     <span>冲突</span>
                 </div>
-                <span class="plan-readonly">只读计划 · 未写网关</span>
+                <span class="plan-readonly">只读核对结果 · 未写网关</span>
             </div>
 
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
 
-            <div v-if="!plan.at && loading" class="empty acct-empty">正在读取对账计划…</div>
+            <div class="plan-notice info">
+                账号通道 = 只含一个账号的通道，用来把请求锁定到具体账号；模型池 = 客户端直接使用的模型入口。
+            </div>
+
+            <div v-if="!plan.at && loading" class="empty acct-empty">正在读取核对结果…</div>
 
             <template v-else>
-                <div v-if="view === 'groups'">
-                    <div v-if="groupsByProvider.length === 0" class="empty acct-empty">没有匹配的单号组</div>
+                <div v-if="tab === 'groups'">
+                    <div v-if="groupsByProvider.length === 0" class="empty acct-empty">没有匹配的账号通道</div>
                     <div v-else class="acct-scroll">
                         <section
                             v-for="provider in groupsByProvider"
@@ -475,7 +458,7 @@ const detailJson = computed(() => (
                                         <th>状态</th>
                                         <th>模型</th>
                                         <th>账号</th>
-                                        <th>单号组（组 id / 对外 model）</th>
+                                        <th>账号通道（组 id / 对外模型名）</th>
                                         <th>池</th>
                                         <th></th>
                                     </tr>
@@ -512,67 +495,10 @@ const detailJson = computed(() => (
                     </div>
                 </div>
 
-                <div v-else-if="view === 'pools'">
-                    <div v-if="filteredPools.length === 0" class="empty acct-empty">没有匹配的池组</div>
-                    <div v-else class="acct-scroll">
-                        <section v-for="pool in filteredPools" :key="pool.id" class="channel-section">
-                            <div class="channel-section-head">
-                                <div class="channel-head-left">
-                                    <div class="plan-pool-badge">池</div>
-                                    <div>
-                                        <div class="channel-name">{{ pool.name || pool.id }}</div>
-                                        <div class="channel-id">{{ pool.id }} · {{ pool.model }}</div>
-                                    </div>
-                                </div>
-                                <div class="channel-counts">
-                                    <span class="chip status info"><i class="chip-dot"></i>成员 {{ pool.memberCount }}</span>
-                                    <span class="chip status info"><i class="chip-dot"></i>账号候选 {{ pool.accountCount }}</span>
-                                    <span class="chip status muted"><i class="chip-dot"></i>{{ pool.strategy }} · {{ pool.sticky }}</span>
-                                </div>
-                            </div>
-                            <table class="plan-table plan-pool-table">
-                                <colgroup>
-                                    <col class="c-provider" />
-                                    <col class="c-model" />
-                                    <col class="c-count" />
-                                    <col class="c-accounts" />
-                                </colgroup>
-                                <thead>
-                                    <tr>
-                                        <th>渠道</th>
-                                        <th>模型</th>
-                                        <th>账号候选</th>
-                                        <th>账号（短 id）</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr v-for="member in pool.members" :key="member.id">
-                                        <td>
-                                            <span class="account-name">{{ providerLabel(member.provider) }}</span>
-                                            <span class="account-sub">{{ member.provider }}</span>
-                                        </td>
-                                        <td>
-                                            <span class="account-name plan-model" :title="member.model">{{ member.model }}</span>
-                                            <span class="account-sub">{{ member.id }}</span>
-                                        </td>
-                                        <td class="num">{{ member.accounts.length }}</td>
-                                        <td>
-                                            <span class="plan-accounts" :title="member.accounts.join('、')">
-                                                {{ member.accounts.slice(0, 4).map(accountShort).join('、') }}
-                                                <template v-if="member.accounts.length > 4"> +{{ member.accounts.length - 4 }}</template>
-                                            </span>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </section>
-                    </div>
-                </div>
-
                 <div v-else>
                     <div class="plan-notice">
                         <b>{{ staleAccounts.length }} 个号已不在账号表</b>，还挂在 {{ plan.skipped.length }} 条池成员引用里；
-                        router 对账时跳过，建议到 Agent2API 池组里摘掉。
+                        router 检查时跳过，建议到 Agent2API 模型池里摘掉。
                     </div>
                     <div v-if="filteredStale.length === 0" class="empty acct-empty">没有失效引用</div>
                     <div v-else class="acct-scroll">

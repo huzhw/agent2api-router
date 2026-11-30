@@ -804,6 +804,91 @@ tr:last-child td {
     color: #16a34a;
 }
 
+/* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ── */
+.models-table {
+    width: 100%;
+    min-width: 1240px;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.models-table col.c-model {
+    width: 600px;
+}
+
+.models-table col.c-kind {
+    width: 60px;
+}
+
+.models-table col.c-status {
+    width: 70px;
+}
+
+.models-table col.c-context {
+    width: 100px;
+}
+
+.models-table col.c-output {
+    width: 110px;
+}
+
+.models-table col.c-cost {
+    width: 160px;
+}
+
+.models-table col.c-level {
+    width: 100px;
+}
+
+/* 最后一列吃掉剩余宽度：前面的数据列定宽，避免模型列把差距撑在中间 */
+.models-table col.c-caps {
+    width: auto;
+}
+
+/* 模型列：名字 + id 同行，长了各自省略（原生 title 看全名） */
+.model-cell {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.model-cell .model-name,
+.model-cell .model-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.model-cell .model-name {
+    flex: 0 1 auto;
+}
+
+.model-cell .model-id {
+    flex: 1 1 auto;
+    margin-left: 0;
+}
+
+/* 成本列：第一行输入 / 输出单价，第二行计价来源，悬停看完整明细 */
+.cost-cell {
+    font-variant-numeric: tabular-nums;
+}
+
+.cost-text {
+    display: block;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.cost-source {
+    display: block;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.35;
+    white-space: nowrap;
+}
+
 .row-disabled td {
     color: #9aa3b5;
 }
@@ -2096,4 +2181,394 @@ tr:last-child td {
 
 .plan-live-table col.c-memo {
     width: auto;
+}
+
+/* 策略配置页 */
+.plan-cfg-table td {
+    padding: 5px 8px;
+    vertical-align: middle;
+}
+
+.plan-cfg-table col.c-label {
+    width: 240px;
+}
+
+.plan-cfg-table col.c-input {
+    width: 180px;
+}
+
+.plan-cfg-table col.c-hint {
+    width: auto;
+}
+
+.plan-cfg-table col.c-tlabel {
+    width: 170px;
+}
+
+.plan-cfg-table col.c-ctx {
+    width: 190px;
+}
+
+.plan-cfg-table col.c-out {
+    width: 210px;
+}
+
+.plan-cfg-table col.c-enter {
+    width: auto;
+}
+
+.plan-cfg-table col.c-op {
+    width: 64px;
+}
+
+.plan-cfg-table col.c-models {
+    width: auto;
+}
+
+.plan-cfg-table col.c-ch {
+    width: 220px;
+}
+
+.plan-cfg-table col.c-model {
+    width: auto;
+}
+
+.plan-cfg-table col.c-assign {
+    width: 300px;
+}
+
+.plan-cfg-table col.c-state {
+    width: 100px;
+}
+
+.cfg-select {
+    width: 100%;
+}
+
+.cfg-add {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.cfg-add .cfg-select {
+    width: 240px;
+}
+
+.cfg-num {
+    width: 150px;
+}
+
+.cfg-hint {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+/* ── 读数卡：每页顶部四块汇总 ─────────────────────────── */
+.stat-grid {
+    display: grid;
+    gap: 10px;
+    padding: 12px 12px 0;
+}
+
+.stat-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.stat-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.stat-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    box-shadow: var(--shadow);
+    min-width: 0;
+}
+
+.stat-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.stat-value {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.25;
+    margin-top: 2px;
+    letter-spacing: -0.3px;
+    font-variant-numeric: tabular-nums;
+}
+
+.stat-hint {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ── 调度参数：分组卡片 ───────────────────────────────── */
+.param-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px;
+}
+
+.param-group {
+    margin-bottom: 0;
+}
+
+.param-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.param-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+}
+
+/* 控件固定宽度，避免 width:100% 的 select 把说明文字挤成竖排 */
+.param-row > .cfg-num {
+    flex: 0 0 150px;
+    width: 150px;
+}
+
+.param-row > .cfg-select {
+    flex: 0 0 240px;
+    width: 240px;
+}
+
+.param-row:first-child {
+    border-top: none;
+}
+
+.param-text {
+    min-width: 0;
+    flex: 1;
+}
+
+.param-hint {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+    margin-top: 2px;
+}
+
+/* ── 保存条：贴住卡片底部，滚动时可见 ─────────────────── */
+.save-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+    background: rgba(251, 252, 255, 0.96);
+    backdrop-filter: blur(4px);
+}
+
+.save-bar-text {
+    min-width: 0;
+}
+
+.save-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.btn.primary {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: #fff;
+}
+
+.btn.primary:hover:not(:disabled) {
+    background: #4338ca;
+    border-color: #4338ca;
+}
+
+.btn.danger-text {
+    color: var(--danger);
+}
+
+.btn.danger-text:hover:not(:disabled) {
+    background: var(--danger-soft);
+    border-color: #f3b4b4;
+}
+
+/* ── 档位表 ───────────────────────────────────────────── */
+.tier-table col.c-tier-no {
+    width: 54px;
+}
+
+.tier-table col.c-tlabel {
+    width: 180px;
+}
+
+.tier-table col.c-ctx {
+    width: 180px;
+}
+
+.tier-table col.c-out {
+    width: 180px;
+}
+
+.tier-table col.c-enter {
+    width: auto;
+}
+
+.tier-table col.c-op {
+    width: 200px;
+}
+
+.tier-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 700;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tier-scale {
+    color: var(--muted);
+    font-size: 10.5px;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+}
+
+.row-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.row-actions .btn {
+    padding: 4px 6px;
+}
+
+/* ── 模型归档 ─────────────────────────────────────────── */
+.mapping-table col.c-model {
+    width: auto;
+}
+
+.mapping-table col.c-state {
+    width: 92px;
+}
+
+.mapping-table col.c-assign {
+    width: 280px;
+}
+
+.mapping-table col.c-ctx {
+    width: 110px;
+}
+
+.mapping-table col.c-out {
+    width: 130px;
+}
+
+.mapping-table col.c-acc {
+    width: 70px;
+}
+
+.mapping-table col.c-op {
+    width: 78px;
+}
+
+/* ── 服务设置：两块一行的信息卡 ───────────────────────── */
+.settings-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px;
+}
+
+.settings-card {
+    margin-bottom: 0;
+}
+
+.settings-note {
+    margin: 10px 14px;
+}
+
+.kv-list {
+    margin: 0;
+    padding: 0;
+}
+
+.kv-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--line);
+}
+
+.kv-row:first-child {
+    border-top: none;
+}
+
+.kv-row dt {
+    color: var(--muted);
+    font-size: 12px;
+    flex: 0 0 auto;
+}
+
+.kv-hint {
+    display: block;
+    font-size: 10.5px;
+    color: #9aa3b5;
+    margin-top: 1px;
+}
+
+.kv-row dd {
+    margin: 0;
+    text-align: right;
+    font-size: 12px;
+    word-break: break-all;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 窄屏回落：两列变一列，读数两列一排 ───────────────── */
+@media (max-width: 1280px) {
+    .stat-grid-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .param-grid,
+    .settings-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 900px) {
+    .stat-grid-3 {
+        grid-template-columns: 1fr;
+    }
 }

@@ -95,6 +95,54 @@ export async function fetchRequests(limit = 50) {
 }
 
 /**
+ * 路由配置读写：GET 当前值（含配置来源与数据库信息）；
+ * PUT 写 MySQL 并立即生效，revision 对不上时后端返回 409。
+ */
+export async function fetchConfig() {
+    const response = await fetch('/api/router/config', { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return response.json();
+}
+
+export async function saveConfig(routing, revision) {
+    const body = { routing };
+    if (revision !== undefined && revision !== null) {
+        body.revision = revision;
+    }
+    const response = await fetch('/api/router/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const error = new Error(payload.error || `HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+    }
+    return payload;
+}
+
+/**
+ * 池组成员管理：加 / 移出模型（写网关池组名单）。
+ * 加模型自动补建它的单号组；移出自动清掉遗留组。
+ */
+export async function updatePoolModel(payload) {
+    const response = await fetch('/api/router/pool/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || json.ok === false) {
+        throw new Error(json.message || json.error || `HTTP ${response.status}`);
+    }
+    return json;
+}
+
+/**
  * 路由组只读对账计划：8 个池组名单 + 单号组目标 / 待建 / 待改 / 失效引用。
  * 阶段 1 只读，不写网关。
  */

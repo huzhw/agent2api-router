@@ -1,0 +1,242 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { NInput } from 'naive-ui';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { ensureIcons } from '../icons.js';
+import { fetchRequests, fetchState, fmtClock } from '../api.js';
+
+/**
+ * 请求流水页（大白话）：谁接的活 · 成没成功 · 花了多少 token。
+ * 5 秒自动刷新；只读，数据来自 router 内存环形流水。
+ */
+const REFRESH_MS = 5000;
+
+const requests = ref([]);
+const labels = ref({});
+const keyword = ref('');
+const filter = ref('all');
+const updatedAt = ref(0);
+const loading = ref(false);
+let timer = null;
+
+async function pull() {
+    loading.value = true;
+    try {
+        const flow = await fetchRequests(100);
+        requests.value = Array.isArray(flow.requests) ? flow.requests : [];
+        updatedAt.value = Date.now();
+    } catch {
+        // 失败保留上次数据
+    } finally {
+        loading.value = false;
+    }
+}
+
+/** 渠道全名只拉一次（label 很少变），不跟 5 秒轮询一起跑。 */
+async function pullLabels() {
+    try {
+        const state = await fetchState();
+        const next = {};
+        for (const channel of state.channels || []) {
+            next[channel.id] = channel.label;
+        }
+        labels.value = next;
+    } catch {
+        // 读不到就先显示 id
+    }
+}
+
+function providerLabel(provider) {
+    return labels.value[provider] || provider || '—';
+}
+
+function fmtTime(ts) {
+    if (!ts) {
+        return '—';
+    }
+    return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function isSuccess(request) {
+    return request.status >= 200 && request.status < 300;
+}
+
+function outcome(request) {
+    if (isSuccess(request)) {
+        return '成功';
+    }
+    if (request.status === 429) {
+        return '太忙了';
+    }
+    if (request.status === 403) {
+        return '账号被拒';
+    }
+    if (request.status > 0) {
+        return `出错 ${request.status}`;
+    }
+    return request.error ? '失败' : '—';
+}
+
+function outcomeClass(request) {
+    return isSuccess(request) ? 'ok' : 'danger';
+}
+
+const filteredRequests = computed(() => {
+    const kw = keyword.value.trim().toLowerCase();
+    return requests.value.filter(request => {
+        if (filter.value === 'ok' && !isSuccess(request)) {
+            return false;
+        }
+        if (filter.value === 'fail' && isSuccess(request)) {
+            return false;
+        }
+        if (!kw) {
+            return true;
+        }
+        const text = `${request.provider} ${providerLabel(request.provider)} ${request.poolModel} ${request.upstreamModel} ${request.error || ''}`.toLowerCase();
+        return text.includes(kw);
+    });
+});
+
+/** 顶部读数：本次显示的条数、成功率、平均耗时、token 合计。 */
+const stats = computed(() => {
+    const list = filteredRequests.value;
+    const success = list.filter(isSuccess).length;
+    const durations = list.filter(item => Number.isFinite(item.durationMs)).map(item => item.durationMs);
+    const tokens = list.reduce((sum, item) => sum + (Number(item.totalTokens) || 0), 0);
+    const avgDuration = durations.length > 0
+        ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length)
+        : null;
+    const rate = list.length > 0 ? Math.round((success / list.length) * 100) : null;
+    return { total: list.length, success, rate, avgDuration, tokens };
+});
+
+onMounted(() => {
+    pull();
+    pullLabels();
+    ensureIcons();
+    timer = setInterval(pull, REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
+</script>
+
+<template>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <div class="acct-field">
+                    <span class="acct-field-label">搜索</span>
+                    <n-input
+                        v-model:value="keyword"
+                        size="small"
+                        clearable
+                        placeholder="渠道 / 模型 / 错误…"
+                        class="acct-search"
+                    />
+                </div>
+                <div class="acct-field">
+                    <span class="acct-field-label">结果</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+                        <button class="seg-btn" :class="{ active: filter === 'ok' }" @click="filter = 'ok'">成功</button>
+                        <button class="seg-btn" :class="{ active: filter === 'fail' }" @click="filter = 'fail'">失败</button>
+                    </div>
+                </div>
+                <span class="muted-text acct-toolbar-note">只显示最近 100 条，完整记录保留 7 天</span>
+                <div class="acct-toolbar-actions">
+                    <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" @click="pull">刷新</button>
+                </div>
+            </div>
+
+            <div class="stat-grid stat-grid-4">
+                <div class="stat-card">
+                    <div class="stat-label">本次显示</div>
+                    <div class="stat-value">{{ stats.total }}</div>
+                    <div class="stat-hint">共 {{ requests.length }} 条</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">成功率</div>
+                    <div class="stat-value">{{ stats.rate === null ? '—' : `${stats.rate}%` }}</div>
+                    <div class="stat-hint">成功 {{ stats.success }} 条</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">平均耗时</div>
+                    <div class="stat-value">{{ stats.avgDuration === null ? '—' : `${stats.avgDuration}ms` }}</div>
+                    <div class="stat-hint">不含失败请求</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-label">Token 合计</div>
+                    <div class="stat-value">{{ stats.tokens }}</div>
+                    <div class="stat-hint">输入 + 输出</div>
+                </div>
+            </div>
+
+            <div v-if="filteredRequests.length === 0" class="empty acct-empty">
+                没有匹配的请求。等 DSH / ZCode 开始用这个入口，这里就会有记录。
+            </div>
+
+            <div v-else class="acct-scroll">
+                <section class="channel-section">
+                    <table class="plan-table plan-live-table">
+                        <colgroup>
+                            <col class="c-time" />
+                            <col class="c-provider" />
+                            <col class="c-model" />
+                            <col class="c-result" />
+                            <col class="c-cost" />
+                            <col class="c-tokens" />
+                            <col class="c-memo" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>时间</th>
+                                <th>渠道</th>
+                                <th>模型</th>
+                                <th>结果</th>
+                                <th>耗时</th>
+                                <th>Token</th>
+                                <th>备注</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(request, index) in filteredRequests" :key="request.ts + '-' + index">
+                                <td class="num">{{ fmtTime(request.ts) }}</td>
+                                <td>
+                                    <div class="plan-ch">
+                                        <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
+                                        <div>
+                                            <span class="account-name">{{ providerLabel(request.provider) }}</span>
+                                            <span class="account-sub">{{ request.upstreamModel }}</span>
+                                        </div>
+                                    </div>
+                                </td>
+                                <td class="plan-mono" :title="request.poolModel">{{ request.poolModel }}</td>
+                                <td>
+                                    <span class="chip status" :class="outcomeClass(request)">
+                                        <i class="chip-dot"></i>{{ outcome(request) }}
+                                    </span>
+                                </td>
+                                <td class="num">{{ request.durationMs != null ? `${request.durationMs}ms` : '—' }}</td>
+                                <td class="num">{{ request.totalTokens != null ? request.totalTokens : '—' }}</td>
+                                <td :title="request.error || ''">
+                                    <span class="plan-clip">{{ request.error || '—' }}</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            </div>
+
+            <div class="acct-footer">
+                <span class="footer-note">只读 · 每 5 秒自动刷新</span>
+                <span class="footer-note">想调规则去「调度参数」「档位表」「模型分档」</span>
+            </div>
+        </section>
+    </div>
+</template>

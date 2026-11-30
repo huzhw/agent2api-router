@@ -1,0 +1,183 @@
+<script setup>
+import { computed, onMounted } from 'vue';
+import { NInputNumber, NSelect } from 'naive-ui';
+import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { fmtClock } from '../api.js';
+
+/**
+ * 调度参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
+ * 保存写 MySQL，立即生效；数据库不可用时页面顶部有降级提示。
+ */
+const GROUPS = [
+    {
+        title: '同时处理与换账号',
+        hint: '一个渠道同时处理多少请求 · 换账号后锁定多久',
+        fields: [
+            { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '达到上限就换下一个渠道', min: 1, step: 1 },
+            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: '刚换过账号，这段时间内这个渠道不再换号', min: 0, step: 1 },
+            { key: 'groupApplyDelayMs', label: '批量创建账号通道的间隔（毫秒）', hint: '批量写单账号通道时每组之间的停顿', min: 0, step: 10 }
+        ]
+    },
+    {
+        title: '暂停与重试',
+        hint: '账号被限流 / 被拒绝 / 渠道出错后暂停多久',
+        fields: [
+            { key: 'accountCooldownSec', label: '账号被限流后暂停多少秒', hint: '被限流（429）或额度不足后的休息时间', min: 0, step: 10 },
+            { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '被拒绝（403）后的长暂停，不影响同渠道其他账号', min: 0, step: 60 },
+            { key: 'channelBackoffSec', label: '渠道出错后暂停多少秒', hint: '上游服务出错（5xx）后整条渠道暂时不用', min: 0, step: 1 },
+            { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
+        ]
+    },
+    {
+        title: '排队与拒绝',
+        hint: '全部忙时排队还是直接拒绝',
+        fields: [
+            { key: 'queueTimeoutSec', label: '全部忙时排队多少秒', hint: '排队超时就告诉客户端「太忙了」', min: 0, step: 5 }
+        ],
+        extra: 'overflow'
+    },
+    {
+        title: '估算与换大规格',
+        hint: '估算请求大小 · 什么时候换更大的规格',
+        fields: [
+            { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '越小越保守（更早换大规格）', min: 0.1, step: 0.1, precision: 1 },
+            { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
+            { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，30 万是硬性上限', min: 0, step: 10000 }
+        ]
+    }
+];
+
+const FIELDS = GROUPS.flatMap(group => group.fields);
+
+const config = useRoutingConfig({
+    pick(routing) {
+        const patch = {};
+        for (const field of FIELDS) {
+            patch[field.key] = routing[field.key];
+        }
+        patch.overflowPolicy = routing.overflowPolicy;
+        return patch;
+    },
+    diff(current, original) {
+        let count = 0;
+        for (const field of FIELDS) {
+            if (Number(current[field.key]) !== Number(original[field.key])) {
+                count += 1;
+            }
+        }
+        if ((current.overflowPolicy ?? '') !== (original.overflowPolicy ?? '')) {
+            count += 1;
+        }
+        return count;
+    }
+});
+
+const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refresh, reset, save } = config;
+
+const overflowOptions = [
+    { label: '排队（超时才拒绝）', value: 'queue' },
+    { label: '直接拒绝（全忙就 429）', value: 'reject' }
+];
+
+/** 顶部读数：配置来源、并发上限、号冷却、升档线。 */
+const stats = computed(() => ([
+    { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' },
+    { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '个请求 / 渠道' },
+    { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—', hint: '秒' },
+    { label: '换大规格门槛', value: routing.value.tierUpgradeContext ?? '—', hint: 'token' }
+]));
+
+onMounted(refresh);
+</script>
+
+<template>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <span class="muted-text acct-toolbar-note">
+                    改完点「保存」立即生效，不用重启；参数存在数据库里
+                </span>
+                <div class="acct-toolbar-actions">
+                    <span v-if="savedAt" class="refresh-note">已保存 · {{ fmtClock(savedAt) }}</span>
+                    <span class="refresh-note">配置版本 {{ db?.revision ?? '—' }}</span>
+                    <button class="btn small" :disabled="loading" @click="refresh">刷新</button>
+                </div>
+            </div>
+
+            <div v-if="source === 'file'" class="plan-notice danger">
+                数据库不可用，当前使用本地文件配置；保存会失败，等数据库恢复后点「刷新」再改。
+            </div>
+            <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
+
+            <div class="stat-grid stat-grid-4">
+                <div v-for="item in stats" :key="item.label" class="stat-card">
+                    <div class="stat-label">{{ item.label }}</div>
+                    <div class="stat-value">{{ item.value }}</div>
+                    <div class="stat-hint">{{ item.hint }}</div>
+                </div>
+            </div>
+
+            <div class="param-grid">
+                <section v-for="group in GROUPS" :key="group.title" class="channel-section param-group">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <div class="plan-pool-badge">参</div>
+                            <div>
+                                <div class="channel-name">{{ group.title }}</div>
+                                <div class="channel-id">{{ group.hint }}</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="param-list">
+                        <div v-for="field in group.fields" :key="field.key" class="param-row">
+                            <div class="param-text">
+                                <div class="account-name">{{ field.label }}</div>
+                                <div class="account-sub">{{ field.key }}</div>
+                                <div class="param-hint">{{ field.hint }}</div>
+                            </div>
+                            <n-input-number
+                                v-model:value="routing[field.key]"
+                                size="small"
+                                :min="field.min"
+                                :step="field.step"
+                                :precision="field.precision"
+                                class="cfg-num"
+                            />
+                        </div>
+                        <div v-if="group.extra === 'overflow'" class="param-row">
+                            <div class="param-text">
+                                <div class="account-name">满了怎么办</div>
+                                <div class="account-sub">overflowPolicy</div>
+                                <div class="param-hint">排队等空位，还是直接告诉客户端「太忙了」</div>
+                            </div>
+                            <n-select
+                                v-model:value="routing.overflowPolicy"
+                                size="small"
+                                :options="overflowOptions"
+                                class="cfg-select"
+                            />
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <div class="save-bar">
+                <div class="save-bar-text">
+                    <span v-if="dirtyCount > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ dirtyCount }} 处修改</span>
+                    <span v-else class="muted-text">没有未保存的修改</span>
+                </div>
+                <div class="save-bar-actions">
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
+                    <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
+                        {{ saving ? '保存中…' : '保存' }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="acct-footer">
+                <span class="footer-note">保存后立即生效 · 重启后从数据库重新读取</span>
+                <span class="footer-note">改错了点「刷新」能拿回当前保存的值</span>
+            </div>
+        </section>
+    </div>
+</template>

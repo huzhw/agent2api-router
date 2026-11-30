@@ -3,24 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
+import { fetchConfig, fetchGroupPlan, fetchState, fmtClock, forceRefresh } from '../api.js';
 
 /**
- * 调度规则页（大白话）：讲清「先选家 → 选号 → 定档 → 挑模型」的路数。
- * 数据来自对账计划（只读）；数字背后的工程细节在「对账明细」页。
+ * 调度规则页（大白话）：讲清「先选渠道 → 选账号 → 定规格 → 挑模型」的顺序。
+ * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「路由组核对」页。
  */
 const REFRESH_MS = 60 * 1000;
 
-/** 五档表的「什么时候用这一档」大白话，与后端 USAGE_TIERS 一一对应。 */
-const TIER_ENTER_PLAIN = [
-    '新对话先用这档：话不超过 20 万 token，一次要写的也不超过 3.3 万',
-    '对话超过 20 万 token，或一次要写 3.3 万–6.5 万',
-    '一次要写 6.5 万–10 万',
-    '一次要写 10 万–20 万',
-    '一次要写 20 万–30 万'
-];
-
 const plan = ref({ tiers: [], pools: [] });
+const routing = ref({});
 const labels = ref({});
 const keyword = ref('');
 const loading = ref(false);
@@ -37,6 +29,15 @@ async function pullLabels() {
         labels.value = next;
     } catch {
         // 读不到就先显示 id
+    }
+}
+
+async function pullConfig() {
+    try {
+        const payload = await fetchConfig();
+        routing.value = payload.routing ?? {};
+    } catch {
+        // 读不到就显示占位符
     }
 }
 
@@ -74,6 +75,7 @@ async function syncNow() {
 
 onMounted(() => {
     refreshLocal();
+    pullConfig();
     pullLabels();
     ensureIcons();
     timer = setInterval(refreshLocal, REFRESH_MS);
@@ -104,7 +106,7 @@ function fmtTokens(value) {
 }
 
 /**
- * 「家 × 模型」清单：同一模型可能进多个池，按家去重合并。
+ * 「渠道 × 模型」清单：同一模型可能进多个模型池，按渠道去重合并。
  */
 const modelRows = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
@@ -159,17 +161,17 @@ const modelRows = computed(() => {
                         v-model:value="keyword"
                         size="small"
                         clearable
-                        placeholder="家 / 模型…"
+                        placeholder="渠道 / 模型…"
                         class="acct-search"
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    先选家 → 选号 → 定档 → 挑模型 · 共 {{ plan.tiers.length }} 档 · {{ modelRows.length }} 个模型
+                    先选渠道 → 选账号 → 定规格 → 挑模型 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读本后台的规则数据" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉池组和模型能力" @click="syncNow">同步</button>
+                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池和模型能力" @click="syncNow">同步</button>
                 </div>
             </div>
 
@@ -177,52 +179,52 @@ const modelRows = computed(() => {
                 <div class="plan-step">
                     <span class="plan-step-num">1</span>
                     <div>
-                        <b>先选家（渠道）</b>
-                        <span>挑一家有空闲号的家 · 一家同时最多干 2 件事 · 干活的越多越往后排</span>
+                        <b>先选渠道</b>
+                        <span>挑一个还有空闲账号的渠道 · 每个渠道最多同时处理 {{ routing.maxInFlightPerChannel ?? '—' }} 个请求 · 进行中请求越多越往后排</span>
                     </div>
                 </div>
                 <div class="plan-step">
                     <span class="plan-step-num">2</span>
                     <div>
-                        <b>再选号（账号）</b>
-                        <span>用这家正在用的那个号，用到不能用为止 · 换号要等 20 秒，所以能换家就换家</span>
+                        <b>再选账号</b>
+                        <span>用这个渠道当前正在用的账号，直到不能用为止 · 换账号后要锁定 {{ routing.switchLockSec ?? '—' }} 秒，所以能换渠道就换渠道</span>
                     </div>
                 </div>
                 <div class="plan-step">
                     <span class="plan-step-num">3</span>
                     <div>
-                        <b>定档（活多大）</b>
-                        <span>新对话用小档 · 对话超过 20 万 token 或一次要写超 3.3 万，才升大档</span>
+                        <b>定规格</b>
+                        <span>请求越小越先用小规格 · 超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 才换更大的规格</span>
                     </div>
                 </div>
                 <div class="plan-step">
                     <span class="plan-step-num">4</span>
                     <div>
                         <b>挑模型</b>
-                        <span>在这家里挑「够用里最省」的 · -1017 结尾的和普通版是两个模型，各算各的</span>
+                        <span>在这个渠道里挑「够用且最省」的 · -1017 结尾的和普通版是两个模型，各算各的</span>
                     </div>
                 </div>
             </div>
 
             <div class="plan-notice info">
-                两条硬规矩：话超过 20 万 token 必须换 1M 档（30 万是硬顶，绝不超）；
-                这家没有能干这档的模型，就直接换一家，不为档位硬换号。
+                两条硬规矩：请求超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 必须换更大的规格；
+                这个渠道没有能服务该规格的模型，就直接换渠道，不为规格硬换账号。
             </div>
 
-            <div v-if="plan.pools.length === 0 && !loading" class="empty acct-empty">还没有读到池组，点右上角「同步」试试</div>
+            <div v-if="plan.pools.length === 0 && !loading" class="empty acct-empty">还没有读到模型池，点右上角「同步」试试</div>
 
             <div v-else class="acct-scroll">
                 <section class="channel-section">
                     <div class="channel-section-head">
                         <div class="channel-head-left">
-                            <div class="plan-pool-badge">档</div>
+                            <div class="plan-pool-badge">规</div>
                             <div>
-                                <div class="channel-name">五档表：活越小，越先用小档</div>
+                                <div class="channel-name">规格表：请求越小，越先用小规格</div>
                                 <div class="channel-id">token = 模型数文字的单位，20 万 token 约等于一本长篇小说</div>
                             </div>
                         </div>
                         <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ plan.tiers.length }} 档</span>
+                            <span class="chip status info"><i class="chip-dot"></i>{{ plan.tiers.length }} 条规格</span>
                         </div>
                     </div>
                     <table class="plan-table plan-tier-table">
@@ -234,18 +236,18 @@ const modelRows = computed(() => {
                         </colgroup>
                         <thead>
                             <tr>
-                                <th>档位</th>
-                                <th>能读多长</th>
-                                <th>一次能写多少</th>
-                                <th>什么时候用这一档</th>
+                                <th>规格</th>
+                                <th>上下文窗口</th>
+                                <th>最大输出 Token</th>
+                                <th>什么时候用这条规格</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="(tier, index) in plan.tiers" :key="tier.id">
-                                <td><span class="plan-tier" :class="tier.id">第{{ index + 1 }}档</span></td>
+                                <td><span class="plan-tier" :class="tier.id">第{{ index + 1 }}条</span></td>
                                 <td class="num" :title="String(tier.context)">{{ fmtTokens(tier.context) }}</td>
                                 <td class="num" :title="String(tier.output)">{{ fmtTokens(tier.output) }}</td>
-                                <td>{{ TIER_ENTER_PLAIN[index] ?? tier.enter }}</td>
+                                <td>{{ tier.enter || '—' }}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -256,8 +258,8 @@ const modelRows = computed(() => {
                         <div class="channel-head-left">
                             <div class="plan-pool-badge">模</div>
                             <div>
-                                <div class="channel-name">每家有哪些模型，能干到第几档</div>
-                                <div class="channel-id">按渠道顺位排 · 「最高干到」= 这个模型最多能服务的档位</div>
+                                <div class="channel-name">每个渠道有哪些模型，最高能用哪条规格</div>
+                                <div class="channel-id">按渠道顺序排 · 「最高用哪条规格」= 这个模型最多能服务到哪一条</div>
                             </div>
                         </div>
                         <div class="channel-counts">
@@ -276,13 +278,13 @@ const modelRows = computed(() => {
                         </colgroup>
                         <thead>
                             <tr>
-                                <th>家</th>
+                                <th>渠道</th>
                                 <th>模型</th>
-                                <th>能读多长</th>
-                                <th>一次能写多少</th>
+                                <th>上下文窗口</th>
+                                <th>最大输出 Token</th>
                                 <th>会什么</th>
-                                <th>最高干到</th>
-                                <th>有几个号</th>
+                                <th>最高用哪条规格</th>
+                                <th>账号数</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -310,7 +312,7 @@ const modelRows = computed(() => {
                                     </div>
                                 </td>
                                 <td>
-                                    <span v-if="row.maxTier" class="plan-tier" :class="`t${row.maxTier}`">第{{ row.maxTier }}档</span>
+                                    <span v-if="row.maxTier" class="plan-tier" :class="`t${row.maxTier}`">第{{ row.maxTier }}条</span>
                                     <span v-else class="muted-text">—</span>
                                 </td>
                                 <td class="num">{{ (plan.pools.reduce((sum, pool) => sum + (pool.members ?? []).filter(member => member.provider === row.provider && member.model === row.model).reduce((sum2, member) => sum2 + (member.accounts ?? []).length, 0), 0)) }}</td>
@@ -321,8 +323,8 @@ const modelRows = computed(() => {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">取用顺序：先选家 → 选号 → 定档 → 挑模型</span>
-                <span class="footer-note">只读说明页 · 想调数字去 Agent2API 网关</span>
+                <span class="footer-note">取用顺序：先选渠道 → 选账号 → 定规格 → 挑模型</span>
+                <span class="footer-note">只读说明页 · 想改数字去「调度参数」页</span>
             </div>
         </section>
     </div>
