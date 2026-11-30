@@ -11,6 +11,7 @@ import PolicyParams from './views/PolicyParams.vue';
 import PolicyTiers from './views/PolicyTiers.vue';
 import PolicyModels from './views/PolicyModels.vue';
 import ModelCapability from './views/ModelCapability.vue';
+import Ranking from './views/Ranking.vue';
 import Rules from './views/Rules.vue';
 import SwitchRules from './views/SwitchRules.vue';
 import ChannelClients from './views/ChannelClients.vue';
@@ -55,6 +56,7 @@ const NAV_GROUPS = [
             { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
             { id: 'mapping', label: '模型档位', icon: 'policy', hint: '每个模型最高能上哪一档' },
             { id: 'capability', label: '模型能力', icon: 'policy', hint: '模型能力分：权威参考 + 自定义，调度按生效分挑模型' },
+            { id: 'ranking', label: '模型排序', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
             { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' },
             { id: 'switching', label: '换号规则', icon: 'policy', hint: '一次请求的完整旅程：定需求 → 选渠道 → 挑模型 → 定号换号 → 失败重试' },
             { id: 'channelclients', label: '渠道客户端', icon: 'policy', hint: '各中转站官方客户端的 UA 与身份头对照（只读）' }
@@ -64,7 +66,6 @@ const NAV_GROUPS = [
         title: '维护',
         items: [
             { id: 'groups', label: '通道对账', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' },
-            { id: 'pools', label: '模型池成员', icon: 'server', hint: '各模型池都有谁、还能加谁' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' },
             { id: 'settings', label: '服务设置', icon: 'settings', hint: '配置来源 · 数据库状态 · 网关地址' }
         ]
@@ -81,6 +82,7 @@ const VIEWS = {
     tiers: PolicyTiers,
     mapping: PolicyModels,
     capability: ModelCapability,
+    ranking: Ranking,
     rules: Rules,
     switching: SwitchRules,
     channelclients: ChannelClients,
@@ -100,6 +102,7 @@ const VIEW_META = {
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '模型档位', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
     capability: { title: '模型能力', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
+    ranking: { title: '模型排序', subtitle: '全部渠道×模型的排序键明细 · 渠道内候选名次 · 渠道顺位直接看池下标' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },

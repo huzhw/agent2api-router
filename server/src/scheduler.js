@@ -19,11 +19,11 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
  */
 
 /**
- * 生效能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
+ * 模型基础能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
  * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
  * 归类走 resolveModelGroup（渠道×模型粒度）：架构师配的 modelAliases 优先，没配时与内置猜法完全一致。
  */
-function capabilityScoreOf(provider, model, conf, aliases) {
+export function capabilityScoreOf(provider, model, conf, aliases) {
     const resolved = resolveModelGroup(provider, model, aliases);
     if (!resolved.key) {
         return null;
@@ -56,7 +56,7 @@ function capabilityScoreOf(provider, model, conf, aliases) {
 }
 
 /** 官方性：官方转发渠道且非存疑模型 = 1（给到的是厂牌原版权重），其余 0（无法确认）。 */
-function officialnessOf(provider, model) {
+export function officialnessOf(provider, model) {
     const channel = lookupChannelMeta(provider);
     if (!channel || channel.relay !== 'official') {
         return 0;

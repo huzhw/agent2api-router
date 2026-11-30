@@ -2584,6 +2584,11 @@ tr:last-child td {
     width: 150px;
 }
 
+/* 排序明细的「查什么」：描述里用换行符分条，一条一行，不挤成一坨 */
+.plan-switch-table td {
+    white-space: pre-line;
+}
+
 /* 环 3 子卡：两段排序各一张，浅底嵌在环卡里 */
 .plan-sw-subcard {
     margin-top: 10px;
@@ -3769,4 +3774,77 @@ tr:last-child td {
     color: #16794f;
     font-size: 11px;
     white-space: nowrap;
+}
+
+/* 模型排序页：固定列宽（plan-table 是 fixed 布局，不写列宽会均分挤在一起） */
+.ranking-table col.rk-rank {
+    width: 56px;
+}
+
+.ranking-table col.rk-channel {
+    width: 190px;
+}
+
+.ranking-table col.rk-model {
+    width: 290px;
+}
+
+.ranking-table col.rk-score {
+    width: 80px;
+}
+
+.ranking-table col.rk-official {
+    width: 112px;
+}
+
+.ranking-table col.rk-tier {
+    width: 72px;
+}
+
+.ranking-table col.rk-context {
+    width: 84px;
+}
+
+.ranking-table col.rk-output {
+    width: 84px;
+}
+
+.ranking-table col.rk-gateway {
+    width: 84px;
+}
+
+.ranking-table col.rk-channelorder {
+    width: 88px;
+}
+
+.ranking-table col.rk-status {
+    width: 88px;
+}
+
+.ranking-table col.rk-accounts {
+    width: 80px;
+}
+
+.ranking-table col.rk-sticky {
+    width: 104px;
+}
+
+.ranking-table col.rk-inflight {
+    width: 72px;
+}
+
+.ranking-table col.rk-lastserved {
+    width: 112px;
+}
+
+/* 渠道列两行：显示名一行、渠道 id 一行，别挤在同一行 */
+.ranking-table .account-name,
+.ranking-table .account-sub {
+    display: block;
+    margin-left: 0;
+}
+
+/* 行悬停高亮：表宽 1300px 左右，横着扫一行时有个参照 */
+.ranking-table tbody tr:hover {
+    background: #f5f7ff;
 }

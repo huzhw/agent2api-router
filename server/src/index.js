@@ -6,7 +6,7 @@ import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
-import { createScheduler } from './scheduler.js';
+import { createScheduler, capabilityScoreOf, officialnessOf } from './scheduler.js';
 import { createStateStore } from './stateStore.js';
 import { registerProxy } from './proxy.js';
 
@@ -135,6 +135,153 @@ app.get('/api/router/models', async () => ({
  * 真写走 POST /api/router/groups/apply。
  */
 app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
+
+/**
+ * 模型排序明细：池里全部「渠道 × 模型」的排序键快照，按调度器渠道内口径排好序。
+ * 两个排序键函数直接复用 scheduler（同一个实现，不在这里重写，防口径分叉）；
+ * 跨渠道的粘性 / 在飞 / 最久没服务是运行时值，本接口不含。
+ */
+app.get('/api/router/ranking', async () => {
+    const routing = config.routing ?? {};
+    const capability = routing.modelCapability && typeof routing.modelCapability === 'object' && !Array.isArray(routing.modelCapability)
+        ? routing.modelCapability
+        : {};
+    const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
+        ? routing.modelAliases
+        : {};
+    const pools = registry.getPools();
+    // 渠道顺位：该渠道在池表里第一次出现的下标（与 scheduler 选路同口径）
+    const providerOrder = new Map();
+    pools.forEach((pool, index) => {
+        for (const member of pool.members ?? []) {
+            if (!providerOrder.has(member.provider)) {
+                providerOrder.set(member.provider, index);
+            }
+        }
+    });
+    const rows = [];
+    const memberByKey = new Map();
+    for (const pool of pools) {
+        for (const member of pool.members ?? []) {
+            const order = providerOrder.get(member.provider);
+            memberByKey.set(`${member.provider}\u0000${member.model}`, member);
+            rows.push({
+                poolId: pool.id,
+                poolName: pool.name,
+                provider: member.provider,
+                model: member.model,
+                capScore: capabilityScoreOf(member.provider, member.model, capability, aliases),
+                official: officialnessOf(member.provider, member.model),
+                maxTier: Number(member.maxTier) || 0,
+                contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
+                outputTokens: Number(member.capabilities?.maxOutputTokens) || 0,
+                gatewayOrder: Number(member.gatewayOrder) || 0,
+                channelOrder: Number.isInteger(order) ? order : null,
+                enabled: registry.isModelEnabled(member.provider, member.model),
+                accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0
+            });
+        }
+    }
+    // 排序：能力分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
+    rows.sort((left, right) => {
+        const leftCap = left.capScore ?? -1;
+        const rightCap = right.capScore ?? -1;
+        if (leftCap !== rightCap) {
+            return rightCap - leftCap;
+        }
+        if (left.official !== right.official) {
+            return right.official - left.official;
+        }
+        if (left.maxTier !== right.maxTier) {
+            return left.maxTier - right.maxTier;
+        }
+        if (left.contextTokens !== right.contextTokens) {
+            return left.contextTokens - right.contextTokens;
+        }
+        if (left.outputTokens !== right.outputTokens) {
+            return left.outputTokens - right.outputTokens;
+        }
+        if (left.gatewayOrder !== right.gatewayOrder) {
+            return left.gatewayOrder - right.gatewayOrder;
+        }
+        if (left.provider !== right.provider) {
+            return left.provider.localeCompare(right.provider);
+        }
+        return left.model.localeCompare(right.model);
+    });
+    // 名次按全量排序定死：前端搜索过滤后仍显示全量名次，不重新编号
+    rows.forEach((row, index) => {
+        row.rank = index + 1;
+    });
+
+    // 跨渠道冠军：每个渠道取渠道内排序第 1 的启用条目当代表，再按跨渠道键排
+    const now = Date.now();
+    const champions = [];
+    const seenProviders = new Set();
+    for (const row of rows) {
+        if (!row.enabled || seenProviders.has(row.provider)) {
+            continue;
+        }
+        seenProviders.add(row.provider);
+        const member = memberByKey.get(`${row.provider}\u0000${row.model}`);
+        const accounts = Array.isArray(member?.accounts) ? member.accounts : [];
+        const state = channelState.stateOf(row.provider);
+        // 粘性档与 scheduler 同口径：活跃号能服务该条目 = 0；没活跃号 = 1；
+        // 活跃号接不了但渠道在飞清零且换号锁空闲 = 2；其余 = 暂不可选（null）
+        let sticky = null;
+        if (state.activeAccountId && accounts.includes(state.activeAccountId)) {
+            sticky = 0;
+        } else if (!state.activeAccountId) {
+            sticky = 1;
+        } else if (state.inFlight === 0 && !channelState.isSwitchLocked(row.provider, now)) {
+            sticky = 2;
+        }
+        champions.push({
+            provider: row.provider,
+            model: row.model,
+            capScore: row.capScore,
+            official: row.official,
+            channelOrder: row.channelOrder,
+            sticky,
+            inFlight: state.inFlight,
+            lastServedAt: state.lastServedAt,
+            activeAccountId: state.activeAccountId
+        });
+    }
+    // 跨渠道排序：能力分降序 → 官方直转降序 → 渠道顺位升序 → 粘性档升序 → 在飞升序 → 最久没服务升序 → 渠道名
+    champions.sort((left, right) => {
+        const leftCap = left.capScore ?? -1;
+        const rightCap = right.capScore ?? -1;
+        if (leftCap !== rightCap) {
+            return rightCap - leftCap;
+        }
+        if (left.official !== right.official) {
+            return right.official - left.official;
+        }
+        const leftOrder = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
+        const rightOrder = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
+        if (leftOrder !== rightOrder) {
+            return leftOrder - rightOrder;
+        }
+        const leftSticky = left.sticky ?? Number.MAX_SAFE_INTEGER;
+        const rightSticky = right.sticky ?? Number.MAX_SAFE_INTEGER;
+        if (leftSticky !== rightSticky) {
+            return leftSticky - rightSticky;
+        }
+        if (left.inFlight !== right.inFlight) {
+            return left.inFlight - right.inFlight;
+        }
+        if (left.lastServedAt !== right.lastServedAt) {
+            return left.lastServedAt - right.lastServedAt;
+        }
+        return left.provider.localeCompare(right.provider);
+    });
+    champions.forEach((item, index) => {
+        item.rank = index + 1;
+    });
+
+    return { at: now, pools: pools.length, rows, champions };
+});
 
 /**
  * 单号组真写：把 dry-run 计划里的待建 / 待改组写到网关。

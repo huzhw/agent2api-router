@@ -1,0 +1,255 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { NInput } from 'naive-ui';
+import { fetchRanking } from '../api.js';
+import { fmtClock, fmtTokens } from '../format.js';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+
+/**
+ * 模型排序页（只读）：池里全部「渠道 × 模型」按调度器渠道内排序键排好，
+ * 每个键的实际值都摆在表里，渠道顺位直接显示池下标，不用去数池。
+ * 只做静态排序键快照：跨渠道的粘性 / 在飞 / 最久没服务是运行时值，不在本页。
+ */
+const REFRESH_MS = 60 * 1000;
+
+const rows = ref([]);
+const champions = ref([]);
+const keyword = ref('');
+const loading = ref(false);
+const error = ref('');
+const updatedAt = ref(0);
+let timer = null;
+
+/** 拉排序快照：接口已按调度器渠道内口径排好序并带全量名次。 */
+async function refreshLocal() {
+    loading.value = true;
+    try {
+        const payload = await fetchRanking();
+        rows.value = Array.isArray(payload.rows) ? payload.rows : [];
+        champions.value = Array.isArray(payload.champions) ? payload.champions : [];
+        updatedAt.value = payload.at ?? Date.now();
+        error.value = '';
+    } catch (e) {
+        // 失败保留上次数据；页面显示旧快照时间
+        error.value = e.message || String(e);
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    refreshLocal();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 provider id
+    });
+    timer = setInterval(refreshLocal, REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
+
+/** 搜索只过滤显示，不重排名次（名次来自后端全量排序）。 */
+const filteredRows = computed(() => {
+    const kw = keyword.value.trim().toLowerCase();
+    if (!kw) {
+        return rows.value;
+    }
+    return rows.value.filter(row => (
+        `${row.provider} ${row.model} ${row.poolId} ${row.poolName}`.toLowerCase().includes(kw)
+    ));
+});
+
+/** 生效分展示：没配分（其他组）原样写出来，别显示成 0。 */
+function capText(value) {
+    if (value === null || value === undefined) {
+        return '其他组';
+    }
+    return String(value);
+}
+
+/** 官方直转展示：1 = 厂牌原版权重，0 = 无法确认。 */
+function officialText(value) {
+    if (value === 1) {
+        return '1 · 官方直转';
+    }
+    return '0 · 无法确认';
+}
+
+/** 粘性档展示：0 直连 / 1 首次激活 / 2 换号；null = 此刻接不了这单。 */
+function stickyText(value) {
+    if (value === 0) {
+        return '0 · 直连';
+    }
+    if (value === 1) {
+        return '1 · 首次激活';
+    }
+    if (value === 2) {
+        return '2 · 换号';
+    }
+    return '— 暂不可选';
+}
+
+/** 最久没服务：上一单结束距今多久；从未服务写「从未」。 */
+function servedText(value) {
+    if (!value) {
+        return '从未';
+    }
+    const seconds = Math.max(0, Math.round((Date.now() - value) / 1000));
+    if (seconds < 60) {
+        return `${seconds} 秒前`;
+    }
+    if (seconds < 3600) {
+        return `${Math.round(seconds / 60)} 分钟前`;
+    }
+    return `${Math.round(seconds / 3600)} 小时前`;
+}
+</script>
+
+<template>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <div class="acct-field">
+                    <span class="acct-field-label">搜索</span>
+                    <n-input
+                        v-model:value="keyword"
+                        size="small"
+                        clearable
+                        placeholder="渠道 / 模型 / 池…"
+                        class="acct-search"
+                    />
+                </div>
+                <span class="muted-text acct-toolbar-note">
+                    {{ filteredRows.length }} / {{ rows.length }} 条 · 渠道内候选排序（跨渠道另算）· 生效分：官方直转渠道维持原分，中转站渠道减 5 分
+                </span>
+                <div class="acct-toolbar-actions">
+                    <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" title="重读本后台的排序快照，不访问网关" @click="refreshLocal">刷新</button>
+                </div>
+            </div>
+
+            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
+
+            <div v-if="filteredRows.length === 0" class="empty acct-empty">
+                还没有读到池成员。等网关同步完成后这里会显示排序明细。
+            </div>
+
+            <div v-else class="acct-scroll">
+                <table class="plan-table ranking-table">
+                    <colgroup>
+                        <col class="rk-rank" />
+                        <col class="rk-channel" />
+                        <col class="rk-model" />
+                        <col class="rk-score" />
+                        <col class="rk-official" />
+                        <col class="rk-tier" />
+                        <col class="rk-context" />
+                        <col class="rk-output" />
+                        <col class="rk-gateway" />
+                        <col class="rk-channelorder" />
+                        <col class="rk-status" />
+                        <col class="rk-accounts" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>名次</th>
+                            <th>渠道</th>
+                            <th>模型</th>
+                            <th title="模型基础分（自定义分 → 权威参考分 → 其他组）再按渠道调整：官方直转渠道维持原分，中转站渠道减 5 分">生效分</th>
+                            <th title="渠道官方转发且该模型不在该渠道存疑清单 = 1；否则 0">官方直转</th>
+                            <th title="模型档位页的最高可服务规格（人工指定优先）">规格档</th>
+                            <th>上下文</th>
+                            <th>输出</th>
+                            <th title="同一池内，成员表从上往下的行号（0 起）；全平就按这个原序排">网关顺位</th>
+                            <th title="该渠道在池表里第一次出现的下标（0 起）；当前只有一个池，所以都是 0">渠道顺位</th>
+                            <th>目录状态</th>
+                            <th title="该渠道×模型下挂的可用账号数（未过门卫筛选）">可选账号</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="row in filteredRows"
+                            :key="`${row.poolId}|${row.provider}|${row.model}`"
+                            :class="{ 'row-disabled': !row.enabled }"
+                        >
+                            <td class="num">{{ row.rank }}</td>
+                            <td>
+                                <span class="account-name">{{ providerLabel(row.provider) }}</span>
+                                <span class="account-sub">{{ row.provider }}</span>
+                            </td>
+                            <td>
+                                <span class="plan-model" :title="row.model">{{ row.model }}</span>
+                            </td>
+                            <td class="num" :class="{ 'muted-text': row.capScore === null }">{{ capText(row.capScore) }}</td>
+                            <td :class="{ 'muted-text': row.official !== 1 }">{{ officialText(row.official) }}</td>
+                            <td class="num">{{ row.maxTier }}</td>
+                            <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
+                            <td class="num">{{ fmtTokens(row.outputTokens) }}</td>
+                            <td class="num">{{ row.gatewayOrder }}</td>
+                            <td class="num">{{ row.channelOrder === null ? '—' : row.channelOrder }}</td>
+                            <td>
+                                <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
+                                    <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
+                                </span>
+                            </td>
+                            <td class="num">{{ row.accountCount }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div v-if="champions.length > 0" class="acct-scroll">
+                <div class="plan-sw-cap">
+                    跨渠道挑冠军：每个渠道带自己的代表条目同场比拼 · 粘性 / 在飞 / 最久没服务是快照值，随请求实时变
+                </div>
+                <table class="plan-table ranking-table">
+                    <colgroup>
+                        <col class="rk-rank" />
+                        <col class="rk-channel" />
+                        <col class="rk-model" />
+                        <col class="rk-score" />
+                        <col class="rk-official" />
+                        <col class="rk-channelorder" />
+                        <col class="rk-sticky" />
+                        <col class="rk-inflight" />
+                        <col class="rk-lastserved" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>名次</th>
+                            <th>渠道</th>
+                            <th>代表模型</th>
+                            <th title="代表条目在模型能力页的生效分">生效分</th>
+                            <th title="模型目录页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
+                            <th title="渠道在池表里第一次出现的下标（0 起）">渠道顺位</th>
+                            <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这单">粘性档</th>
+                            <th title="该渠道此刻没跑完的请求数">在飞</th>
+                            <th title="上一单结束距今多久，早的优先">最久没服务</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="item in champions" :key="item.provider">
+                            <td class="num">{{ item.rank }}</td>
+                            <td>
+                                <span class="account-name">{{ providerLabel(item.provider) }}</span>
+                                <span class="account-sub">{{ item.provider }}</span>
+                            </td>
+                            <td>
+                                <span class="plan-model" :title="item.model">{{ item.model }}</span>
+                            </td>
+                            <td class="num" :class="{ 'muted-text': item.capScore === null }">{{ capText(item.capScore) }}</td>
+                            <td :class="{ 'muted-text': item.official !== 1 }">{{ officialText(item.official) }}</td>
+                            <td class="num">{{ item.channelOrder === null ? '—' : item.channelOrder }}</td>
+                            <td>{{ stickyText(item.sticky) }}</td>
+                            <td class="num">{{ item.inFlight }}</td>
+                            <td class="num">{{ servedText(item.lastServedAt) }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</template>

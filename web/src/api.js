@@ -132,6 +132,14 @@ export async function fetchGroupPlan() {
 }
 
 /**
+ * 模型排序明细：池里全部「渠道 × 模型」的排序键快照（后端按调度器口径排好序）。
+ * 只含静态排序键；跨渠道的粘性 / 在飞 / 最久没服务是运行时值，不在其中。
+ */
+export async function fetchRanking() {
+    return requestJson('/api/router/ranking');
+}
+
+/**
  * 定时任务最近失败记录（数据库 router_task_fail 留底，新的在前）。
  * 读取失败返回空表：失败历史只是补充展示，别挡住设置页主数据。
  */
