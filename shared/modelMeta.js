@@ -1108,40 +1108,25 @@ export function lookupModelMeta(id) {
 
 /**
  * 归类映射解析（架构师配置的 modelAliases 优先于内置知识库的猜测）：
- *   - 键 / 值都用「归一化后的模型 id」；值填知识库条目键（如 ds-v41f-1017）= 并入那一行；
- *     填其他任意 id（包括它自己）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
- *   - 别名链最多跟 5 跳，写环（a→b、b→a）按当前键落地，不崩。
- *   - 没配别名 = 行为与 lookupModelMeta 完全一致（精确别名 → 最长前缀），老配置零影响。
- * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 终键上的知识库条目（可为 null）。
+ *   - 键 = 「provider|归一化模型 id」（同 modelTiers 形状，但用途是归类不是档位），
+ *     同一个模型在不同渠道可以各归各的行；
+ *   - 值 = 归属行键：知识库条目键（如 ds-v41f-1017）= 并入那一行；
+ *     任意其他 id（含模型自己的归一 id）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
+ *   - 没配 = 行为与 lookupModelMeta 完全一致（精确别名 → 最长前缀），老配置零影响。
+ * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 该行上的知识库条目（可为 null）。
  */
-export function resolveModelGroup(id, aliases = {}) {
-    const normalized = normalizeModelId(id);
+export function resolveModelGroup(provider, model, aliases = {}) {
+    const normalized = normalizeModelId(model);
     if (!normalized) {
         return { key: '', meta: null };
     }
     const map = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases : {};
-    let key = normalized;
-    let followed = false;
-    const seen = new Set();
-    for (let hop = 0; hop < 5; hop++) {
-        const next = String(map[key] ?? '').trim();
-        if (!next) {
-            break; // 没配别名：保持内置猜法
-        }
-        if (seen.has(key)) {
-            break; // 环：按当前键落地
-        }
-        seen.add(key);
-        followed = true;
-        if (next === key) {
-            break; // 显式映射到自己 = 独立成行
-        }
-        key = next;
+    const channel = String(provider ?? '').trim().toLowerCase();
+    const target = channel ? String(map[`${channel}|${normalized}`] ?? '').trim() : '';
+    if (target) {
+        // 配了归类：架构师断言生效，只认知识库条目键精确命中，不回退前缀猜测
+        const meta = ENTRIES[target] ? withVendor(ENTRIES[target], target) : null;
+        return { key: target, meta };
     }
-    if (followed) {
-        // 走过别名链：只认条目键精确命中，不回退前缀猜测
-        const meta = ENTRIES[key] ? withVendor(ENTRIES[key], key) : null;
-        return { key, meta };
-    }
-    return { key, meta: lookupModelMeta(normalized) };
+    return { key: normalized, meta: lookupModelMeta(normalized) };
 }

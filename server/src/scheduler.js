@@ -21,10 +21,10 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 /**
  * 生效能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
  * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
- * 归类走 resolveModelGroup：架构师配的 modelAliases 优先，没配别名时与内置猜法完全一致。
+ * 归类走 resolveModelGroup（渠道×模型粒度）：架构师配的 modelAliases 优先，没配时与内置猜法完全一致。
  */
-function capabilityScoreOf(model, conf, aliases) {
-    const resolved = resolveModelGroup(model, aliases);
+function capabilityScoreOf(provider, model, conf, aliases) {
+    const resolved = resolveModelGroup(provider, model, aliases);
     if (!resolved.key) {
         return null;
     }
@@ -214,7 +214,7 @@ export function createScheduler({ config, channelState, registry }) {
             // 条目挑选：能力分 → 官方性 → 最小够用（档位为 null 时改挑最大输出兜底）
             const ranked = servable.map(item => ({
                 item,
-                cap: capabilityScoreOf(item.model, capability, aliases),
+                cap: capabilityScoreOf(provider, item.model, capability, aliases),
                 off: officialnessOf(provider, item.model)
             }));
             if (!tier) {
@@ -249,7 +249,7 @@ export function createScheduler({ config, channelState, registry }) {
                 provider,
                 entry,
                 sticky,
-                capScore: capabilityScoreOf(entry.model, capability, aliases),
+                capScore: capabilityScoreOf(provider, entry.model, capability, aliases),
                 official: officialnessOf(provider, entry.model),
                 order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
                 inFlight: state.inFlight,

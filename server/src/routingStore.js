@@ -106,8 +106,9 @@ function normalizeModelCapability(input) {
 }
 
 /**
- * 模型归类映射校验：键 / 值都是归一化模型 id（服务端再归一化一遍，不信任前端）。
- * 值 = 键（独立成行的断言）也合法；空键 / 空值 / 超 120 字符的直接丢弃；最多 500 条。
+ * 模型归类映射校验：键 = 「provider|归一化模型 id」（同 modelTiers 形状，用途是归类不是档位），
+ * 值 = 归属行键（≤120 字符，服务端再归一化一遍不信任前端）。
+ * 缺「|」/ 空键值 / 超长的直接丢弃；最多 500 条。
  */
 function normalizeModelAliases(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -115,15 +116,20 @@ function normalizeModelAliases(input) {
     }
     const result = {};
     for (const [key, value] of Object.entries(input)) {
-        if (String(key ?? '').length > 120 || String(value ?? '').length > 120) {
+        if (String(key ?? '').length > 140 || String(value ?? '').length > 120) {
             continue;
         }
-        const from = normalizeModelId(key);
-        const to = normalizeModelId(value);
-        if (!from || !to) {
+        const separator = key.indexOf('|');
+        if (separator <= 0 || separator === key.length - 1) {
             continue;
         }
-        result[from] = to;
+        const provider = key.slice(0, separator).trim().toLowerCase();
+        const model = normalizeModelId(key.slice(separator + 1));
+        const target = normalizeModelId(value);
+        if (!provider || !model || !target) {
+            continue;
+        }
+        result[`${provider}|${model}`] = target;
         if (Object.keys(result).length >= 500) {
             break;
         }

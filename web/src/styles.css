@@ -2606,7 +2606,11 @@ tr:last-child td {
     background: #fffbeb;
 }
 
-/* 模型能力页归类弹窗：模型 id → 归属行键值对列表 */
+/* 模型能力页归类弹窗：三步向导（选渠道 → 选模型 → 归到哪行） */
+.alias-modal {
+    width: min(920px, 94vw);
+}
+
 .alias-note {
     color: var(--muted);
     font-size: 10.5px;
@@ -2614,21 +2618,76 @@ tr:last-child td {
     margin-bottom: 10px;
 }
 
-.alias-row {
+.alias-pick-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 6px;
 }
 
-.alias-select {
-    flex: 1;
+.alias-picked {
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.alias-target-select {
+    flex: 1 1 260px;
     min-width: 0;
 }
 
-.alias-arrow {
-    flex: 0 0 auto;
+.alias-applied {
+    margin-top: 10px;
+}
+
+.alias-applied-head {
+    margin-bottom: 4px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* 主页已配归类总览：渠道 / 模型 / 归到哪行（列宽收紧，不铺满全宽） */
+.alias-overview {
+    margin: 10px 12px 0;
+    padding: 10px 12px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 8px;
+}
+
+.alias-overview col.c-provider {
+    width: 240px;
+}
+
+.alias-overview col.c-model {
+    width: auto;
+}
+
+.alias-overview col.c-rule {
+    width: 300px;
+}
+
+.alias-overview col.c-detail {
+    width: 64px;
+}
+
+.alias-overview .account-sub {
+    display: block;
     color: var(--muted);
+    font-size: 10px;
+}
+
+/* 归类徽标：由映射生成的行 */
+.alias-badge {
+    background: #eef2ff;
+    color: #4338ca;
+}
+
+.add-model-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .alias-foot {
@@ -2636,6 +2695,8 @@ tr:last-child td {
     align-items: center;
     gap: 10px;
     margin-top: 12px;
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
 }
 
 /* 换号规则页流程轴：竖向序号轴 + 每环一卡（plan-sw-* 独立前缀防撞名） */

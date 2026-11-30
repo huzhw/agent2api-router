@@ -15,7 +15,7 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
  */
 export function verdictOf(providerId, modelId, aliases = {}) {
     const channel = lookupChannelMeta(providerId);
-    const meta = resolveModelGroup(modelId, aliases).meta;
+    const meta = resolveModelGroup(providerId, modelId, aliases).meta;
     let verdictLine = '无法确认';
     let basisLine = '';
     if (channel === null) {
