@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
@@ -97,7 +97,16 @@ const VIEW_META = {
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 
-const activeView = ref('overview');
+/**
+ * 当前页签：支持地址栏 hash 深链（#requests / #models …）。
+ * 面板请求日志页的「路由流水」按钮就是靠它直接打开到请求流水，不用先点侧栏。
+ */
+function viewFromHash() {
+    const key = String(window.location.hash || '').replace(/^#\/?/, '');
+    return Object.prototype.hasOwnProperty.call(VIEWS, key) ? key : 'overview';
+}
+
+const activeView = ref(viewFromHash());
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
 const configSource = ref('mysql');
@@ -126,13 +135,30 @@ async function loadShell() {
 onMounted(() => {
     loadShell();
     timer = setInterval(loadShell, 30000);
+    window.addEventListener('hashchange', onHashChange);
 });
 
 onBeforeUnmount(() => {
     if (timer) {
         clearInterval(timer);
     }
+    window.removeEventListener('hashchange', onHashChange);
 });
+
+// 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
+watch(activeView, (view) => {
+    const next = `#${view}`;
+    if (String(window.location.hash || '') !== next) {
+        history.replaceState(null, '', next);
+    }
+});
+
+function onHashChange() {
+    const view = viewFromHash();
+    if (view !== activeView.value) {
+        activeView.value = view;
+    }
+}
 
 const viewMeta = computed(() => VIEW_META[activeView.value] ?? VIEW_META.overview);
 
