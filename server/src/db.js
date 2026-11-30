@@ -38,6 +38,14 @@ const TABLE_DDL = [
         id TINYINT NOT NULL PRIMARY KEY,
         revision INT NOT NULL DEFAULT 0,
         updated_at DATETIME NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+    `CREATE TABLE IF NOT EXISTS router_task_fail (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        task VARCHAR(64) NOT NULL,
+        message VARCHAR(1000) NOT NULL,
+        at DATETIME NOT NULL,
+        INDEX idx_router_task_fail (task, at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 ];
 

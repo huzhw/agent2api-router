@@ -2939,3 +2939,26 @@ tr:last-child td {
         grid-template-columns: 1fr;
     }
 }
+/* 定时任务卡：表格较宽，横向占满整行网格 */
+.settings-card-wide {
+    grid-column: 1 / -1;
+}
+
+/* 定时任务表：列宽收紧，任务名列不换行 */
+.settings-task-table th,
+.settings-task-table td {
+    white-space: nowrap;
+}
+
+.settings-task-table .task-detail {
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 定时任务卡里的「最近失败」小标题 */
+.settings-fails-head {
+    margin: 12px 14px 6px;
+    font-weight: 600;
+    opacity: 0.75;
+}

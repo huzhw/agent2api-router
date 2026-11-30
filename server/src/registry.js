@@ -13,7 +13,7 @@ import { applyGroupPlan, buildCapabilityMap, isPoolGroup, normalizePool, planGro
  * 不触发上游查询）；没有快照记录的账号再退回网关 sorting.balances 或只读库记录，
  * 页面据此显示「可用 X / 未查询 / —」，绝不拿 0 冒充未知。
  */
-export function createRegistry(config) {
+export function createRegistry(config, { routingStore = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
 
@@ -62,6 +62,10 @@ export function createRegistry(config) {
     let callCountsByProvider = new Map();
     let lastCallsLoggedError = '';
 
+    /** 定时任务台账：任务名 → { intervalSec, lastFailReason, runs[] }，runs 最近 10 次 */
+    const TASK_RUN_KEEP = 10;
+    const taskBook = new Map();
+
     const state = {
         gatewayOk: false,
         lastError: '尚未同步',
@@ -96,6 +100,8 @@ export function createRegistry(config) {
         connectionsAt: 0,
         /** 每渠道累计调用数最近一次读到的时刻（渠道排序口径的数据时间） */
         callCountsAt: 0,
+        /** 定时任务台账（设置页「定时任务」区块展示） */
+        tasks: [],
         pools: [],
         groupsAt: 0,
         groupsError: '',
@@ -767,6 +773,7 @@ export function createRegistry(config) {
                 logLine('sync', `账号同步失败：${error.message}`);
                 lastLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -798,6 +805,7 @@ export function createRegistry(config) {
                 logLine('usage', `余额快照读取失败：${error.message}`);
                 lastUsageLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -812,7 +820,7 @@ export function createRegistry(config) {
                 logLine('callCounts', '调用数没读到（网关库不可读或还没有流水），渠道先按官方顺序排');
                 lastCallsLoggedError = 'unreadable';
             }
-            return;
+            return '调用数没读到（网关库不可读或还没有流水）';
         }
         callCountsByProvider = next;
         state.callCountsAt = Date.now();
@@ -850,6 +858,7 @@ export function createRegistry(config) {
                 logLine('conn', `连接数读取失败：${error.message}`);
                 lastConnLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -874,6 +883,7 @@ export function createRegistry(config) {
                 logLine('icons', `账号索引（图标 / 能力位）读取失败：${error.message}`);
                 lastIconsLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -1099,6 +1109,7 @@ export function createRegistry(config) {
             rebuild();
         } catch (error) {
             logLine('models', `模型目录同步失败：${error.message}`);
+            return error.message;
         }
     }
 
@@ -1146,6 +1157,7 @@ export function createRegistry(config) {
             rebuild();
         } catch (error) {
             logLine('plugins', `渠道目录同步失败：${error.message}`);
+            return error.message;
         }
     }
 
@@ -1209,6 +1221,7 @@ export function createRegistry(config) {
                 logLine('groups', `路由组同步失败：${error.message}`);
                 lastGroupLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -1255,6 +1268,7 @@ export function createRegistry(config) {
                 logLine('models', `对外模型清单读取失败：${error.message}`);
                 lastPublicLoggedError = error.message;
             }
+            return error.message;
         }
     }
 
@@ -1391,27 +1405,99 @@ export function createRegistry(config) {
         return result;
     }
 
+    /**
+     * 定时任务包装：跑一次、记台账。
+     * sync 函数失败时返回错误原话（字符串），成功不返回值；抛错也按失败接住。
+     */
+    async function runTask(label, intervalSec, fn) {
+        const started = Date.now();
+        let failReason = '';
+        try {
+            const result = await fn();
+            if (typeof result === 'string' && result) {
+                failReason = result;
+            }
+        } catch (error) {
+            failReason = error.message;
+        }
+        recordTaskRun(label, intervalSec, started, Date.now() - started, failReason);
+    }
+
+    /** 记一次任务运行：内存台账最近 10 次；失败写 MySQL（同任务同错误连续失败只记一次）。 */
+    function recordTaskRun(label, intervalSec, at, ms, failReason) {
+        let book = taskBook.get(label);
+        if (!book) {
+            book = { intervalSec, lastFailReason: '', runs: [] };
+            taskBook.set(label, book);
+        }
+        book.intervalSec = intervalSec;
+        book.runs.unshift({ at, ms, ok: failReason === '', detail: failReason });
+        if (book.runs.length > TASK_RUN_KEEP) {
+            book.runs.length = TASK_RUN_KEEP;
+        }
+        if (failReason !== '') {
+            // 同一错误连着失败只在第一轮写库；恢复后再犯才会写下一条
+            if (book.lastFailReason !== failReason) {
+                book.lastFailReason = failReason;
+                writeTaskFail(label, failReason);
+            }
+        } else {
+            book.lastFailReason = '';
+        }
+        publishTasks();
+    }
+
+    /** 失败落 MySQL 的 router_task_fail 表；写不进就算了（router.log 里有记录）。 */
+    async function writeTaskFail(label, message) {
+        if (!routingStore) {
+            return;
+        }
+        await routingStore.logTaskFail(label, message);
+    }
+
+    /** 组装任务台账进 state：任务 / 间隔 / 上次 / 结果 / 下次预计，按注册顺序排。 */
+    function publishTasks() {
+        const list = [];
+        for (const [label, book] of taskBook) {
+            const last = book.runs[0] ?? null;
+            list.push({
+                label,
+                intervalSec: book.intervalSec,
+                lastAt: last ? last.at : 0,
+                lastMs: last ? last.ms : null,
+                lastOk: last ? last.ok : null,
+                lastDetail: last ? last.detail : '',
+                nextAt: last && Number(book.intervalSec) > 0
+                    ? last.at + Number(book.intervalSec) * 1000
+                    : 0,
+                runs: book.runs
+            });
+        }
+        state.tasks = list;
+    }
+
     async function start() {
         // 先读每渠道累计调用数（渠道排序口径），再同步账号（拿官方顺序兜底），再同步模型
         //（用同一口径排目录），最后补渠道显示名、图标、余额快照与连接数
-        await syncCallCounts();
-        await syncAccounts();
-        await syncModels();
-        await syncPlugins();
-        await syncRoutingGroups();
-        syncIcons();
-        syncUsage();
-        syncConnections();
-        syncPublicModels();
-        setInterval(syncAccounts, config.sync.accountsIntervalSec * 1000);
-        setInterval(syncUsage, config.sync.usageIntervalSec * 1000);
-        setInterval(syncConnections, config.sync.connectionsIntervalSec * 1000);
-        setInterval(syncIcons, config.sync.iconsIntervalSec * 1000);
-        setInterval(syncModels, config.sync.modelsIntervalSec * 1000);
-        setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
-        setInterval(syncRoutingGroups, (config.sync.groupsIntervalSec ?? 30) * 1000);
-        setInterval(syncPublicModels, (config.sync.publicModelsIntervalSec ?? 300) * 1000);
-        setInterval(syncCallCounts, (config.sync.callCountsIntervalSec ?? 1800) * 1000);
+        // 每个任务都走 runTask：记台账、失败写库；间隔与 start 时的首跑共用同一包装
+        await runTask('调用数', config.sync.callCountsIntervalSec, syncCallCounts);
+        await runTask('账号', config.sync.accountsIntervalSec, syncAccounts);
+        await runTask('模型目录', config.sync.modelsIntervalSec, syncModels);
+        await runTask('插件目录', config.sync.pluginsIntervalSec, syncPlugins);
+        await runTask('路由组', config.sync.groupsIntervalSec, syncRoutingGroups);
+        runTask('渠道图标', config.sync.iconsIntervalSec, syncIcons);
+        runTask('余额快照', config.sync.usageIntervalSec, syncUsage);
+        runTask('连接数', config.sync.connectionsIntervalSec, syncConnections);
+        runTask('对外模型', config.sync.publicModelsIntervalSec, syncPublicModels);
+        setInterval(() => runTask('账号', config.sync.accountsIntervalSec, syncAccounts), config.sync.accountsIntervalSec * 1000);
+        setInterval(() => runTask('余额快照', config.sync.usageIntervalSec, syncUsage), config.sync.usageIntervalSec * 1000);
+        setInterval(() => runTask('连接数', config.sync.connectionsIntervalSec, syncConnections), config.sync.connectionsIntervalSec * 1000);
+        setInterval(() => runTask('渠道图标', config.sync.iconsIntervalSec, syncIcons), config.sync.iconsIntervalSec * 1000);
+        setInterval(() => runTask('模型目录', config.sync.modelsIntervalSec, syncModels), config.sync.modelsIntervalSec * 1000);
+        setInterval(() => runTask('插件目录', config.sync.pluginsIntervalSec, syncPlugins), config.sync.pluginsIntervalSec * 1000);
+        setInterval(() => runTask('路由组', config.sync.groupsIntervalSec, syncRoutingGroups), (config.sync.groupsIntervalSec ?? 30) * 1000);
+        setInterval(() => runTask('对外模型', config.sync.publicModelsIntervalSec, syncPublicModels), (config.sync.publicModelsIntervalSec ?? 300) * 1000);
+        setInterval(() => runTask('调用数', config.sync.callCountsIntervalSec, syncCallCounts), (config.sync.callCountsIntervalSec ?? 1800) * 1000);
     }
 
     /**

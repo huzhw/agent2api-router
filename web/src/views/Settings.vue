@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchConfig, fetchState } from '../api.js';
+import { fetchConfig, fetchState, fetchTaskFails } from '../api.js';
 import { fmtClock } from '../format.js';
 
 /**
@@ -11,6 +11,7 @@ const REFRESH_MS = 30000;
 
 const config = ref(null);
 const state = ref(null);
+const taskFails = ref([]);
 const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
@@ -20,9 +21,11 @@ async function pull() {
     loading.value = true;
     error.value = '';
     try {
-        const [configPayload, statePayload] = await Promise.all([fetchConfig(), fetchState()]);
+        // fetchTaskFails 内部吞错返回空表，失败历史拿不到也不挡主数据
+        const [configPayload, statePayload, fails] = await Promise.all([fetchConfig(), fetchState(), fetchTaskFails()]);
         config.value = configPayload;
         state.value = statePayload;
+        taskFails.value = fails;
         updatedAt.value = Date.now();
     } catch (e) {
         error.value = e.message || String(e);
@@ -59,6 +62,29 @@ const syncRows = computed(() => ([
     { key: 'iconsIntervalSec', label: '渠道图标', hint: '图标缓存的重拉周期' },
     { key: 'requestTimeoutMs', label: '请求超时', hint: '访问网关的超时（毫秒）' }
 ]));
+
+/** 定时任务台账：后端各同步任务的最近运行情况。 */
+const tasks = computed(() => (Array.isArray(state.value?.tasks) ? state.value.tasks : []));
+
+/** 间隔人话：不足 1 分钟显示秒，其余按分 / 小时组合。 */
+function fmtInterval(sec) {
+    const value = Number(sec);
+    if (!Number.isFinite(value) || value <= 0) {
+        return '—';
+    }
+    if (value < 60) {
+        return `${value} 秒`;
+    }
+    if (value < 3600) {
+        return `${Math.round(value / 60)} 分钟`;
+    }
+    const hours = Math.floor(value / 3600);
+    const minutes = Math.round((value % 3600) / 60);
+    if (minutes === 0) {
+        return `${hours} 小时`;
+    }
+    return `${hours} 小时 ${minutes} 分`;
+}
 </script>
 
 <template>
@@ -159,6 +185,70 @@ const syncRows = computed(() => ([
                             <dd>{{ sync[row.key] ?? '—' }}{{ row.key.endsWith('Ms') ? ' ms' : ' 秒' }}</dd>
                         </div>
                     </dl>
+                </section>
+
+                <section class="channel-section settings-card settings-card-wide">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <div class="plan-pool-badge">任</div>
+                            <div>
+                                <div class="channel-name">定时任务</div>
+                                <div class="channel-id">后台各同步任务的运行情况；失败写数据库 router_task_fail 表留底，同一错误连着失败只记一条</div>
+                            </div>
+                        </div>
+                        <div class="channel-counts">
+                            <span class="chip status info"><i class="chip-dot"></i>{{ tasks.length }} 个任务</span>
+                        </div>
+                    </div>
+                    <table class="plan-table settings-task-table">
+                        <thead>
+                            <tr>
+                                <th>任务</th>
+                                <th>间隔</th>
+                                <th>上次跑</th>
+                                <th>耗时</th>
+                                <th>结果</th>
+                                <th>下次预计</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="task in tasks" :key="task.label">
+                                <td>{{ task.label }}</td>
+                                <td>{{ fmtInterval(task.intervalSec) }}</td>
+                                <td>{{ task.lastAt ? fmtClock(task.lastAt) : '—' }}</td>
+                                <td>{{ task.lastMs != null ? task.lastMs + ' ms' : '—' }}</td>
+                                <td>
+                                    <span v-if="task.lastOk === null" class="muted-text">—</span>
+                                    <span v-else-if="task.lastOk" class="chip status ok"><i class="chip-dot"></i>成功</span>
+                                    <span v-else class="chip status danger" :title="task.lastDetail"><i class="chip-dot"></i>失败</span>
+                                </td>
+                                <td>{{ task.nextAt ? fmtClock(task.nextAt) : '—' }}</td>
+                            </tr>
+                            <tr v-if="tasks.length === 0">
+                                <td colspan="6" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <div class="settings-fails-head">最近失败（数据库留底，跨重启可查）</div>
+                    <table class="plan-table settings-task-table">
+                        <thead>
+                            <tr>
+                                <th>时刻</th>
+                                <th>任务</th>
+                                <th>失败原话</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(fail, index) in taskFails" :key="index">
+                                <td>{{ fail.at || '—' }}</td>
+                                <td>{{ fail.task || '—' }}</td>
+                                <td class="task-detail" :title="fail.message">{{ fail.message || '—' }}</td>
+                            </tr>
+                            <tr v-if="taskFails.length === 0">
+                                <td colspan="3" class="muted-text">还没有失败记录</td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </section>
             </div>
 

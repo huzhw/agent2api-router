@@ -33,7 +33,7 @@ try {
     logLine('config', `MySQL 不可用，降级用 config.json/默认值：${error.message}`);
 }
 
-const registry = createRegistry(config);
+const registry = createRegistry(config, { routingStore });
 const channelState = createChannelState(config);
 const scheduler = createScheduler({ config, channelState, registry });
 const store = createStateStore(config);
@@ -83,6 +83,7 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
+    tasks: registry.state.tasks,
     recentChanges: registry.state.recentChanges
 }));
 
@@ -219,6 +220,13 @@ app.get('/api/router/status', async () => ({
     routing: config.routing,
     pools: registry.state.pools,
     publicModelsAt: registry.state.publicModelsAt
+}));
+
+/**
+ * 定时任务最近失败（MySQL router_task_fail 表，新的在前）。
+ */
+app.get('/api/router/task-fails', async (request) => ({
+    fails: await routingStore.recentTaskFails(Number(request.query?.limit ?? 20))
 }));
 
 /**

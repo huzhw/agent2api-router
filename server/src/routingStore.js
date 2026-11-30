@@ -356,6 +356,40 @@ export function createRoutingStore(config) {
         }
     }
 
+    /**
+     * 定时任务失败落库：一行一个故障事件（同任务同错误连续失败由调用方去重）。
+     * 数据库不可用时静默放弃——router.log 里已有记录，别把任务循环带挂。
+     */
+    async function logTaskFail(task, message) {
+        try {
+            await db.pool.query(
+                'INSERT INTO router_task_fail (task, message, at) VALUES (?, ?, NOW())',
+                [String(task ?? '').slice(0, 64), String(message ?? '').slice(0, 1000)]
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /** 最近的任务失败记录（设置页「定时任务」区块展示用），新的在前。 */
+    async function recentTaskFails(limit = 20) {
+        try {
+            const [rows] = await db.pool.query(
+                `SELECT task, message, DATE_FORMAT(at, '%Y-%m-%d %H:%i:%s') AS at
+                 FROM router_task_fail ORDER BY id DESC LIMIT ?`,
+                [Number(limit) || 20]
+            );
+            return rows.map(row => ({
+                task: row.task,
+                message: row.message,
+                at: row.at
+            }));
+        } catch {
+            return [];
+        }
+    }
+
     /** 接口展示用的数据库信息（不含密码）。 */
     function info(connected) {
         return {
@@ -367,5 +401,5 @@ export function createRoutingStore(config) {
         };
     }
 
-    return { init, tryReload, save, ping, info };
+    return { init, tryReload, save, ping, info, logTaskFail, recentTaskFails };
 }

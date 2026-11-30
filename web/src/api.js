@@ -132,6 +132,19 @@ export async function fetchGroupPlan() {
 }
 
 /**
+ * 定时任务最近失败记录（数据库 router_task_fail 留底，新的在前）。
+ * 读取失败返回空表：失败历史只是补充展示，别挡住设置页主数据。
+ */
+export async function fetchTaskFails(limit = 20) {
+    try {
+        const payload = await requestJson(`/api/router/task-fails?limit=${limit}`);
+        return Array.isArray(payload.fails) ? payload.fails : [];
+    } catch {
+        return [];
+    }
+}
+
+/**
  * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
  * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
  */
