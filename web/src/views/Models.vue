@@ -8,7 +8,7 @@ import { fetchModels, forceRefresh } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
-import { lookupChannelMeta, VERIFIED_AT } from '../channelMeta.js';
+import { lookupChannelMeta, VERIFIED_AT } from '../../../shared/channelMeta.js';
 
 /**
  * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。

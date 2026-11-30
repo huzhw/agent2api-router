@@ -45,6 +45,13 @@ export function isAcctGroup(entry) {
 }
 
 /**
+ * 单号组 id：按 (渠道, 模型, 账号) 推导，调度器第 9 道门（组就绪）用；推导不出返回 null。
+ */
+export function acctGroupIdOf(provider, model, accountId) {
+    return groupIdentity(provider, model, accountId)?.id ?? null;
+}
+
+/**
  * 池组：排除单号组后的路由组。
  */
 export function isPoolGroup(entry) {

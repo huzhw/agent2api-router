@@ -903,6 +903,47 @@ tr:last-child td {
     min-width: 0;
 }
 
+/* ── 模型能力配置页：家族行 + 权威参考 / 自定义 / 生效分 ── */
+.capability-table {
+    min-width: 900px;
+}
+
+.capability-table col.c-model {
+    width: auto;
+}
+
+.capability-table col.c-vendor {
+    width: 110px;
+}
+
+.capability-table col.c-bench {
+    width: 220px;
+}
+
+.capability-table col.c-custom {
+    width: 170px;
+}
+
+.capability-table col.c-effective {
+    width: 110px;
+}
+
+.score-input {
+    width: 130px;
+}
+
+/* 生效分徽标：能力层的最终依据，一眼扫出谁在前面 */
+.score-badge {
+    display: inline-block;
+    min-width: 34px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
 .model-cell .model-name,
 .model-cell .model-id {
     overflow: hidden;
@@ -2887,6 +2928,12 @@ tr:last-child td {
 }
 
 /* ── 模型规格：默认规格 + 自定义规格 ─────────────────── */
+/* 固定列合计 1486px，模型列（auto）只在有余量时显示：低于这个宽度模型列会被挤成 0，
+   给表一个最小宽度让它出横向滚动（与模型目录 models-table 同机制） */
+.mapping-table {
+    min-width: 1700px;
+}
+
 .mapping-table col.c-model {
     width: auto;
 }

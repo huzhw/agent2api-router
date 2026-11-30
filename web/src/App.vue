@@ -10,6 +10,7 @@ import Models from './views/Models.vue';
 import PolicyParams from './views/PolicyParams.vue';
 import PolicyTiers from './views/PolicyTiers.vue';
 import PolicyModels from './views/PolicyModels.vue';
+import ModelCapability from './views/ModelCapability.vue';
 import Rules from './views/Rules.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
@@ -51,6 +52,7 @@ const NAV_GROUPS = [
             { id: 'params', label: '运行参数', icon: 'sliders', hint: '并发、换号锁、暂停、排队这些开关' },
             { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
             { id: 'mapping', label: '模型档位', icon: 'policy', hint: '每个模型最高能上哪一档' },
+            { id: 'capability', label: '模型能力', icon: 'policy', hint: '模型能力分：权威参考 + 自定义，调度按生效分挑模型' },
             { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' }
         ]
     },
@@ -74,6 +76,7 @@ const VIEWS = {
     params: PolicyParams,
     tiers: PolicyTiers,
     mapping: PolicyModels,
+    capability: ModelCapability,
     rules: Rules,
     groups: Groups,
     pools: Pools,
@@ -90,6 +93,7 @@ const VIEW_META = {
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '模型档位', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
+    capability: { title: '模型能力', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     groups: { title: '通道对账', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },

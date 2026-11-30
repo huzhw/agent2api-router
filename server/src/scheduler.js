@@ -1,14 +1,68 @@
 import { USAGE_TIERS } from './groupReconciler.js';
+import { lookupModelMeta, normalizeModelId } from '../../shared/modelMeta.js';
+import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 
 /**
- * 调度器（阶段 2）：渠道 → 账号 → 档位 → 模型。
+ * 调度器（阶段 2）：能力分 → 官方性 → 渠道顺位 → 粘性 → 负载平局 → 账号。
  *
  * 规则（架构师定的）：
  * - 渠道并发上限（默认 2，跨池跨模型合计）；同渠道同时只用一个活跃号；
- * - 优先“已有活跃号能接”的渠道，其次首次激活，换号是最后手段（在飞=0 且锁空闲）；
- * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档，300K 是硬顶；
- * - 模型在渠道里取“最小够用”条目；`-1017` 与普通版是独立条目，各自按能力判断。
+ * - 选路排序键（从主到次）：
+ *   ① 能力分：配置 modelCapability 的自定义分优先，缺配回落知识库权威分（bench），都没有归「其他」组垫底；
+ *   ② 官方性：中转给的是模型厂牌原版权重（官方直转）优先于「无法确认」；
+ *   ③ 渠道顺位：池表里渠道第一次出现的先后；
+ *   ④ 粘性：活跃号直连 > 首次激活 > 换号——降为组内平局，避免同偏好内反复换号；
+ *   ⑤ 负载：在飞最少 → 最久没服务 → 渠道名。
+ * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档，300K 是硬顶；档位只做硬门槛，不参与挑模型；
+ * - 模型在渠道里按「能力分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
+ * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
  */
+
+/**
+ * 生效能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
+ * 优先；没配再看知识库权威分（bench）；都没有返回 null（归「其他」组）。
+ */
+function capabilityScoreOf(model, conf) {
+    const normalized = normalizeModelId(model);
+    if (!normalized) {
+        return null;
+    }
+    const exact = Number(conf[normalized]);
+    if (Number.isFinite(exact)) {
+        return exact;
+    }
+    const meta = lookupModelMeta(normalized);
+    if (meta) {
+        const byKey = Number(conf[meta.key]);
+        if (Number.isFinite(byKey)) {
+            return byKey;
+        }
+        if (meta.bench && Number.isFinite(Number(meta.bench.score))) {
+            return Number(meta.bench.score);
+        }
+    }
+    let best = null;
+    for (const [key, value] of Object.entries(conf)) {
+        const score = Number(value);
+        if (!Number.isFinite(score) || !normalized.startsWith(key)) {
+            continue;
+        }
+        if (best === null || key.length > best.key.length) {
+            best = { key, score };
+        }
+    }
+    return best ? best.score : null;
+}
+
+/** 官方性：官方转发渠道且非存疑模型 = 1（给到的是厂牌原版权重），其余 0（无法确认）。 */
+function officialnessOf(provider, model) {
+    const channel = lookupChannelMeta(provider);
+    if (!channel || channel.relay !== 'official') {
+        return 0;
+    }
+    return isSuspectModel(channel, model) ? 0 : 1;
+}
+
 export function createScheduler({ config, channelState, registry }) {
     const routing = config.routing ?? {};
 
@@ -70,9 +124,12 @@ export function createScheduler({ config, channelState, registry }) {
         const tier = tierFor(contextTokens, outputTokens);
         const tierIdx = tier ? tiers.indexOf(tier) + 1 : 0;
         const accountById = new Map((accounts ?? []).map(account => [account.id, account]));
+        const capability = routing.modelCapability && typeof routing.modelCapability === 'object' && !Array.isArray(routing.modelCapability)
+            ? routing.modelCapability
+            : {};
 
-        // 每个渠道的可服务模型条目：档位按「归档」过滤（人工指定优先），
-        // 归档号小于需求档的条目直接淘汰；账号只留当前可用账号
+        // 每个渠道的可服务模型条目（硬门槛）：档位按「归档」过滤（人工指定优先），
+        // 归档号小于需求档的条目直接淘汰；账号过 8 道门卫 + 第 9 道门（单号组就绪）
         const byProvider = new Map();
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
@@ -90,7 +147,9 @@ export function createScheduler({ config, channelState, registry }) {
                 }
                 const usableAccounts = (member.accounts ?? []).filter(accountId => {
                     const account = accountById.get(accountId);
-                    return channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account);
+                    return channelState.isAccountUsable(account, now)
+                        && registry.isAccountRoutable(account)
+                        && registry.hasAcctGroup(member.provider, member.model, accountId);
                 });
                 if (usableAccounts.length === 0) {
                     continue;
@@ -107,7 +166,17 @@ export function createScheduler({ config, channelState, registry }) {
             }
         }
 
-        // 渠道候选打分：0 活跃号直接 / 1 首次激活 / 2 换号
+        // 渠道顺位：池表里该渠道第一次出现的下标（小 = 优先，0 从 0 数）
+        const providerOrder = new Map();
+        (pools ?? []).forEach((pool, index) => {
+            for (const member of pool.members ?? []) {
+                if (!providerOrder.has(member.provider)) {
+                    providerOrder.set(member.provider, index);
+                }
+            }
+        });
+
+        // 渠道候选：先做粘性判定（沿用原三档语义），候选条目限定当前粘性能服务的范围
         const scored = [];
         for (const [provider, entries] of byProvider) {
             const state = channelState.stateOf(provider);
@@ -122,36 +191,100 @@ export function createScheduler({ config, channelState, registry }) {
             }
             const active = state.activeAccountId;
             const activeUsable = Boolean(active) && entries.some(entry => entry.accounts.includes(active));
+            let sticky;
+            let servable;
             if (activeUsable) {
-                scored.push({ provider, entries, score: 0, activeAccountId: active });
+                sticky = 0;
+                servable = entries.filter(entry => entry.accounts.includes(active));
             } else if (!active) {
-                scored.push({ provider, entries, score: 1, activeAccountId: null });
+                sticky = 1;
+                servable = entries;
             } else if (state.inFlight === 0 && !channelState.isSwitchLocked(provider, now)) {
-                scored.push({ provider, entries, score: 2, activeAccountId: null });
+                sticky = 2;
+                servable = entries;
+            } else {
+                continue;
             }
+
+            // 条目挑选：能力分 → 官方性 → 最小够用（档位为 null 时改挑最大输出兜底）
+            const ranked = servable.map(item => ({
+                item,
+                cap: capabilityScoreOf(item.model, capability),
+                off: officialnessOf(provider, item.model)
+            }));
+            if (!tier) {
+                ranked.sort((l, r) => r.item.capabilities.maxOutputTokens - l.item.capabilities.maxOutputTokens);
+            } else {
+                ranked.sort((l, r) => {
+                    const leftCap = l.cap ?? -1;
+                    const rightCap = r.cap ?? -1;
+                    if (leftCap !== rightCap) {
+                        return rightCap - leftCap;
+                    }
+                    if (l.off !== r.off) {
+                        return r.off - l.off;
+                    }
+                    if (l.item.maxTier !== r.item.maxTier) {
+                        return l.item.maxTier - r.item.maxTier;
+                    }
+                    if (l.item.capabilities.maxInputTokens !== r.item.capabilities.maxInputTokens) {
+                        return l.item.capabilities.maxInputTokens - r.item.capabilities.maxInputTokens;
+                    }
+                    if (l.item.capabilities.maxOutputTokens !== r.item.capabilities.maxOutputTokens) {
+                        return l.item.capabilities.maxOutputTokens - r.item.capabilities.maxOutputTokens;
+                    }
+                    return l.item.gatewayOrder - r.item.gatewayOrder;
+                });
+            }
+            const entry = ranked[0]?.item ?? null;
+            if (!entry) {
+                continue;
+            }
+            scored.push({
+                provider,
+                entry,
+                sticky,
+                capScore: capabilityScoreOf(entry.model, capability),
+                official: officialnessOf(provider, entry.model),
+                order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
+                inFlight: state.inFlight,
+                lastServedAt: state.lastServedAt
+            });
         }
         if (scored.length === 0) {
             return null;
         }
 
-        // 同分：在飞最少 → 最久没服务 → 渠道名
-        scored.sort((left, right) => {
-            const leftState = channelState.stateOf(left.provider);
-            const rightState = channelState.stateOf(right.provider);
-            if (leftState.inFlight !== rightState.inFlight) {
-                return leftState.inFlight - rightState.inFlight;
+        // 选路排序：能力分 → 官方性 → 渠道顺位 → 粘性 → 在飞 → 最久没服务 → 渠道名
+        scored.sort((l, r) => {
+            const leftCap = l.capScore ?? -1;
+            const rightCap = r.capScore ?? -1;
+            if (leftCap !== rightCap) {
+                return rightCap - leftCap;
             }
-            if (leftState.lastServedAt !== rightState.lastServedAt) {
-                return leftState.lastServedAt - rightState.lastServedAt;
+            if (l.official !== r.official) {
+                return r.official - l.official;
             }
-            return left.provider.localeCompare(right.provider);
+            if (l.order !== r.order) {
+                return l.order - r.order;
+            }
+            if (l.sticky !== r.sticky) {
+                return l.sticky - r.sticky;
+            }
+            if (l.inFlight !== r.inFlight) {
+                return l.inFlight - r.inFlight;
+            }
+            if (l.lastServedAt !== r.lastServedAt) {
+                return l.lastServedAt - r.lastServedAt;
+            }
+            return l.provider.localeCompare(r.provider);
         });
         const picked = scored[0];
 
-        // 账号：优先活跃号；否则从游标位置轮换挑下一个可用号
+        // 账号：粘性直用活跃号；否则从游标位置轮换挑下一个可用号（门卫在候选过滤时已过，此处再核一遍防竞态）
         const state = channelState.stateOf(picked.provider);
-        const uniqueAccounts = [...new Set(picked.entries.flatMap(entry => entry.accounts))];
-        let accountId = picked.activeAccountId;
+        const uniqueAccounts = [...new Set(picked.entry.accounts)];
+        let accountId = picked.sticky === 0 ? state.activeAccountId : null;
         if (!accountId) {
             const start = uniqueAccounts.length > 0 ? channelState.nextCursor(picked.provider) % uniqueAccounts.length : 0;
             for (let offset = 0; offset < uniqueAccounts.length; offset++) {
@@ -167,31 +300,11 @@ export function createScheduler({ config, channelState, registry }) {
             }
         }
 
-        // 模型：该账号能服务这档的条目里，先取归档最低（最省）的，再取能力最小的
-        const modelEntries = picked.entries
-            .filter(entry => entry.accounts.includes(accountId))
-            .sort((left, right) => {
-                if (left.maxTier !== right.maxTier) {
-                    return left.maxTier - right.maxTier;
-                }
-                if (left.capabilities.maxInputTokens !== right.capabilities.maxInputTokens) {
-                    return left.capabilities.maxInputTokens - right.capabilities.maxInputTokens;
-                }
-                if (left.capabilities.maxOutputTokens !== right.capabilities.maxOutputTokens) {
-                    return left.capabilities.maxOutputTokens - right.capabilities.maxOutputTokens;
-                }
-                return left.gatewayOrder - right.gatewayOrder;
-            });
-        const entry = tier ? modelEntries[0] : modelEntries[modelEntries.length - 1];
-        if (!entry) {
-            return null;
-        }
-
         return {
             provider: picked.provider,
             accountId,
-            model: entry.model,
-            score: picked.score,
+            model: picked.entry.model,
+            score: picked.sticky,
             tier,
             contextTokens,
             outputTokens

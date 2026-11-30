@@ -14,9 +14,9 @@ import { createDb } from './db.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers');
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability');
 
 /** 允许的溢出策略：其他值一律回落到 queue。 */
 const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
@@ -76,7 +76,31 @@ function normalizeRouting(input) {
 
     routing.tiers = normalizeTiers(source.tiers);
     routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length);
+    routing.modelCapability = normalizeModelCapability(source.modelCapability);
     return routing;
+}
+
+/**
+ * 模型能力分校验：键 = 归一化模型 id / 知识库条目键 / 家族前缀（非空 ≤64 字符），值 0–100。
+ * 非法条目直接丢弃；最多 500 条，防止误灌把配置表撑爆。
+ */
+function normalizeModelCapability(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [key, value] of Object.entries(input)) {
+        const name = String(key ?? '').trim();
+        const score = Number(value);
+        if (!name || name.length > 64 || !Number.isFinite(score) || score < 0 || score > 100) {
+            continue;
+        }
+        result[name] = Math.round(score * 10) / 10;
+        if (Object.keys(result).length >= 500) {
+            break;
+        }
+    }
+    return result;
 }
 
 /**
@@ -185,6 +209,11 @@ export function createRoutingStore(config) {
                 [key.slice(0, separator), key.slice(separator + 1), tierNo]
             );
         }
+        // 能力分是一整块 JSON，单独一行存 router_setting（免改表结构）
+        await conn.query(
+            'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+            ['modelCapability', JSON.stringify(routing.modelCapability)]
+        );
     }
 
     /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
@@ -224,6 +253,14 @@ export function createRoutingStore(config) {
 
         const routing = clone(DEFAULTS.routing);
         for (const row of settingRows) {
+            // 能力分整块 JSON 单独一行，不在标量白名单里
+            if (row.k === 'modelCapability') {
+                const capability = parseJson(row.v_json);
+                if (capability !== null) {
+                    routing.modelCapability = capability;
+                }
+                continue;
+            }
             if (!SCALAR_KEYS.includes(row.k)) {
                 continue;
             }

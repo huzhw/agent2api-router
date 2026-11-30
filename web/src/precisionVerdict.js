@@ -2,8 +2,8 @@
  * 权重判定合成层：渠道知识库（channelMeta.js）× 模型知识库（modelMeta.js）→「精度判定」列文案。
  * 两个知识库只管事实，判定口径集中在这里；模型目录与模型档位两页共用，不分叉。
  */
-import { lookupModelMeta, officialLabel } from './modelMeta.js';
-import { lookupChannelMeta, isSuspectModel } from './channelMeta.js';
+import { lookupModelMeta, officialLabel } from '../../shared/modelMeta.js';
+import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 
 /**
  * 判定该中转给的是不是这个模型厂牌的官方原版权重，成立就点名厂牌（GLM官方（智谱））；

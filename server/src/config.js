@@ -65,6 +65,16 @@ export const DEFAULTS = {
         tierUpgradeContext: 200000,
         groupApplyDelayMs: 60,
         modelTiers: {},
+        /**
+         * 模型能力分（键 = 归一化模型 id / 知识库条目键 / 家族前缀，值 0–100）：调度器能力层排序用。
+         * 默认分依据知识库参数规模 + 世代 + 已采到的基准分给的初始值，模型能力页可随时改。
+         */
+        modelCapability: {
+            'ds-v41f-1017': 95,
+            'ds-v41f': 93,
+            'mm-m31f': 88,
+            'glm-53-flash': 82
+        },
         tiers: [
             { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
             { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },

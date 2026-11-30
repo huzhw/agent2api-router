@@ -1,7 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
-import { applyGroupPlan, buildCapabilityMap, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
+import { applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -28,6 +28,8 @@ export function createRegistry(config, { routingStore = null } = {}) {
     let modelCatalogLoaded = false;
     let lastModelFingerprint = '';
     let providerOrderCache = new Map();
+    /** 单号组就绪快照：最近一次网关同步到的 a2a-acct-* 组 id，调度器第 9 道门（组就绪）用 */
+    let acctGroupIds = new Set();
     /** 池组名单（完整成员，只读） */
     let poolList = [];
     /** 单号组对账计划（阶段 1 只读，不写网关） */
@@ -1287,6 +1289,19 @@ export function createRegistry(config, { routingStore = null } = {}) {
         try {
             client.setKey(readGatewayKey(config));
             const gateway = await client.routingGroups();
+            // 单号组就绪快照：现有 a2a-acct-* 组 id 集合，调度器第 9 道门用
+            // 网关 /api/routing/groups 的条目是 {group:{id,...},revision}，组 id 在 group.id 里；
+            // 只读 entry.id 会全是 undefined，第 9 道门把所有号挡光（2026-11-30 实踩，接口实测只有 group/revision 两个键）
+            const nextAcctGroupIds = new Set();
+            for (const entry of (gateway.groups ?? [])) {
+                if (isAcctGroup(entry)) {
+                    const id = String(entry?.group?.id ?? entry?.id ?? '');
+                    if (id) {
+                        nextAcctGroupIds.add(id);
+                    }
+                }
+            }
+            acctGroupIds = nextAcctGroupIds;
             const capabilityMap = buildCapabilityMap(state.modelCatalog);
             const tiers = Array.isArray(config.routing?.tiers) && config.routing.tiers.length > 0
                 ? config.routing.tiers
@@ -1409,6 +1424,22 @@ export function createRegistry(config, { routingStore = null } = {}) {
      */
     function isAccountRoutable(account) {
         return account ? categorize(account, Date.now()) === 'ok' : false;
+    }
+
+    /**
+     * 第 9 道门：这个「渠道 × 模型 × 账号」的单号组在网关侧就绪吗？
+     * 就绪 = 组 id 在最近一次网关同步快照里。fail-open：从未同步成功或快照超过 10 分钟一律放行，
+     * 别让一次同步故障把选路卡死；组真缺失时 proxy 转发仍有 60 秒短冷却兜底。
+     */
+    function hasAcctGroup(provider, model, accountId) {
+        if (!state.groupsAt || Date.now() - state.groupsAt > 10 * 60 * 1000) {
+            return true;
+        }
+        const id = acctGroupIdOf(provider, model, accountId);
+        if (!id) {
+            return false;
+        }
+        return acctGroupIds.has(id);
     }
 
     /** 完整池组名单（含成员 / 能力 / 档位），调度器每请求取用。 */
@@ -1667,5 +1698,5 @@ export function createRegistry(config, { routingStore = null } = {}) {
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, applyGroups, updatePoolModel };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, hasAcctGroup, applyGroups, updatePoolModel };
 }

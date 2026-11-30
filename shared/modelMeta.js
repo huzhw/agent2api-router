@@ -2,6 +2,7 @@
  * 模型级知识库：每个模型家族的版本 / 发布时间 / 精度（官方口径）。
  * 只描述模型本身的事实，不含任何渠道信息；渠道定性与其问题清单在 channelMeta.js，两者不混写。
  * 数据截至 2026-11-30，来自当轮公开资料调研（官方公告 / HuggingFace / OpenRouter / 官方文档）；
+ * bench = 权威参考分（官方页 / 权威榜单采集，各家口径不同，跨模型比分数仅供参考）；
  * 查不到的字段如实写「未查到 / 未公开」，不推断、不硬猜。
  */
 
@@ -95,6 +96,7 @@ const ENTRIES = {
         released: '2026-08-26',
         precision: 'W8A8 混合（INT8/FP8/BF16）',
         note: '320B-A18B 原生多模态',
+        bench: { metric: 'AA 智能指数', score: 57, source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash', checkedAt: '2026-11-30' },
         source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
     },
     'glm-53-flashx': {
@@ -204,6 +206,7 @@ const ENTRIES = {
         released: '2026-10-19',
         precision: 'MXFP8（8-bit QAT）',
         note: '428B-A23B；稀疏注意力 + DSpark 投机解码',
+        bench: { metric: 'DeepSWE v1.1', score: 73.7, unit: '%', source: 'https://www.minimax.io/blog/minimax-m31f', checkedAt: '2026-11-30' },
         source: 'https://www.minimax.io/blog/minimax-m31f'
     },
     'mm-h3': {
@@ -867,9 +870,9 @@ const VENDORS = {
     'ea-29b': 'EA'
 };
 
-// 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）
+// 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）；key = 条目键，能力分配置按键匹配
 function withVendor(entry, key) {
-    return { ...entry, vendor: VENDORS[key] ?? '' };
+    return { ...entry, key, vendor: VENDORS[key] ?? '' };
 }
 
 // 厂牌 → 主体中文名（只收录有把握的，查无中文名的不硬凑，主行只写 XX官方）
@@ -1062,7 +1065,7 @@ const PREFIX_RULES = Object.entries(PREFIX_MAP).sort((a, b) => b[0].length - a[0
  * 　　BaiZhiCloud/monkeycode-basic/glm-5.3-flash → glm-5-3-flash；
  * 　　OpenGVLab/InternVL3_5-241B-A28B → internvl3-5-241b-a28b。
  */
-function normalizeModelId(id) {
+export function normalizeModelId(id) {
     let text = String(id ?? '').trim().toLowerCase();
     if (!text) {
         return '';
