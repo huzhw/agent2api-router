@@ -1,0 +1,17 @@
+{
+    "listen": {
+        "host": "127.0.0.1",
+        "port": 18796
+    },
+    "gateway": {
+        "baseUrl": "http://127.0.0.1:18795",
+        "apiKeyFile": "~/.dsh/.credentials.yaml",
+        "apiKeyEnv": "AGENT2API_API_KEY",
+        "dbFile": "~/.agent2api/agent2api.db"
+    },
+    "sync": {
+        "accountsIntervalSec": 5,
+        "pluginsIntervalSec": 60,
+        "requestTimeoutMs": 15000
+    }
+}

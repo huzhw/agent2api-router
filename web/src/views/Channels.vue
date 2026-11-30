@@ -1,0 +1,242 @@
+<script setup>
+import { computed, ref } from 'vue';
+import { NInput } from 'naive-ui';
+
+/**
+ * 渠道与账号页：按渠道分组展示账号明细，支持关键字过滤。
+ * 状态分类口径与后端一致：停用 > 要重登 > 已到期 > 受限 > 正常。
+ */
+const props = defineProps({
+    state: { type: Object, required: true }
+});
+
+const keyword = ref('');
+
+const STATUS_META = {
+    ok: { text: '正常', cls: 'ok' },
+    limited: { text: '受限', cls: 'warn' },
+    relogin: { text: '要重登', cls: 'warn' },
+    expired: { text: '已到期', cls: 'danger' },
+    disabled: { text: '停用', cls: 'muted' }
+};
+
+function statusKey(account) {
+    if (!account.enabled) {
+        return 'disabled';
+    }
+    if (account.needsRelogin) {
+        return 'relogin';
+    }
+    if (account.expiresAt > 0 && account.expiresAt <= Date.now()) {
+        return 'expired';
+    }
+    if (account.limited) {
+        return 'limited';
+    }
+    return 'ok';
+}
+
+function statusMeta(account) {
+    const key = statusKey(account);
+    if (key === 'limited') {
+        if (account.limitedReason === 'balance') {
+            return { text: '余额不足', cls: 'warn' };
+        }
+        if (account.limitedReason === 'cooldown') {
+            return { text: '冷却中', cls: 'warn' };
+        }
+        return { text: '受限', cls: 'warn' };
+    }
+    return STATUS_META[key];
+}
+
+function countOf(accounts) {
+    const counts = { total: accounts.length, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 };
+    for (const account of accounts) {
+        counts[statusKey(account)] += 1;
+    }
+    return counts;
+}
+
+/**
+ * 余额展示：读不到显示「—」，无限额显示「不限」，绝不拿 0 冒充。
+ */
+function fmtBalance(account) {
+    if (!account.balance) {
+        return '—';
+    }
+    if (account.balance.unlimited) {
+        return '不限';
+    }
+    if (account.balance.remaining === null) {
+        return '—';
+    }
+    const value = Number(account.balance.remaining);
+    if (!Number.isFinite(value)) {
+        return '—';
+    }
+    return value >= 100 ? value.toFixed(0) : value.toFixed(2);
+}
+
+function fmtTime(ts) {
+    if (!ts) {
+        return '—';
+    }
+    return new Date(ts).toLocaleString('zh-CN', {
+        hour12: false,
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
+}
+
+/**
+ * 渠道头像底色：按 id 哈希到固定色相，保证同一渠道颜色稳定。
+ */
+function avatarStyle(id) {
+    let hash = 0;
+    for (let index = 0; index < id.length; index += 1) {
+        hash = (hash * 31 + id.charCodeAt(index)) % 360;
+    }
+    return {
+        background: `hsl(${hash}, 62%, 93%)`,
+        color: `hsl(${hash}, 52%, 36%)`
+    };
+}
+
+/**
+ * 渠道分段条：可用 / 受限 / 重登到期 / 停用按比例铺开。
+ */
+function barSegments(counts) {
+    const total = Math.max(counts.total, 1);
+    const raw = [
+        { key: 'ok', value: counts.ok, color: '#22c55e' },
+        { key: 'limited', value: counts.limited, color: '#f59e0b' },
+        { key: 'risk', value: counts.relogin + counts.expired, color: '#ef4444' },
+        { key: 'disabled', value: counts.disabled, color: '#cbd5e1' }
+    ];
+    return raw
+        .filter(segment => segment.value > 0)
+        .map(segment => ({
+            ...segment,
+            width: `${(segment.value / total) * 100}%`
+        }));
+}
+
+const filteredChannels = computed(() => {
+    const kw = keyword.value.trim().toLowerCase();
+    const result = [];
+    for (const channel of props.state.channels) {
+        const accounts = kw
+            ? channel.accounts.filter(account => {
+                const fields = [account.name, account.id, channel.label, channel.id];
+                return fields.some(field => String(field).toLowerCase().includes(kw));
+            })
+            : channel.accounts;
+        if (accounts.length === 0) {
+            continue;
+        }
+        result.push({
+            ...channel,
+            displayAccounts: accounts,
+            displayCounts: countOf(accounts)
+        });
+    }
+    return result;
+});
+</script>
+
+<template>
+    <div>
+        <div class="toolbar">
+            <n-input
+                v-model:value="keyword"
+                size="small"
+                clearable
+                placeholder="搜索账号 / 渠道…"
+                style="max-width: 280px"
+            />
+            <span class="muted-text">
+                共 {{ state.summary.channels }} 个渠道 · {{ state.summary.accounts }} 个账号
+            </span>
+        </div>
+
+        <div v-if="filteredChannels.length === 0" class="empty">没有匹配的账号</div>
+
+        <section
+            v-for="channel in filteredChannels"
+            :key="channel.id"
+            class="channel-section"
+        >
+            <div class="channel-section-head">
+                <div class="channel-head-left">
+                    <div class="avatar" :style="avatarStyle(channel.id)">
+                        {{ channel.label.slice(0, 1) }}
+                    </div>
+                    <div>
+                        <div class="channel-name">{{ channel.label }}</div>
+                        <div class="channel-id">{{ channel.id }}</div>
+                    </div>
+                </div>
+                <div class="channel-counts">
+                    <span class="chip status ok"><i class="chip-dot"></i>可用 {{ channel.displayCounts.ok }}</span>
+                    <span v-if="channel.displayCounts.limited" class="chip status warn">
+                        <i class="chip-dot"></i>受限 {{ channel.displayCounts.limited }}
+                    </span>
+                    <span v-if="channel.displayCounts.relogin" class="chip status warn">
+                        <i class="chip-dot"></i>要重登 {{ channel.displayCounts.relogin }}
+                    </span>
+                    <span v-if="channel.displayCounts.expired" class="chip status danger">
+                        <i class="chip-dot"></i>已到期 {{ channel.displayCounts.expired }}
+                    </span>
+                    <span v-if="channel.displayCounts.disabled" class="chip status muted">
+                        <i class="chip-dot"></i>停用 {{ channel.displayCounts.disabled }}
+                    </span>
+                </div>
+            </div>
+            <div class="channel-bar">
+                <span
+                    v-for="segment in barSegments(channel.displayCounts)"
+                    :key="segment.key"
+                    :style="{ width: segment.width, background: segment.color }"
+                ></span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>账号</th>
+                        <th>状态</th>
+                        <th>优先级</th>
+                        <th>余额</th>
+                        <th>并发上限</th>
+                        <th>到期</th>
+                        <th>冷却至</th>
+                        <th>今日已签</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="account in channel.displayAccounts" :key="account.id">
+                        <td>
+                            <div class="account-name">{{ account.name }}</div>
+                            <div class="account-id">{{ account.shortId }}</div>
+                        </td>
+                        <td>
+                            <span class="chip status" :class="statusMeta(account).cls">
+                                <i class="chip-dot"></i>{{ statusMeta(account).text }}
+                            </span>
+                        </td>
+                        <td class="num">{{ account.priority }}</td>
+                        <td class="num" :class="{ 'balance-zero': account.limitedReason === 'balance' }">
+                            {{ fmtBalance(account) }}
+                        </td>
+                        <td class="num">{{ account.maxConcurrent === 0 ? '不限' : account.maxConcurrent }}</td>
+                        <td>{{ account.expiresAt ? fmtTime(account.expiresAt) : '—' }}</td>
+                        <td>{{ account.coolingUntil ? fmtTime(account.coolingUntil) : '—' }}</td>
+                        <td>{{ account.checkedInToday ? '已签' : '—' }}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+    </div>
+</template>

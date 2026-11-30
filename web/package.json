@@ -1,0 +1,19 @@
+{
+    "name": "agent2api-router-web",
+    "private": true,
+    "version": "0.1.0",
+    "type": "module",
+    "description": "Agent2API Router 管理台前端",
+    "scripts": {
+        "dev": "vite",
+        "build": "vite build"
+    },
+    "dependencies": {
+        "naive-ui": "^2.40.1",
+        "vue": "^3.5.13"
+    },
+    "devDependencies": {
+        "@vitejs/plugin-vue": "^5.2.1",
+        "vite": "^6.1.0"
+    }
+}

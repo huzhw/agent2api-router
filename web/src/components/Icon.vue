@@ -1,0 +1,61 @@
+<script setup>
+import { computed } from 'vue';
+
+/**
+ * 内联 SVG 图标集：统一 24 视口、currentColor 描边。
+ * 只放静态标记（无外部输入），v-html 仅用于渲染内置图标。
+ */
+const props = defineProps({
+    name: { type: String, required: true }
+});
+
+const ICONS = {
+    overview: [
+        '<rect x="3" y="3" width="7.6" height="7.6" rx="1.8"/>',
+        '<rect x="13.4" y="3" width="7.6" height="7.6" rx="1.8"/>',
+        '<rect x="3" y="13.4" width="7.6" height="7.6" rx="1.8"/>',
+        '<rect x="13.4" y="13.4" width="7.6" height="7.6" rx="1.8"/>'
+    ],
+    channels: [
+        '<rect x="3.4" y="4" width="17.2" height="6.2" rx="2"/>',
+        '<rect x="3.4" y="13.8" width="17.2" height="6.2" rx="2"/>',
+        '<circle cx="7.2" cy="7.1" r="0.9" fill="currentColor" stroke="none"/>',
+        '<circle cx="7.2" cy="16.9" r="0.9" fill="currentColor" stroke="none"/>'
+    ],
+    policy: [
+        '<line x1="4" y1="7.5" x2="20" y2="7.5"/>',
+        '<circle cx="9.2" cy="7.5" r="2.1"/>',
+        '<line x1="4" y1="16.5" x2="20" y2="16.5"/>',
+        '<circle cx="14.8" cy="16.5" r="2.1"/>'
+    ],
+    flow: [
+        '<line x1="8.6" y1="6.4" x2="20" y2="6.4"/>',
+        '<line x1="8.6" y1="12" x2="20" y2="12"/>',
+        '<line x1="8.6" y1="17.6" x2="20" y2="17.6"/>',
+        '<circle cx="4.8" cy="6.4" r="1.1" fill="currentColor" stroke="none"/>',
+        '<circle cx="4.8" cy="12" r="1.1" fill="currentColor" stroke="none"/>',
+        '<circle cx="4.8" cy="17.6" r="1.1" fill="currentColor" stroke="none"/>'
+    ],
+    settings: [
+        '<circle cx="12" cy="12" r="3.1"/>',
+        '<path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/>'
+    ]
+};
+
+const markup = computed(() => (ICONS[props.name] ?? ICONS.overview).join(''));
+</script>
+
+<template>
+    <svg
+        class="nav-icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+    >
+        <g v-html="markup"></g>
+    </svg>
+</template>

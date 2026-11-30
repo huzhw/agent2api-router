@@ -1,0 +1,190 @@
+<script setup>
+import { computed } from 'vue';
+import Icon from '../components/Icon.vue';
+
+/**
+ * 总览页：健康度环形图 + 关键数 + 渠道卡片（头像 + 分段条）+ 最近变化。
+ * 所有图形用内联 SVG / CSS 绘制，无图表依赖、无动效。
+ */
+const props = defineProps({
+    state: { type: Object, required: true }
+});
+
+const summary = computed(() => props.state.summary);
+
+const RING_RADIUS = 52;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/**
+ * 环形图分段：可用（绿）/ 受限（琥珀）/ 其他（灰）。
+ * dashoffset 用累计长度取负，沿顺时针排布。
+ */
+const donutSegments = computed(() => {
+    const s = summary.value;
+    const total = Math.max(s.accounts, 1);
+    const raw = [
+        { key: 'ok', value: s.ok, color: '#22c55e' },
+        { key: 'limited', value: s.limited, color: '#f59e0b' },
+        { key: 'other', value: s.relogin + s.expired + s.disabled, color: '#cbd5e1' }
+    ];
+    let offset = 0;
+    return raw.map(segment => {
+        const length = (segment.value / total) * RING_CIRCUMFERENCE;
+        const item = {
+            ...segment,
+            dashArray: `${length} ${RING_CIRCUMFERENCE - length}`,
+            dashOffset: -offset
+        };
+        offset += length;
+        return item;
+    });
+});
+
+const availableRate = computed(() => {
+    const s = summary.value;
+    if (!s.accounts) {
+        return 0;
+    }
+    return Math.round((s.ok / s.accounts) * 100);
+});
+
+/**
+ * 渠道头像底色：按 id 哈希到固定色相，保证同一渠道颜色稳定。
+ */
+function avatarStyle(id) {
+    let hash = 0;
+    for (let index = 0; index < id.length; index += 1) {
+        hash = (hash * 31 + id.charCodeAt(index)) % 360;
+    }
+    return {
+        background: `hsl(${hash}, 62%, 93%)`,
+        color: `hsl(${hash}, 52%, 36%)`
+    };
+}
+
+/**
+ * 渠道分段条：可用 / 受限 / 重登到期 / 停用按比例铺开。
+ */
+function barSegments(counts) {
+    const total = Math.max(counts.total, 1);
+    const raw = [
+        { key: 'ok', value: counts.ok, color: '#22c55e' },
+        { key: 'limited', value: counts.limited, color: '#f59e0b' },
+        { key: 'risk', value: counts.relogin + counts.expired, color: '#ef4444' },
+        { key: 'disabled', value: counts.disabled, color: '#cbd5e1' }
+    ];
+    return raw
+        .filter(segment => segment.value > 0)
+        .map(segment => ({
+            ...segment,
+            width: `${(segment.value / total) * 100}%`
+        }));
+}
+
+const statCards = computed(() => {
+    const s = summary.value;
+    return [
+        { key: 'accounts', label: '账号总数', value: s.accounts, hint: `启用 ${s.enabled}`, icon: 'channels', tone: 'indigo' },
+        { key: 'ok', label: '可用', value: s.ok, hint: '无冷却、无重登、未到期', icon: 'overview', tone: 'green' },
+        { key: 'limited', label: '受限 / 冷却', value: s.limited, hint: '余额不足或冷却中', icon: 'policy', tone: 'amber' },
+        { key: 'risk', label: '重登 / 到期 / 停用', value: s.relogin + s.expired + s.disabled, hint: `重登 ${s.relogin} · 到期 ${s.expired} · 停用 ${s.disabled}`, icon: 'flow', tone: 'slate' }
+    ];
+});
+</script>
+
+<template>
+    <div>
+        <div class="hero-grid">
+            <div class="hero-card">
+                <div class="donut-wrap">
+                    <svg class="donut" viewBox="0 0 120 120">
+                        <circle
+                            class="donut-track"
+                            cx="60"
+                            cy="60"
+                            :r="RING_RADIUS"
+                        />
+                        <circle
+                            v-for="segment in donutSegments"
+                            :key="segment.key"
+                            class="donut-seg"
+                            cx="60"
+                            cy="60"
+                            :r="RING_RADIUS"
+                            :stroke="segment.color"
+                            :stroke-dasharray="segment.dashArray"
+                            :stroke-dashoffset="segment.dashOffset"
+                        />
+                    </svg>
+                    <div class="donut-center">
+                        <div class="donut-value">{{ availableRate }}<span>%</span></div>
+                        <div class="donut-label">可用率</div>
+                    </div>
+                </div>
+                <div class="hero-info">
+                    <div class="hero-title">账号健康度</div>
+                    <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
+                    <div class="hero-legend">
+                        <span class="legend-item"><i class="legend-dot ok"></i>可用 {{ summary.ok }}</span>
+                        <span class="legend-item"><i class="legend-dot warn"></i>受限 {{ summary.limited }}</span>
+                        <span class="legend-item"><i class="legend-dot danger"></i>重登/到期 {{ summary.relogin + summary.expired }}</span>
+                        <span class="legend-item"><i class="legend-dot muted"></i>停用 {{ summary.disabled }}</span>
+                    </div>
+                </div>
+            </div>
+            <div class="stat-grid compact">
+                <div v-for="card in statCards" :key="card.key" class="stat-card">
+                    <div class="stat-top">
+                        <span class="stat-icon" :class="`tone-${card.tone}`">
+                            <Icon :name="card.icon" />
+                        </span>
+                        <span class="stat-label">{{ card.label }}</span>
+                    </div>
+                    <div class="stat-value">{{ card.value }}</div>
+                    <div class="stat-hint">{{ card.hint }}</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-title">渠道概览</div>
+        <div class="channel-grid">
+            <div v-for="channel in state.channels" :key="channel.id" class="channel-card">
+                <div class="channel-head">
+                    <div class="channel-head-left">
+                        <div class="avatar" :style="avatarStyle(channel.id)">
+                            {{ channel.label.slice(0, 1) }}
+                        </div>
+                        <div>
+                            <div class="channel-name">{{ channel.label }}</div>
+                            <div class="channel-id">{{ channel.id }} · {{ channel.counts.total }} 个号</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="channel-bar">
+                    <span
+                        v-for="segment in barSegments(channel.counts)"
+                        :key="segment.key"
+                        :style="{ width: segment.width, background: segment.color }"
+                    ></span>
+                </div>
+                <div class="channel-counts">
+                    <span class="chip status ok"><i class="chip-dot"></i>可用 {{ channel.counts.ok }}</span>
+                    <span v-if="channel.counts.limited" class="chip status warn"><i class="chip-dot"></i>受限 {{ channel.counts.limited }}</span>
+                    <span v-if="channel.counts.relogin" class="chip status warn"><i class="chip-dot"></i>重登 {{ channel.counts.relogin }}</span>
+                    <span v-if="channel.counts.expired" class="chip status danger"><i class="chip-dot"></i>到期 {{ channel.counts.expired }}</span>
+                    <span v-if="channel.counts.disabled" class="chip status muted"><i class="chip-dot"></i>停用 {{ channel.counts.disabled }}</span>
+                </div>
+            </div>
+        </div>
+
+        <template v-if="state.recentChanges.length > 0">
+            <div class="section-title">最近变化</div>
+            <div class="change-list">
+                <div v-for="(item, index) in state.recentChanges" :key="index" class="change-item">
+                    <span class="change-time">{{ new Date(item.ts).toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
+                    <span>{{ item.text }}</span>
+                </div>
+            </div>
+        </template>
+    </div>
+</template>
