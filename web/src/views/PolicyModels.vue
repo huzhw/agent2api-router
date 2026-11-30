@@ -132,7 +132,7 @@ const rows = computed(() => {
             ...row,
             autoTier: autoTierOf(row.capabilities),
             fixTarget: fixTargetOf(row),
-            verdict: verdictOf(row.provider, row.model)
+            verdict: verdictOf(row.provider, row.model, routing.value.modelAliases)
         }))
         .sort((left, right) => (
             left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
@@ -404,7 +404,7 @@ function pickModel(model) {
 
 /**
  * 第一步的渠道卡：算出可加 / 已在池 / 可用账号。
- * 一个可加模型都没有的渠道排到最后；目录里没有任何对话模型的渠道不显示。
+ * 顺序与其他页面一致，按渠道配置顺位排；目录里没有任何对话模型的渠道不显示。
  */
 const addProviders = computed(() => {
     const list = [];
@@ -427,22 +427,7 @@ const addProviders = computed(() => {
             accounts: accountsByProvider.value[provider.id] ?? 0
         });
     }
-    return list.sort((left, right) => {
-        const leftHas = left.available > 0;
-        const rightHas = right.available > 0;
-        if (leftHas !== rightHas) {
-            if (leftHas) {
-                return -1;
-            }
-            return 1;
-        }
-        const leftRank = providerRank(left.id);
-        const rightRank = providerRank(right.id);
-        if (leftRank !== rightRank) {
-            return leftRank - rightRank;
-        }
-        return left.label.localeCompare(right.label);
-    });
+    return list.sort((left, right) => providerRank(left.id) - providerRank(right.id));
 });
 
 /** 第二步的模型行：目录里该渠道的启用对话模型，带「已在池」标记和搜索过滤。 */

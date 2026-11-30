@@ -75,6 +75,12 @@ export const DEFAULTS = {
             'mm-m31f': 88,
             'glm-53-flash': 82
         },
+        /**
+         * 模型归类映射（键 / 值都是归一化模型 id）：架构师手配「渠道上的模型归到哪一行」，
+         * 优先于内置知识库的猜测。值填知识库条目键 = 并入那行；填任意其他 id（含自己）= 独立成行。
+         * 调度器能力分与前端归族 / 精度判定共用 shared/modelMeta.js 的 resolveModelGroup 一个口径。
+         */
+        modelAliases: {},
         tiers: [
             { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
             { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },

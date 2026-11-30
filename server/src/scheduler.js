@@ -1,5 +1,5 @@
 import { USAGE_TIERS } from './groupReconciler.js';
-import { lookupModelMeta, normalizeModelId } from '../../shared/modelMeta.js';
+import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 
 /**
@@ -20,18 +20,19 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 
 /**
  * 生效能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
- * 优先；没配再看知识库权威分（bench）；都没有返回 null（归「其他」组）。
+ * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
+ * 归类走 resolveModelGroup：架构师配的 modelAliases 优先，没配别名时与内置猜法完全一致。
  */
-function capabilityScoreOf(model, conf) {
-    const normalized = normalizeModelId(model);
-    if (!normalized) {
+function capabilityScoreOf(model, conf, aliases) {
+    const resolved = resolveModelGroup(model, aliases);
+    if (!resolved.key) {
         return null;
     }
-    const exact = Number(conf[normalized]);
+    const exact = Number(conf[resolved.key]);
     if (Number.isFinite(exact)) {
         return exact;
     }
-    const meta = lookupModelMeta(normalized);
+    const meta = resolved.meta;
     if (meta) {
         const byKey = Number(conf[meta.key]);
         if (Number.isFinite(byKey)) {
@@ -44,7 +45,7 @@ function capabilityScoreOf(model, conf) {
     let best = null;
     for (const [key, value] of Object.entries(conf)) {
         const score = Number(value);
-        if (!Number.isFinite(score) || !normalized.startsWith(key)) {
+        if (!Number.isFinite(score) || !resolved.key.startsWith(key)) {
             continue;
         }
         if (best === null || key.length > best.key.length) {
@@ -126,6 +127,10 @@ export function createScheduler({ config, channelState, registry }) {
         const accountById = new Map((accounts ?? []).map(account => [account.id, account]));
         const capability = routing.modelCapability && typeof routing.modelCapability === 'object' && !Array.isArray(routing.modelCapability)
             ? routing.modelCapability
+            : {};
+        // 归类映射每次选路现读（与能力分同口径，改配置热生效）
+        const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
+            ? routing.modelAliases
             : {};
 
         // 每个渠道的可服务模型条目（硬门槛）：档位按「归档」过滤（人工指定优先），
@@ -209,7 +214,7 @@ export function createScheduler({ config, channelState, registry }) {
             // 条目挑选：能力分 → 官方性 → 最小够用（档位为 null 时改挑最大输出兜底）
             const ranked = servable.map(item => ({
                 item,
-                cap: capabilityScoreOf(item.model, capability),
+                cap: capabilityScoreOf(item.model, capability, aliases),
                 off: officialnessOf(provider, item.model)
             }));
             if (!tier) {
@@ -244,7 +249,7 @@ export function createScheduler({ config, channelState, registry }) {
                 provider,
                 entry,
                 sticky,
-                capScore: capabilityScoreOf(entry.model, capability),
+                capScore: capabilityScoreOf(entry.model, capability, aliases),
                 official: officialnessOf(provider, entry.model),
                 order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
                 inFlight: state.inFlight,

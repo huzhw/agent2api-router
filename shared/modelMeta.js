@@ -13,42 +13,42 @@ const STRIP_PREFIXES = ['person-', 'sn-', 'gateway-', 'ms-'];
 const ENTRIES = {
     // ── DeepSeek ──
     'ds-v4f': {
-        version: 'V4-Flash（Preview）',
+        version: 'DeepSeek-V4-Flash（Preview）',
         released: '2026-04-24',
         precision: 'FP4+FP8 混合（开源权重）',
         note: 'V4 系预览版，284B-A13B，1M 上下文；vision-exp 实验视觉版已于 2026-09-10 下线',
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash'
     },
     'ds-v4f-0731': {
-        version: 'V4-Flash-0731',
+        version: 'DeepSeek-V4-Flash-0731',
         released: '2026-07-31',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '取代 Preview 的正式版，同结构 + DSpark 投机解码，284B-A13B',
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731'
     },
     'ds-v4p': {
-        version: 'V4-Pro（Preview）',
+        version: 'DeepSeek-V4-Pro（Preview）',
         released: '2026-04-24',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '1.6T-A49B；2026-09 起官方 API 已逐步把 v4-pro 请求路由到 V4.1-Flash，属退场中型号',
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro'
     },
     'ds-v4p-0813': {
-        version: 'V4-Pro-0813',
+        version: 'DeepSeek-V4-Pro-0813',
         released: '2026-08-13',
         precision: 'FP4+FP8 混合（开源权重）',
         note: 'V4-Pro 正式版（GA），1.6T-A49B',
         source: 'https://api-docs.deepseek.com/zh-cn/news/news260813/'
     },
     'ds-v41f': {
-        version: 'V4.1-Flash',
+        version: 'DeepSeek-V4.1-Flash',
         released: '2026-09-10',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '官方 API 名 deepseek-flash；CED 架构原生多模态，552B 骨干 + 196B Engram；-economy/-max 非官方型号（max 是推理档位）',
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash'
     },
     'ds-v41f-1017': {
-        version: 'V4.1-Flash-1017',
+        version: 'DeepSeek-V4.1-Flash-1017',
         released: '2026-10-17',
         precision: 'FP4+FP8 混合（开源权重）',
         note: '1017 快照（项目开发能力增强），官方当前默认版',
@@ -57,7 +57,7 @@ const ENTRIES = {
 
     // ── 智谱 GLM ──
     'glm-47-flash': {
-        version: '4.7-Flash',
+        version: 'GLM-4.7-Flash',
         released: '2026-01-19',
         precision: '未公开',
         note: 'GLM-4.7 轻量 Flash 版，约 30B 级，面向 agentic coding',
@@ -92,7 +92,7 @@ const ENTRIES = {
         source: 'https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2'
     },
     'glm-53-flash': {
-        version: '5.3-Flash',
+        version: 'GLM-5.3-Flash',
         released: '2026-08-26',
         precision: 'W8A8 混合（INT8/FP8/BF16）',
         note: '320B-A18B 原生多模态',
@@ -100,7 +100,7 @@ const ENTRIES = {
         source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
     },
     'glm-53-flashx': {
-        version: '5.3-FlashX',
+        version: 'GLM-5.3-FlashX',
         released: '2026-09-18',
         precision: 'W8A8 混合',
         note: '约 200 tok/s 高速版；-legal 为法律向（2026-11-02）；「-max」为推理档位',
@@ -130,42 +130,42 @@ const ENTRIES = {
 
     // ── 月之暗面 Kimi ──
     'kimi-k25': {
-        version: 'K2.5',
+        version: 'Kimi-K2.5',
         released: '2026-01-29',
         precision: 'INT4（原生量化权重）',
         note: 'MoE 1T-A32B，256K 上下文；官方已停止此型号',
         source: 'https://huggingface.co/moonshotai/Kimi-K2.5'
     },
     'kimi-k26': {
-        version: 'K2.6',
+        version: 'Kimi-K2.6',
         released: '2026-04-14',
         precision: 'INT4（原生量化权重）',
         note: 'MoE 1T-A32B，256K；官方已停新用户，2026-12 底全面下线',
         source: 'https://huggingface.co/moonshotai/Kimi-K2.6'
     },
     'kimi-k27c': {
-        version: 'K2.7-Code',
+        version: 'Kimi-K2.7-Code',
         released: '2026-06-11',
         precision: 'INT4（原生量化权重）',
         note: '基于 K2.6 的编码专用版，思考 token 约省 30%',
         source: 'https://huggingface.co/moonshotai/Kimi-K2.7-Code'
     },
     'kimi-k28p': {
-        version: 'K2.8-Preview',
+        version: 'Kimi-K2.8-Preview',
         released: '未查到',
         precision: '未查到',
         note: '官方文档、HuggingFace、公开报道均未发现此型号',
         source: ''
     },
     'kimi-k3': {
-        version: 'K3',
+        version: 'Kimi-K3',
         released: '2026-10-24',
         precision: 'MXFP4 权重 + MXFP8 激活（QAT）',
         note: 'MoE 2.8T-A104B，1M 上下文，896 专家激活 16；「-max」为推理档位',
         source: 'https://huggingface.co/moonshotai/Kimi-K3'
     },
     'kimi-k31': {
-        version: 'K3.1-Pro',
+        version: 'Kimi-K3.1-Pro',
         released: '2026-11',
         precision: 'MXFP4 权重 + MXFP8 激活（QAT）',
         note: '2.8T-A104B（官方称 3T 级）；highspeed 为提速版（同权重约 2-3 倍速）；「-max」为推理档位',
@@ -174,35 +174,35 @@ const ENTRIES = {
 
     // ── MiniMax ──
     'mm-m1': {
-        version: 'M1-80k',
+        version: 'MiniMax-M1-80k',
         released: '2025-06-16',
         precision: 'BF16',
         note: '456B-A45.9B 老款，40k/80k 两档 thinking budget',
         source: 'https://arxiv.org/abs/2506.13585'
     },
     'mm-m25': {
-        version: 'M2.5',
+        version: 'MiniMax-M2.5',
         released: '2026-02-12',
         precision: 'FP8（E4M3）',
         note: '约 230B-A10B（与 M2 同架构）',
         source: 'https://www.minimax.io/blog/minimax-m25'
     },
     'mm-m27': {
-        version: 'M2.7',
+        version: 'MiniMax-M2.7',
         released: '2026-03-18',
         precision: 'FP8（E4M3）',
         note: '约 230B-A10B（与 M2.5 同构）',
         source: 'https://www.minimax.io/blog/minimax-m27'
     },
     'mm-m3': {
-        version: 'M3',
+        version: 'MiniMax-M3',
         released: '2026-06-01',
         precision: 'BF16（开源权重，另有 MXFP8 量化仓库）',
         note: '428B-A23B 原生多模态（文/图/视频输入），1M 上下文',
         source: 'https://www.minimax.io/blog/minimax-m3'
     },
     'mm-m31f': {
-        version: 'M3.1-Flash',
+        version: 'MiniMax-M3.1-Flash',
         released: '2026-10-19',
         precision: 'MXFP8（8-bit QAT）',
         note: '428B-A23B；稀疏注意力 + DSpark 投机解码',
@@ -210,7 +210,7 @@ const ENTRIES = {
         source: 'https://www.minimax.io/blog/minimax-m31f'
     },
     'mm-h3': {
-        version: 'H3',
+        version: 'MiniMax-H3',
         released: '2026-07-31',
         precision: 'BF16',
         note: '33B 稠密视频/音视频基座；「H3-Max」为社区变体非官方',
@@ -305,42 +305,42 @@ const ENTRIES = {
 
     // ── Anthropic Claude ──
     'cl-fable5': {
-        version: 'Fable-5',
+        version: 'Claude-Fable-5',
         released: '未查到',
         precision: '未公开',
         note: '旧版：官方直链已 404，现役为 Fable-5.2（2026-11-09）',
         source: 'https://anthropic.com/news'
     },
     'cl-fable51': {
-        version: 'Fable-5.1',
+        version: 'Claude-Fable-5.1',
         released: '未查到',
         precision: '未公开',
         note: '旧版：官方直链已 404，现役为 Fable-5.2（2026-11-09）',
         source: 'https://anthropic.com/news'
     },
     'cl-haiku55': {
-        version: 'Haiku-5.5',
+        version: 'Claude-Haiku-5.5',
         released: '2026-10-07',
         precision: '未公开',
         note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
         source: 'https://anthropic.com/claude-haiku-5-5'
     },
     'cl-opus55': {
-        version: 'Opus-5.5',
+        version: 'Claude-Opus-5.5',
         released: '2026-09-22',
         precision: '未公开',
         note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
         source: 'https://anthropic.com/claude-opus-5-5'
     },
     'cl-sonnet55': {
-        version: 'Sonnet-5.5',
+        version: 'Claude-Sonnet-5.5',
         released: '2026-09-28',
         precision: '未公开',
         note: 'kiro 后缀为 AWS Kiro 渠道分发，同权重',
         source: 'https://anthropic.com/claude-sonnet-5-5'
     },
     'cl-opus5': {
-        version: 'Opus-5',
+        version: 'Claude-Opus-5',
         released: '未查到',
         precision: '未公开',
         note: '上一代 Opus（kiro 渠道分发），本轮调研未查到发布资料',
@@ -465,35 +465,35 @@ const ENTRIES = {
 
     // ── 字节豆包 ──
     'db-20': {
-        version: 'Seed-2.0',
+        version: 'Doubao-Seed-2.0',
         released: '未查到',
         precision: '未公开',
         note: 'lite / pro / code 档；ID 尾 260215 = 2026-02-15 日期戳（无页面可交叉验证）',
         source: 'https://seed.bytedance.com'
     },
     'db-21pro': {
-        version: 'Seed-2.1-Pro',
+        version: 'Doubao-Seed-2.1-Pro',
         released: '未查到',
         precision: '未公开',
         note: '官方确认 2.1 有 Pro / Turbo 两尺寸；260628 / 260915 为日期戳',
         source: 'https://research.doubao.com/zh/seed2_1'
     },
     'db-21turbo': {
-        version: 'Seed-2.1-Turbo',
+        version: 'Doubao-Seed-2.1-Turbo',
         released: '未查到',
         precision: '未公开',
         note: '2.1 提速档；Trae 定价页点名参与折扣',
         source: 'https://research.doubao.com/zh/seed2_1'
     },
     'db-evolving': {
-        version: 'Seed-Evolving',
+        version: 'Doubao-Seed-Evolving',
         released: '未查到',
         precision: '未公开',
         note: '进化版，公开资料未查到规格',
         source: 'https://seed.bytedance.com'
     },
     'db-code': {
-        version: 'Seed-Code',
+        version: 'Doubao-Seed-Code',
         released: '未查到',
         precision: '未公开',
         note: 'Trae 定价页点名参与折扣',
@@ -1104,4 +1104,44 @@ export function lookupModelMeta(id) {
         }
     }
     return null;
+}
+
+/**
+ * 归类映射解析（架构师配置的 modelAliases 优先于内置知识库的猜测）：
+ *   - 键 / 值都用「归一化后的模型 id」；值填知识库条目键（如 ds-v41f-1017）= 并入那一行；
+ *     填其他任意 id（包括它自己）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
+ *   - 别名链最多跟 5 跳，写环（a→b、b→a）按当前键落地，不崩。
+ *   - 没配别名 = 行为与 lookupModelMeta 完全一致（精确别名 → 最长前缀），老配置零影响。
+ * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 终键上的知识库条目（可为 null）。
+ */
+export function resolveModelGroup(id, aliases = {}) {
+    const normalized = normalizeModelId(id);
+    if (!normalized) {
+        return { key: '', meta: null };
+    }
+    const map = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases : {};
+    let key = normalized;
+    let followed = false;
+    const seen = new Set();
+    for (let hop = 0; hop < 5; hop++) {
+        const next = String(map[key] ?? '').trim();
+        if (!next) {
+            break; // 没配别名：保持内置猜法
+        }
+        if (seen.has(key)) {
+            break; // 环：按当前键落地
+        }
+        seen.add(key);
+        followed = true;
+        if (next === key) {
+            break; // 显式映射到自己 = 独立成行
+        }
+        key = next;
+    }
+    if (followed) {
+        // 走过别名链：只认条目键精确命中，不回退前缀猜测
+        const meta = ENTRIES[key] ? withVendor(ENTRIES[key], key) : null;
+        return { key, meta };
+    }
+    return { key, meta: lookupModelMeta(normalized) };
 }

@@ -1,5 +1,6 @@
 import { DEFAULTS } from './config.js';
 import { createDb } from './db.js';
+import { normalizeModelId } from '../../shared/modelMeta.js';
 
 /**
  * 路由配置的 MySQL 存储（唯一真源）。
@@ -14,9 +15,9 @@ import { createDb } from './db.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability');
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases');
 
 /** 允许的溢出策略：其他值一律回落到 queue。 */
 const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
@@ -77,6 +78,7 @@ function normalizeRouting(input) {
     routing.tiers = normalizeTiers(source.tiers);
     routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length);
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
+    routing.modelAliases = normalizeModelAliases(source.modelAliases);
     return routing;
 }
 
@@ -96,6 +98,32 @@ function normalizeModelCapability(input) {
             continue;
         }
         result[name] = Math.round(score * 10) / 10;
+        if (Object.keys(result).length >= 500) {
+            break;
+        }
+    }
+    return result;
+}
+
+/**
+ * 模型归类映射校验：键 / 值都是归一化模型 id（服务端再归一化一遍，不信任前端）。
+ * 值 = 键（独立成行的断言）也合法；空键 / 空值 / 超 120 字符的直接丢弃；最多 500 条。
+ */
+function normalizeModelAliases(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [key, value] of Object.entries(input)) {
+        if (String(key ?? '').length > 120 || String(value ?? '').length > 120) {
+            continue;
+        }
+        const from = normalizeModelId(key);
+        const to = normalizeModelId(value);
+        if (!from || !to) {
+            continue;
+        }
+        result[from] = to;
         if (Object.keys(result).length >= 500) {
             break;
         }
@@ -214,6 +242,11 @@ export function createRoutingStore(config) {
             'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
             ['modelCapability', JSON.stringify(routing.modelCapability)]
         );
+        // 归类映射同样是整块 JSON 单独一行
+        await conn.query(
+            'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+            ['modelAliases', JSON.stringify(routing.modelAliases)]
+        );
     }
 
     /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
@@ -253,11 +286,11 @@ export function createRoutingStore(config) {
 
         const routing = clone(DEFAULTS.routing);
         for (const row of settingRows) {
-            // 能力分整块 JSON 单独一行，不在标量白名单里
-            if (row.k === 'modelCapability') {
-                const capability = parseJson(row.v_json);
-                if (capability !== null) {
-                    routing.modelCapability = capability;
+            // 能力分 / 归类映射都是整块 JSON 单独一行，不在标量白名单里
+            if (row.k === 'modelCapability' || row.k === 'modelAliases') {
+                const parsed = parseJson(row.v_json);
+                if (parsed !== null) {
+                    routing[row.k] = parsed;
                 }
                 continue;
             }

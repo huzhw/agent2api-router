@@ -1,16 +1,17 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { NInput, NInputNumber } from 'naive-ui';
+import { NInput, NInputNumber, NModal, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fetchGroupPlan } from '../api.js';
-import { lookupModelMeta, normalizeModelId } from '../../../shared/modelMeta.js';
+import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
 
 /**
  * 模型能力配置页：给池成员模型定「能力分」，调度器能力层按生效分挑模型。
- * 数据源 = 模型池成员（真被调度的那批），按知识库条目归家族（-max 等变体并入各自家族）；
+ * 数据源 = 模型池成员（真被调度的那批），按归类映射 / 知识库条目归家族（-max 等变体并入各自家族）；
+ * 归类映射（modelAliases）= 架构师断言「渠道上的模型归到哪一行」，优先于内置猜法，编辑区在本页下半；
  * 双轨：权威参考分 = 知识库采集的官方基准分（只读，带基准名与来源；采不到如实显示「无」）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
- * 没生效分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability 字段（落库热生效）。
+ * 没生效分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
  */
 const plan = ref({ pools: [] });
 const loadingPlan = ref(false);
@@ -28,23 +29,30 @@ const {
     save
 } = useRoutingConfig({
     pick(current) {
-        return { modelCapability: cleanScores(current.modelCapability) };
+        return {
+            modelCapability: cleanScores(current.modelCapability),
+            modelAliases: cleanAliases(current.modelAliases)
+        };
     },
     diff(current, originalRouting) {
-        const left = current.modelCapability ?? {};
-        const right = originalRouting.modelCapability ?? {};
-        const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-        let count = 0;
-        for (const key of keys) {
-            const l = left[key];
-            const r = right[key];
-            if (l !== r && !(Number(l) === Number(r))) {
-                count += 1;
-            }
-        }
-        return count;
+        return diffOf(current.modelCapability, originalRouting.modelCapability)
+            + diffOf(current.modelAliases, originalRouting.modelAliases);
     }
 });
+
+/** 两个键值映射的差异数：键并集里值变了的条数（能力分 / 归类共用）。 */
+function diffOf(left, right) {
+    const l = left ?? {};
+    const r = right ?? {};
+    const keys = new Set([...Object.keys(l), ...Object.keys(r)]);
+    let count = 0;
+    for (const key of keys) {
+        if (l[key] !== r[key]) {
+            count += 1;
+        }
+    }
+    return count;
+}
 
 /** 只留合法能力分（后端还会再校验一遍，这里先挡一道脏值）。 */
 function cleanScores(input) {
@@ -61,16 +69,34 @@ function cleanScores(input) {
     return result;
 }
 
+/** 只留合法归类映射：键值都归一化成小写 id，空键 / 空值丢弃（自映射保留 = 独立成行的断言）。 */
+function cleanAliases(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [key, value] of Object.entries(input)) {
+        const from = normalizeModelId(key);
+        const to = normalizeModelId(value);
+        if (from && to) {
+            result[from] = to;
+        }
+    }
+    return result;
+}
+
 /**
- * 模型家族行：池成员按知识库条目键归组（-1017 / -max 各归各条），
- * 收齐渠道别名与可用数，接上权威参考分与自定义分。
+ * 模型家族行：池成员先过归类映射（架构师断言优先），没映射的按知识库条目归组
+ * （-1017 / -max 各归各条），收齐渠道别名与可用数，接上权威参考分与自定义分。
  */
 const rows = computed(() => {
+    const aliasMap = cleanAliases(routing.value.modelAliases);
     const map = new Map();
     for (const pool of plan.value.pools ?? []) {
         for (const member of pool.members ?? []) {
-            const meta = lookupModelMeta(member.model);
-            const key = meta ? meta.key : normalizeModelId(member.model);
+            const resolved = resolveModelGroup(member.model, aliasMap);
+            const meta = resolved.meta;
+            const key = meta ? meta.key : resolved.key;
             if (!key) {
                 continue;
             }
@@ -162,7 +188,7 @@ const filteredRows = computed(() => {
 const scoredCount = computed(() => rows.value.filter(row => row.effective !== null && row.effective !== undefined).length);
 
 const stats = computed(() => ([
-    { label: '模型家族', value: rows.value.length, hint: '池成员按知识库条目归组' },
+    { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库条目归组' },
     { label: '有生效分', value: scoredCount.value, hint: '自定义或权威参考' },
     { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' }
 ]));
@@ -180,8 +206,80 @@ async function pullPlan() {
     }
 }
 
+/* ── 归类编辑区：本地行数组 ↔ routing.modelAliases，装载 / 保存 / 还原后重建 ── */
+const aliasRows = ref([]);
+
+/** 下拉选项：目录里的原样模型 id（去重，按键归一化落库，显示保留原样）。 */
+const catalogModelOptions = computed(() => {
+    const seen = new Set();
+    const options = [];
+    for (const pool of plan.value.pools ?? []) {
+        for (const member of pool.members ?? []) {
+            const model = String(member.model ?? '');
+            if (model && !seen.has(model)) {
+                seen.add(model);
+                options.push({ label: model, value: model });
+            }
+        }
+    }
+    return options;
+});
+
+/** 归属行下拉选项：现有能力行键；也允许直接输入新 id（独立成行）。 */
+const rowKeyOptions = computed(() => rows.value.map(row => ({ label: row.key, value: row.key })));
+
+/** 装载 / 保存 / 还原后重建本地行数组：归一化键回显成目录原样写法。 */
+function rebuildAliasRows() {
+    const rowsOut = [];
+    for (const [from, to] of Object.entries(cleanAliases(routing.value.modelAliases))) {
+        const raw = catalogModelOptions.value.find(option => normalizeModelId(option.value) === from);
+        rowsOut.push({ from: raw ? raw.value : from, to });
+    }
+    aliasRows.value = rowsOut;
+}
+
+/** 编辑任一处后同步回 routing.modelAliases（空键值跳过，归一化落库）。 */
+function onAliasChange() {
+    routing.value.modelAliases = cleanAliases(
+        Object.fromEntries(aliasRows.value.map(row => [row.from, row.to]))
+    );
+}
+
+function addAliasRow() {
+    aliasRows.value.push({ from: '', to: '' });
+}
+
+function removeAliasRow(idx) {
+    aliasRows.value.splice(idx, 1);
+    onAliasChange();
+}
+
+/**
+ * 归类弹窗：只当编辑器容器，改动写进配置草稿，关弹窗不丢，
+ * 与能力分一起走页面底部统一「保存」（避免弹窗内保存撞乐观锁）。
+ */
+const aliasOpen = ref(false);
+const aliasDirty = computed(() => diffOf(routing.value.modelAliases, original.value.modelAliases));
+
+function openAlias() {
+    rebuildAliasRows();
+    aliasOpen.value = true;
+}
+
+/** 还原：配置回到上次装载值，编辑行也跟着回去。 */
+function resetAll() {
+    reset();
+    rebuildAliasRows();
+}
+
+/** 保存：成功后装载值刷新，编辑行数组跟着重建（相同内容，防下次脏误报）。 */
+async function saveAll() {
+    await save();
+    rebuildAliasRows();
+}
+
 onMounted(() => {
-    refresh();
+    refresh().then(rebuildAliasRows);
     pullPlan();
 });
 </script>
@@ -205,6 +303,7 @@ onMounted(() => {
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
+                    <button class="btn small" title="把「模型目录」的模型挂到能力行（弹窗编辑）" @click="openAlias">归类</button>
                     <button class="btn small" :disabled="loadingPlan" @click="pullPlan">刷新</button>
                 </div>
             </div>
@@ -278,17 +377,61 @@ onMounted(() => {
                     <span v-else class="muted-text">没有未保存的修改</span>
                 </div>
                 <div class="save-bar-actions">
-                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
-                    <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetAll">还原</button>
+                    <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="saveAll">
                         {{ saving ? '保存中…' : '保存' }}
                     </button>
                 </div>
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">保存写配置库 modelCapability 字段 · 调度器热加载即时生效</span>
+                <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
                 <span class="footer-note">能力层排序：生效分 → 官方性 → 渠道顺位 → 粘性 → 负载</span>
             </div>
+
+            <n-modal
+                v-model:show="aliasOpen"
+                preset="card"
+                title="归类：把「模型目录」的模型挂到能力行"
+                class="alias-modal"
+                :style="{ width: '760px' }"
+            >
+                <div class="alias-note">
+                    键 = 渠道上的原样模型 id（保存自动归一化）· 值填知识库条目键 = 并入那一行 ·
+                    填模型自己的 id = 独立成行（不并族、权威分显示「无」）· 配了映射就不再前缀猜
+                </div>
+                <div v-for="(row, idx) in aliasRows" :key="idx" class="alias-row">
+                    <n-select
+                        v-model:value="row.from"
+                        size="small"
+                        filterable
+                        tag
+                        clearable
+                        placeholder="选目录模型 / 直接输模型 id"
+                        :options="catalogModelOptions"
+                        class="alias-select"
+                        @update:value="onAliasChange"
+                    />
+                    <span class="alias-arrow">→</span>
+                    <n-select
+                        v-model:value="row.to"
+                        size="small"
+                        filterable
+                        tag
+                        clearable
+                        placeholder="归属行（条目键或独立 id）"
+                        :options="rowKeyOptions"
+                        class="alias-select"
+                        @update:value="onAliasChange"
+                    />
+                    <button class="btn small" title="删掉这条归类" @click="removeAliasRow(idx)">删</button>
+                </div>
+                <button class="btn small" @click="addAliasRow">加一条归类</button>
+                <div class="alias-foot">
+                    <span v-if="aliasDirty > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ aliasDirty }} 条归类</span>
+                    <span class="muted-text">关闭不丢改动 · 到页面底部点「保存」才生效</span>
+                </div>
+            </n-modal>
         </section>
     </div>
 </template>

@@ -4,7 +4,7 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { fetchModels, forceRefresh } from '../api.js';
+import { fetchModels, forceRefresh, fetchConfig } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
@@ -31,10 +31,24 @@ const catalog = ref({
 const keyword = ref('');
 // 默认只看启用的模型；要看停用的再切「仅停用」
 const filter = ref('enabled');
+// 模型归类映射（模型能力页配）：精度判定跟着归类走（架构师对模型身份的断言）
+const aliases = ref({});
 const loading = ref(false);
 const updatedAt = ref(0);
 let timer = null;
 let lastLoadAt = 0;
+
+/**
+ * 拉路由配置里的归类映射（只读；读不到就按内置知识库判定）。
+ */
+async function pullAliases() {
+    try {
+        const payload = await fetchConfig();
+        aliases.value = payload.routing?.modelAliases ?? {};
+    } catch {
+        // 别名读不到不影响目录主数据
+    }
+}
 
 /**
  * 拉 router 本地目录并记录时间（不访问网关）。
@@ -80,6 +94,8 @@ onMounted(() => {
     if (!lastLoadAt || Date.now() - lastLoadAt >= REFRESH_MS) {
         refreshLocal();
     }
+    // 归类映射进页读一次（模型能力页保存后回本页能看到新判定）
+    pullAliases();
     // 渠道 logo 与账号页共用同一份缓存，只拉一次
     ensureIcons();
     timer = setInterval(refreshLocal, REFRESH_MS);
@@ -147,7 +163,7 @@ const filteredProviders = computed(() => {
             // 每行带权重判定（verdictOf 返回 verdictLine / basisLine / unknown / meta）：
             // 判定口径集中在 precisionVerdict.js，模型目录与模型档位两页共用
             displayModels: models.map(model => {
-                const verdict = verdictOf(provider.id, model.id);
+                const verdict = verdictOf(provider.id, model.id, aliases.value);
                 return { ...model, ...verdict };
             }),
             displayCounts: { total: models.length, enabled, disabled: models.length - enabled }
