@@ -207,6 +207,9 @@ const shownTotal = computed(() => (
                             </div>
                         </div>
                         <div class="channel-counts">
+                            <span v-if="provider.custom" class="chip info" title="自定义提供商：模型清单来自网关的自定义渠道记录">
+                                <i class="chip-dot"></i>自定义
+                            </span>
                             <span class="chip status ok"><i class="chip-dot"></i>启用 {{ provider.displayCounts.enabled }}</span>
                             <span v-if="provider.displayCounts.disabled" class="chip status muted">
                                 <i class="chip-dot"></i>停用 {{ provider.displayCounts.disabled }}

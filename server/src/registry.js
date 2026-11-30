@@ -849,6 +849,29 @@ export function createRegistry(config) {
         try {
             client.setKey(readGatewayKey(config));
             const { models, mappings } = await client.modelManage();
+            // 自定义渠道的模型不在 /api/models/manage 里，单独从 /api/custom-providers 取，
+            // 并排到目录末尾（网关原生页把它们归在「自定义提供商」一组）
+            let customProviders = [];
+            try {
+                customProviders = await client.customProviders();
+            } catch {
+                // 自定义渠道读失败只影响那一组，插件目录照常
+            }
+            const customModels = [];
+            for (const provider of customProviders) {
+                for (const model of Array.isArray(provider?.models) ? provider.models : []) {
+                    if (!model?.id) {
+                        continue;
+                    }
+                    customModels.push(normalizeModel({
+                        id: model.id,
+                        name: model.id,
+                        provider: provider.id,
+                        enabled: model.enabled !== false,
+                        kind: 'chat'
+                    }, new Map()));
+                }
+            }
             // 默认绑定思考等级：mappings 里 isDefault 且启用的那条，reasoning 就是
             // 网关 UI 显示的「默认档位」（转发时真正注入的等级）。
             const defaultLevelMap = new Map();
@@ -864,7 +887,7 @@ export function createRegistry(config) {
                 }
                 defaultLevelMap.set(`${provider}\u0000${target.toLowerCase()}`, reasoning);
             }
-            const normalized = models.map(model => normalizeModel(model, defaultLevelMap));
+            const normalized = [...models.map(model => normalizeModel(model, defaultLevelMap)), ...customModels];
             const enabledSet = new Map();
             const byProvider = new Map();
             for (const model of normalized) {
@@ -887,6 +910,8 @@ export function createRegistry(config) {
                 return {
                     id: providerId,
                     label: labelMap.get(providerId) ?? providerId,
+                    /** 自定义渠道：页面上归到「自定义提供商」，与网关原生页一致 */
+                    custom: providerId.startsWith('custom-'),
                     counts: { total: list.length, enabled, disabled: list.length - enabled },
                     models: list
                 };
