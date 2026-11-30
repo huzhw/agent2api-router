@@ -3533,12 +3533,14 @@ tr:last-child td {
 .plan-clients-table col.c-extra { width: 250px; }
 .plan-clients-table col.c-note { width: 230px; }
 
-/* UA 串与渠道 id 用等宽字体；UA 可能很长，允许折行 */
+/* UA 串与渠道 id 用等宽字体；UA 可能很长，允许折行（全局 td 是 nowrap，这里必须显式改回） */
 .plan-clients-table .ua-ref-code {
     display: block;
     font-family: ui-monospace, Consolas, monospace;
     font-size: 12px;
-    word-break: break-all;
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
 }
 
 .plan-clients-table .channel-name {
@@ -3551,11 +3553,14 @@ tr:last-child td {
     color: #6b7280;
 }
 
+/* 配套身份头 / 备注：同样允许折行，绝不溢出到相邻列（全局 td nowrap 显式覆盖） */
 .plan-clients-table td.extra-cell,
 .plan-clients-table td.note-cell {
     font-size: 12px;
     opacity: 0.85;
-    word-break: break-all;
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
 }
 
 /* 在用渠道整行淡蓝底 + 「在用」小徽标（与其它页的状态徽标同款圆角胶囊） */
