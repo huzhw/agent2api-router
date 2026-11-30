@@ -11,3 +11,5 @@ server/data/
 # 系统杂项
 Thumbs.db
 .DS_Store
+# AI 记录（memory-ai/）不入库
+memory-ai/
