@@ -60,22 +60,26 @@ function countOf(accounts) {
 
 /**
  * 余额展示：读不到显示「—」，无限额显示「不限」，绝不拿 0 冒充。
+ * 返回数值与单位两段，模板分开渲染（单位弱化显示）。
  */
-function fmtBalance(account) {
+function balanceParts(account) {
     if (!account.balance) {
-        return '—';
+        return { value: '—', unit: '' };
     }
     if (account.balance.unlimited) {
-        return '不限';
+        return { value: '不限', unit: '' };
     }
-    if (account.balance.remaining === null) {
-        return '—';
+    if (account.balance.remaining === null || account.balance.remaining === undefined) {
+        return { value: '—', unit: '' };
     }
     const value = Number(account.balance.remaining);
     if (!Number.isFinite(value)) {
-        return '—';
+        return { value: '—', unit: '' };
     }
-    return value >= 100 ? value.toFixed(0) : value.toFixed(2);
+    return {
+        value: value >= 100 ? value.toFixed(0) : value.toFixed(2),
+        unit: account.balance.unit || ''
+    };
 }
 
 function fmtTime(ts) {
@@ -139,7 +143,10 @@ const filteredChannels = computed(() => {
         }
         result.push({
             ...channel,
-            displayAccounts: accounts,
+            displayAccounts: accounts.map(account => ({
+                ...account,
+                balanceView: balanceParts(account)
+            })),
             displayCounts: countOf(accounts)
         });
     }
@@ -228,7 +235,7 @@ const filteredChannels = computed(() => {
                         </td>
                         <td class="num">{{ account.priority }}</td>
                         <td class="num" :class="{ 'balance-zero': account.limitedReason === 'balance' }">
-                            {{ fmtBalance(account) }}
+                            {{ account.balanceView.value }}<span v-if="account.balanceView.unit" class="balance-unit">{{ account.balanceView.unit }}</span>
                         </td>
                         <td class="num">{{ account.maxConcurrent === 0 ? '不限' : account.maxConcurrent }}</td>
                         <td>{{ account.expiresAt ? fmtTime(account.expiresAt) : '—' }}</td>

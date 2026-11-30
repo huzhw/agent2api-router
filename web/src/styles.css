@@ -708,6 +708,12 @@ tr:last-child td {
     font-weight: 600;
 }
 
+.balance-unit {
+    color: var(--muted);
+    font-size: 10.5px;
+    margin-left: 3px;
+}
+
 .toolbar {
     display: flex;
     align-items: center;

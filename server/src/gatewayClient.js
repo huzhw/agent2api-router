@@ -32,10 +32,14 @@ export function createGatewayClient(config) {
         setKey(value) {
             apiKey = String(value ?? '');
         },
-        /** 拉全量账号（page_size 上限 200，本机 66 个号一次拉完）。 */
+        /** 拉全量账号（page_size 上限 200，本机 66 个号一次拉完）；同时带回官方排序与余额快照。 */
         async accounts() {
             const payload = await getJson('/api/accounts?page_size=200');
-            return Array.isArray(payload?.data?.accounts) ? payload.data.accounts : [];
+            const data = payload?.data ?? {};
+            return {
+                accounts: Array.isArray(data.accounts) ? data.accounts : [],
+                sorting: data.sorting && typeof data.sorting === 'object' ? data.sorting : null
+            };
         },
         /** 拉渠道目录（取 providerDocs[].providers[] 的 id/label 做显示名）。 */
         async plugins() {

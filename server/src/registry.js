@@ -87,20 +87,87 @@ export function createRegistry(config) {
     }
 
     /**
-     * 把网关账号对象归一化成前端字段（字段名以网关源码公开形态为准）。
-     * usage 为余额表记录（可能缺），只用于展示与余额跳过判定。
+     * 从网关 sorting 快照构建排序字典：
+     * providerOrder = 渠道官方顺序；accountOrder[渠道] = 渠道内账号官方顺序。
      */
-    function normalizeAccount(raw, usage) {
+    function buildRanks(sorting) {
+        const providerRank = new Map();
+        const accountRank = new Map();
+        const providerOrder = Array.isArray(sorting?.providerOrder) ? sorting.providerOrder : [];
+        providerOrder.forEach((provider, index) => {
+            providerRank.set(provider, index);
+        });
+        const accountOrder = sorting?.accountOrder && typeof sorting.accountOrder === 'object'
+            ? sorting.accountOrder
+            : {};
+        for (const [provider, ids] of Object.entries(accountOrder)) {
+            if (!Array.isArray(ids)) {
+                continue;
+            }
+            ids.forEach((id, index) => {
+                accountRank.set(id, index);
+            });
+        }
+        return { providerRank, accountRank };
+    }
+
+    /**
+     * 按网关官方顺序比较两个账号：
+     * 先渠道顺序，再渠道内账号顺序，最后回落到优先级；两边都没有排序数据时按渠道名排。
+     */
+    function compareByGatewayOrder(left, right, providerRank, accountRank) {
+        const missing = Number.MAX_SAFE_INTEGER;
+        const leftProvider = providerRank.get(left.provider) ?? missing;
+        const rightProvider = providerRank.get(right.provider) ?? missing;
+        if (leftProvider !== rightProvider) {
+            if (leftProvider === missing && rightProvider === missing) {
+                return left.provider.localeCompare(right.provider);
+            }
+            return leftProvider - rightProvider;
+        }
+        const leftAccount = accountRank.get(left.id) ?? missing;
+        const rightAccount = accountRank.get(right.id) ?? missing;
+        if (leftAccount !== rightAccount) {
+            return leftAccount - rightAccount;
+        }
+        return left.priority - right.priority;
+    }
+
+    /**
+     * 余额口径：优先用网关 sorting.balances（带单位），缺失时回落到只读库记录。
+     */
+    function balanceOf(id, usage, sorting) {
+        const gatewayBalance = sorting?.balances?.[id];
+        if (gatewayBalance && typeof gatewayBalance === 'object') {
+            return {
+                remaining: gatewayBalance.remaining === null || gatewayBalance.remaining === undefined
+                    ? null
+                    : Number(gatewayBalance.remaining),
+                unlimited: gatewayBalance.unlimited === true,
+                unit: typeof gatewayBalance.unit === 'string' ? gatewayBalance.unit : '',
+                source: 'gateway'
+            };
+        }
+        if (usage) {
+            return {
+                remaining: usage.remaining,
+                unlimited: usage.unlimited,
+                unit: '',
+                source: 'db'
+            };
+        }
+        return null;
+    }
+
+    /**
+     * 把网关账号对象归一化成前端字段（字段名以网关源码公开形态为准）。
+     * usage 为余额表兜底记录；sorting 提供官方顺序与余额快照。
+     */
+    function normalizeAccount(raw, usage, sorting) {
         const id = String(raw?.id ?? '');
         const expiresAt = numeric(raw?.expiresAt);
         const coolingUntil = cooldownUntil(raw);
-        const balance = usage
-            ? {
-                remaining: usage.remaining,
-                unlimited: usage.unlimited,
-                lastSuccessAt: usage.lastSuccessAt
-            }
-            : null;
+        const balance = balanceOf(id, usage, sorting);
         const threshold = balanceThreshold(raw);
         const balanceShort = Boolean(balance && !balance.unlimited
             && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
@@ -203,7 +270,6 @@ export function createRegistry(config) {
             channel.counts[category] += 1;
         }
         const channels = [...map.values()];
-        channels.sort((left, right) => left.id.localeCompare(right.id));
         return channels;
     }
 
@@ -237,17 +303,12 @@ export function createRegistry(config) {
     async function syncAccounts() {
         try {
             client.setKey(readGatewayKey(config));
-            const rawAccounts = await client.accounts();
+            const { accounts: rawAccounts, sorting } = await client.accounts();
             const usageMap = balanceReader.snapshot();
+            const { providerRank, accountRank } = buildRanks(sorting);
             const accounts = rawAccounts
-                .map(raw => normalizeAccount(raw, usageMap.get(String(raw?.id ?? ''))))
-                .sort((left, right) => {
-                    const byProvider = left.provider.localeCompare(right.provider);
-                    if (byProvider !== 0) {
-                        return byProvider;
-                    }
-                    return left.priority - right.priority;
-                });
+                .map(raw => normalizeAccount(raw, usageMap.get(String(raw?.id ?? '')), sorting))
+                .sort((left, right) => compareByGatewayOrder(left, right, providerRank, accountRank));
             const fingerprint = JSON.stringify(accounts.map(account => [
                 account.id,
                 account.provider,
