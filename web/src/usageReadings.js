@@ -400,6 +400,66 @@ export function usageDetailLines(usage) {
     return lines;
 }
 
+/**
+ * 渠道 / 分组余额合计 → 一行展示串（账号明细分组带、总览渠道卡片共用）。
+ * 数据来自后端 aggregateBalance：绝对值按同类单位求和，比例型取组内最紧一条。
+ * - 绝对值：label + 数值 + 单位；
+ * - 比例型：固定「最紧额度」+ 百分比（账号明细分组带用；总览卡片改用
+ *   后端 percentAvg 的平均百分比）；
+ * - 组内有「不限」账号：值写 ∞；
+ * - 完全没有读数：值写 —（灰），不拿 0 冒充。
+ *
+ * `options.additiveLabel` 由调用方定口径名：账号明细分组带用「可用合计」，
+ * 卡片类展示可以只取数值与单位、忽略 label。
+ */
+export function balanceAggregateView(balance, options = {}) {
+    const hasBalance = Boolean(balance) && (balance.mode !== null || balance.unlimited > 0);
+    const unit = hasBalance && balance.unit ? usageUnitLabel(balance.unit) : '';
+    const additiveLabel = options.additiveLabel || '可用合计';
+    if (!hasBalance) {
+        return {
+            label: additiveLabel,
+            value: '—',
+            unit: '',
+            muted: true,
+            title: '没有可读的余额数据（网关未查询或上游未提供额度）'
+        };
+    }
+    if (balance.mode === 'ratio') {
+        const title = [
+            `合计 ${balance.counted} / ${balance.total} 个账号的额度`,
+            '只有剩余比例、没有可相加的绝对值'
+        ].join(' · ');
+        return {
+            label: '最紧额度',
+            value: balance.percent === null ? '—' : `${fmtNumber(balance.percent)}%`,
+            unit: '',
+            muted: balance.percent === null,
+            title
+        };
+    }
+    const extra = [`合计 ${balance.counted} / ${balance.total} 个账号的余额`];
+    if (balance.unlimited > 0) {
+        extra.push(`另有 ${balance.unlimited} 个账号不限`);
+    }
+    if (balance.soonSum !== null) {
+        extra.push(`即将过期 ${fmtNumber(balance.soonSum)} ${unit}`.trim());
+    }
+    if (balance.todaySum !== null) {
+        extra.push(`今天到期 ${fmtNumber(balance.todaySum)} ${unit}`.trim());
+    }
+    if (balance.unlimited > 0) {
+        return { label: additiveLabel, value: '∞', unit: '', muted: false, title: extra.join(' · ') };
+    }
+    return {
+        label: additiveLabel,
+        value: balance.sum === null ? '—' : fmtNumber(balance.sum),
+        unit,
+        muted: balance.sum === null,
+        title: extra.join(' · ')
+    };
+}
+
 /** 明细 / 余额格的悬停说明：全部明细 + 警告 + 上次成功时刻。 */
 export function usageTitleOf(usage) {
     if (!usage) {

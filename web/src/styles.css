@@ -591,6 +591,26 @@ body {
     margin-top: 1px;
 }
 
+/* 渠道卡片右上角余额读数：与「账号明细」分组带同一套口径，数值不换行 */
+.channel-total {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.channel-total .v {
+    font-size: 13px;
+    font-weight: 700;
+    color: #15803d;
+    font-variant-numeric: tabular-nums;
+}
+
+.channel-total.muted .v {
+    color: #94a3b8;
+}
+
 .channel-bar {
     display: flex;
     height: 4px;

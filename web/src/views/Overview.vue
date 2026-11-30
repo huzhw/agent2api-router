@@ -5,7 +5,8 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchState, forceRefresh } from '../api.js';
-import { fmtClock } from '../format.js';
+import { fmtAmount, fmtClock } from '../format.js';
+import { balanceAggregateView } from '../usageReadings.js';
 
 /**
  * 总览页：健康度环形图 + 关键数 + 渠道卡片（logo + 分段条）+ 最近变化。
@@ -115,6 +116,47 @@ const statCards = computed(() => {
         { key: 'risk', label: '重登 / 到期 / 停用', value: s.relogin + s.expired + s.disabled, hint: `重登 ${s.relogin} · 到期 ${s.expired} · 停用 ${s.disabled}`, icon: 'flow', tone: 'slate' }
     ];
 });
+
+/**
+ * 渠道卡片数据：渠道本体 + 右上角余额读数。
+ * - 绝对值型：直接写合计数值（单位收进悬停）；
+ * - 百分比型：N 个号的剩余比例加起来 ÷ N，写平均值；
+ * - 没有读数：写「—」。
+ * 口径与账号明细分组带共用（usageReadings.balanceAggregateView）。
+ */
+const channelCards = computed(() => state.value.channels.map(channel => {
+    const balance = channel.balance;
+    const view = balanceAggregateView(balance);
+    if (balance && balance.mode === 'additive') {
+        return {
+            ...channel,
+            balanceTotal: {
+                text: view.value,
+                muted: view.muted,
+                // 卡片上不写单位，单位放进悬停说明
+                title: view.unit ? `${view.title} · 单位 ${view.unit}` : view.title
+            }
+        };
+    }
+    if (balance && balance.mode === 'ratio') {
+        const average = balance.percentAvg;
+        const hasAverage = typeof average === 'number' && Number.isFinite(average);
+        return {
+            ...channel,
+            balanceTotal: {
+                text: hasAverage ? `${fmtAmount(average)}%` : '—',
+                muted: !hasAverage,
+                title: hasAverage
+                    ? `剩余比例平均 ${fmtAmount(average)}%（${balance.percentCount} 个账号的百分比加起来 ÷ ${balance.percentCount}）`
+                    : '没有可用的百分比读数'
+            }
+        };
+    }
+    return {
+        ...channel,
+        balanceTotal: { text: '—', muted: true, title: view.title }
+    };
+}));
 </script>
 
 <template>
@@ -186,7 +228,7 @@ const statCards = computed(() => {
                 <div class="section-title">渠道概览</div>
                 <div class="channel-grid">
                     <div
-                        v-for="channel in state.channels"
+                        v-for="channel in channelCards"
                         :key="channel.id"
                         class="channel-card"
                         :style="providerTint(channel.id)"
@@ -198,6 +240,13 @@ const statCards = computed(() => {
                                     <div class="channel-name">{{ channel.label }}</div>
                                     <div class="channel-id">{{ channel.id }} · {{ channel.counts.total }} 个账号</div>
                                 </div>
+                            </div>
+                            <div
+                                class="channel-total"
+                                :class="{ muted: channel.balanceTotal.muted }"
+                                :title="channel.balanceTotal.title"
+                            >
+                                <b class="v">{{ channel.balanceTotal.text }}</b>
                             </div>
                         </div>
                         <div class="channel-bar">

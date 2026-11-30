@@ -597,9 +597,30 @@ export function createRegistry(config, { routingStore = null } = {}) {
     }
 
     /**
-     * 分组余额合计：与网关原生同一口径。
-     * 绝对值（单位不是 %）按同类单位求和；比例型（单位 % 或拿不到绝对值）
-     * 取组内最紧的一条。绝不把 100% 当成 100 积分相加。
+     * 第一个带绝对值的窗口读数（minimax-code 这类账号：没有 available，
+     * 只有 Credits 窗口，`remaining` 是剩余条数、`unit` 是 credits）。
+     * 百分比窗口 / 旁注行 / 没有单位的行都不算绝对值。
+     */
+    function absoluteWindowReading(windows) {
+        for (const row of Array.isArray(windows) ? windows : []) {
+            if (!row || row.aside === true) {
+                continue;
+            }
+            const remaining = numericOrNull(row.remaining);
+            const unit = String(row.unit || '').trim();
+            if (remaining === null || !unit || unit === '%') {
+                continue;
+            }
+            return { remaining, unit };
+        }
+        return null;
+    }
+
+    /**
+     * 分组余额合计：与网关原生同一口径，每个账号只取一份主读数。
+     * 主读数顺序：totalLeft（workbuddy）→ available → 第一个绝对值窗口；
+     * 绝对值（单位不是 %）按同类单位求和，比例型（只有百分比）取组内最紧一条。
+     * 绝不把 100% 当成 100 积分相加。
      */
     function aggregateBalance(accounts) {
         const result = {
@@ -610,12 +631,18 @@ export function createRegistry(config, { routingStore = null } = {}) {
             total: accounts.length,
             unlimited: 0,
             percent: null,
+            /** 比例型账号的剩余百分比平均值（各号加起来 ÷ 号数），卡片展示用 */
+            percentAvg: null,
+            /** 参与平均值计算的账号数 */
+            percentCount: 0,
             soonSum: null,
             soonCount: 0,
             todaySum: null,
             todayCount: 0
         };
         let sum = 0;
+        let percentSum = 0;
+        let percentCount = 0;
         let soonSum = 0;
         let todaySum = 0;
         for (const account of accounts) {
@@ -629,9 +656,17 @@ export function createRegistry(config, { routingStore = null } = {}) {
             }
             // totalLeft 只在 workbuddy 上有值；其它渠道透传的是 null，按值判断。
             const totalLeft = numericOrNull(usage.totalLeft);
-            const value = totalLeft !== null ? totalLeft : numericOrNull(usage.available);
+            let value = totalLeft !== null ? totalLeft : numericOrNull(usage.available);
             const ratio = tightestPercent(usage.windows);
-            const unit = String(usage.unit || '积分').trim();
+            let unit = String(usage.unit || '积分').trim();
+            // available 为空时退回第一个绝对值窗口（minimax-code 的 Credits 这类）。
+            if (value === null) {
+                const windowReading = absoluteWindowReading(usage.windows);
+                if (windowReading) {
+                    value = windowReading.remaining;
+                    unit = windowReading.unit;
+                }
+            }
             let mode = null;
             if (value !== null || ratio !== null) {
                 // 单位是 % 或拿不到绝对值 → 这一组按比例合计，不能求和。
@@ -639,6 +674,14 @@ export function createRegistry(config, { routingStore = null } = {}) {
             }
             if (mode === null) {
                 continue;
+            }
+            // 比例型：按账号累计剩余百分比，卡片取平均值（各号加起来 ÷ 号数）。
+            if (mode === 'ratio') {
+                const accountPercent = ratio !== null
+                    ? ratio
+                    : Math.max(0, Math.min(100, value));
+                percentSum += accountPercent;
+                percentCount += 1;
             }
             if (result.mode === null) {
                 result.mode = mode;
@@ -676,6 +719,10 @@ export function createRegistry(config, { routingStore = null } = {}) {
         }
         if (result.mode === 'additive' && result.counted > 0) {
             result.sum = Number(sum.toFixed(2));
+        }
+        if (percentCount > 0) {
+            result.percentAvg = Number((percentSum / percentCount).toFixed(2));
+            result.percentCount = percentCount;
         }
         if (result.soonCount > 0) {
             result.soonSum = Number(soonSum.toFixed(2));

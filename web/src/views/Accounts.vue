@@ -6,7 +6,7 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, toMillis } from '../format.js';
-import { usageSummary, usageDetailLines, usageTitleOf, usageUnitLabel } from '../usageReadings.js';
+import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
 
 /**
  * 账号明细页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
@@ -165,7 +165,11 @@ const filteredGroups = computed(() => {
         if (accounts.length === 0) {
             continue;
         }
-        result.push({ ...channel, filteredAccounts: accounts });
+        result.push({
+            ...channel,
+            filteredAccounts: accounts,
+            balanceView: balanceAggregateView(channel.balance)
+        });
     }
     return result;
 });
@@ -433,32 +437,6 @@ function detailUsageLines(account) {
     return usageDetailLines(account.usage);
 }
 
-/**
- * 分组余额读数文案：绝对值求和与「最紧比例」是两种口径，不能混着写。
- */
-function balanceViewOf(balance) {
-    if (!balance) {
-        return { label: '可用合计', value: '—', unit: '', muted: true };
-    }
-    if (balance.mode === 'ratio') {
-        return {
-            label: '最紧额度',
-            value: balance.percent === null ? '—' : `${fmtAmount(balance.percent)}%`,
-            unit: '',
-            muted: balance.percent === null
-        };
-    }
-    if (balance.unlimited > 0) {
-        return { label: '可用合计', value: '∞', unit: '', muted: false };
-    }
-    return {
-        label: '可用合计',
-        value: balance.sum === null ? '—' : fmtAmount(balance.sum),
-        unit: balance.unit ? usageUnitLabel(balance.unit) : '',
-        muted: balance.sum === null
-    };
-}
-
 /* ─── 详情弹层（只读） ─────────────────────────────────── */
 
 function openDetail(account) {
@@ -590,10 +568,10 @@ function detailRows(account) {
                                 {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
                             </span>
                             <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
-                            <span class="grp-balance" :class="{ muted: balanceViewOf(group.balance).muted }">
-                                <span class="k">{{ balanceViewOf(group.balance).label }}</span>
-                                <b class="v">{{ balanceViewOf(group.balance).value }}</b>
-                                <span v-if="balanceViewOf(group.balance).unit" class="u">{{ balanceViewOf(group.balance).unit }}</span>
+                            <span class="grp-balance" :class="{ muted: group.balanceView.muted }">
+                                <span class="k">{{ group.balanceView.label }}</span>
+                                <b class="v">{{ group.balanceView.value }}</b>
+                                <span v-if="group.balanceView.unit" class="u">{{ group.balanceView.unit }}</span>
                                 <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
                             </span>
                             <span
