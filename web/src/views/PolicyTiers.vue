@@ -178,24 +178,28 @@ onMounted(refresh);
                                     <n-input v-model:value="tier.label" size="small" placeholder="名称" />
                                 </td>
                                 <td>
-                                    <n-input-number
-                                        v-model:value="tier.context"
-                                        size="small"
-                                        :min="1"
-                                        :step="10000"
-                                        class="cfg-num"
-                                    />
-                                    <div class="tier-scale">= {{ fmtTokens(tier.context) }}</div>
+                                    <div class="tier-num">
+                                        <n-input-number
+                                            v-model:value="tier.context"
+                                            size="small"
+                                            :min="1"
+                                            :step="10000"
+                                            class="cfg-num"
+                                        />
+                                        <span class="tier-scale">= {{ fmtTokens(tier.context) }}</span>
+                                    </div>
                                 </td>
                                 <td>
-                                    <n-input-number
-                                        v-model:value="tier.output"
-                                        size="small"
-                                        :min="1"
-                                        :step="1000"
-                                        class="cfg-num"
-                                    />
-                                    <div class="tier-scale">= {{ fmtTokens(tier.output) }}</div>
+                                    <div class="tier-num">
+                                        <n-input-number
+                                            v-model:value="tier.output"
+                                            size="small"
+                                            :min="1"
+                                            :step="1000"
+                                            class="cfg-num"
+                                        />
+                                        <span class="tier-scale">= {{ fmtTokens(tier.output) }}</span>
+                                    </div>
                                 </td>
                                 <td>
                                     <n-input v-model:value="tier.enter" size="small" placeholder="写清楚什么情况下用这条规格" />
