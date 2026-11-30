@@ -2891,6 +2891,11 @@ tr:last-child td {
     width: auto;
 }
 
+/* 精度判定列：与模型目录同口径（precisionVerdict.js），厂牌官方 / 无法确认 */
+.mapping-table col.c-verdict {
+    width: 190px;
+}
+
 .mapping-table col.c-default {
     width: 240px;
 }

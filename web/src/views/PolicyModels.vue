@@ -7,6 +7,7 @@ import { providerTint } from '../providerTint.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
+import { verdictOf } from '../precisionVerdict.js';
 import { fmtClock, fmtTokens, toMillis } from '../format.js';
 import {
     fetchGroupPlan,
@@ -19,6 +20,7 @@ import {
  * 默认显示「最高可服务档位」（按能力算，5% 容差，和后端同口径）；
  * 够到第 N 档就等于第 1–N 档都能服务，人工指定只是把这个上限往下调。
  * 成本列与模型目录页同一套口径：按「渠道 × 模型」join 模型目录的 pricing。
+ * 精度判定列与模型目录同一套口径（precisionVerdict.js）：该中转给的是不是模型厂牌原版权重，成立点名厂牌。
  * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
  * 渠道显示名 / 顺位走共享缓存（useChannelMeta），可用账号数从共享 channels 现算。
  */
@@ -129,12 +131,20 @@ const rows = computed(() => {
         .map(row => ({
             ...row,
             autoTier: autoTierOf(row.capabilities),
-            fixTarget: fixTargetOf(row)
+            fixTarget: fixTargetOf(row),
+            verdict: verdictOf(row.provider, row.model)
         }))
         .sort((left, right) => (
             left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
         ));
 });
+
+/**
+ * 精度判定悬停：判定 + 依据，口径与模型目录一致（precisionVerdict.js，渠道形态 + 公开资料，非实测）。
+ */
+function verdictTitle(verdict) {
+    return `权重判定：${verdict.verdictLine}\n判定依据：${verdict.basisLine}（渠道形态 + 公开资料，非实测权重比对）`;
+}
 
 /** 自动选规格：按能力挑第一条够用的（5% 容差，和后端同口径）。 */
 function autoTierOf(capabilities) {
@@ -639,6 +649,7 @@ onMounted(() => {
                     <table v-if="!collapsed[group.id]" class="plan-table plan-cfg-table mapping-table">
                         <colgroup>
                             <col class="c-model" />
+                            <col class="c-verdict" />
                             <col class="c-default" />
                             <col class="c-custom" />
                             <col class="c-ctx" />
@@ -651,6 +662,7 @@ onMounted(() => {
                         <thead>
                             <tr>
                                 <th>模型</th>
+                                <th title="判定该中转给的是不是这个模型厂牌的官方原版权重，成立就点名厂牌；依据渠道形态 + 公开资料，非实测；无法确认的原因悬停可见">精度判定</th>
                                 <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高可服务规格（按能力）</th>
                                 <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
                                 <th>上下文窗口</th>
@@ -674,6 +686,9 @@ onMounted(() => {
                                                 : '模型目录里没有这个 id，多半是渠道改了模型名、池里没跟上'"
                                         >{{ catalogStateText(row.catalogState) }}</span>
                                     </div>
+                                </td>
+                                <td class="meta-cell" :title="verdictTitle(row.verdict)">
+                                    <span class="meta-main" :class="{ unknown: row.verdict.unknown }">{{ row.verdict.verdictLine }}</span>
                                 </td>
                                 <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型能力不满足任何一条规格'">
                                     <div v-if="row.autoTier > 0" class="spec-default">

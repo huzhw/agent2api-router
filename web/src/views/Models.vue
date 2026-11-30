@@ -7,8 +7,8 @@ import { providerTint } from '../providerTint.js';
 import { fetchModels, forceRefresh } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
-import { lookupModelMeta, officialLabel } from '../modelMeta.js';
-import { lookupChannelMeta, isSuspectModel, VERIFIED_AT } from '../channelMeta.js';
+import { verdictOf } from '../precisionVerdict.js';
+import { lookupChannelMeta, VERIFIED_AT } from '../channelMeta.js';
 
 /**
  * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
@@ -144,31 +144,11 @@ const filteredProviders = computed(() => {
         const enabled = models.filter(model => model.enabled).length;
         result.push({
             ...provider,
-            // 每行带模型级知识库条目（meta）与权重判定（verdictLine / basisLine）：
-            // 主行判「该中转给的是不是模型厂牌的官方原版权重」，依据是渠道转发形态，非实测
+            // 每行带权重判定（verdictOf 返回 verdictLine / basisLine / unknown / meta）：
+            // 判定口径集中在 precisionVerdict.js，模型目录与模型档位两页共用
             displayModels: models.map(model => {
-                const meta = lookupModelMeta(model.id);
-                const channel = lookupChannelMeta(provider.id);
-                let verdictLine = '无法确认';
-                let basisLine = '';
-                if (channel === null) {
-                    // 渠道没收录情报，无从判定
-                    basisLine = '渠道未收录';
-                } else if (channel.relay !== 'official') {
-                    // 非官方转发：消费端转API / 黑箱 / 平台自接，权重无证据
-                    basisLine = `${channel.label} · 无权重证据`;
-                } else if (isSuspectModel(channel, model.id)) {
-                    // 官方渠道上挂的第三方 / 未见托管记录模型，不硬判原版
-                    basisLine = '该渠道未见此模型托管记录';
-                } else if (meta && meta.vendor) {
-                    // 官方转发渠道 + 模型有厂牌归属：给到的就是厂牌原版权重，点名厂牌
-                    verdictLine = officialLabel(meta.vendor);
-                    basisLine = `${channel.label}直转`;
-                } else {
-                    // 官方渠道但知识库未收录该模型，点不出厂牌
-                    basisLine = '知识库未收录';
-                }
-                return { ...model, meta, verdictLine, basisLine, verdictUnknown: verdictLine === '无法确认' };
+                const verdict = verdictOf(provider.id, model.id);
+                return { ...model, ...verdict };
             }),
             displayCounts: { total: models.length, enabled, disabled: models.length - enabled }
         });
@@ -343,7 +323,7 @@ function channelBadgeTitle(provider) {
                                     </div>
                                 </td>
                                 <td class="meta-cell" :title="precisionTitle(provider, model)">
-                                    <span class="meta-main" :class="{ unknown: model.verdictUnknown }">{{ model.verdictLine }}</span>
+                                    <span class="meta-main" :class="{ unknown: model.unknown }">{{ model.verdictLine }}</span>
                                     <span class="meta-sub">{{ model.basisLine }}</span>
                                 </td>
                                 <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
