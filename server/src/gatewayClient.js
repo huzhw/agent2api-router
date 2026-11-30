@@ -45,6 +45,18 @@ export function createGatewayClient(config) {
         async plugins() {
             const payload = await getJson('/api/plugins');
             return payload?.data ?? {};
+        },
+        /**
+         * 拉模型管理清单（GET /api/models/manage）：
+         * 逐条「渠道 × 模型」带 enabled 启停状态与能力位，是模型状态的主口径。
+         */
+        async modelManage() {
+            const payload = await getJson('/api/models/manage');
+            const data = payload?.data ?? {};
+            return {
+                models: Array.isArray(data.models) ? data.models : [],
+                mappings: Array.isArray(data.mappings) ? data.mappings : []
+            };
         }
     };
 }

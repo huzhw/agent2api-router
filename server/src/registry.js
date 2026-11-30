@@ -16,6 +16,10 @@ export function createRegistry(config) {
     let lastFingerprint = '';
     let knownIds = new Set();
     let lastLoggedError = '';
+    let enabledModelSet = new Map();
+    let modelCatalogLoaded = false;
+    let lastModelFingerprint = '';
+    let providerOrderCache = new Map();
 
     const state = {
         gatewayOk: false,
@@ -25,6 +29,7 @@ export function createRegistry(config) {
         accounts: [],
         channels: [],
         summary: { channels: 0, accounts: 0, enabled: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
+        modelCatalog: { providers: [], counts: { total: 0, enabled: 0, disabled: 0 }, lastSyncAt: 0 },
         recentChanges: []
     };
 
@@ -160,14 +165,49 @@ export function createRegistry(config) {
     }
 
     /**
+     * 账号可用模型：已知权限清单时取「清单 ∩ 渠道启用集」；
+     * 未知（网关不限制）返回 null，页面显示「不限」。
+     */
+    function computeAccountModels(provider, modelsKnown, permissionModels) {
+        if (!modelsKnown || !permissionModels) {
+            return null;
+        }
+        if (!modelCatalogLoaded) {
+            return permissionModels;
+        }
+        const enabled = enabledModelSet.get(provider);
+        if (!enabled) {
+            return permissionModels;
+        }
+        return permissionModels.filter(id => enabled.has(id.toLowerCase()));
+    }
+
+    /**
+     * 渠道模型计数：模型目录还没同步时 loaded=false。
+     */
+    function channelModelCounts(provider) {
+        const entry = state.modelCatalog.providers.find(item => item.id === provider);
+        if (!entry) {
+            return { total: 0, enabled: 0, disabled: 0, loaded: false };
+        }
+        return { ...entry.counts, loaded: true };
+    }
+
+    /**
      * 把网关账号对象归一化成前端字段（字段名以网关源码公开形态为准）。
      * usage 为余额表兜底记录；sorting 提供官方顺序与余额快照。
      */
     function normalizeAccount(raw, usage, sorting) {
         const id = String(raw?.id ?? '');
+        const provider = String(raw?.provider ?? '');
         const expiresAt = numeric(raw?.expiresAt);
         const coolingUntil = cooldownUntil(raw);
         const balance = balanceOf(id, usage, sorting);
+        const permissions = raw?.pluginModelPermissions;
+        const modelsKnown = permissions?.known === true;
+        const permissionModels = modelsKnown && Array.isArray(permissions.models)
+            ? permissions.models.filter(modelId => typeof modelId === 'string')
+            : null;
         const threshold = balanceThreshold(raw);
         const balanceShort = Boolean(balance && !balance.unlimited
             && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
@@ -183,7 +223,7 @@ export function createRegistry(config) {
         }
         return {
             id,
-            shortId: id.length > 12 ? id.slice(-12) : id,
+            shortId: id.length > 8 ? id.slice(-8) : id,
             provider: String(raw?.provider ?? ''),
             providerLabel: labelMap.get(raw?.provider) ?? String(raw?.provider ?? ''),
             name: raw?.displayName ?? raw?.name ?? raw?.uid ?? id,
@@ -197,6 +237,9 @@ export function createRegistry(config) {
             limited,
             limitedReason,
             balance,
+            modelsKnown,
+            models: computeAccountModels(provider, modelsKnown, permissionModels),
+            permissionModels,
             maxConcurrent: numeric(raw?.maxConcurrent),
             checkedInToday: raw?.checkedInToday === true,
             addedAt: numeric(raw?.addedAt),
@@ -260,7 +303,8 @@ export function createRegistry(config) {
                     id: account.provider,
                     label: labelMap.get(account.provider) ?? account.provider,
                     accounts: [],
-                    counts: { total: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 }
+                    counts: { total: 0, ok: 0, limited: 0, relogin: 0, expired: 0, disabled: 0 },
+                    modelCounts: channelModelCounts(account.provider)
                 });
             }
             const channel = map.get(account.provider);
@@ -306,6 +350,14 @@ export function createRegistry(config) {
             const { accounts: rawAccounts, sorting } = await client.accounts();
             const usageMap = balanceReader.snapshot();
             const { providerRank, accountRank } = buildRanks(sorting);
+            providerOrderCache = providerRank;
+            // 账号同步拿到官方渠道顺序后，立即重排已有的模型目录（不用等下一轮模型同步）
+            if (state.modelCatalog.providers.length > 0) {
+                state.modelCatalog = {
+                    ...state.modelCatalog,
+                    providers: sortModelProviders(state.modelCatalog.providers)
+                };
+            }
             const accounts = rawAccounts
                 .map(raw => normalizeAccount(raw, usageMap.get(String(raw?.id ?? '')), sorting))
                 .sort((left, right) => compareByGatewayOrder(left, right, providerRank, accountRank));
@@ -342,6 +394,128 @@ export function createRegistry(config) {
         }
     }
 
+    /**
+     * 按网关官方渠道顺序排列模型目录的渠道列表（与渠道页同一口径）。
+     */
+    function sortModelProviders(providers) {
+        const sorted = [...providers];
+        sorted.sort((left, right) => {
+            const leftRank = providerOrderCache.get(left.id) ?? Number.MAX_SAFE_INTEGER;
+            const rightRank = providerOrderCache.get(right.id) ?? Number.MAX_SAFE_INTEGER;
+            if (leftRank !== rightRank) {
+                return leftRank - rightRank;
+            }
+            return left.id.localeCompare(right.id);
+        });
+        return sorted;
+    }
+
+    /**
+     * 归一化模型条目（渠道 × 模型，含启停状态、能力位与思考档位）。
+     * defaultLevelMap 为「默认绑定」的思考等级（来自 mappings），键 provider\u0000modelId。
+     */
+    function normalizeModel(raw, defaultLevelMap) {
+        const capabilities = raw?.capabilities ?? {};
+        const provider = String(raw?.provider ?? '');
+        const id = String(raw?.id ?? '');
+        const key = `${provider}\u0000${id.toLowerCase()}`;
+        return {
+            id,
+            name: raw?.name ?? raw?.id ?? '',
+            provider,
+            enabled: raw?.enabled !== false,
+            kind: raw?.kind ?? 'chat',
+            maxInputTokens: numeric(capabilities?.maxInputTokens),
+            maxOutputTokens: numeric(capabilities?.maxOutputTokens),
+            supportsImages: capabilities?.supportsImages === true,
+            supportsReasoning: capabilities?.supportsReasoning === true,
+            supportsToolCall: capabilities?.supportsToolCall === true,
+            reasoningLevels: Array.isArray(raw?.reasoningLevels) ? raw.reasoningLevels : [],
+            reasoningSource: raw?.reasoningSource ?? '',
+            upstreamDefaultLevel: raw?.reasoningDefaultLevel ?? null,
+            fixedLevel: raw?.reasoningFixedLevel ?? null,
+            boundReasoning: defaultLevelMap.get(key) ?? null
+        };
+    }
+
+    /**
+     * 模型状态同步：GET /api/models/manage 的逐条「渠道 × 模型」启停状态。
+     * 这是主口径 —— /v1/models 是按 id 去重的聚合（缺 provider 维度），不能当目录。
+     */
+    async function syncModels() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const { models, mappings } = await client.modelManage();
+            // 默认绑定思考等级：mappings 里 isDefault 且启用的那条，reasoning 就是
+            // 网关 UI 显示的「默认档位」（转发时真正注入的等级）。
+            const defaultLevelMap = new Map();
+            for (const mapping of mappings) {
+                if (!mapping || mapping.enabled === false || mapping.isDefault !== true) {
+                    continue;
+                }
+                const provider = typeof mapping.provider === 'string' ? mapping.provider : '';
+                const target = typeof mapping.target === 'string' ? mapping.target : '';
+                const reasoning = typeof mapping.reasoning === 'string' ? mapping.reasoning.trim() : '';
+                if (!provider || !target || !reasoning) {
+                    continue;
+                }
+                defaultLevelMap.set(`${provider}\u0000${target.toLowerCase()}`, reasoning);
+            }
+            const normalized = models.map(model => normalizeModel(model, defaultLevelMap));
+            const enabledSet = new Map();
+            const byProvider = new Map();
+            for (const model of normalized) {
+                if (!byProvider.has(model.provider)) {
+                    byProvider.set(model.provider, []);
+                }
+                byProvider.get(model.provider).push(model);
+                if (model.enabled) {
+                    if (!enabledSet.has(model.provider)) {
+                        enabledSet.set(model.provider, new Set());
+                    }
+                    enabledSet.get(model.provider).add(model.id.toLowerCase());
+                }
+            }
+            enabledModelSet = enabledSet;
+            modelCatalogLoaded = true;
+
+            const rawProviders = [...byProvider.entries()].map(([providerId, list]) => {
+                const enabled = list.filter(model => model.enabled).length;
+                return {
+                    id: providerId,
+                    label: labelMap.get(providerId) ?? providerId,
+                    counts: { total: list.length, enabled, disabled: list.length - enabled },
+                    models: list
+                };
+            });
+            const providers = sortModelProviders(rawProviders);
+            const total = normalized.length;
+            const enabledTotal = normalized.filter(model => model.enabled).length;
+            state.modelCatalog = {
+                providers,
+                counts: { total, enabled: enabledTotal, disabled: total - enabledTotal },
+                lastSyncAt: Date.now()
+            };
+            const fingerprint = JSON.stringify(providers.map(provider => [
+                provider.id,
+                provider.counts.total,
+                provider.counts.enabled
+            ]));
+            if (fingerprint !== lastModelFingerprint) {
+                pushChange(`模型目录同步：${total} 个模型（启用 ${enabledTotal} / 停用 ${total - enabledTotal}）`);
+                lastModelFingerprint = fingerprint;
+            }
+            // 账号模型视图依赖启用集，模型刷新后立即重算
+            state.accounts = state.accounts.map(account => ({
+                ...account,
+                models: computeAccountModels(account.provider, account.modelsKnown, account.permissionModels)
+            }));
+            state.channels = buildChannels(state.accounts);
+        } catch (error) {
+            logLine('models', `模型目录同步失败：${error.message}`);
+        }
+    }
+
     async function syncPlugins() {
         try {
             client.setKey(readGatewayKey(config));
@@ -355,6 +529,15 @@ export function createRegistry(config) {
                 }
             }
             labelMap = nextMap;
+            if (state.modelCatalog.providers.length > 0) {
+                state.modelCatalog = {
+                    ...state.modelCatalog,
+                    providers: state.modelCatalog.providers.map(provider => ({
+                        ...provider,
+                        label: nextMap.get(provider.id) ?? provider.id
+                    }))
+                };
+            }
             const accounts = state.accounts.map(account => ({
                 ...account,
                 providerLabel: nextMap.get(account.provider) ?? account.provider
@@ -366,12 +549,25 @@ export function createRegistry(config) {
         }
     }
 
-    function start() {
-        syncPlugins();
-        syncAccounts();
+    async function start() {
+        // 先同步账号（拿官方渠道顺序），再同步模型（用该顺序排目录），最后补渠道显示名
+        await syncAccounts();
+        await syncModels();
+        await syncPlugins();
         setInterval(syncAccounts, config.sync.accountsIntervalSec * 1000);
+        setInterval(syncModels, config.sync.modelsIntervalSec * 1000);
         setInterval(syncPlugins, config.sync.pluginsIntervalSec * 1000);
     }
 
-    return { state, start, syncAccounts };
+    /**
+     * 手动刷新：强制把账号、模型、渠道目录从网关重拉一遍再返回。
+     * 页面「刷新」按钮走这里；自动定时仍按各自间隔。
+     */
+    async function forceRefresh() {
+        await syncAccounts();
+        await syncModels();
+        await syncPlugins();
+    }
+
+    return { state, start, syncAccounts, syncModels, syncPlugins, forceRefresh };
 }

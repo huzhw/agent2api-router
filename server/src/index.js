@@ -51,6 +51,7 @@ app.get('/api/router/state', async () => ({
         intervalSec: config.sync.accountsIntervalSec
     },
     summary: registry.state.summary,
+    models: registry.state.modelCatalog.counts,
     channels: registry.state.channels,
     recentChanges: registry.state.recentChanges
 }));
@@ -61,6 +62,27 @@ app.get('/api/router/channels', async () => ({
 
 app.get('/api/router/accounts', async () => ({
     accounts: registry.state.accounts
+}));
+
+/**
+ * 手动刷新：强制回网关重拉账号 / 模型 / 渠道目录。
+ * 页面「刷新」按钮调用，随后页面再拉各自的数据接口即可看到最新值。
+ */
+app.post('/api/router/refresh', async () => {
+    await registry.forceRefresh();
+    return {
+        ok: true,
+        models: registry.state.modelCatalog.counts,
+        lastSyncAt: registry.state.lastSyncAt
+    };
+});
+
+/**
+ * 模型目录（独立接口，避免 5 秒轮询搬运全量模型）：
+ * 按渠道分组的模型清单，含启停状态与能力位。
+ */
+app.get('/api/router/models', async () => ({
+    catalog: registry.state.modelCatalog
 }));
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON

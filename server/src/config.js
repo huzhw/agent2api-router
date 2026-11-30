@@ -31,8 +31,9 @@ const DEFAULTS = {
         dbFile: '~/.agent2api/agent2api.db'
     },
     sync: {
-        accountsIntervalSec: 5,
-        pluginsIntervalSec: 60,
+        accountsIntervalSec: 15,
+        modelsIntervalSec: 10800,
+        pluginsIntervalSec: 300,
         requestTimeoutMs: 15000
     }
 };
