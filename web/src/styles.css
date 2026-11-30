@@ -2522,6 +2522,334 @@ tr:last-child td {
     width: 90px;
 }
 
+/* 换号规则页：三档 / 门卫 / 失败分级 / 换渠道四张表共用一套列宽键 */
+.plan-switch-table col.c-gear {
+    width: 46px;
+}
+
+.plan-switch-table col.c-name {
+    width: 150px;
+}
+
+.plan-switch-table col.c-when {
+    width: auto;
+}
+
+.plan-switch-table col.c-gate {
+    width: 130px;
+}
+
+.plan-switch-table col.c-check {
+    width: auto;
+}
+
+.plan-switch-table col.c-why {
+    width: 300px;
+}
+
+.plan-switch-table col.c-what {
+    width: 190px;
+}
+
+.plan-switch-table col.c-how {
+    width: 90px;
+}
+
+.plan-switch-table col.c-lock {
+    width: 230px;
+}
+
+.plan-switch-table col.c-impact {
+    width: 240px;
+}
+
+.plan-switch-table col.c-case {
+    width: 120px;
+}
+
+.plan-switch-table col.c-rule {
+    width: auto;
+}
+
+/* 排序键明细表（换号规则页环 3）：键 / 查什么 / 平了再看谁 */
+.plan-switch-table col.c-key {
+    width: 130px;
+}
+
+.plan-switch-table col.c-desc {
+    width: auto;
+}
+
+.plan-switch-table col.c-next {
+    width: 150px;
+}
+
+/* 环 3 子卡：两段排序各一张，浅底嵌在环卡里 */
+.plan-sw-subcard {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #f8f9fc;
+}
+
+.plan-sw-subcard .plan-sw-cap.tight {
+    margin-top: 0;
+}
+
+.plan-sw-subcard .plan-sw-sub {
+    margin-top: 6px;
+}
+
+/* 粘性档警示行：排位容易被误读，用琥珀底标出 */
+.plan-switch-table tr.row-warn td {
+    background: #fffbeb;
+}
+
+/* 模型能力页归类弹窗：模型 id → 归属行键值对列表 */
+.alias-note {
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.5;
+    margin-bottom: 10px;
+}
+
+.alias-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.alias-select {
+    flex: 1;
+    min-width: 0;
+}
+
+.alias-arrow {
+    flex: 0 0 auto;
+    color: var(--muted);
+}
+
+.alias-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+/* 换号规则页流程轴：竖向序号轴 + 每环一卡（plan-sw-* 独立前缀防撞名） */
+.plan-sw-flow {
+    padding: 2px 12px 4px;
+}
+
+.plan-sw-stage {
+    display: flex;
+    gap: 10px;
+}
+
+.plan-sw-axis {
+    flex: 0 0 30px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.plan-sw-num {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #4f46e5;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.plan-sw-line {
+    flex: 1;
+    width: 2px;
+    margin-top: 4px;
+    background: #d9ddf0;
+    border-radius: 2px;
+}
+
+.plan-sw-card {
+    flex: 1;
+    min-width: 0;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+}
+
+.plan-sw-card.hero {
+    border-color: #c7d2fe;
+    box-shadow: inset 0 0 0 1px #e0e7ff;
+    background: #fcfcff;
+}
+
+.plan-sw-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.plan-sw-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 700;
+}
+
+.plan-sw-sub {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.plan-sw-hero-badge {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.plan-sw-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 2px;
+}
+
+.plan-sw-exit-label {
+    color: var(--muted);
+    font-size: 10.5px;
+}
+
+.sw-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+
+.sw-chip.ok {
+    background: #e8f7ee;
+    border-color: #bbf7d0;
+    color: #15803d;
+}
+
+.sw-chip.warn {
+    background: #fdf3e3;
+    border-color: #fde68a;
+    color: #b45309;
+}
+
+.sw-chip.danger {
+    background: #fdecec;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
+
+.sw-chip.info {
+    background: #eaf1ff;
+    border-color: #bfdbfe;
+    color: #1d4ed8;
+}
+
+.sw-chip.muted {
+    background: #f1f3f8;
+    border-color: #e2e8f0;
+    color: #64748b;
+}
+
+.plan-sw-cap {
+    margin: 10px 0 4px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.plan-sw-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0 6px;
+}
+
+/* 排序链：箭头胶囊串，主键高亮 */
+.sw-chain {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 6px 0 2px;
+}
+
+.sw-chain-label {
+    flex: 0 0 96px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.sw-pill {
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: #f6f7fb;
+    color: #334155;
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+
+.sw-pill.primary {
+    background: #eef2ff;
+    border-color: #c7d2fe;
+    color: #4338ca;
+    font-weight: 600;
+}
+
+.sw-pill.warn {
+    background: #fdf3e3;
+    border-color: #fde68a;
+    color: #b45309;
+}
+
+.sw-arrow {
+    color: #94a3b8;
+    font-size: 10px;
+}
+
+/* 失败表行分组色：歇号（红）/ 歇渠道（橙）/ 不管（灰字） */
+.plan-switch-table tr.row-acct td {
+    background: #fef5f5;
+}
+
+.plan-switch-table tr.row-chan td {
+    background: #fffaf1;
+}
+
+.plan-switch-table tr.row-none td {
+    color: #94a3b8;
+}
+
 @media (max-width: 1180px) {
     .plan-rule-table col.c-provider {
         width: 160px;
@@ -2574,6 +2902,13 @@ tr:last-child td {
     text-overflow: ellipsis;
 }
 
+/* 渠道列定宽 280px：名称 + 上游模型超宽时整行省略，别盖到右边「模型」列 */
+.plan-ch > div {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .plan-live-table td {
     padding: 4px 8px;
 }
@@ -2603,11 +2938,11 @@ tr:last-child td {
 }
 
 .plan-live-table col.c-provider {
-    width: 200px;
+    width: 280px;
 }
 
 .plan-live-table col.c-model {
-    width: auto;
+    width: 320px;
 }
 
 .plan-live-table col.c-result {

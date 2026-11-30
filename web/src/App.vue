@@ -12,6 +12,7 @@ import PolicyTiers from './views/PolicyTiers.vue';
 import PolicyModels from './views/PolicyModels.vue';
 import ModelCapability from './views/ModelCapability.vue';
 import Rules from './views/Rules.vue';
+import SwitchRules from './views/SwitchRules.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Tasks from './views/Tasks.vue';
@@ -53,7 +54,8 @@ const NAV_GROUPS = [
             { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
             { id: 'mapping', label: '模型档位', icon: 'policy', hint: '每个模型最高能上哪一档' },
             { id: 'capability', label: '模型能力', icon: 'policy', hint: '模型能力分：权威参考 + 自定义，调度按生效分挑模型' },
-            { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' }
+            { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' },
+            { id: 'switching', label: '换号规则', icon: 'policy', hint: '一次请求的完整旅程：定需求 → 选渠道 → 挑模型 → 定号换号 → 失败重试' }
         ]
     },
     {
@@ -78,6 +80,7 @@ const VIEWS = {
     mapping: PolicyModels,
     capability: ModelCapability,
     rules: Rules,
+    switching: SwitchRules,
     groups: Groups,
     pools: Pools,
     tasks: Tasks,
@@ -95,6 +98,7 @@ const VIEW_META = {
     mapping: { title: '模型档位', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
     capability: { title: '模型能力', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
+    switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     groups: { title: '通道对账', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '后台各同步任务的运行情况 · 失败写数据库留底' },
