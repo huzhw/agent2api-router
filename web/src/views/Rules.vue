@@ -14,6 +14,7 @@ const REFRESH_MS = 60 * 1000;
 const plan = ref({ tiers: [], pools: [] });
 const routing = ref({});
 const labels = ref({});
+const providerOrder = ref({});
 const keyword = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -23,10 +24,13 @@ async function pullLabels() {
     try {
         const state = await fetchState();
         const next = {};
-        for (const channel of state.channels || []) {
+        const order = {};
+        (state.channels || []).forEach((channel, index) => {
             next[channel.id] = channel.label;
-        }
+            order[channel.id] = index;
+        });
         labels.value = next;
+        providerOrder.value = order;
     } catch {
         // 读不到就先显示 id
     }
@@ -143,6 +147,11 @@ const modelRows = computed(() => {
         ));
     }
     return rows.sort((left, right) => {
+        const leftRank = providerOrder.value[left.provider] ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = providerOrder.value[right.provider] ?? Number.MAX_SAFE_INTEGER;
+        if (leftRank !== rightRank) {
+            return leftRank - rightRank;
+        }
         if (left.maxTier !== right.maxTier) {
             return right.maxTier - left.maxTier;
         }
