@@ -19,6 +19,7 @@ import {
  */
 const plan = ref({ pools: [], tiers: [] });
 const labels = ref({});
+const providerOrder = ref({});
 const keyword = ref('');
 const filter = ref('all');
 const collapsed = ref({});
@@ -93,9 +94,11 @@ const rows = computed(() => {
             map.get(key).accounts += (member.accounts ?? []).length;
         }
     }
-    return [...map.values()].sort((left, right) => (
-        left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
-    ));
+    return [...map.values()]
+        .map(row => ({ ...row, autoTier: autoTierOf(row.capabilities) }))
+        .sort((left, right) => (
+            left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
+        ));
 });
 
 function providerLabel(provider) {
@@ -154,15 +157,18 @@ function setTier(row, value) {
     routing.value.modelTiers[row.key] = tierNo;
 }
 
-/** 每行的下拉选项：「自动」= 按能力选第一条够用的规格；其余算人工指定。 */
+/**
+ * 每行的下拉选项：0 = 跟随默认（按能力自动选）；
+ * 其余选项把规格参数写全，方便直接按上下文/输出挑。
+ */
 function tierOptionsFor(row) {
     const auto = autoTierOf(row.capabilities);
     const defaultOption = {
-        label: auto > 0 ? `自动（第${auto}条）` : '自动（没有够用的规格）',
+        label: auto > 0 ? `跟随默认（第${auto}条）` : '跟随默认（没有够用的规格）',
         value: 0
     };
     const rest = tiers.value.map((tier, index) => ({
-        label: `第${index + 1}条 · ${tier.label}`,
+        label: `第${index + 1}条 · ${tier.label} · ${fmtTokens(tier.context)} / ${fmtTokens(tier.output)}`,
         value: index + 1
     }));
     return [defaultOption, ...rest];
@@ -203,7 +209,14 @@ const groups = computed(() => {
             group.customCount += 1;
         }
     }
-    return [...map.values()].sort((left, right) => left.label.localeCompare(right.label));
+    return [...map.values()].sort((left, right) => {
+        const leftRank = providerOrder.value[left.id] ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = providerOrder.value[right.id] ?? Number.MAX_SAFE_INTEGER;
+        if (leftRank !== rightRank) {
+            return leftRank - rightRank;
+        }
+        return left.label.localeCompare(right.label);
+    });
 });
 
 const shownRows = computed(() => groups.value.reduce((sum, group) => sum + group.rows.length, 0));
@@ -211,8 +224,8 @@ const customRows = computed(() => rows.value.filter(isCustom).length);
 
 const stats = computed(() => ([
     { label: '模型数量', value: rows.value.length, hint: '按「渠道 × 模型」去重' },
-    { label: '人工指定', value: customRows.value, hint: '其余按能力自动选' },
-    { label: '自动选择', value: rows.value.length - customRows.value, hint: '跟着规格表走' },
+    { label: '自定义', value: customRows.value, hint: '其余跟随默认' },
+    { label: '跟随默认', value: rows.value.length - customRows.value, hint: '按能力自动选' },
     { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' }
 ]));
 
@@ -240,10 +253,13 @@ async function pullLabels() {
     try {
         const state = await fetchState();
         const next = {};
-        for (const channel of state.channels || []) {
+        const order = {};
+        (state.channels || []).forEach((channel, index) => {
             next[channel.id] = channel.label;
-        }
+            order[channel.id] = index;
+        });
         labels.value = next;
+        providerOrder.value = order;
     } catch {
         // 读不到就先显示 id
     }
@@ -336,11 +352,11 @@ onMounted(() => {
                     />
                 </div>
                 <div class="acct-field">
-                    <span class="acct-field-label">选择方式</span>
+                    <span class="acct-field-label">规格来源</span>
                     <div class="seg">
                         <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
-                        <button class="seg-btn" :class="{ active: filter === 'default' }" @click="filter = 'default'">自动</button>
-                        <button class="seg-btn" :class="{ active: filter === 'custom' }" @click="filter = 'custom'">人工</button>
+                        <button class="seg-btn" :class="{ active: filter === 'default' }" @click="filter = 'default'">跟随默认</button>
+                        <button class="seg-btn" :class="{ active: filter === 'custom' }" @click="filter = 'custom'">自定义</button>
                     </div>
                 </div>
                 <span class="muted-text acct-toolbar-note">显示 {{ shownRows }} / {{ rows.length }} 个模型</span>
@@ -405,7 +421,7 @@ onMounted(() => {
                         <div class="channel-counts">
                             <span class="chip status info"><i class="chip-dot"></i>{{ group.rows.length }} 个模型</span>
                             <span v-if="group.customCount" class="chip status warn">
-                                <i class="chip-dot"></i>人工 {{ group.customCount }}
+                                <i class="chip-dot"></i>自定义 {{ group.customCount }}
                             </span>
                             <button class="btn small" @click="toggleProvider(group.id)">
                                 {{ collapsed[group.id] ? '展开' : '折叠' }}
@@ -415,8 +431,8 @@ onMounted(() => {
                     <table v-if="!collapsed[group.id]" class="plan-table plan-cfg-table mapping-table">
                         <colgroup>
                             <col class="c-model" />
-                            <col class="c-state" />
-                            <col class="c-assign" />
+                            <col class="c-default" />
+                            <col class="c-custom" />
                             <col class="c-ctx" />
                             <col class="c-out" />
                             <col class="c-acc" />
@@ -425,8 +441,8 @@ onMounted(() => {
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th>选择方式</th>
-                                <th>用哪条规格</th>
+                                <th>默认规格（按能力）</th>
+                                <th>自定义规格（不选=默认）</th>
                                 <th>上下文窗口</th>
                                 <th>最大输出 Token</th>
                                 <th>账号</th>
@@ -439,9 +455,11 @@ onMounted(() => {
                                     <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
                                 </td>
                                 <td>
-                                    <span class="chip status" :class="isCustom(row) ? 'warn' : 'muted'">
-                                        <i class="chip-dot"></i>{{ isCustom(row) ? '人工指定' : '自动' }}
-                                    </span>
+                                    <div v-if="row.autoTier > 0" class="spec-default">
+                                        <span class="spec-name">第{{ row.autoTier }}条 · {{ tiers[row.autoTier - 1]?.label }}</span>
+                                        <span class="spec-param">上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
+                                    </div>
+                                    <span v-else class="muted-text">没有够用的规格</span>
                                 </td>
                                 <td>
                                     <n-select

@@ -2471,17 +2471,17 @@ tr:last-child td {
     padding: 4px 6px;
 }
 
-/* ── 模型归档 ─────────────────────────────────────────── */
+/* ── 模型规格：默认规格 + 自定义规格 ─────────────────── */
 .mapping-table col.c-model {
     width: auto;
 }
 
-.mapping-table col.c-state {
-    width: 92px;
+.mapping-table col.c-default {
+    width: 240px;
 }
 
-.mapping-table col.c-assign {
-    width: 280px;
+.mapping-table col.c-custom {
+    width: 360px;
 }
 
 .mapping-table col.c-ctx {
@@ -2498,6 +2498,30 @@ tr:last-child td {
 
 .mapping-table col.c-op {
     width: 78px;
+}
+
+/* 默认规格两行：名称 + 参数，自定义列只负责覆盖 */
+.spec-default {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.spec-name {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.spec-param {
+    color: var(--muted);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* ── 服务设置：两块一行的信息卡 ───────────────────────── */
