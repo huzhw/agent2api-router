@@ -603,7 +603,7 @@ onBeforeUnmount(() => {
                                 <tr class="row-acct">
                                     <td>429（限流 / 额度不足）</td>
                                     <td>该号</td>
-                                    <td class="num">优先按上游给的恢复时间；没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个号 {{ Math.round(eff.escalateWindow / 60) }} 分钟内撞满 {{ eff.escalateCount }} 次，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
+                                    <td class="num">上游给的时间不短于 {{ eff.acctCd }} 秒才采用；更短或没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个号 {{ Math.round(eff.escalateWindow / 60) }} 分钟内撞满 {{ eff.escalateCount }} 次，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
                                     <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 5 分钟白试一次</td>
                                 </tr>
                                 <tr class="row-acct">

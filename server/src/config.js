@@ -85,7 +85,8 @@ export const DEFAULTS = {
         maxInFlightPerChannel: 2,
         /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
         switchLockSec: 1800,
-        accountCooldownSec: 1200,
+        /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */
+        accountCooldownSec: 1800,
         accountHardBlockSec: 3600,
         channelBackoffSec: 10,
         /** 慢请求判定：发出到首块数据（流式）/ 完整响应（非流式）超过这个秒数算慢，中断并换渠道 */

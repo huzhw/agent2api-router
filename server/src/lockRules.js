@@ -88,7 +88,7 @@ function buildPenaltyRules(routing) {
             scope: '账号',
             action: '冷却该号并换号重试，到期自动解冻',
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
-                + '上游给了 reset_at / retry_after_secs 时按上游精确时间（不抖动）',
+                + '上游给的时间不短于兜底值才采用（不抖动）；更短视为网关兜底（常见 60 秒），按兜底值冷却',
             params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
             source: 'failurePolicy.js · rateLimit / quota'
         },

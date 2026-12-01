@@ -286,10 +286,16 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     }
 
     if (status === 429) {
+        const configured = Number(routing.accountCooldownSec ?? 1200);
+        // 上游给的恢复时间不能全信：网关对没给时间的 429 会自己兜底 60 秒
+        // （errorPolicy.timeSource=fallback），照单全收会让号 1 分钟后又撞同一堵墙。
+        // 上游时间不短于配置值才采用，否则按配置值 + 抖动冷却。
+        const upstreamSec = cooldownSeconds(configured);
+        const seconds = upstreamSec >= configured ? upstreamSec : fallbackCooldown(configured);
         return decision({
             kind: 'rateLimit',
             retryable: true,
-            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
+            accountCooldownSec: seconds
         });
     }
 
@@ -334,10 +340,12 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         // 上游临时繁忙 / 高峰限流：不是凭证问题，换号或换渠道可能立刻成功。
         // 按账号软冷却处理并允许本单重试，不把整号按凭证失效长锁。
         if (BUSY_WORDS.some(word => text.includes(word))) {
+            const configured = Number(routing.accountCooldownSec ?? 1200);
+            const upstreamSec = cooldownSeconds(configured);
             return decision({
                 kind: 'upstreamBusy',
                 retryable: true,
-                accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
+                accountCooldownSec: upstreamSec >= configured ? upstreamSec : fallbackCooldown(configured)
             });
         }
         return decision({
