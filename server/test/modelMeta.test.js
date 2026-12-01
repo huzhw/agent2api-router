@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolveModelGroup, normalizeModelId } from '../../shared/modelMeta.js';
+
+test('归一化模型 id：大小写 / 点 / 下划线 / 渠道前缀统一抹平', () => {
+    assert.equal(normalizeModelId('MiniMax-M3.1-Flash'), 'minimax-m3-1-flash');
+    assert.equal(normalizeModelId('DeepSeek-V4.1_Flash'), 'deepseek-v4-1-flash');
+    assert.equal(normalizeModelId('person-deepseek-v4-1-flash-261017'), 'deepseek-v4-1-flash-261017');
+    assert.equal(normalizeModelId('BaiZhiCloud/monkeycode-basic/glm-5.3-flash'), 'glm-5-3-flash');
+    assert.equal(normalizeModelId(''), '');
+});
+
+test('没配归类：知识库认得出就并入家族行（点号 / 大小写写法也一样归组）', () => {
+    const deepseek = resolveModelGroup('catpaw', 'deepseek-v4.1-flash', {});
+    assert.equal(deepseek.key, 'ds-v41f');
+    assert.equal(deepseek.meta?.key, 'ds-v41f');
+    // 大小写混写同一归属
+    assert.equal(resolveModelGroup('lobsterai', 'MiniMax-M3.1-Flash', {}).key, 'mm-m31f');
+    // 精确别名（渠道 API 名）也归家族行
+    assert.equal(resolveModelGroup('quwork', 'deepseek-flash', {}).key, 'ds-v41f');
+    // 前缀命中（-max 变体）跟家族行
+    assert.equal(resolveModelGroup('trae', 'deepseek-v4-1-flash-max', {}).key, 'ds-v41f');
+});
+
+test('没配归类：知识库认不出才独立成行（行键 = 归一 id，meta 为 null）', () => {
+    const orphan = resolveModelGroup('somechannel', 'totally-unknown-model-x', {});
+    assert.equal(orphan.key, 'totally-unknown-model-x');
+    assert.equal(orphan.meta, null);
+});
+
+test('已配精确条：优先于内置猜法，指到哪行归哪行', () => {
+    const resolved = resolveModelGroup('catpaw', 'deepseek-v4.1-flash', { 'catpaw|deepseek-v4-1-flash': 'ds-v41f-1017' });
+    assert.equal(resolved.key, 'ds-v41f-1017');
+});
+
+test('通配条：渠道没配精确条时生效，一条管所有渠道', () => {
+    const resolved = resolveModelGroup('newchan', 'deepseek-v4.1-flash', { '*|deepseek-v4-1-flash': 'ds-v41f' });
+    assert.equal(resolved.key, 'ds-v41f');
+    // 精确条优先于通配条
+    const exact = resolveModelGroup('newchan', 'deepseek-v4.1-flash', {
+        '*|deepseek-v4-1-flash': 'ds-v41f',
+        'newchan|deepseek-v4-1-flash': 'ds-v41f-1017'
+    });
+    assert.equal(exact.key, 'ds-v41f-1017');
+});
+
+test('显式压回独立行：值写模型自己的归一 id，知识库认得出也不再归家族行（独立编排兜底手段）', () => {
+    const resolved = resolveModelGroup('qwenwork', 'qwen-3-7-max', { 'qwenwork|qwen-3-7-max': 'qwen-3-7-max' });
+    assert.equal(resolved.key, 'qwen-3-7-max');
+    // 值不是条目键 = 独立行只认条目键精确命中，meta 如实为 null
+    assert.equal(resolved.meta, null);
+});
+
+test('渠道名大小写不敏感：映射键归一小写渠道，命中不受渠道写法影响', () => {
+    const resolved = resolveModelGroup('CatPaw', 'deepseek-v4.1-flash', { 'catpaw|deepseek-v4-1-flash': 'ds-v41f' });
+    assert.equal(resolved.key, 'ds-v41f');
+});
