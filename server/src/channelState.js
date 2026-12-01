@@ -116,8 +116,11 @@ export function createChannelState(config, persistence = null) {
         }
         const escalate = threshold > 0 && history.length >= threshold;
         if (escalate) {
-            // 升级成锁号后从头计数：锁到期再撞满一个窗口才会再升级
+            // 升级成锁号后从头计数：锁到期再撞满一个窗口才会再升级。
+            // Redis 键同步删：只删内存的话，锁号期间重启会把旧计数灌回来，
+            // 锁一到期首次 429 就直接再升级（少撞了几次窗口）
             rateLimitStrikes.delete(key);
+            persistence?.deleteRateLimitStrikes?.(provider, accountId);
         } else {
             rateLimitStrikes.set(key, history);
             // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏号不用重新撞满窗口

@@ -21,8 +21,11 @@ import { expandHome, logLine } from './config.js';
 /** 只看 Router 自己的流量：对外模型 id 统一是 acct- 前缀 */
 const ROUTER_CLIENT_PREFIX = 'acct-';
 
-/** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
-const POLL_LIMIT = 1000;
+    /** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
+    const POLL_LIMIT = 1000;
+
+    /** 连续多少轮零行才去核对游标（正常闲时也可能几轮没流量，别一两次就动手） */
+    const EMPTY_ROLLS_BEFORE_RESET = 3;
 
 /**
  * 客户端原因的失败状态（不记渠道健康分）：
@@ -54,6 +57,8 @@ export function createChannelMetrics(config) {
     let medianTtft = 0;
     let lastPollAt = 0;
     let lastError = '';
+    /** 连续零行的轮数：攒够才去核对游标（网关库重建后 row_id 从头来，游标要跟着回退） */
+    let emptyPollStreak = 0;
 
     const dbFile = expandHome(config.gateway.dbFile);
 
@@ -250,7 +255,22 @@ export function createChannelMetrics(config) {
             ingest(row);
         }
         if (consumed > 0) {
+            emptyPollStreak = 0;
             recomputeMedian();
+        } else {
+            emptyPollStreak += 1;
+            // 连续几轮零行且全表最大 row_id 比游标还小 = 网关库被清库重建过，
+            // 游标停在旧值上永远等不到新行，实测分会静默冻结 —— 把游标跟到新表头。
+            // row_id 是自增主键，正常运行只会变大，这里永不触发。
+            if (emptyPollStreak >= EMPTY_ROLLS_BEFORE_RESET) {
+                const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
+                const maxId = Number(max?.id) || 0;
+                if (maxId > 0 && maxId < lastRowId) {
+                    logLine('metrics', `网关库 row_id 回退（游标 ${lastRowId} > 全表最大 ${maxId}），疑似清库重建，游标已跟到表头`);
+                    lastRowId = maxId;
+                }
+                emptyPollStreak = 0;
+            }
         }
         lastPollAt = Date.now();
         lastError = '';

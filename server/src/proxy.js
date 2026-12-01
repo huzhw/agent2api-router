@@ -283,7 +283,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 被唤醒过的请求放行一次去选路（它就是队首出来的那个），否则形成互等。
             if (!wokeOnce && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
                 if (Date.now() >= deadline) {
-                    return reply.code(429).send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
                 }
                 try {
                     await waitQueue.wait({
@@ -302,7 +302,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             });
             if (!picked) {
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    return reply.code(429).send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
                 }
                 // 排队等位置（先进先出）：渠道一空出来就立刻唤醒队首，不再各自 500ms 轮询
                 try {
@@ -318,12 +318,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             // 换号必须在占用在飞位之前：beginSwitch 要求渠道在飞为 0，
             // 先 tryAcquire 会把在飞加到 1，换号永远做不成，还会原地空转打死进程。
-            if (picked.score === 2) {
-                if (!channelState.beginSwitch(picked.provider)) {
-                    spins += 1;
-                    if (spins > MAX_SELECT_SPINS) {
-                        return reply.code(429).send(noChannelError(poolModel));
-                    }
+                if (picked.score === 2) {
+                    if (!channelState.beginSwitch(picked.provider)) {
+                        spins += 1;
+                        if (spins > MAX_SELECT_SPINS) {
+                            return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
+                        }
                     await sleep(20);
                     continue;
                 }
@@ -333,7 +333,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
                 // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    return reply.code(429).send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
                 }
                 try {
                     await waitQueue.wait({

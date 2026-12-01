@@ -285,6 +285,20 @@ export function createStatePersistence({ redis, logLine }) {
         }
     }
 
+    /**
+     * 429 升级计数清零：升级锁号后内存里删了计数，Redis 键也得跟着删 ——
+     * 只删内存的话，锁号期间重启会把旧计数灌回来，锁一到期首次 429 就直接再升级。
+     * fire-and-forget：删失败不影响转发，最坏情况回到「重启后多锁一轮」的老行为。
+     */
+    function deleteRateLimitStrikes(provider, accountId) {
+        if (!enabled || degraded || !client) {
+            return;
+        }
+        client.del(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId])).catch(() => {
+            // 吞错：Redis 不在时内存仍是真源，不影响转发
+        });
+    }
+
     return {
         /** 各分类写穿入口（channelState 的钩子直接调） */
         saveAccountCooldown(provider, accountId, untilMs, now) {
@@ -297,6 +311,7 @@ export function createStatePersistence({ redis, logLine }) {
             const last = timestamps.length > 0 ? timestamps[timestamps.length - 1] : now;
             writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
         },
+        deleteRateLimitStrikes,
         saveFeatureBlock(provider, accountId, feature, untilMs, now) {
             writeThrough(buildKey(KINDS.FEATURE_BLOCK, [provider, accountId, feature]), untilMs, (untilMs - now) / 1000);
         },
