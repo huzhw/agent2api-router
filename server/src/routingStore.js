@@ -487,6 +487,35 @@ export function createRoutingStore(config) {
         }
     }
 
+    /**
+     * 清理过期的任务失败记录：保留期由 routing.taskFailKeepDays 控制，<=0 视为不清理。
+     * 只按时间删，不按条数删——留底是为了查故障，别让一张台账无限长。
+     * 数据库不可用时静默放弃（和写失败记录同一口径，不影响任务循环）。
+     */
+    async function pruneTaskFails(keepDays) {
+        const days = Number(keepDays);
+        if (!Number.isFinite(days) || days <= 0) {
+            return 0;
+        }
+        try {
+            const [rows] = await db.pool.query(
+                'SELECT COUNT(*) AS total FROM router_task_fail WHERE at < NOW() - INTERVAL ? DAY',
+                [Math.floor(days)]
+            );
+            const total = Number(rows?.[0]?.total ?? 0);
+            if (total === 0) {
+                return 0;
+            }
+            await db.pool.query(
+                'DELETE FROM router_task_fail WHERE at < NOW() - INTERVAL ? DAY',
+                [Math.floor(days)]
+            );
+            return total;
+        } catch {
+            return 0;
+        }
+    }
+
     /** 接口展示用的数据库信息（不含密码）。 */
     function info(connected) {
         return {
@@ -498,5 +527,5 @@ export function createRoutingStore(config) {
         };
     }
 
-    return { init, tryReload, save, ping, info, logTaskFail, recentTaskFails };
+    return { init, tryReload, save, ping, info, logTaskFail, recentTaskFails, pruneTaskFails };
 }

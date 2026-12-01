@@ -115,6 +115,8 @@ export const DEFAULTS = {
         retryBudgetRatio: 0.2,
         /** 重试预算的统计窗口（秒） */
         retryBudgetWindowSec: 60,
+        /** 定时任务失败台账（router_task_fail）保留天数：启动时与每天各清一次；0 = 不清理 */
+        taskFailKeepDays: 30,
         /** 等待队列深度上限：排队人数超过这个数直接拒绝，不无限堆积 */
         queueMaxDepthPerChannel: 20,
         /** 实测健康分开关：从网关请求流水算首字延迟与成功率，参与选路排序 */

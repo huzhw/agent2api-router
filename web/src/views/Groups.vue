@@ -4,13 +4,15 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { fetchGroupPlan, forceRefresh } from '../api.js';
+import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
 import { fmtClock, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
  * 通道对账页（开发用，平时不用看）：
- * 单号组对账计划 + 失效引用。模型池成员在「模型池成员」页，路由规则的大白话版在「路由规则」页。
+ * 单号组对账计划 + 失效引用。模型池成员的只读清单在 #/pools（菜单不挂），
+ * 池成员增删在「模型档位」页；路由规则的大白话版在「路由规则」页。
+ * 本页唯一写网关的动作是「清理多余账号通道」（弹窗确认后逐组删除）。
  * 渠道显示名 / 顺位 / 账号短 id 都走公共帮手（useChannelMeta / format）。
  */
 const REFRESH_MS = 60 * 1000;
@@ -286,6 +288,40 @@ const searchPlaceholder = computed(() => {
 const detailJson = computed(() => (
     detail.value?.group ? JSON.stringify(detail.value.group, null, 2) : ''
 ));
+
+/* ── 清理多余单号组：弹窗确认后写网关（唯一一个会写网关的动作） ─────────── */
+
+/** 清理弹窗开关 / 执行中 / 结果信息。 */
+const cleanOpen = ref(false);
+const cleaning = ref(false);
+const cleanResult = ref(null);
+
+/** 确认弹窗里列出的将删清单：执行前重拉，弹窗只列当前计划里的 extras。 */
+const cleanList = computed(() => plan.value.extras ?? []);
+
+/** 打开弹窗：顺手刷新一次计划，让弹窗里的清单尽量新。 */
+async function openClean() {
+    cleanOpen.value = true;
+    cleanResult.value = null;
+    refreshLocal();
+}
+
+/**
+ * 执行清理：后端先强制重拉池组重算计划再删（防旧快照误删刚建好的组），
+ * 成功后重读本页计划；失败原话展示，弹窗不关。
+ */
+async function doClean() {
+    cleaning.value = true;
+    try {
+        const result = await cleanupExtraGroups();
+        cleanResult.value = result;
+        await pullFromRouter();
+    } catch (e) {
+        cleanResult.value = { removed: [], failed: [{ id: '—', error: e.message || String(e) }], total: 0 };
+    } finally {
+        cleaning.value = false;
+    }
+}
 </script>
 
 <template>
@@ -302,7 +338,7 @@ const detailJson = computed(() => (
                         class="acct-search"
                     />
                 </div>
-                <div v-if="view === 'groups'" class="acct-field">
+                <div v-if="tab === 'groups'" class="acct-field">
                     <span class="acct-field-label">状态</span>
                     <div class="seg">
                         <button class="seg-btn" :class="{ active: status === 'all' }" @click="status = 'all'">
@@ -331,6 +367,13 @@ const detailJson = computed(() => (
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读本地核对结果，不访问网关" @click="refreshLocal">刷新</button>
                     <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池，再重读核对结果" @click="syncNow">同步</button>
+                    <button
+                        v-if="plan.extras.length > 0"
+                        class="btn small danger-text"
+                        :disabled="loading"
+                        title="从网关删掉这些已不在目标里的单号组（弹窗确认后执行）"
+                        @click="openClean"
+                    >清理多余 {{ plan.extras.length }}</button>
                 </div>
             </div>
 
@@ -367,7 +410,7 @@ const detailJson = computed(() => (
                     <b>{{ plan.conflicts.length }}</b>
                     <span>冲突</span>
                 </div>
-                <span class="plan-readonly">只读核对结果 · 未写网关</span>
+                <span class="plan-readonly">只读核对结果 · 清理多余组需弹窗确认</span>
             </div>
 
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
@@ -508,7 +551,7 @@ const detailJson = computed(() => (
 
             <div class="acct-footer">
                 <span class="footer-note">{{ footerNote }}</span>
-                <span class="footer-note">只读计划 · 未写网关 · 阶段 2 才写组</span>
+                <span class="footer-note">核对只读 · 只有「清理多余账号通道」会写网关</span>
             </div>
         </section>
 
@@ -556,6 +599,66 @@ const detailJson = computed(() => (
                 <div class="acct-detail-usage">
                     <div class="acct-detail-label">组体（只读）</div>
                     <pre class="acct-detail-pre">{{ detailJson }}</pre>
+                </div>
+            </div>
+        </div>
+
+        <!-- 清理多余单号组：先列清单后确认；执行后端会再重拉一遍，弹窗清单只是预告 -->
+        <div v-if="cleanOpen" class="acct-modal-mask" @click.self="cleanOpen = false">
+            <div class="acct-modal" role="dialog" aria-label="清理多余账号通道">
+                <div class="acct-modal-head">
+                    <div>
+                        <div class="acct-modal-title">清理多余账号通道</div>
+                        <div class="acct-modal-sub">
+                            多余 = 网关里还有、但按当前模型池和账号表已经不该存在的单号组；删掉后它的对外
+                            acct-* 模型名同步消失
+                        </div>
+                    </div>
+                    <button class="btn small" @click="cleanOpen = false">关闭</button>
+                </div>
+                <div class="plan-notice" style="margin: 8px 0;">
+                    执行时后端会先回网关重拉一遍再删（弹窗里的清单只是预告，最终以执行时重算的为准）；
+                    每组用执行时读到的版本删，删不掉的逐条列出原因。
+                </div>
+                <div class="acct-scroll" style="max-height: 300px;">
+                    <table class="plan-table">
+                        <thead>
+                            <tr>
+                                <th>组 id</th>
+                                <th>对外 model</th>
+                                <th>revision</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="item in cleanList" :key="item.id">
+                                <td><span class="plan-mono">{{ item.id }}</span></td>
+                                <td><span class="plan-mono">{{ item.model || '—' }}</span></td>
+                                <td><span class="plan-mono">{{ item.revision || '—' }}</span></td>
+                            </tr>
+                            <tr v-if="cleanList.length === 0">
+                                <td colspan="3">当前计划里没有多余组</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div v-if="cleanResult" class="plan-notice" :class="cleanResult.failed.length > 0 ? 'danger' : 'ok'" style="margin: 8px 0;">
+                    已删 {{ cleanResult.removed.length }} / 共 {{ cleanResult.total }}；
+                    <template v-if="cleanResult.failed.length > 0">
+                        失败：{{ cleanResult.failed.map(item => `${item.id}（${item.error}）`).join('；') }}
+                    </template>
+                </div>
+                <div class="save-bar">
+                    <div class="save-bar-text">
+                        <span class="muted-text">这是本页唯一写网关的动作</span>
+                    </div>
+                    <div class="save-bar-actions">
+                        <button class="btn small" :disabled="cleaning" @click="cleanOpen = false">取消</button>
+                        <button
+                            class="btn small primary danger-text"
+                            :disabled="cleaning || cleanList.length === 0"
+                            @click="doClean"
+                        >{{ cleaning ? '清理中…' : `确认清理 ${cleanList.length} 个` }}</button>
+                    </div>
                 </div>
             </div>
         </div>

@@ -25,7 +25,8 @@ import { registerProxy } from './proxy.js';
  * Agent2API Router 后端入口（阶段 2：调度 + 透传）。
  *
  * 对外：/v1/models、/v1/chat/completions（SSE 不缓冲直通）+ 管理台 API + 前端静态托管。
- * 取用顺序：渠道 → 账号 → 档位 → 模型；只写 a2a-acct-* 单号组，池组一律不碰。
+ * 取用顺序：渠道 → 账号 → 档位 → 模型；写网关只限 a2a-acct-* 单号组（建 / 改 / 清多余）
+ * 与池组成员名单（加 / 移出模型）。
  */
 
 const config = loadConfig();
@@ -43,6 +44,20 @@ try {
 } catch (error) {
     logLine('config', `MySQL 不可用，降级用 config.json/默认值：${error.message}`);
 }
+
+/**
+ * 任务失败台账保留期清理：启动清一次，之后每 24 小时清一次。
+ * 保留天数走 routing.taskFailKeepDays（0 = 不清理）；库不可用时 pruning 静默返回 0。
+ */
+async function pruneTaskFails() {
+    const days = Number(config.routing.taskFailKeepDays ?? 30);
+    const removed = await routingStore.pruneTaskFails(days);
+    if (removed > 0) {
+        logLine('config', `任务失败台账已清理 ${removed} 条（保留 ${days} 天）`);
+    }
+}
+pruneTaskFails();
+setInterval(pruneTaskFails, 24 * 60 * 60 * 1000).unref();
 
 const registry = createRegistry(config, { routingStore });
 const channelState = createChannelState(config);
@@ -342,6 +357,12 @@ app.post('/api/router/groups/apply', async () => registry.applyGroups());
  * 加模型自动补建它的单号组；移出自动清掉遗留组。
  */
 app.post('/api/router/pool/models', async (request) => registry.updatePoolModel(request.body ?? {}));
+
+/**
+ * 清理多余单号组：只删网关里已不在对账目标中的 a2a-acct-* 组。
+ * 执行前强制重拉池组重算计划，删除逐组用当次 revision（详见 registry.cleanupExtraGroups）。
+ */
+app.post('/api/router/groups/cleanup-extras', async () => registry.cleanupExtraGroups());
 
 /**
  * 策略配置读写：GET 取当前值；PUT 与内存合并后写 MySQL，成功后原地生效。

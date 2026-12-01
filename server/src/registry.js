@@ -1,7 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
-import { applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
+import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -32,7 +32,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
     let acctGroupIds = new Set();
     /** 池组名单（完整成员，只读） */
     let poolList = [];
-    /** 单号组对账计划（阶段 1 只读，不写网关） */
+    /** 单号组对账计划（只读计算结果；写网关走 applyGroups / cleanupExtraGroups） */
     let groupPlan = {
         at: 0,
         dryRun: true,
@@ -1291,7 +1291,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
     }
 
     /**
-     * 路由组同步：读 8 个池组名单，跑单号组对账计划（只读，不写网关）。
+     * 路由组同步：读 8 个池组名单，跑单号组对账计划（本函数只读，不写网关）。
      * 账号表还没拉到时不做存在性过滤，保证计划仍能列出池成员展开的目标组数。
      */
     async function syncRoutingGroups() {
@@ -1369,7 +1369,7 @@ export function createRegistry(config, { routingStore = null } = {}) {
 
     /**
      * 完整对账计划：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
-     * 阶段 1 只读；页面和调试接口用。
+     * 只读结果；写网关走 applyGroups（建 / 改）与 cleanupExtraGroups（清多余）。
      */
     function getGroupPlan() {
         return {
@@ -1529,6 +1529,53 @@ export function createRegistry(config, { routingStore = null } = {}) {
         logLine('groups', `单号组真写：新建 ${result.created} / 修改 ${result.updated} / 失败 ${result.failed.length}`);
         await syncRoutingGroups();
         return result;
+    }
+
+    /**
+     * 清理多余单号组（extras）：网关里已不在对账目标里的 a2a-acct-* 组。
+     * 防误删四道：① 动手前强制回网关重拉池组并重算计划（不拿旧快照），拉失败直接拒绝；
+     * ② 目标组数为 0 时拒绝（池组 / 账号都没读到，说明快照不可信，不能把现有组全当多余）；
+     * ③ 只删带 a2a-acct- 前缀且不在新计划 desired 里的组；④ 逐组用当次读到的 revision 写 group:null。
+     * 删除动作全部落在本次重拉出来的清单上；跳过的（revision 拿不到 / 网关拒绝）逐条回报。
+     */
+    async function cleanupExtraGroups() {
+        client.setKey(readGatewayKey(config));
+        // 先强制重拉：同步周期 30 秒，页面看到的 extras 可能已经过期
+        const syncError = await syncRoutingGroups();
+        if (syncError) {
+            throw new Error(`重拉网关组失败，已中止清理：${syncError}`);
+        }
+        const plan = getGroupPlan();
+        // 目标为空但现有单号组一堆时，多半是池组快照没读全，宁可不动
+        if (plan.desired === 0) {
+            throw new Error('对账目标为空（没读到池组或账号），已中止清理，请先点「同步」核对');
+        }
+        const extras = Array.isArray(plan.extras) ? plan.extras : [];
+        const removed = [];
+        const failed = [];
+        for (const extra of extras) {
+            const id = String(extra?.id ?? '');
+            const revision = String(extra?.revision ?? '');
+            // 前缀 + revision 双保险：非单号组或拿不到版本的条目一律跳过不动
+            if (!id.startsWith(ACCT_GROUP_PREFIX) || !revision) {
+                failed.push({ id, error: '跳过：缺 revision 或不是单号组' });
+                continue;
+            }
+            try {
+                await client.putGroup({ id, group: null, revision });
+                removed.push(id);
+            } catch (error) {
+                failed.push({ id, error: error.message });
+            }
+            if (config.routing?.groupApplyDelayMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, config.routing.groupApplyDelayMs));
+            }
+        }
+        logLine('groups', `清理多余单号组：删 ${removed.length} / 失败 ${failed.length}`);
+        if (removed.length > 0) {
+            await syncRoutingGroups();
+        }
+        return { removed, failed, total: extras.length };
     }
 
     /**
@@ -1883,5 +1930,5 @@ export function createRegistry(config, { routingStore = null } = {}) {
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, updatePoolModel };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel };
 }

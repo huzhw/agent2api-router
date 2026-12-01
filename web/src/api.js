@@ -134,10 +134,22 @@ export async function updatePoolModel(payload) {
 
 /**
  * 路由组只读对账计划：8 个池组名单 + 单号组目标 / 待建 / 待改 / 失效引用。
- * 阶段 1 只读，不写网关。
+ * 本接口只读；写网关走 cleanupExtraGroups。
  */
 export async function fetchGroupPlan() {
     return requestJson('/api/router/groups/plan');
+}
+
+/**
+ * 清理多余单号组：只删网关里已不在对账目标中的 a2a-acct-* 组。
+ * 后端会先强制重拉池组重算计划再动手；返回 {removed, failed, total}。
+ */
+export async function cleanupExtraGroups() {
+    return requestJson('/api/router/groups/cleanup-extras', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
 }
 
 /**

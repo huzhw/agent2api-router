@@ -7,8 +7,8 @@
  * 红线：本模块只读；写组动作留到阶段 2，且只碰 a2a-acct-*。
  */
 
-/** 单号组 id / 对外 model 的固定前缀 */
-const ACCT_GROUP_PREFIX = 'a2a-acct-';
+/** 单号组 id / 对外 model 的固定前缀（清理多余组时也按它认） */
+export const ACCT_GROUP_PREFIX = 'a2a-acct-';
 const ACCT_MODEL_PREFIX = 'acct-';
 
 /**
