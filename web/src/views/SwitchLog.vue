@@ -7,6 +7,7 @@ import { fetchSwitches } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
+import { explainCandidate, explainSummary } from '../../../shared/decisionWhy.js';
 
 /**
  * 换号记录页（大白话）：每次换号为什么换、换自谁、换到谁、当时还排过谁。
@@ -273,6 +274,35 @@ const activeGroups = computed(() => {
     };
 });
 
+/** 弹窗「为啥选它」小结：完整链条（选中谁 → 同档怎么比 → 谁被挡在外面）。 */
+const activeWhy = computed(() => {
+    const decision = active.value?.decision;
+    if (!decision) {
+        return [];
+    }
+    return explainSummary(decision.candidates ?? [], decision.rejected ?? [], row => providerLabel(row.provider));
+});
+
+/** 每个落选候选「输在哪」一行：省得对着数字猜。 */
+const activeLosers = computed(() => {
+    const candidates = active.value?.decision?.candidates ?? [];
+    return candidates
+        .filter(item => !item.picked)
+        .map(item => ({
+            provider: item.provider,
+            reason: explainCandidate(item, candidates, row => providerLabel(row.provider)) ?? '—'
+        }));
+});
+
+/** 每个候选的「赢在哪 / 输在哪」一句话；快照缺字段时给 —。 */
+function whyText(item) {
+    const candidates = active.value?.decision?.candidates ?? [];
+    if (!candidates.length) {
+        return '—';
+    }
+    return explainCandidate(item, candidates, row => providerLabel(row.provider)) ?? '—';
+}
+
 const filtered = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     return switches.value.filter(event => {
@@ -481,7 +511,13 @@ onBeforeUnmount(() => {
                                 当时怎么选的 · 候选渠道
                                 <span class="muted-text">（{{ active.decision?.candidateTotal ?? 0 }} 个，按最终名次）</span>
                             </div>
-                            <table v-if="active.decision?.candidates?.length" class="plan-table sw-log-sub">
+                            <!-- 为啥选它：把排序链条翻译成大白话，候选表只摆数字，讲逻辑靠这一段 -->
+                            <div v-if="activeWhy.length" class="sw-why">
+                                <div class="sw-why-title">为啥是它</div>
+                                <p v-for="(line, index) in activeWhy" :key="'why-' + index" class="sw-why-line">{{ line }}</p>
+                            </div>
+                            <template v-if="active.decision?.candidates?.length">
+                                <table class="plan-table sw-log-sub">
                                 <colgroup>
                                     <col class="sw-c-rank" />
                                     <col class="sw-c-sub-provider" />
@@ -513,7 +549,7 @@ onBeforeUnmount(() => {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    <tr v-for="(item, rank) in active.decision.candidates" :key="item.provider + '-' + rank" :class="{ 'sw-log-picked': item.picked }">
+                                    <tr v-for="(item, rank) in active.decision.candidates" :key="item.provider + '-' + rank" :class="{ 'sw-log-picked': item.picked }" :title="whyText(item)">
                                         <td class="num">{{ rank + 1 }}</td>
                                         <td>{{ providerLabel(item.provider) }}</td>
                                         <td class="plan-clip">{{ item.model }}</td>
@@ -528,7 +564,15 @@ onBeforeUnmount(() => {
                                         <td class="num">{{ item.picked ? '✓' : '—' }}</td>
                                     </tr>
                                 </tbody>
-                            </table>
+                                </table>
+                                <!-- 落选者「输在哪」：候选表列已经很挤，单独摆成清单，一句一行 -->
+                                <div v-if="activeLosers.length" class="sw-why-losers">
+                                    <div v-for="row in activeLosers" :key="'lose-' + row.provider" class="sw-why-loser">
+                                        <span class="sw-why-loser-name">{{ providerLabel(row.provider) }}</span>
+                                        <span class="sw-why-loser-text">{{ row.reason }}</span>
+                                    </div>
+                                </div>
+                            </template>
                             <div v-else class="muted-text">没有候选快照（快照开关关了，或这次不是换号）。</div>
                         </div>
 
