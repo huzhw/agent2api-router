@@ -8,7 +8,7 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
 /**
  * 模型排序页（只读）：池里全部「渠道 × 模型」按调度器口径排好，
  * 每个键的实际值都摆在表里，渠道顺位直接显示能力档位名次，不用去数池。
- * 只做静态排序键快照：跨渠道的粘性 / 在飞 / 最久没服务是运行时值，不在本页。
+ * 只做静态排序键快照：跨渠道的换号档 / 进行中 / 最久没服务是运行时值，不在本页。
  */
 const REFRESH_MS = 60 * 1000;
 
@@ -110,7 +110,7 @@ function priceText(value) {
     return value.toFixed(4);
 }
 
-/** 粘性档展示：0 直连 / 1 首次激活 / 2 换号；null = 此刻接不了这单。 */
+/** 换号档展示：0 直连 / 1 首次激活 / 2 换号；null = 此刻接不了这个请求。 */
 function stickyText(value) {
     if (value === 0) {
         return '0 · 直连';
@@ -221,7 +221,7 @@ function channelOrderTitle(row) {
                             <th title="同一池内，成员表从上往下的行号（0 起）；全平就按这个原序排">网关顺位</th>
                             <th title="该渠道的能力档位名次（0 起）：按它能提供的最强模型的能力分从小到大排，小能力模型所在渠道在前；同档并列，同档内再按实测分、官方直转分先后">渠道顺位</th>
                             <th>目录状态</th>
-                            <th title="该渠道×模型下挂的可用账号数（未过门卫筛选）">可选账号</th>
+                            <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -260,7 +260,7 @@ function channelOrderTitle(row) {
 
             <div v-if="champions.length > 0" class="acct-scroll">
                 <div class="plan-sw-cap">
-                    跨渠道挑冠军：每个渠道带自己的代表条目同场比拼 · 排序键 = 渠道顺位 → 实测分 → 官方直转 → 粘性 / 在飞 / 最久没服务（后三项是快照值，随请求实时变）
+                    跨渠道挑冠军：每个渠道带自己的代表条目同场比拼 · 排序键 = 渠道顺位 → 实测分 → 官方直转 → 换号档 / 进行中 / 最久没服务（后三项是快照值，随请求实时变）
                 </div>
                 <table class="plan-table ranking-table">
                     <colgroup>
@@ -286,8 +286,8 @@ function channelOrderTitle(row) {
                             <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
                             <th title="模型目录页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
                             <th title="该渠道的能力档位名次（0 起）：按它能提供的最强模型的能力分从小到大排，小能力模型所在渠道在前；同档并列，同档内再按实测分、官方直转分先后">渠道顺位</th>
-                            <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这单">粘性档</th>
-                            <th title="该渠道此刻没跑完的请求数">在飞</th>
+                            <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这个请求">换号档</th>
+                            <th title="该渠道此刻没跑完的请求数">进行中</th>
                             <th title="上一单结束距今多久，早的优先">最久没服务</th>
                         </tr>
                     </thead>
