@@ -16,6 +16,7 @@ import {
     PERMANENT_WORDS,
     FEATURE_CODES,
     FEATURE_WORDS,
+    BUSY_WORDS,
     CAPABILITY_WORDS,
     LOBSTERAI_RISK_CODE,
     LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
@@ -77,7 +78,7 @@ function buildPenaltyRules(routing) {
     const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, 120);
     const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, 600);
     const slowFirstByteSec = num(routing.slowFirstByteSec, 60);
-    const switchLockSec = num(routing.switchLockSec, 180);
+    const switchLockSec = num(routing.switchLockSec, 1800);
 
     return [
         {
@@ -92,9 +93,19 @@ function buildPenaltyRules(routing) {
             source: 'failurePolicy.js · rateLimit / quota'
         },
         {
+            key: 'upstreamBusy',
+            label: '账号冷却（上游繁忙 / 高峰限流）',
+            trigger: `403 且文案含「${BUSY_WORDS.join(' / ')}」`,
+            scope: '账号',
+            action: '冷却该号并换号重试；换号锁没到期时本单换渠道重试',
+            current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}`,
+            params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
+            source: 'failurePolicy.js · upstreamBusy'
+        },
+        {
             key: 'authBlock',
             label: '账号冷却（凭证 / 被拒）',
-            trigger: '401 凭证失效；403 未命中「永久失效」「特性限制」关键词',
+            trigger: '401 凭证失效；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
             scope: '账号',
             action: '冷却该号，本次错误原样回给客户端（不再换号重试）',
             current: `兜底 ${asDuration(hardBlockSec)}，加 ±${jitterPct}% 抖动`,
@@ -182,7 +193,7 @@ function buildPenaltyRules(routing) {
             label: '换号锁',
             trigger: '换号 / 渠道首次激活完成后',
             scope: '渠道',
-            action: '只挡再次换号，不挡请求（稳定期）',
+            action: '同渠道两次换号至少隔这么久；只挡换号，不挡请求',
             current: asDuration(switchLockSec),
             params: ['switchLockSec'],
             source: 'channelState.js · switchLockSec'

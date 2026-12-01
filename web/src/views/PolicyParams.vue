@@ -14,7 +14,7 @@ const GROUPS = [
         hint: '一个渠道同时处理多少请求 · 换账号后锁定多久',
         fields: [
             { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '达到上限就换下一个渠道', min: 1, step: 1 },
-            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: '刚换过账号，这段时间内这个渠道不再换号', min: 0, step: 1 },
+            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: '同渠道两次换号至少隔这么久（默认 1800 秒 = 30 分钟）；锁期内这个渠道不再换号，但照常接请求', min: 0, step: 1 },
             { key: 'groupApplyDelayMs', label: '批量创建账号通道的间隔（毫秒）', hint: '批量写单账号通道时每组之间的停顿', min: 0, step: 10 }
         ]
     },
@@ -23,7 +23,7 @@ const GROUPS = [
         hint: '账号被限流 / 被拒绝 / 渠道出错后暂停多久',
         fields: [
             { key: 'accountCooldownSec', label: '账号被限流后暂停多少秒', hint: '被限流（429）或额度不足后的休息时间', min: 0, step: 10 },
-            { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '被拒绝（403）后的长暂停，不影响同渠道其他账号', min: 0, step: 60 },
+            { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '401 与未识别的 403 后的长暂停，不影响同渠道其他账号；403 上游繁忙按上面的限流冷却走并换号重试', min: 0, step: 60 },
             { key: 'channelBackoffSec', label: '渠道出错后暂停多少秒', hint: '上游服务出错（5xx）后整条渠道暂时不用', min: 0, step: 1 },
             { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
             { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },

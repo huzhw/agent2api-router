@@ -83,7 +83,8 @@ export const DEFAULTS = {
     },
     routing: {
         maxInFlightPerChannel: 2,
-        switchLockSec: 180,
+        /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
+        switchLockSec: 1800,
         accountCooldownSec: 1200,
         accountHardBlockSec: 3600,
         channelBackoffSec: 10,
