@@ -1,0 +1,298 @@
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { expandHome, logLine } from './config.js';
+
+/**
+ * 实测健康分：从网关自己的请求流水里，按「渠道 × 模型」算首字延迟与成功率。
+ *
+ * 数据来源：agent2api.db 的 requests 表（只读，不写网关库）。
+ * - 只统计 Router 发出去的流量：client_model 以 acct- 开头；
+ * - 增量游标用 row_id，不吃重复数据；启动时回看 1 小时把 EWMA 热起来；
+ * - 单次最多拉 1000 行，index 在 ts 与 row_id 上，实测查询 3ms 级，不会卡事件循环。
+ *
+ * 为什么不用网关的 /api/stats/summary：
+ * 它只有按日期区间的聚合，没有首字延迟的聚合，也不支持按账号过滤；
+ * 这里要的是「近几十分钟」的实时健康分，只能自己从明细算。
+ *
+ * EWMA 口径参考 Netflix Finagle 的 peak EWMA：越新的样本权重越大，
+ * 半衰期默认 10 分钟；样本数不够时返回中性分（不奖不罚），避免新渠道被饿死。
+ */
+
+/** 只看 Router 自己的流量：对外模型 id 统一是 acct- 前缀 */
+const ROUTER_CLIENT_PREFIX = 'acct-';
+
+/** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
+const POLL_LIMIT = 1000;
+
+export function createChannelMetrics(config) {
+    const routing = config.routing ?? {};
+    const halfLifeMs = Math.max(60, Number(routing.observedHalfLifeSec ?? 600)) * 1000;
+    const refreshMs = Math.max(5, Number(routing.metricsRefreshSec ?? 30)) * 1000;
+    const minSamples = Math.max(1, Number(routing.observedMinSamples ?? 5));
+    const warmupMs = 60 * 60 * 1000;
+
+    /** provider\u0000model（小写）→ 指标 */
+    const entries = new Map();
+    let db = null;
+    let lastRowId = 0;
+    let timer = null;
+    let medianTtft = 0;
+    let lastPollAt = 0;
+    let lastError = '';
+
+    const dbFile = expandHome(config.gateway.dbFile);
+
+    /** 条目键：渠道 + 模型统一小写，避免大小写对不上。 */
+    function entryKey(provider, model) {
+        return `${String(provider ?? '').toLowerCase()}\u0000${String(model ?? '').toLowerCase()}`;
+    }
+
+    /** 取（或建）条目指标。 */
+    function entryOf(provider, model) {
+        const key = entryKey(provider, model);
+        let entry = entries.get(key);
+        if (!entry) {
+            entry = {
+                provider,
+                model,
+                ttft: null,
+                success: null,
+                fail429: null,
+                fail403: null,
+                fail5xx: null,
+                samples: 0,
+                lastAt: 0
+            };
+            entries.set(key, entry);
+        }
+        return entry;
+    }
+
+    /** 指数加权系数：距上次样本越久，新样本权重越高（半衰期口径）。 */
+    function alphaOf(deltaMs) {
+        if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
+            return 1;
+        }
+        return 1 - Math.exp(-deltaMs / halfLifeMs);
+    }
+
+    /** 用一条请求明细更新一个指标（EWMA）。 */
+    function pushEwma(current, sample, alpha) {
+        if (current === null) {
+            return sample;
+        }
+        return current + alpha * (sample - current);
+    }
+
+    /** 吃一条请求明细。 */
+    function ingest(row) {
+        const provider = String(row.provider ?? '');
+        const model = String(row.upstream_model ?? '');
+        if (!provider || !model) {
+            return;
+        }
+        const at = Number(row.ts) || 0;
+        const entry = entryOf(provider, model);
+        const alpha = alphaOf(at - entry.lastAt);
+        const status = Number(row.status) || 0;
+
+        const ttft = Number(row.first_response_ms);
+        if (Number.isFinite(ttft) && ttft > 0) {
+            entry.ttft = pushEwma(entry.ttft, ttft, alpha);
+        }
+        const ok = status >= 200 && status < 300;
+        entry.success = pushEwma(entry.success, ok ? 1 : 0, alpha);
+        entry.fail429 = pushEwma(entry.fail429, status === 429 ? 1 : 0, alpha);
+        entry.fail403 = pushEwma(entry.fail403, status === 403 ? 1 : 0, alpha);
+        entry.fail5xx = pushEwma(entry.fail5xx, status >= 500 ? 1 : 0, alpha);
+        entry.samples += 1;
+        entry.lastAt = at;
+    }
+
+    /** 只读打开网关库；打不开就返回 null（页面显示「—」，不拿 0 冒充）。 */
+    function open() {
+        if (db) {
+            return db;
+        }
+        if (!fs.existsSync(dbFile)) {
+            lastError = '网关库不存在';
+            return null;
+        }
+        try {
+            db = new DatabaseSync(dbFile, { readOnly: true });
+            return db;
+        } catch (error) {
+            lastError = `网关库打不开：${error.message}`;
+            return null;
+        }
+    }
+
+    /** 关掉句柄（读失败后下次重开，别一直用坏连接）。 */
+    function close() {
+        if (!db) {
+            return;
+        }
+        try {
+            db.close();
+        } catch {
+            // 关闭失败忽略
+        }
+        db = null;
+    }
+
+    /** 启动回看：把最近 1 小时的 Router 流量灌进来，EWMA 立刻有值。 */
+    function warmup() {
+        const handle = open();
+        if (!handle) {
+            return;
+        }
+        const since = Date.now() - warmupMs;
+        const rows = handle.prepare(
+            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms
+             FROM requests
+             WHERE ts >= ? AND client_model LIKE ?
+             ORDER BY row_id ASC LIMIT 5000`
+        ).all(since, `${ROUTER_CLIENT_PREFIX}%`);
+        for (const row of rows) {
+            ingest(row);
+        }
+        const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
+        lastRowId = Number(max?.id) || 0;
+        recomputeMedian();
+    }
+
+    /** 增量拉取：按 row_id 游标，只吃新行。 */
+    function poll() {
+        const handle = open();
+        if (!handle) {
+            return;
+        }
+        const rows = handle.prepare(
+            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms, client_model
+             FROM requests
+             WHERE row_id > ?
+             ORDER BY row_id ASC LIMIT ${POLL_LIMIT}`
+        ).all(lastRowId);
+        let consumed = 0;
+        for (const row of rows) {
+            lastRowId = Number(row.row_id) || lastRowId;
+            consumed += 1;
+            const clientModel = String(row.client_model ?? '');
+            if (!clientModel.startsWith(ROUTER_CLIENT_PREFIX)) {
+                continue;
+            }
+            ingest(row);
+        }
+        if (consumed > 0) {
+            recomputeMedian();
+        }
+        lastPollAt = Date.now();
+        lastError = '';
+    }
+
+    /** 重算全体首字延迟中位数（延迟得分的参照系）。 */
+    function recomputeMedian() {
+        const values = [];
+        for (const entry of entries.values()) {
+            if (entry.samples >= minSamples && entry.ttft !== null) {
+                values.push(entry.ttft);
+            }
+        }
+        if (values.length === 0) {
+            medianTtft = 0;
+            return;
+        }
+        values.sort((left, right) => left - right);
+        const middle = Math.floor(values.length / 2);
+        if (values.length % 2 === 0) {
+            medianTtft = (values[middle - 1] + values[middle]) / 2;
+            return;
+        }
+        medianTtft = values[middle];
+    }
+
+    /**
+     * 某条目的实测分（0–100，50 = 中性）：
+     * 成功率占七成，首字延迟占三成（以全体中位数为参照，越快分越高）。
+     * 样本不足返回中性分，既不奖励也不惩罚。
+     */
+    function scoreOf(provider, model) {
+        const entry = entries.get(entryKey(provider, model));
+        if (!entry || entry.samples < minSamples) {
+            return { score: 50, neutral: true, ttftMs: null, successRate: null, samples: entry?.samples ?? 0 };
+        }
+        const success = entry.success ?? 0.5;
+        let latencyScore = 50;
+        if (entry.ttft !== null && medianTtft > 0) {
+            latencyScore = (100 * medianTtft) / (medianTtft + entry.ttft);
+        }
+        return {
+            score: Math.round((success * 100 * 0.7 + latencyScore * 0.3) * 10) / 10,
+            neutral: false,
+            ttftMs: entry.ttft === null ? null : Math.round(entry.ttft),
+            successRate: Math.round(success * 1000) / 1000,
+            samples: entry.samples
+        };
+    }
+
+    /** 全部条目的指标快照（管理台展示用）。 */
+    function snapshot() {
+        return [...entries.values()].map(entry => ({
+            provider: entry.provider,
+            model: entry.model,
+            ttftMs: entry.ttft === null ? null : Math.round(entry.ttft),
+            successRate: entry.success === null ? null : Math.round(entry.success * 1000) / 1000,
+            fail429: entry.fail429 === null ? 0 : Math.round(entry.fail429 * 1000) / 1000,
+            fail403: entry.fail403 === null ? 0 : Math.round(entry.fail403 * 1000) / 1000,
+            fail5xx: entry.fail5xx === null ? 0 : Math.round(entry.fail5xx * 1000) / 1000,
+            samples: entry.samples,
+            updatedAt: entry.lastAt
+        }));
+    }
+
+    /** 启动：回看灌数据 + 定时增量。 */
+    function start() {
+        try {
+            warmup();
+        } catch (error) {
+            lastError = `回看失败：${error.message}`;
+            logLine('metrics', lastError);
+            close();
+        }
+        timer = setInterval(() => {
+            try {
+                poll();
+            } catch (error) {
+                lastError = `增量读取失败：${error.message}`;
+                logLine('metrics', lastError);
+                close();
+            }
+        }, refreshMs);
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+    }
+
+    /** 停表并关库（服务退出时调用）。 */
+    function stop() {
+        if (timer) {
+            clearInterval(timer);
+            timer = null;
+        }
+        close();
+    }
+
+    /** 状态读数（页面「实测数据」区块用）。 */
+    function info() {
+        return {
+            entries: entries.size,
+            medianTtftMs: medianTtft === 0 ? null : Math.round(medianTtft),
+            lastPollAt,
+            lastError,
+            halfLifeSec: Math.round(halfLifeMs / 1000),
+            minSamples
+        };
+    }
+
+    return { start, stop, scoreOf, snapshot, info };
+}
