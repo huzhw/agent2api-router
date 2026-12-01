@@ -334,11 +334,11 @@ export function createStatePersistence({ redis, logLine }) {
      * 只删内存的话，锁号期间重启会把旧计数灌回来，锁一到期首次 429 就直接再升级。
      * fire-and-forget：删失败不影响转发，最坏情况回到「重启后多锁一轮」的老行为。
      */
-    function deleteRateLimitStrikes(provider, accountId) {
+    function deleteRateLimitStrikes(provider) {
         if (!enabled || degraded || !client) {
             return;
         }
-        client.del(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId])).catch(() => {
+        client.del(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider])).catch(() => {
             // 吞错：Redis 不在时内存仍是真源，不影响转发
         });
     }
@@ -351,9 +351,9 @@ export function createStatePersistence({ redis, logLine }) {
         saveChannelBackoff(provider, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
-        saveRateLimitStrikes(provider, accountId, timestamps, windowSec, now) {
+        saveRateLimitStrikes(provider, timestamps, windowSec, now) {
             const last = timestamps.length > 0 ? timestamps[timestamps.length - 1] : now;
-            writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
+            writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
         },
         deleteRateLimitStrikes,
         saveFeatureBlock(provider, accountId, feature, untilMs, now, reason = '') {

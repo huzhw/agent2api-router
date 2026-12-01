@@ -54,13 +54,13 @@ test('恢复：429 升级计数只留窗口内时刻，与已有计数合并去�
     const state = createChannelState(config);
     const now = Date.now();
     // 先在内存里撞一次（写穿钩子未接，纯内存计数）
-    state.noteRateLimit('p', 'a', now - 60000);
+    state.noteRateLimit('p', now - 60000);
     // Redis 里恢复出两条：一条窗口内新的、一条窗口外的
     const restored = state.restoreFromPersistence([
-        { kind: 'strike', parts: ['p', 'a'], value: [now - 30000, now - 7200000] }
+        { kind: 'strike', parts: ['p'], value: [now - 30000, now - 7200000] }
     ], now);
     assert.equal(restored, 1);
-    assert.equal(state.rateLimitStrikesOf('p', 'a', now), 2, '窗口外时刻丢弃，窗口内与已有合并');
+    assert.equal(state.rateLimitStrikesOf('p', now), 2, '窗口外时刻丢弃，窗口内与已有合并');
 });
 
 test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都调到持久化层', () => {
@@ -78,7 +78,7 @@ test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都�
     const now = Date.now();
     state.cooldownAccount('p', 'a', 60, '', now);
     state.backoffChannel('p', 10, '', now);
-    state.noteRateLimit('p', 'a', now);
+    state.noteRateLimit('p', now);
     state.blockFeature('p', 'a', 'tools', 60, '', now);
     state.excludeModel('p', 'glm-53-flash', 60, '', now);
     const kinds = calls.map(call => call[0]);

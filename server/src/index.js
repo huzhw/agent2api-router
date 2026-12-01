@@ -680,7 +680,7 @@ app.get('/api/router/locks', async () => {
             provider: strike.provider,
             accountId: strike.accountId,
             until: null,
-            reason: `窗口内第 ${strike.strikes} 次 429（满 ${strike.threshold} 次升级锁号）`,
+            reason: `该渠道窗口内第 ${strike.strikes} 次 429（满 ${strike.threshold} 次升级锁号）`,
             inferred: false,
             strikes: strike.strikes,
             threshold: strike.threshold,

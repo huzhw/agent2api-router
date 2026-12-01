@@ -113,22 +113,24 @@ export function createChannelState(config, persistence = null) {
     /**
      * 记一次 429（限流 / 额度不足），顺手判要不要升级成「长时间锁号」。
      *
-     * 口径：同一个号在 rateLimitEscalateWindowSec 秒内撞满 rateLimitEscalateCount 次 → 升级，
-     * 调用方拿到 escalated=true 就把这个号锁 rateLimitEscalateBlockSec 秒（默认 6 小时）。
-     * 升级后计数清零，锁到期再撞满一次窗口仍然会再升级（坏号不会一直白试）。
+     * 口径：同一个渠道在 rateLimitEscalateWindowSec 秒内累计撞满 rateLimitEscalateCount 次 → 升级，
+     * 不区分是渠道里哪个号撞的 —— 渠道限流时换号只是换个号撞同一堵墙。
+     * 调用方拿到 escalated=true 就把当前号锁 rateLimitEscalateBlockSec 秒，并整条渠道退避。
+     * 升级后计数清零，锁到期再撞满一次窗口仍然会再升级（坏渠道不会一直白试）。
      *
      * count <= 0 表示关掉这套升级，只返回普通计数（永远 escalated=false）。
      *
      * @returns {{ strikes: number, escalated: boolean }} 窗口内第几次撞、是否升级
      */
-    function noteRateLimit(provider, accountId, now = Date.now()) {
+    function noteRateLimit(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
-        const key = `${provider}\u0000${accountId}`;
+        // 渠道级累计：同渠道不同账号合并计数
+        const key = String(provider);
         const since = now - windowSec * 1000;
         const history = (rateLimitStrikes.get(key) ?? []).filter(at => at > since);
         history.push(now);
-        // 升级计数表只留「还在窗口内有人撞」的号，防止长期运行把 Map 撑大
+        // 升级计数表只留「还在窗口内有人撞」的渠道，防止长期运行把 Map 撑大
         if (rateLimitStrikes.size > 500) {
             for (const [owner, list] of rateLimitStrikes) {
                 if (list.length === 0 || list[list.length - 1] <= since) {
@@ -142,42 +144,42 @@ export function createChannelState(config, persistence = null) {
             // Redis 键同步删：只删内存的话，锁号期间重启会把旧计数灌回来，
             // 锁一到期首次 429 就直接再升级（少撞了几次窗口）
             rateLimitStrikes.delete(key);
-            persistence?.deleteRateLimitStrikes?.(provider, accountId);
+            persistence?.deleteRateLimitStrikes?.(provider);
         } else {
             rateLimitStrikes.set(key, history);
-            // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏号不用重新撞满窗口
+            // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏渠道不用重新撞满窗口
             const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-            persistence?.saveRateLimitStrikes(provider, accountId, history, windowSec, now);
+            persistence?.saveRateLimitStrikes(provider, history, windowSec, now);
         }
         return { strikes: history.length, escalated: escalate };
     }
 
-    /** 某号当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
-    function rateLimitStrikesOf(provider, accountId, now = Date.now()) {
+    /** 某渠道当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
+    function rateLimitStrikesOf(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-        const list = rateLimitStrikes.get(`${provider}\u0000${accountId}`) ?? [];
+        const list = rateLimitStrikes.get(String(provider)) ?? [];
         const since = now - windowSec * 1000;
         return list.filter(at => at > since).length;
     }
 
     /**
-     * 429 升级计数快照（锁与冷却页展示用）：列出窗口内还在撞的号。
+     * 429 升级计数快照（锁与冷却页展示用）：列出窗口内还在撞的渠道。
      * 只读不清理——清理只在 noteRateLimit 里做，读接口不碰写状态。
+     * 计数按渠道累计，accountId 固定为 null（页面只显示条数）。
      */
     function rateLimitStrikesSnapshot(now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
         const since = now - windowSec * 1000;
         const list = [];
-        for (const [key, history] of rateLimitStrikes) {
-            const [provider, accountId] = key.split('\u0000');
+        for (const [provider, history] of rateLimitStrikes) {
             const hits = history.filter(at => at > since);
             if (hits.length === 0) {
                 continue;
             }
             list.push({
                 provider,
-                accountId,
+                accountId: null,
                 strikes: hits.length,
                 windowSec,
                 threshold,
@@ -535,9 +537,10 @@ export function createChannelState(config, persistence = null) {
                     restored += 1;
                 }
             } else if (kind === 'strike') {
-                // 429 升级计数：parts = [provider, accountId]，value = 撞车时刻列表（毫秒）
+                // 429 升级计数（渠道级）：parts = [provider]，value = 撞车时刻列表（毫秒）。
+                // 旧格式 parts = [provider, accountId] 是按号计的，直接跳过（升级口径已改为按渠道）
                 const [provider, accountId] = parts;
-                if (!provider || !accountId || !Array.isArray(value)) {
+                if (!provider || accountId || !Array.isArray(value)) {
                     continue;
                 }
                 const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
@@ -546,10 +549,9 @@ export function createChannelState(config, persistence = null) {
                 if (history.length === 0) {
                     continue;
                 }
-                const key = `${provider}\u0000${accountId}`;
-                const existing = rateLimitStrikes.get(key) ?? [];
+                const existing = rateLimitStrikes.get(provider) ?? [];
                 const merged = [...new Set([...existing, ...history])].sort((l, r) => l - r);
-                rateLimitStrikes.set(key, merged);
+                rateLimitStrikes.set(provider, merged);
                 restored += 1;
             } else if (kind === 'feat') {
                 // 特性限制：parts = [provider, accountId, feature]，value = until ms 或 { until, reason }

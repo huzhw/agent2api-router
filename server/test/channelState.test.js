@@ -135,11 +135,11 @@ test('429 升级：窗口内撞满阈值才升级，升级后计数清零', () =
         routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 3600, rateLimitEscalateBlockSec: 21600 }
     });
     const now = Date.now();
-    assert.deepEqual(state.noteRateLimit('p', 'a', now), { strikes: 1, escalated: false });
-    assert.deepEqual(state.noteRateLimit('p', 'a', now + 1000), { strikes: 2, escalated: false });
-    assert.deepEqual(state.noteRateLimit('p', 'a', now + 2000), { strikes: 3, escalated: true });
+    assert.deepEqual(state.noteRateLimit('p', now), { strikes: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', now + 1000), { strikes: 2, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', now + 2000), { strikes: 3, escalated: true });
     // 升级后从头数，锁到期再撞满一个窗口才会再升级
-    assert.deepEqual(state.noteRateLimit('p', 'a', now + 3000), { strikes: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', now + 3000), { strikes: 1, escalated: false });
 });
 
 test('429 升级：窗口外的旧记录不算数', () => {
@@ -147,22 +147,25 @@ test('429 升级：窗口外的旧记录不算数', () => {
         routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 60 }
     });
     const now = Date.now();
-    state.noteRateLimit('p', 'a', now);
-    state.noteRateLimit('p', 'a', now + 1000);
+    state.noteRateLimit('p', now);
+    state.noteRateLimit('p', now + 1000);
     // 第三条落在窗口外：前两条早过期，这条只算第一次
-    assert.deepEqual(state.noteRateLimit('p', 'a', now + 61000), { strikes: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', now + 61000), { strikes: 1, escalated: false });
 });
 
-test('429 升级：按号分开数，不串号和渠道', () => {
+test('429 升级：按渠道累计，同渠道不同账号合并计数', () => {
     const state = createChannelState({
         routing: { rateLimitEscalateCount: 2, rateLimitEscalateWindowSec: 3600 }
     });
     const now = Date.now();
-    state.noteRateLimit('p', 'a1', now);
-    state.noteRateLimit('p', 'a2', now);
-    assert.equal(state.noteRateLimit('p', 'a2', now + 1).escalated, true, 'a2 撞满两次才升级');
-    assert.equal(state.rateLimitStrikesOf('p', 'a1', now + 1), 1, 'a1 只撞过一次');
-    assert.equal(state.rateLimitStrikesOf('q', 'a1', now + 1), 0, '别的渠道不算');
+    // 渠道 p：第一个号撞一次，30 分钟后换号再撞一次 —— 渠道累计 2 次即升级
+    assert.deepEqual(state.noteRateLimit('p', now), { strikes: 1, escalated: false });
+    assert.deepEqual(
+        state.noteRateLimit('p', now + 30 * 60 * 1000),
+        { strikes: 2, escalated: true },
+        '同渠道不同账号各撞一次也要升级'
+    );
+    assert.equal(state.rateLimitStrikesOf('q', now + 1), 0, '别的渠道不算');
 });
 
 test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
@@ -171,7 +174,7 @@ test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
     });
     const now = Date.now();
     for (let i = 0; i < 20; i += 1) {
-        assert.equal(state.noteRateLimit('p', 'a', now + i).escalated, false);
+        assert.equal(state.noteRateLimit('p', now + i).escalated, false);
     }
 });
 

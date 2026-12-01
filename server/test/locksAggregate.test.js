@@ -17,7 +17,7 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     state.backoffChannel('trae', 2 * 3600, '40302 风控（锁号+冻渠道）', now);
     state.blockFeature('autoclaw', 'acct-2', 'tools', 3600, '403 特性限制（不支持工具）', now);
     state.excludeModel('qwenwork', 'glm-5.3-flash', 60, 'route_empty 条目排除', now);
-    state.noteRateLimit('dumate', 'acct-3', now);
+    state.noteRateLimit('dumate', now);
 
     // 换号锁：换号成功后 completeSwitch 才上锁（beginSwitch 只是占住切换位）
     state.beginSwitch('loomy', now);
@@ -67,11 +67,12 @@ test('锁聚合：rateLimitStrikesSnapshot 带窗口与阈值，过期条目不�
     const state = createChannelState({ routing });
     const now = Date.now();
     // 撞两次（间隔 1 秒模拟）
-    state.noteRateLimit('catpaw', 'acct-9', now - 1000);
-    state.noteRateLimit('catpaw', 'acct-9', now);
+    state.noteRateLimit('catpaw', now - 1000);
+    state.noteRateLimit('catpaw', now);
     const list = state.rateLimitStrikesSnapshot(now);
-    const hit = list.find(item => item.provider === 'catpaw' && item.accountId === 'acct-9');
-    assert.ok(hit, '窗口内的号应出现');
+    const hit = list.find(item => item.provider === 'catpaw');
+    assert.ok(hit, '窗口内的渠道应出现');
+    assert.equal(hit.accountId, null, '计数按渠道累计，不带账号');
     assert.equal(hit.strikes, 2);
     assert.equal(hit.threshold, 5);
     assert.equal(hit.windowSec, 3600);

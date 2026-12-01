@@ -118,19 +118,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.accountCooldownSec !== null) {
             channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
         }
-        // 429 升级：窗口内反复撞限流说明这个号结构性不够用，别每 5 分钟试一次撞一整天
+        // 429 升级：渠道内反复撞限流说明这条渠道结构性不够用，别每个号挨个试一遍
         if (decision.kind === 'rateLimit') {
-            const strike = channelState.noteRateLimit(picked.provider, picked.accountId);
+            const strike = channelState.noteRateLimit(picked.provider);
             if (strike.escalated) {
-                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 21600);
-                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? 3600);
-                const reason = `429 升级锁号：窗口内第 ${strike.strikes} 次限流`;
+                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 14400);
+                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? 7200);
+                const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流`;
                 channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
                 // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
                 if (channelSec > 0) {
                     channelState.backoffChannel(picked.provider, channelSec, reason);
                 }
-                logLine('proxy', `429 升级锁号：${picked.provider} ${String(picked.accountId).slice(-8)} 窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`
+                logLine('proxy', `429 升级锁号：${picked.provider} 该渠道窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`
                     + (channelSec > 0 ? `，渠道退避 ${Math.round(channelSec / 60)} 分钟` : '，渠道不退避'));
             }
         }
