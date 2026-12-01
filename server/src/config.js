@@ -283,6 +283,49 @@ export function createAuthChecker(config) {
 }
 
 /**
+ * 本机 CSRF 判定（index.js 的 onRequest 钩子用，与 auth 开关无关、始终生效）：
+ * 只管「写请求的来源页是不是本机自己」。true = 放行。
+ *
+ * 规则：
+ * - GET / HEAD / OPTIONS 不写状态，一律放行；
+ * - 请求不带 Origin 头（curl / SDK / CLI 等非浏览器客户端）放行 —— 防的是浏览器，
+ *   浏览器发起的跨站 POST（哪怕 text/plain 不触发预检）必带 Origin；
+ * - Origin: null（file:// 页面 / 沙箱 iframe）一律拒；
+ * - 带 Origin 的写请求：Origin 的 host:port 必须与请求的 Host 一致（同源管理台 / vite dev 代理都满足）。
+ *
+ * 注意：部署时若把管理台挂在改写 Host 头的反代后面，同源判定会误拦 ——
+ * 需要保证转发时 Host 与浏览器地址栏一致（README 鉴权段有说明）。
+ * 导出给测试用。
+ */
+export function csrfAllowed(method, origin, host) {
+    const verb = String(method ?? '').toUpperCase();
+    if (verb === 'GET' || verb === 'HEAD' || verb === 'OPTIONS') {
+        return true;
+    }
+    if (typeof origin !== 'string' || origin === '') {
+        // 非浏览器客户端（curl / SDK / CLI）：浏览器跨站请求必带 Origin，不带就放行
+        return true;
+    }
+    if (origin === 'null') {
+        // file:// 页面与沙箱 iframe 发的请求 Origin 就是字面量 "null"：一律拒
+        return false;
+    }
+    const requestHost = String(host ?? '').toLowerCase();
+    if (!requestHost) {
+        // 没有可对比的 Host（异常请求）：宁可拒也不裸放
+        return false;
+    }
+    let originHost = '';
+    try {
+        originHost = new URL(origin).host.toLowerCase();
+    } catch {
+        // Origin 不是合法 URL：拒
+        return false;
+    }
+    return originHost === requestHost;
+}
+
+/**
  * 读取网关 Key：环境变量优先，其次解析凭据文件里的 AGENT2API_API_KEY 行。
  * 文件每次现读（保持轮换后及时生效）；读失败 / 行缺失时回落上一次读到的旧值。
  */
