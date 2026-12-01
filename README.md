@@ -59,11 +59,15 @@ Router 对网关只写三类：`a2a-acct-*` 单账号通道（建 / 改 / 清多
 - `listen`：监听地址与端口（默认 127.0.0.1:18796）
 - `auth`：对外鉴权（默认关）。`enabled: true` 且 `token` 非空时，`/v1/*` 全部接口与
   `/api/router/*` 的写接口要求 `Authorization: Bearer <token>`；`/healthz`、静态页面与
-  GET 读接口放行。token 留空视为未启用（配置笔误不锁死本机访问）
+  GET 读接口放行。token 留空视为未启用（配置笔误不锁死本机访问）。
+  管理台在「设置 → 对外鉴权」页填同一个 token（存浏览器 localStorage），填过之后
+  全部接口自动带头；客户端调 /v1/* 自己带 `Authorization` 头
 - 本机 CSRF 防线（始终生效，与 `auth` 无关）：非 GET/HEAD/OPTIONS 的请求若带 `Origin` 头，
-  其 host:port 必须与 `Host` 一致，否则 403。浏览器跨站写请求必带 `Origin`（哪怕 text/plain
-  不触发预检），拦的就是它；curl / SDK / CLI 等不带 `Origin` 的客户端不受影响。
-  把管理台挂到反向代理后面时，需保证转发到后端的 `Host` 头与浏览器地址栏一致（别改写）
+  其 host:port 必须与 `Host` 一致，且 `Host` 必须在白名单里（默认 127.0.0.1 / localhost /
+  `[::1]` / 本服务监听地址），否则 403。浏览器跨站写请求必带 `Origin`（哪怕 text/plain
+  不触发预检），拦的就是它；白名单另防 DNS rebinding（攻击域名解析到 127.0.0.1 时
+  Origin 与 Host 会一致，光比两者相等拦不住）。curl / SDK / CLI 等不带 `Origin` 的客户端
+  不受影响。把管理台挂到反向代理域名后面时，把该域名加进 `auth.hosts`（数组）
 - `gateway.baseUrl`：Agent2API 网关地址（默认 http://127.0.0.1:18795）
 - `gateway.apiKeyFile`：凭据文件（默认 `~/.dsh/.credentials.yaml`）
 - `db`：MySQL 连接（host / port / user / password / database），默认与日报管家同库 `daily_panel`
