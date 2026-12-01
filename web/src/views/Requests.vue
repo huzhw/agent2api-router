@@ -224,7 +224,7 @@ onBeforeUnmount(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 5 秒自动刷新</span>
-                <span class="footer-note">想调规则去「运行参数」「规格档位」「模型档位」</span>
+                <span class="footer-note">想调规则去「运行参数」「规格档位」「模型池」</span>
             </div>
         </section>
     </div>

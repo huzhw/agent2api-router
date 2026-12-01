@@ -40,35 +40,40 @@ const themeOverrides = {
     }
 };
 
-/** 菜单三组：日常看状态、配置改策略、维护查对账。hint = 悬停一句话说明。 */
+/**
+ * 两层菜单：一级 = 分组头（可点折叠/展开，默认全展开），二级 = 页面按钮。
+ * 三个大组照 workbuddy-hub 的口径：核心运行 / 模型与策略 / 系统与维护；
+ * 组内按使用频率排，模型池（加模型的唯一入口）放模型与策略组第一位。
+ * hint = 悬停一句话说明，站在菜单前就知道每页管什么。
+ */
 const NAV_GROUPS = [
     {
-        title: '日常',
+        title: '核心运行',
         items: [
             { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 关键数字 · 最近变化' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
-            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
-            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
-            { id: 'models', label: '模型目录', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
+            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
+            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' }
         ]
     },
     {
-        title: '配置',
+        title: '模型与策略',
         items: [
-            { id: 'params', label: '运行参数', icon: 'sliders', hint: '并发、换号锁、暂停、排队这些开关' },
-            { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
-            { id: 'mapping', label: '模型档位', icon: 'policy', hint: '每个模型最高能上哪一档' },
+            { id: 'mapping', label: '模型池', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往池里加模型就在这一页' },
             { id: 'capability', label: '模型能力', icon: 'policy', hint: '模型能力分：权威参考 + 自定义，调度按生效分挑模型' },
             { id: 'ranking', label: '模型排序', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
+            { id: 'models', label: '模型目录', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
+            { id: 'params', label: '运行参数', icon: 'sliders', hint: '并发、换号锁、暂停、排队这些开关' },
+            { id: 'tiers', label: '规格档位', icon: 'stack', hint: '上下文 / 输出的档位表，从小到大' },
             { id: 'rules', label: '路由规则', icon: 'flow', hint: '请求进来：选渠道 → 选号 → 定档 → 挑模型' },
             { id: 'switching', label: '换号规则', icon: 'policy', hint: '一次请求的完整旅程：定需求 → 选渠道 → 挑模型 → 定号换号 → 失败重试' },
             { id: 'channelclients', label: '渠道客户端', icon: 'policy', hint: '各中转站官方客户端的 UA 与身份头对照（只读）' }
         ]
     },
     {
-        title: '维护',
+        title: '系统与维护',
         items: [
             { id: 'groups', label: '通道对账', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' },
@@ -111,7 +116,7 @@ const VIEW_META = {
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
-    mapping: { title: '模型档位', subtitle: '最高可服务规格按能力自动算 · 自定义不选就走默认' },
+    mapping: { title: '模型池', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     capability: { title: '模型能力', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
     ranking: { title: '模型排序', subtitle: '全部渠道×模型的排序键明细 · 渠道顺位=能力档位名次（小能力模型所在渠道先试）' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
@@ -137,7 +142,41 @@ const activeView = ref(viewFromHash());
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
 const configSource = ref('mysql');
+/**
+ * 两层菜单的展开状态（组标题 → 是否展开）：默认全展开；
+ * 当前页所在组强制展开（深链/刷新进来也能看到自己在哪），手动收起的是内存态、刷新回默认。
+ */
+const collapsedGroups = ref(new Set());
 let timer = null;
+
+/** 当前页属于哪个组：用于强制展开。 */
+const activeGroupTitle = computed(() => {
+    for (const group of NAV_GROUPS) {
+        if (group.items.some(item => item.id === activeView.value)) {
+            return group.title;
+        }
+    }
+    return '';
+});
+
+/** 切换某组的展开/收起。 */
+function toggleGroup(title) {
+    const next = new Set(collapsedGroups.value);
+    if (next.has(title)) {
+        next.delete(title);
+    } else {
+        next.add(title);
+    }
+    collapsedGroups.value = next;
+}
+
+/** 组是否展开：手动收起无效于当前页所在组。 */
+function groupExpanded(title) {
+    if (title === activeGroupTitle.value) {
+        return true;
+    }
+    return !collapsedGroups.value.has(title);
+}
 
 /**
  * 外壳状态：网关可达性 + 配置来源。
@@ -213,20 +252,37 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                     </div>
                 </div>
                 <nav class="nav">
-                    <template v-for="group in NAV_GROUPS" :key="group.title">
-                        <div class="nav-section">{{ group.title }}</div>
+                    <div
+                        v-for="group in NAV_GROUPS"
+                        :key="group.title"
+                        class="nav-group"
+                        :class="{ collapsed: !groupExpanded(group.title) }"
+                    >
                         <button
-                            v-for="item in group.items"
-                            :key="item.id"
-                            class="nav-item"
-                            :class="{ active: activeView === item.id }"
-                            :title="item.hint"
-                            @click="activeView = item.id"
+                            class="nav-group-head"
+                            :title="`展开 / 收起「${group.title}」（${group.items.length} 页）`"
+                            @click="toggleGroup(group.title)"
                         >
-                            <Icon :name="item.icon" />
-                            <span class="nav-label">{{ item.label }}</span>
+                            <span class="nav-group-label">{{ group.title }}</span>
+                            <span class="nav-group-count">{{ group.items.length }}</span>
+                            <svg class="nav-group-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polyline points="6 9 12 15 18 9" />
+                            </svg>
                         </button>
-                    </template>
+                        <div class="nav-group-items">
+                            <button
+                                v-for="item in group.items"
+                                :key="item.id"
+                                class="nav-item"
+                                :class="{ active: activeView === item.id }"
+                                :title="item.hint"
+                                @click="activeView = item.id"
+                            >
+                                <Icon :name="item.icon" />
+                                <span class="nav-label">{{ item.label }}</span>
+                            </button>
+                        </div>
+                    </div>
                 </nav>
                 <div class="sidebar-foot">
                     <div>网关 {{ gateway.baseUrl || '地址未配置' }}</div>

@@ -4,11 +4,11 @@ import { fetchState } from '../api.js';
 /**
  * 渠道元信息共享层：显示名（labels）、渠道顺位（providerOrder）、原始渠道列表。
  *
- * 原来六个页面（请求流水 / 实时状态 / 模型池成员 / 通道对账 / 路由规则 / 模型档位）
+ * 原来六个页面（请求流水 / 实时状态 / 模型池成员 / 通道对账 / 路由规则 / 模型池）
  * 各自进页拉一次 state 手拼同一张表；现在收敛到这里：
  *  - 进页调 ensureChannelMeta() 等数据就绪（并发进页共用同一个 Promise，不重复请求）；
  *  - 模板直接用 providerLabel() / providerRank()，读的就是下面这份共享状态；
- *  - 需要原始 channels 的页面（模型档位按渠道数可用账号）走 useChannelMeta()。
+ *  - 需要原始 channels 的页面（模型池按渠道数可用账号）走 useChannelMeta()。
  *
  * label 与顺位很少变，仍保持「每次进页刷新一次」的老节奏：改名后切一次页就能看到。
  */

@@ -196,7 +196,7 @@ export function fmtInt(value) {
 
 /**
  * 大数 token → 1.23M / 34.5K（两位小数，去掉尾随 0）。
- * 规格档位 / 模型档位 / 路由规则三个配置页用，档位数字要看准。
+ * 规格档位 / 模型池 / 路由规则三个配置页用，档位数字要看准。
  */
 export function fmtTokens(value) {
     const num = Number(value);

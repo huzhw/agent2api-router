@@ -192,7 +192,7 @@ const stats = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">模型池 {{ pools.length }} 个 · 可选账号 {{ stats.accounts }} 条</span>
-                <span class="footer-note">只读 · 改模型池成员去「模型档位」页</span>
+                <span class="footer-note">只读 · 改模型池成员去「模型池」页</span>
             </div>
         </section>
     </div>

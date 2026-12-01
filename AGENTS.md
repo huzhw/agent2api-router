@@ -105,7 +105,8 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/failurePolicy.js`：失败分级与重试预算
 - `server/src/checkinMakeup.js`：每日补签（名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
-- `web/src/views/`：管理台页面
+- `web/src/views/`：管理台页面（菜单四组：状态 / 模型 / 策略 / 运维，见 `web/src/App.vue` 的 NAV_GROUPS；
+  「模型档位」已更名「模型池」= 加模型的唯一写入口，id 与组件不变）
 
 ## 四、数据真源
 

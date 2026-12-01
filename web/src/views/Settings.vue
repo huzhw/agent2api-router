@@ -250,7 +250,7 @@ function syncPeriodTitle(key) {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 端口和网关地址改本地配置文件后重启 · 鉴权 token 存本机浏览器</span>
-                <span class="footer-note">路由策略在「运行参数 / 规格档位 / 模型档位」页改</span>
+                <span class="footer-note">路由策略在「运行参数 / 规格档位 / 模型池」页改</span>
             </div>
         </section>
     </div>

@@ -161,7 +161,7 @@ const filteredProviders = computed(() => {
         result.push({
             ...provider,
             // 每行带权重判定（verdictOf 返回 verdictLine / basisLine / unknown / meta）：
-            // 判定口径集中在 precisionVerdict.js，模型目录与模型档位两页共用
+            // 判定口径集中在 precisionVerdict.js，模型目录与模型池两页共用
             displayModels: models.map(model => {
                 const verdict = verdictOf(provider.id, model.id, aliases.value);
                 return { ...model, ...verdict };
