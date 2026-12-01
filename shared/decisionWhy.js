@@ -150,7 +150,7 @@ export function explainSummary(candidates, rejected, labelOf = row => row.provid
     if (obs && sameTier.length > 0) {
         const lower = lowerObsOthers(picked, sameTier);
         if (lower.length > 0) {
-            head.push(`同档 ${sameTier.length} 家里它的${obs}最高`);
+            head.push(`同档 ${sameTier.length} 家里它的${obs}，最高`);
         } else {
             head.push(`同档 ${sameTier.length} 家里它的${obs}`);
         }
