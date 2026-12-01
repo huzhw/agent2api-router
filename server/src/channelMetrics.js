@@ -30,6 +30,8 @@ export function createChannelMetrics(config) {
     const refreshMs = Math.max(5, Number(routing.metricsRefreshSec ?? 30)) * 1000;
     const minSamples = Math.max(1, Number(routing.observedMinSamples ?? 5));
     const warmupMs = 60 * 60 * 1000;
+    // 输出需求实测窗口：每个「渠道 × 模型」保留最近多少条真实输出算 P95（档位定需求用，与上面的健康分无关）
+    const outputWindow = Math.max(1, Number(routing.tierEstimateWindow ?? 50));
 
     /** provider\u0000model（小写）→ 指标 */
     const entries = new Map();
@@ -55,6 +57,9 @@ export function createChannelMetrics(config) {
             entry = {
                 provider,
                 model,
+                // 最近 outputWindow 条成功请求的真实输出 token（环形数组）+ 现算好的 P95（档位定需求用）
+                outputs: [],
+                outputP95: null,
                 ttft: null,
                 success: null,
                 fail429: null,
@@ -105,8 +110,41 @@ export function createChannelMetrics(config) {
         entry.fail429 = pushEwma(entry.fail429, status === 429 ? 1 : 0, alpha);
         entry.fail403 = pushEwma(entry.fail403, status === 403 ? 1 : 0, alpha);
         entry.fail5xx = pushEwma(entry.fail5xx, status >= 500 ? 1 : 0, alpha);
+        // 真实输出只收成功的（失败行 completion 是 0，混进去会把 P95 拉到地板）
+        const output = Number(row.completion_tokens);
+        if (ok && Number.isFinite(output) && output > 0) {
+            entry.outputs.push(output);
+            if (entry.outputs.length > outputWindow) {
+                entry.outputs.splice(0, entry.outputs.length - outputWindow);
+            }
+            // P95 在这里算好：选路是热路径，不能每个请求都排序一遍
+            entry.outputP95 = p95Of(entry.outputs);
+        }
         entry.samples += 1;
         entry.lastAt = at;
+    }
+
+    /** 一组数的 P95（升序第 ceil(n×0.95) 个）；空数组返回 null。 */
+    function p95Of(values) {
+        if (!Array.isArray(values) || values.length === 0) {
+            return null;
+        }
+        const sorted = [...values].sort((left, right) => left - right);
+        const index = Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1);
+        return sorted[index];
+    }
+
+    /**
+     * 某条目最近 window 条成功请求的真实输出 P95（档位定需求用）。
+     * 样本不足 minSamples 条返回 null，调用方跳过实测、只看声明值与封顶。
+     * 值是 ingest 时算好的，这里只做 O(1) 读取。
+     */
+    function outputP95Of(provider, model) {
+        const entry = entries.get(entryKey(provider, model));
+        if (!entry || entry.outputs.length < minSamples) {
+            return null;
+        }
+        return entry.outputP95 ?? null;
     }
 
     /** 只读打开网关库；打不开就返回 null（页面显示「—」，不拿 0 冒充）。 */
@@ -148,7 +186,7 @@ export function createChannelMetrics(config) {
         }
         const since = Date.now() - warmupMs;
         const rows = handle.prepare(
-            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms
+            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms, completion_tokens
              FROM requests
              WHERE ts >= ? AND client_model LIKE ?
              ORDER BY row_id ASC LIMIT 5000`
@@ -169,7 +207,7 @@ export function createChannelMetrics(config) {
             return;
         }
         const rows = handle.prepare(
-            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms, client_model
+            `SELECT row_id, ts, provider, upstream_model, status, first_response_ms, client_model, completion_tokens
              FROM requests
              WHERE row_id > ?
              ORDER BY row_id ASC LIMIT ${POLL_LIMIT}`
@@ -247,6 +285,7 @@ export function createChannelMetrics(config) {
             fail403: entry.fail403 === null ? 0 : Math.round(entry.fail403 * 1000) / 1000,
             fail5xx: entry.fail5xx === null ? 0 : Math.round(entry.fail5xx * 1000) / 1000,
             samples: entry.samples,
+            outputP95: outputP95Of(entry.provider, entry.model),
             updatedAt: entry.lastAt
         }));
     }
@@ -295,5 +334,5 @@ export function createChannelMetrics(config) {
         };
     }
 
-    return { start, stop, scoreOf, snapshot, info };
+    return { start, stop, scoreOf, outputP95Of, snapshot, info };
 }

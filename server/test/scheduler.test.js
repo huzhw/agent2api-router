@@ -245,3 +245,94 @@ test('成本模式关闭：不参与比价，按渠道名兜底', () => {
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
     assert.equal(picked?.provider, 'a', '成本关闭时按渠道名兜底');
 });
+
+/**
+ * 档位需求（2026-12-01）：
+ * 客户端声明的 max_tokens 是上限不是需求——ZCode 每条都照 /v1/models 广告的 300K 回填，
+ * 拿它定档会把 maxTier<6 的成员全部挡掉（实际输出 P99 不到 2 万）。
+ * 定稿公式：需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)。
+ */
+
+/** 造一个只提供 outputP95Of 的假 metrics */
+function metricsWithP95(p95Of) {
+    return {
+        scoreOf: () => ({ score: 50, neutral: true, ttftMs: null, successRate: null, samples: 0 }),
+        outputP95Of: p95Of
+    };
+}
+
+test('档位需求：声明 300K + 实测 P95 1.7 万 → 按实测算，落 t1', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
+        metrics: metricsWithP95(() => 17773)
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
+    assert.equal(picked.outputPlan.source, 'observed', '实测值比声明和封顶都小，应取实测');
+    assert.equal(picked.outputTokens, Math.ceil(17773 * 1.5), '需求 = P95 × 1.5');
+    assert.equal(picked.tier?.id, 't1', '26659 落在 t1（≤3 万）');
+});
+
+test('档位需求：声明 300K 但没有实测样本 → 按封顶 64000 落 t4', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 64000 },
+        metrics: metricsWithP95(() => null)
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
+    assert.equal(picked.outputPlan.source, 'cap', '没样本时封顶说了算');
+    assert.equal(picked.outputTokens, 64000);
+    assert.equal(picked.tier?.id, 't4', '64000 落在 t4（t3 上限 6 万）');
+});
+
+test('档位需求：客户端声明比实测小 → 以声明为准（不硬塞大规格）', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
+        metrics: metricsWithP95(() => 17773)
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 5000 }) });
+    assert.equal(picked.outputPlan.source, 'declared');
+    assert.equal(picked.outputTokens, 5000);
+    assert.equal(picked.tier?.id, 't1');
+});
+
+test('档位需求：封顶关掉（0）+ 声明 25 万 → 真长输出该升照升，落 t6', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 0 },
+        metrics: metricsWithP95(() => null)
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 250000 }) });
+    assert.equal(picked.outputPlan.cap, null, '封顶关掉时不记 cap');
+    assert.equal(picked.outputTokens, 250000);
+    assert.equal(picked.tier?.id, 't6');
+});
+
+test('档位需求：实测被极端值顶高时，封顶兜底（不冲 t5/t6）', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
+        metrics: metricsWithP95(() => 200000)
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
+    assert.equal(picked.outputTokens, 64000, 'P95×1.5=30 万，被 6.4 万封顶压住');
+    assert.equal(picked.outputPlan.source, 'cap');
+    assert.equal(picked.tier?.id, 't4');
+});
+
+test('档位需求：小规格成员在低档需求下重新进候选', () => {
+    // a 只有 t3 能力（6.4 万输出），b 是 t6（30 万）
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'small', 'acc1', { maxTier: 3, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 64000, supportsToolCall: true } }),
+            memberOf('b', 'big', 'acc2')
+        ],
+        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
+        metrics: metricsWithP95(() => 17773)
+    });
+    // 声明 300K 但实测需求只有 2.6 万 → 两档成员都能接；a 顺位更前（小能力渠道先试）
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
+    assert.ok(picked, '低档需求下不该没有候选');
+    assert.equal(picked.tier?.id, 't1');
+});

@@ -23,7 +23,8 @@ import {
  *   ⑥ 负载：在飞最少 → 最久没服务 → 渠道名；
  *   ⑦ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
  *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：能力分高的先选，其余键顺序不变。
- * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档，300K 是硬顶；档位只做硬门槛，不参与挑模型；
+ * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档；输出需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)，
+ *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；档位只做硬门槛，不参与挑模型；
  * - 模型在渠道里按「能力分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
  * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
  *
@@ -86,10 +87,47 @@ export function createScheduler({ config, channelState, registry, metrics = null
         return Math.ceil(chars / perToken);
     }
 
-    /** 输出需求：max_tokens / max_completion_tokens；客户端不传用默认值（按小档算）。 */
-    function outputNeed(body) {
+    /**
+     * 输出需求（决定档位）。客户端声明的是上限不是需求：照 /v1/models 广告值抄回来的 300K 会把
+     * 小输出规格的成员全挡在门外。三个上限取最小：
+     *   ① 客户端声明（max_tokens / max_completion_tokens；不传用 defaultMaxTokens）——真要长输出时该升照升；
+     *   ② 实测 P95 × tierEstimateSafety —— 池内候选「渠道 × 模型」里最高的那个 P95，随负载自动升降；
+     *   ③ tierOutputCap —— 实测被极端值顶高时兜底（0 = 不封顶）。
+     * 样本不足（没有一条候选凑够 minSamples 条真实输出）跳过 ②，只看 ① 与 ③。
+     * 返回值带来源，换号流水要写清这次档位是按哪个算的。
+     */
+    function outputNeed(body, pools = null) {
         const requested = Number(body?.max_tokens ?? body?.max_completion_tokens ?? 0);
-        return requested > 0 ? requested : Number(routing.defaultMaxTokens) || 16000;
+        const declared = requested > 0 ? requested : (Number(routing.defaultMaxTokens) || 16000);
+        const cap = Number(routing.tierOutputCap ?? 0);
+        let estimate = null;
+        if (metrics && typeof metrics.outputP95Of === 'function') {
+            const safety = Number(routing.tierEstimateSafety) > 0 ? Number(routing.tierEstimateSafety) : 1;
+            let maxP95 = 0;
+            for (const pool of pools ?? []) {
+                for (const member of pool.members ?? []) {
+                    const p95 = metrics.outputP95Of(member.provider, member.model);
+                    if (p95 !== null && p95 > maxP95) {
+                        maxP95 = p95;
+                    }
+                }
+            }
+            if (maxP95 > 0) {
+                estimate = Math.ceil(maxP95 * safety);
+            }
+        }
+        // 三个上限取最小；来源记最终生效的那个，审计时能对上
+        let need = declared;
+        let source = 'declared';
+        if (estimate !== null && estimate < need) {
+            need = estimate;
+            source = 'observed';
+        }
+        if (cap > 0 && cap < need) {
+            need = cap;
+            source = 'cap';
+        }
+        return { need, declared, estimate, cap: cap > 0 ? cap : null, source };
     }
 
     /**
@@ -118,7 +156,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
     function select({ pools, accounts, body }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
-        const outputTokens = outputNeed(body);
+        const outputPlan = outputNeed(body, pools);
+        const outputTokens = outputPlan.need;
         const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
         const tier = tierFor(contextTokens, outputTokens);
         const tierIdx = tier ? tiers.indexOf(tier) + 1 : 0;
@@ -490,10 +529,14 @@ export function createScheduler({ config, channelState, registry, metrics = null
             provider: picked.provider,
             accountId,
             model: picked.entry.model,
+            // 选中模型的真实输出上限：出站要把客户端声明的 max_*tokens 收敛到这个数，否则 300K 打到 6.4 万模型上会被上游拒或截断
+            modelMaxOutputTokens: Number(picked.entry.capabilities?.maxOutputTokens) || 0,
             score: picked.sticky,
             tier,
             contextTokens,
             outputTokens,
+            // 档位是怎么算出来的（声明 / 实测 / 封顶哪个说了算），换号流水要能回放
+            outputPlan,
             switchInfo,
             trace: traceEnabled
                 ? {

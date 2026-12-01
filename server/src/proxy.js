@@ -350,6 +350,11 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             tierLabel: picked.tier?.label ?? null,
             contextTokens: picked.contextTokens,
             outputTokens: picked.outputTokens,
+            // 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 封顶；三个候选值一并记，事后能复算
+            outputSource: picked.outputPlan?.source ?? 'declared',
+            outputDeclared: picked.outputPlan?.declared ?? null,
+            outputEstimate: picked.outputPlan?.estimate ?? null,
+            outputCap: picked.outputPlan?.cap ?? null,
             cooldownRemainingSec: info.cooldownRemainingSec ?? 0,
             cursorStart: info.cursorStart ?? null,
             decision: picked.trace ?? null
@@ -370,6 +375,27 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             headers['user-agent'] = userAgent.trim();
         }
         return headers;
+    }
+
+    /**
+     * 出站收敛输出上限：客户端声明的 max_tokens / max_completion_tokens 超过选中模型的真实输出能力时，
+     * 压到模型能力值。档位按实测定需求后请求会落到小规格模型上，300K 的声明原样发过去上游会 400 或截断。
+     * 只改客户端声明了的那个字段（两个都没声明就不动），模型能力读不到（0）也不动。
+     */
+    function clampOutputTokens(body, modelMaxOutputTokens) {
+        const limit = Number(modelMaxOutputTokens) || 0;
+        if (limit <= 0) {
+            return {};
+        }
+        const patch = {};
+        const keys = ['max_tokens', 'max_completion_tokens'];
+        for (const key of keys) {
+            const declared = Number(body?.[key]);
+            if (Number.isFinite(declared) && declared > limit) {
+                patch[key] = limit;
+            }
+        }
+        return patch;
     }
 
     /**
@@ -398,7 +424,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             record({ status: 0, error: '单号组缺失' });
             return { handled: false, error: '单号组缺失（还没对账）' };
         }
-        const payload = { ...body, model: external };
+        const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
         const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? 60)) * 1000;
         const controller = new AbortController();
         let slowHit = false;
