@@ -1116,9 +1116,10 @@ export function lookupModelMeta(id) {
  *   - 命中顺序：精确渠道条 > 通配条 > 内置猜法；
  *   - 值 = 归属行键：知识库条目键（如 ds-v41f-1017）= 并入那一行；
  *     任意其他 id（含模型自己的归一 id）= 独立成行，只认条目键精确命中、不再前缀猜（权威分如实「无」）。
- *   - 没配归类 = 内置猜法不并入任何家族行（行键 = 归一 id，meta 照挂供展示）——
- *     方案 A 定过「不改内置知识库」：千问 plain flash 独立 96 分这类编排
- *     靠架构师显式配归类（精确条 / 通配条）表达，内置猜法不代做并入决定。
+ *   - 没配归类 = 内置猜法兜底：知识库认得出（精确别名或前缀命中）就并入那条目键家族行；
+ *     认不出才按归一 id 独立成行（2026-12-01 修订：原「一律独立成行」会把认得出的成员甩成
+ *     独立行、与页面「按知识库条目归家族」的口径打架，改为认得出就归组；要单独算分的成员
+ *     用「改归属」显式压回独立行，覆盖机制不变）。
  * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 该行上的知识库条目（可为 null）。
  */
 export function resolveModelGroup(provider, model, aliases = {}) {
@@ -1137,8 +1138,12 @@ export function resolveModelGroup(provider, model, aliases = {}) {
     if (wildcard) {
         return aliasResolved(wildcard);
     }
-    // 没配归类：不并入，行键 = 归一 id（内置猜法不代做并入决定，见方案 A）
-    return { key: normalized, meta: lookupModelMeta(normalized) };
+    // 没配归类：知识库认得出就并入家族行（能力分 / 精度判定跟着条目键走），认不出才独立成行
+    const meta = lookupModelMeta(normalized);
+    if (meta) {
+        return { key: meta.key, meta };
+    }
+    return { key: normalized, meta: null };
 }
 
 /** 归类命中：架构师断言生效，只认知识库条目键精确命中，不回退前缀猜测。 */
