@@ -14,6 +14,12 @@ export function createChannelState(config) {
     const featureBlocks = new Map();
     /** 模型条目排除：`provider\u0000model` → 截止时刻。只挡这个渠道上的这个模型，不动同渠道其它模型。 */
     const modelExclusions = new Map();
+    /**
+     * 429 升级计数：`provider\u0000accountId` → 窗口内的撞车时刻列表。
+     * 一个号在窗口内反复 429（上游 TPM/RPM 限流，比如商汤），说明不是偶发抖动而是结构性不够用：
+     * 撞满 threshold 次就升级成「锁一段时间」，不再每 5 分钟试一次。
+     */
+    const rateLimitStrikes = new Map();
 
     /** 特性限制表的键（渠道 + 账号）。 */
     function featureBlockKey(provider, accountId) {
@@ -56,6 +62,50 @@ export function createChannelState(config) {
         if (until > current) {
             state.cooldowns.set(accountId, until);
         }
+    }
+
+    /**
+     * 记一次 429（限流 / 额度不足），顺手判要不要升级成「长时间锁号」。
+     *
+     * 口径：同一个号在 rateLimitEscalateWindowSec 秒内撞满 rateLimitEscalateCount 次 → 升级，
+     * 调用方拿到 escalated=true 就把这个号锁 rateLimitEscalateBlockSec 秒（默认 6 小时）。
+     * 升级后计数清零，锁到期再撞满一次窗口仍然会再升级（坏号不会一直白试）。
+     *
+     * count <= 0 表示关掉这套升级，只返回普通计数（永远 escalated=false）。
+     *
+     * @returns {{ strikes: number, escalated: boolean }} 窗口内第几次撞、是否升级
+     */
+    function noteRateLimit(provider, accountId, now = Date.now()) {
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
+        const key = `${provider}\u0000${accountId}`;
+        const since = now - windowSec * 1000;
+        const history = (rateLimitStrikes.get(key) ?? []).filter(at => at > since);
+        history.push(now);
+        // 升级计数表只留「还在窗口内有人撞」的号，防止长期运行把 Map 撑大
+        if (rateLimitStrikes.size > 500) {
+            for (const [owner, list] of rateLimitStrikes) {
+                if (list.length === 0 || list[list.length - 1] <= since) {
+                    rateLimitStrikes.delete(owner);
+                }
+            }
+        }
+        const escalate = threshold > 0 && history.length >= threshold;
+        if (escalate) {
+            // 升级成锁号后从头计数：锁到期再撞满一个窗口才会再升级
+            rateLimitStrikes.delete(key);
+        } else {
+            rateLimitStrikes.set(key, history);
+        }
+        return { strikes: history.length, escalated: escalate };
+    }
+
+    /** 某号当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
+    function rateLimitStrikesOf(provider, accountId, now = Date.now()) {
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const list = rateLimitStrikes.get(`${provider}\u0000${accountId}`) ?? [];
+        const since = now - windowSec * 1000;
+        return list.filter(at => at > since).length;
     }
 
     function backoffChannel(provider, seconds, now = Date.now()) {
@@ -287,6 +337,8 @@ export function createChannelState(config) {
         stateOf,
         accountCooldownUntil,
         cooldownAccount,
+        noteRateLimit,
+        rateLimitStrikesOf,
         backoffChannel,
         blockFeature,
         isFeatureBlocked,

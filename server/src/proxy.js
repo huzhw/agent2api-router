@@ -1,4 +1,4 @@
-import { readGatewayKey } from './config.js';
+import { readGatewayKey, logLine } from './config.js';
 import { externalModelId } from './groupReconciler.js';
 import { describeReason } from '../../shared/switchReasons.js';
 import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
@@ -48,6 +48,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     function applyFailureDecision(picked, decision) {
         if (decision.accountCooldownSec !== null) {
             channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec);
+        }
+        // 429 升级：窗口内反复撞限流说明这个号结构性不够用，别每 5 分钟试一次撞一整天
+        if (decision.kind === 'rateLimit') {
+            const strike = channelState.noteRateLimit(picked.provider, picked.accountId);
+            if (strike.escalated) {
+                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 21600);
+                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec);
+                logLine('proxy', `429 升级锁号：${picked.provider} ${String(picked.accountId).slice(-8)} 窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`);
+            }
         }
         if (decision.channelBackoffSec !== null) {
             channelState.backoffChannel(picked.provider, decision.channelBackoffSec);

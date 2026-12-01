@@ -83,6 +83,16 @@ export const DEFAULTS = {
         modelTiers: {},
         /** 换号流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
         switchLogKeep: 200,
+        /**
+         * 429 升级锁号：同一个号在窗口内撞满这么多次限流，就当「结构性不够用」锁一段时间，
+         * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
+         * count = 0 关掉升级，退回「只按单次冷却」的老口径。
+         */
+        rateLimitEscalateCount: 5,
+        /** 429 升级计数窗口（秒）：默认 1 小时 */
+        rateLimitEscalateWindowSec: 3600,
+        /** 429 升级后的锁号时长（秒）：默认 6 小时 */
+        rateLimitEscalateBlockSec: 21600,
         /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */
         switchTrace: true,
         /** 决策快照里最多记多少个候选渠道（超出的只留计数） */

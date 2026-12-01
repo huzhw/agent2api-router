@@ -89,3 +89,52 @@ test('限制快照：只列还在生效的条目', () => {
     assert.equal(expired.features.length, 0);
     assert.equal(expired.models.length, 0);
 });
+
+/**
+ * 429 升级锁号（2026-12-01）：窗口内反复撞限流 = 结构性不够用，升级成长时间锁，
+ * 不再每 5 分钟试一次撞一整天（商汤 TPM/RPM 就是这种）。
+ */
+test('429 升级：窗口内撞满阈值才升级，升级后计数清零', () => {
+    const state = createChannelState({
+        routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 3600, rateLimitEscalateBlockSec: 21600 }
+    });
+    const now = Date.now();
+    assert.deepEqual(state.noteRateLimit('p', 'a', now), { strikes: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a', now + 1000), { strikes: 2, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a', now + 2000), { strikes: 3, escalated: true });
+    // 升级后从头数，锁到期再撞满一个窗口才会再升级
+    assert.deepEqual(state.noteRateLimit('p', 'a', now + 3000), { strikes: 1, escalated: false });
+});
+
+test('429 升级：窗口外的旧记录不算数', () => {
+    const state = createChannelState({
+        routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 60 }
+    });
+    const now = Date.now();
+    state.noteRateLimit('p', 'a', now);
+    state.noteRateLimit('p', 'a', now + 1000);
+    // 第三条落在窗口外：前两条早过期，这条只算第一次
+    assert.deepEqual(state.noteRateLimit('p', 'a', now + 61000), { strikes: 1, escalated: false });
+});
+
+test('429 升级：按号分开数，不串号和渠道', () => {
+    const state = createChannelState({
+        routing: { rateLimitEscalateCount: 2, rateLimitEscalateWindowSec: 3600 }
+    });
+    const now = Date.now();
+    state.noteRateLimit('p', 'a1', now);
+    state.noteRateLimit('p', 'a2', now);
+    assert.equal(state.noteRateLimit('p', 'a2', now + 1).escalated, true, 'a2 撞满两次才升级');
+    assert.equal(state.rateLimitStrikesOf('p', 'a1', now + 1), 1, 'a1 只撞过一次');
+    assert.equal(state.rateLimitStrikesOf('q', 'a1', now + 1), 0, '别的渠道不算');
+});
+
+test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
+    const state = createChannelState({
+        routing: { rateLimitEscalateCount: 0, rateLimitEscalateWindowSec: 3600 }
+    });
+    const now = Date.now();
+    for (let i = 0; i < 20; i += 1) {
+        assert.equal(state.noteRateLimit('p', 'a', now + i).escalated, false);
+    }
+});
