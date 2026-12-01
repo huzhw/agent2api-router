@@ -5,17 +5,22 @@
  * 映射是架构师对「这个 id 是哪个模型」的断言，判定跟着断言走。
  */
 import { resolveModelGroup, officialLabel } from '../../shared/modelMeta.js';
-import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
+import { lookupChannelMeta } from '../../shared/channelMeta.js';
+import { lookupRouteVerdict } from '../../shared/routeMeta.js';
 
 /**
- * 判定该中转给的是不是这个模型厂牌的官方原版权重，成立就点名厂牌（GLM官方（智谱））；
- * 渠道未收录 / 非官方转发 / 存疑模型 / 模型未收录一律「无法确认」，附一句依据。
- * 依据是渠道形态 + 公开资料，非实测权重比对；meta 一并带回，供悬停看版本映射与官方口径。
+ * 判定该中转给的是不是这个模型厂牌的官方原版权重，粒度到「渠道 × 模型」：
+ *   - direct   ：有公开依据的厂牌直转，点名厂牌（GLM官方（智谱））；
+ *   - platform ：渠道官方但上游形态（直转/自部署）未证，点名厂牌并标「上游未证」；
+ *   - resale   ：官方渠道挂的第三方权重，按「无法确认」；
+ *   - unknown / 非官方渠道 / 渠道未收录 / 模型未收录：一律「无法确认」。
+ * 逐模型例外在 routeMeta.js（精确 / 前缀条目），没配的按渠道默认；依据是渠道形态 + 公开资料，非实测。
  * aliases = routing.modelAliases（可选；不传 = 只按内置知识库判定，行为与原来一致）。
  */
 export function verdictOf(providerId, modelId, aliases = {}) {
     const channel = lookupChannelMeta(providerId);
     const meta = resolveModelGroup(providerId, modelId, aliases).meta;
+    const route = lookupRouteVerdict(providerId, modelId);
     let verdictLine = '无法确认';
     let basisLine = '';
     if (channel === null) {
@@ -24,16 +29,28 @@ export function verdictOf(providerId, modelId, aliases = {}) {
     } else if (channel.relay !== 'official') {
         // 非官方转发：消费端转API / 黑箱 / 平台自接，权重无证据
         basisLine = `${channel.label} · 无权重证据`;
-    } else if (isSuspectModel(channel, modelId)) {
-        // 官方渠道上挂的第三方 / 未见托管记录模型，不硬判原版
-        basisLine = '该渠道未见此模型托管记录';
-    } else if (meta && meta.vendor) {
-        // 官方转发渠道 + 模型有厂牌归属：给到的就是厂牌原版权重，点名厂牌
-        verdictLine = officialLabel(meta.vendor);
-        basisLine = `${channel.label}直转`;
+    } else if (route.verdict === 'direct') {
+        if (meta && meta.vendor) {
+            // 有公开依据的厂牌直转：给到的就是厂牌原版权重，点名厂牌
+            verdictLine = officialLabel(meta.vendor);
+            basisLine = `${channel.label}直转${route.source === 'channel' ? '（渠道默认）' : ''}`;
+        } else {
+            // 官方直转渠道但知识库未收录该模型，点不出厂牌
+            basisLine = '未收录该模型';
+        }
+    } else if (route.verdict === 'platform') {
+        if (meta && meta.vendor) {
+            // 渠道官方，但上游是自部署 / 额度转售 / 平台托管：直转未证，不硬判原版
+            verdictLine = `${meta.vendor}（${channel.label}·上游未证）`;
+            basisLine = `${channel.label}：渠道官方，直转/自部署未证${route.source === 'channel' ? '（渠道默认）' : ''}`;
+        } else {
+            basisLine = '未收录该模型';
+        }
+    } else if (route.verdict === 'resale') {
+        // 官方渠道里挂的第三方权重：不硬判原版
+        basisLine = route.reason || '第三方转售，权重无证据';
     } else {
-        // 官方渠道但知识库未收录该模型，点不出厂牌
-        basisLine = '未收录该模型';
+        basisLine = route.reason || '未收录该模型';
     }
-    return { verdictLine, basisLine, unknown: verdictLine === '无法确认', meta };
+    return { verdictLine, basisLine, unknown: verdictLine === '无法确认', meta, route };
 }

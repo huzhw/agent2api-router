@@ -1,5 +1,5 @@
 import { resolveModelGroup } from '../../shared/modelMeta.js';
-import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
+import { lookupRouteVerdict } from '../../shared/routeMeta.js';
 
 /**
  * 打分与排序键口径（服务端唯一实现）。
@@ -54,13 +54,13 @@ export function baseCapabilityScoreOf(provider, model, conf, aliases) {
     return best ? best.score : null;
 }
 
-/** 官方性：官方转发渠道且非存疑模型 = 1（给到的是厂牌原版权重），其余 0（无法确认）。 */
+/**
+ * 官方性：与「官渠官转」页同一口径（shared/routeMeta.js），只有判定「官转」（direct）才给 1。
+ * 官方渠道但上游形态未证（platform）、转售第三方（resale）、无法确认（unknown）一律 0，
+ * 避免页面写「上游未证」、调度却按官方加分。
+ */
 export function officialnessOf(provider, model) {
-    const channel = lookupChannelMeta(provider);
-    if (!channel || channel.relay !== 'official') {
-        return 0;
-    }
-    return isSuspectModel(channel, model) ? 0 : 1;
+    return lookupRouteVerdict(provider, model).verdict === 'direct' ? 1 : 0;
 }
 
 /**

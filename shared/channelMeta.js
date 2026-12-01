@@ -1,8 +1,12 @@
 /**
  * 渠道级知识库：每个渠道的定性 + 转发形态 + 问题清单。
  * 转发形态（relay）决定模型目录「精度判定」列的主行：
- *   - 'official'：官方转发渠道（官方网关 / 官方客户端 / 官方套餐 / 额度转发），给到的是模型厂牌原版权重，主行点名厂牌（GLM官方（智谱）…）
+ *   - 'official'：官方转发渠道（官方网关 / 官方客户端 / 官方套餐 / 额度转发）
  *   - 'unknown'：消费端转API / 黑箱 / 自接上游，权重无证据，主行「无法确认」
+ * upstream 细分为 official 渠道的上游形态（决定主行是点名厂牌还是「上游未证」）：
+ *   - 'direct'：有公开依据证明厂牌官方直转，主行点名厂牌（GLM官方（智谱）…）
+ *   - 'platform'：渠道官方，但上游是自部署 / 额度转售 / 平台托管，直转未证，主行写「XX（渠道形态·上游未证）」
+ *   - 不写：无依据，保守按「无法确认」处理
  * suspectModels：官方渠道上未见托管记录的第三方模型 ID 前缀，命中即强制「无法确认」；确认官方合作后手动移除。
  * 只描述渠道，不描述模型；模型本身的版本映射与官方口径在 modelMeta.js，两者不混写。
  * 渠道 × 模型的具体问题（如某渠道在售已下线型号）归入该渠道的 issues，挂在悬停明细里。
@@ -18,6 +22,7 @@ const CHANNELS = {
         label: '官方网关',
         desc: '华为云果办，模型走华为云 MaaS 官方网关转发，非自部署',
         relay: 'official',
+        upstream: 'direct',
         issues: [
             '目录中的 deepseek-v4.1-flash-1017 注册表挂着但实测 404，属未上线测试项'
         ]
@@ -26,6 +31,7 @@ const CHANNELS = {
         label: '官方客户端',
         desc: '智谱 AutoGLM 官方客户端（国内版走 zhipuai 线路），非自部署',
         relay: 'official',
+        upstream: 'direct',
         issues: [
             'GLM-5.4 是显示名，真实模型 id 为 glm-x-preview（预览通道），非正式 5.4',
             'GLM-5.3-Flash 白天高峰限流（应用内公告称 23:00-09:00 畅通）',
@@ -36,6 +42,9 @@ const CHANNELS = {
         label: '官方套餐',
         desc: 'MiniMax 官方编程套餐（MiniMax Code 官方入口），架构师确认归属官方',
         relay: 'official',
+        upstream: 'direct',
+        // 套餐里转售的第三方 Kimi 不是 MiniMax 自家权重，命中即降「无法确认」
+        suspectModels: ['kimi-'],
         issues: [
             'kimi-k2.5 官方已下线，该渠道仍在售',
             'kimi-k2.6 官方已停新用户，2026-12 底全面下线'
@@ -45,12 +54,15 @@ const CHANNELS = {
         label: '官方客户端',
         desc: '网易有道开源桌面 Agent（LobsterAI），内置有道官方模型目录，也支持自带 key',
         relay: 'official',
+        upstream: 'platform',
         issues: []
     },
     trae: {
         label: '额度转发',
         desc: '字节 AI IDE；官方文档写明额度来自各服务商 Coding Plan / Agent Plan 套餐或按量计费',
         relay: 'official',
+        // 额度来自服务商 ≠ 每个模型都是厂牌直转，可能落自部署，直转未证
+        upstream: 'platform',
         issues: []
     },
     modelscope: {
@@ -109,6 +121,7 @@ const CHANNELS = {
         label: '官方平台',
         desc: '商汤日日新；官网当前在列 SenseNova 6.8 Flash / U1.6 Lite / U1 Pro',
         relay: 'official',
+        upstream: 'direct',
         // 商汤自家（sensenova-*）按原版权重判；Kimi/GLM/DeepSeek/书生是第三方且官网未见托管记录，命中即降「无法确认」
         suspectModels: ['kimi-', 'glm-', 'deepseek-', 'intern-'],
         issues: [

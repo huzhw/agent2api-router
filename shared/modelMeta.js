@@ -30,7 +30,7 @@ const ENTRIES = {
         version: 'DeepSeek-V4-Pro（Preview）',
         released: '2026-04-24',
         precision: 'FP4+FP8 混合（开源权重）',
-        note: '1.6T-A49B；2026-09 起官方 API 已逐步把 v4-pro 请求路由到 V4.1-Flash，属退场中型号',
+        note: '1.6T-A49B；2026-09 起官方 API 已逐步把 v4-pro 请求路由到 V4.1-Flash，属退场中型号；渠道若挂 GA 版（ds-v4p-0813）本条版本名仍显示 Preview，精度口径相同',
         source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro'
     },
     'ds-v4p-0813': {
@@ -71,6 +71,13 @@ const ENTRIES = {
         precision: 'FP8',
         note: '744B 总参 / 40B 激活，5.x 系基座',
         source: 'https://docs.bigmodel.cn/cn/guide/models/text/glm-5'
+    },
+    'glm-50-turbo': {
+        version: 'GLM-5.0-Turbo',
+        released: '未查到',
+        precision: '未查到',
+        note: '渠道显示名；知识库无独立资料，按 GLM-5 家族处理，别和 GLM-5V-Turbo 混',
+        source: ''
     },
     'glm-51': {
         version: 'GLM-5.1',
@@ -775,6 +782,7 @@ const VENDORS = {
     'ds-v41f-1017': 'DeepSeek',
     'glm-47-flash': 'GLM',
     'glm-5': 'GLM',
+    'glm-50-turbo': 'GLM',
     'glm-51': 'GLM',
     'glm-52': 'GLM',
     'glm-53': 'GLM',
@@ -931,6 +939,8 @@ const EXACT_MAP = {
     'glm-53': 'glm-53',
     'glm-53-flash': 'glm-53-flash',
     'glm5-3-flash': 'glm-53-flash',
+    'glm-5-0-turbo': 'glm-50-turbo',
+    'glm-5-turbo': 'glm-50-turbo',
     // Kimi：无点写法
     'kimi-k31': 'kimi-k31',
     'kimi-k2-5': 'kimi-k25',
@@ -970,7 +980,16 @@ const EXACT_MAP = {
     'doubao-image': 'db-image',
     'ernie-5-1': 'ernie-51',
     'hy3': 'hy3',
+    'hy3-x': 'hy3',
     'hy4': 'hy4',
+    'hy4std': 'hy4',
+    'hy4free': 'hy4',
+    'hy4flash': 'hy4',
+    'hy4flash-free': 'hy4',
+    'hy4-preview': 'hy4',
+    'hy4-preview-f': 'hy4',
+    'hy4preview-exp2': 'hy4',
+    'step-5': 'step',
     'longcat-2-0': 'longcat-20',
     'longcat-2-5': 'longcat-25',
     'ling-3-1-flash': 'ling-31f',
