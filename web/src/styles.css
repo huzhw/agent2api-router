@@ -3531,7 +3531,36 @@ button.score-open:hover {
     border-top: 1px solid var(--line);
 }
 
-/* 控件固定宽度，避免 width:100% 的 select 把说明文字挤成竖排 */
+/* 控件固定宽度，避免 width:100% 的 select 把说明文字挤成竖排。
+   所有行的控件区统一「输入框 + 88px 换算位」两列 —— 没有换算的行留空占位，
+   输入框 / 下拉 / 开关的右缘对齐同一竖线，不因有没有换算而左右乱跳 */
+.param-row > .param-input {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.param-input > .cfg-num {
+    flex: 0 0 150px;
+    width: 150px;
+}
+
+.param-input > .cfg-select {
+    flex: 0 0 240px;
+    width: 240px;
+}
+
+.param-input .param-convert {
+    flex: 0 0 88px;
+    min-height: 1px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
 .param-row > .cfg-num {
     flex: 0 0 150px;
     width: 150px;
@@ -4398,3 +4427,130 @@ button.score-open:hover {
     word-break: break-all;
 }
 
+
+/* ── 锁与冷却页（Locks.vue）────────────────────────────────── */
+
+/* 类型筛选胶囊行 */
+.locks-filter {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 12px 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #f8fafc;
+}
+
+.locks-chip {
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: #334155;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.locks-chip:hover {
+    background: #f1f5f9;
+}
+
+.locks-chip.active {
+    background: #4f46e5;
+    border-color: #4f46e5;
+    color: #fff;
+}
+
+/* 徽章色：歇号红 / 歇渠道橙 / 特性与条目黄 / 换号锁灰 / 429 计数橙 */
+.locks-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.locks-badge.tone-danger {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.locks-badge.tone-warn {
+    background: #ffedd5;
+    color: #c2410c;
+}
+
+.locks-badge.tone-info {
+    background: #fef9c3;
+    color: #a16207;
+}
+
+.locks-badge.tone-muted {
+    background: #e2e8f0;
+    color: #475569;
+}
+
+/* 原因列与 429 计数小标 */
+.locks-cause {
+    color: #475569;
+}
+
+.locks-strikes {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #fff7ed;
+    color: #c2410c;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+/* 剩余列：粗进度条 + 倒计时 */
+.locks-remain {
+    white-space: nowrap;
+}
+
+.locks-bar {
+    display: inline-block;
+    vertical-align: middle;
+    width: 90px;
+    height: 5px;
+    margin-right: 8px;
+    border-radius: 3px;
+    background: #e2e8f0;
+    overflow: hidden;
+}
+
+.locks-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    background: #4f46e5;
+}
+
+/* 空态 */
+.locks-empty {
+    margin: 0 12px;
+    padding: 28px 0;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 12.5px;
+}
+
+/* 列宽：类型 / 渠道 / 主体窄，原因与解锁时刻宽 */
+.locks-table col.l-type { width: 90px; }
+.locks-table col.l-channel { width: 110px; }
+.locks-table col.l-subject { width: 160px; }
+.locks-table col.l-cause { width: auto; }
+.locks-table col.l-remain { width: 150px; }
+.locks-table col.l-until { width: 150px; }
+
+.locks-inferred {
+    color: #94a3b8;
+    font-size: 10.5px;
+}
