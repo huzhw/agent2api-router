@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchLocks } from '../api.js';
+import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
@@ -19,6 +19,14 @@ const loading = ref(false);
 const error = ref('');
 /** 当前筛选的锁类型：'' = 全部 */
 const filterType = ref('');
+/** 规则弹窗：打开时拉一次 GET /api/router/locks/rules，现行时长由后端读配置生成 */
+const rulesOpen = ref(false);
+const rulesLoading = ref(false);
+const rulesError = ref('');
+const rulesGroups = ref([]);
+const rulesAt = ref(0);
+/** 规则弹窗当前分组：penalty = 惩罚型锁 / gate = 资格门 */
+const rulesGroupKey = ref('penalty');
 /** 每秒跳一次的时钟：倒计时心跳，只驱动显示，不碰数据 */
 const nowTick = ref(Date.now());
 let timer = null;
@@ -53,6 +61,35 @@ async function pull() {
         loading.value = false;
     }
 }
+
+/**
+ * 打开规则弹窗：每次打开都重拉，保证「现行配置」是最新的（管理台刚改完参数也能看到）。
+ * 分组表首次加载后默认停在「惩罚型锁」。
+ */
+async function openRules() {
+    rulesOpen.value = true;
+    rulesLoading.value = true;
+    rulesError.value = '';
+    try {
+        const payload = await fetchLockRules();
+        rulesGroups.value = Array.isArray(payload.groups) ? payload.groups : [];
+        rulesAt.value = Number(payload.at) || Date.now();
+    } catch (e) {
+        rulesError.value = e.message || String(e);
+    } finally {
+        rulesLoading.value = false;
+    }
+}
+
+/** 关闭规则弹窗（不清缓存，下次打开会重拉覆盖）。 */
+function closeRules() {
+    rulesOpen.value = false;
+}
+
+/** 当前选中的规则分组；接口没回来或分组被删时返回 null。 */
+const shownRulesGroup = computed(() => (
+    rulesGroups.value.find(group => group.key === rulesGroupKey.value) ?? null
+));
 
 onMounted(() => {
     pull();
@@ -146,6 +183,7 @@ function remainingRatio(lock) {
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" @click="openRules">上锁规则</button>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
@@ -235,5 +273,81 @@ function remainingRatio(lock) {
                 </table>
             </section>
         </section>
+
+        <!-- 上锁规则弹窗：惩罚型锁（有期限）+ 资格门（号不能用）两组，现行值读运行配置 -->
+        <div v-if="rulesOpen" class="acct-modal-mask" @click.self="closeRules">
+            <div class="acct-modal locks-rules-modal" role="dialog" aria-label="上锁规则">
+                <div class="acct-modal-head">
+                    <div>
+                        <div class="acct-modal-title">上锁规则</div>
+                        <div class="acct-modal-sub">
+                            惩罚型锁 = 有期限、到期自动解冻；资格门 = 缺条件用不了。现行值读运行配置，改「运行参数」后重开本弹窗即刷新
+                        </div>
+                    </div>
+                    <div class="locks-rules-head-right">
+                        <span v-if="rulesAt" class="refresh-note">配置快照 · {{ fmtClock(rulesAt) }}</span>
+                        <button class="btn small" @click="closeRules">关闭</button>
+                    </div>
+                </div>
+
+                <div class="locks-filter locks-rules-tabs">
+                    <button
+                        v-for="group in rulesGroups"
+                        :key="group.key"
+                        class="locks-chip"
+                        :class="{ active: rulesGroupKey === group.key }"
+                        @click="rulesGroupKey = group.key"
+                    >{{ group.label }} {{ group.rules.length }}</button>
+                </div>
+
+                <div v-if="rulesLoading" class="locks-empty">读取规则…</div>
+                <div v-else-if="rulesError" class="plan-notice danger">
+                    规则接口不可用：{{ rulesError }}（后端可能是旧版本，重启 Router 后再试）
+                </div>
+                <template v-else-if="shownRulesGroup">
+                    <div class="locks-rules-note">{{ shownRulesGroup.note }}</div>
+                    <table class="plan-table locks-rules-table">
+                        <colgroup>
+                            <col class="r-label" />
+                            <col class="r-scope" />
+                            <col class="r-trigger" />
+                            <col class="r-action" />
+                            <col class="r-current" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>规则</th>
+                                <th>作用对象</th>
+                                <th>什么时候触发</th>
+                                <th>会怎么处置</th>
+                                <th>现行配置</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="rule in shownRulesGroup.rules" :key="rule.key">
+                                <td class="locks-rules-label">
+                                    {{ rule.label }}
+                                    <div class="locks-rules-source">{{ rule.source }}</div>
+                                </td>
+                                <td class="mono">{{ rule.scope }}</td>
+                                <td>{{ rule.trigger }}</td>
+                                <td>{{ rule.action }}</td>
+                                <td>
+                                    <div>{{ rule.current }}</div>
+                                    <div v-if="rule.params.length > 0" class="locks-rules-params">
+                                        <span
+                                            v-for="param in rule.params"
+                                            :key="param"
+                                            class="locks-rules-param"
+                                            title="可在「运行参数」页修改"
+                                        >{{ param }}</span>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </template>
+            </div>
+        </div>
     </div>
 </template>

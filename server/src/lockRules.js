@@ -1,0 +1,369 @@
+/**
+ * 上锁规则目录：把「什么情况会锁谁、锁多久、哪个参数能改」整理成管理台可展示的规则表。
+ *
+ * 为什么由后端生成而不是前端写死：
+ * - 冷却 / 退避时长全在 config.routing（管理台「运行参数」可改），前端硬编码一份必然与实际配置漂移；
+ * - 403 永久失效 / 特性限制 / 能力未声明这几组关键词在 failurePolicy.js，
+ *   这里直接 import 同一份常量，规则文案与分类实现就不会各写一套。
+ *
+ * 两组：
+ * - penalty：惩罚型锁（有期限，到期自动解冻，页面「当前生效的锁」展示的就是这些）；
+ * - gate   ：资格门（号缺条件就用不了，多数没有期限，要人处理或网关自己恢复）。
+ */
+
+import {
+    PERMANENT_CODES,
+    PERMANENT_WORDS,
+    FEATURE_CODES,
+    FEATURE_WORDS,
+    CAPABILITY_WORDS,
+    LOBSTERAI_RISK_CODE,
+    LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
+    LOBSTERAI_RISK_CHANNEL_FREEZE_SEC
+} from './failurePolicy.js';
+import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
+
+/**
+ * 秒数转人话：86400 → 「1 天（86400 秒）」。
+ * 同时给秒值，方便对着配置项核对。
+ */
+function asDuration(seconds) {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    let human = `${value} 秒`;
+    if (value > 0 && value % 86400 === 0) {
+        human = `${value / 86400} 天`;
+    } else if (value > 0 && value % 3600 === 0) {
+        human = `${value / 3600} 小时`;
+    } else if (value >= 60) {
+        human = `${Math.round((value / 60) * 10) / 10} 分钟`;
+    }
+    if (human === `${value} 秒`) {
+        return human;
+    }
+    return `${human}（${value} 秒）`;
+}
+
+/** 取数值参数：非法或缺失时用默认值（与 failurePolicy 的兜底口径保持一致）。 */
+function num(value, fallback) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) {
+        return fallback;
+    }
+    return parsed;
+}
+
+/** 关键词集合 → 「a / b / c」文案。 */
+function words(list) {
+    return Array.from(list).join(' / ');
+}
+
+/**
+ * 惩罚型锁：失败策略写进来的有期限状态。
+ * 现行值全部现读 routing，页面刷新即反映最新配置。
+ */
+function buildPenaltyRules(routing) {
+    const accountCooldownSec = num(routing.accountCooldownSec, 1200);
+    const jitterPct = num(routing.accountCooldownJitterPct, 20);
+    const minSec = num(routing.accountCooldownMinSec, 5);
+    const hardBlockSec = num(routing.accountHardBlockSec, 3600);
+    const permanentBlockSec = num(routing.permanentBlockSec, 86400);
+    const featureBlockSec = num(routing.featureBlockSec, 3600);
+    const escalateCount = num(routing.rateLimitEscalateCount, 5);
+    const escalateWindowSec = num(routing.rateLimitEscalateWindowSec, 3600);
+    const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, 21600);
+    const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, 3600);
+    const routeEmptyRetrySec = num(routing.routeEmptyRetrySec, 60);
+    const channelBackoffSec = num(routing.channelBackoffSec, 10);
+    const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, 120);
+    const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, 600);
+    const slowFirstByteSec = num(routing.slowFirstByteSec, 60);
+    const switchLockSec = num(routing.switchLockSec, 180);
+
+    return [
+        {
+            key: 'accountCooldown',
+            label: '账号冷却（限流 / 配额）',
+            trigger: '上游 429 限流；402 余额或积分耗尽',
+            scope: '账号',
+            action: '冷却该号并换号重试，到期自动解冻',
+            current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
+                + '上游给了 reset_at / retry_after_secs 时按上游精确时间（不抖动）',
+            params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
+            source: 'failurePolicy.js · rateLimit / quota'
+        },
+        {
+            key: 'authBlock',
+            label: '账号冷却（凭证 / 被拒）',
+            trigger: '401 凭证失效；403 未命中「永久失效」「特性限制」关键词',
+            scope: '账号',
+            action: '冷却该号，本次错误原样回给客户端（不再换号重试）',
+            current: `兜底 ${asDuration(hardBlockSec)}，加 ±${jitterPct}% 抖动`,
+            params: ['accountHardBlockSec'],
+            source: 'failurePolicy.js · auth'
+        },
+        {
+            key: 'permanentBlock',
+            label: '永久失效隔离',
+            trigger: `403 且错误码 ∈ {${words(PERMANENT_CODES)}}，`
+                + `或文案含「${PERMANENT_WORDS.join(' / ')}」`,
+            scope: '账号',
+            action: '长隔离该号（等同停用），请求原样回给客户端',
+            current: `兜底 ${asDuration(permanentBlockSec)}，加 ±${jitterPct}% 抖动`,
+            params: ['permanentBlockSec'],
+            source: 'failurePolicy.js · PERMANENT_CODES / PERMANENT_WORDS'
+        },
+        {
+            key: 'featureBlock',
+            label: '特性限制（只挡带工具的请求）',
+            trigger: `403 且错误码 ∈ {${words(FEATURE_CODES)}}，`
+                + `或文案含「${FEATURE_WORDS.join(' / ')}」`,
+            scope: '账号',
+            action: '不封号：带工具的请求跳过它，不带工具照常用',
+            current: `限制有效 ${asDuration(featureBlockSec)}`,
+            params: ['featureBlockSec'],
+            source: 'failurePolicy.js · feature'
+        },
+        {
+            key: 'rateLimitEscalate',
+            label: '429 升级锁号',
+            trigger: `同一个号在 ${asDuration(escalateWindowSec)} 窗口内撞满 ${escalateCount} 次 429`,
+            scope: '账号 + 整条渠道',
+            action: '升级为锁号，并把整条渠道一起退避（换同渠道其它号只是换个号撞同一堵墙）',
+            current: `锁号 ${asDuration(escalateBlockSec)}；`
+                + (escalateChannelSec > 0 ? `渠道退避 ${asDuration(escalateChannelSec)}` : '渠道不退避（0）')
+                + '；把升级次数配置为 0 即关闭本规则',
+            params: ['rateLimitEscalateCount', 'rateLimitEscalateWindowSec', 'rateLimitEscalateBlockSec', 'rateLimitEscalateChannelBackoffSec'],
+            source: 'channelState.js · noteRateLimitStrike'
+        },
+        {
+            key: 'modelExclusion',
+            label: '条目排除（渠道 × 模型）',
+            trigger: `503 + route_empty（组内无可用成员）；能力未声明（含「${CAPABILITY_WORDS.join(' / ')}」）时直接回客户端、不重试`,
+            scope: '渠道 × 模型',
+            action: '只排除这个条目，同渠道其它模型照常服务',
+            current: `排除 ${asDuration(routeEmptyRetrySec)}`,
+            params: ['routeEmptyRetrySec'],
+            source: 'failurePolicy.js · routeEmptyCapability / routeEmptyOther'
+        },
+        {
+            key: 'channelBackoff',
+            label: '渠道退避',
+            trigger: `5xx、连不上（network）、慢请求（首块超过 ${asDuration(slowFirstByteSec)}）`,
+            scope: '整条渠道',
+            action: '退避该渠道，本单换渠道重试',
+            current: `5xx / 连不上 ${asDuration(channelBackoffSec)}；慢请求退避 ${asDuration(slowChannelBackoffSec)}`
+                + `，同时冷却当前号 ${asDuration(slowAccountCooldownSec)}`,
+            params: ['channelBackoffSec', 'slowFirstByteSec', 'slowChannelBackoffSec', 'slowAccountCooldownSec'],
+            source: 'failurePolicy.js · serverError / network / timeout'
+        },
+        {
+            key: 'lobsterRisk',
+            label: 'LobsterAI 40302 风控冻结',
+            trigger: `LobsterAI 上游返回 ${LOBSTERAI_RISK_CODE}（TEMP_RESTRICTED）`,
+            scope: '账号 + 整条渠道',
+            action: '锁号并退避整条渠道，本单换渠道重试',
+            current: `锁号 ${asDuration(LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC)}、`
+                + `渠道退避 ${asDuration(LOBSTERAI_RISK_CHANNEL_FREEZE_SEC)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'failurePolicy.js · channelFreeze'
+        },
+        {
+            key: 'noGroup',
+            label: '单号组缺失短冷却',
+            trigger: '转发时网关报单号组不存在（含 404）',
+            scope: '账号',
+            action: '该号短冷却，等单号组对账重建后再用',
+            current: '60 秒（固定值）',
+            params: [],
+            source: 'proxy.js · cooldownAccount(60)'
+        },
+        {
+            key: 'switchLock',
+            label: '换号锁',
+            trigger: '换号 / 渠道首次激活完成后',
+            scope: '渠道',
+            action: '只挡再次换号，不挡请求（稳定期）',
+            current: asDuration(switchLockSec),
+            params: ['switchLockSec'],
+            source: 'channelState.js · switchLockSec'
+        }
+    ];
+}
+
+/**
+ * 资格门：账号或条目缺条件时选不到它。多数没有期限，要人处理或等网关自身恢复。
+ * 文案取自 shared/switchReasons.js 的共用字典，标识码与换号流水一致。
+ */
+function buildGateRules(routing) {
+    const maxInFlight = num(routing.maxInFlightPerChannel, 2);
+    const maxPrice = num(routing.maxPricePerMTokens, 0);
+
+    return [
+        {
+            key: 'disabled',
+            label: BLOCK_REASONS.disabled,
+            trigger: '网关里该账号 enabled = false',
+            scope: '账号',
+            action: '不参与选路；在网关里重新启用后自动恢复',
+            current: '人工 / 网关侧控制',
+            params: [],
+            source: 'channelState.js · accountBlockReason'
+        },
+        {
+            key: 'noCredentials',
+            label: BLOCK_REASONS.noCredentials,
+            trigger: '网关返回 hasCredentials = false',
+            scope: '账号',
+            action: '不参与选路；到网关补凭证',
+            current: '人工处理',
+            params: [],
+            source: 'channelState.js · accountBlockReason'
+        },
+        {
+            key: 'needsRelogin',
+            label: BLOCK_REASONS.needsRelogin,
+            trigger: '网关返回 needsRelogin = true（令牌失效 / 登录态过期）',
+            scope: '账号',
+            action: '不参与选路；到网关重新登录',
+            current: '人工处理',
+            params: [],
+            source: 'registry.js · categorize'
+        },
+        {
+            key: 'expired',
+            label: BLOCK_REASONS.expired,
+            trigger: '账号 expiresAt 早于当前时间',
+            scope: '账号',
+            action: '不参与选路；续期或换号',
+            current: '人工处理',
+            params: [],
+            source: 'channelState.js · accountBlockReason'
+        },
+        {
+            key: 'gatewayCooling',
+            label: BLOCK_REASONS.gatewayCooling,
+            trigger: '网关给出的 coolingUntil 还没到（网关自己判的冷却）',
+            scope: '账号',
+            action: '不参与选路，到期自动解冻',
+            current: '时长由网关决定（页面「网关受限」行显示解锁时刻）',
+            params: [],
+            source: 'channelState.js · accountBlockReason'
+        },
+        {
+            key: 'limited',
+            label: BLOCK_REASONS.notRoutable,
+            trigger: '网关 listLimited = true，或余额低于该号配置的阈值',
+            scope: '账号',
+            action: '不参与选路；到网关解除限制或充值',
+            current: '阈值按号在网关里配（lowBalance.threshold）',
+            params: [],
+            source: 'registry.js · normalizeAccount · limited'
+        },
+        {
+            key: 'noGroup',
+            label: BLOCK_REASONS.noGroup,
+            trigger: '「渠道 × 模型 × 账号」的单号组还没在网关侧就绪',
+            scope: '账号',
+            action: '先跳过；单号组对账补齐后自动可用（快照超过 10 分钟 fail-open）',
+            current: '对账周期 30 秒 · groupsIntervalSec',
+            params: [],
+            source: 'registry.js · hasAcctGroup'
+        },
+        {
+            key: 'featureBlocked',
+            label: BLOCK_REASONS.featureBlocked,
+            trigger: `该号被标记「不支持工具调用」（见惩罚型锁 · 特性限制）`,
+            scope: '账号',
+            action: '只跳过带工具的请求，不带工具照常用',
+            current: '有效期内生效',
+            params: ['featureBlockSec'],
+            source: 'scheduler.js · isFeatureBlocked'
+        },
+        {
+            key: 'tierTooLow',
+            label: REJECT_REASONS.tierTooLow,
+            trigger: '条目最高规格档低于本轮请求需要的档位',
+            scope: '渠道 × 模型',
+            action: '该条目本轮不参与；需求降档或换更强条目',
+            current: '档位规则见「规格档位」页',
+            params: [],
+            source: 'scheduler.js · tierTooLow'
+        },
+        {
+            key: 'modelDisabled',
+            label: REJECT_REASONS.modelDisabled,
+            trigger: '管理台模型目录里该模型被停用',
+            scope: '渠道 × 模型',
+            action: '不参与选路；在「模型目录」重新启用',
+            current: '人工处理',
+            params: [],
+            source: 'registry.js · isModelEnabled'
+        },
+        {
+            key: 'modelExcluded',
+            label: REJECT_REASONS.modelExcluded,
+            trigger: '条目被 route_empty 临时排除（见惩罚型锁 · 条目排除）',
+            scope: '渠道 × 模型',
+            action: '排除期内不选它，到期自动恢复',
+            current: '默认 60 秒，可配 routeEmptyRetrySec',
+            params: ['routeEmptyRetrySec'],
+            source: 'channelState.js · isModelExcluded'
+        },
+        {
+            key: 'priceTooHigh',
+            label: REJECT_REASONS.priceTooHigh,
+            trigger: '每百万 token 预估价超过价格硬上限',
+            scope: '渠道 × 模型',
+            action: '不参与选路（仅在设了上限时生效）',
+            current: maxPrice > 0
+                ? `上限每百万 ${maxPrice}（货币按价格表）`
+                : '当前未设上限（maxPricePerMTokens = 0）',
+            params: ['maxPricePerMTokens'],
+            source: 'scheduler.js · priceTooHigh'
+        },
+        {
+            key: 'inFlightFull',
+            label: REJECT_REASONS.inFlightFull,
+            trigger: '该渠道在飞请求已达上限',
+            scope: '渠道',
+            action: '本轮不再往这个渠道加请求（排队或选别的渠道）',
+            current: `每渠道最多 ${maxInFlight} 个在飞（maxInFlightPerChannel）`,
+            params: ['maxInFlightPerChannel'],
+            source: 'scheduler.js · inFlightFull'
+        },
+        {
+            key: 'channelCooling',
+            label: REJECT_REASONS.channelCooling,
+            trigger: '渠道正在退避（见惩罚型锁 · 渠道退避）',
+            scope: '整条渠道',
+            action: '退避期内不选它，到期自动恢复',
+            current: '见惩罚型锁 · 渠道退避',
+            params: ['channelBackoffSec', 'slowChannelBackoffSec'],
+            source: 'scheduler.js · channelCooling'
+        }
+    ];
+}
+
+/**
+ * 规则目录主入口：一次返回两组规则 + 生成时刻。
+ * @param {object} routing 现行路由配置（config.routing，管理台保存后即为最新）
+ */
+export function buildLockRules(routing = {}) {
+    return {
+        at: Date.now(),
+        groups: [
+            {
+                key: 'penalty',
+                label: '惩罚型锁',
+                note: '有期限，到期自动解冻；「锁与冷却」列表里的行就是这些',
+                rules: buildPenaltyRules(routing)
+            },
+            {
+                key: 'gate',
+                label: '号不能用（资格门）',
+                note: '缺条件就用不了，多数要人处理或等网关恢复；标识码与换号流水一致',
+                rules: buildGateRules(routing)
+            }
+        ]
+    };
+}

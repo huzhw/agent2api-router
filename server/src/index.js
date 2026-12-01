@@ -23,6 +23,7 @@ import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
 
 /**
@@ -696,6 +697,13 @@ app.get('/api/router/locks', async () => {
     active.sort((left, right) => (left.until ?? Infinity) - (right.until ?? Infinity));
     return { at: now, locks: active };
 });
+
+/**
+ * 上锁规则目录：惩罚型锁（有期限）+ 资格门（号不能用）两组规则。
+ * 现行时长 / 阈值一律现读 config.routing（管理台保存即生效），
+ * 403 关键词集合从 failurePolicy 导入，规则文案与分类实现同源。
+ */
+app.get('/api/router/locks/rules', async () => buildLockRules(config.routing));
 
 /**
  * 按冷却时长反推触发规则（只给升级前写入的旧锁兜底；新锁都带真实原因）：

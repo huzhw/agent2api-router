@@ -216,6 +216,14 @@ export async function fetchLocks() {
 }
 
 /**
+ * 上锁规则目录：惩罚型锁 + 资格门两组规则（现行时长由后端读配置生成）。
+ * 打不开（旧后端没有该接口）时抛错，页面回落静态提示，不白屏。
+ */
+export async function fetchLockRules() {
+    return requestJson('/api/router/locks/rules');
+}
+
+/**
  * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
  * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
  */
