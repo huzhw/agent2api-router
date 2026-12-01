@@ -121,8 +121,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             const strike = channelState.noteRateLimit(picked.provider, picked.accountId);
             if (strike.escalated) {
                 const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 21600);
-                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, `429 升级锁号：窗口内第 ${strike.strikes} 次限流`);
-                logLine('proxy', `429 升级锁号：${picked.provider} ${String(picked.accountId).slice(-8)} 窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`);
+                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? 3600);
+                const reason = `429 升级锁号：窗口内第 ${strike.strikes} 次限流`;
+                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
+                // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
+                if (channelSec > 0) {
+                    channelState.backoffChannel(picked.provider, channelSec, reason);
+                }
+                logLine('proxy', `429 升级锁号：${picked.provider} ${String(picked.accountId).slice(-8)} 窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`
+                    + (channelSec > 0 ? `，渠道退避 ${Math.round(channelSec / 60)} 分钟` : '，渠道不退避'));
             }
         }
         if (decision.channelBackoffSec !== null) {

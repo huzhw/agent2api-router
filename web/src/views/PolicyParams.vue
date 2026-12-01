@@ -32,6 +32,7 @@ const GROUPS = [
             { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个号在下面窗口内撞满这么多次 429，说明上游结构性不够用，锁一段时间别再每 5 分钟撞一次；0 = 不升级', min: 0, step: 1 },
             { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: '在这个窗口内数 429 次数；默认 1 小时', min: 60, step: 60 },
             { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: '撞满升级就锁这么久；默认 6 小时', min: 60, step: 600 },
+            { key: 'rateLimitEscalateChannelBackoffSec', label: '限流升级后锁渠道多久（秒）', hint: '撞满升级时整条渠道一起退避：换同渠道其它号只是换个号撞同一堵墙；0 = 不锁渠道', min: 0, step: 600 },
             { key: 'accountCooldownMinSec', label: '最短暂停多少秒', hint: '再短的冷却也不低于这个值', min: 0, step: 1 },
             { key: 'permanentBlockSec', label: '账号永久失效后隔离多少秒', hint: '上游说「没有有效套餐 / 凭证无效 / 封禁」时隔离这么久', min: 0, step: 600 },
             { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用', min: 0, step: 60 },

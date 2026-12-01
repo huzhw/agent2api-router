@@ -125,6 +125,11 @@ export const DEFAULTS = {
         rateLimitEscalateWindowSec: 3600,
         /** 429 升级后的锁号时长（秒）：默认 6 小时 */
         rateLimitEscalateBlockSec: 21600,
+        /**
+         * 429 升级时整条渠道一起退避的时长（秒）：默认 1 小时，0 = 不退避渠道。
+         * 只有这一个号结构性不够用时，同渠道其它号下一轮还会撞同一堵墙，歇渠道省重试。
+         */
+        rateLimitEscalateChannelBackoffSec: 3600,
         /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */
         switchTrace: true,
         /** 决策快照里最多记多少个候选渠道（超出的只留计数） */
