@@ -34,10 +34,18 @@ export function createChannelState(config, persistence = null) {
     /**
      * 换号锁时长（毫秒）：每次用现读 —— 配置保存立即生效，不能在工厂函数里读死。
      * 兜底与 config.js 的 DEFAULTS 同源，别在这里另写一个魔法数（原来写死 20，与默认 180 差 9 倍）。
+     * 注意 Number(null) === 0：null / 空串按「没配」处理，只有真正的数字（含 0）才照用。
      */
     function switchLockMs() {
-        const seconds = Number(routing.switchLockSec);
-        return (Number.isFinite(seconds) ? seconds : DEFAULTS.routing.switchLockSec) * 1000;
+        const raw = routing.switchLockSec;
+        if (raw === null || raw === undefined || raw === '') {
+            return DEFAULTS.routing.switchLockSec * 1000;
+        }
+        const seconds = Number(raw);
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            return DEFAULTS.routing.switchLockSec * 1000;
+        }
+        return seconds * 1000;
     }
 
     /** 模型排除表的键（渠道 + 模型）。 */
