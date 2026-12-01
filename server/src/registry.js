@@ -128,7 +128,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             skipped: 0,
             conflicts: 0
         },
-        recentChanges: []
+        recentChanges: [],
+        /** 死成员缺席计数（跟着目录同步推进，目录 3 小时一次；内存态，重启清零最多晚几小时摘） */
+        deadMemberCounts: {},
+        /** 上次推进缺席计数时的目录版本（lastSyncAt），防止同一份目录被池组同步反复计数 */
+        deadMemberCountedAt: 0,
+        /** 已从渠道模型清单消失、正在倒计时的池成员（总览告警用） */
+        poolDeadMembers: [],
+        /** 账号缺口的连续缺席计数（连续两轮相同才自动补挂） */
+        rebindCounts: {},
+        /** 自动补挂最近一次失败（成功清空；总览告警用） */
+        rebindFailures: []
     };
 
     function numeric(value) {
@@ -1331,7 +1341,114 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             poolList = pools;
             groupPlan = plan;
             // 池成员账号挂少告警：拿完整 members 与账号表的唯一时机就在这里，算好缓存进 state
-            state.poolAccountWarnings = scanPoolAccountWarnings(pools, baseAccounts);
+            state.poolAccountWarnings = scanPoolAccountWarnings(pools);
+            // 死成员扫描：只有「成功拉到目录且明确查无」才计缺席；连续 threshold 次 → 异步自动摘除
+            //（本函数保持只读纪律，写网关的摘除动作丢给异步任务；remove 自带清掉该模型的单号组）。
+            // 计数跟着目录走而不是跟着池组同步走：目录 3 小时才变一次，池组同步 30 秒一次，
+            // 同一份目录数多次会把宽限期缩成 1 分钟，防抖就没了。
+            const deadThreshold = Math.max(1, Math.floor(Number(config.routing?.poolDeadMemberThreshold ?? 2)) || 2);
+            const catalogAt = Number(state.modelCatalog?.lastSyncAt ?? 0);
+            const catalogIsNew = catalogAt > (state.deadMemberCountedAt ?? 0);
+            const deadCounts = state.deadMemberCounts ?? {};
+            const deadNow = [];
+            if (catalogIsNew) {
+                for (const pool of pools) {
+                    for (const member of pool.members ?? []) {
+                        const key = `${pool.id}|${member.provider}|${member.model}`;
+                        if (isMemberMissingInCatalog(member.provider, member.model)) {
+                            deadCounts[key] = (deadCounts[key] ?? 0) + 1;
+                            if (deadCounts[key] >= deadThreshold && !deadSweepBusy) {
+                                deadNow.push({ poolId: pool.id, provider: member.provider, model: member.model });
+                            }
+                        } else {
+                            delete deadCounts[key];
+                        }
+                    }
+                }
+                state.deadMemberCountedAt = catalogAt;
+            }
+            // 已经不在池里的 key 一并清掉（成员被人工移出 / 池结构变了）
+            for (const key of Object.keys(deadCounts)) {
+                const sep1 = key.indexOf('|');
+                const sep2 = key.indexOf('|', sep1 + 1);
+                const poolId = key.slice(0, sep1);
+                const provider = key.slice(sep1 + 1, sep2);
+                const model = key.slice(sep2 + 1);
+                const stillThere = pools.some(pool => pool.id === poolId
+                    && (pool.members ?? []).some(member => member.provider === provider && member.model === model));
+                if (!stillThere) {
+                    delete deadCounts[key];
+                }
+            }
+            state.deadMemberCounts = deadCounts;
+            state.poolDeadMembers = pools.flatMap(pool => (pool.members ?? [])
+                .filter(member => (deadCounts[`${pool.id}|${member.provider}|${member.model}`] ?? 0) > 0)
+                .map(member => ({
+                    poolId: pool.id,
+                    provider: member.provider,
+                    model: member.model,
+                    count: deadCounts[`${pool.id}|${member.provider}|${member.model}`],
+                    threshold: deadThreshold
+                })));
+            if (deadNow.length > 0) {
+                deadSweepBusy = true;
+                void (async () => {
+                    // 串行摘：并发写同一个池组会撞 revision，updatePoolModel 自带冲突重试但没必要赌
+                    for (const item of deadNow) {
+                        try {
+                            await updatePoolModel({ ...item, action: 'remove' });
+                            pushChange(`死成员自动摘除：${item.provider}/${item.model}（连续 ${deadThreshold} 次不在模型清单，通道已清）`);
+                        } catch (error) {
+                            logLine('groups', `死成员自动摘除失败 ${item.provider}/${item.model}：${error.message}，下轮重试`);
+                        }
+                    }
+                    deadSweepBusy = false;
+                })();
+            }
+            // 账号缺口自动补挂：把成员账号清单补齐为当前合格全集（架构师拍板的红线放宽项：只改成员的
+            // 账号清单，池组 strategy / sticky 等其他字段一律不动）。缺口连续两轮相同才动手——账号状态
+            // 横跳（修好又掉）时不跟抖；补齐后缺口消失，天然收敛不再写。写网关走异步任务，本函数只读。
+            const rebindAvail = qualifiedAccountCountByProvider();
+            const rebindCounts = state.rebindCounts ?? {};
+            const rebindNow = [];
+            for (const pool of pools) {
+                for (const member of pool.members ?? []) {
+                    const provider = String(member.provider ?? '');
+                    const avail = rebindAvail.get(provider) ?? 0;
+                    const key = `${pool.id}|${provider}|${member.model}`;
+                    if (avail > (member.accounts ?? []).length) {
+                        rebindCounts[key] = (rebindCounts[key] ?? 0) + 1;
+                        if (rebindCounts[key] >= 2 && !rebindBusy) {
+                            rebindNow.push({ poolId: pool.id, provider, model: member.model });
+                        }
+                    } else {
+                        delete rebindCounts[key];
+                    }
+                }
+            }
+            state.rebindCounts = rebindCounts;
+            if (rebindNow.length > 0) {
+                rebindBusy = true;
+                void (async () => {
+                    let hadFailure = false;
+                    for (const item of rebindNow) {
+                        try {
+                            const result = await rebindPoolMemberAccounts(item);
+                            if (result.changed) {
+                                pushChange(`账号缺口自动补挂：${item.provider}/${item.model}（补 ${result.added} 个合格账号）`);
+                            }
+                        } catch (error) {
+                            hadFailure = true;
+                            state.rebindFailures = [{ ...item, error: error.message, at: Date.now() }];
+                            logLine('groups', `自动补挂失败 ${item.provider}/${item.model}：${error.message}，下轮重试`);
+                        }
+                    }
+                    if (!hadFailure) {
+                        state.rebindFailures = [];
+                    }
+                    rebindBusy = false;
+                })();
+            }
             state.pools = pools.map(pool => ({
                 id: pool.id,
                 name: pool.name,
@@ -1503,9 +1620,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 没过期），临时限流不算缺口（限流的号也在清单里），不会误报。
      * 在池组同步时机调用（手上正拿着完整 members 与账号表），结果缓存进 state。
      */
-    function scanPoolAccountWarnings(pools, accounts) {
-        const availByProvider = new Map();
-        for (const account of accounts ?? []) {
+    /** 渠道 → 持久合格账号数（启用 / 有凭证 / 不要重登 / 没过期）；账号缺口与补挂共用同一口径。 */
+    function qualifiedAccountCountByProvider() {
+        const map = new Map();
+        for (const account of state.accounts ?? []) {
             const routable = account.enabled !== false
                 && account.hasCredentials !== false
                 && account.needsRelogin !== true
@@ -1514,8 +1632,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 continue;
             }
             const key = String(account.provider ?? '');
-            availByProvider.set(key, (availByProvider.get(key) ?? 0) + 1);
+            map.set(key, (map.get(key) ?? 0) + 1);
         }
+        return map;
+    }
+
+    function scanPoolAccountWarnings(pools) {
+        const availByProvider = qualifiedAccountCountByProvider();
         const warnings = [];
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
@@ -1536,6 +1659,30 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
         }
         return warnings;
+    }
+
+    /** 死成员摘除的重入锁：摘除动作内部会重入池组同步，防止连锁触发再摘别的成员。 */
+    let deadSweepBusy = false;
+
+    /** 账号缺口补挂的重入锁：补挂内部重入池组同步，防止连锁触发。 */
+    let rebindBusy = false;
+
+    /**
+     * 池成员是否已从渠道模型清单消失：渠道整个不在目录、或模型 id 不在该渠道清单里都算。
+     * 「目录里明确停用（enabled:false）」不算——那是渠道显式动作，可能重新启用。
+     * 目录还没同步成功（providers 为空）时返回 false：数据不足不判缺失，防止误摘。
+     */
+    function isMemberMissingInCatalog(provider, model) {
+        const providers = state.modelCatalog?.providers;
+        if (!Array.isArray(providers) || providers.length === 0) {
+            return false;
+        }
+        const channel = providers.find(item => String(item.id ?? '') === String(provider));
+        if (!channel) {
+            return true;
+        }
+        return !Array.isArray(channel.models)
+            || !channel.models.some(item => String(item.id ?? '') === String(model));
     }
 
     /**
@@ -1725,6 +1872,55 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
         }
         return result;
+    }
+
+    /**
+     * 池成员补挂账号：把成员的账号清单补齐为该渠道当前的合格全集（一次写网关，无服务窗口）。
+     * 合格口径与「加模型」收号一致（启用 / 有凭证 / 不要重登 / 没过期）。红线放宽项：只改成员的
+     * 账号清单，池组的 strategy / sticky 等其他字段一律不动（2026-12-01 架构师确认）。
+     */
+    async function rebindPoolMemberAccounts({ poolId, provider, model } = {}) {
+        client.setKey(readGatewayKey(config));
+        const groups = await client.routingGroups();
+        const pools = groups.groups.filter(isPoolGroup);
+        const target = poolId
+            ? pools.find(pool => String(pool.group?.id ?? pool.id ?? '') === String(poolId))
+            : pools[0];
+        if (!target) {
+            throw new Error(`池组不存在：${poolId}`);
+        }
+        const group = JSON.parse(JSON.stringify(target.group ?? target));
+        const member = (group.members ?? []).find(item => item.provider === provider && item.model === model);
+        if (!member) {
+            throw new Error('池里没有这个模型');
+        }
+        const accounts = state.accounts
+            .filter(account => account.provider === provider
+                && account.enabled !== false
+                && account.hasCredentials !== false
+                && account.needsRelogin !== true
+                && !(account.expiresAt > 0 && account.expiresAt <= Date.now()))
+            .map(account => account.id);
+        const current = new Set(member.accounts ?? []);
+        const missing = accounts.filter(id => !current.has(id));
+        if (missing.length === 0) {
+            return { ok: true, changed: false, added: 0 };
+        }
+        member.accounts = accounts;
+        let revision = String(target.revision ?? '');
+        try {
+            await client.putGroup({ id: group.id, group, revision });
+        } catch {
+            const fresh = await client.routingGroups();
+            const freshTarget = fresh.groups.find(pool => String(pool.group?.id ?? pool.id ?? '') === group.id);
+            if (!freshTarget) {
+                throw new Error('写池组失败：组不见了');
+            }
+            await client.putGroup({ id: group.id, group, revision: String(freshTarget.revision ?? '') });
+        }
+        logLine('groups', `池成员补挂账号：${provider}/${model}（补 ${missing.length} 个，池 ${group.id}）`);
+        await syncRoutingGroups();
+        return { ok: true, changed: true, added: missing.length };
     }
 
     /**

@@ -69,13 +69,16 @@ const capabilityWarningPreview = computed(() => {
     return head;
 });
 
-/** 池成员账号挂少：账号清单加模型那刻冻结，渠道修好更多号也不会自动补挂 */
-const poolAccountWarnings = computed(() => state.value.poolAccountWarnings ?? []);
+/** 自动补挂失败：缺口本会自动补齐，只有写网关失败才在这里亮出来 */
+const rebindFailures = computed(() => state.value.rebindFailures ?? []);
 
-/** 告警预览：渠道/模型 挂 1/3 个号，最多 3 条其余归「等」 */
-const poolAccountWarningPreview = computed(() => {
-    const items = poolAccountWarnings.value;
-    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model} 挂 ${item.member}/${item.avail} 个号`).join('、');
+/** 死成员：已从渠道模型清单消失、正在倒计时的池成员 */
+const poolDeadMembers = computed(() => state.value.poolDeadMembers ?? []);
+
+/** 倒计时预览：渠道/模型 缺 1/2 次，最多 3 条其余归「等」 */
+const poolDeadMembersPreview = computed(() => {
+    const items = poolDeadMembers.value;
+    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model} 已缺 ${item.count}/${item.threshold} 次`).join('、');
     if (items.length > 3) {
         return `${head} 等`;
     }
@@ -201,9 +204,13 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                 有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
                 带工具的请求会被网关直接跳过。去「模型清单」对应渠道里补上工具调用能力就能恢复。
             </div>
-            <div v-if="poolAccountWarnings.length > 0" class="plan-notice danger">
-                有 {{ poolAccountWarnings.length }} 个池成员账号挂少了（{{ poolAccountWarningPreview }}），
-                账号清单是加模型那一刻冻结的，后来修好的账号不会自动补挂。去「模型档位」把该模型移出再重新添加即可补挂。
+            <div v-if="rebindFailures.length > 0" class="plan-notice danger">
+                自动补挂失败（{{ rebindFailures.map(item => `${item.provider}/${item.model}：${item.error}`).join('；') }}），
+                每轮账号同步会自动重试；持续失败去「模型档位」把该模型移出再重新添加。
+            </div>
+            <div v-if="poolDeadMembers.length > 0" class="plan-notice danger">
+                有 {{ poolDeadMembers.length }} 个池成员已从渠道模型清单消失（{{ poolDeadMembersPreview }}），
+                连续缺席到阈值会自动移出并清掉它的单号通道；在「模型档位」重新加回该模型即取消倒计时。
             </div>
 
             <div class="ov-body">

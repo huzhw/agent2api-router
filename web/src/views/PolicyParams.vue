@@ -80,6 +80,13 @@ const GROUPS = [
         hint: '跨渠道选路先挑谁 · 换口径不用改代码',
         fields: [],
         extra: 'priority'
+    },
+    {
+        title: '死成员自动清理',
+        hint: '渠道模型清单里消失的池成员，连续缺席达到次数就自动移出，并清掉它的单号通道',
+        fields: [
+            { key: 'poolDeadMemberThreshold', label: '连续缺席多少次自动摘除', hint: '模型清单每 3 小时同步一次，2 次 ≈ 6 小时；在「模型档位」重新加回该模型即取消倒计时', min: 1, step: 1 }
+        ]
     }
 ];
 
@@ -100,6 +107,7 @@ const config = useRoutingConfig({
         patch.costMode = routing.costMode ?? 'off';
         patch.useObservedMetrics = routing.useObservedMetrics !== false;
         patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
+        patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
         return patch;
     },
     diff(current, original) {
@@ -119,6 +127,9 @@ const config = useRoutingConfig({
             count += 1;
         }
         if ((current.channelPriorityMode ?? 'capAsc') !== (original.channelPriorityMode ?? 'capAsc')) {
+            count += 1;
+        }
+        if (Number(current.poolDeadMemberThreshold ?? 2) !== Number(original.poolDeadMemberThreshold ?? 2)) {
             count += 1;
         }
         return count;
