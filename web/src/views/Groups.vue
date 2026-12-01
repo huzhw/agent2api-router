@@ -9,9 +9,9 @@ import { fmtClock, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
- * 通道对账页（开发用，平时不用看）：
+ * 通道核对页（开发用，平时不用看）：
  * 单号组对账计划 + 失效引用。模型池成员的只读清单在 #/pools（菜单不挂），
- * 池成员增删在「模型池」页；路由规则的大白话版在「路由规则」页。
+ * 池成员增删在「模型档位」页；路由规则的大白话版在「路由规则」页。
  * 本页唯一写网关的动作是「清理多余账号通道」（弹窗确认后逐组删除）。
  * 渠道显示名 / 顺位 / 账号短 id 都走公共帮手（useChannelMeta / format）。
  */

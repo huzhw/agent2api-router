@@ -74,7 +74,7 @@ const syncRows = computed(() => ([
     { key: 'usageIntervalSec', label: '余额快照', hint: '多久重拉一次余额读数' },
     { key: 'connectionsIntervalSec', label: '连接数', hint: '多久重拉一次连接数读数' },
     { key: 'groupsIntervalSec', label: '模型池与账号通道', hint: '多久重拉一次账号通道' },
-    { key: 'modelsIntervalSec', label: '模型目录', hint: '模型清单的重拉周期' },
+    { key: 'modelsIntervalSec', label: '模型清单', hint: '模型清单的重拉周期' },
     { key: 'pluginsIntervalSec', label: '插件目录', hint: '插件清单的重拉周期' },
     { key: 'publicModelsIntervalSec', label: '对外模型', hint: '对外 models 列表的刷新周期' },
     { key: 'iconsIntervalSec', label: '渠道图标', hint: '图标缓存的重拉周期' },

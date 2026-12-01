@@ -11,7 +11,7 @@ import { verdictOf } from '../precisionVerdict.js';
 import { lookupChannelMeta, VERIFIED_AT } from '../../../shared/channelMeta.js';
 
 /**
- * 模型目录页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
+ * 模型清单页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
  * 成本列第一行输入 / 输出单价、第二行计价来源，悬停看缓存与完整明细。
  * 精度判定列：主行判「该中转给的是不是这个模型厂牌的官方原版权重」，成立就点名厂牌
  * （GLM官方（智谱）），依据是渠道转发形态（channelMeta.relay）+ 公开资料，非实测；
@@ -31,7 +31,7 @@ const catalog = ref({
 const keyword = ref('');
 // 默认只看启用的模型；要看停用的再切「仅停用」
 const filter = ref('enabled');
-// 模型归类映射（模型能力页配）：精度判定跟着归类走（架构师对模型身份的断言）
+// 模型归类映射（模型评分页配）：精度判定跟着归类走（架构师对模型身份的断言）
 const aliases = ref({});
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -75,7 +75,7 @@ async function refreshLocal() {
 }
 
 /**
- * 同步：先强制回 Agent2API 网关重拉模型目录，再重读页面。
+ * 同步：先强制回 Agent2API 网关重拉模型清单，再重读页面。
  */
 async function syncNow() {
     loading.value = true;
@@ -94,7 +94,7 @@ onMounted(() => {
     if (!lastLoadAt || Date.now() - lastLoadAt >= REFRESH_MS) {
         refreshLocal();
     }
-    // 归类映射进页读一次（模型能力页保存后回本页能看到新判定）
+    // 归类映射进页读一次（模型评分页保存后回本页能看到新判定）
     pullAliases();
     // 渠道 logo 与账号页共用同一份缓存，只拉一次
     ensureIcons();
@@ -161,7 +161,7 @@ const filteredProviders = computed(() => {
         result.push({
             ...provider,
             // 每行带权重判定（verdictOf 返回 verdictLine / basisLine / unknown / meta）：
-            // 判定口径集中在 precisionVerdict.js，模型目录与模型池两页共用
+            // 判定口径集中在 precisionVerdict.js，模型清单与模型池两页共用
             displayModels: models.map(model => {
                 const verdict = verdictOf(provider.id, model.id, aliases.value);
                 return { ...model, ...verdict };
@@ -262,7 +262,7 @@ function channelBadgeTitle(provider) {
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型目录，再重读页面" @click="syncNow">同步</button>
+                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型清单，再重读页面" @click="syncNow">同步</button>
                 </div>
             </div>
 

@@ -277,8 +277,8 @@ function limitMeta(account) {
 }
 
 /**
- * 模型列：整列统一「启用数 / 总模型数」，取该渠道模型目录的统计。
- * 与网关模型目录页同一口径（启用的模型 / 渠道全部模型），不再混账号权限数。
+ * 模型列：整列统一「启用数 / 总模型数」，取该渠道模型清单的统计。
+ * 与网关模型清单页同一口径（启用的模型 / 渠道全部模型），不再混账号权限数。
  * 目录未同步时两个都写 —，不拿 0 冒充。
  */
 function modelsText(account, group) {
@@ -299,7 +299,7 @@ function modelsTitle(account, group) {
     if (counts?.loaded && counts.total) {
         lines.push(`该渠道 ${counts.total} 个模型，启用 ${counts.enabled} 个，停用 ${counts.disabled} 个`);
     } else {
-        lines.push('模型目录尚未同步，取不到该渠道的模型数');
+        lines.push('模型清单尚未同步，取不到该渠道的模型数');
     }
     if (account.modelsKnown) {
         const usable = (account.models || []).join('\n');

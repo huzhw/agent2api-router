@@ -16,11 +16,11 @@ import {
 } from '../api.js';
 
 /**
- * 模型池页：每个模型用哪条规格。
+ * 模型档位页：每个模型用哪条规格。
  * 默认显示「最高可服务档位」（按能力算，5% 容差，和后端同口径）；
  * 够到第 N 档就等于第 1–N 档都能服务，人工指定只是把这个上限往下调。
- * 成本列与模型目录页同一套口径：按「渠道 × 模型」join 模型目录的 pricing。
- * 精度判定列与模型目录同一套口径（precisionVerdict.js）：该中转给的是不是模型厂牌原版权重，成立点名厂牌。
+ * 成本列与模型清单页同一套口径：按「渠道 × 模型」join 模型清单的 pricing。
+ * 精度判定列与模型清单同一套口径（precisionVerdict.js）：该中转给的是不是模型厂牌原版权重，成立点名厂牌。
  * 保存写数据库；加模型 / 移出会写网关模型池，然后重新核对。
  * 渠道显示名 / 顺位走共享缓存（useChannelMeta），可用账号数从共享 channels 现算。
  */
@@ -140,7 +140,7 @@ const rows = computed(() => {
 });
 
 /**
- * 精度判定悬停：判定 + 依据，口径与模型目录一致（precisionVerdict.js，渠道形态 + 公开资料，非实测）。
+ * 精度判定悬停：判定 + 依据，口径与模型清单一致（precisionVerdict.js，渠道形态 + 公开资料，非实测）。
  */
 function verdictTitle(verdict) {
     return `权重判定：${verdict.verdictLine}\n判定依据：${verdict.basisLine}（渠道形态 + 公开资料，非实测权重比对）`;
@@ -288,7 +288,7 @@ async function pullPlan() {
 }
 
 /**
- * 拉模型目录：成本列靠它 join 计价，顺带给「加模型」表单备好渠道 / 模型清单。
+ * 拉模型清单：成本列靠它 join 计价，顺带给「加模型」表单备好渠道 / 模型清单。
  * 失败保留上次数据（成本列显示「—」），不影响规格配置本身。
  */
 async function pullCatalog() {
@@ -333,7 +333,7 @@ function isAccountUsable(account) {
     return true;
 }
 
-/** 页面刷新：配置 + 对账计划 + 渠道名 + 模型目录一起重读。 */
+/** 页面刷新：配置 + 对账计划 + 渠道名 + 模型清单一起重读。 */
 async function pullAll() {
     await Promise.all([
         refresh(),
@@ -375,7 +375,7 @@ async function openAdd() {
     if (catalogProviders.value.length === 0) {
         await pullCatalog();
         if (catalogProviders.value.length === 0) {
-            actionError.value = '模型目录读不到，稍后再试';
+            actionError.value = '模型清单读不到，稍后再试';
         }
     }
 }
@@ -652,7 +652,7 @@ onMounted(() => {
                                 <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
                                 <th>上下文窗口</th>
                                 <th>最大输出 Token</th>
-                                <th title="文本=对话模型；视觉 / 思考 / 工具按模型目录声明">能力</th>
+                                <th title="文本=对话模型；视觉 / 思考 / 工具按模型清单声明">能力</th>
                                 <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                 <th>账号</th>
                                 <th></th>
@@ -668,14 +668,14 @@ onMounted(() => {
                                             class="state-badge"
                                             :title="row.catalogState === 'disabled'
                                                 ? '这个模型在渠道上已停用，调度器会跳过它，挂着的号用不上'
-                                                : '模型目录里没有这个 id，多半是渠道改了模型名、池里没跟上'"
+                                                : '模型清单里没有这个 id，多半是渠道改了模型名、池里没跟上'"
                                         >{{ catalogStateText(row.catalogState) }}</span>
                                     </div>
                                 </td>
                                 <td class="meta-cell" :title="verdictTitle(row.verdict)">
                                     <span class="meta-main" :class="{ unknown: row.verdict.unknown }">{{ row.verdict.verdictLine }}</span>
                                 </td>
-                                <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型能力不满足任何一条规格'">
+                                <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型评分不满足任何一条规格'">
                                     <div v-if="row.autoTier > 0" class="spec-default">
                                         <span class="spec-name">{{ coverageText(row.autoTier) }}</span>
                                         <span class="spec-param">{{ tiers[row.autoTier - 1]?.label }} · 上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
@@ -705,7 +705,7 @@ onMounted(() => {
                                         <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
                                     </div>
                                 </td>
-                                <td class="cost-cell" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型目录里没有这个模型（或目录还没读到）'">
+                                <td class="cost-cell" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型清单里没有这个模型（或目录还没读到）'">
                                     <template v-if="row.pricing && row.pricing.priced">
                                         <span class="cost-text">{{ priceText(row.pricing.input, row.pricing, catalogPricing) }} / {{ priceText(row.pricing.output, row.pricing, catalogPricing) }}</span>
                                         <span class="cost-source">{{ sourceLabel(row.pricing.source) }}</span>
@@ -722,7 +722,7 @@ onMounted(() => {
                                         :title="`移出失效的 ${row.model}，换成同渠道已启用的 ${row.fixTarget}`"
                                         @click="doFix(row)"
                                     >换成 {{ row.fixTarget }}</button>
-                                    <button class="btn small danger-text" :disabled="acting" title="从模型池里移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
+                                    <button class="btn small danger-text" :disabled="acting" title="从模型档位移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
                                 </td>
                             </tr>
                         </tbody>
@@ -749,13 +749,13 @@ onMounted(() => {
             </div>
         </section>
 
-        <!-- 加模型弹窗：先选渠道，再选模型，数据都来自模型目录 -->
+        <!-- 加模型弹窗：先选渠道，再选模型，数据都来自模型清单 -->
         <div v-if="showAdd" class="acct-modal-mask" @click.self="closeAdd">
             <div class="acct-modal add-modal" role="dialog" aria-label="加模型">
                 <div class="acct-modal-head">
                     <div>
                         <div class="acct-modal-title">加模型</div>
-                        <div class="acct-modal-sub">从模型目录里挑「渠道 × 模型」加入池 · 只列启用的对话模型</div>
+                        <div class="acct-modal-sub">从模型清单里挑「渠道 × 模型」加入池 · 只列启用的对话模型</div>
                     </div>
                     <button class="btn small" @click="closeAdd">关闭</button>
                 </div>
@@ -778,7 +778,7 @@ onMounted(() => {
                 <div v-if="actionError" class="plan-notice danger">{{ actionError }}</div>
 
                 <template v-if="addStep === 1">
-                    <div v-if="addProviders.length === 0" class="empty acct-empty">模型目录读不到，稍后再试</div>
+                    <div v-if="addProviders.length === 0" class="empty acct-empty">模型清单读不到，稍后再试</div>
                     <div v-else class="add-provider-grid">
                         <button
                             v-for="provider in addProviders"
@@ -819,7 +819,7 @@ onMounted(() => {
                                     <th>模型</th>
                                     <th>上下文窗口</th>
                                     <th>最大输出 Token</th>
-                                    <th title="文本=对话模型；视觉 / 思考 / 工具按模型目录声明">能力</th>
+                                    <th title="文本=对话模型；视觉 / 思考 / 工具按模型清单声明">能力</th>
                                     <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                     <th>状态</th>
                                 </tr>
@@ -845,7 +845,7 @@ onMounted(() => {
                                             <span class="cap" :class="{ on: model.supportsToolCall }">工具</span>
                                         </div>
                                     </td>
-                                    <td class="cost-cell" :title="model.pricing ? costTitle(model.pricing, catalogPricing) : '模型目录里没有定价'">
+                                    <td class="cost-cell" :title="model.pricing ? costTitle(model.pricing, catalogPricing) : '模型清单里没有定价'">
                                         <template v-if="model.pricing && model.pricing.priced">
                                             <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>
                                             <span class="cost-source">{{ sourceLabel(model.pricing.source) }}</span>

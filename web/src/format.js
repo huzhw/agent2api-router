@@ -196,7 +196,7 @@ export function fmtInt(value) {
 
 /**
  * 大数 token → 1.23M / 34.5K（两位小数，去掉尾随 0）。
- * 规格档位 / 模型池 / 路由规则三个配置页用，档位数字要看准。
+ * 规格档位 / 模型档位 / 路由规则三个配置页用，档位数字要看准。
  */
 export function fmtTokens(value) {
     const num = Number(value);
@@ -214,7 +214,7 @@ export function fmtTokens(value) {
 
 /**
  * 大数 token → 1M / 35K（取整粗显示）。
- * 只有模型目录页用：目录是浏览用清单，整数更好扫读，不要求精确。
+ * 只有模型清单页用：目录是浏览用清单，整数更好扫读，不要求精确。
  */
 export function fmtTokensCoarse(value) {
     if (!value) {
@@ -269,7 +269,7 @@ export function fmtTokenExact(value) {
 
 /**
  * 账号短 id：与单号组后缀同一口径（-account- 后哈希前 8 位）。
- * 渠道对账 / 模型池成员 / 实时状态三个页共用。
+ * 通道核对 / 模型池成员 / 实时状态三个页共用。
  */
 export function accountShort(accountId) {
     const text = String(accountId ?? '');

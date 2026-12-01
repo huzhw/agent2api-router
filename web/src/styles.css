@@ -250,6 +250,66 @@ body {
     box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
 }
 
+/* ── 设置页二级导航：配置与参考类页面的第二套菜单栏（照网关设置页形态）── */
+.settings-shell {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+}
+
+.settings-side {
+    flex: 0 0 168px;
+    position: sticky;
+    top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 10px 8px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+}
+
+.settings-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #475569;
+    font-size: 12.5px;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    transition: background 0.15s, color 0.15s;
+}
+
+.settings-btn:hover {
+    background: rgba(99, 102, 241, 0.1);
+    color: #1e293b;
+}
+
+.settings-btn.active {
+    background: linear-gradient(90deg, #4f46e5, #4338ca);
+    color: #fff;
+}
+
+.settings-btn .nav-icon {
+    opacity: 0.75;
+}
+
+.settings-btn.active .nav-icon {
+    opacity: 1;
+}
+
+.settings-body {
+    flex: 1;
+    min-width: 0;
+}
+
 .status-pill.bad {
     border-color: #f3c6c6;
     background: #fff8f8;

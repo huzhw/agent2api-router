@@ -9,7 +9,7 @@ import { ensureChannelMeta, providerLabel, providerRank } from '../composables/u
 
 /**
  * 路由规则页（大白话）：讲清「渠道顺位 → 实测分 → 官方直转 → 选号 → 定规格」的顺序。
- * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「通道对账」页。
+ * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「通道核对」页。
  * 渠道显示名 / 顺位与 token 格式化走公共帮手（useChannelMeta / format）。
  */
 const REFRESH_MS = 60 * 1000;
@@ -150,17 +150,17 @@ const modelRows = computed(() => {
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读本后台的规则数据" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池和模型能力" @click="syncNow">同步</button>
+                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池和模型评分" @click="syncNow">同步</button>
                 </div>
             </div>
 
             <div class="plan-steps">
                 <div class="plan-step" title="选路排序从主到次：
-① 渠道顺位：看「模型排序」页「渠道顺位」列——该渠道能提供的最强模型的能力分，从小到大排的名次（0 起）；小能力模型所在渠道先试，强的留兜底；同档并列；
-② 实测健康分：看「模型排序」页「实测分」列，近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
-③ 官方直转：看「模型目录」页「精度判定」列，点名厂牌 = 1，无法确认 = 0；官方渠道上「未收录该模型」的仍算 1；
-④ 换号档：看「模型排序」页「换号档」列（活跃号直连 0 > 首次激活 1 > 换号 2，组内平局防反复换号）；
-⑤ 进行中平局：看「模型排序」页「进行中 / 最久没服务」列，再平按渠道名。
+① 渠道顺位：看「模型名次」页「渠道顺位」列——该渠道能提供的最强模型的能力分，从小到大排的名次（0 起）；小能力模型所在渠道先试，强的留兜底；同档并列；
+② 实测健康分：看「模型名次」页「实测分」列，近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
+③ 官方直转：看「模型清单」页「精度判定」列，点名厂牌 = 1，无法确认 = 0；官方渠道上「未收录该模型」的仍算 1；
+④ 换号档：看「模型名次」页「换号档」列（活跃号直连 0 > 首次激活 1 > 换号 2，组内平局防反复换号）；
+⑤ 进行中平局：看「模型名次」页「进行中 / 最久没服务」列，再平按渠道名。
 口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（能力强的先上）。
 先踢掉的：并发满（每渠道 {{ routing.maxInFlightPerChannel ?? '—' }} 个）、正在换号、失败冷却中的渠道。">
                     <span class="plan-step-num">1</span>
@@ -176,7 +176,7 @@ const modelRows = computed(() => {
 换号两段式：拿锁 → 换 → 再锁 {{ routing.switchLockSec ?? '—' }} 秒（首次激活同样上锁）；
 同渠道失败不换号，换渠道重试（429 → 号冷却 {{ routing.accountCooldownSec ?? 1200 }} 秒；5xx → 渠道退避 10 秒）。
 上游慢（超过 {{ routing.slowFirstByteSec ?? 60 }} 秒没首块 / 完整响应）→ 渠道退避 {{ routing.slowChannelBackoffSec ?? 120 }} 秒 + 号冷却 {{ routing.slowAccountCooldownSec ?? 600 }} 秒，换渠道重试；已开始输出的流不中断。
-每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号明细」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「通道对账」；「模型排序」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。">
+每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号明细」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「通道核对」；「模型名次」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。">
                     <span class="plan-step-num">2</span>
                     <div>
                         <b>再选账号</b>
@@ -192,10 +192,10 @@ const modelRows = computed(() => {
                     </div>
                 </div>
                 <div class="plan-step" title="渠道内挑模型：
-① 能力分：看「模型能力」页「生效分」列，高者优先；
-② 官方直转：看「模型目录」页「精度判定」列，点名厂牌优先；
-③ 同分挑规格最省的：看「模型池」页「最高可服务规格（按能力）」，再比上下文、输出；
-④ 全平按「模型排序」页「网关顺位」列。
+① 能力分：看「模型评分」页「生效分」列，高者优先；
+② 官方直转：看「模型清单」页「精度判定」列，点名厂牌优先；
+③ 同分挑规格最省的：看「模型档位」页「最高可服务规格（按能力）」，再比上下文、输出；
+④ 全平按「模型名次」页「网关顺位」列。
 没配能力分的归「其他」组按最小够用兜底。-1017 结尾的和普通版是两个条目，各算各的。">
                     <span class="plan-step-num">4</span>
                     <div>
@@ -302,7 +302,7 @@ const modelRows = computed(() => {
                                             class="state-badge"
                                             :title="row.catalogState === 'disabled'
                                                 ? '这个模型在渠道上已停用，调度时会被跳过'
-                                                : '模型目录里没有这个 id，池里的成员名可能已经过期'"
+                                                : '模型清单里没有这个 id，池里的成员名可能已经过期'"
                                         >{{ row.catalogState === 'disabled' ? '已停用' : '目录无此模型' }}</span>
                                     </div>
                                 </td>
@@ -333,7 +333,7 @@ const modelRows = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">跨渠道取用顺序：渠道顺位 → 实测分 → 官方直转 → 换号档 → 进行中平局 → 选账号</span>
-                <span class="footer-note">只读说明页 · 能力分去「模型能力」页改，其他数字去「运行参数」页</span>
+                <span class="footer-note">只读说明页 · 能力分去「模型评分」页改，其他数字去「运行参数」页</span>
             </div>
         </section>
     </div>

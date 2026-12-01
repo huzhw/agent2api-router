@@ -8,14 +8,14 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
 import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
 
 /**
- * 模型能力配置页：给池成员模型定「能力分」，调度器能力层按生效分挑模型。
+ * 模型评分配置页：给池成员模型定「能力分」，调度器能力层按生效分挑模型。
  * 主表 = 模型家族行（池成员按归类映射 / 知识库条目归家族，-max 等变体并入各自家族），按生效分排序；
  * 每行可展开，成员（渠道 × 模型）逐条列出就地归类：来源三种——已配（精确渠道条）/ 通配（*|模型条，管所有渠道）/
  * 默认（没配映射，知识库认得出就并入家族行，认不出按归一 id 独立成行）；「改归属」就地下拉，勾「应用到全部渠道」写成通配条
  * （命中顺序：精确条 > 通配条 > 内置猜法）；独立行（行键不是知识库条目键）行名直接显示行键，防与家族行重名；
  * 冗余条 = 删掉也不改变任何成员归属的映射，标灰、右上「清理冗余」弹窗确认后清；
  * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形；
- * 死成员（目录无此模型 / 已停用）行内直接「删」——直写网关池组并重读计划；活成员不动（增删走「模型池」页）。
+ * 死成员（目录无此模型 / 已停用）行内直接「删」——直写网关池组并重读计划；活成员不动（增删走「模型档位」页）。
  * 归类映射（modelAliases）= 架构师断言，优先于知识库默认识别；
  * 双轨：权威参考分 = 知识库采集的官方基准分（只读，采不到如实显示「无」）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
@@ -662,7 +662,7 @@ onMounted(() => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方直转渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「模型排序」页
+                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方直转渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「模型名次」页
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
@@ -692,7 +692,7 @@ onMounted(() => {
 
             <div v-if="filteredRows.length === 0" class="empty acct-empty">还没有读到模型池，点右上角「刷新」试试</div>
 
-            <!-- 家族卡片版式（照模型目录页）：一个模型家族一张染色卡，成员常显，不搞展开箭头 -->
+            <!-- 家族卡片版式（照模型清单页）：一个模型家族一张染色卡，成员常显，不搞展开箭头 -->
             <div v-else class="acct-scroll">
                 <section
                     v-for="row in filteredRows"
@@ -737,7 +737,7 @@ onMounted(() => {
                                     <span v-else class="muted-text">未设置</span>
                                 </button>
                             </span>
-                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型排序」页">
+                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型名次」页">
                                 <span class="cap-score-label">生效分</span>
                                 <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
                                 <span v-else class="muted-text">其他组</span>
