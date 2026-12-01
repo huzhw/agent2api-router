@@ -47,7 +47,7 @@ const NAV_GROUPS = [
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
-            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '65 个号的余额 / 到期 / 状态（只读）' },
+            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
             { id: 'models', label: '模型目录', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
         ]
     },

@@ -1,8 +1,10 @@
 /**
- * 网关只读客户端（第一层）。
+ * 网关客户端：读接口 + 受限写。
  *
- * 只调用 GET 接口：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）。
- * 红线：不写 agent2api.db、不改网关配置、不保存任何账号凭证。
+ * 读：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）。
+ * 写：只有 putGroup 一个口子 —— 单号组建 / 改 / 删，以及池组成员名单的加 / 移出；
+ * 池组的其他字段由调用方原样带回，不做任何改动。
+ * 红线：不写 agent2api.db、不保存任何账号凭证。
  */
 export function createGatewayClient(config) {
     const baseUrl = String(config.gateway.baseUrl ?? '').replace(/\/+$/, '');
@@ -162,8 +164,9 @@ export function createGatewayClient(config) {
             };
         },
         /**
-         * 写路由组（PUT /api/routing/groups）：建组用 newRevision，改组用该组自己的 revision。
-         * 只允许写 a2a-acct-*（调用方保证），池组一律不碰。
+         * 写路由组（PUT /api/routing/groups）：建组用 newRevision，改组用该组自己的 revision，
+         * 删组用 group: null + 该组 revision。
+         * 只用于 a2a-acct-* 单号组与池组成员名单（调用方保证）：池组只改 members，别的字段原样带回。
          */
         async putGroup(payload) {
             const response = await fetch(`${baseUrl}/api/routing/groups`, {
