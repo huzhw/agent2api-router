@@ -5,7 +5,7 @@ import { fmtClock, fmtTokens } from '../format.js';
 
 /**
  * 换号规则页（大白话只读）：一次请求的完整旅程，竖向流程轴从上往下走——
- * ① 定需求 → ② 渠道候选（内含 9 道门）→ ③ 挑模型与排序 → ④ 定号与换号（本页主角）→ ⑤ 失败与重试。
+ * ① 定需求 → ② 渠道候选（8 关 + 10 道门）→ ③ 挑模型与排序 → ④ 定号与换号（本页主角）→ ⑤ 失败与重试。
  * 每环三件套：环名 + 干什么 + 出口（彩色标签写清「过了去哪、挂了去哪」）。
  * 数字全部实时读路由配置；配置没配的键按代码里的默认值显示（与 scheduler / proxy 同一口径）。
  * 规则本体在 server/src 的 scheduler.js（选路排序）/ channelState.js（换号锁与冷却）/ proxy.js（失败分级与重试）。
@@ -103,7 +103,7 @@ const overflowLine = computed(() => {
 const stageTitles = computed(() => {
     const e = eff.value;
     const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出：客户端传的 max_tokens / max_completion_tokens，不传按 ${fmtTokens(e.defaultMaxTokens)} 兜底；\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出需求顺次找第一条「上下文够 && 输出够」的规格（可能是 t2–t6，不一定是最小档）；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
-    const stage2 = `渠道候选 7 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 有号可用：该「渠道×模型」下至少 1 个账号过 9 道门；\n④ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑤ 没在换号：换号互斥；\n⑥ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑦ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
+    const stage2 = `渠道候选 8 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 30 分钟 / 其它 60 秒），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 道门；\n⑤ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
     const stage3 = `渠道内先挑「代表模型」：能力分高 → 官方直转 → 归档最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 网关顺位。\n再跨渠道排主次：能力分高 → 官方直转 → 渠道顺位（第几个池；当前只有一个池，这一键恒为 0）→ 粘性档（直连 > 激活 > 换号）→ 在飞最少 → 最久没服务 → 渠道名。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
     const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这单直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${e.lock} 秒；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 在飞清零）→ 换 → 再锁 ${e.lock} 秒。\n挑号：从轮换游标位置起挑下一个过门卫的号，挑之前再核 8 道门卫（单号组不重核），全不中整单重选。`;
     const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；\n401 / 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n400 等 / 单号组缺失 → 该号短冷却 60 秒（固定）；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
                     <div class="plan-sw-card" :title="stageTitles.stage2">
                         <div class="plan-sw-head">
                             <div>
-                                <div class="plan-sw-title">渠道候选：7 关全过才有票</div>
+                                <div class="plan-sw-title">渠道候选：8 关全过才有票</div>
                                 <div class="plan-sw-sub">前 3 关淘汰单个模型条目 · 后 4 关淘汰整条渠道</div>
                             </div>
                         </div>
@@ -297,37 +297,43 @@ onBeforeUnmount(() => {
                                 </tr>
                                 <tr>
                                     <td>3</td>
-                                    <td>有号可用</td>
-                                    <td>该「渠道×模型」下至少 1 个账号过 9 道门（拆开看在下面）</td>
-                                    <td>淘汰该模型条目；条目全灭 → 渠道没票</td>
+                                    <td>条目没被排除</td>
+                                    <td>不在「route_empty 后临时排除」期（能力未声明 30 分钟，其它原因 60 秒）；每百万 token 价没超上限</td>
+                                    <td>淘汰该模型条目（同渠道其它模型照常）</td>
                                 </tr>
                                 <tr>
                                     <td>4</td>
+                                    <td>有号可用</td>
+                                    <td>该「渠道×模型」下至少 1 个账号过 10 道门（拆开看在下面）</td>
+                                    <td>淘汰该模型条目；条目全灭 → 渠道没票</td>
+                                </tr>
+                                <tr>
+                                    <td>5</td>
                                     <td>并发没满</td>
                                     <td>渠道在飞 &lt; {{ eff.maxInFlight }}（跨池跨模型合计）</td>
                                     <td>整渠道出局</td>
                                 </tr>
                                 <tr>
-                                    <td>5</td>
+                                    <td>6</td>
                                     <td>没在换号</td>
                                     <td>渠道此刻没有换号在进行（换号互斥）</td>
                                     <td>整渠道出局</td>
                                 </tr>
                                 <tr>
-                                    <td>6</td>
+                                    <td>7</td>
                                     <td>渠道没冷却</td>
                                     <td>5xx / 连不上上游 / 返回非 JSON 的退避（{{ eff.backoff }} 秒）已到期</td>
                                     <td>整渠道出局</td>
                                 </tr>
                                 <tr>
-                                    <td>7</td>
+                                    <td>8</td>
                                     <td>粘性放行</td>
                                     <td>三选一：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且换号锁空闲</td>
                                     <td>整渠道出局（活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号）</td>
                                 </tr>
                             </tbody>
                         </table>
-                        <div class="plan-sw-cap">第 3 关拆开看：账号上岗前过 9 道门（8 道门卫 + 单号组就绪）· 一道不过该号就被过滤掉，条目里还有别的号就继续</div>
+                        <div class="plan-sw-cap">第 4 关拆开看：账号上岗前过 10 道门（9 道门卫 + 单号组就绪）· 一道不过该号就被过滤掉，条目里还有别的号就继续</div>
                         <div class="plan-sw-more">
                         <table class="plan-table plan-switch-table">
                             <colgroup>
@@ -384,7 +390,12 @@ onBeforeUnmount(() => {
                                     <td>网关 listLimited / 余额低于阈值（停用、重登、过期在前面的门已拦）</td>
                                 </tr>
                                 <tr>
-                                    <td>⑨ 单号组就绪</td>
+                                    <td>⑨ 工具特性</td>
+                                    <td>带工具的请求：这个号没被标「不支持工具调用」</td>
+                                    <td>上游报过「仅支持单轮 / 不支持工具」，只挡带工具的请求，整号照常用</td>
+                                </tr>
+                                <tr>
+                                    <td>⑩ 单号组就绪</td>
                                     <td>「渠道×模型×账号」的组在网关侧已建好</td>
                                     <td>组还没对账出来（快照超 10 分钟则放行，转发时 60 秒短冷却兜底）</td>
                                 </tr>
@@ -555,6 +566,7 @@ onBeforeUnmount(() => {
                             <span class="plan-sw-exit-label">出口</span>
                             <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
                             <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
+                            <span class="sw-chip muted">不可重试 → 上游状态码原样回客户端</span>
                             <span class="sw-chip danger">全失败 → 502</span>
                             <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
                         </div>
@@ -583,20 +595,44 @@ onBeforeUnmount(() => {
                                 <tr class="row-acct">
                                     <td>429（限流 / 额度不足）</td>
                                     <td>该号</td>
-                                    <td class="num">{{ eff.acctCd }} 秒</td>
-                                    <td>只该号，同渠道其他号照常</td>
+                                    <td class="num">优先按上游给的恢复时间；没给就 {{ eff.acctCd }} 秒 ±20% 抖动</td>
+                                    <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁</td>
                                 </tr>
                                 <tr class="row-acct">
-                                    <td>401 / 403（被拒）</td>
+                                    <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
+                                    <td>该号</td>
+                                    <td class="num">隔离 24 小时</td>
+                                    <td>只该号；需要人工去处理账号本身</td>
+                                </tr>
+                                <tr class="row-acct">
+                                    <td>403 特性限制（仅支持单轮 / 不支持工具）</td>
+                                    <td>不歇号，只打标记</td>
+                                    <td class="num">标记 1 小时</td>
+                                    <td>带工具的请求跳过这个号，不带工具的照常用</td>
+                                </tr>
+                                <tr class="row-acct">
+                                    <td>401 / 其他 403（被拒）</td>
                                     <td>该号</td>
                                     <td class="num">{{ eff.hardCd }} 秒</td>
                                     <td>只该号，同渠道其他号照常</td>
                                 </tr>
-                                <tr class="row-acct">
-                                    <td>400 等其他 4xx</td>
-                                    <td>该号</td>
-                                    <td class="num">60 秒（固定）</td>
-                                    <td>只该号，本单重新选路（可能同渠道换号）</td>
+                                <tr class="row-none">
+                                    <td>400 / 404（请求本身有问题）</td>
+                                    <td>—</td>
+                                    <td class="num">—</td>
+                                    <td>不重试不冷却，把上游状态码原样回给客户端</td>
+                                </tr>
+                                <tr class="row-chan">
+                                    <td>route_empty 且能力未声明</td>
+                                    <td>该「渠道 × 模型」条目</td>
+                                    <td class="num">30 分钟</td>
+                                    <td>不重试；换渠道也一样，得先去补模型的能力声明</td>
+                                </tr>
+                                <tr class="row-chan">
+                                    <td>route_empty 其它原因</td>
+                                    <td>该「渠道 × 模型」条目</td>
+                                    <td class="num">60 秒</td>
+                                    <td>只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
                                 </tr>
                                 <tr class="row-acct">
                                     <td>单号组还没对账出来</td>
@@ -657,8 +693,12 @@ onBeforeUnmount(() => {
                             </thead>
                             <tbody>
                                 <tr>
+                                    <td>只重试这些</td>
+                                    <td>429 / 5xx / 连不上 / 超时 / 慢首字；400、401、403、能力未声明一律不重试，直接把上游状态码回给客户端</td>
+                                </tr>
+                                <tr>
                                     <td>同渠道失败</td>
-                                    <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401·403 / 400：只歇该号，本单重新选路时原渠道仍可能入选并换号</td>
+                                    <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 / 403：只歇该号，本单重新选路时原渠道仍可能入选并换号</td>
                                 </tr>
                                 <tr>
                                     <td>上游慢</td>
@@ -666,7 +706,11 @@ onBeforeUnmount(() => {
                                 </tr>
                                 <tr>
                                     <td>并发被抢</td>
-                                    <td>选好渠道去抢并发名额，没抢到重新选路，不计入重试次数</td>
+                                    <td>选好渠道去抢并发名额，没抢到等 20 毫秒重新选路，不计入重试次数；连续 50 次抢不到回 429</td>
+                                </tr>
+                                <tr>
+                                    <td>重试预算</td>
+                                    <td>60 秒窗口内重试数不超过总请求数的 20%，超了直接回 429 并带 Retry-After，避免上游抖动时把负载放大</td>
                                 </tr>
                                 <tr>
                                     <td>重试上限</td>
@@ -674,7 +718,7 @@ onBeforeUnmount(() => {
                                 </tr>
                                 <tr>
                                     <td>没渠道可接</td>
-                                    <td>{{ overflowLine }}</td>
+                                    <td>{{ overflowLine }}；排队时按先来后到，渠道一空出来立刻唤醒队首，排队人数超过上限直接 429</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -684,7 +728,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">完整顺序：定需求 → 渠道候选 7 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
+                <span class="footer-note">完整顺序：定需求 → 渠道候选 8 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
                 <span class="footer-note">只读说明页 · 数字去「运行参数」页改，改完点刷新即见</span>
             </div>
         </section>
