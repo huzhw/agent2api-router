@@ -1330,6 +1330,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             });
             poolList = pools;
             groupPlan = plan;
+            // 池成员账号挂少告警：拿完整 members 与账号表的唯一时机就在这里，算好缓存进 state
+            state.poolAccountWarnings = scanPoolAccountWarnings(pools, baseAccounts);
             state.pools = pools.map(pool => ({
                 id: pool.id,
                 name: pool.name,
@@ -1492,6 +1494,48 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
         }
         return list;
+    }
+
+    /**
+     * 池成员账号挂少扫描：账号清单在「加模型那一刻」按渠道合格账号冻结，之后账号
+     * 修好了不会自动补挂。把「挂号数 < 渠道合格账号数」的成员列出来，总览提示去
+     * 模型档位移出重加补挂。合格口径与 add 收号一致（启用 / 有凭证 / 不要重登 /
+     * 没过期），临时限流不算缺口（限流的号也在清单里），不会误报。
+     * 在池组同步时机调用（手上正拿着完整 members 与账号表），结果缓存进 state。
+     */
+    function scanPoolAccountWarnings(pools, accounts) {
+        const availByProvider = new Map();
+        for (const account of accounts ?? []) {
+            const routable = account.enabled !== false
+                && account.hasCredentials !== false
+                && account.needsRelogin !== true
+                && !(account.expiresAt > 0 && account.expiresAt <= Date.now());
+            if (!routable) {
+                continue;
+            }
+            const key = String(account.provider ?? '');
+            availByProvider.set(key, (availByProvider.get(key) ?? 0) + 1);
+        }
+        const warnings = [];
+        for (const pool of pools ?? []) {
+            for (const member of pool.members ?? []) {
+                const provider = String(member.provider ?? '');
+                const avail = availByProvider.get(provider) ?? 0;
+                const memberAccounts = new Set(member.accounts ?? []);
+                if (avail > memberAccounts.size) {
+                    warnings.push({
+                        provider,
+                        model: String(member.model ?? ''),
+                        member: memberAccounts.size,
+                        avail
+                    });
+                }
+                if (warnings.length >= 200) {
+                    return warnings;
+                }
+            }
+        }
+        return warnings;
     }
 
     /**

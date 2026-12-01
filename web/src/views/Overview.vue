@@ -69,6 +69,19 @@ const capabilityWarningPreview = computed(() => {
     return head;
 });
 
+/** 池成员账号挂少：账号清单加模型那刻冻结，渠道修好更多号也不会自动补挂 */
+const poolAccountWarnings = computed(() => state.value.poolAccountWarnings ?? []);
+
+/** 告警预览：渠道/模型 挂 1/3 个号，最多 3 条其余归「等」 */
+const poolAccountWarningPreview = computed(() => {
+    const items = poolAccountWarnings.value;
+    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model} 挂 ${item.member}/${item.avail} 个号`).join('、');
+    if (items.length > 3) {
+        return `${head} 等`;
+    }
+    return head;
+});
+
 const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -186,7 +199,11 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
             <div v-if="capabilityWarnings.length > 0" class="plan-notice danger">
                 有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
-                带工具的请求会被网关直接跳过。去「模型目录」对应渠道里补上工具调用能力就能恢复。
+                带工具的请求会被网关直接跳过。去「模型清单」对应渠道里补上工具调用能力就能恢复。
+            </div>
+            <div v-if="poolAccountWarnings.length > 0" class="plan-notice danger">
+                有 {{ poolAccountWarnings.length }} 个池成员账号挂少了（{{ poolAccountWarningPreview }}），
+                账号清单是加模型那一刻冻结的，后来修好的账号不会自动补挂。去「模型档位」把该模型移出再重新添加即可补挂。
             </div>
 
             <div class="ov-body">

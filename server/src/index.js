@@ -210,6 +210,8 @@ app.get('/api/router/state', async () => ({
     models: registry.state.modelCatalog.counts,
     /** 能力位未声明的模型：网关会把它们当「不支持工具调用」跳过，页面提示去补声明 */
     capabilityWarnings: registry.capabilityWarnings(),
+    /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
+    poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
@@ -571,6 +573,8 @@ app.get('/api/router/status', async () => ({
     persistence: { ...persistence.info(), restoredAtBoot: restoredState.restored },
     /** 能力位未声明的模型：网关会把它们当「不支持」跳过，需要去模型管理里补声明 */
     capabilityWarnings: registry.capabilityWarnings(),
+    /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
+    poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
     queueDepth: waitQueue.depth(),
     metrics: metrics.info(),
     routing: config.routing,
