@@ -57,6 +57,9 @@ Router 对网关只写三类：`a2a-acct-*` 单账号通道（建 / 改 / 清多
 ### 启动引导（`server/config.json`，gitignore）
 
 - `listen`：监听地址与端口（默认 127.0.0.1:18796）
+- `auth`：对外鉴权（默认关）。`enabled: true` 且 `token` 非空时，`/v1/*` 全部接口与
+  `/api/router/*` 的写接口要求 `Authorization: Bearer <token>`；`/healthz`、静态页面与
+  GET 读接口放行。token 留空视为未启用（配置笔误不锁死本机访问）
 - `gateway.baseUrl`：Agent2API 网关地址（默认 http://127.0.0.1:18795）
 - `gateway.apiKeyFile`：凭据文件（默认 `~/.dsh/.credentials.yaml`）
 - `db`：MySQL 连接（host / port / user / password / database），默认与日报管家同库 `daily_panel`

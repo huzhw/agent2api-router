@@ -16,6 +16,10 @@
         "apiKeyEnv": "AGENT2API_API_KEY",
         "dbFile": "~/.agent2api/agent2api.db"
     },
+    "auth": {
+        "enabled": false,
+        "token": ""
+    },
     "redis": {
         "enabled": true,
         "host": "127.0.0.1",
