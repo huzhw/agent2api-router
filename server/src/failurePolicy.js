@@ -243,6 +243,16 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
+    // 402（余额 / 积分耗尽）：与 429 同法——上游给了恢复时间就按它冷却，没给走兜底值。
+    // 不冷却的话对账间隙内 Router 会反复选中空号白费重试（dumate points_exceeded 实测带 reset_at）。
+    if (status === 402) {
+        return decision({
+            kind: 'quota',
+            retryable: true,
+            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
+        });
+    }
+
     if (status === 401) {
         return decision({
             kind: 'auth',

@@ -336,3 +336,39 @@ test('档位需求：小规格成员在低档需求下重新进候选', () => {
     assert.ok(picked, '低档需求下不该没有候选');
     assert.equal(picked.tier?.id, 't1');
 });
+
+/**
+ * 换号原因回归（2026-12-01）：
+ * 条目下所有号都被门卫挡住时，原来直接 continue，门卫原因没记进 activeGateBlocks，
+ * 换号事件只能回落成 notInEntry（「旧号不在本轮服务范围内」），审计看到的不是真因。
+ */
+test('换号原因：条目下所有号都卡门卫时，仍记录真实门卫原因', () => {
+    // 渠道 a 两个条目：m1 只挂 acc1（活跃号），m2 挂 acc2。
+    // acc1 冷却 → m1 的号全被挡（旧代码在这里 continue，门卫原因丢了）；
+    // 渠道靠 m2 还能换号，换号原因应从 activeGateBlocks 拿到 localCooldown，而不是 notInEntry。
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc2')],
+        // 关掉激活锁：否则 activate 后 switchLockSec 窗口内不允许换号，测不到换号原因
+        routing: { switchLockSec: 0 }
+    });
+    channelState.activate('a', 'acc1');
+    channelState.cooldownAccount('a', 'acc1', 600);
+
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a');
+    assert.equal(picked?.score, 2, '活跃号不可用应走换号档');
+    assert.equal(picked?.switchInfo?.reason, 'localCooldown', `换号原因应是 localCooldown，实际：${picked?.switchInfo?.reason}`);
+});
+
+test('上下文估算：tools 定义与 tool_calls 参数计入上下文', () => {
+    const { scheduler } = setup({ members: [memberOf('a', 'm1', 'acc1')] });
+    const plain = scheduler.estimateContextTokens({ messages: [{ role: 'user', content: 'hi' }] });
+    const withTools = scheduler.estimateContextTokens({
+        messages: [
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', tool_calls: [{ id: 'c1', function: { name: 'search', arguments: '{"q":"' + 'x'.repeat(3000) + '"}' } }] }
+        ],
+        tools: [{ type: 'function', function: { name: 'search', parameters: { type: 'object' } } }]
+    });
+    assert.ok(withTools > plain * 10, `带工具的估算应显著变大：plain=${plain} withTools=${withTools}`);
+});

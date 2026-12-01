@@ -34,7 +34,8 @@ export const REJECT_REASONS = {
     modelExcluded: '条目被临时排除（组内无可用成员 / 能力不匹配）',
     noUsableAccount: '条目下没有过门卫的账号',
     noCapability: '成员缺能力信息',
-    noEntry: '没有可服务条目'
+    noEntry: '没有可服务条目',
+    priceTooHigh: '预估价超过每百万上限'
 };
 
 /** 事件类：这次换号是被什么触发的。 */

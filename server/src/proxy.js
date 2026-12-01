@@ -14,10 +14,44 @@ const PUBLIC_MAX_INPUT_TOKENS = 1000000;
 const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
 
 /**
+ * 网关对「acct-* 单号组 id 找不到」回 404 model_not_found（不回落全局路由）。
+ * 这不是客户端错，是 router 侧单号组缺失：按「冷却该号 + 换渠道重试」处理。
+ */
+export function isMissingGroupResponse(status, bodyText, externalModel) {
+    if (status !== 404 || !String(externalModel ?? '').startsWith('acct-')) {
+        return false;
+    }
+    return parseErrorBody(bodyText)?.code === 'model_not_found';
+}
+
+/**
  * 选路空转上限：连续这么多次「选到了但占不到位 / 换不了号」就回 429。
  * 每次空转都 await 让出事件循环，这里再兜一层，保证不可能出现打死进程的死循环。
  */
 const MAX_SELECT_SPINS = 50;
+
+/**
+ * 对外模型能力位：按池成员目录自算，与调度器同口径。
+ * - 工具调用取并集：调度器逐条目判 needsTools，任一启用成员支持 = 整组可用；
+ * - 图片取交集：调度器不按它路由，对外保守口径（广告位声明了就该都能接）；
+ * - 成员目录一个都查不到（目录没同步完 / 名单对不上）时回落网关池组条目，不瞎报。
+ * 导出给测试用；handler 里的逻辑就是调它。
+ *
+ * @param {Array} memberEntries 池成员在模型目录里的条目（可能为空）
+ * @param {object} gatewayEntry 网关下发的池组条目（回落用）
+ */
+export function publicModelCapabilities(memberEntries, gatewayEntry) {
+    const list = Array.isArray(memberEntries) ? memberEntries.filter(Boolean) : [];
+    const catalogReady = list.length > 0;
+    const some = (key) => list.some(entry => entry?.[key] === true);
+    const images = catalogReady
+        ? list.every(entry => entry?.supportsImages === true)
+        : gatewayEntry?.supports_images === true;
+    const toolCall = catalogReady
+        ? some('supportsToolCall')
+        : gatewayEntry?.supports_tool_call === true;
+    return { images, toolCall };
+}
 
 /**
  * 对外 OpenAI 兼容接口（阶段 2）：
@@ -157,9 +191,31 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
 
     /**
      * 对外模型清单:只下发一个统一代理模型(2026-11-30 起)。
-     * 规格取所有池条目的最大值,能力位取交集 —— 与调度器「先按档位筛成员」同一口径。
+     * 规格取所有池条目的最大值 —— 与调度器「先按档位筛成员」同一口径。
      * source_model 只给面板按网关原组补成员清单用,不参与选路。
+     * 能力位按成员目录自算（见 publicModelCapabilities），不照抄网关池组条目。
      */
+    function memberCatalogEntryOf(provider, model) {
+        const providers = registry.state.modelCatalog?.providers;
+        if (!Array.isArray(providers) || providers.length === 0) {
+            return null;
+        }
+        const providerId = String(provider ?? '').toLowerCase();
+        const modelKey = String(model ?? '').toLowerCase();
+        for (const item of providers) {
+            if (String(item?.id ?? '').toLowerCase() !== providerId) {
+                continue;
+            }
+            for (const entry of item.models ?? []) {
+                if (String(entry?.id ?? '').toLowerCase() === modelKey) {
+                    return entry;
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
     app.get('/v1/models', async () => {
         const list = (Array.isArray(registry.state.publicModels) ? registry.state.publicModels : [])
             .filter(entry => entry && entry.id);
@@ -167,8 +223,20 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             return { object: 'list', data: [] };
         }
         const every = (key) => list.every(entry => entry?.[key] === true);
-        const images = every('supports_images');
         const baseName = String(list[0].name || '').replace(/^1M/, '').trim();
+
+        // 成员能力自算：把池组成员逐个按「渠道 × 模型」查目录。
+        // 一个成员都查不到 = 目录没同步完 / 名单对不上 → 回落旧口径。
+        const memberEntries = [];
+        for (const pool of registry.getPools() ?? []) {
+            for (const member of pool.members ?? []) {
+                const entry = memberCatalogEntryOf(member.provider, member.model);
+                if (entry) {
+                    memberEntries.push(entry);
+                }
+            }
+        }
+        const { images, toolCall } = publicModelCapabilities(memberEntries, list[0]);
         return {
             object: 'list',
             data: [{
@@ -185,7 +253,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 max_output_tokens: PUBLIC_MAX_OUTPUT_TOKENS,
                 supports_images: images,
                 supports_reasoning: every('supports_reasoning'),
-                supports_tool_call: every('supports_tool_call'),
+                supports_tool_call: toolCall,
                 supports_video: every('supports_video'),
                 input_modalities: ['text', ...(images ? ['image'] : [])]
             }]
@@ -202,12 +270,31 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let lastError = null;
         // 上一轮尝试的现场：用来判「这次换号是不是上一轮失败带出来的」
         let prev = null;
-        // 空转计数：选到了却占不到位、或换号拿不到锁，连续这么多次就放弃
+        // 空转计数：只数「换号锁没拿到」这一种（换号要求在飞清零，等清零只能短自旋），
+        // 占不到位一律回队列排队，不再原地自旋把刚被唤醒的排队者饿死
         let spins = 0;
+        // 是否被队列唤醒过：唤醒的那一次要放行到选路，不能再被队首门挡回去（否则互等）
+        let wokeOnce = false;
 
         // 本次请求进统计窗口（重试预算的分母）
         retryBudget.record(false);
         while (true) {
+            // 队列里还有人等：新来的请求先排队（不插队），轮到自己再选路。
+            // 被唤醒过的请求放行一次去选路（它就是队首出来的那个），否则形成互等。
+            if (!wokeOnce && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
+                if (Date.now() >= deadline) {
+                    return reply.code(429).send(noChannelError(poolModel));
+                }
+                try {
+                    await waitQueue.wait({
+                        timeoutMs: Math.max(1, deadline - Date.now()),
+                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                    });
+                    wokeOnce = true;
+                } catch (error) {
+                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                }
+            }
             const picked = scheduler.select({
                 pools: registry.getPools(),
                 accounts: registry.state.accounts,
@@ -223,6 +310,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         timeoutMs: Math.max(1, deadline - Date.now()),
                         maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
                     });
+                    wokeOnce = true;
                 } catch (error) {
                     return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
                 }
@@ -242,17 +330,28 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 channelState.completeSwitch(picked.provider, picked.accountId);
             }
             if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
-                spins += 1;
-                if (spins > MAX_SELECT_SPINS) {
+                // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
+                // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
+                if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
                     return reply.code(429).send(noChannelError(poolModel));
                 }
-                await sleep(20);
+                try {
+                    await waitQueue.wait({
+                        timeoutMs: Math.max(1, deadline - Date.now()),
+                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                    });
+                    wokeOnce = true;
+                } catch (error) {
+                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                }
                 continue;
             }
             try {
                 if (picked.score === 1) {
                     channelState.activate(picked.provider, picked.accountId);
                 }
+                // 位子已占到：排队身份用完，重试时按新请求重新排队（不插队）
+                wokeOnce = false;
                 // 换号事件：拿到号就判这次是不是换了号（锁没拿到的不算，换号没发生）
                 const event = buildSwitchEvent({ picked, prev, attempt, requestId, poolModel });
                 if (event) {
@@ -427,8 +526,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }));
         const poolModel = String(body?.model ?? '');
         const external = externalModelId(picked.provider, picked.model, picked.accountId);
-        if (!external) {
-            // 组还没对账出来：短冷却该号，换渠道试
+        if (!external || !registry.hasAcctGroup(picked.provider, picked.model, picked.accountId)) {
+            // 组还没对账出来 / 网关侧快照里没有这个组：短冷却该号，换渠道试。
+            // 不核就发会被网关按 404 model_not_found 拒（组 id 找不到不回落全局路由）。
             channelState.cooldownAccount(picked.provider, picked.accountId, 60);
             record({ status: 0, error: '单号组缺失' });
             return { handled: false, error: '单号组缺失（还没对账）' };
@@ -468,16 +568,18 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         /**
          * 读响应体阶段的失败（非 JSON / 流读失败 / 流为空）：统一按连接层处理。
          * 超时中断与普通连接失败分开：前者还要冷却当前号，后者只退避渠道。
+         * status 一律记 0：走到这里说明响应头已是 2xx、是读体阶段才失败的，
+         * 照抄 2xx 会让请求流水把这类失败当成功（页面按状态码判成功）。
          */
-        function bodyFailure(reason, status = 0) {
+        function bodyFailure(reason) {
             let kind = 'network';
             if (slowHit) {
                 kind = 'timeout';
             }
-            const decision = classifyFailure({ kind, status, routing });
+            const decision = classifyFailure({ kind, status: 0, routing });
             applyFailureDecision(picked, decision);
-            record({ status, error: reason, failKind: decision.kind });
-            return { handled: false, error: reason, status, decision, bodyText: '' };
+            record({ status: 0, error: reason, failKind: decision.kind });
+            return { handled: false, error: reason, status: 0, decision, bodyText: '' };
         }
 
         let response;
@@ -520,6 +622,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             reply.raw.off('close', onClose);
             const text = await response.text().catch(() => '');
             const status = response.status;
+            // 网关对「组 id 找不到」回 404 model_not_found，不回落全局路由：
+            // 这不是客户端错，是单号组缺失（对账间隙被删 / 快照过期没拦住）——
+            // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
+            if (isMissingGroupResponse(status, text, external)) {
+                channelState.cooldownAccount(picked.provider, picked.accountId, 60);
+                record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
+                registry.syncRoutingGroups().catch(() => {});
+                return {
+                    handled: false,
+                    error: '单号组在网关侧缺失（404 model_not_found）',
+                    status,
+                    decision: { kind: 'noGroup', retryable: true, accountCooldownSec: null, channelBackoffSec: null, featureBlock: null, featureBlockSec: 0, modelExcludeSec: null, capabilityUnknown: false, passthrough: false },
+                    bodyText: ''
+                };
+            }
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
             const decision = classifyFailure({ status, bodyText: text, routing });
             applyFailureDecision(picked, decision);
@@ -547,12 +664,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     record({ status: 0, error: '客户端断开' });
                     return { handled: true };
                 }
-                return bodyFailure('上游返回非 JSON', response.status);
+                // 慢超时中断时 fetch 的 json() 会以解析失败收场：按 timeout 分类，
+                // 文案也点明超时，别误导成「上游回了坏数据」
+                return bodyFailure(slowHit ? `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）` : '上游返回非 JSON');
             }
             clearSlowTimer();
             reply.raw.off('close', onClose);
             if (!json) {
-                return bodyFailure('上游返回非 JSON', response.status);
+                return bodyFailure('上游返回非 JSON');
             }
             const usage = json.usage ?? null;
             record({
@@ -579,12 +698,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 record({ status: 0, error: '客户端断开' });
                 return { handled: true };
             }
-            return bodyFailure(`上游流读取失败：${error.message}`, response.status);
+            return bodyFailure(`上游流读取失败：${error.message}`);
         }
         clearSlowTimer();
         if (!firstChunk || firstChunk.done) {
             reply.raw.off('close', onClose);
-            return bodyFailure('上游流为空', response.status);
+            return bodyFailure('上游流为空');
         }
         reply.hijack();
         const raw = reply.raw;
@@ -649,14 +768,18 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         } finally {
             reply.raw.off('close', onClose);
         }
+        // 流式中断（上游断流 / 客户端提前断开）不算成功：状态记 0，请求流水按失败统计；
+        // 正常走完的流才记上游 2xx。ok 显式标一次，页面以后可直接按它判。
+        const interrupted = Boolean(streamError) || clientGone;
         record({
             started: startedAt,
-            status: response.status,
+            status: interrupted ? 0 : response.status,
             firstResponseMs: firstAt ? firstAt - startedAt : null,
             promptTokens: usage?.prompt_tokens ?? null,
             completionTokens: usage?.completion_tokens ?? null,
             totalTokens: usage?.total_tokens ?? null,
             stream: true,
+            ok: !interrupted,
             error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
         });
         return { handled: true };

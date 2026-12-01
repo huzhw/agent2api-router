@@ -67,6 +67,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
 
     /**
      * 估算本轮上下文 token：消息文本按 estimateCharsPerToken 折算（默认 1.5，宁多勿少）。
+     * tools 定义与 assistant.tool_calls 参数也是真发给上游的内容（工具重、消息短的会话
+     * 靠消息文本会明显低估），按「每个数组元素 ≈ 一条消息」粗算进来。
      */
     function estimateContextTokens(body) {
         const messages = Array.isArray(body?.messages) ? body.messages : [];
@@ -81,6 +83,17 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         chars += part.text.length;
                     }
                 }
+            }
+            const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+            for (const call of toolCalls) {
+                // 累加长度而不是拼字符串：+= 字符串会把 chars 变成字符串，除法出 NaN
+                chars += String(JSON.stringify(call?.function?.arguments ?? call?.function ?? call ?? '')).length;
+            }
+            chars += 8;
+        }
+        if (Array.isArray(body?.tools)) {
+            for (const tool of body.tools) {
+                chars += String(JSON.stringify(tool?.function ?? tool ?? '')).length;
             }
             chars += 8;
         }
@@ -292,14 +305,22 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         blockedAccounts.push({ accountId, reason: 'notRoutable' });
                         continue;
                     }
-                    if (!registry.hasAcctGroup(member.provider, member.model, accountId)) {
+                    if (registry.hasAcctGroup(member.provider, member.model, accountId)) {
+                        usableAccounts.push(accountId);
+                    } else {
                         blockedAccounts.push({ accountId, reason: 'noGroup' });
-                        continue;
                     }
-                    usableAccounts.push(accountId);
                 }
                 if (usableAccounts.length === 0) {
                     rejectMember(member.provider, member.model, 'noUsableAccount', '该条目下没有过门卫的账号', blockedAccounts);
+                    // 全部号被门卫挡住的条目也要记门卫原因：换号审计要写「为什么换」，
+                    // 只在命中可用条目时记会把冷却 / 停用这类真因丢成 notInEntry
+                    if (activeAccount && !activeGateBlocks.has(member.provider)) {
+                        const hit = blockedAccounts.find(block => block.accountId === activeAccount);
+                        if (hit) {
+                            activeGateBlocks.set(member.provider, hit.reason);
+                        }
+                    }
                     continue;
                 }
                 // 旧号卡在门卫上 → 记原因（换号审计要写「为什么换」）

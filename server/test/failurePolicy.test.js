@@ -46,6 +46,24 @@ test('429 没给恢复时间：走兜底值并在 ±20% 内抖动', () => {
     assert.ok(decision.accountCooldownSec <= 360, `冷却 ${decision.accountCooldownSec}`);
 });
 
+test('402 余额耗尽：按上游 reset_at 冷却该号，可换渠道重试', () => {
+    const at = Date.now() + 180000;
+    const decision = classifyFailure({
+        status: 402,
+        bodyText: JSON.stringify({ error: { code: 'dumate_quota_exhausted', message: '积分耗尽', reset_at: at } }),
+        routing
+    });
+    assert.equal(decision.kind, 'quota');
+    assert.equal(decision.retryable, true);
+    assert.ok(Math.abs(decision.accountCooldownSec - 180) <= 2, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('402 没给恢复时间：走兜底值冷却，不留空窗让坏号反复被选中', () => {
+    const decision = classifyFailure({ status: 402, bodyText: '{}', routing });
+    assert.equal(decision.kind, 'quota');
+    assert.ok(decision.accountCooldownSec >= 240, `冷却 ${decision.accountCooldownSec}`);
+});
+
 test('抖动只放大在配置值上，且有下限', () => {
     const value = withJitter(100, 20);
     assert.ok(value >= 80 && value <= 120);
