@@ -24,6 +24,19 @@ const ROUTER_CLIENT_PREFIX = 'acct-';
 /** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
 const POLL_LIMIT = 1000;
 
+/**
+ * 客户端原因的失败状态（不记渠道健康分）：
+ * - 0：没拿到终态（客户端断开 / 流式中断的兜底记录）；
+ * - 408：网关判定「客户端在响应完成前断开连接」；
+ * - 400 / 404 / 413 / 422：客户端参数错（失败策略对这类同样不冷却、不重试）。
+ * 渠道侧失败（401 / 402 / 403 / 429 / 5xx / 超时）照常计入。
+ * 导出给测试用：这是「该不该算渠道的锅」的单一判定，别在别处再抄一份。
+ */
+export function isClientFaultStatus(status) {
+    const code = Number(status) || 0;
+    return code === 0 || code === 408 || code === 400 || code === 404 || code === 413 || code === 422;
+}
+
 export function createChannelMetrics(config) {
     const routing = config.routing ?? {};
     const halfLifeMs = Math.max(60, Number(routing.observedHalfLifeSec ?? 600)) * 1000;
@@ -96,10 +109,15 @@ export function createChannelMetrics(config) {
         if (!provider || !model) {
             return;
         }
+        const status = Number(row.status) || 0;
+        // 客户端原因的行整行跳过：不进成功率、不进首字延迟、不占样本数。
+        // 样本被顶上去却没更新成功率，比中性分更歪（宁可当没这条样本）。
+        if (isClientFaultStatus(status)) {
+            return;
+        }
         const at = Number(row.ts) || 0;
         const entry = entryOf(provider, model);
         const alpha = alphaOf(at - entry.lastAt);
-        const status = Number(row.status) || 0;
 
         const ttft = Number(row.first_response_ms);
         if (Number.isFinite(ttft) && ttft > 0) {
@@ -343,5 +361,5 @@ export function createChannelMetrics(config) {
         };
     }
 
-    return { start, stop, scoreOf, outputP95Of, snapshot, info };
+    return { start, stop, scoreOf, outputP95Of, snapshot, info, ingestForTest: ingest };
 }
