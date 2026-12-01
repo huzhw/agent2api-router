@@ -298,15 +298,16 @@ function channelOrderText(value) {
     return String(value);
 }
 
-/** 先试顺序悬停：这个名次怎么来的、这一档的能力上限是多少。 */
+/** 先试顺序悬停：这个名次怎么来的、这一档的最小规格是多少。 */
 function channelOrderTitle(row) {
-    const ceiling = row.channelCeiling;
-    let strength = '该渠道的模型都没配能力分（其他组），排在最后';
-    if (ceiling !== null && ceiling !== undefined) {
-        // 展示该档最强模型的基础能力分
-        strength = `这一档的能力上限 ${ceiling} 分（模型强弱，不含中转站扣分）`;
+    const minContext = row.channelMinContext;
+    const minOutput = row.channelMinOutput;
+    let strength = '该渠道没有带规格的启用模型，排在最后';
+    if (minContext !== null && minContext !== undefined) {
+        // 展示该渠道最小规格成员的上下文与输出上限
+        strength = `该渠道最小规格成员：上下文 ${fmtTokens(minContext)}、输出 ${fmtTokens(minOutput)}`;
     }
-    return `先试顺序 ${channelOrderText(row.channelOrder)}：${strength}。并列时再按实测分、官方直转分先后。`;
+    return `先试顺序 ${channelOrderText(row.channelOrder)}：${strength}。并列时再按生效分、实测分、官方直转分先后。`;
 }
 </script>
 

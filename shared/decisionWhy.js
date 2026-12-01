@@ -1,9 +1,9 @@
 /**
  * 决策弹窗「为啥选它 / 输在哪」解释器（服务端与前端共用）。
  *
- * 口径锚死 server/src/channelOrder.js 的 compareChannelCandidates（capAsc 新口径）：
- * ① 渠道顺位升序 ② 实测分降序 ③ 官方直转降序 ④〔成本 prefer〕⑤ 粘性档
- * ⑥ 在飞 ⑦ 最久没服务 ⑧〔成本 tiebreak〕⑨ 渠道名。
+ * 口径锚死 server/src/channelOrder.js 的 compareChannelCandidates（capAsc 默认口径）：
+ * ① 先试顺序升序（1 起，渠道内最小启用模型的上下文/输出规格档）② 生效分降序 ③ 实测分降序
+ * ④ 官方直转降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
  * 服务端改排序时两边同步改；快照缺字段时解释降级为「—」，不编造。
  */
 
@@ -73,13 +73,20 @@ function explainPicked(picked, all, labelOf) {
 
 /** 落选行：输在哪一把钥匙（从第一把往后找第一个比不过的点）。 */
 function explainLoser(item, picked, labelOf) {
-    // ① 渠道顺位：档位比选中行大 → 「没轮到比」
+    // ① 先试顺序（渠道内最小模型规格档）：顺位比选中行大 → 「没轮到比」
     if (item.tier !== null && item.tier !== undefined &&
         picked.tier !== null && picked.tier !== undefined &&
         item.tier > picked.tier) {
-        return `顺位 ${item.tier}，没轮到比（选中行顺位 ${picked.tier} 更靠前）`;
+        return `先试顺序 ${item.tier}，没轮到比（选中行先试顺序 ${picked.tier} 更靠前）`;
     }
-    // ② 实测分
+    // ② 生效分：同规格批里模型评分更低
+    const itemCap = item.capScore ?? -1;
+    const pickedCap = picked.capScore ?? -1;
+    if (itemCap < pickedCap) {
+        const mine = item.capScore === null || item.capScore === undefined ? '其他组' : String(item.capScore);
+        return `同档生效分更低：${mine} < ${labelOf(picked)} ${picked.capScore}`;
+    }
+    // ③ 实测分
     if (item.observed !== null && item.observed !== undefined &&
         picked.observed !== null && picked.observed !== undefined &&
         Number(item.observed) < Number(picked.observed)) {
@@ -87,15 +94,15 @@ function explainLoser(item, picked, labelOf) {
         const its = picked.observed === 50 ? '50（中性）' : String(picked.observed);
         return `同档实测分更低：${mine} < ${labelOf(picked)} ${its}`;
     }
-    // ③ 官方性
+    // ④ 官方性
     if ((item.official ?? 0) < (picked.official ?? 0)) {
         return '同档但不是官方直转（选中行是官方）';
     }
-    // ⑤ 粘性档
+    // ⑥ 粘性档
     if (Number.isFinite(item.sticky) && Number.isFinite(picked.sticky) && item.sticky > picked.sticky) {
         return `换号档靠后：${stickyText(item.sticky)} 比选中行 ${stickyText(picked.sticky)} 更费`;
     }
-    // ⑥ 在飞
+    // ⑦ 在飞
     if (Number.isFinite(item.inFlight) && Number.isFinite(picked.inFlight) && item.inFlight > picked.inFlight) {
         return `在飞 ${item.inFlight} 比选中行 ${picked.inFlight} 多`;
     }

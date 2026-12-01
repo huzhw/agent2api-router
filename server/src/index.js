@@ -308,14 +308,13 @@ app.get('/api/router/ranking', async () => {
         ? routing.modelAliases
         : {};
     const pools = registry.getPools();
-    // 渠道顺位：该渠道在「能力档位」里的名次（0 起，小能力模型所在渠道在前）
+    const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
+    // 先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
     const channelOrders = computeChannelOrders(
         pools,
-        capability,
-        aliases,
         (provider, model) => registry.isModelEnabled(provider, model) !== false
     );
-    // 池下标：老口径（capDesc）里渠道顺位就是它，只在能力分等全平后才比
+    // 池下标：老口径（capDesc）里只在生效分等全平后才比
     const providerOrder = new Map();
     pools.forEach((pool, index) => {
         for (const member of pool.members ?? []) {
@@ -329,6 +328,7 @@ app.get('/api/router/ranking', async () => {
     for (const pool of pools) {
         for (const member of pool.members ?? []) {
             const order = providerOrder.get(member.provider);
+            const orderInfo = channelOrders.get(member.provider);
             memberByKey.set(`${member.provider}\u0000${member.model}`, member);
             rows.push({
                 poolId: pool.id,
@@ -344,21 +344,25 @@ app.get('/api/router/ranking', async () => {
                 contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
                 outputTokens: Number(member.capabilities?.maxOutputTokens) || 0,
                 gatewayOrder: Number(member.gatewayOrder) || 0,
-                channelOrder: channelOrders.get(member.provider)?.tier ?? null,
-                channelCeiling: channelOrders.get(member.provider)?.ceilingBase ?? null,
+                channelOrder: orderInfo?.tier ?? null,
+                channelMinTier: orderInfo?.minTier ?? null,
+                channelMinContext: orderInfo?.minContext ?? null,
+                channelMinOutput: orderInfo?.minOutput ?? null,
                 poolOrder: Number.isInteger(order) ? order : null,
                 enabled: registry.isModelEnabled(member.provider, member.model),
                 accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0
             });
         }
     }
-    // 排序：渠道顺位升序 → 能力分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
-    // 渠道顺位在前 = 小能力模型所在渠道先试（跨渠道第一键，与调度器同一算法）
+    // 排序：capAsc 为先试顺序升序 → 生效分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
+    // capDesc 跳过先试顺序，直接从生效分降序起排（与调度器同一口径）
     rows.sort((left, right) => {
-        const leftTier = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
-        const rightTier = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
-        if (leftTier !== rightTier) {
-            return leftTier - rightTier;
+        if (priorityMode !== 'capDesc') {
+            const leftTier = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
+            const rightTier = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
+            if (leftTier !== rightTier) {
+                return leftTier - rightTier;
+            }
         }
         const leftCap = left.capScore ?? -1;
         const rightCap = right.capScore ?? -1;
@@ -425,7 +429,9 @@ app.get('/api/router/ranking', async () => {
             pricePerMillion: row.pricePerMillion,
             tier: row.channelOrder,
             channelOrder: row.channelOrder,
-            channelCeiling: row.channelCeiling,
+            channelMinTier: row.channelMinTier,
+            channelMinContext: row.channelMinContext,
+            channelMinOutput: row.channelMinOutput,
             poolOrder: row.poolOrder,
             sticky,
             inFlight: state.inFlight,
@@ -433,9 +439,9 @@ app.get('/api/router/ranking', async () => {
             activeAccountId: state.activeAccountId
         });
     }
-    // 跨渠道排序：与调度器共用同一个比较器（渠道顺位 → 实测分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
+    // 跨渠道排序：与调度器共用同一个比较器（先试顺序 → 生效分 → 实测分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
     const compareCtx = {
-        mode: String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc',
+        mode: priorityMode,
         costMode: 'off',
         useObserved: routing.useObservedMetrics !== false
     };

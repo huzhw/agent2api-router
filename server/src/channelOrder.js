@@ -4,7 +4,7 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 /**
  * 打分与排序键口径（服务端唯一实现）。
  *
- * 调度器（scheduler.js）与「模型排序」页（index.js 的 /api/router/ranking）都从这里取，
+ * 调度器（scheduler.js）与「调度排序」页（index.js 的 /api/router/ranking）都从这里取，
  * 两边共用同一套函数与同一份池数据，避免页面口径与真实选路对不上。
  */
 
@@ -14,7 +14,7 @@ import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
  */
 export const RELAY_PENALTY = 5;
 
-/** 允许的渠道优先顺序：capAsc = 小能力模型的渠道先上（新口径）；capDesc = 能力强的先上（老口径，可一键回退）。 */
+/** 允许的渠道优先顺序：capAsc = 渠道内最小模型上下文/输出规格小的先试；capDesc = 不按规格分批、直接按生效分降序（老口径，可一键回退）。 */
 export const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
 
 /**
@@ -98,90 +98,111 @@ export function observedRankOf(metrics, routing, provider, model) {
 }
 
 /**
- * 渠道顺位（跨渠道选路第一键，capAsc 口径）。
+ * 先试顺序（跨渠道选路第一键，capAsc 口径）。
  *
- * 口径：把池里每个渠道按「它能提供的最强模型」的基础能力分从小到大排名，
- * 同能力分并列同一顺位号；一个模型能力分都没配的渠道（其他组）排在最后。
- * 用基础分而不是生效分：渠道形态（官方直转 / 中转站）的取舍留给「官方直转」那一键去分，
- * 这里只回答"模型有多强"——弱模型所在渠道先试，强的留兜底。
+ * 口径：每个渠道取「池内启用成员里规格最小的模型」的规格档（maxTier，1 起），
+ * 全站去重后从小到大编名次（1 起）：小上下文 / 小输出的渠道先试，能扛大规格的渠道留兜底。
+ * 只看规格（上下文 / 输出），不看模型评分——模型好不好用交给后面的键（生效分 / 实测分 / 官方直转）。
  *
- * 停用模型不算渠道的能力上限（目录里关了就不该指望它兜底）。
+ * 没有任何带规格成员的渠道排最后（tier = 档数 + 1，minTier = null）。
+ * 停用模型不参与取最小（目录里关了就不算这个渠道的家底）。
  *
  * @param {Array} pools 池组列表（调度器与排名接口喂同一份输入，算出来的顺位一致）
- * @param {Object} capability modelCapability 配置
- * @param {Object} aliases modelAliases 归类映射
  * @param {Function} isEnabled 判断某渠道某模型是否启用（目录状态）
- * @returns {Map<string, {tier: number, ceilingBase: number|null}>} 渠道 → 顺位号与能力上限
+ * @returns {Map<string, {tier: number, minTier: number|null, minContext: number|null, minOutput: number|null}>}
  */
-export function computeChannelOrders(pools, capability, aliases, isEnabled = null) {
+export function computeChannelOrders(pools, isEnabled = null) {
     const providers = new Set();
-    const ceiling = new Map();
+    /** provider -> { minTier, minContext, minOutput } */
+    const smallest = new Map();
     for (const pool of pools ?? []) {
         for (const member of pool.members ?? []) {
             providers.add(member.provider);
             if (isEnabled && !isEnabled(member.provider, member.model)) {
-                // 目录停用的模型不参与能力上限，只标记渠道存在
+                // 目录停用的模型不参与取最小，只标记渠道存在
                 continue;
             }
-            const base = baseCapabilityScoreOf(member.provider, member.model, capability, aliases);
-            if (base === null) {
-                // 其他组（没配能力分）不参与能力上限，只标记渠道存在
+            const maxTier = Number(member.maxTier) || 0;
+            if (maxTier <= 0) {
+                // 没有规格信息的条目不参与取最小
                 continue;
             }
-            const current = ceiling.get(member.provider);
-            if (current === undefined || base > current) {
-                ceiling.set(member.provider, base);
+            const ctx = Number(member.capabilities?.maxInputTokens) || 0;
+            const out = Number(member.capabilities?.maxOutputTokens) || 0;
+            const current = smallest.get(member.provider);
+            let isSmaller = false;
+            if (!current) {
+                // 该渠道首条带规格的启用模型
+                isSmaller = true;
+            } else if (maxTier < current.minTier) {
+                // 规格档更小
+                isSmaller = true;
+            } else if (maxTier === current.minTier && ctx < current.minContext) {
+                // 同规格档按上下文更小记录展示值
+                isSmaller = true;
+            } else if (maxTier === current.minTier && ctx === current.minContext && out < current.minOutput) {
+                // 同规格档同上下文按输出更小记录展示值
+                isSmaller = true;
+            }
+            if (isSmaller) {
+                smallest.set(member.provider, { minTier: maxTier, minContext: ctx, minOutput: out });
             }
         }
     }
-    // 能力上限去重后升序编号：同一个能力上限的渠道共用一个顺位号
-    const levels = [...new Set(ceiling.values())].sort((left, right) => left - right);
-    const tierByLevel = new Map(levels.map((level, index) => [level, index]));
-    const otherTier = levels.length;
+    // 规格档去重后升序编号（1 起）：最小规格档相同的渠道共用一个先试顺序号
+    const levels = [...new Set([...smallest.values()].map(item => item.minTier))].sort((left, right) => left - right);
+    const tierByLevel = new Map(levels.map((level, index) => [level, index + 1]));
+    const lastTier = levels.length + 1;
     const orders = new Map();
     for (const provider of providers) {
-        const level = ceiling.get(provider);
-        if (level === undefined) {
-            orders.set(provider, { tier: otherTier, ceilingBase: null });
+        const picked = smallest.get(provider);
+        if (!picked) {
+            // 无规格信息的渠道排在最后
+            orders.set(provider, { tier: lastTier, minTier: null, minContext: null, minOutput: null });
             continue;
         }
-        orders.set(provider, { tier: tierByLevel.get(level), ceilingBase: level });
+        orders.set(provider, {
+            tier: tierByLevel.get(picked.minTier),
+            minTier: picked.minTier,
+            minContext: picked.minContext,
+            minOutput: picked.minOutput
+        });
     }
     return orders;
 }
 
 
 /**
- * 跨渠道候选比较：调度器选路与「模型排序」页冠军表共用同一个比较器，防两边口径分叉。
+ * 跨渠道候选比较：调度器选路与「调度排序」页冠军表共用同一个比较器，防两边口径分叉。
  *
- * 候选字段：provider / tier（渠道顺位）/ capScore（生效分）/ observedRank（实测分算式后的值）
+ * 候选字段：provider / tier（先试顺序，1 起）/ capScore（生效分）/ observedRank（实测分算式后的值）
  *          / official（0|1）/ cost（本单预估成本，可空）/ poolOrder（池下标）
  *          / sticky / inFlight / lastServedAt
  *
- * capAsc（新口径）：① 渠道顺位升序（小能力模型所在渠道先上）② 实测分降序 ③ 官方直转降序
- *                ④〔成本 prefer〕⑤ 粘性档 ⑥ 在飞 ⑦ 最久没服务 ⑧〔成本 tiebreak〕⑨ 渠道名
+ * capAsc（默认）：① 先试顺序升序（渠道内最小模型上下文/输出规格档小的先试）② 生效分降序
+ *                ③ 实测分降序 ④ 官方直转降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  * capDesc（老口径）：① 生效分降序 ② 实测分降序 ③ 官方直转降序 ④〔成本 prefer〕⑤ 池下标
- *                ⑥ 粘性档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
+ *                ⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  */
 export function compareChannelCandidates(left, right, ctx = {}) {
     const mode = ctx.mode === 'capDesc' ? 'capDesc' : 'capAsc';
     const costMode = ctx.costMode ?? 'off';
     const useObserved = ctx.useObserved !== false;
 
-    if (mode === 'capDesc') {
-        // 老口径第一键：能力分（生效分）高的先上
-        const leftCap = left.capScore ?? -1;
-        const rightCap = right.capScore ?? -1;
-        if (leftCap !== rightCap) {
-            return rightCap - leftCap;
-        }
-    } else {
-        // 新口径第一键：渠道顺位小的先上（弱模型所在渠道先试）
+    if (mode !== 'capDesc') {
+        // 默认口径第一键：先试顺序小的先上（渠道内最小模型的上下文/输出规格档小的先试）
         const leftTier = left.tier ?? Number.MAX_SAFE_INTEGER;
         const rightTier = right.tier ?? Number.MAX_SAFE_INTEGER;
         if (leftTier !== rightTier) {
             return leftTier - rightTier;
         }
+    }
+
+    // 同批内（或老口径首位）：生效分高的先上（避免低分模型在同规格批里压过高分模型）
+    const leftCap = left.capScore ?? -1;
+    const rightCap = right.capScore ?? -1;
+    if (leftCap !== rightCap) {
+        return rightCap - leftCap;
     }
 
     if (useObserved && left.observedRank !== right.observedRank) {

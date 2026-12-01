@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScheduler } from '../src/scheduler.js';
 import { createChannelState } from '../src/channelState.js';
+import { computeChannelOrders } from '../src/channelOrder.js';
 
 /**
  * 选路测试：用假 registry + 真 channelState，只验本轮新加的过滤与排序键
@@ -155,27 +156,64 @@ test('实测分开关：关掉后同档并列，按渠道名兜底', () => {
     assert.equal(picked?.provider, 'a', '全平后按渠道名兜底，选 a');
 });
 
-test('渠道顺位：小能力模型所在渠道先试（capAsc 默认口径）', () => {
+test('先试顺序：渠道内最小模型的上下文/输出规格小的先试（capAsc 默认口径，编号从 1 起）', () => {
     const { scheduler, pools, accounts } = setup({
-        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
-        routing: { modelCapability: { m1: 50, m2: 90 } }
+        members: [
+            memberOf('a', 'm1', 'acc1', { maxTier: 1, capabilities: { maxInputTokens: 300000, maxOutputTokens: 32000, supportsToolCall: true } }),
+            memberOf('b', 'm2', 'acc2', { maxTier: 6, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 384000, supportsToolCall: true } })
+        ],
+        routing: { modelCapability: { m1: 72, m2: 90 } }
     });
-    // a 只有弱模型 m1（50 分），b 有强模型 m2（90 分）：小能力的 a 先试，强的 b 兜底
+    // a 规格小（t1 300K/32K，顺位 1），b 规格大（t6 1M/384K，顺位 2）：即使 b 评分更高，小规格的 a 仍先试
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'a', '小能力渠道先试');
+    assert.equal(picked?.provider, 'a', '小规格渠道先试');
     assert.equal(picked?.model, 'm1');
+    assert.equal(picked?.trace?.candidates?.[0]?.tier, 1, '先试顺序从 1 开始，不写 0');
+    assert.equal(picked?.trace?.candidates?.[1]?.tier, 2);
 });
 
-test('渠道优先顺序：capDesc 退回老口径，能力强的先选', () => {
+test('先试顺序：渠道有多个模型时按渠道内最小启用模型定序', () => {
     const { scheduler, pools, accounts } = setup({
-        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
+        members: [
+            memberOf('a', 'small', 'acc1', { maxTier: 4, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 131072, supportsToolCall: true } }),
+            memberOf('a', 'big', 'acc1', { maxTier: 6, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 384000, supportsToolCall: true } }),
+            memberOf('b', 'giant', 'acc2', { maxTier: 6, capabilities: { maxInputTokens: 1048576, maxOutputTokens: 1048576, supportsToolCall: true } })
+        ],
+        routing: { modelCapability: { small: 63.4, big: 77, giant: 45 } }
+    });
+    // a 渠道内最小模型是 t4（顺位 1），b 最小模型是 t6（顺位 2）→ a 排在 b 前面
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a', '按渠道内最小模型规格排，a 在前');
+    assert.equal(picked?.trace?.candidates?.[0]?.tier, 1);
+    assert.equal(picked?.trace?.candidates?.[1]?.tier, 2);
+});
+
+test('渠道优先顺序：capDesc 退回老口径，不按规格分批直接按生效分高的先选', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'm1', 'acc1', { maxTier: 1, capabilities: { maxInputTokens: 300000, maxOutputTokens: 32000, supportsToolCall: true } }),
+            memberOf('b', 'm2', 'acc2', { maxTier: 6, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 384000, supportsToolCall: true } })
+        ],
         routing: { modelCapability: { m1: 50, m2: 90 }, channelPriorityMode: 'capDesc' }
     });
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'b', '老口径下能力强的先选');
+    assert.equal(picked?.provider, 'b', '老口径下生效分高的先选');
 });
 
-test('渠道顺位：同档并列时实测分高的先试', () => {
+test('先试顺序：同规格档并列时生效分高的先试，防低分模型插队', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'm1', 'acc1', { maxTier: 6 }),
+            memberOf('b', 'm2', 'acc2', { maxTier: 6 })
+        ],
+        routing: { modelCapability: { m1: 45, m2: 72 } }
+    });
+    // 两个渠道都是 t6（同顺位 1），生效分高的 b（72 > 45）先试，避免低分模型按字母序抢先
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', '同规格档内生效分高的先试');
+});
+
+test('先试顺序：同规格档且同生效分时实测分高的先试', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -189,19 +227,25 @@ test('渠道顺位：同档并列时实测分高的先试', () => {
         routing: { modelCapability: { m1: 60, m2: 60 } },
         metrics
     });
-    // 两个渠道同档（都是 60 分），实测分高的 a 先试
+    // 两个渠道同规格（都是 t6）且同生效分（60 分），实测分高的 a 先试
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'a', '同档内按实测分');
+    assert.equal(picked?.provider, 'a', '同规格同分内按实测分');
 });
 
-test('渠道顺位：没配能力分的渠道（其他组）垫底', () => {
-    const { scheduler, pools, accounts } = setup({
-        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
-        routing: { modelCapability: { m2: 90 } }
-    });
-    // b 配了能力分（90），a 没配（其他组）→ 其他组垫底，b 先试
-    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'b', '其他组垫底');
+test('先试顺序：无规格信息（maxTier=0）的渠道垫底，停用模型不参与取最小', () => {
+    const pools = [
+        poolOf('p1', [
+            memberOf('a', 'm-none', 'acc1', { maxTier: 0 }),
+            memberOf('b', 'm-disabled-t1', 'acc2', { maxTier: 1 }),
+            memberOf('b', 'm-enabled-t6', 'acc2', { maxTier: 6 }),
+            memberOf('c', 'm-t3', 'acc3', { maxTier: 3 })
+        ])
+    ];
+    const orders = computeChannelOrders(pools, (provider, model) => model !== 'm-disabled-t1');
+    assert.equal(orders.get('c')?.tier, 1, '最小规格 t3 排第 1');
+    assert.equal(orders.get('b')?.tier, 2, 'b 的 t1 已停用，按启用的 t6 排第 2');
+    assert.equal(orders.get('a')?.tier, 3, '无规格信息的渠道垫底');
+    assert.equal(orders.get('a')?.minTier, null);
 });
 
 test('价格上限：超过上限的条目直接不用', () => {
