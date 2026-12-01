@@ -5,7 +5,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
-import { fmtClock, fmtAmount, toMillis } from '../format.js';
+import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
 
 /**
@@ -232,15 +232,8 @@ function toggleAllGroups() {
 /**
  * 到期值统一归一到毫秒：走 format.js 的 toMillis（10 位秒 / 13 位毫秒通吃）。
  * 金额格式化也走公共的 fmtAmount（亿 / 万），本页不再各抄一份。
+ * 完整时间戳用公共的 fmtFullTime（2026-12-01 09:18:03），本页不再自己拼。
  */
-
-function fmtFullTime(ts) {
-    const time = toMillis(ts);
-    if (!time) {
-        return '—';
-    }
-    return new Date(time).toLocaleString('zh-CN', { hour12: false });
-}
 
 /**
  * 状态徽章：停用 > 要重登 > 已过期 > 启用（与账号分类同序）。

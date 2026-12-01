@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchConfig, fetchState } from '../api.js';
-import { fmtClock } from '../format.js';
+import { fmtClock, fmtDuration } from '../format.js';
 
 /**
  * 服务设置页（只读）：配置来源与数据库状态、网关地址、同步频率、监听地址。
@@ -59,6 +59,37 @@ const syncRows = computed(() => ([
     { key: 'iconsIntervalSec', label: '渠道图标', hint: '图标缓存的重拉周期' },
     { key: 'requestTimeoutMs', label: '请求超时', hint: '访问网关的超时（毫秒）' }
 ]));
+
+/**
+ * 同步周期展示：统一折成人话（秒 → 分 / 小时，毫秒 → 同口径）。
+ * 配置原值仍能通过悬停查到，方便对着 config.json 核。
+ */
+function syncPeriodText(key) {
+    const value = sync.value[key];
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+        return '—';
+    }
+    if (key.endsWith('Ms')) {
+        return fmtDuration(num);
+    }
+    return fmtDuration(num * 1000);
+}
+
+/** 同步周期悬停：原始配置值（带单位），对配置用。 */
+function syncPeriodTitle(key) {
+    const value = sync.value[key];
+    if (value === null || value === undefined || value === '') {
+        return '';
+    }
+    if (key.endsWith('Ms')) {
+        return `${value} ms`;
+    }
+    return `${value} 秒`;
+}
 </script>
 
 <template>
@@ -156,7 +187,7 @@ const syncRows = computed(() => ([
                     <dl class="kv-list">
                         <div v-for="row in syncRows" :key="row.key" class="kv-row">
                             <dt>{{ row.label }}<span class="kv-hint">{{ row.hint }}</span></dt>
-                            <dd>{{ sync[row.key] ?? '—' }}{{ row.key.endsWith('Ms') ? ' ms' : ' 秒' }}</dd>
+                            <dd :title="syncPeriodTitle(row.key)">{{ syncPeriodText(row.key) }}</dd>
                         </div>
                     </dl>
                 </section>

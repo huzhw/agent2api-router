@@ -4,7 +4,7 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchSwitches } from '../api.js';
-import { fmtClock, fmtTokens, accountShort } from '../format.js';
+import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 
@@ -165,22 +165,22 @@ function tierText(event) {
     return event.tier || '—';
 }
 
-/** 档位第二行：本轮实际算出来的上下文 / 输出。 */
+/** 档位第二行：本轮实际算出来的上下文 / 客户端声明的输出上限。 */
 function tierNumbers(event) {
     if (!event) {
         return '—';
     }
-    return `${fmtTokens(event.contextTokens)} / ${fmtTokens(event.outputTokens)}`;
+    return `上下文 ${fmtTokens(event.contextTokens)} · 上限 ${fmtTokens(event.outputTokens)}`;
 }
 
-/** 档位列悬停：完整数字，不折 K。 */
+/** 档位列悬停：完整数字 + 声明值的含义（免得把上限当成实际用量）。 */
 function tierTitle(event) {
     if (!event) {
         return '';
     }
-    const context = event.contextTokens === null || event.contextTokens === undefined ? '—' : event.contextTokens;
-    const output = event.outputTokens === null || event.outputTokens === undefined ? '—' : event.outputTokens;
-    return `上下文 ${context} · 请求输出 ${output}`;
+    const context = fmtInt(event.contextTokens);
+    const output = fmtInt(event.outputTokens);
+    return `上下文 ${context} · 请求输出上限 ${output}；上限=客户端声明的 max_tokens（决定档位），不是实际吐出量，实际用量看「请求流水」页`;
 }
 
 /** 粘性档：0 活跃号直连 / 1 首次激活 / 2 换号。 */
@@ -380,7 +380,7 @@ onBeforeUnmount(() => {
                     </thead>
                     <tbody>
                         <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
-                            <td class="num">{{ fmtClock(event.ts) }}</td>
+                            <td class="num" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
                             <td>
                                 <div class="plan-ch">
                                     <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
@@ -434,7 +434,7 @@ onBeforeUnmount(() => {
                         <span class="chip status" :class="causeClass(active.cause)">
                             <i class="chip-dot"></i>{{ causeText(active.cause) }}
                         </span>
-                        <span class="sw-modal-time">{{ fmtClock(active.ts) }} · {{ active.requestId }}</span>
+                        <span class="sw-modal-time">{{ fmtDateTime(active.ts) }} · {{ active.requestId }}</span>
                         <button class="btn small sw-modal-close" @click="closeDecision">关闭</button>
                     </div>
 
@@ -540,12 +540,15 @@ onBeforeUnmount(() => {
                             <div class="sw-meta">
                                 <span>档位：{{ tierText(active) }}</span>
                                 <span>上下文：{{ fmtTokens(active.contextTokens) }}</span>
-                                <span>输出：{{ fmtTokens(active.outputTokens) }}</span>
+                                <span>请求输出上限：{{ fmtTokens(active.outputTokens) }}</span>
                                 <span>选路：{{ stickyText(active.sticky) }}</span>
                                 <span v-if="active.fromModel">旧模型：{{ active.fromModel }}</span>
                                 <span v-if="active.toModel">新模型：{{ active.toModel }}</span>
-                                <span v-if="active.cooldownRemainingSec">旧号冷却剩 {{ active.cooldownRemainingSec }} 秒</span>
+                                <span v-if="active.cooldownRemainingSec">旧号冷却剩 {{ fmtDuration(active.cooldownRemainingSec * 1000) }}</span>
                             </div>
+                            <p class="sw-note">
+                                输出上限是客户端声明的 max_tokens（它决定落哪一档），不是实际吐出量；实际用了多少，在「请求流水」页按这个 requestId 查。
+                            </p>
                             <div v-if="active.failError" class="sw-fail">
                                 <button class="btn small" @click="toggleGroup('fail')">
                                     {{ isGroupOpen('fail') ? '收起上一轮错误' : '展开上一轮错误' }}

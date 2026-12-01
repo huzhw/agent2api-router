@@ -1,7 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchState, fetchTaskFails } from '../api.js';
-import { fmtClock } from '../format.js';
+import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
 
 /**
  * 定时任务页（只读）：后台各同步任务跑得怎么样、最近失败记录。
@@ -123,7 +123,7 @@ function fmtInterval(sec) {
                             <td class="task-source" :title="task.source">{{ task.source || '—' }}</td>
                             <td>{{ fmtInterval(task.intervalSec) }}</td>
                             <td>{{ task.lastAt ? fmtClock(task.lastAt) : '—' }}</td>
-                            <td>{{ task.lastMs != null ? task.lastMs + ' ms' : '—' }}</td>
+                            <td class="num" :title="fmtDurationTitle(task.lastMs)">{{ fmtDuration(task.lastMs) }}</td>
                             <td>
                                 <span v-if="task.lastOk === null" class="muted-text">—</span>
                                 <span v-else-if="task.lastOk" class="chip status ok"><i class="chip-dot"></i>成功</span>

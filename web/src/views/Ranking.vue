@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { fetchRanking } from '../api.js';
-import { fmtClock, fmtTokens } from '../format.js';
+import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -91,7 +91,7 @@ function observedTitle(value) {
     if (!value || value.neutral === true) {
         return `样本不足（${value?.samples ?? 0} 条），按中性分算`;
     }
-    const ttft = value.ttftMs === null ? '—' : `${value.ttftMs} ms`;
+    const ttft = fmtDuration(value.ttftMs);
     const rate = value.successRate === null ? '—' : `${Math.round(value.successRate * 100)}%`;
     return `首字 ${ttft} · 成功率 ${rate} · 样本 ${value.samples} 条`;
 }

@@ -3193,7 +3193,7 @@ tr:last-child td {
 }
 
 .plan-live-table col.c-time {
-    width: 90px;
+    width: 120px;
 }
 
 .plan-live-table col.c-provider {
@@ -3208,8 +3208,20 @@ tr:last-child td {
     width: 96px;
 }
 
+.plan-live-table col.c-ttft {
+    width: 90px;
+}
+
 .plan-live-table col.c-cost {
     width: 90px;
+}
+
+.plan-live-table col.c-in {
+    width: 90px;
+}
+
+.plan-live-table col.c-out {
+    width: 80px;
 }
 
 .plan-live-table col.c-tokens {
@@ -3218,6 +3230,11 @@ tr:last-child td {
 
 .plan-live-table col.c-memo {
     width: auto;
+}
+
+/* 流水表里的数字列不许折行：数字一断行就没法对齐扫读 */
+.plan-live-table td.num {
+    white-space: nowrap;
 }
 
 /* 策略配置页 */
@@ -3851,7 +3868,7 @@ tr:last-child td {
 
 /* ---------- 换号记录页：主表列宽 + 决策弹窗 ---------- */
 .sw-log-table col.sw-c-time {
-    width: 82px;
+    width: 120px;
 }
 
 .sw-log-table col.sw-c-provider {
@@ -4115,6 +4132,14 @@ tr:last-child td {
 .sw-meta code {
     font-family: ui-monospace, Consolas, monospace;
     color: #334155;
+}
+
+/* 口径说明：把「上限」和「实际用量」的关系讲清楚 */
+.sw-note {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: #94a3b8;
 }
 
 .sw-fail {

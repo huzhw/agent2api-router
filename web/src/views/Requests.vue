@@ -4,13 +4,14 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRequests } from '../api.js';
-import { fmtClock } from '../format.js';
+import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
- * 请求流水页（大白话）：谁接的活 · 成没成功 · 花了多少 token。
+ * 请求流水页（大白话）：谁接的活 · 成没成功 · 首字多快 · 花了多少 token。
  * 5 秒自动刷新；只读，数据来自 router 内存环形流水。
  * 渠道显示名走共享缓存（useChannelMeta），进页刷一次即可。
+ * 时间 / 耗时 / token 三类数字统一走 format.js：表格用紧凑写法，悬停给精确值。
  */
 const REFRESH_MS = 5000;
 
@@ -146,12 +147,12 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="stat-card">
                     <div class="stat-label">平均耗时</div>
-                    <div class="stat-value">{{ stats.avgDuration === null ? '—' : `${stats.avgDuration}ms` }}</div>
+                    <div class="stat-value" :title="fmtDurationTitle(stats.avgDuration)">{{ fmtDuration(stats.avgDuration) }}</div>
                     <div class="stat-hint">不含失败请求</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-label">Token 合计</div>
-                    <div class="stat-value">{{ stats.tokens }}</div>
+                    <div class="stat-value" :title="fmtTokenExact(stats.tokens)">{{ fmtTokenUsage(stats.tokens) }}</div>
                     <div class="stat-hint">输入 + 输出</div>
                 </div>
             </div>
@@ -168,7 +169,10 @@ onBeforeUnmount(() => {
                             <col class="c-provider" />
                             <col class="c-model" />
                             <col class="c-result" />
+                            <col class="c-ttft" />
                             <col class="c-cost" />
+                            <col class="c-in" />
+                            <col class="c-out" />
                             <col class="c-tokens" />
                             <col class="c-memo" />
                         </colgroup>
@@ -178,14 +182,17 @@ onBeforeUnmount(() => {
                                 <th>渠道</th>
                                 <th>模型</th>
                                 <th>结果</th>
-                                <th>耗时</th>
-                                <th>Token</th>
+                                <th title="上游吐出第一个字之前等了多久（首字延迟）">首字</th>
+                                <th title="整次请求从头到尾花了多久">耗时</th>
+                                <th title="这次请求送进去的 token（提示词）">输入</th>
+                                <th title="模型回复的 token">输出</th>
+                                <th title="输入 + 输出">Token</th>
                                 <th>备注</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="(request, index) in filteredRequests" :key="request.ts + '-' + index">
-                                <td class="num">{{ fmtClock(request.ts) }}</td>
+                                <td class="num" :title="fmtFullTime(request.ts)">{{ fmtDateTime(request.ts) }}</td>
                                 <td>
                                     <div class="plan-ch">
                                         <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
@@ -201,8 +208,11 @@ onBeforeUnmount(() => {
                                         <i class="chip-dot"></i>{{ outcome(request) }}
                                     </span>
                                 </td>
-                                <td class="num">{{ request.durationMs != null ? `${request.durationMs}ms` : '—' }}</td>
-                                <td class="num">{{ request.totalTokens != null ? request.totalTokens : '—' }}</td>
+                                <td class="num" :title="fmtDurationTitle(request.firstResponseMs)">{{ fmtDuration(request.firstResponseMs) }}</td>
+                                <td class="num" :title="fmtDurationTitle(request.durationMs)">{{ fmtDuration(request.durationMs) }}</td>
+                                <td class="num" :title="fmtTokenExact(request.promptTokens)">{{ fmtTokenUsage(request.promptTokens) }}</td>
+                                <td class="num" :title="fmtTokenExact(request.completionTokens)">{{ fmtTokenUsage(request.completionTokens) }}</td>
+                                <td class="num" :title="fmtTokenExact(request.totalTokens)">{{ fmtTokenUsage(request.totalTokens) }}</td>
                                 <td :title="request.error || ''">
                                     <span class="plan-clip">{{ request.error || '—' }}</span>
                                 </td>

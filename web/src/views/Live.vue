@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
-import { fmtClock, accountShort } from '../format.js';
+import { fmtClock, fmtFullTime, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
@@ -82,7 +82,7 @@ function coolingText(channel) {
 
 function coolingTitle(channel) {
     return (channel.cooldowns ?? [])
-        .map(item => `${accountShort(item.accountId)} 歇到 ${fmtClock(item.until)}`)
+        .map(item => `${accountShort(item.accountId)} 歇到 ${fmtFullTime(item.until)}`)
         .join('，');
 }
 </script>
@@ -175,7 +175,7 @@ function coolingTitle(channel) {
                                     </span>
                                 </td>
                                 <td>
-                                    <span v-if="channel.switchLocked" class="chip status warn" title="刚换过账号，短时间内不会再换">
+                                    <span v-if="channel.switchLocked" class="chip status warn" :title="`解冻时间 ${fmtFullTime(channel.switchLockUntil)}`">
                                         <i class="chip-dot"></i>{{ fmtClock(channel.switchLockUntil) }} 前解
                                     </span>
                                     <span v-else class="muted-text">—</span>

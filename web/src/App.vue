@@ -98,7 +98,7 @@ const VIEWS = {
 const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
-    requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 花了多少 token' },
+    requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },

@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue';
 import { NInput, NInputNumber } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fmtTokens, fmtClock } from '../format.js';
+import { fmtTokens, fmtInt, fmtClock } from '../format.js';
 
 /**
  * 规格档位页：每次请求按「从小到大」挑第一条够用的规格。
@@ -33,8 +33,8 @@ const stats = computed(() => {
     const maxOutput = Math.max(0, ...tiers.map(tier => Number(tier.output) || 0));
     return [
         { label: '规格数量', value: tiers.length, hint: '至少留一条' },
-        { label: '上下文窗口', value: fmtTokens(maxContext), hint: `${maxContext} token` },
-        { label: '最大输出 Token', value: fmtTokens(maxOutput), hint: `${maxOutput} token` },
+        { label: '上下文窗口', value: fmtTokens(maxContext), hint: `${fmtInt(maxContext)} token` },
+        { label: '最大输出 Token', value: fmtTokens(maxOutput), hint: `${fmtInt(maxOutput)} token` },
         { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' }
     ];
 });
