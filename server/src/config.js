@@ -53,16 +53,16 @@ export const DEFAULTS = {
     },
     routing: {
         maxInFlightPerChannel: 2,
-        switchLockSec: 20,
-        accountCooldownSec: 300,
-        accountHardBlockSec: 1800,
+        switchLockSec: 180,
+        accountCooldownSec: 1200,
+        accountHardBlockSec: 3600,
         channelBackoffSec: 10,
         /** 慢请求判定：发出到首块数据（流式）/ 完整响应（非流式）超过这个秒数算慢，中断并换渠道 */
         slowFirstByteSec: 60,
         /** 慢渠道退避秒数：被判慢的渠道锁这么久，后续请求不再选它 */
         slowChannelBackoffSec: 120,
         /** 慢账号冷却秒数：被判慢时当前号也冷却，换个号再试 */
-        slowAccountCooldownSec: 300,
+        slowAccountCooldownSec: 600,
         proxyAttempts: 3,
         queueTimeoutSec: 45,
         overflowPolicy: 'queue',

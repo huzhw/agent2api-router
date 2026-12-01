@@ -170,12 +170,12 @@ const modelRows = computed(() => {
                     </div>
                 </div>
                 <div class="plan-step" title="账号要过 8 道门卫才算可用，一道不过就出局：
-① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 300 秒 / 401·403 长冷却 1800 秒 / 400 短冷却 60 秒 / 上游慢 {{ routing.slowAccountCooldownSec ?? 300 }} 秒）⑧ 没限流；
+① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 {{ routing.accountCooldownSec ?? 1200 }} 秒 / 401·403 长冷却 {{ routing.accountHardBlockSec ?? 3600 }} 秒 / 400 短冷却 60 秒 / 上游慢 {{ routing.slowAccountCooldownSec ?? 600 }} 秒）⑧ 没限流；
 再加第 9 道：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 10 分钟则放行）。
 选号：优先沿用当前活跃号（粘性），没有才从游标位置轮换挑下一个。
 换号两段式：拿锁 → 换 → 再锁 {{ routing.switchLockSec ?? '—' }} 秒（首次激活同样上锁）；
-同渠道失败不换号，换渠道重试（429 → 号冷却 300 秒；5xx → 渠道退避 10 秒）。
-上游慢（超过 {{ routing.slowFirstByteSec ?? 60 }} 秒没首块 / 完整响应）→ 渠道退避 {{ routing.slowChannelBackoffSec ?? 120 }} 秒 + 号冷却 {{ routing.slowAccountCooldownSec ?? 300 }} 秒，换渠道重试；已开始输出的流不中断。
+同渠道失败不换号，换渠道重试（429 → 号冷却 {{ routing.accountCooldownSec ?? 1200 }} 秒；5xx → 渠道退避 10 秒）。
+上游慢（超过 {{ routing.slowFirstByteSec ?? 60 }} 秒没首块 / 完整响应）→ 渠道退避 {{ routing.slowChannelBackoffSec ?? 120 }} 秒 + 号冷却 {{ routing.slowAccountCooldownSec ?? 600 }} 秒，换渠道重试；已开始输出的流不中断。
 每道门去哪看：账号自身状态（①–⑤、⑧）看「账号明细」；冷却、在飞、换号锁看「实时状态」；单号组就绪看「通道对账」；「模型排序」页「可选账号」列看该渠道×模型挂了多少号（未过门卫筛选）。">
                     <span class="plan-step-num">2</span>
                     <div>

@@ -26,9 +26,9 @@
     },
     "routing": {
         "maxInFlightPerChannel": 2,
-        "switchLockSec": 20,
-        "accountCooldownSec": 300,
-        "accountHardBlockSec": 1800,
+        "switchLockSec": 180,
+        "accountCooldownSec": 1200,
+        "accountHardBlockSec": 3600,
         "channelBackoffSec": 10,
         "proxyAttempts": 3,
         "queueTimeoutSec": 45,

@@ -228,7 +228,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             kind: 'timeout',
             retryable: true,
             channelBackoffSec: Number(routing.slowChannelBackoffSec ?? 120),
-            accountCooldownSec: fallbackCooldown(Number(routing.slowAccountCooldownSec ?? 300))
+            accountCooldownSec: fallbackCooldown(Number(routing.slowAccountCooldownSec ?? 600))
         });
     }
     if (kind === 'clientGone') {
@@ -239,7 +239,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'rateLimit',
             retryable: true,
-            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 300))
+            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
         });
     }
 
@@ -247,7 +247,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'auth',
             retryable: false,
-            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 1800)),
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 3600)),
             passthrough: true
         });
     }
@@ -274,7 +274,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'auth',
             retryable: false,
-            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 1800)),
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 3600)),
             passthrough: true
         });
     }

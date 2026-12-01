@@ -56,7 +56,7 @@ const busyChannels = computed(() => (
         .sort((left, right) => providerRank(left.provider) - providerRank(right.provider))
 ));
 
-/** 顶部读数：在干活的家数、在飞总件数、换号锁、冷却中的号。 */
+/** 顶部读数：活跃渠道数、进行中请求数、换号锁、暂停中的号。 */
 const stats = computed(() => {
     let inFlight = 0;
     let locked = 0;
@@ -171,7 +171,7 @@ function coolingTitle(channel) {
                                 </td>
                                 <td>
                                     <span class="chip status" :class="channel.inFlight > 0 ? 'ok' : 'muted'">
-                                        <i class="chip-dot"></i>{{ channel.inFlight }} 件
+                                        <i class="chip-dot"></i>{{ channel.inFlight }} 个
                                     </span>
                                 </td>
                                 <td>

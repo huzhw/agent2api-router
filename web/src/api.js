@@ -74,7 +74,7 @@ export async function fetchModels() {
 }
 
 /**
- * 实时状态：各渠道正在用的号、在飞件数、换号锁、冷却表 + 路由参数。
+ * 实时状态：各渠道正在用的号、进行中请求数、换号锁、暂停表 + 路由参数。
  */
 export async function fetchStatus() {
     return requestJson('/api/router/status');
