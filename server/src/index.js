@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts } from './config.js';
+import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
+import { createGatewayClient } from './gatewayClient.js';
+import { createCheckinMakeup } from './checkinMakeup.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -80,11 +82,30 @@ const metrics = createChannelMetrics(config);
 const scheduler = createScheduler({ config, channelState, registry, metrics });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
+// 每日补签：网关补签轮已关（签到条目 retryTime 置空），由本服务逐号错峰补
+const makeupClient = createGatewayClient(config);
+const checkinMakeup = createCheckinMakeup({
+    config,
+    client: {
+        /** 读签到中心聚合快照（径只带当前 Key；Key 不落地） */
+        async checkinCenter() {
+            makeupClient.setKey(readGatewayKey(config));
+            return makeupClient.checkinCenter();
+        },
+        /** 单号签到：一次一个号，绝不走批量 */
+        async checkinAccount(id, timeoutMs) {
+            makeupClient.setKey(readGatewayKey(config));
+            return makeupClient.checkinAccount(id, timeoutMs);
+        }
+    },
+    logLine
+});
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
 metrics.start();
 registry.start();
+checkinMakeup.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -566,11 +587,221 @@ app.get('/api/router/metrics', async () => ({
 }));
 
 /**
+ * 锁与冷却总表：把本侧七类锁 + 网关侧受限拉平成一张列表（锁与冷却页展示用）。
+ * 纯只读聚合，不碰任何写状态；原因列按触发规则给「规则推断」，冷却本体不存原因。
+ */
+app.get('/api/router/locks', async () => {
+    const now = Date.now();
+    const locks = [];
+
+    // ① 账号冷却：失败策略冷却的号（429 / 401 / 403 / 40302 / 慢超时 / 单号组缺失）
+    for (const channel of channelState.snapshot(now)) {
+        for (const item of channel.cooldowns ?? []) {
+            locks.push({
+                type: 'accountCooldown',
+                provider: channel.provider,
+                accountId: item.accountId,
+                until: item.until,
+                reason: item.reason || inferCooldownCause(item.until - now),
+                inferred: !item.reason,
+                at: item.at ?? 0
+            });
+        }
+        // ② 渠道退避：5xx / 连不上 / 超时 / 40302 冻结的整条渠道
+        if (channel.channelCooldownUntil > now) {
+            locks.push({
+                type: 'channelBackoff',
+                provider: channel.provider,
+                accountId: null,
+                until: channel.channelCooldownUntil,
+                reason: channel.channelCooldownReason || inferChannelCause(channel.channelCooldownUntil - now),
+                inferred: !channel.channelCooldownReason,
+                at: channel.channelCooldownAt ?? 0
+            });
+        }
+        // ③ 换号锁：换号后 180 秒内不再换，只挡换号不挡请求
+        if (channel.switchLocked) {
+            locks.push({
+                type: 'switchLock',
+                provider: channel.provider,
+                accountId: channel.activeAccountId,
+                until: channel.switchLockUntil,
+                reason: '换号/首次激活后的稳定锁',
+                inferred: false,
+                at: channel.lastSwitchAt ?? 0
+            });
+        }
+    }
+
+    // ④ 特性限制（账号不支持工具调用，只挡带工具的请求）与 ⑤ 模型条目排除
+    const restrictions = channelState.restrictions(now);
+    for (const item of restrictions.features ?? []) {
+        locks.push({
+            type: 'featureBlock',
+            provider: item.provider,
+            accountId: item.accountId,
+            model: item.feature === 'tools' ? null : item.feature,
+            until: item.until,
+            reason: item.reason || '403 特性限制：该号不带工具照常用',
+            inferred: !item.reason,
+            at: item.at ?? 0
+        });
+    }
+    for (const item of restrictions.models ?? []) {
+        locks.push({
+            type: 'modelExclusion',
+            provider: item.provider,
+            accountId: null,
+            model: item.model,
+            until: item.until,
+            reason: item.reason || 'route_empty / 条目临时排除',
+            inferred: !item.reason,
+            at: item.at ?? 0
+        });
+    }
+
+    // ⑥ 429 升级计数：窗口内反复撞限流的号（还没升级成锁，但快了）
+    for (const strike of channelState.rateLimitStrikesSnapshot(now)) {
+        locks.push({
+            type: 'rateLimitStrikes',
+            provider: strike.provider,
+            accountId: strike.accountId,
+            until: null,
+            reason: `窗口内第 ${strike.strikes} 次 429（满 ${strike.threshold} 次升级锁号）`,
+            inferred: false,
+            strikes: strike.strikes,
+            threshold: strike.threshold,
+            lastAt: strike.lastAt,
+            windowSec: strike.windowSec
+        });
+    }
+
+    // ⑦ 网关侧受限：needsRelogin / 余额低于阈值 / 网关冷却（registry 归一后的 limited 字段）
+    for (const account of registry.state.accounts ?? []) {
+        if (account.limited && account.limitedReason) {
+            locks.push({
+                type: 'gatewayLimited',
+                provider: account.provider,
+                accountId: account.id,
+                until: account.coolingUntil && account.coolingUntil > now ? account.coolingUntil : null,
+                reason: gatewayLimitedReason(account.limitedReason),
+                inferred: false,
+                accountName: account.name
+            });
+        }
+    }
+
+    // 过滤掉已过期条目（快照间隙解冻的），按解锁时刻近的在前
+    const active = locks.filter(lock => lock.until === null || lock.until > now);
+    active.sort((left, right) => (left.until ?? Infinity) - (right.until ?? Infinity));
+    return { at: now, locks: active };
+});
+
+/**
+ * 按冷却时长反推触发规则（只给升级前写入的旧锁兜底；新锁都带真实原因）：
+ * 时长区间有交叠，只给保守提示，不硬指某一条规则。
+ */
+function inferCooldownCause(remainingMs) {
+    const remainingSec = remainingMs / 1000;
+    if (remainingSec > 5 * 3600) {
+        return '长隔离（推断：403 永久失效 / 429 升级）';
+    }
+    if (remainingSec > 3 * 3600) {
+        return '长时间锁号（推断：429 升级 / 40302 风控）';
+    }
+    if (remainingSec > 55 && remainingSec <= 65) {
+        return '单号组缺失 / 条目排除短冷却（推断）';
+    }
+    return '失败冷却：限流 / 凭证 / 被拒 / 超时（推断）';
+}
+
+/** 渠道退避时长反推触发规则：同样只给旧锁兜底。 */
+function inferChannelCause(remainingMs) {
+    const remainingSec = remainingMs / 1000;
+    if (remainingSec > 6000 && remainingSec <= 7500) {
+        return '长时间渠道退避（推断：40302 冻结）';
+    }
+    if (remainingSec > 90 && remainingSec <= 150) {
+        return '慢请求退避（推断）';
+    }
+    return '5xx / 连不上退避（推断）';
+}
+
+/** 网关侧受限原因的人话文案。 */
+function gatewayLimitedReason(reason) {
+    if (reason === 'cooldown') {
+        return '网关侧冷却';
+    }
+    if (reason === 'balance') {
+        return '余额低于阈值（网关跳过）';
+    }
+    if (reason === 'gateway') {
+        return '网关标记受限';
+    }
+    return '网关侧受限';
+}
+
+/**
  * 定时任务最近失败（MySQL router_task_fail 表，新的在前）。
  */
 app.get('/api/router/task-fails', async (request) => ({
     fails: await routingStore.recentTaskFails(Number(request.query?.limit ?? 20))
 }));
+
+/**
+ * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
+ */
+app.get('/api/router/makeup/status', async () => checkinMakeup.status());
+
+/**
+ * 手动立即补签：不看时刻与开关，点一次跑一轮（今天已签的号自动跳过）。
+ */
+app.post('/api/router/makeup/run', async (reply) => {
+    const result = checkinMakeup.runNow();
+    if (!result.started) {
+        reply.code(409).send({ error: '补签已经在跑，请等本轮结束' });
+        return;
+    }
+    return { ok: true };
+});
+
+/**
+ * 保存补签配置（整块 checkinMakeup）：走 routingStore 全量重写 + 版本锁，
+ * 与运行参数页同一套保存路径；保存后立即生效（调度器每次现读）。
+ */
+app.put('/api/router/makeup/config', async (request, reply) => {
+    const body = request.body ?? {};
+    // 两种入参都认：{routing:{checkinMakeup:{…}}} 与 {checkinMakeup:{…}}
+    const patch = body.routing?.checkinMakeup ?? body.checkinMakeup ?? null;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：checkinMakeup 必须是对象' });
+        return;
+    }
+    const merged = { ...config.routing, checkinMakeup: patch };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        const makeup = saved.routing.checkinMakeup;
+        logLine('config', `补签配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · ${makeup.time} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
+        return {
+            ok: true,
+            routing: config.routing,
+            source: configSource,
+            db: routingStore.info(true)
+        };
+    } catch (error) {
+        if (error.code === 'REVISION_CONFLICT') {
+            reply.code(409).send({ error: error.message });
+            return;
+        }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
 
 /**
  * 请求流水尾部（内存环形 + data/requests-YYYYMMDD.jsonl）。

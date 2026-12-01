@@ -1,0 +1,239 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { fetchLocks } from '../api.js';
+import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+
+/**
+ * 锁与冷却页（只读）：谁被锁了、哪一类锁、还剩多久。
+ * 数据来自 GET /api/router/locks（后端把本侧七类锁 + 网关侧受限拉平成一张表）。
+ * 30 秒自动刷新；解锁倒计时按秒自走（nowTick），不用等轮询才跳一格。
+ * 原因列是「规则推断」（按冷却时长反推触发规则），冷却本体不存原因，页面明说。
+ */
+const REFRESH_MS = 30000;
+
+const locks = ref([]);
+const at = ref(0);
+const updatedAt = ref(0);
+const loading = ref(false);
+const error = ref('');
+/** 当前筛选的锁类型：'' = 全部 */
+const filterType = ref('');
+/** 每秒跳一次的时钟：倒计时心跳，只驱动显示，不碰数据 */
+const nowTick = ref(Date.now());
+let timer = null;
+let tickTimer = null;
+
+/** 七类锁的展示定义：key 对应后端 type 字段。 */
+const TYPE_DEFS = [
+    { key: 'accountCooldown', label: '账号冷却', tone: 'danger', hint: '失败策略歇号：429 / 401 / 403 / 风控 / 慢超时' },
+    { key: 'channelBackoff', label: '渠道退避', tone: 'warn', hint: '整条渠道歇：5xx / 连不上 / 超时 / 40302 冻结' },
+    { key: 'switchLock', label: '换号锁', tone: 'muted', hint: '换号后的稳定锁，只挡换号不挡请求' },
+    { key: 'featureBlock', label: '特性限制', tone: 'info', hint: '该号不带工具照常用，带工具的请求跳过它' },
+    { key: 'modelExclusion', label: '条目排除', tone: 'info', hint: '「渠道 × 模型」临时排除，同渠道其它模型照常' },
+    { key: 'rateLimitStrikes', label: '429 计数', tone: 'warn', hint: '窗口内反复撞限流，满阈值升级成锁号' },
+    { key: 'gatewayLimited', label: '网关受限', tone: 'danger', hint: '网关判的：要重登 / 余额低 / 网关冷却' }
+];
+
+function typeDef(type) {
+    return TYPE_DEFS.find(item => item.key === type) ?? { key: type, label: type, tone: 'muted', hint: '' };
+}
+
+async function pull() {
+    loading.value = true;
+    error.value = '';
+    try {
+        const payload = await fetchLocks();
+        locks.value = Array.isArray(payload.locks) ? payload.locks : [];
+        at.value = Number(payload.at) || Date.now();
+        updatedAt.value = Date.now();
+    } catch (e) {
+        error.value = e.message || String(e);
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    pull();
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 id
+    });
+    timer = setInterval(pull, REFRESH_MS);
+    tickTimer = setInterval(() => {
+        nowTick.value = Date.now();
+    }, 1000);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+    if (tickTimer) {
+        clearInterval(tickTimer);
+    }
+});
+
+/** 各类锁计数（含已筛选外的研究兜底用）。 */
+const counts = computed(() => {
+    const map = {};
+    for (const item of TYPE_DEFS) {
+        map[item.key] = 0;
+    }
+    for (const lock of locks.value) {
+        map[lock.type] = (map[lock.type] ?? 0) + 1;
+    }
+    return map;
+});
+
+/** 筛选后的列表：按解锁时刻近的在前（后端已排，这里保序）。 */
+const shownLocks = computed(() => (
+    filterType.value === ''
+        ? locks.value
+        : locks.value.filter(lock => lock.type === filterType.value)
+));
+
+/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号。 */
+function subjectOf(lock) {
+    if (lock.model) {
+        return lock.model;
+    }
+    if (lock.accountId) {
+        return lock.accountName || accountShort(lock.accountId);
+    }
+    return '整条渠道';
+}
+
+/** 剩余毫秒：没有 until 的（429 计数 / 网关标记）返回 null。 */
+function remainingMs(lock) {
+    if (!lock.until) {
+        return null;
+    }
+    return Math.max(0, lock.until - nowTick.value);
+}
+
+/** 倒计时文案。 */
+function countdownText(lock) {
+    const ms = remainingMs(lock);
+    if (ms === null) {
+        return '—';
+    }
+    if (ms <= 0) {
+        return '即将解锁';
+    }
+    return fmtDuration(ms);
+}
+
+/** 剩余比例（0–1）：进度条用；没有 until 的不给条。 */
+function remainingRatio(lock) {
+    const ms = remainingMs(lock);
+    if (ms === null || !lock.until) {
+        return null;
+    }
+    // 上锁总时长未知（快照里只有 until），用「剩余 ÷ max(剩余, 已知典型时长)」做粗条：
+    // 典型时长取 4 小时（最长档），条形只示意多少，不精确
+    const typical = 4 * 3600 * 1000;
+    return Math.min(1, ms / typical);
+}
+</script>
+
+<template>
+    <div class="account-page">
+        <section class="acct-panel">
+            <div class="acct-toolbar">
+                <span class="muted-text acct-toolbar-note">
+                    本侧七类锁 + 网关侧受限，一页看全；原因随锁一起记录，带「（推断）」的是升级前的旧锁（缺原因），排障以请求流水为准
+                </span>
+                <div class="acct-toolbar-actions">
+                    <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" @click="pull">刷新</button>
+                </div>
+            </div>
+
+            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
+
+            <!-- 类型胶囊：点哪类筛哪类，再点一次取消 -->
+            <div class="locks-filter">
+                <button
+                    class="locks-chip"
+                    :class="{ active: filterType === '' }"
+                    @click="filterType = ''"
+                >全部 {{ locks.length }}</button>
+                <button
+                    v-for="def in TYPE_DEFS"
+                    :key="def.key"
+                    class="locks-chip"
+                    :class="[`tone-${def.tone}`, { active: filterType === def.key }]"
+                    :title="def.hint"
+                    @click="filterType = filterType === def.key ? '' : def.key"
+                >{{ def.label }} {{ counts[def.key] ?? 0 }}</button>
+            </div>
+
+            <section class="channel-section">
+                <div class="channel-section-head">
+                    <div class="channel-head-left">
+                        <div class="plan-pool-badge">锁</div>
+                        <div>
+                            <div class="channel-name">当前生效的锁与冷却</div>
+                            <div class="channel-id">解锁倒计时按秒自走；刷新数据每 30 秒一次</div>
+                        </div>
+                    </div>
+                    <div class="channel-counts">
+                        <span class="chip status info"><i class="chip-dot"></i>{{ shownLocks.length }} 条</span>
+                    </div>
+                </div>
+
+                <div v-if="shownLocks.length === 0" class="locks-empty">
+                    当前没有任何锁，所有渠道全量在岗。
+                </div>
+
+                <table v-else class="plan-table locks-table">
+                    <colgroup>
+                        <col class="l-type" />
+                        <col class="l-channel" />
+                        <col class="l-subject" />
+                        <col class="l-cause" />
+                        <col class="l-remain" />
+                        <col class="l-until" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>锁类型</th>
+                            <th>渠道</th>
+                            <th>账号 / 模型</th>
+                            <th>原因</th>
+                            <th>剩余</th>
+                            <th>解锁时刻</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(lock, index) in shownLocks" :key="`${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}-${index}`">
+                            <td>
+                                <span class="locks-badge" :class="`tone-${typeDef(lock.type).tone}`" :title="typeDef(lock.type).hint">
+                                    {{ typeDef(lock.type).label }}
+                                </span>
+                            </td>
+                            <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
+                            <td class="mono" :title="lock.accountId || lock.model || ''">{{ subjectOf(lock) }}</td>
+                            <td class="locks-cause">
+                                {{ lock.reason }}
+                                <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
+                                <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }}</span>
+                            </td>
+                            <td class="locks-remain">
+                                <template v-if="remainingRatio(lock) !== null">
+                                    <div class="locks-bar"><div class="locks-bar-fill" :style="{ width: `${Math.round(remainingRatio(lock) * 100)}%` }"></div></div>
+                                    <span>{{ countdownText(lock) }}</span>
+                                </template>
+                                <template v-else>
+                                    <span>{{ countdownText(lock) }}</span>
+                                </template>
+                            </td>
+                            <td class="mono">{{ lock.until ? fmtFullTime(lock.until) : '—' }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </section>
+        </section>
+    </div>
+</template>

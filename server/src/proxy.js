@@ -77,30 +77,63 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     const CAPABILITY_EXCLUDE_SEC = 1800;
 
     /**
+     * 失败决策的人话原因：随锁一起写进状态，管理台「锁与冷却」页直接展示，不再按剩余时长猜。
+     */
+    function failureReason(decision) {
+        switch (decision.kind) {
+            case 'rateLimit':
+                return '429 限流';
+            case 'quota':
+                return '402 额度耗尽';
+            case 'auth':
+                return '401/403 凭证被拒';
+            case 'permanent':
+                return '403 永久失效（套餐/凭证/封禁）';
+            case 'feature':
+                return '403 特性限制（不支持工具）';
+            case 'channelFreeze':
+                return '40302 风控（锁号+冻渠道）';
+            case 'timeout':
+                return '上游响应超时';
+            case 'network':
+                return '连接失败';
+            case 'serverError':
+                return '5xx 上游故障';
+            case 'routeEmptyCapability':
+                return 'route_empty 能力未声明';
+            case 'routeEmptyOther':
+                return 'route_empty 条目排除';
+            default:
+                return '上游失败冷却';
+        }
+    }
+
+    /**
      * 把失败决策落到状态上：冷却账号 / 退避渠道 / 打特性标记 / 排除模型条目。
      */
     function applyFailureDecision(picked, decision) {
+        const reason = failureReason(decision);
         if (decision.accountCooldownSec !== null) {
-            channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec);
+            channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
         }
         // 429 升级：窗口内反复撞限流说明这个号结构性不够用，别每 5 分钟试一次撞一整天
         if (decision.kind === 'rateLimit') {
             const strike = channelState.noteRateLimit(picked.provider, picked.accountId);
             if (strike.escalated) {
                 const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 21600);
-                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec);
+                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, `429 升级锁号：窗口内第 ${strike.strikes} 次限流`);
                 logLine('proxy', `429 升级锁号：${picked.provider} ${String(picked.accountId).slice(-8)} 窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`);
             }
         }
         if (decision.channelBackoffSec !== null) {
-            channelState.backoffChannel(picked.provider, decision.channelBackoffSec);
+            channelState.backoffChannel(picked.provider, decision.channelBackoffSec, reason);
         }
         if (decision.featureBlock) {
-            channelState.blockFeature(picked.provider, picked.accountId, decision.featureBlock, decision.featureBlockSec);
+            channelState.blockFeature(picked.provider, picked.accountId, decision.featureBlock, decision.featureBlockSec, reason);
         }
         if (decision.modelExcludeSec !== null) {
             const seconds = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
-            channelState.excludeModel(picked.provider, picked.model, seconds);
+            channelState.excludeModel(picked.provider, picked.model, seconds, reason);
         }
     }
 
@@ -529,7 +562,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (!external || !registry.hasAcctGroup(picked.provider, picked.model, picked.accountId)) {
             // 组还没对账出来 / 网关侧快照里没有这个组：短冷却该号，换渠道试。
             // 不核就发会被网关按 404 model_not_found 拒（组 id 找不到不回落全局路由）。
-            channelState.cooldownAccount(picked.provider, picked.accountId, 60);
+            channelState.cooldownAccount(picked.provider, picked.accountId, 60, '单号组缺失');
             record({ status: 0, error: '单号组缺失' });
             return { handled: false, error: '单号组缺失（还没对账）' };
         }
@@ -626,7 +659,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 这不是客户端错，是单号组缺失（对账间隙被删 / 快照过期没拦住）——
             // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
             if (isMissingGroupResponse(status, text, external)) {
-                channelState.cooldownAccount(picked.provider, picked.accountId, 60);
+                channelState.cooldownAccount(picked.provider, picked.accountId, 60, '单号组在网关侧缺失（404）');
                 record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
                 registry.syncRoutingGroups().catch(() => {});
                 return {

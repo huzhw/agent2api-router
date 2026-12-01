@@ -76,16 +76,16 @@ test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都�
     };
     const state = createChannelState(config, persistence);
     const now = Date.now();
-    state.cooldownAccount('p', 'a', 60, now);
-    state.backoffChannel('p', 10, now);
+    state.cooldownAccount('p', 'a', 60, '', now);
+    state.backoffChannel('p', 10, '', now);
     state.noteRateLimit('p', 'a', now);
-    state.blockFeature('p', 'a', 'tools', 60, now);
-    state.excludeModel('p', 'glm-53-flash', 60, now);
+    state.blockFeature('p', 'a', 'tools', 60, '', now);
+    state.excludeModel('p', 'glm-53-flash', 60, '', now);
     const kinds = calls.map(call => call[0]);
     assert.deepEqual(kinds, ['cool', 'chan', 'strike', 'feat', 'mexcl']);
     // 只延长不缩短期：更短的冷却不触发写穿
     const after = calls.length;
-    state.cooldownAccount('p', 'a', 10, now);
+    state.cooldownAccount('p', 'a', 10, '', now);
     assert.equal(calls.length, after, '更短的冷却不该写 Redis');
 });
 

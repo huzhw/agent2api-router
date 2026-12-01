@@ -20,6 +20,16 @@ export function createChannelState(config, persistence = null) {
     /** 模型条目排除：`provider\u0000model` → 截止时刻。只挡这个渠道上的这个模型，不动同渠道其它模型。 */
     const modelExclusions = new Map();
     /**
+     * 上锁原因（管理台「锁与冷却」页直接展示）：
+     *   cooldownMeta：`provider\u0000accountId` → { reason, at }
+     *   featureMeta ：`provider\u0000accountId\u0000feature` → { reason, at }
+     *   modelMeta   ：`provider\u0000model` → { reason, at }
+     * 与到期时间分开存：锁的本体仍是纯时间戳，原因只是旁注，过期一起清。
+     */
+    const cooldownMeta = new Map();
+    const featureMeta = new Map();
+    const modelMeta = new Map();
+    /**
      * 429 升级计数：`provider\u0000accountId` → 窗口内的撞车时刻列表。
      * 一个号在窗口内反复 429（上游 TPM/RPM 限流，比如商汤），说明不是偶发抖动而是结构性不够用：
      * 撞满 threshold 次就升级成「锁一段时间」，不再每 5 分钟试一次。
@@ -65,6 +75,8 @@ export function createChannelState(config, persistence = null) {
                 lastSwitchAt: 0,
                 lastServedAt: 0,
                 channelCooldownUntil: 0,
+                channelCooldownReason: '',
+                channelCooldownAt: 0,
                 cooldowns: new Map(),
                 cursor: 0
             };
@@ -77,14 +89,24 @@ export function createChannelState(config, persistence = null) {
         return stateOf(provider).cooldowns.get(accountId) ?? 0;
     }
 
-    function cooldownAccount(provider, accountId, seconds, now = Date.now()) {
+    /**
+     * 给账号上冷却锁。
+     *
+     * @param {string} reason 上锁原因（人话，管理台直接展示；空串 = 未知）
+     * @param {number} now    上锁时刻（测试注入用）
+     */
+    function cooldownAccount(provider, accountId, seconds, reason = '', now = Date.now()) {
         const state = stateOf(provider);
         const until = now + seconds * 1000;
         const current = state.cooldowns.get(accountId) ?? 0;
         if (until > current) {
             state.cooldowns.set(accountId, until);
+            cooldownMeta.set(`${provider}\u0000${accountId}`, {
+                reason: typeof reason === 'string' ? reason : '',
+                at: now
+            });
             // 写穿 Redis（fire-and-forget）：重启后冷却不再归零
-            persistence?.saveAccountCooldown(provider, accountId, until, now);
+            persistence?.saveAccountCooldown(provider, accountId, until, now, reason);
         }
     }
 
@@ -138,13 +160,47 @@ export function createChannelState(config, persistence = null) {
         return list.filter(at => at > since).length;
     }
 
-    function backoffChannel(provider, seconds, now = Date.now()) {
+    /**
+     * 429 升级计数快照（锁与冷却页展示用）：列出窗口内还在撞的号。
+     * 只读不清理——清理只在 noteRateLimit 里做，读接口不碰写状态。
+     */
+    function rateLimitStrikesSnapshot(now = Date.now()) {
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
+        const since = now - windowSec * 1000;
+        const list = [];
+        for (const [key, history] of rateLimitStrikes) {
+            const [provider, accountId] = key.split('\u0000');
+            const hits = history.filter(at => at > since);
+            if (hits.length === 0) {
+                continue;
+            }
+            list.push({
+                provider,
+                accountId,
+                strikes: hits.length,
+                windowSec,
+                threshold,
+                lastAt: hits[hits.length - 1]
+            });
+        }
+        return list;
+    }
+
+    /**
+     * 整条渠道退避。
+     *
+     * @param {string} reason 退避原因（人话，管理台直接展示）
+     */
+    function backoffChannel(provider, seconds, reason = '', now = Date.now()) {
         const state = stateOf(provider);
         const until = now + seconds * 1000;
         if (until > state.channelCooldownUntil) {
             state.channelCooldownUntil = until;
+            state.channelCooldownReason = typeof reason === 'string' ? reason : '';
+            state.channelCooldownAt = now;
             // 写穿 Redis（fire-and-forget）：渠道退避重启不丢
-            persistence?.saveChannelBackoff(provider, until, now);
+            persistence?.saveChannelBackoff(provider, until, now, reason);
         }
     }
 
@@ -152,7 +208,7 @@ export function createChannelState(config, persistence = null) {
      * 给账号打特性限制标记（feature：'tools'）。
      * 上游说「这个号只支持单轮 / 不支持工具调用」时用：整号照常用，只在带工具的请求里跳过它。
      */
-    function blockFeature(provider, accountId, feature, seconds, now = Date.now()) {
+    function blockFeature(provider, accountId, feature, seconds, reason = '', now = Date.now()) {
         const key = featureBlockKey(provider, accountId);
         let entry = featureBlocks.get(key);
         if (!entry) {
@@ -162,8 +218,12 @@ export function createChannelState(config, persistence = null) {
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (entry[feature] ?? 0)) {
             entry[feature] = until;
+            featureMeta.set(`${key}\u0000${feature}`, {
+                reason: typeof reason === 'string' ? reason : '',
+                at: now
+            });
             // 写穿 Redis（fire-and-forget）：特性限制重启不丢
-            persistence?.saveFeatureBlock(provider, accountId, feature, until, now);
+            persistence?.saveFeatureBlock(provider, accountId, feature, until, now, reason);
         }
     }
 
@@ -180,13 +240,17 @@ export function createChannelState(config, persistence = null) {
      * 排除某个「渠道 × 模型」条目。
      * 用于 route_empty 这类模型级问题：整条渠道退避会误伤同渠道的其它模型。
      */
-    function excludeModel(provider, model, seconds, now = Date.now()) {
+    function excludeModel(provider, model, seconds, reason = '', now = Date.now()) {
         const key = modelExclusionKey(provider, model);
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (modelExclusions.get(key) ?? 0)) {
             modelExclusions.set(key, until);
+            modelMeta.set(key, {
+                reason: typeof reason === 'string' ? reason : '',
+                at: now
+            });
             // 写穿 Redis（fire-and-forget）：模型条目排除重启不丢
-            persistence?.saveModelExclusion(provider, model, until, now);
+            persistence?.saveModelExclusion(provider, model, until, now, reason);
         }
     }
 
@@ -325,33 +389,51 @@ export function createChannelState(config, persistence = null) {
     }
 
     function snapshot(now = Date.now()) {
-        // 顺手清掉过期条目，两个表不会无限长
+        // 顺手清掉过期条目，四个表不会无限长
         for (const [key, until] of modelExclusions) {
             if (until <= now) {
                 modelExclusions.delete(key);
+                modelMeta.delete(key);
             }
         }
         for (const [key, entry] of featureBlocks) {
             const active = Object.values(entry).some(until => until > now);
             if (!active) {
                 featureBlocks.delete(key);
+                for (const feature of Object.keys(entry)) {
+                    featureMeta.delete(`${key}\u0000${feature}`);
+                }
             }
         }
-        return [...channels.values()].map(state => ({
-            provider: state.provider,
-            activeAccountId: state.activeAccountId,
-            inFlight: state.inFlight,
-            switching: state.switching,
-            switchLocked: state.switchLockUntil > now,
-            switchLockUntil: state.switchLockUntil,
-            lastSwitchAt: state.lastSwitchAt,
-            lastServedAt: state.lastServedAt,
-            channelCooling: state.channelCooldownUntil > now,
-            channelCooldownUntil: state.channelCooldownUntil,
-            cooldowns: [...state.cooldowns.entries()]
-                .filter(([, until]) => until > now)
-                .map(([accountId, until]) => ({ accountId, until }))
-        }));
+        return [...channels.values()].map(state => {
+            // 账号冷却：过期条目连原因一起清
+            for (const [accountId, until] of state.cooldowns) {
+                if (until <= now) {
+                    state.cooldowns.delete(accountId);
+                    cooldownMeta.delete(`${state.provider}\u0000${accountId}`);
+                }
+            }
+            return {
+                provider: state.provider,
+                activeAccountId: state.activeAccountId,
+                inFlight: state.inFlight,
+                switching: state.switching,
+                switchLocked: state.switchLockUntil > now,
+                switchLockUntil: state.switchLockUntil,
+                lastSwitchAt: state.lastSwitchAt,
+                lastServedAt: state.lastServedAt,
+                channelCooling: state.channelCooldownUntil > now,
+                channelCooldownUntil: state.channelCooldownUntil,
+                channelCooldownReason: state.channelCooldownReason ?? '',
+                channelCooldownAt: state.channelCooldownAt ?? 0,
+                cooldowns: [...state.cooldowns.entries()]
+                    .filter(([, until]) => until > now)
+                    .map(([accountId, until]) => {
+                        const meta = cooldownMeta.get(`${state.provider}\u0000${accountId}`);
+                        return { accountId, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 };
+                    })
+            };
+        });
     }
 
     /** 特性限制与模型排除的当前快照（管理台展示用，只列还在生效的）。 */
@@ -361,7 +443,8 @@ export function createChannelState(config, persistence = null) {
             const [provider, accountId] = key.split('\u0000');
             for (const [feature, until] of Object.entries(entry)) {
                 if (until > now) {
-                    features.push({ provider, accountId, feature, until });
+                    const meta = featureMeta.get(`${key}\u0000${feature}`);
+                    features.push({ provider, accountId, feature, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
                 }
             }
         }
@@ -369,7 +452,8 @@ export function createChannelState(config, persistence = null) {
         for (const [key, until] of modelExclusions) {
             if (until > now) {
                 const [provider, model] = key.split('\u0000');
-                models.push({ provider, model, until });
+                const meta = modelMeta.get(key);
+                models.push({ provider, model, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
             }
         }
         return { features, models };
@@ -387,6 +471,17 @@ export function createChannelState(config, persistence = null) {
         const list = entries ?? [];
         const accountExists = typeof options.accountExists === 'function' ? options.accountExists : null;
         let restored = 0;
+        /** 恢复值归一：兼容旧格式（纯数字 until）与新格式（{ until, reason }）。 */
+        const untilOf = (value) => {
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                return value;
+            }
+            if (value && typeof value === 'object' && Number.isFinite(value.until)) {
+                return value.until;
+            }
+            return 0;
+        };
+        const reasonOf = (value) => (value && typeof value === 'object' && typeof value.reason === 'string' ? value.reason : '');
         // 第一遍只收活跃号：换号锁得挂在恢复出来的号上，锁先到没处挂
         for (const entry of list) {
             if (entry.kind !== 'act') {
@@ -413,25 +508,30 @@ export function createChannelState(config, persistence = null) {
                 continue;
             }
             if (kind === 'cool') {
-                // 账号冷却：parts = [provider, accountId]，value = until ms
+                // 账号冷却：parts = [provider, accountId]，value = until ms 或 { until, reason }
                 const [provider, accountId] = parts;
-                if (!provider || !accountId || !Number.isFinite(value) || value <= now) {
+                const until = untilOf(value);
+                if (!provider || !accountId || until <= now) {
                     continue;
                 }
                 const state = stateOf(provider);
-                if (value > (state.cooldowns.get(accountId) ?? 0)) {
-                    state.cooldowns.set(accountId, value);
+                if (until > (state.cooldowns.get(accountId) ?? 0)) {
+                    state.cooldowns.set(accountId, until);
+                    cooldownMeta.set(`${provider}\u0000${accountId}`, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
             } else if (kind === 'chan') {
-                // 渠道退避：parts = [provider]，value = until ms
+                // 渠道退避：parts = [provider]，value = until ms 或 { until, reason }
                 const provider = parts[0];
-                if (!provider || !Number.isFinite(value) || value <= now) {
+                const until = untilOf(value);
+                if (!provider || until <= now) {
                     continue;
                 }
                 const state = stateOf(provider);
-                if (value > state.channelCooldownUntil) {
-                    state.channelCooldownUntil = value;
+                if (until > state.channelCooldownUntil) {
+                    state.channelCooldownUntil = until;
+                    state.channelCooldownReason = reasonOf(value);
+                    state.channelCooldownAt = 0;
                     restored += 1;
                 }
             } else if (kind === 'strike') {
@@ -452,41 +552,46 @@ export function createChannelState(config, persistence = null) {
                 rateLimitStrikes.set(key, merged);
                 restored += 1;
             } else if (kind === 'feat') {
-                // 特性限制：parts = [provider, accountId, feature]，value = until ms
+                // 特性限制：parts = [provider, accountId, feature]，value = until ms 或 { until, reason }
                 const [provider, accountId, feature] = parts;
-                if (!provider || !accountId || !feature || !Number.isFinite(value) || value <= now) {
+                const until = untilOf(value);
+                if (!provider || !accountId || !feature || until <= now) {
                     continue;
                 }
                 const key = featureBlockKey(provider, accountId);
                 const target = featureBlocks.get(key) ?? {};
-                if (value > (target[feature] ?? 0)) {
-                    target[feature] = value;
+                if (until > (target[feature] ?? 0)) {
+                    target[feature] = until;
                     featureBlocks.set(key, target);
+                    featureMeta.set(`${key}\u0000${feature}`, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
             } else if (kind === 'mexcl') {
-                // 模型条目排除：parts = [provider, model]，value = until ms
+                // 模型条目排除：parts = [provider, model]，value = until ms 或 { until, reason }
                 const [provider, model] = parts;
-                if (!provider || !model || !Number.isFinite(value) || value <= now) {
+                const until = untilOf(value);
+                if (!provider || !model || until <= now) {
                     continue;
                 }
                 const key = modelExclusionKey(provider, model);
-                if (value > (modelExclusions.get(key) ?? 0)) {
-                    modelExclusions.set(key, value);
+                if (until > (modelExclusions.get(key) ?? 0)) {
+                    modelExclusions.set(key, until);
+                    modelMeta.set(key, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
             } else if (kind === 'slock') {
                 // 换号锁：parts = [provider]，value = until ms；没有活跃号可挂就丢弃（锁本身没有意义）
                 const provider = parts[0];
-                if (!provider || !Number.isFinite(value) || value <= now) {
+                const until = untilOf(value);
+                if (!provider || until <= now) {
                     continue;
                 }
                 const state = stateOf(provider);
                 if (!state.activeAccountId) {
                     continue;
                 }
-                if (value > state.switchLockUntil) {
-                    state.switchLockUntil = value;
+                if (until > state.switchLockUntil) {
+                    state.switchLockUntil = until;
                     restored += 1;
                 }
             }
@@ -500,6 +605,7 @@ export function createChannelState(config, persistence = null) {
         cooldownAccount,
         noteRateLimit,
         rateLimitStrikesOf,
+        rateLimitStrikesSnapshot,
         backoffChannel,
         blockFeature,
         isFeatureBlocked,

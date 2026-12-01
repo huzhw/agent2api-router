@@ -38,6 +38,43 @@ export const KINDS = {
 const ACTIVE_ACCOUNT_TTL_SEC = 7 * 24 * 3600;
 
 /**
+ * 锁值序列化：`{ until, reason }`。
+ * 旧版本写的是纯数字（until ms），读取端两种都认——升级过程中不会把老锁丢掉。
+ */
+function lockValue(untilMs, reason) {
+    return JSON.stringify({
+        until: Math.round(Number(untilMs) || 0),
+        reason: typeof reason === 'string' ? reason : ''
+    });
+}
+
+/**
+ * 锁值解析：新格式 JSON 对象或旧格式纯数字；非法返回 null。
+ * 只用于冷却 / 退避 / 特性 / 条目排除四类，换号锁仍按纯数字走。
+ */
+function parseLockValue(raw) {
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+        try {
+            const decoded = JSON.parse(raw);
+            const until = Number(decoded?.until);
+            if (Number.isFinite(until) && until > 0) {
+                return {
+                    until,
+                    reason: typeof decoded.reason === 'string' ? decoded.reason : ''
+                };
+            }
+        } catch {
+            // 坏 JSON 落回数字解析
+        }
+    }
+    const until = Number(raw);
+    if (!Number.isFinite(until) || until <= 0) {
+        return null;
+    }
+    return { until, reason: '' };
+}
+
+/**
  * 键名片段编码：provider / 账号 / 模型可能带冒号、反斜杠、中文，统一 encodeURIComponent
  * 防止片段自带分隔符导致串键。
  */
@@ -230,9 +267,16 @@ export function createStatePersistence({ redis, logLine }) {
                         if (!raw) {
                             continue;
                         }
-                    } else {
+                    } else if (parsed.kind === KINDS.SWITCH_LOCK) {
+                        // 换号锁仍是纯数字 until（与活跃号成对写）
                         value = Number(raw);
                         if (!Number.isFinite(value) || value <= 0) {
+                            continue;
+                        }
+                    } else {
+                        // 冷却 / 退避 / 特性 / 条目排除：新格式 { until, reason }；旧格式纯数字
+                        value = parseLockValue(raw);
+                        if (!value) {
                             continue;
                         }
                     }
@@ -301,22 +345,22 @@ export function createStatePersistence({ redis, logLine }) {
 
     return {
         /** 各分类写穿入口（channelState 的钩子直接调） */
-        saveAccountCooldown(provider, accountId, untilMs, now) {
-            writeThrough(buildKey(KINDS.ACCOUNT_COOLDOWN, [provider, accountId]), untilMs, (untilMs - now) / 1000);
+        saveAccountCooldown(provider, accountId, untilMs, now, reason = '') {
+            writeThrough(buildKey(KINDS.ACCOUNT_COOLDOWN, [provider, accountId]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
-        saveChannelBackoff(provider, untilMs, now) {
-            writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), untilMs, (untilMs - now) / 1000);
+        saveChannelBackoff(provider, untilMs, now, reason = '') {
+            writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
         saveRateLimitStrikes(provider, accountId, timestamps, windowSec, now) {
             const last = timestamps.length > 0 ? timestamps[timestamps.length - 1] : now;
             writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
         },
         deleteRateLimitStrikes,
-        saveFeatureBlock(provider, accountId, feature, untilMs, now) {
-            writeThrough(buildKey(KINDS.FEATURE_BLOCK, [provider, accountId, feature]), untilMs, (untilMs - now) / 1000);
+        saveFeatureBlock(provider, accountId, feature, untilMs, now, reason = '') {
+            writeThrough(buildKey(KINDS.FEATURE_BLOCK, [provider, accountId, feature]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
-        saveModelExclusion(provider, model, untilMs, now) {
-            writeThrough(buildKey(KINDS.MODEL_EXCLUSION, [provider, model]), untilMs, (untilMs - now) / 1000);
+        saveModelExclusion(provider, model, untilMs, now, reason = '') {
+            writeThrough(buildKey(KINDS.MODEL_EXCLUSION, [provider, model]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
         /** 活跃号写穿：值是账号 id 原文；锁与号成对，调用方先写号再写锁。 */
         saveActiveAccount(provider, accountId) {

@@ -19,18 +19,18 @@ test('账号门卫：按顺序给出卡在哪道门', () => {
 test('本侧冷却：只延长不缩短', () => {
     const state = createChannelState(config);
     const now = Date.now();
-    state.cooldownAccount('p', 'a', 60, now);
+    state.cooldownAccount('p', 'a', 60, '429 限流', now);
     const first = state.accountCooldownUntil('p', 'a');
-    state.cooldownAccount('p', 'a', 10, now);
+    state.cooldownAccount('p', 'a', 10, '429 限流', now);
     assert.equal(state.accountCooldownUntil('p', 'a'), first, '更短的冷却不该覆盖');
-    state.cooldownAccount('p', 'a', 120, now);
+    state.cooldownAccount('p', 'a', 120, '429 升级锁号', now);
     assert.ok(state.accountCooldownUntil('p', 'a') > first);
 });
 
 test('特性标记：只挡指定特性，不误伤别的号与别的渠道', () => {
     const state = createChannelState(config);
     const now = Date.now();
-    state.blockFeature('p', 'a1', 'tools', 60, now);
+    state.blockFeature('p', 'a1', 'tools', 60, '403 特性限制', now);
     assert.equal(state.isFeatureBlocked('p', 'a1', 'tools', now), true);
     assert.equal(state.isFeatureBlocked('p', 'a2', 'tools', now), false);
     assert.equal(state.isFeatureBlocked('q', 'a1', 'tools', now), false);
@@ -42,7 +42,7 @@ test('特性标记：只挡指定特性，不误伤别的号与别的渠道', ()
 test('模型条目排除：只挡这个渠道的这个模型', () => {
     const state = createChannelState(config);
     const now = Date.now();
-    state.excludeModel('p', 'm1', 60, now);
+    state.excludeModel('p', 'm1', 60, 'route_empty 条目排除', now);
     assert.equal(state.isModelExcluded('p', 'm1', now), true);
     assert.equal(state.isModelExcluded('p', 'm2', now), false);
     assert.equal(state.isModelExcluded('q', 'm1', now), false);
@@ -80,14 +80,50 @@ test('在飞计数：钳位、抢不到返回 false', () => {
 test('限制快照：只列还在生效的条目', () => {
     const state = createChannelState(config);
     const now = Date.now();
-    state.blockFeature('p', 'a1', 'tools', 60, now);
-    state.excludeModel('p', 'm1', 60, now);
+    state.blockFeature('p', 'a1', 'tools', 60, '403 特性限制', now);
+    state.excludeModel('p', 'm1', 60, 'route_empty 条目排除', now);
     const snapshot = state.restrictions(now);
     assert.equal(snapshot.features.length, 1);
     assert.equal(snapshot.models.length, 1);
+    assert.equal(snapshot.features[0].reason, '403 特性限制', '特性限制原因随锁记录');
+    assert.equal(snapshot.models[0].reason, 'route_empty 条目排除', '条目排除原因随锁记录');
     const expired = state.restrictions(now + 61000);
     assert.equal(expired.features.length, 0);
     assert.equal(expired.models.length, 0);
+});
+
+/**
+ * 上锁原因：锁的时候一起记（2026-12-01），Redis 恢复兼容旧格式（纯数字无原因）。
+ */
+test('上锁原因：快照带出，恢复兼容新旧两种值', () => {
+    const testConfig = { routing: {} };
+    const state = createChannelState(testConfig);
+    const now = Date.now();
+    state.cooldownAccount('p', 'a', 600, '429 升级锁号：窗口内第 5 次限流', now);
+    state.backoffChannel('q', 120, '5xx 上游故障', now);
+
+    const channel = state.snapshot(now).find(item => item.provider === 'p');
+    assert.equal(channel.cooldowns[0].reason, '429 升级锁号：窗口内第 5 次限流');
+    assert.equal(channel.cooldowns[0].at, now);
+    const backoff = state.snapshot(now).find(item => item.provider === 'q');
+    assert.equal(backoff.channelCooldownReason, '5xx 上游故障');
+
+    // 恢复兼容：新格式 { until, reason } 与旧格式纯数字都能灌回来
+    const fresh = createChannelState(testConfig);
+    fresh.restoreFromPersistence([
+        { kind: 'cool', parts: ['p', 'a'], value: { until: now + 60000, reason: '40302 风控（锁号+冻渠道）' } },
+        { kind: 'cool', parts: ['p', 'b'], value: now + 60000 },
+        { kind: 'chan', parts: ['q'], value: { until: now + 60000, reason: '40302 风控（锁号+冻渠道）' } },
+        { kind: 'feat', parts: ['p', 'a', 'tools'], value: { until: now + 60000, reason: '403 特性限制（不支持工具）' } },
+        { kind: 'mexcl', parts: ['p', 'm1'], value: { until: now + 60000, reason: 'route_empty 条目排除' } }
+    ], now);
+    const restored = fresh.snapshot(now).find(item => item.provider === 'p');
+    assert.equal(restored.cooldowns.find(item => item.accountId === 'a').reason, '40302 风控（锁号+冻渠道）');
+    assert.equal(restored.cooldowns.find(item => item.accountId === 'b').reason, '', '旧格式没有原因，留空让页面回落推断');
+    assert.equal(fresh.snapshot(now).find(item => item.provider === 'q').channelCooldownReason, '40302 风控（锁号+冻渠道）');
+    const restrictions = fresh.restrictions(now);
+    assert.equal(restrictions.features[0].reason, '403 特性限制（不支持工具）');
+    assert.equal(restrictions.models[0].reason, 'route_empty 条目排除');
 });
 
 /**
