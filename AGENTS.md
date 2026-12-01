@@ -1,0 +1,168 @@
+# Agent2API Router — 项目规则（链路 / 工具 / 重启 / 红线）
+
+> 定位：本机单号路由，夹在 OpenAI 兼容客户端与 Agent2API 网关之间，决定「这次请求走哪个渠道、用哪个账号」。
+> 根：`F:\idea-workspase-skills\agent2api-router\`（独立 git 仓库，`origin/master`）
+>
+> 细则真源：`README.md`（对外行为与红线）、`docs/设计方案-2026-11-30.md`（设计、模块、参数）、
+> `memory-ai/`（踩坑与验证记录，索引进 `memory-ai/MEMORY.md`）。本文件只写链路、工具、重启手册与禁令，不抄第二份。
+
+## 一、链路
+
+### 1.1 总图
+
+```
+DSH / ZCode / 其他 OpenAI 兼容客户端
+        │  baseURL 只认 http://127.0.0.1:18796
+        │  GET /v1/models · POST /v1/chat/completions（SSE 直通）
+        ▼
+agent2api-router（本项目｜NSSM 服务 agent2api-router｜Node + Fastify｜18796）
+  ├─ 选渠道 → 选活跃号 → 选规格档 → 选模型条目
+  ├─ 池组（a2a-*）只读当候选名单；对网关只写 a2a-acct-* 单号组
+  ├─ 策略：MySQL daily_panel.router_*（唯一真源）
+  ├─ 惩罚状态：Redis a2a:router:*（写穿 + 启动恢复）
+  ├─ 流水：server/data/*.jsonl（7 天滚动）
+  └─ 管理台：Vue 3 构建产物同端口托管（浏览器开 http://127.0.0.1:18796）
+        │  Bearer <AGENT2API_API_KEY>，model = acct-*
+        ▼
+Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795）
+  ├─ 账号 / 令牌刷新 / 插件 / 签到归它自己管
+  └─ 数据：~/.agent2api/agent2api.db（SQLite，全局只读）
+        ▼
+各渠道上游（provider）
+```
+
+侧翼：日报管家面板（18787）不转发请求，只做「观测 + 配置写回 + 重启入口」。
+
+### 1.2 一次请求的路径
+
+1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（id `Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool`，能力位取池成员交集）。
+2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。
+3. 把请求改写成该（渠道, 模型, 账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
+4. 上游响应原样回传（SSE 不缓冲）；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
+5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
+
+### 1.3 角色分工
+
+| 角色 | 职责 | 落点 | 端口 | 启动 / 维护 |
+|---|---|---|---|---|
+| 客户端 | 调模型 | DSH 配置 `~/.dsh/profiles/web/cordis.patch.yml` | — | 人 |
+| Router | 跨渠道选号、单活跃号、排队、实测分、成本比价、管理台 | 本仓库 | 18796 | NSSM `agent2api-router` |
+| 网关 | 账号聚合、令牌刷新、插件、签到 | `C:\Program Files\Agent2API` | 18795 | HKCU Run `agent2api.exe --autostart` |
+| 日报面板 | 只读网关库出页面、模型勾选写回 DSH、重启 Router | `F:\idea-workspase-skills\daily-report-panel` | 18787 | NSSM `daily-report-panel` |
+| MySQL | 路由配置真源 + 面板台账 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
+| Redis | 惩罚状态持久化 | `127.0.0.1:6379`，前缀 `a2a:router:` | 6379 | 共享实例 |
+
+## 二、日报管家与 Agent2API 的关系
+
+一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
+
+- **看板（只读）**：`services/agent2api.js` 用 `node:sqlite` 以 readOnly 打开 `~/.agent2api/agent2api.db`，读余额、请求流水、签到历史；折叠账写面板自己的 `agent2api_usage_daily`（同 `daily_panel` 库），明细不搬。
+- **配置写回**：面板「勾选模型 → 应用」写 `~/.dsh/profiles/web/cordis.patch.yml` 的 `agent2api:` 段，baseURL 固定 18796（写成 18795 会被复核当场拦下），凭据引用 `AGENT2API_API_KEY`（真值在 `~/.dsh/.credentials.yaml`）。
+- **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
+- **同库不同表**：Router 只写 `router_*` 五张表；面板只写 `agent2api_usage_daily` / `agent2api_state` 等自己的表；互不写对方的表。
+- **一个账号一个管家**：令牌刷新、签到归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷、不代签。
+- **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；网关库的 `acct-*` 明细照常记录，面板统计按「渠道 × 上游模型」聚合。
+
+## 三、工具与开发
+
+| 用途 | 用什么 | 要点 |
+|---|---|---|
+| 运行时 | Node 22+（服务钉 `F:\nvm\v24.22.0\node.exe`） | 禁止 `F:\nodejs\node.exe`（nvm 符号链接）；ESM |
+| 后端 | Fastify 5 + mysql2 + ioredis | 一模块一职责；4 空格；中文注释 |
+| 前端 | Vue 3 + Naive UI + Vite | 4 空格；构建产物 `web/dist` 由后端托管 |
+| 依赖安装 | `npm install --registry=https://registry.npmmirror.com` | `server/` 与 `web/` 分别装 |
+| 测试 | `cd server && npm test` | `node --test`；改动后全量跑 |
+| 前端构建 | `cd web && npm run build` | 产物进 `web/dist`；后端不用重启 |
+| 查库 | DBX（连接 `127-mysql-root`，库 `daily_panel`） | 只读排查看 `router_*` 表；写库走管理台 |
+| 查接口 | `xh http://127.0.0.1:18796/healthz` | JSON 用 `jq`；别用 curl 手拼 |
+| 查代码 | codegraph（`.codegraph/` 索引） | 先 explore 再改 |
+| 服务托管 | NSSM `D:\tools\nssm-2.24-master\win64\nssm.exe` | 不在 PATH，写全路径 |
+
+代码落点：
+
+- `server/src/index.js`：Fastify、静态托管、管理 API、队列与指标启动
+- `server/src/proxy.js`：`/v1/models`、`/v1/chat/completions`、失败决策落地
+- `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）
+- `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
+- `server/src/groupReconciler.js`：单号组建 / 改 / 清
+- `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 + Redis 写穿恢复
+- `server/src/failurePolicy.js`：失败分级与重试预算
+- `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
+- `web/src/views/`：管理台页面
+
+## 四、数据真源
+
+| 数据 | 位置 | 谁写 | 说明 |
+|---|---|---|---|
+| 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
+| 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑 |
+| 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
+| 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
+| 服务日志 | `server/data/router.log`、`router-stdout.log`、`router-stderr.log` | NSSM 与进程 | 排查先看这里 |
+| 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水；**绝不写** |
+| DSH 配置 | `~/.dsh/profiles/web/cordis.patch.yml` | 面板 applyRoute | 只碰 `agent2api:` 段；写前备份、写后校验 |
+| 凭据 | `~/.dsh/.credentials.yaml` | 人 / 面板补占位 | 值名 `AGENT2API_API_KEY`；只读，不进日志 |
+
+## 五、重启手册
+
+### 5.1 Router（最常用）
+
+改 `server/src/**` 后必须重启服务；手动 `node src/index.js` 会抢 18796（EADDRINUSE），禁止。
+
+| 方式 | 操作 | 适用 |
+|---|---|---|
+| A 面板按钮（首选） | 日报管家 → Agent2API 页 → 卡头「重启」= `POST http://127.0.0.1:18787/api/agent2api/router-restart` | Git Bash 没有服务控制权限时 |
+| B 管理员终端 | 提权 PowerShell：`& 'D:\tools\nssm-2.24-master\win64\nssm.exe' restart agent2api-router` | 本机有管理员权限 |
+| C 停 / 启 | `nssm stop agent2api-router` → `nssm start agent2api-router` | 需要完全冷启动 |
+
+- 服务配置（勿改错）：Application `F:\nvm\v24.22.0\node.exe`，AppDirectory `F:\idea-workspase-skills\agent2api-router\server`，AppParameters `src/index.js`，账号 LocalSystem，开机自启。
+- **重启成功唯一硬标准 = 18796 端口 PID 变了**：`netstat -ano | grep 18796`。`/healthz` 返回 ok 不能证明重启过。
+- 重启后核对：`/healthz` 返回 ok；`/api/router/status` 看网关探活与各同步任务时间；Redis 有存量惩罚时看 `persistence.restoredAtBoot` 是否 > 0。
+- 前端改动只 `npm run build`，不用重启后端；浏览器强刷，避免旧 `index.html` 缓存。
+
+### 5.2 网关 Agent2API
+
+- 不是 NSSM：桌面程序，`HKCU\...\Run` 项 `C:\Program Files\Agent2API\agent2api.exe --autostart`，登录自启；数据目录 `~/.agent2api`。
+- 重启走它自己的退出 / 启动入口；别在它加载插件时硬杀进程（会打断插件并写假报错）。
+- Router 不要求网关同时在：启动后每 3 秒探 `GET /health`，探到才跑首轮全量同步；探不到就等（日志每 60 秒一条），HTTP 照常对外。
+- 本机冒烟 / 开发实例必须隔离：`AGENT2API_PROXY_HOME` 指空临时目录、`AGENT2API_PROXY_PORT` 用临时端口（如 13065）、`AGENT2API_HOST=127.0.0.1`；绝不与正式版共用 `~/.agent2api` 和 18795（细则见 `D:\tools\Agent2API\AGENTS.md`）。
+
+### 5.3 日报管家面板
+
+面板自己的重启（提权 `nssm restart daily-report-panel`、硬标准 18787 PID 变）见 `F:\idea-workspase-skills\daily-report-panel\AGENTS.md` 运维铁律，本仓库不重复。
+
+### 5.4 开机顺序
+
+三件套（网关 / Router / 面板）先后不定都能自愈：Router 先起就等网关探活；任务失败按 10s → 20s → 40s → 60s 退避，封顶 60 秒且不超过各自正常间隔。
+
+## 六、红线
+
+1. **不写网关库**：`~/.agent2api/agent2api.db`（含 `-wal` / `-shm`）只读；不存任何账号凭证。
+2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
+3. **对网关只写三类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出，其他字段不动）、多余单号组清理（`group: null`）。
+4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
+5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
+6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
+7. **不入库**：`server/config.json`（含 MySQL / Redis 密码）、`server/data/`、`memory-ai/`、`web/dist/`、`node_modules/`、`.codegraph/`。
+8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
+9. **共享 Redis 只碰 `a2a:router:` 前缀**：禁止 `FLUSHALL`、`KEYS *`；别的系统清库只影响重启恢复，不影响运行期。
+10. **面板边界**：Router 不写面板表；为 Router 改面板属跨项目改动，另案确认。
+
+## 七、已知坑（细节在 memory-ai）
+
+- **ioredis 四坑**：`SCAN MATCH` 不自动补前缀；`scan` 返回的键自带前缀、喂 `mget` 会双前缀；`enableOfflineQueue:false` 就绪前命令被拒（恢复先等 ready）；共享实例要密码（只进 config.json）。→ `memory-ai/惩罚状态Redis持久化-2026-12-01.md`
+- **开机顺序**：网关没起就同步会整页空；必须先探活再跑首轮全量。→ `memory-ai/开机探测与失败重试-2026-12-01.md`
+- **换号审计**：三类触发源 switch / failure / activate，`requestId` 贯穿两条流水。→ `memory-ai/换号决策审计流-2026-12-01.md`
+- **旧 `index.html` 缓存**：页面改了没生效，先强刷 / 清缓存，再怀疑后端。
+- **`router-stderr.log` 历史 `normalizeModelId` SyntaxError**：旧版本残留，不是现网问题。
+- **单号组上限 500**：当前 110 + 8 个池组，远低于上限；对账只增不删也要盯总量。
+- **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。
+
+## 八、文档与记忆
+
+- 对外行为 / 配置变化：先改 `README.md`；设计口径改 `docs/设计方案-2026-11-30.md`；本文件只维护链路、工具、重启与红线。
+- 踩坑与验证记录写 `memory-ai/`（中文名 + `-YYYY-MM-DD` 后缀），更新 `memory-ai/MEMORY.md` 索引；`memory-ai/` 不入 git。
+- 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
+- 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
+
+最后修改：2026-12-01
