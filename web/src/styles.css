@@ -2522,7 +2522,7 @@ tr:last-child td {
     width: 90px;
 }
 
-/* 换号规则页：三档 / 门卫 / 失败分级 / 换渠道四张表共用一套列宽键 */
+/* 换号规则页：三档 / 检查项 / 失败分级 / 换渠道四张表共用一套列宽键 */
 .plan-switch-table col.c-gear {
     width: 46px;
 }
@@ -2606,7 +2606,7 @@ tr:last-child td {
     margin-top: 6px;
 }
 
-/* 粘性档警示行：排位容易被误读，用琥珀底标出 */
+/* 换号档警示行：排位容易被误读，用琥珀底标出 */
 .plan-switch-table tr.row-warn td {
     background: #fffbeb;
 }
@@ -3934,7 +3934,7 @@ tr:last-child td {
 }
 
 .sw-log-sub col.sw-c-sub-model {
-    width: 240px;
+    width: 210px;
 }
 
 /* 决策候选表新增的「归类」列：家族键（ds-v41f-1017 这类），窄一点够放 */
@@ -3955,8 +3955,13 @@ tr:last-child td {
     font-size: 10.5px;
 }
 
+/*
+ * 数字列收窄：6 列 × 84px 太占宽，内容最长是「渠道顺位」这类 4 字表头与
+ * 「活跃号直连」4 个汉字（约 44px），66px 够放；配合上面两列收窄，
+ * 总宽压回弹窗内宽（约 1044px）以内，不再出横向滚动条。
+ */
 .sw-log-sub col.sw-c-num {
-    width: 84px;
+    width: 66px;
 }
 
 .sw-log-sub col.sw-c-pick {
