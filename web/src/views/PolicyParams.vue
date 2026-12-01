@@ -143,10 +143,10 @@ const overflowOptions = [
     { label: '直接拒绝（全忙就 429）', value: 'reject' }
 ];
 
-/** 渠道优先顺序：capAsc = 小能力模型所在渠道先试；capDesc = 能力强的先上（老口径，出问题一键回退）。 */
+/** 渠道优先顺序：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按生效分高的先上（老口径，一键回退）。 */
 const channelPriorityOptions = [
-    { label: '小能力模型先试（新的）', value: 'capAsc' },
-    { label: '能力强的先上（老口径）', value: 'capDesc' }
+    { label: '小规格先试（上下文/输出小的先试）', value: 'capAsc' },
+    { label: '生效分先上（老口径，直接按评分排）', value: 'capDesc' }
 ];
 
 const costOptions = [
@@ -263,7 +263,7 @@ onMounted(refresh);
                             <div class="param-text">
                                 <div class="account-name">实测分参与排序</div>
                                 <div class="account-sub">useObservedMetrics</div>
-                                <div class="param-hint">关掉后只按能力分、官方性和渠道顺位排</div>
+                                <div class="param-hint">关掉后只按先试顺序、生效分和官方直转排</div>
                             </div>
                             <div class="param-input">
                                 <n-switch v-model:value="routing.useObservedMetrics" size="small" />
@@ -274,7 +274,7 @@ onMounted(refresh);
                             <div class="param-text">
                                 <div class="account-name">先挑哪个渠道</div>
                                 <div class="account-sub">channelPriorityMode</div>
-                                <div class="param-hint">小能力模型所在渠道先试（强的留兜底）／能力强的先上（老口径，出问题一键回退）</div>
+                                <div class="param-hint">按渠道内最小模型的上下文 / 输出规格从小到大先试（大规格留兜底）／不按规格分批、直接按生效分高的先上（老口径，一键回退）</div>
                             </div>
                             <div class="param-input">
                                 <n-select

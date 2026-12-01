@@ -21,7 +21,7 @@ const statusFilter = ref('all');
 const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
-/** 当前渠道优先口径：capAsc = 小能力模型所在渠道先试；capDesc = 能力强的先上（老口径） */
+/** 当前渠道优先口径：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按生效分从高到低（老口径） */
 const mode = ref('capAsc');
 let timer = null;
 
@@ -92,12 +92,12 @@ const stats = computed(() => {
     const disabled = total - enabled;
     const observedCount = rows.value.filter(row => row.observed && row.observed.neutral !== true).length;
 
-    let modeTitle = '小能力先试';
-    let modeSub = '新口径 · 官方直转维持原分，中转减 5 分';
+    let modeTitle = '小规格先试';
+    let modeSub = '按渠道最小模型上下文/输出规格从小到大，同档再比生效分';
     if (mode.value === 'capDesc') {
-        // 老口径：能力分高的渠道优先
-        modeTitle = '强模型先上';
-        modeSub = '老口径 · 官方直转维持原分，中转减 5 分';
+        // 老口径：不按规格分批，直接按生效分降序
+        modeTitle = '生效分先上';
+        modeSub = '老口径 · 不按规格分批，直接按生效分从高到低';
     }
 
     return [
@@ -290,7 +290,7 @@ function servedText(value) {
     return `${Math.round(seconds / 3600)} 小时前`;
 }
 
-/** 渠道顺位展示：0 起的能力档位名次；没配能力分（其他组）写「—」。 */
+/** 先试顺序展示：1 起的规格顺位名次；无规格信息写「—」。 */
 function channelOrderText(value) {
     if (value === null || value === undefined) {
         return '—';
@@ -298,16 +298,29 @@ function channelOrderText(value) {
     return String(value);
 }
 
-/** 先试顺序悬停：这个名次怎么来的、这一档的最小规格是多少。 */
+/** 先试顺序悬停：该顺位由渠道内最小启用模型的上下文 / 输出规格定出。 */
 function channelOrderTitle(row) {
+    const minTier = row.channelMinTier;
     const minContext = row.channelMinContext;
     const minOutput = row.channelMinOutput;
-    let strength = '该渠道没有带规格的启用模型，排在最后';
-    if (minContext !== null && minContext !== undefined) {
-        // 展示该渠道最小规格成员的上下文与输出上限
-        strength = `该渠道最小规格成员：上下文 ${fmtTokens(minContext)}、输出 ${fmtTokens(minOutput)}`;
+    let detail = '该渠道没有带规格的启用模型，排在最后';
+    if (minTier !== null && minTier !== undefined) {
+        // 展示该渠道最小启用模型的规格档与上下文 / 输出上限
+        detail = `渠道内最小启用模型为第 ${minTier} 档（上下文 ${fmtTokens(minContext)} / 输出 ${fmtTokens(minOutput)}）`;
+    } else if (minContext !== null && minContext !== undefined) {
+        // 兼容仅有上下文 / 输出字段的场景
+        detail = `该渠道最小规格成员：上下文 ${fmtTokens(minContext)}、输出 ${fmtTokens(minOutput)}`;
     }
-    return `先试顺序 ${channelOrderText(row.channelOrder)}：${strength}。并列时再按生效分、实测分、官方直转分先后。`;
+    return `先试顺序 ${channelOrderText(row.channelOrder)}：${detail}。并列时再按生效分、实测分、官方直转分先后。`;
+}
+
+/** 网关顺位展示：从 1 开始编号（后端 gatewayOrder 为 0 起下标）。 */
+function gatewayOrderText(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) {
+        return '—';
+    }
+    return String(num + 1);
 }
 </script>
 
@@ -351,7 +364,7 @@ function channelOrderTitle(row) {
             </div>
 
             <div class="plan-notice info">
-                排序口径：<b>先试顺序</b>（按渠道最强模型的原始分从小到大，小能力模型所在渠道先试）→ <b>生效分</b>（官方直转维持原分，中转站减 5 分）→ <b>实测分</b> → <b>官方直转</b> → 规格档 / 上下文 / 输出 / 网关顺位。
+                排序口径：<b>先试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>生效分</b>（官方直转维持原分，中转站减 5 分）→ <b>实测分</b> → <b>官方直转</b> → 规格档 / 上下文 / 输出 / 网关顺位。
             </div>
 
             <div v-if="filteredRows.length === 0" class="empty acct-empty">
@@ -411,8 +424,8 @@ function channelOrderTitle(row) {
                                     <th title="模型档位页的最高可服务规格（人工指定优先）">规格档</th>
                                     <th>上下文</th>
                                     <th>输出</th>
-                                    <th title="同一池内，成员表从上往下的行号（0 起）；全平就按这个原序排">网关顺位</th>
-                                    <th title="先试顺序（0 起）：按渠道能提供的最强模型的能力分从小到大排，小能力模型所在渠道先试；并列时再按实测分、官方直转分先后">先试顺序</th>
+                                    <th title="同一池内，成员表从上往下的行号（1 起）；全平就按这个原序排">网关顺位</th>
+                                    <th title="先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比生效分、实测分、官方直转">先试顺序</th>
                                     <th>目录状态</th>
                                     <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
                                 </tr>
@@ -460,7 +473,7 @@ function channelOrderTitle(row) {
                                     </td>
                                     <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
                                     <td class="num">{{ fmtTokens(row.outputTokens) }}</td>
-                                    <td class="num">{{ row.gatewayOrder }}</td>
+                                    <td class="num">{{ gatewayOrderText(row.gatewayOrder) }}</td>
                                     <td class="num" :title="channelOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                     <td>
                                         <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
@@ -512,7 +525,7 @@ function channelOrderTitle(row) {
                                     <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测分</th>
                                     <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
                                     <th title="模型清单页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
-                                    <th title="先试顺序（0 起）：按渠道能提供的最强模型的能力分从小到大排，小能力模型所在渠道先试；并列时再按实测分、官方直转分先后">先试顺序</th>
+                                    <th title="先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比生效分、实测分、官方直转">先试顺序</th>
                                     <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这个请求">换号档</th>
                                     <th title="该渠道此刻没跑完的请求数">进行中</th>
                                     <th title="上一单结束距今多久，早的优先">最久没服务</th>

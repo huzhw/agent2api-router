@@ -134,7 +134,7 @@ const VIEW_META = {
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '模型档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     capability: { title: '模型评分', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
-    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 先试顺序=按渠道最强模型原始分从小到大（小能力模型所在渠道先试）' },
+    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 先试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },

@@ -879,7 +879,7 @@ onMounted(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
-                <span class="footer-note">跨渠道排序：渠道顺位 → 实测分 → 官方直转 → 换号档 → 进行中 · 渠道顺位按能力档位排（小能力模型所在渠道先试）</span>
+                <span class="footer-note">跨渠道排序：先试顺序（渠道内最小模型上下文/输出规格档，1 起）→ 生效分 → 实测分 → 官方直转 → 换号档 → 进行中</span>
             </div>
 
             <!-- 批量改分弹窗：全部家族行的自定义分集中改，改动落草稿、底部「保存」统一生效 -->
