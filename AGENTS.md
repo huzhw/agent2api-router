@@ -52,6 +52,20 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | MySQL | 路由配置真源 + 面板台账 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
 | Redis | 惩罚状态持久化 | `127.0.0.1:6379`，前缀 `a2a:router:` | 6379 | 共享实例 |
 
+### 1.4 每日补签（Router 侧）
+
+网关的「定时补签」是一次性批处理：当天所有未签账号在同一 tick 里逐个打完，同渠道多个号落在同一秒，
+上游按机器人行为处理（2026-12-01 实测 Trae 回「本日签到已暂停自动重试」）。因此：
+
+- 网关签到条目的 `retryTime` 置空（补签轮关闭），主轮 `10:01–16:10` 区间随机照跑；
+- 补签由 Router 做（`server/src/checkinMakeup.js`）：名单取网关 `GET /api/checkin-center`
+  里今天未签的号，执行走 `POST /api/accounts/checkin {id}` 单号接口，一次一个号、串行；
+- 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
+  也守住）；跨渠道 0–10 秒背靠背；排过当天 23:30 的号留给次日；失败重试 2 次，
+  时刻取 max(重试等待, 同渠道间隔)；
+- 每天 16:30（北京时间）自动跑；管理台「每日补签」页可改参数（同渠道按分钟输入）、手动立即补签；
+- 当天进度落 `server/data/checkin-makeup.json`，重启按网关名单续跑（已签上的不再打）。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -60,7 +74,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **配置写回**：面板「勾选模型 → 应用」写 `~/.dsh/profiles/web/cordis.patch.yml` 的 `agent2api:` 段，baseURL 固定 18796（写成 18795 会被复核当场拦下），凭据引用 `AGENT2API_API_KEY`（真值在 `~/.dsh/.credentials.yaml`）。
 - **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
 - **同库不同表**：Router 只写 `router_*` 五张表；面板只写 `agent2api_usage_daily` / `agent2api_state` 等自己的表；互不写对方的表。
-- **一个账号一个管家**：令牌刷新、签到归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷、不代签。
+- **一个账号一个管家**：令牌刷新归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷。
+  签到主轮归网关；**补签轮归 Router**（网关批量补签会同秒连打触发风控，已把网关签到条目的
+  `retryTime` 置空，改由 Router 每天 16:30 逐号错峰补，见 1.4）。
 - **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；网关库的 `acct-*` 明细照常记录，面板统计按「渠道 × 上游模型」聚合。
 
 ## 三、工具与开发
@@ -87,6 +103,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算
+- `server/src/checkinMakeup.js`：每日补签（名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
 - `web/src/views/`：管理台页面
 
@@ -98,6 +115,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑 |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
+| 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天一轮的名单与逐号结果；跨天重置；重启按网关名单续跑 |
 | 服务日志 | `server/data/router.log`、`router-stdout.log`、`router-stderr.log` | NSSM 与进程 | 排查先看这里 |
 | 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水；**绝不写** |
 | DSH 配置 | `~/.dsh/profiles/web/cordis.patch.yml` | 面板 applyRoute | 只碰 `agent2api:` 段；写前备份、写后校验 |
@@ -140,6 +158,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 1. **不写网关库**：`~/.agent2api/agent2api.db`（含 `-wal` / `-shm`）只读；不存任何账号凭证。
 2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
 3. **对网关只写三类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出，其他字段不动）、多余单号组清理（`group: null`）。
+   另加一类**签到调用**（只走网关 HTTP 接口，不写库）：补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
 5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
@@ -157,6 +176,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **`router-stderr.log` 历史 `normalizeModelId` SyntaxError**：旧版本残留，不是现网问题。
 - **单号组上限 500**：当前 110 + 8 个池组，远低于上限；对账只增不删也要盯总量。
 - **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。
+- **网关批量补签会触发风控**：网关「定时补签」把当天未签账号同秒批量打上游（Trae 回「本日签到已暂停自动重试」）；已把网关签到条目 `retryTime` 置空，补签改由 Router 逐号错峰做（见 1.4）。→ `memory-ai/每日补签错峰改造-2026-12-01.md`
 
 ## 八、文档与记忆
 
