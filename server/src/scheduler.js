@@ -1,90 +1,36 @@
 import { USAGE_TIERS } from './groupReconciler.js';
-import { resolveModelGroup } from '../../shared/modelMeta.js';
-import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 import { estimateRequestCost } from './costModel.js';
+import {
+    capabilityScoreOf,
+    officialnessOf,
+    observedRankOf,
+    computeChannelOrders,
+    compareChannelCandidates
+} from './channelOrder.js';
 
 /**
- * 调度器（阶段 2）：能力分 → 官方性 → 渠道顺位 → 粘性 → 负载平局 → 账号。
+ * 调度器（阶段 2）：渠道顺位 → 实测健康分 → 官方性 → 粘性 → 负载平局 → 账号。
  *
  * 规则（架构师定的）：
  * - 渠道并发上限（默认 2，跨池跨模型合计）；同渠道同时只用一个活跃号；
- * - 选路排序键（从主到次）：
- *   ① 能力分：配置 modelCapability 的自定义分优先，缺配回落知识库权威分（bench），都没有归「其他」组垫底；
- *   ② 官方性：中转给的是模型厂牌原版权重（官方直转）优先于「无法确认」；
- *   ③ 渠道顺位：池表里渠道第一次出现的先后；
- *   ④ 粘性：活跃号直连 > 首次激活 > 换号——降为组内平局，避免同偏好内反复换号；
- *   ⑤ 负载：在飞最少 → 最久没服务 → 渠道名。
+ * - 选路排序键（从主到次，capAsc 口径 = 默认）：
+ *   ① 渠道顺位：该渠道代表能力分从小到大的名次——小能力模型所在渠道先试，强的留兜底；
+ *      同档并列（并列名次相同），后面的键继续分；
+ *   ② 实测健康分：近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
+ *   ③ 官方性：中转给的是模型厂牌原版权重（官方直转）优先于「无法确认」；
+ *   ④ 成本（costMode=prefer 时）：官方性之后直接比价格，便宜的优先；
+ *   ⑤ 粘性：活跃号直连 > 首次激活 > 换号——降为组内平局，避免同偏好内反复换号；
+ *   ⑥ 负载：在飞最少 → 最久没服务 → 渠道名；
+ *   ⑦ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
+ *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：能力分高的先选，其余键顺序不变。
  * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档，300K 是硬顶；档位只做硬门槛，不参与挑模型；
  * - 模型在渠道里按「能力分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
  * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
+ *
+ * 排序键的实现（打分、渠道顺位、跨渠道比较器）都在 channelOrder.js，与「模型排序」页共用同一份。
  */
 
-/**
- * 中转站渠道的能力分扣减：官方直转渠道维持模型原分，其余（中转站 / 渠道未收录 / 存疑）减 5 分。
- * 这样同一个模型在官方直转渠道上天然排在前面；扣减后的分才是调度排序用的「生效分」。
- */
-const RELAY_PENALTY = 5;
-
-/**
- * 模型基础能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
- * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
- * 归类走 resolveModelGroup（渠道×模型粒度）：架构师配的 modelAliases 优先，没配时与内置猜法完全一致。
- */
-function baseCapabilityScoreOf(provider, model, conf, aliases) {
-    const resolved = resolveModelGroup(provider, model, aliases);
-    if (!resolved.key) {
-        return null;
-    }
-    const exact = Number(conf[resolved.key]);
-    if (Number.isFinite(exact)) {
-        return exact;
-    }
-    const meta = resolved.meta;
-    if (meta) {
-        const byKey = Number(conf[meta.key]);
-        if (Number.isFinite(byKey)) {
-            return byKey;
-        }
-        if (meta.bench && Number.isFinite(Number(meta.bench.score))) {
-            return Number(meta.bench.score);
-        }
-    }
-    let best = null;
-    for (const [key, value] of Object.entries(conf)) {
-        const score = Number(value);
-        if (!Number.isFinite(score) || !resolved.key.startsWith(key)) {
-            continue;
-        }
-        if (best === null || key.length > best.key.length) {
-            best = { key, score };
-        }
-    }
-    return best ? best.score : null;
-}
-
-/**
- * 调度用的生效能力分：模型基础分再按渠道形态调整——
- * 官方直转渠道维持原分，中转站渠道减 RELAY_PENALTY。
- */
-export function capabilityScoreOf(provider, model, conf, aliases) {
-    const base = baseCapabilityScoreOf(provider, model, conf, aliases);
-    if (base === null) {
-        return null;
-    }
-    if (officialnessOf(provider, model) === 1) {
-        return base;
-    }
-    return base - RELAY_PENALTY;
-}
-
-/** 官方性：官方转发渠道且非存疑模型 = 1（给到的是厂牌原版权重），其余 0（无法确认）。 */
-export function officialnessOf(provider, model) {
-    const channel = lookupChannelMeta(provider);
-    if (!channel || channel.relay !== 'official') {
-        return 0;
-    }
-    return isSuspectModel(channel, model) ? 0 : 1;
-}
+export { capabilityScoreOf, officialnessOf };
 
 export function createScheduler({ config, channelState, registry, metrics = null }) {
     const routing = config.routing ?? {};
@@ -94,13 +40,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
      * observedWeight 是放大系数：0 = 完全不看实测（等价关掉），1 = 原始分。
      */
     function observedScoreOf(provider, model) {
-        if (!metrics || routing.useObservedMetrics === false) {
-            return 50;
-        }
-        const weight = Number(routing.observedWeight);
-        const factor = Number.isFinite(weight) ? weight : 1;
-        const score = metrics.scoreOf(provider, model).score;
-        return 50 + factor * (score - 50);
+        return observedRankOf(metrics, routing, provider, model);
     }
 
     /**
@@ -195,6 +135,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
         const useObserved = routing.useObservedMetrics !== false;
         const costMode = String(routing.costMode ?? 'off');
         const maxPricePerMillion = Number(routing.maxPricePerMTokens ?? 0);
+        // 渠道优先顺序：capAsc = 小能力模型所在渠道先试（新口径）；capDesc = 能力强的先上（老口径，一键回退）
+        const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
 
         // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长
         const traceEnabled = routing.switchTrace !== false;
@@ -339,7 +281,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
         }
 
-        // 渠道顺位：池表里该渠道第一次出现的下标（小 = 优先，0 从 0 数）
+        // 渠道顺位：该渠道在「能力档位」里的名次（0 起，小能力模型所在渠道在前）
+        // 与「模型排序」页同源：同一份池数据 + 同一个算法，两边不会对不上
+        const channelOrders = computeChannelOrders(
+            pools,
+            capability,
+            aliases,
+            (provider, model) => registry.isModelEnabled(provider, model) !== false
+        );
+        // 池下标：老口径（capDesc）里渠道顺位就是它，只在能力分等全平后才比
         const providerOrder = new Map();
         (pools ?? []).forEach((pool, index) => {
             for (const member of pool.members ?? []) {
@@ -455,9 +405,11 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 switchReason,
                 capScore: ranked[0].cap,
                 observed: ranked[0].obs,
+                observedRank: ranked[0].obs,
                 official: ranked[0].off,
                 cost: ranked[0].cost,
-                order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
+                tier: channelOrders.get(provider)?.tier ?? Number.MAX_SAFE_INTEGER,
+                poolOrder: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
                 inFlight: state.inFlight,
                 lastServedAt: state.lastServedAt
             });
@@ -466,47 +418,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
             return null;
         }
 
-        // 选路排序：能力分 → 实测分 → 官方性 →〔成本（prefer）〕→ 渠道顺位 → 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
-        scored.sort((l, r) => {
-            const leftCap = l.capScore ?? -1;
-            const rightCap = r.capScore ?? -1;
-            if (leftCap !== rightCap) {
-                return rightCap - leftCap;
-            }
-            if (useObserved && l.observed !== r.observed) {
-                return r.observed - l.observed;
-            }
-            if (l.official !== r.official) {
-                return r.official - l.official;
-            }
-            if (costMode === 'prefer') {
-                const leftCost = l.cost ?? Number.POSITIVE_INFINITY;
-                const rightCost = r.cost ?? Number.POSITIVE_INFINITY;
-                if (leftCost !== rightCost) {
-                    return leftCost - rightCost;
-                }
-            }
-            if (l.order !== r.order) {
-                return l.order - r.order;
-            }
-            if (l.sticky !== r.sticky) {
-                return l.sticky - r.sticky;
-            }
-            if (l.inFlight !== r.inFlight) {
-                return l.inFlight - r.inFlight;
-            }
-            if (l.lastServedAt !== r.lastServedAt) {
-                return l.lastServedAt - r.lastServedAt;
-            }
-            if (costMode === 'tiebreak') {
-                const leftCost = l.cost ?? Number.POSITIVE_INFINITY;
-                const rightCost = r.cost ?? Number.POSITIVE_INFINITY;
-                if (leftCost !== rightCost) {
-                    return leftCost - rightCost;
-                }
-            }
-            return l.provider.localeCompare(r.provider);
-        });
+        // 选路排序（比较器在 channelOrder.js，与「模型排序」页共用）：
+        // 渠道顺位 → 实测分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
+        // capDesc 口径退回老顺序：能力分 → 实测分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
+        const compareCtx = {
+            mode: priorityMode,
+            costMode,
+            useObserved
+        };
+        scored.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
         const picked = scored[0];
 
         // 决策快照：按最终名次记候选渠道，每个排序键都留，事后能核对算法为什么这么排
@@ -523,7 +443,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     observed: Math.round(item.observed * 10) / 10,
                     official: item.official,
                     cost: item.cost === null ? null : Math.round(item.cost * 10000) / 10000,
-                    order: item.order,
+                    tier: item.tier,
+                    order: item.poolOrder,
                     sticky: item.sticky,
                     inFlight: item.inFlight,
                     lastServedAt: item.lastServedAt,

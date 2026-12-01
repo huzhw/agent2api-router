@@ -8,7 +8,14 @@ import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
-import { createScheduler, capabilityScoreOf, officialnessOf } from './scheduler.js';
+import { createScheduler } from './scheduler.js';
+import {
+    capabilityScoreOf,
+    officialnessOf,
+    observedRankOf,
+    computeChannelOrders,
+    compareChannelCandidates
+} from './channelOrder.js';
 import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
@@ -171,8 +178,9 @@ function rankingPriceOf(provider, model) {
 }
 
 /**
- * 模型排序明细：池里全部「渠道 × 模型」的排序键快照，按调度器渠道内口径排好序。
- * 两个排序键函数直接复用 scheduler（同一个实现，不在这里重写，防口径分叉）；
+ * 模型排序明细：池里全部「渠道 × 模型」的排序键快照，按调度器口径排好序。
+ * 排序键实现（打分、渠道顺位、跨渠道比较器）直接复用 channelOrder.js，
+ * 与调度器同一个函数、同一份池数据，两边不会对不上；
  * 跨渠道的粘性 / 在飞 / 最久没服务是运行时值，本接口不含。
  */
 app.get('/api/router/ranking', async () => {
@@ -184,7 +192,14 @@ app.get('/api/router/ranking', async () => {
         ? routing.modelAliases
         : {};
     const pools = registry.getPools();
-    // 渠道顺位：该渠道在池表里第一次出现的下标（与 scheduler 选路同口径）
+    // 渠道顺位：该渠道在「能力档位」里的名次（0 起，小能力模型所在渠道在前）
+    const channelOrders = computeChannelOrders(
+        pools,
+        capability,
+        aliases,
+        (provider, model) => registry.isModelEnabled(provider, model) !== false
+    );
+    // 池下标：老口径（capDesc）里渠道顺位就是它，只在能力分等全平后才比
     const providerOrder = new Map();
     pools.forEach((pool, index) => {
         for (const member of pool.members ?? []) {
@@ -206,27 +221,36 @@ app.get('/api/router/ranking', async () => {
                 model: member.model,
                 capScore: capabilityScoreOf(member.provider, member.model, capability, aliases),
                 observed: metrics.scoreOf(member.provider, member.model),
+                observedRank: observedRankOf(metrics, routing, member.provider, member.model),
                 official: officialnessOf(member.provider, member.model),
                 pricePerMillion: rankingPriceOf(member.provider, member.model),
                 maxTier: Number(member.maxTier) || 0,
                 contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
                 outputTokens: Number(member.capabilities?.maxOutputTokens) || 0,
                 gatewayOrder: Number(member.gatewayOrder) || 0,
-                channelOrder: Number.isInteger(order) ? order : null,
+                channelOrder: channelOrders.get(member.provider)?.tier ?? null,
+                channelCeiling: channelOrders.get(member.provider)?.ceilingBase ?? null,
+                poolOrder: Number.isInteger(order) ? order : null,
                 enabled: registry.isModelEnabled(member.provider, member.model),
                 accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0
             });
         }
     }
-    // 排序：能力分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
+    // 排序：渠道顺位升序 → 能力分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
+    // 渠道顺位在前 = 小能力模型所在渠道先试（跨渠道第一键，与调度器同一算法）
     rows.sort((left, right) => {
+        const leftTier = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
+        const rightTier = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
+        if (leftTier !== rightTier) {
+            return leftTier - rightTier;
+        }
         const leftCap = left.capScore ?? -1;
         const rightCap = right.capScore ?? -1;
         if (leftCap !== rightCap) {
             return rightCap - leftCap;
         }
-        if (routing.useObservedMetrics !== false && left.observed?.score !== right.observed?.score) {
-            return (right.observed?.score ?? 50) - (left.observed?.score ?? 50);
+        if (routing.useObservedMetrics !== false && left.observedRank !== right.observedRank) {
+            return right.observedRank - left.observedRank;
         }
         if (left.official !== right.official) {
             return right.official - left.official;
@@ -280,51 +304,31 @@ app.get('/api/router/ranking', async () => {
             model: row.model,
             capScore: row.capScore,
             observed: row.observed,
+            observedRank: row.observedRank,
             official: row.official,
             pricePerMillion: row.pricePerMillion,
+            tier: row.channelOrder,
             channelOrder: row.channelOrder,
+            channelCeiling: row.channelCeiling,
+            poolOrder: row.poolOrder,
             sticky,
             inFlight: state.inFlight,
             lastServedAt: state.lastServedAt,
             activeAccountId: state.activeAccountId
         });
     }
-    // 跨渠道排序：能力分降序 → 实测分降序 → 官方直转降序 → 渠道顺位升序 → 粘性档升序 → 在飞升序 → 最久没服务升序 → 渠道名
-    champions.sort((left, right) => {
-        const leftCap = left.capScore ?? -1;
-        const rightCap = right.capScore ?? -1;
-        if (leftCap !== rightCap) {
-            return rightCap - leftCap;
-        }
-        if (routing.useObservedMetrics !== false && left.observed?.score !== right.observed?.score) {
-            return (right.observed?.score ?? 50) - (left.observed?.score ?? 50);
-        }
-        if (left.official !== right.official) {
-            return right.official - left.official;
-        }
-        const leftOrder = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
-        const rightOrder = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
-        if (leftOrder !== rightOrder) {
-            return leftOrder - rightOrder;
-        }
-        const leftSticky = left.sticky ?? Number.MAX_SAFE_INTEGER;
-        const rightSticky = right.sticky ?? Number.MAX_SAFE_INTEGER;
-        if (leftSticky !== rightSticky) {
-            return leftSticky - rightSticky;
-        }
-        if (left.inFlight !== right.inFlight) {
-            return left.inFlight - right.inFlight;
-        }
-        if (left.lastServedAt !== right.lastServedAt) {
-            return left.lastServedAt - right.lastServedAt;
-        }
-        return left.provider.localeCompare(right.provider);
-    });
+    // 跨渠道排序：与调度器共用同一个比较器（渠道顺位 → 实测分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
+    const compareCtx = {
+        mode: String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc',
+        costMode: 'off',
+        useObserved: routing.useObservedMetrics !== false
+    };
+    champions.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
     champions.forEach((item, index) => {
         item.rank = index + 1;
     });
 
-    return { at: now, pools: pools.length, rows, champions };
+    return { at: now, pools: pools.length, rows, champions, mode: compareCtx.mode };
 });
 
 /**

@@ -67,6 +67,12 @@ const GROUPS = [
             { key: 'maxPricePerMTokens', label: '每百万 token 价格上限', hint: '超过的条目直接不用；0 = 不设上限', min: 0, step: 0.1, precision: 2 }
         ],
         extra: 'cost'
+    },
+    {
+        title: '渠道优先顺序',
+        hint: '跨渠道选路先挑谁 · 换口径不用改代码',
+        fields: [],
+        extra: 'priority'
     }
 ];
 
@@ -81,6 +87,7 @@ const config = useRoutingConfig({
         patch.overflowPolicy = routing.overflowPolicy;
         patch.costMode = routing.costMode ?? 'off';
         patch.useObservedMetrics = routing.useObservedMetrics !== false;
+        patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
         return patch;
     },
     diff(current, original) {
@@ -99,6 +106,9 @@ const config = useRoutingConfig({
         if ((current.useObservedMetrics !== false) !== (original.useObservedMetrics !== false)) {
             count += 1;
         }
+        if ((current.channelPriorityMode ?? 'capAsc') !== (original.channelPriorityMode ?? 'capAsc')) {
+            count += 1;
+        }
         return count;
     }
 });
@@ -108,6 +118,12 @@ const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refres
 const overflowOptions = [
     { label: '排队（超时才拒绝）', value: 'queue' },
     { label: '直接拒绝（全忙就 429）', value: 'reject' }
+];
+
+/** 渠道优先顺序：capAsc = 小能力模型所在渠道先试；capDesc = 能力强的先上（老口径，出问题一键回退）。 */
+const channelPriorityOptions = [
+    { label: '小能力模型先试（新的）', value: 'capAsc' },
+    { label: '能力强的先上（老口径）', value: 'capDesc' }
 ];
 
 const costOptions = [
@@ -214,6 +230,19 @@ onMounted(refresh);
                                 <div class="param-hint">关掉后只按能力分、官方性和渠道顺位排</div>
                             </div>
                             <n-switch v-model:value="routing.useObservedMetrics" size="small" />
+                        </div>
+                        <div v-if="group.extra === 'priority'" class="param-row">
+                            <div class="param-text">
+                                <div class="account-name">先挑哪个渠道</div>
+                                <div class="account-sub">channelPriorityMode</div>
+                                <div class="param-hint">小能力模型所在渠道先试（强的留兜底）／能力强的先上（老口径，出问题一键回退）</div>
+                            </div>
+                            <n-select
+                                v-model:value="routing.channelPriorityMode"
+                                size="small"
+                                :options="channelPriorityOptions"
+                                class="cfg-select"
+                            />
                         </div>
                     </div>
                 </section>

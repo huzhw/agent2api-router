@@ -72,6 +72,7 @@ function routingOf(extra = {}) {
         observedMinSamples: 5,
         costMode: 'off',
         maxPricePerMTokens: 0,
+        channelPriorityMode: 'capAsc',
         modelCapability: {},
         modelAliases: {},
         ...extra
@@ -135,7 +136,7 @@ test('实测分：数据好的渠道排在顺位前面', () => {
     assert.equal(picked?.provider, 'a');
 });
 
-test('实测分开关：关掉后回到渠道顺位', () => {
+test('实测分开关：关掉后同档并列，按渠道名兜底', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -149,8 +150,58 @@ test('实测分开关：关掉后回到渠道顺位', () => {
         metrics,
         routing: { useObservedMetrics: false }
     });
+    // 两个渠道能力同档（都没配能力分 → 其他组），实测分也关掉了，最后按渠道名兜底
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'b', '关掉实测后按渠道顺位选 b');
+    assert.equal(picked?.provider, 'a', '全平后按渠道名兜底，选 a');
+});
+
+test('渠道顺位：小能力模型所在渠道先试（capAsc 默认口径）', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
+        routing: { modelCapability: { m1: 50, m2: 90 } }
+    });
+    // a 只有弱模型 m1（50 分），b 有强模型 m2（90 分）：小能力的 a 先试，强的 b 兜底
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a', '小能力渠道先试');
+    assert.equal(picked?.model, 'm1');
+});
+
+test('渠道优先顺序：capDesc 退回老口径，能力强的先选', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
+        routing: { modelCapability: { m1: 50, m2: 90 }, channelPriorityMode: 'capDesc' }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', '老口径下能力强的先选');
+});
+
+test('渠道顺位：同档并列时实测分高的先试', () => {
+    const metrics = {
+        scoreOf(provider) {
+            if (provider === 'a') {
+                return { score: 85, neutral: false, ttftMs: 800, successRate: 0.99, samples: 20 };
+            }
+            return { score: 30, neutral: false, ttftMs: 9000, successRate: 0.6, samples: 20 };
+        }
+    };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
+        routing: { modelCapability: { m1: 60, m2: 60 } },
+        metrics
+    });
+    // 两个渠道同档（都是 60 分），实测分高的 a 先试
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a', '同档内按实测分');
+});
+
+test('渠道顺位：没配能力分的渠道（其他组）垫底', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm2', 'acc2')],
+        routing: { modelCapability: { m2: 90 } }
+    });
+    // b 配了能力分（90），a 没配（其他组）→ 其他组垫底，b 先试
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', '其他组垫底');
 });
 
 test('价格上限：超过上限的条目直接不用', () => {

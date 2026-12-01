@@ -6,8 +6,8 @@ import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
- * 模型排序页（只读）：池里全部「渠道 × 模型」按调度器渠道内排序键排好，
- * 每个键的实际值都摆在表里，渠道顺位直接显示池下标，不用去数池。
+ * 模型排序页（只读）：池里全部「渠道 × 模型」按调度器口径排好，
+ * 每个键的实际值都摆在表里，渠道顺位直接显示能力档位名次，不用去数池。
  * 只做静态排序键快照：跨渠道的粘性 / 在飞 / 最久没服务是运行时值，不在本页。
  */
 const REFRESH_MS = 60 * 1000;
@@ -18,15 +18,18 @@ const keyword = ref('');
 const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
+/** 当前渠道优先口径：capAsc = 小能力模型所在渠道先试；capDesc = 能力强的先上（老口径） */
+const mode = ref('capAsc');
 let timer = null;
 
-/** 拉排序快照：接口已按调度器渠道内口径排好序并带全量名次。 */
+/** 拉排序快照：接口已按调度器口径排好序并带全量名次。 */
 async function refreshLocal() {
     loading.value = true;
     try {
         const payload = await fetchRanking();
         rows.value = Array.isArray(payload.rows) ? payload.rows : [];
         champions.value = Array.isArray(payload.champions) ? payload.champions : [];
+        mode.value = payload.mode ?? 'capAsc';
         updatedAt.value = payload.at ?? Date.now();
         error.value = '';
     } catch (e) {
@@ -135,6 +138,23 @@ function servedText(value) {
     }
     return `${Math.round(seconds / 3600)} 小时前`;
 }
+
+/** 渠道顺位展示：0 起的能力档位名次；没配能力分（其他组）排最后，也写出来。 */
+function channelOrderText(value) {
+    if (value === null || value === undefined) {
+        return '—';
+    }
+    return String(value);
+}
+
+/** 渠道顺位悬停：这个名次怎么来的、这一档的能力上限是多少。 */
+function channelOrderTitle(row) {
+    const ceiling = row.channelCeiling;
+    const strength = ceiling === null || ceiling === undefined
+        ? '该渠道的模型都没配能力分（其他组），排在最后一档'
+        : `这一档的能力上限 ${ceiling} 分（模型强弱，不含中转站扣分）`;
+    return `渠道顺位 ${channelOrderText(row.channelOrder)}：${strength}。同档并列时再按实测分、官方直转分先后。`;
+}
 </script>
 
 <template>
@@ -152,7 +172,9 @@ function servedText(value) {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    {{ filteredRows.length }} / {{ rows.length }} 条 · 渠道内候选排序（跨渠道另算）· 生效分：官方直转渠道维持原分，中转站渠道减 5 分
+                    {{ filteredRows.length }} / {{ rows.length }} 条 · 渠道顺位 = 能力档位名次（小能力模型所在渠道先试）·
+                    生效分：官方直转渠道维持原分，中转站渠道减 5 分
+                    <span class="muted-text">· 当前口径：{{ mode === 'capDesc' ? '能力强的先上（老口径）' : '小能力模型先试（新口径）' }}</span>
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -197,7 +219,7 @@ function servedText(value) {
                             <th>上下文</th>
                             <th>输出</th>
                             <th title="同一池内，成员表从上往下的行号（0 起）；全平就按这个原序排">网关顺位</th>
-                            <th title="该渠道在池表里第一次出现的下标（0 起）；当前只有一个池，所以都是 0">渠道顺位</th>
+                            <th title="该渠道的能力档位名次（0 起）：按它能提供的最强模型的能力分从小到大排，小能力模型所在渠道在前；同档并列，同档内再按实测分、官方直转分先后">渠道顺位</th>
                             <th>目录状态</th>
                             <th title="该渠道×模型下挂的可用账号数（未过门卫筛选）">可选账号</th>
                         </tr>
@@ -224,7 +246,7 @@ function servedText(value) {
                             <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
                             <td class="num">{{ fmtTokens(row.outputTokens) }}</td>
                             <td class="num">{{ row.gatewayOrder }}</td>
-                            <td class="num">{{ row.channelOrder === null ? '—' : row.channelOrder }}</td>
+                            <td class="num" :title="channelOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                             <td>
                                 <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                     <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
@@ -238,7 +260,7 @@ function servedText(value) {
 
             <div v-if="champions.length > 0" class="acct-scroll">
                 <div class="plan-sw-cap">
-                    跨渠道挑冠军：每个渠道带自己的代表条目同场比拼 · 粘性 / 在飞 / 最久没服务是快照值，随请求实时变
+                    跨渠道挑冠军：每个渠道带自己的代表条目同场比拼 · 排序键 = 渠道顺位 → 实测分 → 官方直转 → 粘性 / 在飞 / 最久没服务（后三项是快照值，随请求实时变）
                 </div>
                 <table class="plan-table ranking-table">
                     <colgroup>
@@ -263,7 +285,7 @@ function servedText(value) {
                             <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测分</th>
                             <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
                             <th title="模型目录页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
-                            <th title="渠道在池表里第一次出现的下标（0 起）">渠道顺位</th>
+                            <th title="该渠道的能力档位名次（0 起）：按它能提供的最强模型的能力分从小到大排，小能力模型所在渠道在前；同档并列，同档内再按实测分、官方直转分先后">渠道顺位</th>
                             <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这单">粘性档</th>
                             <th title="该渠道此刻没跑完的请求数">在飞</th>
                             <th title="上一单结束距今多久，早的优先">最久没服务</th>
@@ -283,7 +305,7 @@ function servedText(value) {
                             <td class="num" :class="{ 'muted-text': !item.observed || item.observed.neutral }" :title="observedTitle(item.observed)">{{ observedText(item.observed) }}</td>
                             <td class="num" :class="{ 'muted-text': item.pricePerMillion === null }">{{ priceText(item.pricePerMillion) }}</td>
                             <td :class="{ 'muted-text': item.official !== 1 }">{{ officialText(item.official) }}</td>
-                            <td class="num">{{ item.channelOrder === null ? '—' : item.channelOrder }}</td>
+                            <td class="num" :title="channelOrderTitle(item)">{{ channelOrderText(item.channelOrder) }}</td>
                             <td>{{ stickyText(item.sticky) }}</td>
                             <td class="num">{{ item.inFlight }}</td>
                             <td class="num">{{ servedText(item.lastServedAt) }}</td>

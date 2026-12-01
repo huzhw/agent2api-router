@@ -456,6 +456,7 @@ onBeforeUnmount(() => {
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
                                     <col class="sw-c-pick" />
                                 </colgroup>
                                 <thead>
@@ -463,9 +464,10 @@ onBeforeUnmount(() => {
                                         <th>名次</th>
                                         <th>渠道</th>
                                         <th>模型</th>
-                                        <th title="调度排序第一键：能力分越高越先选（中转渠道扣 5 分，官方直转维持原分）">能力分</th>
+                                        <th title="该代表条目的生效能力分（模型基础分，中转站渠道减 5 分）">能力分</th>
+                                        <th title="调度排序第二键：实测健康分（成功率与首字延迟），高的优先；样本不足按中性分">实测分</th>
                                         <th title="1 = 官方直转（厂牌原版权重）；0 = 无法确认">官方</th>
-                                        <th title="池表里这个渠道第一次出现的下标，越小越优先">渠道顺位</th>
+                                        <th title="调度排序第一键：该渠道的能力档位名次（0 起），小能力模型所在渠道先试；强的留兜底">渠道顺位</th>
                                         <th title="0 = 活跃号直连；1 = 首次激活；2 = 换号">粘性档</th>
                                         <th title="当时该渠道正在处理的请求数">在飞</th>
                                         <th>选中</th>
@@ -477,8 +479,9 @@ onBeforeUnmount(() => {
                                         <td>{{ providerLabel(item.provider) }}</td>
                                         <td class="plan-clip">{{ item.model }}</td>
                                         <td class="num">{{ item.capScore ?? '—' }}</td>
+                                        <td class="num">{{ item.observed ?? '—' }}</td>
                                         <td class="num">{{ officialText(item.official) }}</td>
-                                        <td class="num">{{ item.order }}</td>
+                                        <td class="num">{{ item.tier ?? '—' }}</td>
                                         <td class="num">{{ stickyText(item.sticky) }}</td>
                                         <td class="num">{{ item.inFlight }}</td>
                                         <td class="num">{{ item.picked ? '✓' : '—' }}</td>

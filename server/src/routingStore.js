@@ -25,6 +25,9 @@ const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
 /** 允许的成本模式：其他值一律回落到 off（不参与成本比较）。 */
 const COST_MODES = new Set(['off', 'tiebreak', 'prefer']);
 
+/** 允许的渠道优先顺序：其他值一律回落到 capAsc（小能力模型所在渠道先试）。 */
+const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
+
 /** 规格数量上限：防止页面误加出几百条。 */
 const MAX_TIERS = 20;
 
@@ -83,6 +86,13 @@ function normalizeRouting(input) {
         routing.costMode = source.costMode;
     } else {
         routing.costMode = 'off';
+    }
+
+    // 渠道优先顺序只允许 capAsc / capDesc，别的一律当 capAsc
+    if (CHANNEL_PRIORITY_MODES.has(source.channelPriorityMode)) {
+        routing.channelPriorityMode = source.channelPriorityMode;
+    } else {
+        routing.channelPriorityMode = 'capAsc';
     }
 
     routing.tiers = normalizeTiers(source.tiers);

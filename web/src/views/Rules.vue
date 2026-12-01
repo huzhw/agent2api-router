@@ -8,7 +8,7 @@ import { fmtTokens, fmtClock } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
- * 路由规则页（大白话）：讲清「能力分 → 官方性 → 渠道顺位 → 选号 → 定规格」的顺序。
+ * 路由规则页（大白话）：讲清「渠道顺位 → 实测分 → 官方直转 → 选号 → 定规格」的顺序。
  * 数据来自对账计划与当前配置（只读）；数字背后的工程细节在「通道对账」页。
  * 渠道显示名 / 顺位与 token 格式化走公共帮手（useChannelMeta / format）。
  */
@@ -145,7 +145,7 @@ const modelRows = computed(() => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    能力分 → 官方直转 → 渠道顺位 → 选号 → 定规格 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
+                    渠道顺位 → 实测分 → 官方直转 → 选号 → 定规格 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -156,16 +156,17 @@ const modelRows = computed(() => {
 
             <div class="plan-steps">
                 <div class="plan-step" title="选路排序从主到次：
-① 能力分：看「模型能力」页「生效分」列（自定义 ?? 权威参考），没分的归「其他」组垫底；
-② 官方直转：看「模型目录」页「精度判定」列，点名厂牌 = 1，无法确认 = 0；官方渠道上「未收录该模型」的仍算 1；
-③ 渠道顺位：看「模型排序」页「渠道顺位」列（当前只有一个池，恒为 0，实际不比）；
+① 渠道顺位：看「模型排序」页「渠道顺位」列——该渠道能提供的最强模型的能力分，从小到大排的名次（0 起）；小能力模型所在渠道先试，强的留兜底；同档并列；
+② 实测健康分：看「模型排序」页「实测分」列，近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
+③ 官方直转：看「模型目录」页「精度判定」列，点名厂牌 = 1，无法确认 = 0；官方渠道上「未收录该模型」的仍算 1；
 ④ 粘性：看「模型排序」页「粘性档」列（活跃号直连 0 > 首次激活 1 > 换号 2，组内平局防反复换号）；
 ⑤ 负载平局：看「模型排序」页「在飞 / 最久没服务」列，再平按渠道名。
+口径可切：「调度参数」页「渠道优先顺序」选 capDesc 就退回老口径（能力强的先上）。
 先踢掉的：并发满（每渠道 {{ routing.maxInFlightPerChannel ?? '—' }} 个）、正在换号、失败冷却中的渠道。">
                     <span class="plan-step-num">1</span>
                     <div>
                         <b>先选渠道</b>
-                        <span>按「能力分 → 官方直转 → 渠道顺位」排 · 每个键去哪看，悬停有完整指向</span>
+                        <span>按「渠道顺位 → 实测分 → 官方直转」排 · 每个键去哪看，悬停有完整指向</span>
                     </div>
                 </div>
                 <div class="plan-step" title="账号要过 8 道门卫才算可用，一道不过就出局：
@@ -331,7 +332,7 @@ const modelRows = computed(() => {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">取用顺序：能力分 → 官方直转 → 渠道顺位 → 粘性 → 负载平局 → 选账号</span>
+                <span class="footer-note">跨渠道取用顺序：渠道顺位 → 实测分 → 官方直转 → 粘性 → 负载平局 → 选账号</span>
                 <span class="footer-note">只读说明页 · 能力分去「模型能力」页改，其他数字去「运行参数」页</span>
             </div>
         </section>
