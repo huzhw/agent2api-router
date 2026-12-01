@@ -167,3 +167,45 @@ test('不带持久化层（老调用方式）照常工作', () => {
     state.cooldownAccount('p', 'a', 60, now);
     assert.equal(state.accountCooldownUntil('p', 'a'), now + 60000);
 });
+
+test('键编码：图片屏蔽分类可往返', () => {
+    const key = buildKey(KINDS.VISION_BLOCK, ['p', 'm1']);
+    assert.equal(key, 'novis:p:m1');
+    assert.deepEqual(parseKey(key), { kind: KINDS.VISION_BLOCK, parts: ['p', 'm1'] });
+});
+
+test('恢复：图片屏蔽条目按值灌回，过期丢弃', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        { kind: 'novis', parts: ['p', 'm1'], value: { until: now + 60000, reason: '图片上传失败' } },
+        { kind: 'novis', parts: ['p', '*'], value: now + 30000 },
+        { kind: 'novis', parts: ['q', 'm1'], value: now - 1000 }
+    ], now);
+    assert.equal(restored, 2, '两条未过期的灌回，过期的丢弃');
+    assert.equal(state.isVisionBlocked('p', 'm1', now), true);
+    assert.equal(state.isVisionBlocked('p', 'other-model', now), true, '渠道级（*）恢复后覆盖所有模型');
+    assert.equal(state.isVisionBlocked('q', 'm1', now), false, '过期的图片屏蔽不灌回');
+    const hit = state.restrictions(now).vision.find(item => item.provider === 'p' && item.model === 'm1');
+    assert.equal(hit?.reason, '图片上传失败');
+});
+
+test('键编码：上下文上限分类可往返', () => {
+    const key = buildKey(KINDS.CONTEXT_CAP, ['p', 'm1']);
+    assert.equal(key, 'ctxcap:p:m1');
+    assert.deepEqual(parseKey(key), { kind: KINDS.CONTEXT_CAP, parts: ['p', 'm1'] });
+});
+
+test('恢复：上下文上限带 tokens 灌回，过期丢弃', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        { kind: 'ctxcap', parts: ['p', 'm1'], value: { until: now + 60000, reason: '参数不兼容', tokens: 120000 } },
+        { kind: 'ctxcap', parts: ['q', 'm1'], value: { until: now - 1000, reason: '', tokens: 120000 } }
+    ], now);
+    assert.equal(restored, 1, '过期的上下文上限不灌回');
+    assert.equal(state.isContextCapped('p', 'm1', 130000, now), true);
+    assert.equal(state.isContextCapped('p', 'm1', 110000, now), false);
+    assert.equal(state.isContextCapped('q', 'm1', 130000, now), false);
+    assert.equal(state.contextCapOf('p', 'm1', now)?.tokens, 120000);
+});

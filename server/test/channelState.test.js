@@ -206,3 +206,57 @@ test('换号锁兜底：switchLockSec 配了非数字也回 DEFAULTS，配 0 照
     const zeroRow = zero.snapshot(now).find(item => item.provider === 'p');
     assert.equal(zeroRow.switchLockUntil, now, '显式 0 是合法配置（关掉锁），不能兜底');
 });
+
+/**
+ * 图片能力屏蔽（2026-12-01）：
+ * 只挡带图请求；模型级与渠道级（'*'）两种作用域；过期自动失效。
+ */
+test('图片屏蔽：模型级只挡该条目，渠道级整条挡', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.blockVision('p', 'm1', 60, '图片上传失败', now);
+    assert.equal(state.isVisionBlocked('p', 'm1', now), true);
+    assert.equal(state.isVisionBlocked('p', 'm2', now), false, '别的模型不受影响');
+    assert.equal(state.isVisionBlocked('q', 'm1', now), false, '别的渠道不受影响');
+    assert.equal(state.isVisionBlocked('p', 'm1', now + 61000), false, '过期自动失效');
+
+    state.blockVision('p', '*', 60, '插件级上传失败', now);
+    assert.equal(state.isVisionBlocked('p', 'm3', now), true, '渠道级屏蔽覆盖所有模型');
+    assert.equal(state.isVisionBlocked('q', 'm3', now), false);
+});
+
+test('图片屏蔽：同键只延长不缩短，快照与原因可读', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.blockVision('p', 'm1', 60, '第一次', now);
+    state.blockVision('p', 'm1', 10, '第二次', now);
+    const vision = state.restrictions(now).vision;
+    const hit = vision.find(item => item.provider === 'p' && item.model === 'm1');
+    assert.ok(hit, '生效中的屏蔽应出现在 restrictions().vision');
+    assert.equal(hit.reason, '第一次');
+    assert.equal(hit.until, now + 60000, '更短的屏蔽不该覆盖');
+});
+
+/**
+ * 上下文上限（2026-12-02）：失败学习来的「该条目装不下这么大的请求」。
+ * 只收紧不放宽；等于上限不算超；过期自动失效。
+ */
+test('上下文上限：超限才挡，只收紧不放宽', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.capContext('p', 'm1', 160000, 3600, '参数不兼容', now);
+    assert.equal(state.isContextCapped('p', 'm1', 170000, now), true);
+    assert.equal(state.isContextCapped('p', 'm1', 160000, now), false, '等于上限不算超');
+    assert.equal(state.isContextCapped('p', 'm1', 80000, now), false);
+    assert.equal(state.isContextCapped('q', 'm1', 999999, now), false, '别的渠道不受影响');
+
+    // 更大的失败不覆盖更严的上限
+    state.capContext('p', 'm1', 200000, 3600, '更大的失败', now);
+    assert.equal(state.contextCapOf('p', 'm1', now)?.tokens, 160000);
+    // 更小的上限可以收紧
+    state.capContext('p', 'm1', 120000, 3600, '更小的失败', now);
+    assert.equal(state.contextCapOf('p', 'm1', now)?.tokens, 120000);
+    assert.equal(state.isContextCapped('p', 'm1', 130000, now), true);
+    // 过期失效
+    assert.equal(state.isContextCapped('p', 'm1', 999999, now + 3601000), false);
+});

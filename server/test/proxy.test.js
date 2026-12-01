@@ -22,7 +22,7 @@ test('缺组识别：404 + model_not_found + acct-* 才算', () => {
 /**
  * 对外模型能力位（2026-12-01）：
  * 网关把池组条目标成不支持工具调用，但成员逐个判是支持的，客户端照它关掉工具就亏了。
- * 工具位按成员并集、图片位按成员交集；目录没同步完时回落网关条目。
+ * 工具位与图片位都按成员并集（选路会筛掉接不了图的条目）；目录没同步完时回落网关条目。
  */
 test('能力位自算：工具位取并集（一个成员支持即可），不再照抄网关的 false', () => {
     const members = [
@@ -32,17 +32,29 @@ test('能力位自算：工具位取并集（一个成员支持即可），不�
     const gateway = { supports_tool_call: false, supports_images: false };
     const result = publicModelCapabilities(members, gateway);
     assert.equal(result.toolCall, true, '任一成员支持工具 = 对外声明支持');
-    assert.equal(result.images, true, '图片取交集，两个成员都支持才是 true');
+    assert.equal(result.images, true, '有两个能接图的成员，对外就声明支持');
 });
 
-test('能力位自算：图片位任一成员不支持就报 false（保守）', () => {
+test('能力位自算：图片位取并集（还有一条能接图就声明支持）', () => {
     const members = [
         { supportsToolCall: true, supportsImages: true },
         { supportsToolCall: true, supportsImages: false }
     ];
     const result = publicModelCapabilities(members, { supports_tool_call: false, supports_images: true });
-    assert.equal(result.images, false);
+    assert.equal(result.images, true, '不能因为池里混了无视觉渠道就把整组能力关掉');
     assert.equal(result.toolCall, true);
+});
+
+test('能力位自算：人工名单 / 运行时屏蔽的成员不计入图片位', () => {
+    const members = [
+        { provider: 'a', id: 'm1', supportsToolCall: true, supportsImages: true },
+        { provider: 'b', id: 'm2', supportsToolCall: true, supportsImages: true }
+    ];
+    const gateway = { supports_tool_call: false, supports_images: false };
+    // a 在无视觉名单 / 图片屏蔽期：只剩 b 能接图，仍然声明支持
+    assert.equal(publicModelCapabilities(members, gateway, entry => entry.provider !== 'a').images, true);
+    // 全被挡：对外回落 false（客户端暂时不贴图，好过发出去全失败）
+    assert.equal(publicModelCapabilities(members, gateway, () => false).images, false);
 });
 
 test('能力位自算：目录没同步完（无成员条目）回落网关条目，不瞎报', () => {

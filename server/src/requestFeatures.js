@@ -1,0 +1,46 @@
+/**
+ * 请求特征识别：从 OpenAI 兼容请求体里判断这一轮请求需要哪些输入能力。
+ *
+ * 只认 content part 的 type，不做正文关键词匹配 —— 消息正文里贴的代码
+ * （比如 React 的 `src="data:image/png;base64,..."`）不能当成图片输入，
+ * 否则带图判断会假阳性，把纯文本请求也筛进「只能走视觉渠道」。
+ */
+
+/** 图片内容块类型：OpenAI chat（image_url）/ Responses（input_image）/ Anthropic（image）三种写法都收。 */
+const IMAGE_PART_TYPES = new Set(['image_url', 'input_image', 'image']);
+
+/**
+ * 这轮请求是否带图片输入。
+ *
+ * 扫全部角色的消息（含 tool 结果）：不同客户端把工具产出的截图放在哪条消息不一致，
+ * 只看 user 会漏；误判的代价只是「多筛一次视觉能力」，不影响纯文本请求的选路。
+ *
+ * @param {object} body OpenAI 兼容的 chat/completions 请求体
+ * @returns {boolean} true = 本轮需要能处理图片的渠道
+ */
+export function requestNeedsImages(body) {
+    const messages = Array.isArray(body?.messages) ? body.messages : [];
+    for (const message of messages) {
+        if (contentHasImagePart(message?.content)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * content 数组里是否出现图片块。
+ * content 是字符串、对象或其它形状时一律跳过（不是图片输入的标准写法）。
+ */
+function contentHasImagePart(content) {
+    if (!Array.isArray(content)) {
+        return false;
+    }
+    for (const part of content) {
+        const type = typeof part?.type === 'string' ? part.type.toLowerCase() : '';
+        if (IMAGE_PART_TYPES.has(type)) {
+            return true;
+        }
+    }
+    return false;
+}

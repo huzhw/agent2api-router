@@ -5,6 +5,7 @@ import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
 import Live from './views/Live.vue';
 import Locks from './views/Locks.vue';
+import Vision from './views/Vision.vue';
 import Requests from './views/Requests.vue';
 import SwitchLog from './views/SwitchLog.vue';
 import Accounts from './views/Accounts.vue';
@@ -70,6 +71,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
+            { id: 'vision', label: '无视觉名单', icon: 'eye', hint: '哪些渠道不接带图请求：目录标记 / 人工名单 / 运行时屏蔽（只读）' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' }
@@ -103,6 +105,7 @@ const VIEWS = {
     overview: Overview,
     live: Live,
     locks: Locks,
+    vision: Vision,
     requests: Requests,
     switchlog: SwitchLog,
     accounts: Accounts,
@@ -126,6 +129,7 @@ const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
+    vision: { title: '无视觉名单', subtitle: '哪些渠道不接带图请求：目录标记 / 人工名单 / 运行时图片屏蔽（只读）' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },

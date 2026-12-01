@@ -6,7 +6,7 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
 
 /**
  * 锁与冷却页（只读）：谁被锁了、哪一类锁、还剩多久。
- * 数据来自 GET /api/router/locks（后端把本侧七类锁 + 网关侧受限拉平成一张表）。
+ * 数据来自 GET /api/router/locks（后端把本侧九类锁 + 网关侧受限拉平成一张表）。
  * 30 秒自动刷新；解锁倒计时按秒自走（nowTick），不用等轮询才跳一格。
  * 原因列是「规则推断」（按冷却时长反推触发规则），冷却本体不存原因，页面明说。
  */
@@ -32,13 +32,15 @@ const nowTick = ref(Date.now());
 let timer = null;
 let tickTimer = null;
 
-/** 七类锁的展示定义：key 对应后端 type 字段。 */
+/** 九类锁的展示定义：key 对应后端 type 字段。 */
 const TYPE_DEFS = [
     { key: 'accountCooldown', label: '账号冷却', tone: 'danger', hint: '失败策略歇号：429 / 401 / 403 / 风控 / 慢超时' },
     { key: 'channelBackoff', label: '渠道退避', tone: 'warn', hint: '整条渠道歇：5xx / 连不上 / 超时 / 40302 冻结' },
     { key: 'switchLock', label: '换号锁', tone: 'muted', hint: '换号后的稳定锁，只挡换号不挡请求' },
     { key: 'featureBlock', label: '特性限制', tone: 'info', hint: '该号不带工具照常用，带工具的请求跳过它' },
     { key: 'modelExclusion', label: '条目排除', tone: 'info', hint: '「渠道 × 模型」临时排除，同渠道其它模型照常' },
+    { key: 'visionBlock', label: '图片屏蔽', tone: 'info', hint: '只挡带图请求：图片上传失败 / 不支持图片输入，纯文本照常' },
+    { key: 'contextCap', label: '上下文上限', tone: 'info', hint: '该条目实测装不下更大的请求：超过上限的请求跳过它，小请求照常' },
     { key: 'rateLimitStrikes', label: '429 计数', tone: 'warn', hint: '窗口内反复撞限流，满阈值升级成锁号' },
     { key: 'gatewayLimited', label: '网关受限', tone: 'danger', hint: '网关判的：要重登 / 余额低 / 网关冷却' }
 ];
@@ -179,7 +181,7 @@ function remainingRatio(lock) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    本侧七类锁 + 网关侧受限，一页看全；原因随锁一起记录，带「（推断）」的是升级前的旧锁（缺原因），排障以请求流水为准
+                    本侧九类锁 + 网关侧受限，一页看全；原因随锁一起记录，带「（推断）」的是升级前的旧锁（缺原因），排障以请求流水为准
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>

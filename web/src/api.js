@@ -209,7 +209,7 @@ export async function fetchTaskFails(limit = 20) {
 }
 
 /**
- * 锁与冷却总表：本侧七类锁 + 网关侧受限，拉平成一张列表。
+ * 锁与冷却总表：本侧九类锁 + 网关侧受限，拉平成一张列表。
  */
 export async function fetchLocks() {
     return requestJson('/api/router/locks');
@@ -221,6 +221,13 @@ export async function fetchLocks() {
  */
 export async function fetchLockRules() {
     return requestJson('/api/router/locks/rules');
+}
+
+/**
+ * 无视觉名单（只读）：池内全部「渠道 × 模型」的视觉能力来源与生效结论。
+ */
+export async function fetchVision() {
+    return requestJson('/api/router/vision');
 }
 
 /**

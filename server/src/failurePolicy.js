@@ -17,6 +17,10 @@
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
  * - channelFreeze：LobsterAI 风控码 40302，锁号 4 小时 + 渠道退避 2 小时；
  *   本单换渠道重试（冻结已生效，不会再撞同一堵墙）；
+ * - visionUnsupported：带图请求撞上「图片上传失败 / 不支持图片输入」——不是号坏了，
+ *   只把该渠道的图片能力屏蔽一段时间（不锁号、不退避渠道），本单换渠道继续；
+ * - channelIncompatible：渠道专属的请求参数 / 上下文不兼容（如豆包工作 710020202）——
+ *   请求本身未必有错，换渠道重试；大请求顺手记一条该条目的上下文上限；
  * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
  * - serverError / network / timeout：可重试，退避该渠道。
  */
@@ -47,6 +51,65 @@ export const BUSY_WORDS = ['系统繁忙', '使用人数较多', '请稍后重�
 
 /** route_empty 里属于「能力未声明」的文案关键词 */
 export const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
+
+/**
+ * 图片能力失败的判定集合。
+ * - 错误码：插件自己报的「传图失败」（豆包工作 0.1.2 实测 502）；
+ * - 文案：上游明确说处理不了图片。只收明确拒绝的说法，不收「图片格式不对 / 太大」这类请求侧问题，
+ *   否则会把好渠道误标成无视觉。
+ * 只在请求确实带图时才生效（见 classifyFailure 的 needsImages）。
+ */
+export const VISION_CODES = new Set(['doubaowork_image_upload_unconfirmed']);
+export const VISION_WORDS = [
+    '图片上传未确认',
+    '不支持图片输入',
+    '不支持图片',
+    '不支持此消息内容块',
+    'image input is not supported',
+    'does not support image',
+    'image input not supported'
+];
+
+/** 插件级（整条渠道）图片失败的错误码：上传链路坏了，同渠道换个模型也一样，按整条渠道屏蔽。 */
+const VISION_PROVIDER_CODES = new Set(['doubaowork_image_upload_unconfirmed']);
+
+/**
+ * 「渠道专属的请求参数 / 上下文不兼容」错误码（如豆包工作上游 710020202）：
+ * 请求本身未必有错，换一个渠道可能就能接。按「换渠道重试」处理，不原样回给客户端。
+ */
+export const INCOMPATIBLE_CODES = new Set(['doubaowork_invalid_input']);
+
+/** 兼容文案：上游明确说当前模型不接受这组参数（错误码之外的兜底） */
+export const INCOMPATIBLE_WORDS = ['不适用于当前模型', '参数不兼容'];
+
+/** 记上下文上限的最小请求规模：小于这个估算量不记（参数错误别误伤小请求） */
+const CONTEXT_CAP_MIN_TOKENS = 100000;
+
+/** 上下文上限安全系数：失败时的估算值打折，宁可早一点绕开 */
+const CONTEXT_CAP_SAFETY = 0.8;
+
+/**
+ * 这条错误是不是「渠道参数 / 上下文不兼容」。
+ */
+export function isChannelIncompatible({ code = '', message = '' } = {}) {
+    if (INCOMPATIBLE_CODES.has(code)) {
+        return true;
+    }
+    const text = `${code} ${message}`;
+    return INCOMPATIBLE_WORDS.some(word => text.includes(word));
+}
+
+/**
+ * 这条错误是不是「图片能力不可用」。
+ * 入参用解析后的 code / message，便于测试与复用。
+ */
+export function isVisionFailure({ code = '', message = '' } = {}) {
+    if (VISION_CODES.has(code)) {
+        return true;
+    }
+    const text = `${code} ${message}`;
+    return VISION_WORDS.some(word => text.includes(word));
+}
 
 /**
  * LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒）。
@@ -215,9 +278,11 @@ export function withJitter(seconds, pct) {
  * @param {object} input.routing   当前路由配置（取冷却/退避参数）
  * @param {string} input.kind      非 HTTP 失败时的来源：'network' | 'timeout' | 'clientGone'
  * @param {string} input.provider  当前尝试的渠道 id（按渠道生效的规则要用，如 LobsterAI 40302）
+ * @param {boolean} input.needsImages 本轮请求是否带图：图片能力失败只在这类请求上判定
+ * @param {number} input.contextTokens 本轮上下文估算（token）：参数不兼容时用来自学上下文上限
  * @returns {object} 决策对象，字段见文件头
  */
-export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '' }) {
+export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '', needsImages = false, contextTokens = 0 }) {
     const now = Date.now();
     const body = parseErrorBody(bodyText);
     const code = body?.code ?? '';
@@ -282,6 +347,32 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             retryable: true,
             accountCooldownSec: LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
             channelBackoffSec: LOBSTERAI_RISK_CHANNEL_FREEZE_SEC
+        });
+    }
+
+    // 图片能力失败（只对带图请求生效）：渠道 / 插件处理不了图片，不是号坏了。
+    // 不冷却账号、不退避渠道，只屏蔽该渠道的图片能力一段时间，本单换渠道继续。
+    // 插件级错误码按整条渠道屏蔽（同渠道换模型也一样）；上游明确说模型不支持图片的按条目屏蔽。
+    if (needsImages && isVisionFailure({ code, message })) {
+        return decision({
+            kind: 'visionUnsupported',
+            retryable: true,
+            visionBlockSec: Number(routing.visionBlockSec ?? 3600),
+            visionScope: VISION_PROVIDER_CODES.has(code) ? 'provider' : 'model'
+        });
+    }
+
+    // 渠道专属的参数 / 上下文不兼容（如豆包工作 710020202）：请求本身未必有错，
+    // 换渠道可能就能接。本单继续换渠道，不冷却账号、不退避渠道。
+    // 大请求顺手记一条上下文上限（失败估算 × 0.8）：后续同样大的请求直接绕开这个条目，
+    // 小请求照常用它。
+    if (isChannelIncompatible({ code, message })) {
+        const largeRequest = Number(contextTokens) >= CONTEXT_CAP_MIN_TOKENS;
+        return decision({
+            kind: 'channelIncompatible',
+            retryable: true,
+            contextCapTokens: largeRequest ? Math.floor(Number(contextTokens) * CONTEXT_CAP_SAFETY) : null,
+            contextCapSec: largeRequest ? Number(routing.contextCapSec ?? 21600) : null
         });
     }
 
@@ -411,6 +502,10 @@ function decision(input) {
         featureBlock: input.featureBlock ?? null,
         featureBlockSec: input.featureBlockSec ?? 0,
         modelExcludeSec: input.modelExcludeSec ?? null,
+        visionBlockSec: input.visionBlockSec ?? null,
+        visionScope: input.visionScope ?? null,
+        contextCapTokens: input.contextCapTokens ?? null,
+        contextCapSec: input.contextCapSec ?? null,
         capabilityUnknown: input.capabilityUnknown === true,
         passthrough: input.passthrough === true
     };

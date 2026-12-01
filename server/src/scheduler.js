@@ -1,5 +1,6 @@
 import { USAGE_TIERS } from './groupReconciler.js';
 import { estimateRequestCost } from './costModel.js';
+import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import {
     capabilityScoreOf,
@@ -28,6 +29,9 @@ import {
  * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档；输出需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)，
  *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；档位只做硬门槛，不参与挑模型；
  * - 模型在渠道里按「能力分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
+ * - 带图请求只走视觉可用条目（目录标注有视觉 + 不在人工无视觉名单 + 没被运行时屏蔽）；
+ *   纯文本请求不看这三项，无视觉渠道照常接活；
+ * - 上下文上限（失败学习）：请求估算超过该条目实测上限时跳过它，小请求照常用；
  * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
  *
  * 排序键的实现（打分、先试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
@@ -235,6 +239,13 @@ export function createScheduler({ config, channelState, registry, metrics = null
             needsTools = true;
         }
 
+        // 本轮请求带不带图片：视觉硬门槛只作用于带图请求，纯文本请求照常用无视觉渠道。
+        const needsImages = requestNeedsImages(body);
+        // 人工无视觉渠道名单（provider id）：整条渠道不接带图请求
+        const visionDisabledProviders = new Set(
+            (Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : []).map(String)
+        );
+
         // 每个渠道的可服务模型条目（硬门槛）：档位按「归档」过滤（人工指定优先），
         // 归档号小于需求档的条目直接淘汰；账号过 8 道门卫 + 第 9 道门（单号组就绪）
         const byProvider = new Map();
@@ -249,6 +260,46 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     rejectMember(member.provider, member.model, 'noCapability', '成员没有能力信息', null);
                     if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
                         activeEntryDrops.set(member.provider, 'noCapability');
+                    }
+                    continue;
+                }
+                // 视觉硬门槛（只对带图请求）：目录标记无视觉 / 人工名单 / 运行时屏蔽，
+                // 任一命中就跳过这个条目；纯文本请求不走到这里。
+                if (needsImages) {
+                    if (visionDisabledProviders.has(member.provider)) {
+                        rejectMember(member.provider, member.model, 'visionDisabled', '渠道在人工无视觉名单里', null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'visionDisabled');
+                        }
+                        continue;
+                    }
+                    if (caps.supportsImages !== true) {
+                        rejectMember(member.provider, member.model, 'noImageSupport', '目录标记该模型不支持图片', null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'noImageSupport');
+                        }
+                        continue;
+                    }
+                    if (channelState.isVisionBlocked(member.provider, member.model, now)) {
+                        rejectMember(member.provider, member.model, 'visionBlocked', '图片能力被运行时屏蔽（上传失败 / 不支持图片输入）', null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'visionBlocked');
+                        }
+                        continue;
+                    }
+                }
+                // 上下文上限（失败学习来的）：只跳过超过该条目实测上限的请求，小请求照常用
+                if (channelState.isContextCapped(member.provider, member.model, contextTokens, now)) {
+                    const cap = channelState.contextCapOf(member.provider, member.model, now);
+                    rejectMember(
+                        member.provider,
+                        member.model,
+                        'contextCap',
+                        `本轮约 ${contextTokens} token，超过该条目实测上限 ${cap?.tokens ?? '?'}`,
+                        null
+                    );
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'contextCap');
                     }
                     continue;
                 }

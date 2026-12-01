@@ -101,8 +101,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）
 - `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
-- `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 + Redis 写穿恢复
-- `server/src/failurePolicy.js`：失败分级与重试预算
+- `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
+- `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
+- `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
 - `server/src/checkinMakeup.js`：每日补签（名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
 - `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS：运行参数 / 规格档位 / 路由规则 / 换号规则 / 渠道客户端 / 服务设置，见 `web/src/App.vue` 的 NAV_GROUPS；
@@ -113,7 +114,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 数据 | 位置 | 谁写 | 说明 |
 |---|---|---|---|
 | 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
-| 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑 |
+| 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求） |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天一轮的名单与逐号结果；跨天重置；重启按网关名单续跑 |
@@ -178,6 +179,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **单号组上限 500**：当前 110 + 8 个池组，远低于上限；对账只增不删也要盯总量。
 - **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。
 - **网关批量补签会触发风控**：网关「定时补签」把当天未签账号同秒批量打上游（Trae 回「本日签到已暂停自动重试」）；已把网关签到条目 `retryTime` 置空，补签改由 Router 逐号错峰做（见 1.4）。→ `memory-ai/每日补签错峰改造-2026-12-01.md`
+- **豆包工作上下文实限约 128K（目录标 300K）**：大请求上游回 710020202（`doubaowork_invalid_input`）；Router 按「渠道参数/上下文不兼容」换渠道重试，并记上下文上限（失败估算 × 0.8、6 小时），超限请求绕过该条目。→ `memory-ai/豆包上下文超限换渠道-2026-12-02.md`
 
 ## 八、文档与记忆
 
@@ -186,4 +188,4 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-01
+最后修改：2026-12-02

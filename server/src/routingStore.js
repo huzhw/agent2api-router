@@ -15,15 +15,15 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup');
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup' && key !== 'visionDisabledProviders');
 
 /**
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup'];
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders'];
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
@@ -133,6 +133,7 @@ export function normalizeRouting(input) {
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
     routing.modelAliases = normalizeModelAliases(source.modelAliases);
     routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
+    routing.visionDisabledProviders = normalizeVisionDisabledProviders(source.visionDisabledProviders);
     return routing;
 }
 
@@ -234,6 +235,30 @@ function normalizeModelAliases(input) {
         }
         result[`${provider}|${model}`] = target;
         if (Object.keys(result).length >= 500) {
+            break;
+        }
+    }
+    return result;
+}
+
+/**
+ * 人工无视觉渠道名单校验：provider id 数组，去空 / 去重 / 超长丢弃，最多 200 条。
+ * 只校验形状：渠道是否存在于目录由页面提示，配置本身不因目录暂时没同步到就丢弃。
+ */
+function normalizeVisionDisabledProviders(input) {
+    if (!Array.isArray(input)) {
+        return [];
+    }
+    const result = [];
+    for (const raw of input) {
+        const provider = typeof raw === 'string' ? raw.trim() : '';
+        if (!provider || provider.length > 128) {
+            continue;
+        }
+        if (!result.includes(provider)) {
+            result.push(provider);
+        }
+        if (result.length >= 200) {
             break;
         }
     }
@@ -416,6 +441,8 @@ export function createRoutingStore(config) {
         }
         // 补签配置再归一化一次：库里可能是旧形状 / 手工改过的值
         routing.checkinMakeup = normalizeCheckinMakeup(routing.checkinMakeup);
+        // 人工无视觉名单同理：老库没有这一行 / 手工改过形状，都收回到字符串数组
+        routing.visionDisabledProviders = normalizeVisionDisabledProviders(routing.visionDisabledProviders);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({

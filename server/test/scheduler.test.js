@@ -416,3 +416,76 @@ test('上下文估算：tools 定义与 tool_calls 参数计入上下文', () =>
     });
     assert.ok(withTools > plain * 10, `带工具的估算应显著变大：plain=${plain} withTools=${withTools}`);
 });
+
+/**
+ * 视觉门槛（2026-12-01）：
+ * 带图请求只走「目录有视觉 + 不在人工名单 + 没被运行时屏蔽」的条目；
+ * 纯文本请求不看这三项，无视觉渠道照常接活。
+ */
+const VISION_CAPS = { maxInputTokens: 1000000, maxOutputTokens: 300000, supportsToolCall: true, supportsImages: true };
+const BLIND_CAPS = { ...VISION_CAPS, supportsImages: false };
+
+/** 带一张图的请求体（走 image_url 写法，与 ZCode 实际发的一致） */
+function imageBodyOf() {
+    return bodyOf({
+        messages: [{
+            role: 'user',
+            content: [
+                { type: 'text', text: '这张图是什么？' },
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+            ]
+        }]
+    });
+}
+
+test('视觉门槛：唯一渠道无视觉时带图请求没候选，纯文本照常', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('textonly', 'm1', 'acc1', { capabilities: BLIND_CAPS })]
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() }), null, '无视觉渠道不该接带图请求');
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'textonly', '纯文本请求不受影响');
+});
+
+test('视觉门槛：有视觉的渠道接走带图请求，无视觉渠道被跳过', () => {
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('blind', 'm1', 'acc1', { capabilities: BLIND_CAPS })],
+            [memberOf('vision', 'm1', 'acc2', { capabilities: VISION_CAPS })]
+        ]
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() })?.provider, 'vision');
+});
+
+test('视觉门槛：运行时图片屏蔽只挡带图请求', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('vision', 'm1', 'acc1', { capabilities: VISION_CAPS })]
+    });
+    channelState.blockVision('vision', 'm1', 60, '图片上传失败');
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() }), null);
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'vision', '纯文本请求照常');
+});
+
+test('视觉门槛：人工无视觉名单按渠道整条跳过（只挡带图）', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('vision', 'm1', 'acc1', { capabilities: VISION_CAPS })],
+        routing: { visionDisabledProviders: ['vision'] }
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() }), null);
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'vision', '纯文本请求照常');
+});
+
+/**
+ * 上下文上限（2026-12-02）：失败学到的「该条目装不下这么大的请求」。
+ * 只跳过超限请求，小请求照常用。
+ */
+test('上下文上限：超限请求跳过该条目，小请求照常', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')]
+    });
+    channelState.capContext('a', 'm1', 100000, 3600, '参数不兼容');
+    // 普通小请求（约 13 token）照常
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a');
+    // 20 万字符 → 估算约 13.3 万 token，超过上限
+    const big = bodyOf({ messages: [{ role: 'user', content: 'x'.repeat(200000) }] });
+    assert.equal(scheduler.select({ pools, accounts, body: big }), null);
+});

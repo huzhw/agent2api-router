@@ -99,6 +99,10 @@ const ICONS = {
         '<line x1="8" y1="3.2" x2="8" y2="6.6"/>',
         '<line x1="16" y1="3.2" x2="16" y2="6.6"/>',
         '<rect x="7" y="12.4" width="3" height="3" rx="0.8" fill="currentColor" stroke="none"/>'
+    ],
+    eye: [
+        '<path d="M2.4 12s3.4-6.4 9.6-6.4S21.6 12 21.6 12s-3.4 6.4-9.6 6.4S2.4 12 2.4 12z"/>',
+        '<circle cx="12" cy="12" r="2.6"/>'
     ]
 };
 

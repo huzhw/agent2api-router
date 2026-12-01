@@ -2,6 +2,7 @@ import { readGatewayKey, logLine } from './config.js';
 import { externalModelId } from './groupReconciler.js';
 import { describeReason } from '../../shared/switchReasons.js';
 import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
+import { requestNeedsImages } from './requestFeatures.js';
 
 /**
  * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
@@ -33,19 +34,24 @@ const MAX_SELECT_SPINS = 50;
 /**
  * 对外模型能力位：按池成员目录自算，与调度器同口径。
  * - 工具调用取并集：调度器逐条目判 needsTools，任一启用成员支持 = 整组可用；
- * - 图片取交集：调度器不按它路由，对外保守口径（广告位声明了就该都能接）；
+ * - 图片取并集：调度器选路时会筛掉没视觉的条目（目录 / 人工名单 / 运行时屏蔽），
+ *   所以只要还有一条能接图，对外就该声明支持，不能因为池里混了一个无视觉渠道就整体关掉；
  * - 成员目录一个都查不到（目录没同步完 / 名单对不上）时回落网关池组条目，不瞎报。
- * 导出给测试用；handler 里的逻辑就是调它。
+ *
+ * isVisionUsable 可选：判断某个成员此刻能不能接图（人工无视觉名单 / 运行时图片屏蔽），
+ * 缺省全部算可用（便于单测）。导出给测试用；handler 里的逻辑就是调它。
  *
  * @param {Array} memberEntries 池成员在模型目录里的条目（可能为空）
  * @param {object} gatewayEntry 网关下发的池组条目（回落用）
+ * @param {Function|null} isVisionUsable 成员是否还能接图
  */
-export function publicModelCapabilities(memberEntries, gatewayEntry) {
+export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsable = null) {
     const list = Array.isArray(memberEntries) ? memberEntries.filter(Boolean) : [];
     const catalogReady = list.length > 0;
+    const usable = typeof isVisionUsable === 'function' ? isVisionUsable : () => true;
     const some = (key) => list.some(entry => entry?.[key] === true);
     const images = catalogReady
-        ? list.every(entry => entry?.supportsImages === true)
+        ? list.some(entry => entry?.supportsImages === true && usable(entry))
         : gatewayEntry?.supports_images === true;
     const toolCall = catalogReady
         ? some('supportsToolCall')
@@ -105,6 +111,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return 'route_empty 能力未声明';
             case 'routeEmptyOther':
                 return 'route_empty 条目排除';
+            case 'visionUnsupported':
+                return '图片能力不可用（上传失败 / 不支持图片输入）';
+            case 'channelIncompatible':
+                return '渠道参数 / 上下文不兼容（换渠道重试）';
             default:
                 return '上游失败冷却';
         }
@@ -143,6 +153,26 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.modelExcludeSec !== null) {
             const seconds = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
             channelState.excludeModel(picked.provider, picked.model, seconds, reason);
+        }
+        // 图片能力屏蔽：只挡带图请求，不动账号 / 渠道（纯文本照常服务）。
+        // 插件级失败按整条渠道记（'*'），上游明确说模型不支持图片的只记该条目。
+        if (decision.kind === 'visionUnsupported') {
+            const scope = decision.visionScope === 'provider' ? '*' : picked.model;
+            channelState.blockVision(picked.provider, scope, decision.visionBlockSec ?? 0, reason);
+            logLine('proxy', `图片能力屏蔽 ${Math.round(Number(decision.visionBlockSec ?? 0) / 60)} 分钟：`
+                + `${picked.provider} ${scope === '*' ? '整条渠道' : picked.model}（${reason}）`);
+        }
+        // 上下文上限：只对超过上限的请求跳过该条目，小请求照常用
+        if (decision.kind === 'channelIncompatible' && decision.contextCapTokens) {
+            channelState.capContext(
+                picked.provider,
+                picked.model,
+                decision.contextCapTokens,
+                decision.contextCapSec ?? 0,
+                reason
+            );
+            logLine('proxy', `上下文上限 ${decision.contextCapTokens} token：${picked.provider} ${picked.model}`
+                + `（${Math.round(Number(decision.contextCapSec ?? 0) / 3600 * 10) / 10} 小时内超过上限的请求绕开该条目）`);
         }
     }
 
@@ -258,6 +288,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         return null;
     }
 
+    /**
+     * 这个渠道是不是在「人工无视觉名单」里（运行参数 visionDisabledProviders）。
+     * 每次现读配置：保存后热生效，不在工厂函数里读死。
+     */
+    function isVisionDisabledProvider(provider) {
+        const list = Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : [];
+        return list.includes(String(provider ?? ''));
+    }
+
     app.get('/v1/models', async () => {
         const list = (Array.isArray(registry.state.publicModels) ? registry.state.publicModels : [])
             .filter(entry => entry && entry.id);
@@ -278,7 +317,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
             }
         }
-        const { images, toolCall } = publicModelCapabilities(memberEntries, list[0]);
+        const { images, toolCall } = publicModelCapabilities(memberEntries, list[0], entry => (
+            !isVisionDisabledProvider(entry.provider)
+            && !channelState.isVisionBlocked(String(entry.provider ?? ''), String(entry.id ?? ''))
+        ));
         return {
             object: 'list',
             data: [{
@@ -305,6 +347,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     app.post('/v1/chat/completions', async (request, reply) => {
         const body = request.body ?? {};
         const poolModel = String(body?.model ?? '');
+        // 本轮是否带图：选出站渠道时已经筛过视觉，失败分类还要用它区分「图片能力失败」和普通 5xx
+        const needsImages = requestNeedsImages(body);
         const deadline = Date.now() + Number(routing.queueTimeoutSec ?? 45) * 1000;
         const maxAttempts = Math.max(1, Number(routing.proxyAttempts ?? 3));
         const requestId = newRequestId();
@@ -399,7 +443,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (event) {
                     switchLog.record(event);
                 }
-                const outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event });
+                const outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages });
                 // 这一轮真的发出去了：空转计数归零，重试配额重新算
                 spins = 0;
                 if (outcome.handled) {
@@ -552,7 +596,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false }) {
         const started = Date.now();
         /**
          * 记一次尝试：请求 ID 与换号现场一并带上（请求流水能和换号流水对上）。
@@ -680,7 +724,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 };
             }
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
-            const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider });
+            const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider, needsImages, contextTokens: picked.contextTokens ?? 0 });
             applyFailureDecision(picked, decision);
             record({ status, error: text.slice(0, 160), failKind: decision.kind });
             return {

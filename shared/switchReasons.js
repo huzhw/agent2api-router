@@ -35,7 +35,11 @@ export const REJECT_REASONS = {
     noUsableAccount: '条目下没有过门卫的账号',
     noCapability: '成员缺能力信息',
     noEntry: '没有可服务条目',
-    priceTooHigh: '预估价超过每百万上限'
+    priceTooHigh: '预估价超过每百万上限',
+    visionDisabled: '渠道在人工无视觉名单里',
+    noImageSupport: '目录标记该模型不支持图片',
+    visionBlocked: '图片能力被临时屏蔽（上传失败 / 不支持图片输入）',
+    contextCap: '本轮上下文超过该条目实测上限'
 };
 
 /** 事件类：这次换号是被什么触发的。 */

@@ -7,8 +7,8 @@
  * - 换号优先去别的渠道，本渠道换号只在在飞清零时做；
  * - 账号冷却（429/额度）与渠道短退避（5xx）分开记。
  *
- * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除
- * 五类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
+ * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除 / 图片能力屏蔽 /
+ * 上下文上限七类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
  */
 import { DEFAULTS } from './config.js';
 
@@ -20,15 +20,28 @@ export function createChannelState(config, persistence = null) {
     /** 模型条目排除：`provider\u0000model` → 截止时刻。只挡这个渠道上的这个模型，不动同渠道其它模型。 */
     const modelExclusions = new Map();
     /**
+     * 图片能力屏蔽：`provider\u0000model` → 截止时刻；model 为 '*' 表示整条渠道。
+     * 只挡带图请求（失败学习来的：插件上传失败 / 上游明确说不支持图片），
+     * 账号与渠道本身照常服务纯文本请求。
+     */
+    const visionBlocks = new Map();
+    /**
+     * 上下文上限：`provider\u0000model` → { tokens, until, reason, at }。
+     * 失败学习来的「该条目实际装不下这么大的请求」：只跳过超过上限的请求，小请求照常用。
+     */
+    const contextCaps = new Map();
+    /**
      * 上锁原因（管理台「锁与冷却」页直接展示）：
      *   cooldownMeta：`provider\u0000accountId` → { reason, at }
      *   featureMeta ：`provider\u0000accountId\u0000feature` → { reason, at }
      *   modelMeta   ：`provider\u0000model` → { reason, at }
+     *   visionMeta  ：`provider\u0000model` → { reason, at }
      * 与到期时间分开存：锁的本体仍是纯时间戳，原因只是旁注，过期一起清。
      */
     const cooldownMeta = new Map();
     const featureMeta = new Map();
     const modelMeta = new Map();
+    const visionMeta = new Map();
     /**
      * 429 升级计数：`provider\u0000accountId` → 窗口内的撞车时刻列表。
      * 一个号在窗口内反复 429（上游 TPM/RPM 限流，比如商汤），说明不是偶发抖动而是结构性不够用：
@@ -60,6 +73,16 @@ export function createChannelState(config, persistence = null) {
 
     /** 模型排除表的键（渠道 + 模型）。 */
     function modelExclusionKey(provider, model) {
+        return `${provider}\u0000${model}`;
+    }
+
+    /** 图片能力屏蔽表的键（渠道 + 模型；model 为 '*' 表示整条渠道）。 */
+    function visionBlockKey(provider, model) {
+        return `${provider}\u0000${model}`;
+    }
+
+    /** 上下文上限表的键（渠道 + 模型）。 */
+    function contextCapKey(provider, model) {
         return `${provider}\u0000${model}`;
     }
 
@@ -261,6 +284,74 @@ export function createChannelState(config, persistence = null) {
         return (modelExclusions.get(modelExclusionKey(provider, model)) ?? 0) > now;
     }
 
+    /**
+     * 屏蔽某个「渠道 × 模型」的图片能力（model 传 '*' = 整条渠道）。
+     * 用于失败学习：插件级传图失败（如豆包工作上传未确认）整条渠道都不能带图；
+     * 上游明确说「不支持图片输入」这类只挡当前模型。只影响带图请求，不锁号、不退避渠道。
+     */
+    function blockVision(provider, model, seconds, reason = '', now = Date.now()) {
+        const key = visionBlockKey(provider, model);
+        const until = now + Math.max(0, Number(seconds) || 0) * 1000;
+        if (until > (visionBlocks.get(key) ?? 0)) {
+            visionBlocks.set(key, until);
+            visionMeta.set(key, {
+                reason: typeof reason === 'string' ? reason : '',
+                at: now
+            });
+            // 写穿 Redis（fire-and-forget）：图片屏蔽重启不丢
+            persistence?.saveVisionBlock(provider, model, until, now, reason);
+        }
+    }
+
+    /** 该条目此刻是否不能接图片：模型级与渠道级（'*'）任一在生效都算。 */
+    function isVisionBlocked(provider, model, now = Date.now()) {
+        return (visionBlocks.get(visionBlockKey(provider, model)) ?? 0) > now
+            || (visionBlocks.get(visionBlockKey(provider, '*')) ?? 0) > now;
+    }
+
+    /**
+     * 记一条「上下文上限」：该条目实测装不下更大的请求。
+     * 只收紧不放宽 —— 已有更严且未过期的上限时，这次更大的失败不覆盖它。
+     */
+    function capContext(provider, model, tokens, seconds, reason = '', now = Date.now()) {
+        const value = Math.round(Number(tokens));
+        if (!Number.isFinite(value) || value <= 0) {
+            return;
+        }
+        const key = contextCapKey(provider, model);
+        const until = now + Math.max(0, Number(seconds) || 0) * 1000;
+        const existing = contextCaps.get(key);
+        if (existing && existing.until > now && existing.tokens <= value) {
+            return;
+        }
+        contextCaps.set(key, {
+            tokens: value,
+            until,
+            reason: typeof reason === 'string' ? reason : '',
+            at: now
+        });
+        // 写穿 Redis（fire-and-forget）：上下文上限重启不丢
+        persistence?.saveContextCap(provider, model, value, until, now, reason);
+    }
+
+    /** 该条目当前生效的上下文上限；没有返回 null。 */
+    function contextCapOf(provider, model, now = Date.now()) {
+        const entry = contextCaps.get(contextCapKey(provider, model));
+        if (!entry || entry.until <= now) {
+            return null;
+        }
+        return entry;
+    }
+
+    /** 本轮上下文是否超过该条目的实测上限（只对超限请求生效）。 */
+    function isContextCapped(provider, model, contextTokens, now = Date.now()) {
+        const entry = contextCapOf(provider, model, now);
+        if (!entry) {
+            return false;
+        }
+        return Number(contextTokens) > entry.tokens;
+    }
+
     function isChannelCooling(provider, now = Date.now()) {
         return stateOf(provider).channelCooldownUntil > now;
     }
@@ -398,6 +489,17 @@ export function createChannelState(config, persistence = null) {
                 modelMeta.delete(key);
             }
         }
+        for (const [key, until] of visionBlocks) {
+            if (until <= now) {
+                visionBlocks.delete(key);
+                visionMeta.delete(key);
+            }
+        }
+        for (const [key, entry] of contextCaps) {
+            if (entry.until <= now) {
+                contextCaps.delete(key);
+            }
+        }
         for (const [key, entry] of featureBlocks) {
             const active = Object.values(entry).some(until => until > now);
             if (!active) {
@@ -458,7 +560,29 @@ export function createChannelState(config, persistence = null) {
                 models.push({ provider, model, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
             }
         }
-        return { features, models };
+        const vision = [];
+        for (const [key, until] of visionBlocks) {
+            if (until > now) {
+                const [provider, model] = key.split('\u0000');
+                const meta = visionMeta.get(key);
+                vision.push({ provider, model, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
+            }
+        }
+        const contextCapsList = [];
+        for (const [key, entry] of contextCaps) {
+            if (entry.until > now) {
+                const [provider, model] = key.split('\u0000');
+                contextCapsList.push({
+                    provider,
+                    model,
+                    tokens: entry.tokens,
+                    until: entry.until,
+                    reason: entry.reason ?? '',
+                    at: entry.at ?? 0
+                });
+            }
+        }
+        return { features, models, vision, contextCaps: contextCapsList };
     }
 
     /**
@@ -581,6 +705,34 @@ export function createChannelState(config, persistence = null) {
                     modelMeta.set(key, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
+            } else if (kind === 'novis') {
+                // 图片能力屏蔽：parts = [provider, model]（model 可能是 '*'），value = until ms 或 { until, reason }
+                const [provider, model] = parts;
+                const until = untilOf(value);
+                if (!provider || !model || until <= now) {
+                    continue;
+                }
+                const key = visionBlockKey(provider, model);
+                if (until > (visionBlocks.get(key) ?? 0)) {
+                    visionBlocks.set(key, until);
+                    visionMeta.set(key, { reason: reasonOf(value), at: 0 });
+                    restored += 1;
+                }
+            } else if (kind === 'ctxcap') {
+                // 上下文上限：parts = [provider, model]，value = { until, reason, tokens }
+                const [provider, model] = parts;
+                const until = untilOf(value);
+                const tokens = Math.round(Number(value?.tokens));
+                if (!provider || !model || until <= now || !Number.isFinite(tokens) || tokens <= 0) {
+                    continue;
+                }
+                const key = contextCapKey(provider, model);
+                const existing = contextCaps.get(key);
+                // 已有更严且未过期的上限时保留更严的那条
+                if (!existing || existing.until <= now || tokens < existing.tokens) {
+                    contextCaps.set(key, { tokens, until, reason: reasonOf(value), at: 0 });
+                    restored += 1;
+                }
             } else if (kind === 'slock') {
                 // 换号锁：parts = [provider]，value = until ms；没有活跃号可挂就丢弃（锁本身没有意义）
                 const provider = parts[0];
@@ -613,6 +765,11 @@ export function createChannelState(config, persistence = null) {
         isFeatureBlocked,
         excludeModel,
         isModelExcluded,
+        blockVision,
+        isVisionBlocked,
+        capContext,
+        contextCapOf,
+        isContextCapped,
         isChannelCooling,
         isSwitchLocked,
         isSwitching,

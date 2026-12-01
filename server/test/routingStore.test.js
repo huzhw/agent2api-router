@@ -52,3 +52,16 @@ test('规格 id：自动补的 id 撞上已有 id 时递增后缀，不写重主
     assert.equal(new Set(ids).size, ids.length, `id 必须互不相同：${ids.join(',')}`);
     assert.equal(ids[2], 't4');
 });
+
+test('人工无视觉名单：字符串数组去空去重，垃圾值回落空数组', () => {
+    assert.deepEqual(
+        normalizeRouting({ visionDisabledProviders: ['doubaowork', ' doubaowork ', '', 42, 'trae'] }).visionDisabledProviders,
+        ['doubaowork', 'trae']
+    );
+    // 不是数组（字符串 / 对象 / null）一律当没填
+    assert.deepEqual(normalizeRouting({ visionDisabledProviders: 'doubaowork' }).visionDisabledProviders, []);
+    assert.deepEqual(normalizeRouting({}).visionDisabledProviders, []);
+    // 图片屏蔽时长按数字收，空值回落默认 1 小时
+    assert.equal(normalizeRouting({ visionBlockSec: 120 }).visionBlockSec, 120);
+    assert.equal(normalizeRouting({ visionBlockSec: null }).visionBlockSec, 3600);
+});

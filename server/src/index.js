@@ -606,7 +606,7 @@ app.get('/api/router/metrics', async () => ({
 }));
 
 /**
- * 锁与冷却总表：把本侧七类锁 + 网关侧受限拉平成一张列表（锁与冷却页展示用）。
+ * 锁与冷却总表：把本侧九类锁 + 网关侧受限拉平成一张列表（锁与冷却页展示用）。
  * 纯只读聚合，不碰任何写状态；原因列按触发规则给「规则推断」，冷却本体不存原因。
  */
 app.get('/api/router/locks', async () => {
@@ -710,10 +710,100 @@ app.get('/api/router/locks', async () => {
         }
     }
 
+    // ⑧ 图片能力屏蔽：只挡带图请求，账号与渠道照常服务纯文本
+    for (const item of restrictions.vision ?? []) {
+        locks.push({
+            type: 'visionBlock',
+            provider: item.provider,
+            accountId: null,
+            model: item.model === '*' ? null : item.model,
+            until: item.until,
+            reason: item.reason || '图片上传失败 / 不支持图片输入',
+            inferred: !item.reason,
+            at: item.at ?? 0
+        });
+    }
+
+    // ⑨ 上下文上限：实测装不下这么大的请求（超过上限的请求跳过该条目，小请求照常）
+    for (const item of restrictions.contextCaps ?? []) {
+        locks.push({
+            type: 'contextCap',
+            provider: item.provider,
+            accountId: null,
+            model: item.model,
+            until: item.until,
+            reason: `实测上下文上限约 ${item.tokens} token` + (item.reason ? `；${item.reason}` : ''),
+            inferred: !item.reason,
+            at: item.at ?? 0,
+            tokens: item.tokens
+        });
+    }
+
     // 过滤掉已过期条目（快照间隙解冻的），按解锁时刻近的在前
     const active = locks.filter(lock => lock.until === null || lock.until > now);
     active.sort((left, right) => (left.until ?? Infinity) - (right.until ?? Infinity));
     return { at: now, locks: active };
+});
+
+/**
+ * 无视觉名单（只读）：池内全部「渠道 × 模型」的视觉能力来源与生效结论。
+ * 三个来源：网关目录 supportsImages / 人工名单 visionDisabledProviders / 运行时图片屏蔽（失败学习）。
+ * 只读聚合，不碰任何写状态；管理台「无视觉名单」页直接展示。
+ */
+app.get('/api/router/vision', async () => {
+    const now = Date.now();
+    const manual = new Set(
+        (Array.isArray(config.routing.visionDisabledProviders) ? config.routing.visionDisabledProviders : []).map(String)
+    );
+    const blocks = channelState.restrictions(now).vision ?? [];
+    // 模型级与渠道级（'*'）都存进同一张表：查条目时先看模型级，再回落渠道级
+    const blockByKey = new Map();
+    for (const item of blocks) {
+        blockByKey.set(`${item.provider}\u0000${item.model}`, item);
+    }
+    const entries = [];
+    for (const pool of registry.getPools() ?? []) {
+        for (const member of pool.members ?? []) {
+            const provider = String(member.provider ?? '');
+            const model = String(member.model ?? '');
+            if (!provider || !model) {
+                continue;
+            }
+            // 目录标记：成员能力来自模型目录（未同步到 / 缺能力位都按「无视觉」保守处理）
+            const catalogImages = member.capabilities?.supportsImages === true;
+            const manualHit = manual.has(provider);
+            const block = blockByKey.get(`${provider}\u0000${model}`)
+                ?? blockByKey.get(`${provider}\u0000*`)
+                ?? null;
+            entries.push({
+                provider,
+                model,
+                catalogImages,
+                manual: manualHit,
+                runtime: block
+                    ? { until: block.until, reason: block.reason, providerWide: block.model === '*' }
+                    : null,
+                effective: catalogImages && !manualHit && !block
+            });
+        }
+    }
+    entries.sort((left, right) => {
+        if (left.provider !== right.provider) {
+            return left.provider < right.provider ? -1 : 1;
+        }
+        if (left.model !== right.model) {
+            return left.model < right.model ? -1 : 1;
+        }
+        return 0;
+    });
+    return {
+        at: now,
+        entries,
+        config: {
+            visionBlockSec: Number(config.routing.visionBlockSec ?? 3600),
+            visionDisabledProviders: [...manual]
+        }
+    };
 });
 
 /**

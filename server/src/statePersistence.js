@@ -7,7 +7,8 @@ import Redis from 'ioredis';
  * 恢复与判定都以 until 值为准（TTL 被 NOEVICT / 时钟差异扰动也不影响正确性）。
  *
  * 持久化范围（架构师定的）：
- * - 账号冷却 cool / 渠道退避 chan / 429 升级计数 strike / 特性限制 feat / 模型条目排除 mexcl；
+ * - 账号冷却 cool / 渠道退避 chan / 429 升级计数 strike / 特性限制 feat / 模型条目排除 mexcl /
+ *   图片能力屏蔽 novis / 上下文上限 ctxcap；
  * - 活跃号 act + 换号锁 slock 成对持久化（2026-12-01 起）：只存锁是空操作——重启后活跃号丢了，
  *   首个请求会「首次激活」当场发新锁盖掉恢复出来的旧锁；成对存、成对恢复锁才真跨重启；
  * - 在飞、轮换游标不持久化：在飞重启本来就该归零，游标丢一轮无碍。
@@ -28,6 +29,10 @@ export const KINDS = {
     FEATURE_BLOCK: 'feat',
     /** 模型条目排除：value = until ms */
     MODEL_EXCLUSION: 'mexcl',
+    /** 图片能力屏蔽：value = until ms（model 为 '*' 表示整条渠道） */
+    VISION_BLOCK: 'novis',
+    /** 上下文上限：value = { until, reason, tokens } */
+    CONTEXT_CAP: 'ctxcap',
     /** 渠道活跃号：value = accountId 原文（与 slock 成对写） */
     ACTIVE_ACCOUNT: 'act',
     /** 渠道换号锁：value = until ms（与 act 成对写） */
@@ -273,6 +278,17 @@ export function createStatePersistence({ redis, logLine }) {
                         if (!Number.isFinite(value) || value <= 0) {
                             continue;
                         }
+                    } else if (parsed.kind === KINDS.CONTEXT_CAP) {
+                        // 上下文上限：{ until, reason, tokens }，tokens 必填
+                        try {
+                            value = JSON.parse(raw);
+                        } catch {
+                            continue;
+                        }
+                        if (!value || typeof value !== 'object' || !Number.isFinite(Number(value.tokens))) {
+                            continue;
+                        }
+                        value.tokens = Number(value.tokens);
                     } else {
                         // 冷却 / 退避 / 特性 / 条目排除：新格式 { until, reason }；旧格式纯数字
                         value = parseLockValue(raw);
@@ -361,6 +377,16 @@ export function createStatePersistence({ redis, logLine }) {
         },
         saveModelExclusion(provider, model, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.MODEL_EXCLUSION, [provider, model]), lockValue(untilMs, reason), (untilMs - now) / 1000);
+        },
+        saveVisionBlock(provider, model, untilMs, now, reason = '') {
+            writeThrough(buildKey(KINDS.VISION_BLOCK, [provider, model]), lockValue(untilMs, reason), (untilMs - now) / 1000);
+        },
+        saveContextCap(provider, model, tokens, untilMs, now, reason = '') {
+            writeThrough(
+                buildKey(KINDS.CONTEXT_CAP, [provider, model]),
+                { until: Math.round(Number(untilMs) || 0), reason: typeof reason === 'string' ? reason : '', tokens: Math.round(Number(tokens) || 0) },
+                (untilMs - now) / 1000
+            );
         },
         /** 活跃号写穿：值是账号 id 原文；锁与号成对，调用方先写号再写锁。 */
         saveActiveAccount(provider, accountId) {

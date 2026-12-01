@@ -238,3 +238,97 @@ test('恢复时间解析：毫秒、秒、相对秒数都能认', () => {
 
     assert.equal(upstreamRecoverAtMs('{}', now), null);
 });
+
+/**
+ * 图片能力失败（2026-12-01）：
+ * 带图请求撞上「图片上传失败 / 上游明确说不支持图片」时，只屏蔽该渠道的图片能力，
+ * 不锁号、不退避渠道、本单换渠道继续；纯文本请求不吃这套判定。
+ */
+test('图片失败：带图请求判 visionUnsupported，不锁号不退避渠道', () => {
+    const bodyText = JSON.stringify({
+        error: {
+            code: 'doubaowork_image_upload_unconfirmed',
+            message: '豆包工作图片上传未确认，未自动重传；仅支持不超过 20 MiB 的 PNG、JPEG 和 WebP 图片'
+        }
+    });
+    const decision = classifyFailure({
+        status: 502,
+        bodyText,
+        routing: { ...routing, visionBlockSec: 3600 },
+        needsImages: true
+    });
+    assert.equal(decision.kind, 'visionUnsupported');
+    assert.equal(decision.retryable, true, '本单要换渠道继续，不能直接失败');
+    assert.equal(decision.visionBlockSec, 3600);
+    assert.equal(decision.visionScope, 'provider', '插件级上传失败按整条渠道屏蔽');
+    assert.equal(decision.accountCooldownSec, null, '号是好的，不该锁号');
+    assert.equal(decision.channelBackoffSec, null, '渠道纯文本照常，不该退避');
+    assert.equal(decision.passthrough, false);
+});
+
+test('图片失败：不带图的同一错误仍按普通 5xx 处理', () => {
+    const bodyText = JSON.stringify({
+        error: { code: 'doubaowork_image_upload_unconfirmed', message: '豆包工作图片上传未确认' }
+    });
+    const decision = classifyFailure({ status: 502, bodyText, routing });
+    assert.equal(decision.kind, 'serverError');
+});
+
+test('图片失败：上游明确说不支持图片输入（400）只在带图时生效，按条目屏蔽', () => {
+    const bodyText = JSON.stringify({ error: { code: 'bad_request', message: '该模型不支持图片输入' } });
+    const withImage = classifyFailure({ status: 400, bodyText, routing, needsImages: true });
+    assert.equal(withImage.kind, 'visionUnsupported');
+    assert.equal(withImage.visionScope, 'model');
+    // 不带图的 400 还是客户端参数错，不重试
+    const textOnly = classifyFailure({ status: 400, bodyText, routing });
+    assert.equal(textOnly.kind, 'badRequest');
+});
+
+test('图片失败：图片格式 / 大小问题不误判成渠道无视觉', () => {
+    const bodyText = JSON.stringify({ error: { code: 'invalid_image', message: '图片格式不支持，请转成 PNG 或 JPEG' } });
+    const decision = classifyFailure({ status: 400, bodyText, routing, needsImages: true });
+    assert.equal(decision.kind, 'badRequest', '请求侧图片问题不该屏蔽渠道图片能力');
+});
+
+/**
+ * 渠道参数 / 上下文不兼容（2026-12-02）：
+ * 豆包工作 710020202 这类错误换渠道能接，不能原样回给客户端；大请求顺手记上下文上限。
+ */
+test('渠道不兼容：400 换渠道重试，大请求记上下文上限', () => {
+    const bodyText = JSON.stringify({
+        error: {
+            code: 'doubaowork_invalid_input',
+            message: '豆包工作请求参数无效或不适用于当前模型，请核对所选模型和官方支持的参数',
+            upstream_code: 710020202
+        }
+    });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText,
+        routing: { ...routing, contextCapSec: 21600 },
+        contextTokens: 200000
+    });
+    assert.equal(decision.kind, 'channelIncompatible');
+    assert.equal(decision.retryable, true, '本单要换渠道继续');
+    assert.equal(decision.passthrough, false, '不能把渠道专属错误原样回给客户端');
+    assert.equal(decision.accountCooldownSec, null, '号是好的，不该锁号');
+    assert.equal(decision.channelBackoffSec, null, '渠道小请求照常，不该退避');
+    assert.equal(decision.contextCapTokens, 160000, '失败估算 20 万 × 0.8');
+    assert.equal(decision.contextCapSec, 21600);
+});
+
+test('渠道不兼容：小请求只换渠道，不记上下文上限', () => {
+    const bodyText = JSON.stringify({ error: { code: 'doubaowork_invalid_input', message: '参数不兼容' } });
+    const decision = classifyFailure({ status: 400, bodyText, routing, contextTokens: 8000 });
+    assert.equal(decision.kind, 'channelIncompatible');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.contextCapTokens, null, '小请求的参数错不记上限，免得误伤');
+    assert.equal(decision.contextCapSec, null);
+});
+
+test('渠道不兼容：普通 400 仍按客户端错误原样返回', () => {
+    const bodyText = JSON.stringify({ error: { code: 'invalid_image', message: '图片格式不支持' } });
+    const decision = classifyFailure({ status: 400, bodyText, routing, contextTokens: 200000 });
+    assert.equal(decision.kind, 'badRequest');
+    assert.equal(decision.passthrough, true);
+});
