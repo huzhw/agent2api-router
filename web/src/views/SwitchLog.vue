@@ -470,6 +470,7 @@ onBeforeUnmount(() => {
                                     <col class="sw-c-rank" />
                                     <col class="sw-c-sub-provider" />
                                     <col class="sw-c-sub-model" />
+                                    <col class="sw-c-sub-group" />
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
@@ -483,6 +484,7 @@ onBeforeUnmount(() => {
                                         <th>名次</th>
                                         <th>渠道</th>
                                         <th>模型</th>
+                                        <th title="代表条目按归类映射 / 内置猜法归属的家族键（模型能力页同一口径）；旧快照没记显示 —">归类</th>
                                         <th title="该代表条目的生效能力分（模型基础分，中转站渠道减 5 分）">能力分</th>
                                         <th title="调度排序第二键：实测健康分（成功率与首字延迟），高的优先；样本不足按中性分">实测分</th>
                                         <th title="1 = 官方直转（厂牌原版权重）；0 = 无法确认">官方</th>
@@ -497,6 +499,7 @@ onBeforeUnmount(() => {
                                         <td class="num">{{ rank + 1 }}</td>
                                         <td>{{ providerLabel(item.provider) }}</td>
                                         <td class="plan-clip">{{ item.model }}</td>
+                                        <td class="plan-clip">{{ item.groupKey ?? '—' }}</td>
                                         <td class="num">{{ item.capScore ?? '—' }}</td>
                                         <td class="num">{{ item.observed ?? '—' }}</td>
                                         <td class="num">{{ officialText(item.official) }}</td>

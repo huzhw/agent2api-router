@@ -1,5 +1,6 @@
 import { USAGE_TIERS } from './groupReconciler.js';
 import { estimateRequestCost } from './costModel.js';
+import { resolveModelGroup } from '../../shared/modelMeta.js';
 import {
     capabilityScoreOf,
     officialnessOf,
@@ -443,6 +444,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 sticky,
                 switchReason,
                 capScore: ranked[0].cap,
+                // 归类行键（快照审计用）：代表条目按归类映射 / 内置猜法归属的家族键，决策弹窗展示，一眼核对映射生效
+                groupKey: resolveModelGroup(provider, entry.model, aliases).key,
                 observed: ranked[0].obs,
                 observedRank: ranked[0].obs,
                 official: ranked[0].off,
@@ -479,6 +482,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     model: item.entry.model,
                     accounts: item.entry.accounts.length,
                     capScore: item.capScore,
+                    groupKey: item.groupKey ?? null,
                     observed: Math.round(item.observed * 10) / 10,
                     official: item.official,
                     cost: item.cost === null ? null : Math.round(item.cost * 10000) / 10000,

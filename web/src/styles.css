@@ -3937,6 +3937,11 @@ tr:last-child td {
     width: 240px;
 }
 
+/* 决策候选表新增的「归类」列：家族键（ds-v41f-1017 这类），窄一点够放 */
+.sw-log-sub col.sw-c-sub-group {
+    width: 130px;
+}
+
 .sw-log-sub col.sw-c-num {
     width: 84px;
 }
