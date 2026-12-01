@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
+import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
@@ -60,10 +60,20 @@ async function pruneTaskFails() {
 pruneTaskFails();
 setInterval(pruneTaskFails, 24 * 60 * 60 * 1000).unref();
 
-const registry = createRegistry(config, { routingStore });
-// 惩罚状态 Redis 持久化：先建持久化层再建渠道状态，冷却 / 退避 / 升级计数 / 特性限制 / 模型排除写穿 Redis
+// 惩罚状态 Redis 持久化：先建持久化层与渠道状态，registry 的活跃号续期要用它们
 const persistence = createStatePersistence({ redis: config.redis, logLine });
 const channelState = createChannelState(config, persistence);
+const registry = createRegistry(config, {
+    routingStore,
+    persistenceHooks: {
+        /** 账号同步成功时续期活跃号键（statePersistence 内部按小时节流） */
+        refreshActiveAccounts: () => persistence.refreshActiveAccounts(
+            channelState.snapshot()
+                .filter(channel => channel.activeAccountId)
+                .map(channel => ({ provider: channel.provider, accountId: channel.activeAccountId }))
+        )
+    }
+});
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 const scheduler = createScheduler({ config, channelState, registry, metrics });
@@ -90,6 +100,31 @@ const restoredState = await persistence.restore(channelState, {
 
 // bodyLimit 放宽：长会话（几十万 token）的请求体可能好几 MB
 const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 });
+
+/**
+ * 对外鉴权（默认关）：config.auth.enabled=true 且 token 非空时生效。
+ * - /v1/*（OpenAI 兼容接口）全部要求 Bearer token；
+ * - /api/router/* 里改状态的写接口（非 GET/HEAD）要求 Bearer token；
+ * - /healthz、静态页面、/api/router/* 的 GET 读接口放行（本机管理台照常用）。
+ * enabled 但 token 为空视为未启用：配置笔误不该把本机访问锁死，启动记一条告警。
+ */
+const authEnabled = config.auth?.enabled === true && typeof config.auth?.token === 'string' && config.auth.token !== '';
+if (config.auth?.enabled === true && !authEnabled) {
+    logLine('startup', 'auth.enabled=true 但 token 为空，鉴权未生效（填 token 并重启后开启）');
+}
+if (authEnabled) {
+    const authOk = createAuthChecker(config);
+    app.addHook('onRequest', async (request, reply) => {
+        if (authOk(request.method, request.raw.url ?? '', request.headers)) {
+            return;
+        }
+        reply.code(401).send({
+            error: { message: '缺少或错误的 Authorization: Bearer token', type: 'auth_error', code: 'unauthorized' }
+        });
+        return reply;
+    });
+    logLine('startup', '对外鉴权已开启：/v1/* 与 /api/router/* 写接口要求 Bearer token');
+}
 
 // 前端构建产物：web/dist（不存在时接口照常可用，页面提示先构建）
 const webDistDir = path.join(ROOT_DIR, '..', 'web', 'dist');

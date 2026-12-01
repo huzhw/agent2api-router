@@ -39,6 +39,15 @@ export const DEFAULTS = {
         dbFile: '~/.agent2api/agent2api.db'
     },
     /**
+     * 对外鉴权（默认关）：enabled=true 且 token 非空时，/v1/* 全部接口与 /api/router/* 的写接口
+     * 要求 Authorization: Bearer <token>；/healthz、静态页面与 GET 读接口放行。
+     * enabled 但 token 为空视为未启用（启动记一条告警），配置笔误不锁死本机访问。
+     */
+    auth: {
+        enabled: false,
+        token: ''
+    },
+    /**
      * 运行时惩罚状态的 Redis 持久化（账号冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除）。
      * enabled = false 时退回纯内存（重启即丢）；连不上时自动降级内存照跑，恢复后写穿自动续上。
      * 所有键统一走 keyPrefix 前缀，与共享实例上别的系统隔离。
@@ -100,6 +109,8 @@ export const DEFAULTS = {
         modelTiers: {},
         /** 换号流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
         switchLogKeep: 200,
+        /** 请求流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
+        requestLogKeep: 200,
         /**
          * 429 升级锁号：同一个号在窗口内撞满这么多次限流，就当「结构性不够用」锁一段时间，
          * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
@@ -242,8 +253,38 @@ export function logLine(scope, message) {
     console.log(line);
 }
 
+/** 网关 Key 旧值缓存：凭据文件临时读不到（被占用 / 挪走）时先用旧值顶上，别把每次转发都打成渠道故障。 */
+let lastGatewayKey = '';
+
+/**
+ * 对外鉴权判定（index.js 的 onRequest 钩子用）：true = 放行。
+ * 规则：
+ * - 未启用（enabled 不是 true，或 token 为空）一律放行；
+ * - /v1/* 全部接口、/api/router/* 的写接口（非 GET/HEAD）要求 Authorization: Bearer <token>；
+ * - /healthz、静态页面、/api/router/* 的 GET 读接口放行。
+ * 导出给测试用，避免安全逻辑只活在钩子里没法测。
+ */
+export function createAuthChecker(config) {
+    const enabled = config?.auth?.enabled === true
+        && typeof config.auth.token === 'string'
+        && config.auth.token !== '';
+    const expected = enabled ? `Bearer ${config.auth.token}` : '';
+    return function authOk(method, url, headers) {
+        if (!enabled) {
+            return true;
+        }
+        const openApi = String(url ?? '').startsWith('/v1/');
+        const manageWrite = String(url ?? '').startsWith('/api/router/') && method !== 'GET' && method !== 'HEAD';
+        if (!openApi && !manageWrite) {
+            return true;
+        }
+        return headers?.['authorization'] === expected;
+    };
+}
+
 /**
  * 读取网关 Key：环境变量优先，其次解析凭据文件里的 AGENT2API_API_KEY 行。
+ * 文件每次现读（保持轮换后及时生效）；读失败 / 行缺失时回落上一次读到的旧值。
  */
 export function readGatewayKey(config) {
     const envName = config.gateway.apiKeyEnv;
@@ -251,13 +292,21 @@ export function readGatewayKey(config) {
         return process.env[envName].trim();
     }
     const keyFile = expandHome(config.gateway.apiKeyFile);
-    const text = fs.readFileSync(keyFile, 'utf8');
-    const pattern = new RegExp(`^\\s*${envName}\\s*:\\s*(.+?)\\s*$`);
-    for (const line of text.split(/\r?\n/)) {
-        const match = line.match(pattern);
-        if (match) {
-            return match[1].replace(/^["']|["']$/g, '').trim();
+    try {
+        const text = fs.readFileSync(keyFile, 'utf8');
+        const pattern = new RegExp(`^\\s*${envName}\\s*:\\s*(.+?)\\s*$`);
+        for (const line of text.split(/\r?\n/)) {
+            const match = line.match(pattern);
+            if (match) {
+                lastGatewayKey = match[1].replace(/^["']|["']$/g, '').trim();
+                return lastGatewayKey;
+            }
         }
+        throw new Error(`凭据文件里没有 ${envName}`);
+    } catch (error) {
+        if (lastGatewayKey) {
+            return lastGatewayKey;
+        }
+        throw error;
     }
-    throw new Error(`凭据文件里没有 ${envName}`);
 }
