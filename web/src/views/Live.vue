@@ -3,26 +3,35 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
-import { fmtClock, fmtFullTime, accountShort } from '../format.js';
+import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
  * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
  * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「请求流水」页。
  * 渠道显示名 / 顺位与账号短 id 走公共帮手（useChannelMeta / format），本页不再各抄一份。
+ * 换号锁倒计时按秒自走（nowTick），不用等 5 秒轮询才跳一格。
  */
 const REFRESH_MS = 5000;
 
 const channels = ref([]);
+const routing = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 每秒跳一次的时钟：锁倒计时的心跳，只驱动显示，不碰数据 */
+const nowTick = ref(Date.now());
 let timer = null;
+let tickTimer = null;
 
 async function pull() {
     loading.value = true;
     try {
         const status = await fetchStatus();
         channels.value = Array.isArray(status.channels) ? status.channels : [];
+        // 换号锁时长跟运行参数走：status 里现成带着 routing，不用另发请求
+        if (status.routing && Number(status.routing.switchLockSec) > 0) {
+            routing.value = status.routing;
+        }
         updatedAt.value = Date.now();
     } catch {
         // 失败保留上次数据
@@ -38,11 +47,18 @@ onMounted(() => {
     });
     ensureIcons();
     timer = setInterval(pull, REFRESH_MS);
+    // 倒计时心跳：每秒跳一格
+    tickTimer = setInterval(() => {
+        nowTick.value = Date.now();
+    }, 1000);
 });
 
 onBeforeUnmount(() => {
     if (timer) {
         clearInterval(timer);
+    }
+    if (tickTimer) {
+        clearInterval(tickTimer);
     }
 });
 
@@ -69,6 +85,34 @@ const stats = computed(() => {
         cooling += channel.cooldowns?.length ?? 0;
     }
     return { channels: busyChannels.value.length, inFlight, locked, cooling };
+});
+
+/** 换号锁时长（运行参数 switchLockSec，秒）：读不到显示「一段时间」兜底。 */
+const switchLockSec = computed(() => {
+    const value = Number(routing.value?.switchLockSec);
+    return Number.isFinite(value) && value > 0 ? value : null;
+});
+
+/** 锁还剩多久（毫秒）：负数按 0 算，避免刚解冻时闪一下负值。 */
+function lockRemainingMs(until) {
+    return Math.max(0, Number(until) - nowTick.value);
+}
+
+/** 锁倒计时文案：归零后等下一次轮询把行清掉，这期间显示「即将解锁」。 */
+function lockCountdown(until) {
+    const remaining = lockRemainingMs(until);
+    if (remaining <= 0) {
+        return '即将解锁';
+    }
+    return `剩 ${fmtDuration(remaining)}`;
+}
+
+/** 锁读数文案：带时长说清楚「锁多久」，读不到参数就笼统说。 */
+const switchLockHint = computed(() => {
+    if (switchLockSec.value === null) {
+        return '换到新号后一段时间内不再换号';
+    }
+    return `换到新号后 ${fmtDuration(switchLockSec.value * 1000)}内不再换号`;
 });
 
 function coolingText(channel) {
@@ -112,9 +156,9 @@ function coolingTitle(channel) {
                     <div class="stat-hint">全部渠道合计</div>
                 </div>
                 <div class="stat-card">
-                    <div class="stat-label">换账号后锁定</div>
+                    <div class="stat-label">换号稳定锁</div>
                     <div class="stat-value">{{ stats.locked }}</div>
-                    <div class="stat-hint">刚换过账号的渠道</div>
+                    <div class="stat-hint">{{ switchLockHint }}</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-label">暂停中的账号</div>
@@ -134,7 +178,7 @@ function coolingTitle(channel) {
                             <div class="plan-pool-badge">干</div>
                             <div>
                                 <div class="channel-name">活跃渠道</div>
-                                <div class="channel-id">一个渠道一个账号 · 一个渠道最多同时处理 2 个请求</div>
+                                <div class="channel-id">一个渠道一个账号 · 一个渠道最多同时处理 2 个请求 · 换号锁只挡换号，不挡请求</div>
                             </div>
                         </div>
                         <div class="channel-counts">
@@ -154,7 +198,7 @@ function coolingTitle(channel) {
                                 <th>渠道</th>
                                 <th>当前账号</th>
                                 <th>进行中</th>
-                                <th>换账号后锁定</th>
+                                <th>换号稳定锁</th>
                                 <th>暂停中的账号</th>
                             </tr>
                         </thead>
@@ -175,8 +219,12 @@ function coolingTitle(channel) {
                                     </span>
                                 </td>
                                 <td>
-                                    <span v-if="channel.switchLocked" class="chip status warn" :title="`解冻时间 ${fmtFullTime(channel.switchLockUntil)}`">
-                                        <i class="chip-dot"></i>{{ fmtClock(channel.switchLockUntil) }} 前解
+                                    <span
+                                        v-if="channel.switchLocked"
+                                        class="chip status warn"
+                                        :title="`解冻于 ${fmtFullTime(channel.switchLockUntil)}，锁 ${switchLockSec === null ? '一段时间' : fmtDuration(switchLockSec * 1000)}，只挡换号不挡请求`"
+                                    >
+                                        <i class="chip-dot"></i>{{ lockCountdown(channel.switchLockUntil) }}
                                     </span>
                                     <span v-else class="muted-text">—</span>
                                 </td>
