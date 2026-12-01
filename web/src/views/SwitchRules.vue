@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchConfig } from '../api.js';
-import { fmtClock, fmtTokens } from '../format.js';
+import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
 
 /**
  * 换号规则页（大白话只读）：一次请求的完整旅程，竖向流程轴从上往下走——
@@ -56,14 +56,14 @@ const eff = computed(() => {
     const charsPerToken = numOr(r.estimateCharsPerToken, 1.5);
     const defaultMaxTokens = numOr(r.defaultMaxTokens, 16000);
     return {
-        lock: numOr(r.switchLockSec, 20),
+        lock: numOr(r.switchLockSec, 180),
         maxInFlight: numOr(r.maxInFlightPerChannel, 2),
-        acctCd: numOr(r.accountCooldownSec, 300),
-        hardCd: numOr(r.accountHardBlockSec, 1800),
-            backoff: numOr(r.channelBackoffSec, 10),
-            slowSec: numOr(r.slowFirstByteSec, 60),
-            slowBackoff: numOr(r.slowChannelBackoffSec, 120),
-            slowAcctCd: numOr(r.slowAccountCooldownSec, 300),
+        acctCd: numOr(r.accountCooldownSec, 1200),
+        hardCd: numOr(r.accountHardBlockSec, 3600),
+        backoff: numOr(r.channelBackoffSec, 10),
+        slowSec: numOr(r.slowFirstByteSec, 60),
+        slowBackoff: numOr(r.slowChannelBackoffSec, 120),
+        slowAcctCd: numOr(r.slowAccountCooldownSec, 600),
         attempts: Math.max(1, numOr(r.proxyAttempts, 3)),
         queueSec: numOr(r.queueTimeoutSec, 45),
         charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
@@ -112,7 +112,7 @@ const stageTitles = computed(() => {
     const stage2 = `渠道候选 8 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 30 分钟 / 其它 60 秒），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 道门；\n⑤ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
     const stage3 = `渠道内先挑「代表模型」：能力分高 → 官方直转 → 归档最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 网关顺位。\n再跨渠道排主次：渠道顺位（能力档位名次，小能力模型所在渠道先试）→ 实测分 → 官方直转 → 粘性档（直连 > 激活 > 换号）→ 在飞最少 → 最久没服务 → 渠道名。\n口径可切：「调度参数」页「渠道优先顺序」选 capDesc 就退回老口径（能力强的先上）。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
     const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这单直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${e.lock} 秒；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 在飞清零）→ 换 → 再锁 ${e.lock} 秒。\n挑号：从轮换游标位置起挑下一个过门卫的号，挑之前再核 8 道门卫（单号组不重核），全不中整单重选。`;
-    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；同一个号在 ${Math.round(e.escalateWindow / 60)} 分钟内撞满 ${e.escalateCount} 次就升级成锁 ${fmtTokens(e.escalateBlock)}（0 次阈值 = 不升级）；\n401 / 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n400 等 / 单号组缺失 → 该号短冷却 60 秒（固定）；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
+    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；同一个号在 ${Math.round(e.escalateWindow / 60)} 分钟内撞满 ${e.escalateCount} 次就升级成锁 ${fmtDuration(e.escalateBlock * 1000)}（0 次阈值 = 不升级）；\n401 / 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n400 等 / 单号组缺失 → 该号短冷却 60 秒（固定）；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
     return { stage1, stage2, stage3, stage4, stage5 };
 });
 
@@ -603,7 +603,7 @@ onBeforeUnmount(() => {
                                 <tr class="row-acct">
                                     <td>429（限流 / 额度不足）</td>
                                     <td>该号</td>
-                                    <td class="num">优先按上游给的恢复时间；没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个号 {{ Math.round(eff.escalateWindow / 60) }} 分钟内撞满 {{ eff.escalateCount }} 次，升级成锁 {{ fmtTokens(eff.escalateBlock) }}（配 0 = 不升级）</td>
+                                    <td class="num">优先按上游给的恢复时间；没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个号 {{ Math.round(eff.escalateWindow / 60) }} 分钟内撞满 {{ eff.escalateCount }} 次，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
                                     <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 5 分钟白试一次</td>
                                 </tr>
                                 <tr class="row-acct">
