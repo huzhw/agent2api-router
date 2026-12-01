@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
                                         <td class="num">{{ rank + 1 }}</td>
                                         <td>{{ providerLabel(item.provider) }}</td>
                                         <td class="plan-clip">{{ item.model }}</td>
-                                        <td class="plan-clip">{{ item.groupKey ?? '—' }}</td>
+                                        <td class="sw-group-cell">{{ item.groupKey ?? '—' }}</td>
                                         <td class="num">{{ item.capScore ?? '—' }}</td>
                                         <td class="num">{{ item.observed ?? '—' }}</td>
                                         <td class="num">{{ officialText(item.official) }}</td>

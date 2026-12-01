@@ -3942,6 +3942,19 @@ tr:last-child td {
     width: 130px;
 }
 
+/*
+ * 归类单元格：单行截断。
+ * 不能挂 .plan-clip——那个类带 display:block，td 就不再是表格单元格，
+ * 相邻两个这样的单元格会被浏览器合并成一个匿名单元格，模型和归类文字叠成两行。
+ */
+.sw-log-sub td.sw-group-cell {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #475569;
+    font-size: 10.5px;
+}
+
 .sw-log-sub col.sw-c-num {
     width: 84px;
 }
