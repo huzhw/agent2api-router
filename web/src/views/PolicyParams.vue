@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue';
 import { NInputNumber, NSelect, NSwitch } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fmtClock } from '../format.js';
+import { fmtClock, fmtSecondsHuman } from '../format.js';
 
 /**
  * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
@@ -84,6 +84,11 @@ const GROUPS = [
 
 const FIELDS = GROUPS.flatMap(group => group.fields);
 
+/** 按 key 判断一个参数是不是秒 / 毫秒时长：字段名带 Sec / Ms / MinSec 就是。 */
+function isDurationField(key) {
+    return /Sec$|Ms$|MinSec$/.test(String(key ?? ''));
+}
+
 const config = useRoutingConfig({
     pick(routing) {
         const patch = {};
@@ -138,11 +143,12 @@ const costOptions = [
     { label: '官方性之后直接比价格', value: 'prefer' }
 ];
 
-/** 顶部读数：配置来源、并发上限、号冷却、升档线。 */
+/** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
 const stats = computed(() => ([
     { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' },
     { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '个请求 / 渠道' },
-    { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—', hint: '秒' },
+    { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—',
+        hint: isDurationField('accountCooldownSec') ? `秒 · ${fmtSecondsHuman(routing.value.accountCooldownSec).replace('= ', '≈ ')}` : '秒' },
     { label: '换大规格门槛', value: routing.value.tierUpgradeContext ?? '—', hint: 'token' }
 ]));
 
@@ -194,14 +200,20 @@ onMounted(refresh);
                                 <div class="account-sub">{{ field.key }}</div>
                                 <div class="param-hint">{{ field.hint }}</div>
                             </div>
-                            <n-input-number
-                                v-model:value="routing[field.key]"
-                                size="small"
-                                :min="field.min"
-                                :step="field.step"
-                                :precision="field.precision"
-                                class="cfg-num"
-                            />
+                            <div class="param-input">
+                                <n-input-number
+                                    v-model:value="routing[field.key]"
+                                    size="small"
+                                    :min="field.min"
+                                    :step="field.step"
+                                    :precision="field.precision"
+                                    class="cfg-num"
+                                />
+                                <!-- 换算占位常驻：时间字段显示等式，其余留空 —— 所有输入框右缘对齐同一竖线 -->
+                                <div class="param-convert">
+                                    {{ isDurationField(field.key) ? fmtSecondsHuman(routing[field.key]) : '' }}
+                                </div>
+                            </div>
                         </div>
                         <div v-if="group.extra === 'overflow'" class="param-row">
                             <div class="param-text">
@@ -209,12 +221,15 @@ onMounted(refresh);
                                 <div class="account-sub">overflowPolicy</div>
                                 <div class="param-hint">排队等空位，还是直接告诉客户端「太忙了」</div>
                             </div>
-                            <n-select
-                                v-model:value="routing.overflowPolicy"
-                                size="small"
-                                :options="overflowOptions"
-                                class="cfg-select"
-                            />
+                            <div class="param-input">
+                                <n-select
+                                    v-model:value="routing.overflowPolicy"
+                                    size="small"
+                                    :options="overflowOptions"
+                                    class="cfg-select"
+                                />
+                                <div class="param-convert"></div>
+                            </div>
                         </div>
                         <div v-if="group.extra === 'cost'" class="param-row">
                             <div class="param-text">
@@ -222,12 +237,15 @@ onMounted(refresh);
                                 <div class="account-sub">costMode</div>
                                 <div class="param-hint">不看成本 / 同分时选便宜的 / 官方性之后直接比价格</div>
                             </div>
-                            <n-select
-                                v-model:value="routing.costMode"
-                                size="small"
-                                :options="costOptions"
-                                class="cfg-select"
-                            />
+                            <div class="param-input">
+                                <n-select
+                                    v-model:value="routing.costMode"
+                                    size="small"
+                                    :options="costOptions"
+                                    class="cfg-select"
+                                />
+                                <div class="param-convert"></div>
+                            </div>
                         </div>
                         <div v-if="group.extra === 'cost'" class="param-row">
                             <div class="param-text">
@@ -235,7 +253,10 @@ onMounted(refresh);
                                 <div class="account-sub">useObservedMetrics</div>
                                 <div class="param-hint">关掉后只按能力分、官方性和渠道顺位排</div>
                             </div>
-                            <n-switch v-model:value="routing.useObservedMetrics" size="small" />
+                            <div class="param-input">
+                                <n-switch v-model:value="routing.useObservedMetrics" size="small" />
+                                <div class="param-convert"></div>
+                            </div>
                         </div>
                         <div v-if="group.extra === 'priority'" class="param-row">
                             <div class="param-text">
@@ -243,12 +264,15 @@ onMounted(refresh);
                                 <div class="account-sub">channelPriorityMode</div>
                                 <div class="param-hint">小能力模型所在渠道先试（强的留兜底）／能力强的先上（老口径，出问题一键回退）</div>
                             </div>
-                            <n-select
-                                v-model:value="routing.channelPriorityMode"
-                                size="small"
-                                :options="channelPriorityOptions"
-                                class="cfg-select"
-                            />
+                            <div class="param-input">
+                                <n-select
+                                    v-model:value="routing.channelPriorityMode"
+                                    size="small"
+                                    :options="channelPriorityOptions"
+                                    class="cfg-select"
+                                />
+                                <div class="param-convert"></div>
+                            </div>
                         </div>
                     </div>
                 </section>

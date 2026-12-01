@@ -150,6 +150,36 @@ export function fmtDurationTitle(ms) {
 }
 
 /**
+ * 秒数 → 人话（配置页输入框旁的实时换算）：90 → 「= 1 分 30 秒」、3600 → 「= 1 小时」。
+ * 与 fmtDuration 的差别：入参是秒不是毫秒；0 给「= 0 秒」而不是 —（0 也是有效配置值）。
+ * 非法值给空串（输入框还没填时不显示等式）。
+ */
+export function fmtSecondsHuman(seconds) {
+    if (seconds === null || seconds === undefined || seconds === '') {
+        return '';
+    }
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0) {
+        return '';
+    }
+    if (value === 0) {
+        return '= 0 秒';
+    }
+    const totalSeconds = Math.round(value);
+    if (totalSeconds < 60) {
+        return `= ${totalSeconds} 秒`;
+    }
+    if (totalSeconds < 3600) {
+        const minutes = Math.floor(totalSeconds / 60);
+        const rest = totalSeconds % 60;
+        return rest === 0 ? `= ${minutes} 分钟` : `= ${minutes} 分 ${rest} 秒`;
+    }
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    return minutes === 0 ? `= ${hours} 小时` : `= ${hours} 小时 ${minutes} 分`;
+}
+
+/**
  * 整数 → 千分位：2,429,026。
  * 计数类数字（条数、账号数、token 精确值）用它，不用自己拼逗号。
  */
