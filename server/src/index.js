@@ -20,6 +20,7 @@ import {
 import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
+import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { registerProxy } from './proxy.js';
 
 /**
@@ -416,6 +417,43 @@ app.get('/api/router/ranking', async () => {
     });
 
     return { at: now, pools: pools.length, rows, champions, mode: compareCtx.mode };
+});
+
+/**
+ * 模型归类（只读，供面板消耗小账等外部页面套用同一口径）：
+ *   - 入参 pairs = 「provider|模型名」清单（逗号分隔；provider 可空写「|模型名」，只按知识库判）；
+ *   - 出参 groups[原名] = { key, label, vendor, matched }，key/label/口径与模型能力页完全同一个
+ *     resolveModelGroup：架构师 modelAliases 优先 → 通配条 → 知识库（认得出归家族行）→ 认不出独立成行；
+ *   - 纯函数无副作用，GET 放行（本机读接口不过 Bearer），解析失败的单条按独立行返回、不整单报错。
+ */
+app.get('/api/router/model-groups', async (request) => {
+    const routing = config.routing ?? {};
+    const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
+        ? routing.modelAliases
+        : {};
+    // 原名 → 归类行：同名模型跨渠道归同一行时只算一次（归类按渠道×模型，这里展示按模型名聚合）
+    const groups = {};
+    const raw = String(request.query?.pairs ?? '');
+    const seen = new Set();
+    for (const pair of raw.split(',')) {
+        const sep = pair.indexOf('|');
+        const provider = sep >= 0 ? pair.slice(0, sep) : '';
+        const model = sep >= 0 ? pair.slice(sep + 1) : pair;
+        const name = String(model ?? '').trim();
+        if (!name || seen.has(name)) {
+            continue;
+        }
+        seen.add(name);
+        const resolved = resolveModelGroup(provider.trim(), name, aliases);
+        groups[name] = {
+            key: resolved.key,
+            // 展示名：知识库认得出的用官方版本号（DeepSeek-V4.1-Flash-1017），认不出的维持原样
+            label: resolved.meta?.version ?? name,
+            vendor: resolved.meta?.vendor ?? null,
+            matched: resolved.meta != null
+        };
+    }
+    return { at: Date.now(), groups };
 });
 
 /**
