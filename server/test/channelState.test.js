@@ -138,3 +138,32 @@ test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
         assert.equal(state.noteRateLimit('p', 'a', now + i).escalated, false);
     }
 });
+
+test('换号锁兜底：switchLockSec 没配时用 DEFAULTS（180 秒），不再是写死的 20', () => {
+    const state = createChannelState({ routing: {} });
+    const now = Date.now();
+    state.activate('p', 'a1', now);
+    const snapshotRow = state.snapshot(now).find(row => row.provider === 'p');
+    // 兜底 180 秒：锁应落在 now+180s 附近（容差 2 秒）
+    const expected = now + 180 * 1000;
+    assert.ok(
+        Math.abs(snapshotRow.switchLockUntil - expected) <= 2000,
+        `锁兜底应为 180s：实际 ${snapshotRow.switchLockUntil - now}ms`
+    );
+});
+
+test('换号锁兜底：switchLockSec 配了非数字也回 DEFAULTS，配 0 照用 0', () => {
+    const bad = createChannelState({ routing: { switchLockSec: null } });
+    const now = Date.now();
+    bad.activate('p', 'a1', now);
+    const row = bad.snapshot(now).find(item => item.provider === 'p');
+    assert.ok(
+        Math.abs(row.switchLockUntil - (now + 180 * 1000)) <= 2000,
+        'null 兜底到 DEFAULTS 180s'
+    );
+
+    const zero = createChannelState({ routing: { switchLockSec: 0 } });
+    zero.activate('p', 'a1', now);
+    const zeroRow = zero.snapshot(now).find(item => item.provider === 'p');
+    assert.equal(zeroRow.switchLockUntil, now, '显式 0 是合法配置（关掉锁），不能兜底');
+});
