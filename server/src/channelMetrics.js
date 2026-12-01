@@ -159,6 +159,7 @@ export function createChannelMetrics(config) {
         const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
         lastRowId = Number(max?.id) || 0;
         recomputeMedian();
+        lastPollAt = Date.now();
     }
 
     /** 增量拉取：按 row_id 游标，只吃新行。 */

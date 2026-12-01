@@ -56,6 +56,19 @@ onBeforeUnmount(() => {
 
 const summary = computed(() => state.value.summary);
 
+/** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */
+const capabilityWarnings = computed(() => state.value.capabilityWarnings ?? []);
+
+/** 提示文案里的前几条（最多 3 条，其余归入「等」） */
+const capabilityWarningPreview = computed(() => {
+    const items = capabilityWarnings.value;
+    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model}`).join('、');
+    if (items.length > 3) {
+        return `${head} 等`;
+    }
+    return head;
+});
+
 const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -171,6 +184,10 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                 </div>
             </div>
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
+            <div v-if="capabilityWarnings.length > 0" class="plan-notice danger">
+                有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
+                带工具的请求会被网关直接跳过。去「模型目录」对应渠道里补上工具调用能力就能恢复。
+            </div>
 
             <div class="ov-body">
                 <div class="hero-grid">

@@ -163,7 +163,12 @@ export function withJitter(seconds, pct) {
     const span = base * (ratio / 100);
     const low = base - span;
     const high = base + span;
-    return Math.round(low + Math.random() * (high - low));
+    const result = Math.round(low + Math.random() * (high - low));
+    // 抖动再大也不能把冷却抖成 0：最短 1 秒
+    if (result < 1) {
+        return 1;
+    }
+    return result;
 }
 
 /**
@@ -193,7 +198,12 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         if (value < minSec) {
             value = minSec;
         }
-        return withJitter(value, jitterPct);
+        const jittered = withJitter(value, jitterPct);
+        // 抖动可能把值抖到下限以下，再兜一次
+        if (jittered < minSec) {
+            return minSec;
+        }
+        return jittered;
     }
 
     /** 上游给了精确恢复时间就用它，否则用配置兜底 + 抖动。 */

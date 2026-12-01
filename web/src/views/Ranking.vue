@@ -78,6 +78,35 @@ function officialText(value) {
     return '0 · 无法确认';
 }
 
+/** 实测分展示：样本不够写「—」，别把中性 50 当成真实分数。 */
+function observedText(value) {
+    if (!value || value.neutral === true) {
+        return '—';
+    }
+    return Number(value.score).toFixed(1);
+}
+
+/** 实测分悬停明细：首字延迟、成功率、样本数。 */
+function observedTitle(value) {
+    if (!value || value.neutral === true) {
+        return `样本不足（${value?.samples ?? 0} 条），按中性分算`;
+    }
+    const ttft = value.ttftMs === null ? '—' : `${value.ttftMs} ms`;
+    const rate = value.successRate === null ? '—' : `${Math.round(value.successRate * 100)}%`;
+    return `首字 ${ttft} · 成功率 ${rate} · 样本 ${value.samples} 条`;
+}
+
+/** 参考价展示：每百万 token（输入输出各半），未定价写「—」。 */
+function priceText(value) {
+    if (value === null || value === undefined) {
+        return '—';
+    }
+    if (value >= 0.01) {
+        return value.toFixed(2);
+    }
+    return value.toFixed(4);
+}
+
 /** 粘性档展示：0 直连 / 1 首次激活 / 2 换号；null = 此刻接不了这单。 */
 function stickyText(value) {
     if (value === 0) {
@@ -144,6 +173,8 @@ function servedText(value) {
                         <col class="rk-channel" />
                         <col class="rk-model" />
                         <col class="rk-score" />
+                        <col class="rk-score" />
+                        <col class="rk-score" />
                         <col class="rk-official" />
                         <col class="rk-tier" />
                         <col class="rk-context" />
@@ -159,6 +190,8 @@ function servedText(value) {
                             <th>渠道</th>
                             <th>模型</th>
                             <th title="模型基础分（自定义分 → 权威参考分 → 其他组）再按渠道调整：官方直转渠道维持原分，中转站渠道减 5 分">生效分</th>
+                            <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测分</th>
+                            <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                             <th title="渠道官方转发且该模型不在该渠道存疑清单 = 1；否则 0">官方直转</th>
                             <th title="模型档位页的最高可服务规格（人工指定优先）">规格档</th>
                             <th>上下文</th>
@@ -184,6 +217,8 @@ function servedText(value) {
                                 <span class="plan-model" :title="row.model">{{ row.model }}</span>
                             </td>
                             <td class="num" :class="{ 'muted-text': row.capScore === null }">{{ capText(row.capScore) }}</td>
+                            <td class="num" :class="{ 'muted-text': !row.observed || row.observed.neutral }" :title="observedTitle(row.observed)">{{ observedText(row.observed) }}</td>
+                            <td class="num" :class="{ 'muted-text': row.pricePerMillion === null }">{{ priceText(row.pricePerMillion) }}</td>
                             <td :class="{ 'muted-text': row.official !== 1 }">{{ officialText(row.official) }}</td>
                             <td class="num">{{ row.maxTier }}</td>
                             <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
@@ -211,6 +246,8 @@ function servedText(value) {
                         <col class="rk-channel" />
                         <col class="rk-model" />
                         <col class="rk-score" />
+                        <col class="rk-score" />
+                        <col class="rk-score" />
                         <col class="rk-official" />
                         <col class="rk-channelorder" />
                         <col class="rk-sticky" />
@@ -223,6 +260,8 @@ function servedText(value) {
                             <th>渠道</th>
                             <th>代表模型</th>
                             <th title="代表条目在模型能力页的生效分">生效分</th>
+                            <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测分</th>
+                            <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
                             <th title="模型目录页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
                             <th title="渠道在池表里第一次出现的下标（0 起）">渠道顺位</th>
                             <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这单">粘性档</th>
@@ -241,6 +280,8 @@ function servedText(value) {
                                 <span class="plan-model" :title="item.model">{{ item.model }}</span>
                             </td>
                             <td class="num" :class="{ 'muted-text': item.capScore === null }">{{ capText(item.capScore) }}</td>
+                            <td class="num" :class="{ 'muted-text': !item.observed || item.observed.neutral }" :title="observedTitle(item.observed)">{{ observedText(item.observed) }}</td>
+                            <td class="num" :class="{ 'muted-text': item.pricePerMillion === null }">{{ priceText(item.pricePerMillion) }}</td>
                             <td :class="{ 'muted-text': item.official !== 1 }">{{ officialText(item.official) }}</td>
                             <td class="num">{{ item.channelOrder === null ? '—' : item.channelOrder }}</td>
                             <td>{{ stickyText(item.sticky) }}</td>

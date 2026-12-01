@@ -49,6 +49,7 @@ export function emptyState() {
         },
         models: { total: 0, enabled: 0, disabled: 0 },
         channels: [],
+        capabilityWarnings: [],
         recentChanges: []
     };
 }

@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    classifyFailure,
+    createRetryBudget,
+    parseErrorBody,
+    upstreamRecoverAtMs,
+    withJitter
+} from '../src/failurePolicy.js';
+
+/** 测试用路由参数：与默认值一致，改这里不影响线上 */
+const routing = {
+    accountCooldownSec: 300,
+    accountHardBlockSec: 1800,
+    accountCooldownJitterPct: 20,
+    accountCooldownMinSec: 5,
+    permanentBlockSec: 86400,
+    featureBlockSec: 3600,
+    routeEmptyRetrySec: 60,
+    channelBackoffSec: 10,
+    slowChannelBackoffSec: 120,
+    slowAccountCooldownSec: 300
+};
+
+test('错误体解析：JSON 与纯文本', () => {
+    assert.deepEqual(parseErrorBody('{"error":{"code":"x","message":"y"}}'), { code: 'x', message: 'y' });
+    assert.equal(parseErrorBody('oops'), null);
+    assert.equal(parseErrorBody('{"broken":'), null);
+});
+
+test('429 用上游给的精确恢复时间，不加抖动', () => {
+    const at = Date.now() + 120000;
+    const decision = classifyFailure({
+        status: 429,
+        bodyText: JSON.stringify({ error: { code: 'quota', message: 'busy', reset_at: at } }),
+        routing
+    });
+    assert.equal(decision.kind, 'rateLimit');
+    assert.equal(decision.retryable, true);
+    assert.ok(Math.abs(decision.accountCooldownSec - 120) <= 2, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('429 没给恢复时间：走兜底值并在 ±20% 内抖动', () => {
+    const decision = classifyFailure({ status: 429, bodyText: '{}', routing });
+    assert.ok(decision.accountCooldownSec >= 240, `冷却 ${decision.accountCooldownSec}`);
+    assert.ok(decision.accountCooldownSec <= 360, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('抖动只放大在配置值上，且有下限', () => {
+    const value = withJitter(100, 20);
+    assert.ok(value >= 80 && value <= 120);
+    assert.equal(withJitter(0, 20), 0);
+    const extreme = withJitter(1, 100);
+    assert.ok(extreme >= 1 && extreme <= 2, `抖动结果 ${extreme} 应在 1–2 之间`);
+});
+
+test('403 永久失效：不重试，长期隔离', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"codingplan","message":"AtomGit 账号没有有效 CodingPlan"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'permanent');
+    assert.equal(decision.retryable, false);
+    assert.ok(decision.accountCooldownSec > 60000, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('403 特性限制：只打工具标记，不冷却整号', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"client_not_supported","message":"当前登录凭证仅支持单轮无工具请求"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'feature');
+    assert.equal(decision.featureBlock, 'tools');
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.retryable, false);
+});
+
+test('route_empty 能力未声明：不重试并标记能力缺失', () => {
+    const decision = classifyFailure({
+        status: 503,
+        bodyText: '{"error":{"code":"route_empty","message":"此路由组没有可用成员：该模型不支持工具调用，已跳过"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'routeEmptyCapability');
+    assert.equal(decision.retryable, false);
+    assert.equal(decision.capabilityUnknown, true);
+});
+
+test('route_empty 其它原因：可重试并排除条目', () => {
+    const decision = classifyFailure({
+        status: 503,
+        bodyText: '{"error":{"code":"route_empty","message":"此路由组没有参与成员"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'routeEmptyOther');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.modelExcludeSec, 60);
+});
+
+test('400 / 404：不重试、不冷却、透传', () => {
+    const bad = classifyFailure({ status: 400, bodyText: '{"error":{"message":"bad"}}', routing });
+    assert.equal(bad.retryable, false);
+    assert.equal(bad.accountCooldownSec, null);
+    assert.equal(bad.passthrough, true);
+
+    const missing = classifyFailure({ status: 404, bodyText: '{}', routing });
+    assert.equal(missing.kind, 'notFound');
+    assert.equal(missing.retryable, false);
+});
+
+test('5xx / 连接失败 / 超时：可重试', () => {
+    assert.equal(classifyFailure({ status: 500, bodyText: '', routing }).retryable, true);
+    assert.equal(classifyFailure({ status: 502, bodyText: '', routing }).channelBackoffSec, 10);
+    assert.equal(classifyFailure({ kind: 'network', routing }).retryable, true);
+    const timeout = classifyFailure({ kind: 'timeout', routing });
+    assert.equal(timeout.retryable, true);
+    assert.equal(timeout.channelBackoffSec, 120);
+    assert.ok(timeout.accountCooldownSec > 0);
+});
+
+test('重试预算：前三次放行，超限拦住，窗口滚动后恢复', () => {
+    const budget = createRetryBudget({ ratio: 0.2, windowMs: 1000, minRetries: 3 });
+    const now = 1000000;
+    budget.record(false, now);
+    assert.equal(budget.allowed(now), true);
+    budget.record(true, now);
+    budget.record(true, now);
+    budget.record(true, now);
+    assert.equal(budget.allowed(now), false);
+    // 窗口滑过之后旧事件过期，预算恢复
+    assert.equal(budget.allowed(now + 2000), true);
+});
+
+test('恢复时间解析：毫秒、秒、相对秒数都能认', () => {
+    const now = 1700000000000;
+    const millis = upstreamRecoverAtMs(`{"reset_at":${now + 60000}}`, now);
+    assert.equal(millis, now + 60000);
+
+    const seconds = upstreamRecoverAtMs(`{"resetAt":${Math.floor((now + 60000) / 1000)}}`, now);
+    assert.equal(seconds, now + 60000);
+
+    const relative = upstreamRecoverAtMs('{"retry_after_secs":30}', now);
+    assert.equal(relative, now + 30000);
+
+    assert.equal(upstreamRecoverAtMs('{}', now), null);
+});

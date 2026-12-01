@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createScheduler } from '../src/scheduler.js';
+import { createChannelState } from '../src/channelState.js';
+
+/**
+ * 选路测试：用假 registry + 真 channelState，只验本轮新加的过滤与排序键
+ * （特性限制、模型排除、实测分、价格上限、成本比价）。
+ */
+
+/** 假 registry：目录相关全部放行，计价按传入的函数给 */
+function createRegistry({ pricingOf = () => null } = {}) {
+    return {
+        isModelEnabled: () => true,
+        isAccountRoutable: () => true,
+        hasAcctGroup: () => true,
+        entryPricing: (provider, model) => pricingOf(provider, model),
+        catalogPricing: () => ({ currency: 'cny', fxRate: null })
+    };
+}
+
+/** 造一条模型成员 */
+function memberOf(provider, model, accountId, extra = {}) {
+    return {
+        provider,
+        model,
+        accounts: [accountId],
+        maxTier: 6,
+        gatewayOrder: 0,
+        capabilities: {
+            maxInputTokens: 1000000,
+            maxOutputTokens: 300000,
+            supportsToolCall: true
+        },
+        ...extra
+    };
+}
+
+/** 造一个池 */
+function poolOf(id, members) {
+    return { id, name: id, members };
+}
+
+/** 假账号 */
+function accountOf(provider, id) {
+    return {
+        id,
+        provider,
+        enabled: true,
+        hasCredentials: true,
+        needsRelogin: false,
+        expiresAt: 0,
+        coolingUntil: 0
+    };
+}
+
+/** 标准请求体 */
+function bodyOf(extra = {}) {
+    return { model: 'pool-model', messages: [{ role: 'user', content: '你好' }], max_tokens: 16, ...extra };
+}
+
+/** 默认路由配置 */
+function routingOf(extra = {}) {
+    return {
+        maxInFlightPerChannel: 2,
+        switchLockSec: 20,
+        estimateCharsPerToken: 1.5,
+        defaultMaxTokens: 16000,
+        tierUpgradeContext: 200000,
+        useObservedMetrics: true,
+        observedWeight: 1,
+        observedMinSamples: 5,
+        costMode: 'off',
+        maxPricePerMTokens: 0,
+        modelCapability: {},
+        modelAliases: {},
+        ...extra
+    };
+}
+
+/** 建一套 scheduler（pools 可给多组，渠道顺位按池下标算） */
+function setup({ members, pools: poolDefs, routing = {}, metrics = null, pricingOf } = {}) {
+    const config = { routing: routingOf(routing) };
+    const channelState = createChannelState(config);
+    const registry = createRegistry({ pricingOf });
+    const scheduler = createScheduler({ config, channelState, registry, metrics });
+    const groups = poolDefs ?? [members];
+    const pools = groups.map((list, index) => poolOf(`p${index + 1}`, list));
+    const accounts = groups.flat().map(item => accountOf(item.provider, item.accounts[0]));
+    return { scheduler, channelState, pools, accounts };
+}
+
+test('特性限制：带工具的请求跳过该号，不带的照常用', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')]
+    });
+    channelState.blockFeature('a', 'acc1', 'tools', 60);
+
+    const withTools = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ tools: [{ type: 'function', function: { name: 'f' } }] })
+    });
+    assert.equal(withTools, null, '带工具应该没有候选');
+
+    const withoutTools = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(withoutTools?.provider, 'a', '不带工具仍然可用');
+});
+
+test('模型条目排除：只影响被排除的那条', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1')]
+    });
+    channelState.excludeModel('a', 'm1', 60);
+
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.model, 'm2', '被排除的条目不该被选中');
+});
+
+test('实测分：数据好的渠道排在顺位前面', () => {
+    const metrics = {
+        scoreOf(provider) {
+            if (provider === 'a') {
+                return { score: 85, neutral: false, ttftMs: 800, successRate: 0.99, samples: 20 };
+            }
+            return { score: 30, neutral: false, ttftMs: 9000, successRate: 0.6, samples: 20 };
+        }
+    };
+    const { scheduler, pools, accounts } = setup({
+        pools: [[memberOf('b', 'm1', 'acc1')], [memberOf('a', 'm1', 'acc2')]],
+        metrics
+    });
+    // b 在池 0（渠道顺位 0）本该优先；a 实测分高，应该反超
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a');
+});
+
+test('实测分开关：关掉后回到渠道顺位', () => {
+    const metrics = {
+        scoreOf(provider) {
+            if (provider === 'a') {
+                return { score: 85, neutral: false, ttftMs: 800, successRate: 0.99, samples: 20 };
+            }
+            return { score: 30, neutral: false, ttftMs: 9000, successRate: 0.6, samples: 20 };
+        }
+    };
+    const { scheduler, pools, accounts } = setup({
+        pools: [[memberOf('b', 'm1', 'acc1')], [memberOf('a', 'm1', 'acc2')]],
+        metrics,
+        routing: { useObservedMetrics: false }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', '关掉实测后按渠道顺位选 b');
+});
+
+test('价格上限：超过上限的条目直接不用', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { maxPricePerMTokens: 10 },
+        pricingOf: () => ({ priced: true, currency: 'cny', input: 100, output: 400, priceRate: null, inPeak: false })
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked, null, '每百万 250 超过上限 10，应该没有候选');
+});
+
+test('成本比价：同分时选便宜的（tiebreak）', () => {
+    const pricing = (provider) => {
+        if (provider === 'a') {
+            return { priced: true, currency: 'cny', input: 10, output: 10, priceRate: null, inPeak: false };
+        }
+        return { priced: true, currency: 'cny', input: 5, output: 5, priceRate: null, inPeak: false };
+    };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm1', 'acc2')],
+        routing: { costMode: 'tiebreak' },
+        pricingOf: pricing
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', 'b 更便宜，同分应选 b');
+});
+
+test('成本模式关闭：不参与比价，按渠道名兜底', () => {
+    const pricing = (provider) => {
+        if (provider === 'a') {
+            return { priced: true, currency: 'cny', input: 10, output: 10, priceRate: null, inPeak: false };
+        }
+        return { priced: true, currency: 'cny', input: 5, output: 5, priceRate: null, inPeak: false };
+    };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm1', 'acc2')],
+        routing: { costMode: 'off' },
+        pricingOf: pricing
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'a', '成本关闭时按渠道名兜底');
+});

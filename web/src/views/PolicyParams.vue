@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted } from 'vue';
-import { NInputNumber, NSelect } from 'naive-ui';
+import { NInputNumber, NSelect, NSwitch } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fmtClock } from '../format.js';
 
@@ -55,6 +55,18 @@ const GROUPS = [
             { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
             { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，30 万是硬性上限', min: 0, step: 10000 }
         ]
+    },
+    {
+        title: '实测分与成本',
+        hint: '用实测首字延迟与成功率参与排序 · 成本上限与比价',
+        fields: [
+            { key: 'observedHalfLifeSec', label: '实测指标半衰期（秒）', hint: '越新的样本权重越大；默认 10 分钟', min: 60, step: 60 },
+            { key: 'observedMinSamples', label: '样本数少于多少算没数据', hint: '样本不够给中性分，不奖也不罚', min: 1, step: 1 },
+            { key: 'observedWeight', label: '实测分放大系数', hint: '0 = 完全不看实测，1 = 原始分', min: 0, step: 0.1, precision: 1 },
+            { key: 'metricsRefreshSec', label: '实测数据刷新间隔（秒）', hint: '从网关请求流水增量读新请求', min: 5, step: 5 },
+            { key: 'maxPricePerMTokens', label: '每百万 token 价格上限', hint: '超过的条目直接不用；0 = 不设上限', min: 0, step: 0.1, precision: 2 }
+        ],
+        extra: 'cost'
     }
 ];
 
@@ -67,6 +79,8 @@ const config = useRoutingConfig({
             patch[field.key] = routing[field.key];
         }
         patch.overflowPolicy = routing.overflowPolicy;
+        patch.costMode = routing.costMode ?? 'off';
+        patch.useObservedMetrics = routing.useObservedMetrics !== false;
         return patch;
     },
     diff(current, original) {
@@ -79,6 +93,12 @@ const config = useRoutingConfig({
         if ((current.overflowPolicy ?? '') !== (original.overflowPolicy ?? '')) {
             count += 1;
         }
+        if ((current.costMode ?? 'off') !== (original.costMode ?? 'off')) {
+            count += 1;
+        }
+        if ((current.useObservedMetrics !== false) !== (original.useObservedMetrics !== false)) {
+            count += 1;
+        }
         return count;
     }
 });
@@ -88,6 +108,12 @@ const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refres
 const overflowOptions = [
     { label: '排队（超时才拒绝）', value: 'queue' },
     { label: '直接拒绝（全忙就 429）', value: 'reject' }
+];
+
+const costOptions = [
+    { label: '不看成本', value: 'off' },
+    { label: '同分时选便宜的', value: 'tiebreak' },
+    { label: '官方性之后直接比价格', value: 'prefer' }
 ];
 
 /** 顶部读数：配置来源、并发上限、号冷却、升档线。 */
@@ -167,6 +193,27 @@ onMounted(refresh);
                                 :options="overflowOptions"
                                 class="cfg-select"
                             />
+                        </div>
+                        <div v-if="group.extra === 'cost'" class="param-row">
+                            <div class="param-text">
+                                <div class="account-name">哪一步比价格</div>
+                                <div class="account-sub">costMode</div>
+                                <div class="param-hint">不看成本 / 同分时选便宜的 / 官方性之后直接比价格</div>
+                            </div>
+                            <n-select
+                                v-model:value="routing.costMode"
+                                size="small"
+                                :options="costOptions"
+                                class="cfg-select"
+                            />
+                        </div>
+                        <div v-if="group.extra === 'cost'" class="param-row">
+                            <div class="param-text">
+                                <div class="account-name">实测分参与排序</div>
+                                <div class="account-sub">useObservedMetrics</div>
+                                <div class="param-hint">关掉后只按能力分、官方性和渠道顺位排</div>
+                            </div>
+                            <n-switch v-model:value="routing.useObservedMetrics" size="small" />
                         </div>
                     </div>
                 </section>

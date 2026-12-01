@@ -22,6 +22,9 @@ const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
 /** 允许的溢出策略：其他值一律回落到 queue。 */
 const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
 
+/** 允许的成本模式：其他值一律回落到 off（不参与成本比较）。 */
+const COST_MODES = new Set(['off', 'tiebreak', 'prefer']);
+
 /** 规格数量上限：防止页面误加出几百条。 */
 const MAX_TIERS = 20;
 
@@ -73,6 +76,13 @@ function normalizeRouting(input) {
         routing.overflowPolicy = source.overflowPolicy;
     } else {
         routing.overflowPolicy = 'queue';
+    }
+
+    // 成本模式只允许 off / tiebreak / prefer，别的一律当 off
+    if (COST_MODES.has(source.costMode)) {
+        routing.costMode = source.costMode;
+    } else {
+        routing.costMode = 'off';
     }
 
     routing.tiers = normalizeTiers(source.tiers);

@@ -16,7 +16,8 @@ import { describeReason } from '../../../shared/switchReasons.js';
  * - failure 上一轮失败把号/渠道顶掉了
  * - activate 渠道首次激活（不算换号，是起量）
  *
- * 点一行展开：当时的候选渠道排序键 + 谁被哪道门淘汰 + 模型条目淘汰明细。
+ * 主表只列结果；点「看决策」弹窗看完整因果：
+ * 一句话结论 → 候选渠道表（每列带解释） → 被排除的按原因分组 → 请求现场。
  * 5 秒自动刷新；只读，数据来自 router 内存环形流水。
  */
 const REFRESH_MS = 5000;
@@ -26,7 +27,10 @@ const keyword = ref('');
 const causeFilter = ref('all');
 const updatedAt = ref(0);
 const loading = ref(false);
-const expanded = ref(new Set());
+/** 当前打开的决策弹窗（null = 关闭） */
+const active = ref(null);
+/** 弹窗里展开明细的分组键（c-渠道原因 / m-条目原因 / fail 错误全文） */
+const openGroups = ref(new Set());
 let timer = null;
 
 async function pull() {
@@ -42,15 +46,32 @@ async function pull() {
     }
 }
 
-/** 展开 / 收起某一条的决策快照。 */
-function toggle(ts) {
-    const next = new Set(expanded.value);
-    if (next.has(ts)) {
-        next.delete(ts);
+/** 打开某条记录的决策弹窗（顺手锁住背景滚动）。 */
+function openDecision(event) {
+    active.value = event;
+    openGroups.value = new Set();
+    document.body.style.overflow = 'hidden';
+}
+
+/** 关闭弹窗并恢复背景滚动。 */
+function closeDecision() {
+    active.value = null;
+    document.body.style.overflow = '';
+}
+
+/** 展开 / 收起分组明细。 */
+function toggleGroup(key) {
+    const next = new Set(openGroups.value);
+    if (next.has(key)) {
+        next.delete(key);
     } else {
-        next.add(ts);
+        next.add(key);
     }
-    expanded.value = next;
+    openGroups.value = next;
+}
+
+function isGroupOpen(key) {
+    return openGroups.value.has(key);
 }
 
 /** 触发源的中文名与配色。 */
@@ -93,6 +114,75 @@ function failText(event) {
     return `上游 ${event.failStatus}`;
 }
 
+/** 结论句里用的失败短语。 */
+function failPhrase(event) {
+    if (event.failStatus === 0) {
+        return '连接失败';
+    }
+    if (event.failStatus === 429) {
+        return '上游 429（额度 / 限流）';
+    }
+    if (event.failStatus === 401 || event.failStatus === 403) {
+        return `上游 ${event.failStatus}（鉴权 / 权限）`;
+    }
+    if (event.failStatus) {
+        return `上游 ${event.failStatus}`;
+    }
+    return '上一轮失败';
+}
+
+/**
+ * 一句话结论：这次到底发生了什么。
+ * 三种触发源各一句话，读一句就不用再拼表格。
+ */
+function summaryText(event) {
+    if (!event) {
+        return '';
+    }
+    const to = accountShort(event.toAccount);
+    const channel = providerLabel(event.provider);
+    if (event.cause === 'activate') {
+        return `${channel} 第一次启用，第 ${event.attempt} 次尝试落到 ${to}`;
+    }
+    const from = event.fromAccount ? accountShort(event.fromAccount) : '（无旧号）';
+    if (event.cause === 'failure') {
+        if (event.fromProvider && event.fromProvider !== event.provider) {
+            return `第 ${event.attempt} 次尝试换到 ${channel} 的 ${to}：上一轮在 ${providerLabel(event.fromProvider)} 被${failPhrase(event)}顶掉`;
+        }
+        return `第 ${event.attempt} 次尝试换到同渠道的 ${to}：上一轮的 ${from} 被${failPhrase(event)}顶掉`;
+    }
+    return `${channel} 的活跃号 ${from} 这次用不了（${reasonText(event)}），第 ${event.attempt} 次尝试换到 ${to}`;
+}
+
+/** 档位显示：优先带档位名（t6 超大输出），老记录回退只显示 id。 */
+function tierText(event) {
+    if (!event) {
+        return '—';
+    }
+    if (event.tierLabel) {
+        return `${event.tier} ${event.tierLabel}`;
+    }
+    return event.tier || '—';
+}
+
+/** 档位第二行：本轮实际算出来的上下文 / 输出。 */
+function tierNumbers(event) {
+    if (!event) {
+        return '—';
+    }
+    return `${fmtTokens(event.contextTokens)} / ${fmtTokens(event.outputTokens)}`;
+}
+
+/** 档位列悬停：完整数字，不折 K。 */
+function tierTitle(event) {
+    if (!event) {
+        return '';
+    }
+    const context = event.contextTokens === null || event.contextTokens === undefined ? '—' : event.contextTokens;
+    const output = event.outputTokens === null || event.outputTokens === undefined ? '—' : event.outputTokens;
+    return `上下文 ${context} · 请求输出 ${output}`;
+}
+
 /** 粘性档：0 活跃号直连 / 1 首次激活 / 2 换号。 */
 function stickyText(sticky) {
     if (sticky === 0) {
@@ -101,13 +191,52 @@ function stickyText(sticky) {
     if (sticky === 1) {
         return '首次激活';
     }
-    return '换号';
+    if (sticky === 2) {
+        return '换号';
+    }
+    return '—';
 }
 
 /** 官方性：1 = 官方直转，0 = 无法确认。 */
 function officialText(value) {
     return value === 1 ? '官方' : '—';
 }
+
+/**
+ * 按原因分组：把同原因的渠道 / 条目并成一行，默认只露前几个名字。
+ * labelOf 决定每个条目在预览里怎么称呼（渠道名 / 渠道+模型）。
+ */
+function groupByReason(list, labelOf, previewCount) {
+    const map = new Map();
+    for (const item of list ?? []) {
+        const key = item.reason ?? 'unknown';
+        const group = map.get(key) ?? { reason: key, text: describeReason(key), items: [] };
+        group.items.push(item);
+        map.set(key, group);
+    }
+    return [...map.values()]
+        .sort((left, right) => right.items.length - left.items.length)
+        .map(group => ({
+            reason: group.reason,
+            text: group.text,
+            items: group.items,
+            count: group.items.length,
+            preview: group.items.slice(0, previewCount).map(labelOf).join('、')
+                + (group.items.length > previewCount ? ' 等' : '')
+        }));
+}
+
+/** 弹窗里的分组：渠道级 + 模型条目级分开算。 */
+const activeGroups = computed(() => {
+    const decision = active.value?.decision;
+    if (!decision) {
+        return { channel: [], member: [] };
+    }
+    return {
+        channel: groupByReason(decision.rejected, item => providerLabel(item.provider), 3),
+        member: groupByReason(decision.droppedMembers, item => `${providerLabel(item.provider)} ${item.model}`, 3)
+    };
+});
 
 const filtered = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
@@ -135,12 +264,19 @@ const filtered = computed(() => {
 /** 顶部读数：换号条数、两种触发源占比、涉及渠道数。 */
 const stats = computed(() => {
     const list = filtered.value;
-    const active = list.filter(event => event.cause === 'switch').length;
+    const activeCount = list.filter(event => event.cause === 'switch').length;
     const failure = list.filter(event => event.cause === 'failure').length;
     const activate = list.filter(event => event.cause === 'activate').length;
     const channels = new Set(list.map(event => event.provider)).size;
-    return { total: list.length, active, failure, activate, channels };
+    return { total: list.length, active: activeCount, failure, activate, channels };
 });
+
+/** ESC 关弹窗（只在弹窗开着时生效）。 */
+function onKeydown(event) {
+    if (event.key === 'Escape' && active.value) {
+        closeDecision();
+    }
+}
 
 onMounted(() => {
     pull();
@@ -148,13 +284,16 @@ onMounted(() => {
         // 渠道名读不到就先显示 id
     });
     ensureIcons();
+    window.addEventListener('keydown', onKeydown);
     timer = setInterval(pull, REFRESH_MS);
 });
 
 onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onKeydown);
     if (timer) {
         clearInterval(timer);
     }
+    document.body.style.overflow = '';
 });
 </script>
 
@@ -220,6 +359,7 @@ onBeforeUnmount(() => {
                     <colgroup>
                         <col class="sw-c-time" />
                         <col class="sw-c-provider" />
+                        <col class="sw-c-tier" />
                         <col class="sw-c-swap" />
                         <col class="sw-c-cause" />
                         <col class="sw-c-reason" />
@@ -230,6 +370,7 @@ onBeforeUnmount(() => {
                         <tr>
                             <th>时间</th>
                             <th>渠道</th>
+                            <th title="本轮请求落在哪个规格档：第一行档位名，第二行上下文 / 输出">档位</th>
                             <th>换自 → 换到</th>
                             <th>触发源</th>
                             <th>原因</th>
@@ -238,158 +379,42 @@ onBeforeUnmount(() => {
                         </tr>
                     </thead>
                     <tbody>
-                        <template v-for="(event, index) in filtered" :key="event.ts + '-' + index">
-                            <tr class="sw-log-row" @click="toggle(event.ts)">
-                                <td class="num">{{ fmtClock(event.ts) }}</td>
-                                <td>
-                                    <div class="plan-ch">
-                                        <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
-                                        <div>
-                                            <span class="account-name">{{ providerLabel(event.provider) }}</span>
-                                            <span class="account-sub">{{ event.toModel || '—' }}</span>
-                                        </div>
+                        <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
+                            <td class="num">{{ fmtClock(event.ts) }}</td>
+                            <td>
+                                <div class="plan-ch">
+                                    <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
+                                    <div>
+                                        <span class="account-name">{{ providerLabel(event.provider) }}</span>
+                                        <span class="account-sub">{{ event.toModel || '—' }}</span>
                                     </div>
-                                </td>
-                                <td>
-                                    <span class="plan-mono" :title="event.fromAccount || '（无旧号）'">{{ event.fromAccount ? accountShort(event.fromAccount) : '（无）' }}</span>
-                                    <span class="plan-mono-sub">→ {{ accountShort(event.toAccount) }}</span>
-                                    <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
-                                </td>
-                                <td>
-                                    <span class="chip status" :class="causeClass(event.cause)">
-                                        <i class="chip-dot"></i>{{ causeText(event.cause) }}
-                                    </span>
-                                </td>
-                                <td :title="reasonText(event)">
-                                    <span class="plan-clip">{{ reasonText(event) }}</span>
-                                </td>
-                                <td>
-                                    <span class="plan-mono">{{ failText(event) }}</span>
-                                    <span class="plan-mono-sub">第 {{ event.attempt }} 次尝试</span>
-                                </td>
-                                <td class="num">
-                                    <button class="btn small sw-log-toggle">{{ expanded.has(event.ts) ? '收起' : '看决策' }}</button>
-                                </td>
-                            </tr>
-                            <tr v-if="expanded.has(event.ts)" class="sw-log-detail-row">
-                                <td colspan="7">
-                                    <div class="sw-log-detail">
-                                        <div class="sw-log-meta">
-                                            <span>请求 ID：<code>{{ event.requestId }}</code></span>
-                                            <span>选路：{{ stickyText(event.sticky) }}</span>
-                                            <span>档位：{{ event.tier || '—' }}</span>
-                                            <span>上下文：{{ fmtTokens(event.contextTokens) }}</span>
-                                            <span>输出：{{ fmtTokens(event.outputTokens) }}</span>
-                                            <span v-if="event.cooldownRemainingSec">旧号冷却剩 {{ event.cooldownRemainingSec }} 秒</span>
-                                            <span v-if="event.fromModel">旧模型：{{ event.fromModel }}</span>
-                                            <span v-if="event.failError" class="sw-log-fail">上一轮错误：{{ event.failError }}</span>
-                                        </div>
-
-                                        <div class="sw-log-block">
-                                            <div class="sw-log-block-title">当时排过的候选渠道（{{ event.decision?.candidateTotal ?? 0 }} 个，按最终名次）</div>
-                                            <table v-if="event.decision?.candidates?.length" class="plan-table sw-log-sub">
-                                                <colgroup>
-                                                    <col class="sw-c-rank" />
-                                                    <col class="sw-c-provider" />
-                                                    <col class="sw-c-model" />
-                                                    <col class="sw-c-num" />
-                                                    <col class="sw-c-num" />
-                                                    <col class="sw-c-num" />
-                                                    <col class="sw-c-num" />
-                                                    <col class="sw-c-num" />
-                                                    <col class="sw-c-pick" />
-                                                </colgroup>
-                                                <thead>
-                                                    <tr>
-                                                        <th>名次</th>
-                                                        <th>渠道</th>
-                                                        <th>模型</th>
-                                                        <th>能力分</th>
-                                                        <th>官方</th>
-                                                        <th>渠道顺位</th>
-                                                        <th>粘性档</th>
-                                                        <th>在飞</th>
-                                                        <th>选中</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    <tr v-for="(item, rank) in event.decision.candidates" :key="item.provider + '-' + rank" :class="{ 'sw-log-picked': item.picked }">
-                                                        <td class="num">{{ rank + 1 }}</td>
-                                                        <td>{{ providerLabel(item.provider) }}</td>
-                                                        <td class="plan-clip">{{ item.model }}</td>
-                                                        <td class="num">{{ item.capScore ?? '—' }}</td>
-                                                        <td class="num">{{ officialText(item.official) }}</td>
-                                                        <td class="num">{{ item.order }}</td>
-                                                        <td class="num">{{ stickyText(item.sticky) }}</td>
-                                                        <td class="num">{{ item.inFlight }}</td>
-                                                        <td class="num">{{ item.picked ? '✓' : '—' }}</td>
-                                                    </tr>
-                                                </tbody>
-                                            </table>
-                                            <div v-else class="muted-text">没有候选快照（快照开关关了，或这次不是换号）。</div>
-                                        </div>
-
-                                        <div v-if="event.decision?.rejected?.length" class="sw-log-block">
-                                            <div class="sw-log-block-title">被淘汰的渠道（共 {{ event.decision.rejectedTotal }} 个）</div>
-                                            <table class="plan-table sw-log-sub">
-                                                <colgroup>
-                                                    <col class="sw-c-provider" />
-                                                    <col class="sw-c-reason" />
-                                                    <col class="sw-c-detail" />
-                                                </colgroup>
-                                                <thead>
-                                                    <tr>
-                                                        <th>渠道</th>
-                                                        <th>淘汰原因</th>
-                                                        <th>说明</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    <tr v-for="(item, index) in event.decision.rejected" :key="item.provider + '-' + index">
-                                                        <td>{{ providerLabel(item.provider) }}</td>
-                                                        <td>{{ describeReason(item.reason) }}</td>
-                                                        <td class="plan-clip">{{ item.detail || '—' }}</td>
-                                                    </tr>
-                                                </tbody>
-                                            </table>
-                                        </div>
-
-                                        <div v-if="event.decision?.droppedMembers?.length" class="sw-log-block">
-                                            <div class="sw-log-block-title">被淘汰的模型条目（共 {{ event.decision.droppedTotal }} 个）</div>
-                                            <table class="plan-table sw-log-sub">
-                                                <colgroup>
-                                                    <col class="sw-c-provider" />
-                                                    <col class="sw-c-model" />
-                                                    <col class="sw-c-reason" />
-                                                    <col class="sw-c-detail" />
-                                                </colgroup>
-                                                <thead>
-                                                    <tr>
-                                                        <th>渠道</th>
-                                                        <th>模型</th>
-                                                        <th>淘汰原因</th>
-                                                        <th>说明</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    <tr v-for="(item, index) in event.decision.droppedMembers" :key="item.provider + '-' + item.model + '-' + index">
-                                                        <td>{{ providerLabel(item.provider) }}</td>
-                                                        <td class="plan-clip">{{ item.model }}</td>
-                                                        <td>{{ describeReason(item.reason) }}</td>
-                                                        <td class="plan-clip">
-                                                            {{ item.detail || '—' }}
-                                                            <span v-if="item.blocks?.length" class="plan-mono-sub">
-                                                                卡住的号：{{ item.blocks.map(block => accountShort(block.accountId) + '（' + describeReason(block.reason) + '）').join('、') }}
-                                                            </span>
-                                                        </td>
-                                                    </tr>
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    </div>
-                                </td>
-                            </tr>
-                        </template>
+                                </div>
+                            </td>
+                            <td :title="tierTitle(event)">
+                                <span class="plan-mono">{{ tierText(event) }}</span>
+                                <span class="plan-mono-sub">{{ tierNumbers(event) }}</span>
+                            </td>
+                            <td>
+                                <span class="plan-mono" :title="event.fromAccount || '（无旧号）'">{{ event.fromAccount ? accountShort(event.fromAccount) : '（无）' }}</span>
+                                <span class="plan-mono-sub">→ {{ accountShort(event.toAccount) }}</span>
+                                <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
+                            </td>
+                            <td>
+                                <span class="chip status" :class="causeClass(event.cause)">
+                                    <i class="chip-dot"></i>{{ causeText(event.cause) }}
+                                </span>
+                            </td>
+                            <td :title="reasonText(event)">
+                                <span class="plan-clip">{{ reasonText(event) }}</span>
+                            </td>
+                            <td>
+                                <span class="plan-mono">{{ failText(event) }}</span>
+                                <span class="plan-mono-sub">第 {{ event.attempt }} 次尝试</span>
+                            </td>
+                            <td class="num">
+                                <button class="btn small sw-log-toggle" @click="openDecision(event)">看决策</button>
+                            </td>
+                        </tr>
                     </tbody>
                 </table>
             </div>
@@ -399,5 +424,138 @@ onBeforeUnmount(() => {
                 <span class="footer-note">规则口径见「换号规则」页</span>
             </div>
         </section>
+
+        <!-- 决策弹窗：一句话结论 → 候选渠道 → 被排除的分组 → 请求现场 -->
+        <Teleport to="body">
+            <div v-if="active" class="sw-modal-mask" @click.self="closeDecision">
+                <div class="sw-modal" role="dialog" aria-modal="true">
+                    <div class="sw-modal-head">
+                        <span class="sw-modal-title">换号决策</span>
+                        <span class="chip status" :class="causeClass(active.cause)">
+                            <i class="chip-dot"></i>{{ causeText(active.cause) }}
+                        </span>
+                        <span class="sw-modal-time">{{ fmtClock(active.ts) }} · {{ active.requestId }}</span>
+                        <button class="btn small sw-modal-close" @click="closeDecision">关闭</button>
+                    </div>
+
+                    <div class="sw-modal-body">
+                        <div class="sw-summary" :class="causeClass(active.cause)">{{ summaryText(active) }}</div>
+
+                        <div class="sw-block">
+                            <div class="sw-block-title">
+                                当时怎么选的 · 候选渠道
+                                <span class="muted-text">（{{ active.decision?.candidateTotal ?? 0 }} 个，按最终名次）</span>
+                            </div>
+                            <table v-if="active.decision?.candidates?.length" class="plan-table sw-log-sub">
+                                <colgroup>
+                                    <col class="sw-c-rank" />
+                                    <col class="sw-c-sub-provider" />
+                                    <col class="sw-c-sub-model" />
+                                    <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
+                                    <col class="sw-c-pick" />
+                                </colgroup>
+                                <thead>
+                                    <tr>
+                                        <th>名次</th>
+                                        <th>渠道</th>
+                                        <th>模型</th>
+                                        <th title="调度排序第一键：能力分越高越先选（中转渠道扣 5 分，官方直转维持原分）">能力分</th>
+                                        <th title="1 = 官方直转（厂牌原版权重）；0 = 无法确认">官方</th>
+                                        <th title="池表里这个渠道第一次出现的下标，越小越优先">渠道顺位</th>
+                                        <th title="0 = 活跃号直连；1 = 首次激活；2 = 换号">粘性档</th>
+                                        <th title="当时该渠道正在处理的请求数">在飞</th>
+                                        <th>选中</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="(item, rank) in active.decision.candidates" :key="item.provider + '-' + rank" :class="{ 'sw-log-picked': item.picked }">
+                                        <td class="num">{{ rank + 1 }}</td>
+                                        <td>{{ providerLabel(item.provider) }}</td>
+                                        <td class="plan-clip">{{ item.model }}</td>
+                                        <td class="num">{{ item.capScore ?? '—' }}</td>
+                                        <td class="num">{{ officialText(item.official) }}</td>
+                                        <td class="num">{{ item.order }}</td>
+                                        <td class="num">{{ stickyText(item.sticky) }}</td>
+                                        <td class="num">{{ item.inFlight }}</td>
+                                        <td class="num">{{ item.picked ? '✓' : '—' }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                            <div v-else class="muted-text">没有候选快照（快照开关关了，或这次不是换号）。</div>
+                        </div>
+
+                        <div v-if="activeGroups.channel.length || activeGroups.member.length" class="sw-block">
+                            <div class="sw-block-title">
+                                谁被排除了
+                                <span class="muted-text">
+                                    （{{ active.decision?.rejectedTotal ?? 0 }} 个渠道 · {{ active.decision?.droppedTotal ?? 0 }} 个模型条目，按原因合并）
+                                </span>
+                            </div>
+
+                            <div v-for="group in activeGroups.channel" :key="'c-' + group.reason" class="sw-group">
+                                <div class="sw-group-head" @click="toggleGroup('c-' + group.reason)">
+                                    <span class="sw-group-tag">渠道</span>
+                                    <span class="sw-group-name">{{ group.text }}</span>
+                                    <span class="sw-group-count">{{ group.count }} 个</span>
+                                    <span class="sw-group-peek">{{ group.preview }}</span>
+                                    <span class="sw-group-more">{{ isGroupOpen('c-' + group.reason) ? '收起' : '明细' }}</span>
+                                </div>
+                                <div v-if="isGroupOpen('c-' + group.reason)" class="sw-group-body">
+                                    <div v-for="(item, index) in group.items" :key="index" class="sw-group-row">
+                                        <span class="sw-group-cell">{{ providerLabel(item.provider) }}</span>
+                                        <span class="sw-group-cell muted-text">{{ item.detail || '—' }}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div v-for="group in activeGroups.member" :key="'m-' + group.reason" class="sw-group">
+                                <div class="sw-group-head" @click="toggleGroup('m-' + group.reason)">
+                                    <span class="sw-group-tag">条目</span>
+                                    <span class="sw-group-name">{{ group.text }}</span>
+                                    <span class="sw-group-count">{{ group.count }} 条</span>
+                                    <span class="sw-group-peek">{{ group.preview }}</span>
+                                    <span class="sw-group-more">{{ isGroupOpen('m-' + group.reason) ? '收起' : '明细' }}</span>
+                                </div>
+                                <div v-if="isGroupOpen('m-' + group.reason)" class="sw-group-body">
+                                    <div v-for="(item, index) in group.items" :key="index" class="sw-group-row">
+                                        <span class="sw-group-cell">{{ providerLabel(item.provider) }} · {{ item.model }}</span>
+                                        <span class="sw-group-cell muted-text">
+                                            {{ item.detail || '—' }}
+                                            <template v-if="item.blocks && item.blocks.length">
+                                                <br />
+                                                卡住的号：{{ item.blocks.map(block => accountShort(block.accountId) + '（' + describeReason(block.reason) + '）').join('、') }}
+                                            </template>
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="sw-block">
+                            <div class="sw-block-title">请求现场</div>
+                            <div class="sw-meta">
+                                <span>档位：{{ tierText(active) }}</span>
+                                <span>上下文：{{ fmtTokens(active.contextTokens) }}</span>
+                                <span>输出：{{ fmtTokens(active.outputTokens) }}</span>
+                                <span>选路：{{ stickyText(active.sticky) }}</span>
+                                <span v-if="active.fromModel">旧模型：{{ active.fromModel }}</span>
+                                <span v-if="active.toModel">新模型：{{ active.toModel }}</span>
+                                <span v-if="active.cooldownRemainingSec">旧号冷却剩 {{ active.cooldownRemainingSec }} 秒</span>
+                            </div>
+                            <div v-if="active.failError" class="sw-fail">
+                                <button class="btn small" @click="toggleGroup('fail')">
+                                    {{ isGroupOpen('fail') ? '收起上一轮错误' : '展开上一轮错误' }}
+                                </button>
+                                <pre v-if="isGroupOpen('fail')" class="sw-fail-pre">{{ active.failError }}</pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </Teleport>
     </div>
 </template>

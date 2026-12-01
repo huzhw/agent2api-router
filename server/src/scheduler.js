@@ -1,6 +1,7 @@
 import { USAGE_TIERS } from './groupReconciler.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
+import { estimateRequestCost } from './costModel.js';
 
 /**
  * 调度器（阶段 2）：能力分 → 官方性 → 渠道顺位 → 粘性 → 负载平局 → 账号。
@@ -85,8 +86,42 @@ export function officialnessOf(provider, model) {
     return isSuspectModel(channel, model) ? 0 : 1;
 }
 
-export function createScheduler({ config, channelState, registry }) {
+export function createScheduler({ config, channelState, registry, metrics = null }) {
     const routing = config.routing ?? {};
+
+    /**
+     * 实测分（0–100，50 = 中性）：数据不足时给中性分，既不奖励也不惩罚。
+     * observedWeight 是放大系数：0 = 完全不看实测（等价关掉），1 = 原始分。
+     */
+    function observedScoreOf(provider, model) {
+        if (!metrics || routing.useObservedMetrics === false) {
+            return 50;
+        }
+        const weight = Number(routing.observedWeight);
+        const factor = Number.isFinite(weight) ? weight : 1;
+        const score = metrics.scoreOf(provider, model).score;
+        return 50 + factor * (score - 50);
+    }
+
+    /**
+     * 本单预估成本（展示币种）；未定价返回 null。
+     * 只用于选路时的价格上限与成本对比，不参与计费。
+     */
+    function costOfEntry(provider, model, inputTokens, outputTokens) {
+        const pricing = registry.entryPricing?.(provider, model) ?? null;
+        if (!pricing) {
+            return null;
+        }
+        const catalogPricing = registry.catalogPricing?.() ?? null;
+        const result = estimateRequestCost({ pricing, catalogPricing, inputTokens, outputTokens });
+        if (!result) {
+            return null;
+        }
+        return {
+            cost: result.cost,
+            perMillion: result.perMillion
+        };
+    }
 
     /**
      * 估算本轮上下文 token：消息文本按 estimateCharsPerToken 折算（默认 1.5，宁多勿少）。
@@ -155,6 +190,11 @@ export function createScheduler({ config, channelState, registry }) {
         const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
             ? routing.modelAliases
             : {};
+
+        // 实测健康分与成本感知：都做成可关、可调，默认不影响原有排序语义
+        const useObserved = routing.useObservedMetrics !== false;
+        const costMode = String(routing.costMode ?? 'off');
+        const maxPricePerMillion = Number(routing.maxPricePerMTokens ?? 0);
 
         // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长
         const traceEnabled = routing.switchTrace !== false;
@@ -239,6 +279,17 @@ export function createScheduler({ config, channelState, registry }) {
                         activeEntryDrops.set(member.provider, 'modelExcluded');
                     }
                     continue;
+                }
+                // 价格硬上限：每百万 token 预估价超过上限的条目直接不用（0 = 不设上限）
+                if (maxPricePerMillion > 0) {
+                    const price = costOfEntry(member.provider, member.model, contextTokens, outputTokens);
+                    if (price && price.perMillion > maxPricePerMillion) {
+                        rejectMember(member.provider, member.model, 'priceTooHigh', `每百万约 ${price.perMillion.toFixed(2)}，超过上限 ${maxPricePerMillion}`, null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'priceTooHigh');
+                        }
+                        continue;
+                    }
                 }
                 // 过门卫：逐号判定并记下卡在哪道门（原来只留结果，过程丢了）
                 const usableAccounts = [];
@@ -347,12 +398,17 @@ export function createScheduler({ config, channelState, registry }) {
                 continue;
             }
 
-            // 条目挑选：能力分 → 官方性 → 最小够用（档位为 null 时改挑最大输出兜底）
-            const ranked = servable.map(item => ({
-                item,
-                cap: capabilityScoreOf(provider, item.model, capability, aliases),
-                off: officialnessOf(provider, item.model)
-            }));
+            // 条目挑选：能力分 → 实测分 → 官方性 → 成本（按模式）→ 最小够用（档位为 null 时改挑最大输出兜底）
+            const ranked = servable.map(item => {
+                const price = costOfEntry(provider, item.model, contextTokens, outputTokens);
+                return {
+                    item,
+                    cap: capabilityScoreOf(provider, item.model, capability, aliases),
+                    obs: observedScoreOf(provider, item.model),
+                    off: officialnessOf(provider, item.model),
+                    cost: price === null ? null : price.cost
+                };
+            });
             if (!tier) {
                 ranked.sort((l, r) => r.item.capabilities.maxOutputTokens - l.item.capabilities.maxOutputTokens);
             } else {
@@ -362,8 +418,18 @@ export function createScheduler({ config, channelState, registry }) {
                     if (leftCap !== rightCap) {
                         return rightCap - leftCap;
                     }
+                    if (useObserved && l.obs !== r.obs) {
+                        return r.obs - l.obs;
+                    }
                     if (l.off !== r.off) {
                         return r.off - l.off;
+                    }
+                    if (costMode !== 'off') {
+                        const leftCost = l.cost ?? Number.POSITIVE_INFINITY;
+                        const rightCost = r.cost ?? Number.POSITIVE_INFINITY;
+                        if (leftCost !== rightCost) {
+                            return leftCost - rightCost;
+                        }
                     }
                     if (l.item.maxTier !== r.item.maxTier) {
                         return l.item.maxTier - r.item.maxTier;
@@ -388,7 +454,9 @@ export function createScheduler({ config, channelState, registry }) {
                 sticky,
                 switchReason,
                 capScore: ranked[0].cap,
+                observed: ranked[0].obs,
                 official: ranked[0].off,
+                cost: ranked[0].cost,
                 order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
                 inFlight: state.inFlight,
                 lastServedAt: state.lastServedAt
@@ -398,15 +466,25 @@ export function createScheduler({ config, channelState, registry }) {
             return null;
         }
 
-        // 选路排序：能力分 → 官方性 → 渠道顺位 → 粘性 → 在飞 → 最久没服务 → 渠道名
+        // 选路排序：能力分 → 实测分 → 官方性 →〔成本（prefer）〕→ 渠道顺位 → 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
         scored.sort((l, r) => {
             const leftCap = l.capScore ?? -1;
             const rightCap = r.capScore ?? -1;
             if (leftCap !== rightCap) {
                 return rightCap - leftCap;
             }
+            if (useObserved && l.observed !== r.observed) {
+                return r.observed - l.observed;
+            }
             if (l.official !== r.official) {
                 return r.official - l.official;
+            }
+            if (costMode === 'prefer') {
+                const leftCost = l.cost ?? Number.POSITIVE_INFINITY;
+                const rightCost = r.cost ?? Number.POSITIVE_INFINITY;
+                if (leftCost !== rightCost) {
+                    return leftCost - rightCost;
+                }
             }
             if (l.order !== r.order) {
                 return l.order - r.order;
@@ -419,6 +497,13 @@ export function createScheduler({ config, channelState, registry }) {
             }
             if (l.lastServedAt !== r.lastServedAt) {
                 return l.lastServedAt - r.lastServedAt;
+            }
+            if (costMode === 'tiebreak') {
+                const leftCost = l.cost ?? Number.POSITIVE_INFINITY;
+                const rightCost = r.cost ?? Number.POSITIVE_INFINITY;
+                if (leftCost !== rightCost) {
+                    return leftCost - rightCost;
+                }
             }
             return l.provider.localeCompare(r.provider);
         });
@@ -435,7 +520,9 @@ export function createScheduler({ config, channelState, registry }) {
                     model: item.entry.model,
                     accounts: item.entry.accounts.length,
                     capScore: item.capScore,
+                    observed: Math.round(item.observed * 10) / 10,
                     official: item.official,
+                    cost: item.cost === null ? null : Math.round(item.cost * 10000) / 10000,
                     order: item.order,
                     sticky: item.sticky,
                     inFlight: item.inFlight,

@@ -3849,13 +3849,17 @@ tr:last-child td {
     background: #f5f7ff;
 }
 
-/* ---------- 换号记录页：主表列宽 + 展开区（决策快照） ---------- */
+/* ---------- 换号记录页：主表列宽 + 决策弹窗 ---------- */
 .sw-log-table col.sw-c-time {
     width: 82px;
 }
 
 .sw-log-table col.sw-c-provider {
-    width: 200px;
+    width: 180px;
+}
+
+.sw-log-table col.sw-c-tier {
+    width: 140px;
 }
 
 .sw-log-table col.sw-c-swap {
@@ -3878,16 +3882,11 @@ tr:last-child td {
     width: 80px;
 }
 
-/* 渠道/账号两行显示：显示名一行、明细一行，别挤成一串 */
+/* 渠道/账号/档位两行显示：名称一行、明细一行，别挤成一串 */
 .sw-log-table .account-name,
 .sw-log-table .account-sub,
 .sw-log-table .plan-mono-sub {
     display: block;
-}
-
-/* 整行可点开决策快照：给个手型，别让人猜 */
-.sw-log-row {
-    cursor: pointer;
 }
 
 .sw-log-row:hover td {
@@ -3898,44 +3897,7 @@ tr:last-child td {
     white-space: nowrap;
 }
 
-/* 展开行：去掉单元格内边距，让详情自己排 */
-.sw-log-detail-row > td {
-    padding: 0;
-    background: #f8fafc;
-}
-
-.sw-log-detail {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px 12px 14px;
-}
-
-.sw-log-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 18px;
-    font-size: 11px;
-    color: #64748b;
-}
-
-.sw-log-meta code {
-    font-family: ui-monospace, Consolas, monospace;
-    color: #334155;
-}
-
-.sw-log-fail {
-    color: #b91c1c;
-}
-
-.sw-log-block-title {
-    margin-bottom: 4px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: #475569;
-}
-
-/* 快照子表：白底从灰底里浮出来，一眼分清层级 */
+/* 快照子表：白底，一眼分清层级 */
 .sw-log-sub {
     width: 100%;
     border-radius: 6px;
@@ -3950,24 +3912,16 @@ tr:last-child td {
     width: 52px;
 }
 
-.sw-log-sub col.sw-c-provider {
-    width: 180px;
-}
-
-.sw-log-sub col.sw-c-model {
-    width: 240px;
-}
-
-.sw-log-sub col.sw-c-reason {
+.sw-log-sub col.sw-c-sub-provider {
     width: 170px;
 }
 
-.sw-log-sub col.sw-c-detail {
-    width: auto;
+.sw-log-sub col.sw-c-sub-model {
+    width: 240px;
 }
 
 .sw-log-sub col.sw-c-num {
-    width: 72px;
+    width: 84px;
 }
 
 .sw-log-sub col.sw-c-pick {
@@ -3978,3 +3932,207 @@ tr:last-child td {
 .sw-log-picked td {
     background: #eef6ff;
 }
+
+/* ---------- 决策弹窗 ---------- */
+.sw-modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(15, 23, 42, 0.45);
+}
+
+.sw-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(1080px, 94vw);
+    max-height: 82vh;
+    overflow: hidden;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+}
+
+.sw-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 18px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+}
+
+.sw-modal-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.sw-modal-time {
+    margin-left: auto;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    color: #94a3b8;
+}
+
+.sw-modal-close {
+    flex: none;
+}
+
+.sw-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 14px 18px 18px;
+    overflow: auto;
+}
+
+/* 结论条：读这一句就知道发生了什么 */
+.sw-summary {
+    padding: 10px 12px;
+    border-left: 3px solid #3b82f6;
+    border-radius: 8px;
+    background: #eff6ff;
+    color: #1e3a8a;
+    font-size: 12.5px;
+    line-height: 1.6;
+}
+
+.sw-summary.warn {
+    border-left-color: #f59e0b;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+.sw-summary.danger {
+    border-left-color: #ef4444;
+    background: #fef2f2;
+    color: #991b1b;
+}
+
+.sw-summary.info {
+    border-left-color: #3b82f6;
+    background: #eff6ff;
+    color: #1e3a8a;
+}
+
+.sw-block-title {
+    margin-bottom: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+/* 淘汰分组：一组一行，点开看明细 */
+.sw-group {
+    margin-bottom: 6px;
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+
+.sw-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    cursor: pointer;
+    background: #fff;
+}
+
+.sw-group-head:hover {
+    background: #f8fafc;
+}
+
+.sw-group-tag {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 10px;
+}
+
+.sw-group-name {
+    flex: none;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.sw-group-count {
+    flex: none;
+    font-size: 11px;
+    color: #64748b;
+}
+
+.sw-group-peek {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: #94a3b8;
+}
+
+.sw-group-more {
+    flex: none;
+    font-size: 11px;
+    color: #2563eb;
+}
+
+.sw-group-body {
+    border-top: 1px dashed #e2e8f0;
+    background: #f8fafc;
+}
+
+.sw-group-row {
+    display: flex;
+    gap: 12px;
+    padding: 5px 12px;
+    font-size: 11px;
+    color: #475569;
+}
+
+.sw-group-cell:first-child {
+    flex: none;
+    min-width: 220px;
+    color: #334155;
+}
+
+/* 请求现场 */
+.sw-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    font-size: 11px;
+    color: #64748b;
+}
+
+.sw-meta code {
+    font-family: ui-monospace, Consolas, monospace;
+    color: #334155;
+}
+
+.sw-fail {
+    margin-top: 8px;
+}
+
+.sw-fail-pre {
+    margin-top: 6px;
+    padding: 8px 10px;
+    max-height: 180px;
+    overflow: auto;
+    border-radius: 6px;
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+

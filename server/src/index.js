@@ -7,8 +7,10 @@ import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
 import { createWaitQueue } from './waitQueue.js';
+import { createChannelMetrics } from './channelMetrics.js';
 import { createScheduler, capabilityScoreOf, officialnessOf } from './scheduler.js';
 import { createStateStore } from './stateStore.js';
+import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { registerProxy } from './proxy.js';
 
@@ -37,12 +39,15 @@ try {
 
 const registry = createRegistry(config, { routingStore });
 const channelState = createChannelState(config);
-const scheduler = createScheduler({ config, channelState, registry });
+// 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
+const metrics = createChannelMetrics(config);
+const scheduler = createScheduler({ config, channelState, registry, metrics });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
+metrics.start();
 registry.start();
 
 // bodyLimit 放宽：长会话（几十万 token）的请求体可能好几 MB
@@ -86,6 +91,8 @@ app.get('/api/router/state', async () => ({
     },
     summary: registry.state.summary,
     models: registry.state.modelCatalog.counts,
+    /** 能力位未声明的模型：网关会把它们当「不支持工具调用」跳过，页面提示去补声明 */
+    capabilityWarnings: registry.capabilityWarnings(),
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
@@ -143,6 +150,27 @@ app.get('/api/router/models', async () => ({
 app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
 
 /**
+ * 排序页用的「每百万 token 参考价」：按输入输出各 1000 token 折算，只做横向比价。
+ * 未定价返回 null（页面显示「未定价」，不拿 0 冒充）。
+ */
+function rankingPriceOf(provider, model) {
+    const pricing = registry.entryPricing(provider, model);
+    if (!pricing) {
+        return null;
+    }
+    const result = estimateRequestCost({
+        pricing,
+        catalogPricing: registry.catalogPricing(),
+        inputTokens: 1000,
+        outputTokens: 1000
+    });
+    if (!result) {
+        return null;
+    }
+    return Math.round(result.perMillion * 10000) / 10000;
+}
+
+/**
  * 模型排序明细：池里全部「渠道 × 模型」的排序键快照，按调度器渠道内口径排好序。
  * 两个排序键函数直接复用 scheduler（同一个实现，不在这里重写，防口径分叉）；
  * 跨渠道的粘性 / 在飞 / 最久没服务是运行时值，本接口不含。
@@ -177,7 +205,9 @@ app.get('/api/router/ranking', async () => {
                 provider: member.provider,
                 model: member.model,
                 capScore: capabilityScoreOf(member.provider, member.model, capability, aliases),
+                observed: metrics.scoreOf(member.provider, member.model),
                 official: officialnessOf(member.provider, member.model),
+                pricePerMillion: rankingPriceOf(member.provider, member.model),
                 maxTier: Number(member.maxTier) || 0,
                 contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
                 outputTokens: Number(member.capabilities?.maxOutputTokens) || 0,
@@ -188,12 +218,15 @@ app.get('/api/router/ranking', async () => {
             });
         }
     }
-    // 排序：能力分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
+    // 排序：能力分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
     rows.sort((left, right) => {
         const leftCap = left.capScore ?? -1;
         const rightCap = right.capScore ?? -1;
         if (leftCap !== rightCap) {
             return rightCap - leftCap;
+        }
+        if (routing.useObservedMetrics !== false && left.observed?.score !== right.observed?.score) {
+            return (right.observed?.score ?? 50) - (left.observed?.score ?? 50);
         }
         if (left.official !== right.official) {
             return right.official - left.official;
@@ -246,7 +279,9 @@ app.get('/api/router/ranking', async () => {
             provider: row.provider,
             model: row.model,
             capScore: row.capScore,
+            observed: row.observed,
             official: row.official,
+            pricePerMillion: row.pricePerMillion,
             channelOrder: row.channelOrder,
             sticky,
             inFlight: state.inFlight,
@@ -254,12 +289,15 @@ app.get('/api/router/ranking', async () => {
             activeAccountId: state.activeAccountId
         });
     }
-    // 跨渠道排序：能力分降序 → 官方直转降序 → 渠道顺位升序 → 粘性档升序 → 在飞升序 → 最久没服务升序 → 渠道名
+    // 跨渠道排序：能力分降序 → 实测分降序 → 官方直转降序 → 渠道顺位升序 → 粘性档升序 → 在飞升序 → 最久没服务升序 → 渠道名
     champions.sort((left, right) => {
         const leftCap = left.capScore ?? -1;
         const rightCap = right.capScore ?? -1;
         if (leftCap !== rightCap) {
             return rightCap - leftCap;
+        }
+        if (routing.useObservedMetrics !== false && left.observed?.score !== right.observed?.score) {
+            return (right.observed?.score ?? 50) - (left.observed?.score ?? 50);
         }
         if (left.official !== right.official) {
             return right.official - left.official;
@@ -372,10 +410,22 @@ app.get('/api/router/status', async () => ({
     channels: channelState.snapshot(),
     /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
     restrictions: channelState.restrictions(),
+    /** 能力位未声明的模型：网关会把它们当「不支持」跳过，需要去模型管理里补声明 */
+    capabilityWarnings: registry.capabilityWarnings(),
     queueDepth: waitQueue.depth(),
+    metrics: metrics.info(),
     routing: config.routing,
     pools: registry.state.pools,
     publicModelsAt: registry.state.publicModelsAt
+}));
+
+/**
+ * 实测指标明细：每条「渠道 × 模型」的首字延迟、成功率与失败分级（近半衰期窗口）。
+ * 数据来自网关请求流水，只统计 Router 自己的流量。
+ */
+app.get('/api/router/metrics', async () => ({
+    info: metrics.info(),
+    entries: metrics.snapshot()
 }));
 
 /**

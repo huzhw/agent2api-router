@@ -1116,6 +1116,8 @@ export function createRegistry(config, { routingStore = null } = {}) {
             supportsImages: capabilities?.supportsImages === true,
             supportsReasoning: capabilities?.supportsReasoning === true,
             supportsToolCall: capabilities?.supportsToolCall === true,
+            // 三态里的「有没有声明」：false 与缺失要分开，页面才能提示去补能力位
+            supportsToolCallDeclared: capabilities?.supportsToolCall === true || capabilities?.supportsToolCall === false,
             reasoningLevels: Array.isArray(raw?.reasoningLevels) ? raw.reasoningLevels : [],
             reasoningSource: raw?.reasoningSource ?? '',
             upstreamDefaultLevel: raw?.reasoningDefaultLevel ?? null,
@@ -1424,6 +1426,69 @@ export function createRegistry(config, { routingStore = null } = {}) {
             return true;
         }
         return enabled.has(String(modelId).toLowerCase());
+    }
+
+    /**
+     * 取「渠道 × 模型」的计价（模型目录同步过来的那份，每百万 token 单价）。
+     * 目录没同步、模型不在目录里、或渠道不存在都返回 null（页面显示「未定价」）。
+     */
+    function entryPricing(provider, modelId) {
+        const providers = state.modelCatalog?.providers;
+        if (!Array.isArray(providers)) {
+            return null;
+        }
+        const providerId = String(provider ?? '').toLowerCase();
+        const modelKey = String(modelId ?? '').toLowerCase();
+        for (const item of providers) {
+            if (String(item?.id ?? '').toLowerCase() !== providerId) {
+                continue;
+            }
+            for (const model of item.models ?? []) {
+                if (String(model?.id ?? '').toLowerCase() === modelKey) {
+                    return model.pricing ?? null;
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /** 目录的计价口径（默认币种 + 汇率），成本换算用。 */
+    function catalogPricing() {
+        return state.modelCatalog?.pricing ?? { currency: 'cny', fxRate: null };
+    }
+
+    /**
+     * 能力位未声明的模型清单：网关遇到「没声明 supportsToolCall」的模型时，
+     * 带工具的请求会被直接跳过（与「明确不支持」同样处理，只是文案不同）。
+     * 这里把还没声明的列出来，页面提示去模型管理里补。
+     */
+    function capabilityWarnings(limit = 200) {
+        const providers = state.modelCatalog?.providers;
+        if (!Array.isArray(providers)) {
+            return [];
+        }
+        const list = [];
+        for (const item of providers) {
+            for (const model of item.models ?? []) {
+                if (model.enabled === false) {
+                    continue;
+                }
+                if (model.supportsToolCallDeclared === true) {
+                    continue;
+                }
+                list.push({
+                    provider: String(item.id ?? ''),
+                    providerLabel: String(item.label ?? item.id ?? ''),
+                    model: String(model.id ?? ''),
+                    name: String(model.name ?? model.id ?? '')
+                });
+                if (list.length >= limit) {
+                    return list;
+                }
+            }
+        }
+        return list;
     }
 
     /**
@@ -1818,5 +1883,5 @@ export function createRegistry(config, { routingStore = null } = {}) {
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, isAccountRoutable, hasAcctGroup, applyGroups, updatePoolModel };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, updatePoolModel };
 }

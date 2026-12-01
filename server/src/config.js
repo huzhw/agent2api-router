@@ -97,6 +97,20 @@ export const DEFAULTS = {
         retryBudgetWindowSec: 60,
         /** 等待队列深度上限：排队人数超过这个数直接拒绝，不无限堆积 */
         queueMaxDepthPerChannel: 20,
+        /** 实测健康分开关：从网关请求流水算首字延迟与成功率，参与选路排序 */
+        useObservedMetrics: true,
+        /** 实测指标半衰期（秒）：越新样本权重越大 */
+        observedHalfLifeSec: 600,
+        /** 样本数低于这个值给中性分（不奖不罚，避免新渠道饿死） */
+        observedMinSamples: 5,
+        /** 实测分放大系数：0 = 完全不看实测，1 = 原始分 */
+        observedWeight: 1,
+        /** 实测指标刷新间隔（秒）：从网关库增量读新请求 */
+        metricsRefreshSec: 30,
+        /** 成本模式：off 不看成本 / tiebreak 同分时选便宜的 / prefer 官方性之后直接比价格 */
+        costMode: 'off',
+        /** 价格硬上限（每百万 token，展示币种）：超过的条目直接不用；0 = 不设上限 */
+        maxPricePerMTokens: 0,
         /**
          * 模型能力分（键 = 归一化模型 id / 知识库条目键 / 家族前缀，值 0–100）：调度器能力层排序用。
          * 默认分依据知识库参数规模 + 世代 + 已采到的基准分给的初始值，模型能力页可随时改。
