@@ -122,16 +122,16 @@ export const DEFAULTS = {
          * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
          * count = 0 关掉升级，退回「只按单次冷却」的老口径。
          */
-        rateLimitEscalateCount: 5,
+        rateLimitEscalateCount: 2,
         /** 429 升级计数窗口（秒）：默认 1 小时 */
         rateLimitEscalateWindowSec: 3600,
-        /** 429 升级后的锁号时长（秒）：默认 6 小时 */
-        rateLimitEscalateBlockSec: 21600,
+        /** 429 升级后的锁号时长（秒）：默认 4 小时 */
+        rateLimitEscalateBlockSec: 14400,
         /**
-         * 429 升级时整条渠道一起退避的时长（秒）：默认 1 小时，0 = 不退避渠道。
+         * 429 升级时整条渠道一起退避的时长（秒）：默认 2 小时，0 = 不退避渠道。
          * 只有这一个号结构性不够用时，同渠道其它号下一轮还会撞同一堵墙，歇渠道省重试。
          */
-        rateLimitEscalateChannelBackoffSec: 3600,
+        rateLimitEscalateChannelBackoffSec: 7200,
         /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */
         switchTrace: true,
         /** 决策快照里最多记多少个候选渠道（超出的只留计数） */
