@@ -188,7 +188,7 @@ export async function cleanupExtraGroups() {
 }
 
 /**
- * 模型名次明细：池里全部「渠道 × 模型」的排序键快照（后端按调度器口径排好序）。
+ * 调度排序明细：池里全部「渠道 × 模型」的排序键快照（后端按调度器口径排好序）。
  * 只含静态排序键；跨渠道的换号档 / 进行中 / 最久没服务是运行时值，不在其中。
  */
 export async function fetchRanking() {

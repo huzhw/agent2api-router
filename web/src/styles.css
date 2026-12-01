@@ -2610,6 +2610,11 @@ tr:last-child td {
     color: #047857;
 }
 
+.plan-tier.t6 {
+    background: #f5f3ff;
+    color: #6d28d9;
+}
+
 .plan-tier-table col.c-tier {
     width: 140px;
 }
@@ -4029,76 +4034,126 @@ button.score-open:hover {
     white-space: nowrap;
 }
 
-/* 模型排序页：固定列宽（plan-table 是 fixed 布局，不写列宽会均分挤在一起） */
+/* 调度排序页：卡片内横向滚动兜底 + 固定列宽（宽屏一屏完整、窄屏不破圆角） */
+.rk-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.ranking-table {
+    min-width: 1320px;
+}
+
+.ranking-table.ranking-champ-table {
+    min-width: 1120px;
+}
+
 .ranking-table col.rk-rank {
-    width: 56px;
+    width: 60px;
 }
 
 .ranking-table col.rk-channel {
-    width: 190px;
+    width: 204px;
 }
 
 .ranking-table col.rk-model {
-    width: 290px;
+    width: auto;
 }
 
 .ranking-table col.rk-score {
-    width: 80px;
+    width: 78px;
+}
+
+.ranking-table col.rk-observed {
+    width: 82px;
+}
+
+.ranking-table col.rk-price {
+    width: 72px;
 }
 
 .ranking-table col.rk-official {
-    width: 112px;
+    width: 96px;
 }
 
 .ranking-table col.rk-tier {
-    width: 72px;
+    width: 74px;
 }
 
 .ranking-table col.rk-context {
-    width: 84px;
+    width: 76px;
 }
 
 .ranking-table col.rk-output {
-    width: 84px;
+    width: 76px;
 }
 
 .ranking-table col.rk-gateway {
-    width: 84px;
+    width: 74px;
 }
 
 .ranking-table col.rk-channelorder {
-    width: 88px;
+    width: 84px;
 }
 
 .ranking-table col.rk-status {
-    width: 88px;
-}
-
-.ranking-table col.rk-accounts {
     width: 80px;
 }
 
+.ranking-table col.rk-accounts {
+    width: 74px;
+}
+
 .ranking-table col.rk-sticky {
-    width: 104px;
+    width: 100px;
 }
 
 .ranking-table col.rk-inflight {
-    width: 72px;
+    width: 78px;
 }
 
 .ranking-table col.rk-lastserved {
-    width: 112px;
+    width: 100px;
 }
 
-/* 渠道列两行：显示名一行、渠道 id 一行，别挤在同一行 */
+/* 渠道列两行：图标 + 两行文字，超长省略不挤到隔壁列 */
+.ranking-table .rk-ch-text {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
 .ranking-table .account-name,
 .ranking-table .account-sub {
     display: block;
     margin-left: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-/* 行悬停高亮：表宽 1300px 左右，横着扫一行时有个参照 */
-.ranking-table tbody tr:hover {
+/* 名次序号徽标：默认浅灰圆角块，前三名用品牌靛蓝轻点亮 */
+.rk-rank-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: #f1f3f8;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.rk-rank-badge.top {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 700;
+}
+
+/* 行悬停高亮：宽表横着扫一行时有个参照 */
+.ranking-table tbody tr:hover td {
     background: #f5f7ff;
 }
 

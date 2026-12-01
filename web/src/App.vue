@@ -61,7 +61,7 @@ const NAV_GROUPS = [
             { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
             { id: 'mapping', label: '模型档位', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往档位里加模型就在这一页' },
             { id: 'capability', label: '模型评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按生效分挑模型' },
-            { id: 'ranking', label: '模型名次', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
+            { id: 'ranking', label: '调度排序', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
             { id: 'groups', label: '通道核对', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' }
         ]
     },
@@ -134,7 +134,7 @@ const VIEW_META = {
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '模型档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     capability: { title: '模型评分', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
-    ranking: { title: '模型名次', subtitle: '全部渠道×模型的排序键明细 · 渠道顺位=能力档位名次（小能力模型所在渠道先试）' },
+    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 先试顺序=按渠道最强模型原始分从小到大（小能力模型所在渠道先试）' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
