@@ -32,6 +32,37 @@ export function createGatewayClient(config) {
         setKey(value) {
             apiKey = String(value ?? '');
         },
+        /**
+         * 探活（GET /health）：开机探测 Agent2API 是否已经启动。
+         * 2 秒超时；通了返回 { version }（版本号可能为空），不通返回 null。
+         * 探测阶段不该抛错 —— 网关没起来是常态，不是异常。
+         */
+        async health() {
+            try {
+                const response = await fetch(`${baseUrl}/health`, {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' },
+                    signal: AbortSignal.timeout(2000)
+                });
+                if (!response.ok) {
+                    return null;
+                }
+                const payload = await response.json().catch(() => ({}));
+                let version = '';
+                const top = payload?.version;
+                if (typeof top === 'string' && top) {
+                    version = top;
+                } else {
+                    const nested = payload?.data?.version;
+                    if (typeof nested === 'string' && nested) {
+                        version = nested;
+                    }
+                }
+                return { version };
+            } catch {
+                return null;
+            }
+        },
         /** 拉全量账号（page_size 上限 200，本机 66 个号一次拉完）；同时带回官方排序与余额快照。 */
         async accounts() {
             const payload = await getJson('/api/accounts?page_size=200');

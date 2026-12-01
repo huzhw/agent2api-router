@@ -68,6 +68,13 @@ export function createRegistry(config, { routingStore = null } = {}) {
     const TASK_RUN_KEEP = 10;
     const taskBook = new Map();
 
+    /** 开机探测 Agent2API：探测间隔 3 秒；日志节流 60 秒（别刷屏） */
+    const PROBE_INTERVAL_MS = 3000;
+    const PROBE_LOG_INTERVAL_MS = 60000;
+    /** 任务失败后的重试退避：10s → 20s → 40s → 60s 封顶 */
+    const RETRY_BASE_SEC = 10;
+    const RETRY_MAX_SEC = 60;
+
     const state = {
         gatewayOk: false,
         lastError: '尚未同步',
@@ -1629,6 +1636,108 @@ export function createRegistry(config, { routingStore = null } = {}) {
         state.tasks = list;
     }
 
+    /**
+     * 开机探测 Agent2API：探到才跑首轮全量同步。
+     * 开机顺序不定（本服务常比网关先起），首轮同步会整片 fetch failed；
+     * 而失败后要等满各自正常间隔才重试，模型目录更是 3 小时 —— 页面就一直空着。
+     * 这里每 3 秒探一次 /health，探到即返回；探不到也不放弃（网关早晚会起来），
+     * 日志每 60 秒记一条，状态显示「等待 Agent2API 启动」，不静默卡住。
+     */
+    async function waitForGateway() {
+        let loggedWait = false;
+        let lastLogAt = 0;
+        while (true) {
+            const health = await client.health();
+            if (health) {
+                if (health.version) {
+                    logLine('startup', `检测到 Agent2API ${health.version}，开始首轮全量同步`);
+                } else {
+                    logLine('startup', '检测到 Agent2API，开始首轮全量同步');
+                }
+                return;
+            }
+            state.gatewayOk = false;
+            state.lastError = '等待 Agent2API 启动';
+            const now = Date.now();
+            if (!loggedWait || now - lastLogAt >= PROBE_LOG_INTERVAL_MS) {
+                logLine('startup', `等待 Agent2API 启动（${config.gateway.baseUrl}）`);
+                loggedWait = true;
+                lastLogAt = now;
+            }
+            await new Promise((resolve) => {
+                setTimeout(resolve, PROBE_INTERVAL_MS);
+            });
+        }
+    }
+
+    /** 某任务最近一次是否成功（台账 runs 里最新一条）。 */
+    function lastRunOk(label) {
+        const book = taskBook.get(label);
+        const last = book?.runs?.[0];
+        if (!last) {
+            return true;
+        }
+        return last.ok !== false;
+    }
+
+    /**
+     * 失败重试间隔：10s → 20s → 40s → 60s 封顶，且不超过该任务的正常间隔。
+     * 「失败一次就干等一个周期（模型目录 3 小时）」的老毛病治在这里。
+     */
+    function retryDelaySec(streak, intervalSec) {
+        const backoff = RETRY_BASE_SEC * (2 ** (streak - 1));
+        let delay = backoff;
+        if (delay > RETRY_MAX_SEC) {
+            delay = RETRY_MAX_SEC;
+        }
+        if (delay > intervalSec) {
+            delay = intervalSec;
+        }
+        return delay;
+    }
+
+    /**
+     * 任务自排程：跑完按结果决定下一轮间隔。
+     * 成功 → 正常间隔；失败 → 退避重试（几秒就再试，不等满周期）。
+     * 用 setTimeout 串行排下一轮，同一个任务不会叠着跑。
+     *
+     * firstRunDone：首轮是否已经跑完。
+     * true  → 首轮结果已知，按它定下一轮间隔；
+     * false → 首轮交给本链自己跑，跑完才知道该等多久（否则首轮失败会被误判成成功）。
+     */
+    function scheduleTask(label, intervalSec, run, firstRunDone) {
+        let failStreak = 0;
+        const tick = async () => {
+            let ok = true;
+            try {
+                await runTask(label, intervalSec, run);
+                ok = lastRunOk(label);
+            } catch {
+                ok = false;
+            }
+            let delaySec = intervalSec;
+            if (ok) {
+                failStreak = 0;
+            } else {
+                failStreak += 1;
+                delaySec = retryDelaySec(failStreak, intervalSec);
+            }
+            setTimeout(tick, delaySec * 1000);
+        };
+        if (firstRunDone) {
+            // 首轮已经跑完：按它的结果定下一轮间隔
+            let firstDelaySec = intervalSec;
+            if (!lastRunOk(label)) {
+                failStreak = 1;
+                firstDelaySec = retryDelaySec(failStreak, intervalSec);
+            }
+            setTimeout(tick, firstDelaySec * 1000);
+            return;
+        }
+        // 首轮交给链自己跑：跑完才知道该等多久
+        setTimeout(tick, 0);
+    }
+
     async function start() {
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
         // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明]。
@@ -1670,16 +1779,27 @@ export function createRegistry(config, { routingStore = null } = {}) {
                 'Agent2API /v1/models 接口',
                 '重算对外下发的模型清单（只留模型池条目）；客户端拉 /v1/models 得到的就是它']
         ];
+        // 台账先占位：页面行序固定为这份清单的顺序，不随谁先跑完翻动；
+        // 探测期间页面也能看到任务清单（状态是「尚未运行」）
+        const tasks = [];
         for (const [label, key, run, awaitFirst, desc, source, descDetail] of plan) {
             const intervalSec = Number(config.sync[key]) || 1800;
-            // 台账先占位：页面行序固定为这份清单的顺序，不随谁先跑完翻动
             taskBook.set(label, { desc, descDetail, source, intervalSec, lastFailReason: '', runs: [] });
+            tasks.push({ label, intervalSec, run, awaitFirst });
+        }
+        publishTasks();
+        // 开机探测：网关起来再跑首轮全量同步（开机顺序不定，本服务常比网关先起）
+        await waitForGateway();
+        for (const task of tasks) {
+            const { label, intervalSec, run, awaitFirst } = task;
             if (awaitFirst) {
+                // 首轮等它跑完：后面的任务依赖它的结果（账号 → 模型 → 插件 → 路由组有先后）
                 await runTask(label, intervalSec, run);
+                scheduleTask(label, intervalSec, run, true);
             } else {
-                runTask(label, intervalSec, run);
+                // 首轮交给自排程链自己跑，跑完按结果定下一轮间隔
+                scheduleTask(label, intervalSec, run, false);
             }
-            setInterval(() => runTask(label, intervalSec, run), intervalSec * 1000);
         }
     }
 
