@@ -36,6 +36,15 @@ export const FEATURE_CODES = new Set(['client_not_supported']);
 /** 403 里属于「特性限制」的文案关键词 */
 export const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
 
+/**
+ * 403 里属于「上游繁忙 / 高峰限流」的文案关键词。
+ *
+ * 这类 403 不是凭证问题（如 AutoClaw「当前使用人数较多，系统繁忙，请稍后重试」），
+ * 换号或换渠道就可能成功，按凭证失效处理会把整号白锁一小时、这一单还直接失败。
+ * 不用错误码兜底：810001 是插件通用码，无法保证只对应繁忙。
+ */
+export const BUSY_WORDS = ['系统繁忙', '使用人数较多', '请稍后重试', '请求过于频繁'];
+
 /** route_empty 里属于「能力未声明」的文案关键词 */
 export const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
 
@@ -320,6 +329,15 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
                 featureBlock: 'tools',
                 featureBlockSec: Number(routing.featureBlockSec ?? 3600),
                 passthrough: true
+            });
+        }
+        // 上游临时繁忙 / 高峰限流：不是凭证问题，换号或换渠道可能立刻成功。
+        // 按账号软冷却处理并允许本单重试，不把整号按凭证失效长锁。
+        if (BUSY_WORDS.some(word => text.includes(word))) {
+            return decision({
+                kind: 'upstreamBusy',
+                retryable: true,
+                accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
             });
         }
         return decision({

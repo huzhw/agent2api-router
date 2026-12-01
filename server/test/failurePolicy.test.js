@@ -107,6 +107,18 @@ test('403 特性限制：只打工具标记，不冷却整号', () => {
     assert.equal(decision.retryable, false);
 });
 
+test('403 上游繁忙（系统繁忙 / 使用人数较多）：可重试 + 账号软冷却，不按凭证失效处理', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"810001","message":"AutoClaw 上游请求失败（HTTP 403）：当前使用人数较多，系统繁忙，请稍后重试，或升级为连续包月会员","type":"invalid_request_error"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'upstreamBusy');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false);
+    assert.ok(decision.accountCooldownSec >= 5, `冷却 ${decision.accountCooldownSec}`);
+});
+
 test('route_empty 能力未声明：不重试并标记能力缺失', () => {
     const decision = classifyFailure({
         status: 503,

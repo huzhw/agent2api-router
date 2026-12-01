@@ -91,6 +91,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '403 永久失效（套餐/凭证/封禁）';
             case 'feature':
                 return '403 特性限制（不支持工具）';
+            case 'upstreamBusy':
+                return '403 上游繁忙（换号重试）';
             case 'channelFreeze':
                 return '40302 风控（锁号+冻渠道）';
             case 'timeout':
