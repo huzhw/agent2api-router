@@ -15,6 +15,8 @@
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
+ * - channelFreeze：LobsterAI 风控码 40302，锁号 4 小时 + 渠道退避 2 小时，
+ *   不重试、不换号（换号也撞同一堵墙）；
  * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
  * - serverError / network / timeout：可重试，退避该渠道。
  */
@@ -35,6 +37,14 @@ const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
 const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
 
 /**
+ * LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒）。
+ * 命中后锁号 4 小时、渠道退避 2 小时；两个时长是固定策略值，不加抖动。
+ */
+const LOBSTERAI_RISK_CODE = 40302;
+const LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC = 4 * 3600;
+const LOBSTERAI_RISK_CHANNEL_FREEZE_SEC = 2 * 3600;
+
+/**
  * 解析上游错误体（网关可能返回 JSON，也可能是纯文本）。
  * 解析失败返回 null，由调用方按状态码兜底。
  */
@@ -52,9 +62,22 @@ export function parseErrorBody(text) {
             return null;
         }
         const inner = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+        // upstream_code 是插件透传的上游业务码（如 LobsterAI 40302），
+        // 字段名可能是 upstream_code / upstreamCode；数字或数字字符串都认。
+        const rawUpstreamCode = inner.upstream_code ?? inner.upstreamCode;
+        let upstreamCode = null;
+        if (typeof rawUpstreamCode === 'number' && Number.isFinite(rawUpstreamCode)) {
+            upstreamCode = rawUpstreamCode;
+        } else if (typeof rawUpstreamCode === 'string' && rawUpstreamCode.trim() !== '') {
+            const parsedCode = Number(rawUpstreamCode);
+            if (Number.isFinite(parsedCode)) {
+                upstreamCode = parsedCode;
+            }
+        }
         return {
             code: typeof inner.code === 'string' ? inner.code : '',
-            message: typeof inner.message === 'string' ? inner.message : ''
+            message: typeof inner.message === 'string' ? inner.message : '',
+            upstreamCode
         };
     } catch {
         return null;
@@ -179,13 +202,15 @@ export function withJitter(seconds, pct) {
  * @param {string} input.bodyText  上游返回的正文（用于识别错误码与恢复时间）
  * @param {object} input.routing   当前路由配置（取冷却/退避参数）
  * @param {string} input.kind      非 HTTP 失败时的来源：'network' | 'timeout' | 'clientGone'
+ * @param {string} input.provider  当前尝试的渠道 id（按渠道生效的规则要用，如 LobsterAI 40302）
  * @returns {object} 决策对象，字段见文件头
  */
-export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '' }) {
+export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '' }) {
     const now = Date.now();
     const body = parseErrorBody(bodyText);
     const code = body?.code ?? '';
     const message = body?.message ?? '';
+    const upstreamCode = body?.upstreamCode ?? null;
     const jitterPct = Number(routing.accountCooldownJitterPct ?? 20);
     const minSec = Number(routing.accountCooldownMinSec ?? 5);
 
@@ -233,6 +258,19 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     }
     if (kind === 'clientGone') {
         return decision({ kind: 'clientGone', retryable: false });
+    }
+
+    // LobsterAI 风控码 40302（TEMP_RESTRICTED）：上游限制的是账号/代理形态，
+    // 换号也会撞同一堵墙。锁号 4 小时 + 渠道退避 2 小时；本次请求不重试、不换号。
+    // 渠道退避到期后坏号仍在号冷却里，调度器会自然改用同渠道其它可用号。
+    if (provider === 'lobsterai' && upstreamCode === LOBSTERAI_RISK_CODE) {
+        return decision({
+            kind: 'channelFreeze',
+            retryable: false,
+            accountCooldownSec: LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
+            channelBackoffSec: LOBSTERAI_RISK_CHANNEL_FREEZE_SEC,
+            passthrough: true
+        });
     }
 
     if (status === 429) {

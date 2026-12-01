@@ -23,7 +23,19 @@ const routing = {
 };
 
 test('错误体解析：JSON 与纯文本', () => {
-    assert.deepEqual(parseErrorBody('{"error":{"code":"x","message":"y"}}'), { code: 'x', message: 'y' });
+    assert.deepEqual(
+        parseErrorBody('{"error":{"code":"x","message":"y"}}'),
+        { code: 'x', message: 'y', upstreamCode: null }
+    );
+    // 上游业务码：数字与数字字符串都认（LobsterAI 40302 就靠它识别）
+    assert.deepEqual(
+        parseErrorBody('{"error":{"code":"lobsterai_upstream","message":"未接受","upstream_code":40302}}'),
+        { code: 'lobsterai_upstream', message: '未接受', upstreamCode: 40302 }
+    );
+    assert.deepEqual(
+        parseErrorBody('{"error":{"code":"x","message":"y","upstreamCode":"40302"}}'),
+        { code: 'x', message: 'y', upstreamCode: 40302 }
+    );
     assert.equal(parseErrorBody('oops'), null);
     assert.equal(parseErrorBody('{"broken":'), null);
 });
@@ -126,6 +138,44 @@ test('400 / 404：不重试、不冷却、透传', () => {
     const missing = classifyFailure({ status: 404, bodyText: '{}', routing });
     assert.equal(missing.kind, 'notFound');
     assert.equal(missing.retryable, false);
+});
+
+test('LobsterAI 40302 风控：锁号 4 小时 + 渠道退避 2 小时，不重试不换号', () => {
+    const body = JSON.stringify({
+        error: {
+            code: 'lobsterai_upstream',
+            message: 'LobsterAI 未接受本次请求，请检查模型和请求参数',
+            type: 'invalid_request_error',
+            upstream_code: 40302
+        }
+    });
+    const decision = classifyFailure({ status: 400, bodyText: body, routing, provider: 'lobsterai' });
+    assert.equal(decision.kind, 'channelFreeze');
+    assert.equal(decision.retryable, false);
+    assert.equal(decision.accountCooldownSec, 14400);
+    assert.equal(decision.channelBackoffSec, 7200);
+    assert.equal(decision.passthrough, true);
+});
+
+test('同一个 40302 码在别的渠道不触发渠道冻结', () => {
+    const body = JSON.stringify({ error: { code: 'other_upstream', message: 'x', upstream_code: 40302 } });
+    const decision = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(decision.kind, 'badRequest');
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+});
+
+test('LobsterAI 普通 400（没有 40302）仍按客户端错误透传', () => {
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: '{"error":{"code":"lobsterai_upstream","message":"bad"}}',
+        routing,
+        provider: 'lobsterai'
+    });
+    assert.equal(decision.kind, 'badRequest');
+    assert.equal(decision.retryable, false);
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
 });
 
 test('5xx / 连接失败 / 超时：可重试', () => {

@@ -638,7 +638,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 };
             }
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
-            const decision = classifyFailure({ status, bodyText: text, routing });
+            const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider });
             applyFailureDecision(picked, decision);
             record({ status, error: text.slice(0, 160), failKind: decision.kind });
             return {
