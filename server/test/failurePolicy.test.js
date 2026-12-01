@@ -140,7 +140,7 @@ test('400 / 404：不重试、不冷却、透传', () => {
     assert.equal(missing.retryable, false);
 });
 
-test('LobsterAI 40302 风控：锁号 4 小时 + 渠道退避 2 小时，不重试不换号', () => {
+test('LobsterAI 40302 风控：锁号 4 小时 + 渠道退避 2 小时，本单换渠道重试', () => {
     const body = JSON.stringify({
         error: {
             code: 'lobsterai_upstream',
@@ -151,10 +151,10 @@ test('LobsterAI 40302 风控：锁号 4 小时 + 渠道退避 2 小时，不重�
     });
     const decision = classifyFailure({ status: 400, bodyText: body, routing, provider: 'lobsterai' });
     assert.equal(decision.kind, 'channelFreeze');
-    assert.equal(decision.retryable, false);
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false);
     assert.equal(decision.accountCooldownSec, 14400);
     assert.equal(decision.channelBackoffSec, 7200);
-    assert.equal(decision.passthrough, true);
 });
 
 test('同一个 40302 码在别的渠道不触发渠道冻结', () => {

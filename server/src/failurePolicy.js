@@ -15,8 +15,8 @@
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
- * - channelFreeze：LobsterAI 风控码 40302，锁号 4 小时 + 渠道退避 2 小时，
- *   不重试、不换号（换号也撞同一堵墙）；
+ * - channelFreeze：LobsterAI 风控码 40302，锁号 4 小时 + 渠道退避 2 小时；
+ *   本单换渠道重试（冻结已生效，不会再撞同一堵墙）；
  * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
  * - serverError / network / timeout：可重试，退避该渠道。
  */
@@ -261,15 +261,15 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     }
 
     // LobsterAI 风控码 40302（TEMP_RESTRICTED）：上游限制的是账号/代理形态，
-    // 换号也会撞同一堵墙。锁号 4 小时 + 渠道退避 2 小时；本次请求不重试、不换号。
+    // 换号也会撞同一堵墙。锁号 4 小时 + 渠道退避 2 小时；本单继续选路换渠道走
+    // （冻结已生效，调度器不会再选中 LobsterAI），客户端拿到正常回答而不是裸 400。
     // 渠道退避到期后坏号仍在号冷却里，调度器会自然改用同渠道其它可用号。
     if (provider === 'lobsterai' && upstreamCode === LOBSTERAI_RISK_CODE) {
         return decision({
             kind: 'channelFreeze',
-            retryable: false,
+            retryable: true,
             accountCooldownSec: LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
-            channelBackoffSec: LOBSTERAI_RISK_CHANNEL_FREEZE_SEC,
-            passthrough: true
+            channelBackoffSec: LOBSTERAI_RISK_CHANNEL_FREEZE_SEC
         });
     }
 
