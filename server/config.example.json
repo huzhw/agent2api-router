@@ -16,6 +16,13 @@
         "apiKeyEnv": "AGENT2API_API_KEY",
         "dbFile": "~/.agent2api/agent2api.db"
     },
+    "redis": {
+        "enabled": true,
+        "host": "127.0.0.1",
+        "port": 6379,
+        "password": "",
+        "keyPrefix": "a2a:router:"
+    },
     "sync": {
         "accountsIntervalSec": 15,
         "modelsIntervalSec": 10800,

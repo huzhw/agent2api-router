@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createChannelState } from '../src/channelState.js';
+import { buildKey, parseKey, KINDS } from '../src/statePersistence.js';
+
+/** 测试用路由参数 */
+const config = { routing: { switchLockSec: 20, rateLimitEscalateWindowSec: 3600 } };
+
+test('键编码：特殊字符片段不会串键，parseKey 能还原', () => {
+    // provider / 账号 / 模型带冒号或中文：encodeURIComponent 编进键名，解析时原样还原
+    const key = buildKey(KINDS.ACCOUNT_COOLDOWN, ['AutoClaw:国内版', 'acct-custom-a']);
+    assert.ok(key.startsWith('cool:'), '键以分类开头');
+    assert.ok(!key.includes('AutoClaw:'), '片段里的冒号必须被编码，否则解析串键');
+    const parsed = parseKey(key);
+    assert.equal(parsed.kind, KINDS.ACCOUNT_COOLDOWN);
+    assert.deepEqual(parsed.parts, ['AutoClaw:国内版', 'acct-custom-a']);
+});
+
+test('键解析：不认识的分类与残缺键返回 null', () => {
+    assert.equal(parseKey('unknown:p:a'), null);
+    assert.equal(parseKey('cool'), null);
+    assert.notEqual(parseKey(buildKey(KINDS.CHANNEL_BACKOFF, ['p'])), null);
+});
+
+test('恢复：过期条目丢弃、未过期灌回、同键取更晚', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        { kind: 'cool', parts: ['p', 'a'], value: now + 60000 },
+        { kind: 'cool', parts: ['p', 'a'], value: now + 120000 },
+        { kind: 'cool', parts: ['p', 'b'], value: now - 1000 },
+        { kind: 'chan', parts: ['p'], value: now + 5000 },
+        { kind: 'chan', parts: ['q'], value: now - 5000 },
+        { kind: 'mexcl', parts: ['p', 'glm-53-flash'], value: now + 30000 },
+        { kind: 'feat', parts: ['p', 'a', 'tools'], value: now + 30000 }
+    ], now);
+    // 两条 cool（b 过期）+ 一条 chan（q 过期）+ mexcl + feat = 5
+    assert.equal(restored, 5);
+    assert.equal(state.accountCooldownUntil('p', 'a'), now + 120000, '同键取更晚');
+    assert.equal(state.accountCooldownUntil('p', 'b'), 0, '过期的冷却不灌回');
+    assert.equal(state.isChannelCooling('p', now), true);
+    assert.equal(state.isChannelCooling('q', now), false, '过期的渠道退避不灌回');
+    assert.equal(state.isModelExcluded('p', 'glm-53-flash', now), true);
+    assert.equal(state.isFeatureBlocked('p', 'a', 'tools', now), true);
+});
+
+test('恢复：429 升级计数只留窗口内时刻，与已有计数合并去重', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    // 先在内存里撞一次（写穿钩子未接，纯内存计数）
+    state.noteRateLimit('p', 'a', now - 60000);
+    // Redis 里恢复出两条：一条窗口内新的、一条窗口外的
+    const restored = state.restoreFromPersistence([
+        { kind: 'strike', parts: ['p', 'a'], value: [now - 30000, now - 7200000] }
+    ], now);
+    assert.equal(restored, 1);
+    assert.equal(state.rateLimitStrikesOf('p', 'a', now), 2, '窗口外时刻丢弃，窗口内与已有合并');
+});
+
+test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都调到持久化层', () => {
+    const calls = [];
+    const persistence = {
+        saveAccountCooldown: (...args) => calls.push(['cool', args]),
+        saveChannelBackoff: (...args) => calls.push(['chan', args]),
+        saveRateLimitStrikes: (...args) => calls.push(['strike', args]),
+        saveFeatureBlock: (...args) => calls.push(['feat', args]),
+        saveModelExclusion: (...args) => calls.push(['mexcl', args]),
+        saveActiveAccount: (...args) => calls.push(['act', args]),
+        saveSwitchLock: (...args) => calls.push(['slock', args])
+    };
+    const state = createChannelState(config, persistence);
+    const now = Date.now();
+    state.cooldownAccount('p', 'a', 60, now);
+    state.backoffChannel('p', 10, now);
+    state.noteRateLimit('p', 'a', now);
+    state.blockFeature('p', 'a', 'tools', 60, now);
+    state.excludeModel('p', 'glm-53-flash', 60, now);
+    const kinds = calls.map(call => call[0]);
+    assert.deepEqual(kinds, ['cool', 'chan', 'strike', 'feat', 'mexcl']);
+    // 只延长不缩短期：更短的冷却不触发写穿
+    const after = calls.length;
+    state.cooldownAccount('p', 'a', 10, now);
+    assert.equal(calls.length, after, '更短的冷却不该写 Redis');
+});
+
+test('写穿钩子：激活 / 换号把活跃号与换号锁成对写入持久化层', () => {
+    const calls = [];
+    const persistence = {
+        saveActiveAccount: (...args) => calls.push(['act', args]),
+        saveSwitchLock: (...args) => calls.push(['slock', args])
+    };
+    const state = createChannelState(config, persistence);
+    const now = Date.now();
+    state.activate('p', 'a', now);
+    assert.deepEqual(calls.map(call => call[0]), ['act', 'slock'], '激活时先写号再写锁');
+    assert.equal(calls[0][1][0], 'p');
+    assert.equal(calls[0][1][1], 'a');
+    assert.equal(calls[1][1][1], now + 20 * 1000, '锁截止时刻 = 激活时刻 + switchLockSec');
+    // 锁释放后换号：completeSwitch 同样成对写
+    assert.equal(state.beginSwitch('p', now + 20 * 1000), true);
+    state.completeSwitch('p', 'b', now + 20 * 1000);
+    assert.deepEqual(calls.map(call => call[0]), ['act', 'slock', 'act', 'slock']);
+    assert.equal(calls[2][1][1], 'b');
+});
+
+test('恢复：活跃号与换号锁成对灌回，账号已删整对丢弃，锁没有号不灌', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    // p 号在、q 号已删（账号清单非空且没有它）、r 只有锁没有号
+    const accountExists = (provider, accountId) => !(provider === 'q' && accountId === 'gone');
+    const restored = state.restoreFromPersistence([
+        { kind: 'act', parts: ['p'], value: 'a' },
+        { kind: 'slock', parts: ['p'], value: now + 60000 },
+        { kind: 'act', parts: ['q'], value: 'gone' },
+        { kind: 'slock', parts: ['q'], value: now + 60000 },
+        { kind: 'slock', parts: ['r'], value: now + 60000 }
+    ], now, { accountExists });
+    // p 号 + p 锁 = 2；q 号删了整对丢；r 锁没号不灌
+    assert.equal(restored, 2);
+    assert.equal(state.stateOf('p').activeAccountId, 'a');
+    assert.equal(state.isSwitchLocked('p', now), true);
+    assert.equal(state.stateOf('q').activeAccountId, null, '账号已删的号不恢复');
+    assert.equal(state.isSwitchLocked('q', now), false, '账号已删的锁不恢复');
+    assert.equal(state.isSwitchLocked('r', now), false, '没有活跃号的锁丢弃');
+});
+
+test('恢复：账号清单还没同步（未知）时不误杀活跃号', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    // 调用方约定：清单为空回 true（未知 ≠ 已删）
+    const restored = state.restoreFromPersistence([
+        { kind: 'act', parts: ['p'], value: 'a' },
+        { kind: 'slock', parts: ['p'], value: now + 5000 }
+    ], now, { accountExists: () => true });
+    assert.equal(restored, 2);
+    assert.equal(state.stateOf('p').activeAccountId, 'a');
+    assert.equal(state.isSwitchLocked('p', now), true);
+});
+
+test('恢复：锁过期不灌，同渠道锁取更晚', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.restoreFromPersistence([
+        { kind: 'act', parts: ['p'], value: 'a' },
+        { kind: 'slock', parts: ['p'], value: now + 3000 },
+        { kind: 'slock', parts: ['p'], value: now + 8000 }
+    ], now);
+    assert.equal(state.stateOf('p').switchLockUntil, now + 8000);
+    const expired = createChannelState(config);
+    const count = expired.restoreFromPersistence([
+        { kind: 'act', parts: ['p'], value: 'a' },
+        { kind: 'slock', parts: ['p'], value: now - 1000 }
+    ], now);
+    assert.equal(count, 1, '只有号灌回，过期锁不算');
+    assert.equal(expired.isSwitchLocked('p', now), false);
+});
+
+test('不带持久化层（老调用方式）照常工作', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.cooldownAccount('p', 'a', 60, now);
+    assert.equal(state.accountCooldownUntil('p', 'a'), now + 60000);
+});

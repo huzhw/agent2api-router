@@ -6,8 +6,11 @@
  * - 换号有互斥锁，换号完成后锁再保持 switchLockSec 秒；
  * - 换号优先去别的渠道，本渠道换号只在在飞清零时做（等清零最多 20s 的语义）；
  * - 账号冷却（429/额度）与渠道短退避（5xx）分开记。
+ *
+ * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除
+ * 五类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
  */
-export function createChannelState(config) {
+export function createChannelState(config, persistence = null) {
     const routing = config.routing ?? {};
     const channels = new Map();
     /** 账号特性限制：`provider\u0000accountId` → { tools: 截止时刻 }。只挡带该特性的请求，不封整号。 */
@@ -61,6 +64,8 @@ export function createChannelState(config) {
         const current = state.cooldowns.get(accountId) ?? 0;
         if (until > current) {
             state.cooldowns.set(accountId, until);
+            // 写穿 Redis（fire-and-forget）：重启后冷却不再归零
+            persistence?.saveAccountCooldown(provider, accountId, until, now);
         }
     }
 
@@ -96,6 +101,9 @@ export function createChannelState(config) {
             rateLimitStrikes.delete(key);
         } else {
             rateLimitStrikes.set(key, history);
+            // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏号不用重新撞满窗口
+            const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+            persistence?.saveRateLimitStrikes(provider, accountId, history, windowSec, now);
         }
         return { strikes: history.length, escalated: escalate };
     }
@@ -113,6 +121,8 @@ export function createChannelState(config) {
         const until = now + seconds * 1000;
         if (until > state.channelCooldownUntil) {
             state.channelCooldownUntil = until;
+            // 写穿 Redis（fire-and-forget）：渠道退避重启不丢
+            persistence?.saveChannelBackoff(provider, until, now);
         }
     }
 
@@ -130,6 +140,8 @@ export function createChannelState(config) {
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (entry[feature] ?? 0)) {
             entry[feature] = until;
+            // 写穿 Redis（fire-and-forget）：特性限制重启不丢
+            persistence?.saveFeatureBlock(provider, accountId, feature, until, now);
         }
     }
 
@@ -151,6 +163,8 @@ export function createChannelState(config) {
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (modelExclusions.get(key) ?? 0)) {
             modelExclusions.set(key, until);
+            // 写穿 Redis（fire-and-forget）：模型条目排除重启不丢
+            persistence?.saveModelExclusion(provider, model, until, now);
         }
     }
 
@@ -227,6 +241,9 @@ export function createChannelState(config) {
         state.activeAccountId = accountId;
         state.lastSwitchAt = now;
         state.switchLockUntil = now + (routing.switchLockSec ?? 20) * 1000;
+        // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后渠道不回放「首次激活」
+        persistence?.saveActiveAccount(provider, accountId);
+        persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
         return true;
     }
 
@@ -252,6 +269,9 @@ export function createChannelState(config) {
         state.lastSwitchAt = now;
         state.switching = false;
         state.switchLockUntil = now + (routing.switchLockSec ?? 20) * 1000;
+        // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后换号结果不丢
+        persistence?.saveActiveAccount(provider, accountId);
+        persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
         return true;
     }
 
@@ -333,6 +353,125 @@ export function createChannelState(config) {
         return { features, models };
     }
 
+    /**
+     * 启动恢复：把 Redis 里捞回来的惩罚状态灌回内存（只收还没过期的）。
+     * entries 每条 = { kind, parts, value }（parts 已解码），由 statePersistence.restore 解析搬运。
+     * 活跃号与换号锁分两遍灌：先收号，锁只挂在内存里已恢复出号的渠道上。
+     * options.accountExists(provider, accountId) 可选：返回 false 说明账号已删，号与锁整对丢弃；
+     * 账号清单还没同步完时调用方应回 true（未知 ≠ 已删），避免启动竞态误杀。
+     * 返回实际灌回条数；重复条目按「取更晚的」合并，与冷却只延长不缩短同一口径。
+     */
+    function restoreFromPersistence(entries, now = Date.now(), options = {}) {
+        const list = entries ?? [];
+        const accountExists = typeof options.accountExists === 'function' ? options.accountExists : null;
+        let restored = 0;
+        // 第一遍只收活跃号：换号锁得挂在恢复出来的号上，锁先到没处挂
+        for (const entry of list) {
+            if (entry.kind !== 'act') {
+                continue;
+            }
+            const [provider] = entry.parts ?? [];
+            const accountId = entry.value;
+            if (!provider || typeof accountId !== 'string' || accountId === '') {
+                continue;
+            }
+            if (accountExists && accountExists(provider, accountId) === false) {
+                continue;
+            }
+            const state = stateOf(provider);
+            if (state.activeAccountId !== accountId) {
+                state.activeAccountId = accountId;
+                restored += 1;
+            }
+        }
+        // 第二遍灌其余状态；换号锁只收「活跃号确实在内存里」的渠道
+        for (const entry of list) {
+            const { kind, parts, value } = entry;
+            if (kind === 'act') {
+                continue;
+            }
+            if (kind === 'cool') {
+                // 账号冷却：parts = [provider, accountId]，value = until ms
+                const [provider, accountId] = parts;
+                if (!provider || !accountId || !Number.isFinite(value) || value <= now) {
+                    continue;
+                }
+                const state = stateOf(provider);
+                if (value > (state.cooldowns.get(accountId) ?? 0)) {
+                    state.cooldowns.set(accountId, value);
+                    restored += 1;
+                }
+            } else if (kind === 'chan') {
+                // 渠道退避：parts = [provider]，value = until ms
+                const provider = parts[0];
+                if (!provider || !Number.isFinite(value) || value <= now) {
+                    continue;
+                }
+                const state = stateOf(provider);
+                if (value > state.channelCooldownUntil) {
+                    state.channelCooldownUntil = value;
+                    restored += 1;
+                }
+            } else if (kind === 'strike') {
+                // 429 升级计数：parts = [provider, accountId]，value = 撞车时刻列表（毫秒）
+                const [provider, accountId] = parts;
+                if (!provider || !accountId || !Array.isArray(value)) {
+                    continue;
+                }
+                const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+                const since = now - windowSec * 1000;
+                const history = value.filter(at => Number.isFinite(at) && at > since && at <= now);
+                if (history.length === 0) {
+                    continue;
+                }
+                const key = `${provider}\u0000${accountId}`;
+                const existing = rateLimitStrikes.get(key) ?? [];
+                const merged = [...new Set([...existing, ...history])].sort((l, r) => l - r);
+                rateLimitStrikes.set(key, merged);
+                restored += 1;
+            } else if (kind === 'feat') {
+                // 特性限制：parts = [provider, accountId, feature]，value = until ms
+                const [provider, accountId, feature] = parts;
+                if (!provider || !accountId || !feature || !Number.isFinite(value) || value <= now) {
+                    continue;
+                }
+                const key = featureBlockKey(provider, accountId);
+                const target = featureBlocks.get(key) ?? {};
+                if (value > (target[feature] ?? 0)) {
+                    target[feature] = value;
+                    featureBlocks.set(key, target);
+                    restored += 1;
+                }
+            } else if (kind === 'mexcl') {
+                // 模型条目排除：parts = [provider, model]，value = until ms
+                const [provider, model] = parts;
+                if (!provider || !model || !Number.isFinite(value) || value <= now) {
+                    continue;
+                }
+                const key = modelExclusionKey(provider, model);
+                if (value > (modelExclusions.get(key) ?? 0)) {
+                    modelExclusions.set(key, value);
+                    restored += 1;
+                }
+            } else if (kind === 'slock') {
+                // 换号锁：parts = [provider]，value = until ms；没有活跃号可挂就丢弃（锁本身没有意义）
+                const provider = parts[0];
+                if (!provider || !Number.isFinite(value) || value <= now) {
+                    continue;
+                }
+                const state = stateOf(provider);
+                if (!state.activeAccountId) {
+                    continue;
+                }
+                if (value > state.switchLockUntil) {
+                    state.switchLockUntil = value;
+                    restored += 1;
+                }
+            }
+        }
+        return restored;
+    }
+
     return {
         stateOf,
         accountCooldownUntil,
@@ -358,6 +497,7 @@ export function createChannelState(config) {
         release,
         nextCursor,
         snapshot,
-        restrictions
+        restrictions,
+        restoreFromPersistence
     };
 }

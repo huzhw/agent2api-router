@@ -6,6 +6,7 @@ import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
+import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { createScheduler } from './scheduler.js';
@@ -60,7 +61,9 @@ pruneTaskFails();
 setInterval(pruneTaskFails, 24 * 60 * 60 * 1000).unref();
 
 const registry = createRegistry(config, { routingStore });
-const channelState = createChannelState(config);
+// 惩罚状态 Redis 持久化：先建持久化层再建渠道状态，冷却 / 退避 / 升级计数 / 特性限制 / 模型排除写穿 Redis
+const persistence = createStatePersistence({ redis: config.redis, logLine });
+const channelState = createChannelState(config, persistence);
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 const scheduler = createScheduler({ config, channelState, registry, metrics });
@@ -71,6 +74,19 @@ const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
 metrics.start();
 registry.start();
+
+// 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
+// 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
+// 清单还没同步完（为空）视为未知，先恢复——否则启动竞态会把全部活跃号误杀。
+const restoredState = await persistence.restore(channelState, {
+    accountExists: (provider, accountId) => {
+        const accounts = registry.state.accounts;
+        if (accounts.length === 0) {
+            return true;
+        }
+        return accounts.some(account => account.provider === provider && account.id === accountId);
+    }
+});
 
 // bodyLimit 放宽：长会话（几十万 token）的请求体可能好几 MB
 const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 });
@@ -435,6 +451,8 @@ app.get('/api/router/status', async () => ({
     channels: channelState.snapshot(),
     /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
     restrictions: channelState.restrictions(),
+    /** 惩罚状态持久化模式：redis / memory（降级）/ disabled */
+    persistence: { ...persistence.info(), restoredAtBoot: restoredState.restored },
     /** 能力位未声明的模型：网关会把它们当「不支持」跳过，需要去模型管理里补声明 */
     capabilityWarnings: registry.capabilityWarnings(),
     queueDepth: waitQueue.depth(),

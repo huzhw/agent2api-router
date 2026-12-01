@@ -1,0 +1,283 @@
+import Redis from 'ioredis';
+
+/**
+ * 运行时惩罚状态的 Redis 持久化（重启恢复）。
+ *
+ * 持久化的是「绝对截止时刻」直到毫秒值；Redis TTL 只负责到期自动清键，
+ * 恢复与判定都以 until 值为准（TTL 被 NOEVICT / 时钟差异扰动也不影响正确性）。
+ *
+ * 持久化范围（架构师定的）：
+ * - 账号冷却 cool / 渠道退避 chan / 429 升级计数 strike / 特性限制 feat / 模型条目排除 mexcl；
+ * - 活跃号 act + 换号锁 slock 成对持久化（2026-12-01 起）：只存锁是空操作——重启后活跃号丢了，
+ *   首个请求会「首次激活」当场发新锁盖掉恢复出来的旧锁；成对存、成对恢复锁才真跨重启；
+ * - 在飞、轮换游标不持久化：在飞重启本来就该归零，游标丢一轮无碍。
+ *
+ * 失败口径：Redis 不是转发的依赖 —— 写穿 fire-and-forget（吞错记日志）、
+ * 连不上降级纯内存照跑，ioredis 后台重连，连上后写入自动恢复。
+ */
+
+/** 键分类（keyPrefix 之后的第二段），恢复时按类灌回 channelState。 */
+export const KINDS = {
+    /** 账号本侧冷却：value = until ms */
+    ACCOUNT_COOLDOWN: 'cool',
+    /** 渠道短退避：value = until ms */
+    CHANNEL_BACKOFF: 'chan',
+    /** 429 升级计数：value = 窗口内撞车时刻列表（JSON 数组，毫秒时间戳） */
+    RATE_LIMIT_STRIKES: 'strike',
+    /** 账号特性限制：value = 该特性的 until ms */
+    FEATURE_BLOCK: 'feat',
+    /** 模型条目排除：value = until ms */
+    MODEL_EXCLUSION: 'mexcl',
+    /** 渠道活跃号：value = accountId 原文（与 slock 成对写） */
+    ACTIVE_ACCOUNT: 'act',
+    /** 渠道换号锁：value = until ms（与 act 成对写） */
+    SWITCH_LOCK: 'slock'
+};
+
+/** 活跃号键的兜底 TTL：没有自然到期时刻，给个长窗防孤儿键；每次激活 / 换号都会重写刷新。 */
+const ACTIVE_ACCOUNT_TTL_SEC = 7 * 24 * 3600;
+
+/**
+ * 键名片段编码：provider / 账号 / 模型可能带冒号、反斜杠、中文，统一 encodeURIComponent
+ * 防止片段自带分隔符导致串键。
+ */
+function encodePart(part) {
+    return encodeURIComponent(String(part));
+}
+
+/**
+ * 拼一条状态的完整键（不含 keyPrefix —— ioredis 的 keyPrefix 选项会自动补）。
+ */
+export function buildKey(kind, parts) {
+    return `${KINDS[kind] ? KINDS[kind] : kind}:${parts.map(encodePart).join(':')}`;
+}
+
+/**
+ * 解析恢复出来的键：[kind, ...parts（已解码）]。不认识的分类返回 null。
+ */
+export function parseKey(key) {
+    const segments = key.split(':');
+    const kind = segments[0];
+    const known = Object.values(KINDS).includes(kind);
+    if (!known || segments.length < 2) {
+        return null;
+    }
+    return { kind, parts: segments.slice(1).map(decodeURIComponent) };
+}
+
+/**
+ * 创建持久化层。
+ *
+ * @param {object} options
+ * @param {object} options.redis    config.redis 分区（enabled/host/port/password/keyPrefix/…）
+ * @param {Function} options.logLine  日志工具（scope, message）
+ */
+export function createStatePersistence({ redis, logLine }) {
+    const cfg = redis ?? {};
+    const enabled = cfg.enabled !== false;
+    const keyPrefix = String(cfg.keyPrefix ?? 'a2a:router:');
+    let client = null;
+    /** 已知断开 = true（连接就绪后翻转 false）；初值乐观：就绪前的写尝试失败也会被吞掉，不丢主流程 */
+    let degraded = false;
+    /** 写失败日志节流时刻：Redis 长时间不可用时别每条冷却都刷一行 */
+    let lastWriteErrorLogAt = 0;
+
+    if (enabled) {
+        client = new Redis({
+            host: cfg.host ?? '127.0.0.1',
+            port: Number(cfg.port) || 6379,
+            password: cfg.password || undefined,
+            keyPrefix,
+            connectTimeout: Number(cfg.connectTimeoutMs) || 2000,
+            retryStrategy: () => Math.max(500, Number(cfg.reconnectDelayMs) || 3000),
+            // 不排队：Redis 不通时写立即失败（吞掉），避免恢复瞬间积压一波过期写
+            enableOfflineQueue: false,
+            // 共享实例上别改全局配置，也别被别人 maxmemory-policy 误伤后重试到死
+            maxRetriesPerRequest: 1,
+            lazyConnect: false
+        });
+        client.on('ready', () => {
+            degraded = false;
+            logLine('state', `Redis 已连接（${cfg.host ?? '127.0.0.1'}:${cfg.port ?? 6379}，前缀 ${keyPrefix}*），惩罚状态持久化生效`);
+        });
+        client.on('error', (error) => {
+            // 断连是常态：只降级不刷屏，恢复时打一条
+            if (!degraded) {
+                degraded = true;
+                logLine('state', `Redis 断开，惩罚状态降级为纯内存（重启会丢）：${error.message}`);
+            }
+        });
+    }
+
+    /**
+     * 写穿：TTL 秒数 > 0 才写（<= 0 说明已经过期，写了也是垃圾）。
+     * fire-and-forget：失败只记日志，绝不阻塞转发主流程。
+     */
+    function writeThrough(key, value, ttlSec) {
+        if (!enabled || degraded || !client) {
+            return;
+        }
+        const seconds = Math.ceil(Number(ttlSec) || 0);
+        if (seconds <= 0) {
+            return;
+        }
+        const payload = typeof value === 'string' ? value : JSON.stringify(value);
+        client.set(key, payload, 'EX', seconds).catch((error) => {
+            // 节流：同一分钟最多记一条，Redis 长时间断开时不刷屏
+            const now = Date.now();
+            if (now - lastWriteErrorLogAt > 60000) {
+                lastWriteErrorLogAt = now;
+                logLine('state', `Redis 写穿失败（不影响转发）：${error.message}`);
+            }
+        });
+    }
+
+    /**
+     * 等连接就绪（最多 timeoutMs）：启动恢复时 SCAN 必须等连接建好再发，
+     * 否则 enableOfflineQueue=false 会把没就绪的命令直接拒掉（2026-12-01 实踩）。
+     * 等不到返回 false，调用方按空状态启动，不阻塞服务。
+     */
+    function waitForReady(timeoutMs) {
+        if (!client) {
+            return Promise.resolve(false);
+        }
+        if (client.status === 'ready') {
+            return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                client.off('ready', onReady);
+                resolve(false);
+            }, Math.max(500, timeoutMs));
+            function onReady() {
+                clearTimeout(timer);
+                resolve(true);
+            }
+            client.once('ready', onReady);
+        });
+    }
+
+    /**
+     * 启动恢复：SCAN 本前缀全部键，解析分类灌回 channelState.restoreFromPersistence。
+     * 过期判定在 restore 里做（until > now 才收），这里只搬运。
+     * options.accountExists(provider, accountId)：可选校验，活跃号已删的号与锁整对丢弃。
+     * Redis 不可用返回 { ok: false, restored: 0 }，启动照常。
+     */
+    async function restore(channelState, options = {}) {
+        if (!enabled || !client) {
+            return { ok: false, restored: 0, reason: 'disabled' };
+        }
+        try {
+            const ready = await waitForReady(Number(cfg.connectTimeoutMs) || 2000);
+            if (!ready) {
+                logLine('state', `Redis 连接未就绪（${Math.round((Number(cfg.connectTimeoutMs) || 2000) / 1000)}s 超时），按空状态启动；连上后写穿自动生效`);
+                return { ok: false, restored: 0, reason: 'connectTimeout' };
+            }
+            const batches = [];
+            let cursor = '0';
+            do {
+                // MATCH 显式带全前缀（ioredis 不给 SCAN 的 MATCH 自动补 keyPrefix，2026-12-01 实踩），
+                // 共享实例上只扫本服务的键，别把别的系统扫进来
+                const [next, keys] = await client.scan(cursor, 'MATCH', `${keyPrefix}*`, 'COUNT', 500);
+                cursor = next;
+                if (keys.length > 0) {
+                    batches.push(keys);
+                }
+            } while (cursor !== '0');
+            // 先把所有批次收齐再一次性灌回：act 与 slock 可能落在不同 SCAN 批，
+            // 分批恢复会让「锁先到、号后到」的渠道把锁丢掉
+            const entries = [];
+            for (const keys of batches) {
+                if (keys.length === 0) {
+                    continue;
+                }
+                // scan 返回的键自带 keyPrefix 全名；mget 又会自动补一次前缀（同样实踩），
+                // 这里剥掉前缀再喂给 mget，两边正好对齐
+                const relativeKeys = keys
+                    .filter(key => key.startsWith(keyPrefix))
+                    .map(key => key.slice(keyPrefix.length));
+                if (relativeKeys.length === 0) {
+                    continue;
+                }
+                const values = await client.mget(...relativeKeys);
+                for (let index = 0; index < relativeKeys.length; index++) {
+                    const parsed = parseKey(relativeKeys[index]);
+                    const raw = values[index];
+                    if (!parsed || raw === null) {
+                        continue;
+                    }
+                    let value = raw;
+                    if (parsed.kind === KINDS.RATE_LIMIT_STRIKES) {
+                        try {
+                            value = JSON.parse(raw);
+                        } catch {
+                            continue;
+                        }
+                        if (!Array.isArray(value)) {
+                            continue;
+                        }
+                    } else if (parsed.kind === KINDS.ACTIVE_ACCOUNT) {
+                        // 活跃号是账号 id 原文（字符串），不走数值归一；空串丢弃
+                        if (!raw) {
+                            continue;
+                        }
+                    } else {
+                        value = Number(raw);
+                        if (!Number.isFinite(value) || value <= 0) {
+                            continue;
+                        }
+                    }
+                    entries.push({ kind: parsed.kind, parts: parsed.parts, value });
+                }
+            }
+            const restored = channelState.restoreFromPersistence(entries, Date.now(), options);
+            degraded = false;
+            logLine('state', `惩罚状态恢复完成：${restored} 条（键前缀 ${keyPrefix}*）`);
+            return { ok: true, restored };
+        } catch (error) {
+            logLine('state', `Redis 恢复失败，按空状态启动（不影响转发）：${error.message}`);
+            return { ok: false, restored: 0, reason: error.message };
+        }
+    }
+
+    /**
+     * 健康读数：管理台展示当前模式（redis / memory / disabled）。
+     */
+    function info() {
+        return {
+            enabled,
+            mode: !enabled ? 'disabled' : (degraded ? 'memory' : 'redis'),
+            keyPrefix
+        };
+    }
+
+    return {
+        /** 各分类写穿入口（channelState 的钩子直接调） */
+        saveAccountCooldown(provider, accountId, untilMs, now) {
+            writeThrough(buildKey(KINDS.ACCOUNT_COOLDOWN, [provider, accountId]), untilMs, (untilMs - now) / 1000);
+        },
+        saveChannelBackoff(provider, untilMs, now) {
+            writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), untilMs, (untilMs - now) / 1000);
+        },
+        saveRateLimitStrikes(provider, accountId, timestamps, windowSec, now) {
+            const last = timestamps.length > 0 ? timestamps[timestamps.length - 1] : now;
+            writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider, accountId]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
+        },
+        saveFeatureBlock(provider, accountId, feature, untilMs, now) {
+            writeThrough(buildKey(KINDS.FEATURE_BLOCK, [provider, accountId, feature]), untilMs, (untilMs - now) / 1000);
+        },
+        saveModelExclusion(provider, model, untilMs, now) {
+            writeThrough(buildKey(KINDS.MODEL_EXCLUSION, [provider, model]), untilMs, (untilMs - now) / 1000);
+        },
+        /** 活跃号写穿：值是账号 id 原文；锁与号成对，调用方先写号再写锁。 */
+        saveActiveAccount(provider, accountId) {
+            writeThrough(buildKey(KINDS.ACTIVE_ACCOUNT, [provider]), accountId, ACTIVE_ACCOUNT_TTL_SEC);
+        },
+        /** 换号锁写穿：value = until ms，TTL 就是剩余锁窗。 */
+        saveSwitchLock(provider, untilMs, now) {
+            writeThrough(buildKey(KINDS.SWITCH_LOCK, [provider]), untilMs, (untilMs - now) / 1000);
+        },
+        restore,
+        info
+    };
+}

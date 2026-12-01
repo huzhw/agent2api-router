@@ -38,6 +38,23 @@ export const DEFAULTS = {
         apiKeyEnv: 'AGENT2API_API_KEY',
         dbFile: '~/.agent2api/agent2api.db'
     },
+    /**
+     * 运行时惩罚状态的 Redis 持久化（账号冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除）。
+     * enabled = false 时退回纯内存（重启即丢）；连不上时自动降级内存照跑，恢复后写穿自动续上。
+     * 所有键统一走 keyPrefix 前缀，与共享实例上别的系统隔离。
+     */
+    redis: {
+        enabled: true,
+        host: '127.0.0.1',
+        port: 6379,
+        password: '',
+        /** 统一前缀：a2a:router:* 只归本服务，恢复与清理都只碰这个前缀 */
+        keyPrefix: 'a2a:router:',
+        /** 连接超时（毫秒）：起服务时 Redis 没起也别卡住启动 */
+        connectTimeoutMs: 2000,
+        /** 断线重连间隔（毫秒） */
+        reconnectDelayMs: 3000
+    },
     sync: {
         accountsIntervalSec: 15,
         usageIntervalSec: 60,
