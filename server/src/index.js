@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed } from './config.js';
+import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
@@ -105,11 +105,14 @@ const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 });
  * 本机 CSRF 防线（始终生效，与 auth 开关无关）：
  * 浏览器发起的跨站写请求必带 Origin 头（哪怕 text/plain 的 simple POST 不触发预检），
  * 非 GET/HEAD/OPTIONS 且带了 Origin 的，来源必须与 Host 同 host:port；
+ * 再加一道 Host 白名单（127.0.0.1 / localhost / [::1] / config.auth.hosts / 本服务监听地址）——
+ * 防 DNS rebinding：攻击域名解析到 127.0.0.1 时 Origin 与 Host 一样，光比两者相等拦不住。
  * 不带 Origin 的（curl / SDK / CLI 客户端）与读请求照常放行。
  * 拦的是「恶意网页隔着浏览器打本机写接口」这一种：groups/apply、cleanup-extras 会真写网关。
  */
+const csrfHosts = buildCsrfHosts(config);
 app.addHook('onRequest', async (request, reply) => {
-    const ok = csrfAllowed(request.method, request.headers.origin, request.headers.host);
+    const ok = csrfAllowed(request.method, request.headers.origin, request.headers.host, csrfHosts);
     if (ok) {
         return;
     }

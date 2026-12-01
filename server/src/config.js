@@ -42,10 +42,14 @@ export const DEFAULTS = {
      * 对外鉴权（默认关）：enabled=true 且 token 非空时，/v1/* 全部接口与 /api/router/* 的写接口
      * 要求 Authorization: Bearer <token>；/healthz、静态页面与 GET 读接口放行。
      * enabled 但 token 为空视为未启用（启动记一条告警），配置笔误不锁死本机访问。
+     * hosts 是 CSRF 同源判定的 Host 白名单：默认只认本机三种写法（防 DNS rebinding ——
+     * 攻击域名解析到 127.0.0.1 时 Origin 与 Host 会一样，光同源判定拦不住）；
+     * 把管理台挂到反代域名后面时在这里补域名。
      */
     auth: {
         enabled: false,
-        token: ''
+        token: '',
+        hosts: ['127.0.0.1', 'localhost', '[::1]']
     },
     /**
      * 运行时惩罚状态的 Redis 持久化（账号冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除）。
@@ -227,11 +231,28 @@ function deepMerge(base, extra) {
 
 /**
  * 装载配置：config.json 存在则与默认值深合并。
+ * 文件坏掉（手改漏逗号 / 截断）不崩服务：告警 + 回退默认值 + 文件改名备份，
+ * 服务照常起（降级路径本来就是「MySQL 不可用 → 用默认值」那一套）。
  */
 export function loadConfig() {
     let userConfig = {};
     if (fs.existsSync(CONFIG_FILE)) {
-        userConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+        try {
+            userConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+        } catch (error) {
+            const backup = `${CONFIG_FILE}.broken-${Date.now()}`;
+            try {
+                fs.renameSync(CONFIG_FILE, backup);
+            } catch {
+                // 改名失败就只告警，不挡启动
+            }
+            logLine('config', `config.json 解析失败（${error.message}），已回退默认值${fs.existsSync(backup) ? `，原文件改名为 ${backup}` : ''}`);
+            userConfig = {};
+        }
+        if (userConfig === null || typeof userConfig !== 'object' || Array.isArray(userConfig)) {
+            logLine('config', 'config.json 顶层不是对象，已回退默认值');
+            userConfig = {};
+        }
     }
     return deepMerge(DEFAULTS, userConfig);
 }
@@ -291,13 +312,15 @@ export function createAuthChecker(config) {
  * - 请求不带 Origin 头（curl / SDK / CLI 等非浏览器客户端）放行 —— 防的是浏览器，
  *   浏览器发起的跨站 POST（哪怕 text/plain 不触发预检）必带 Origin；
  * - Origin: null（file:// 页面 / 沙箱 iframe）一律拒；
- * - 带 Origin 的写请求：Origin 的 host:port 必须与请求的 Host 一致（同源管理台 / vite dev 代理都满足）。
+ * - 带 Origin 的写请求：Origin 的 host:port 必须与请求的 Host 一致（同源管理台 / vite dev 代理都满足），
+ *   且 Host 必须在 auth.hosts 白名单里 —— 防 DNS rebinding：
+ *   攻击域名解析到 127.0.0.1 时，浏览器页面 http://evil.com:18796 发的请求
+ *   Origin 与 Host 都是 evil.com:18796，光比两者相等拦不住，白名单把这种直接拒掉。
  *
- * 注意：部署时若把管理台挂在改写 Host 头的反代后面，同源判定会误拦 ——
- * 需要保证转发时 Host 与浏览器地址栏一致（README 鉴权段有说明）。
+ * 注意：部署时若把管理台挂到改写 Host 头的反代后面，需把反代域名加进 config.auth.hosts。
  * 导出给测试用。
  */
-export function csrfAllowed(method, origin, host) {
+export function csrfAllowed(method, origin, host, allowedHosts = null) {
     const verb = String(method ?? '').toUpperCase();
     if (verb === 'GET' || verb === 'HEAD' || verb === 'OPTIONS') {
         return true;
@@ -322,7 +345,72 @@ export function csrfAllowed(method, origin, host) {
         // Origin 不是合法 URL：拒
         return false;
     }
-    return originHost === requestHost;
+    if (originHost !== requestHost) {
+        // 来源页与请求主机不同：跨站，拒
+        return false;
+    }
+    // 同源判定过了再过白名单：host:port 一致但主机名不在白名单（DNS rebinding 的形态）也拒
+    const whitelist = Array.isArray(allowedHosts) && allowedHosts.length > 0
+        ? allowedHosts
+        : DEFAULTS.auth.hosts;
+    const bareHost = stripPort(requestHost);
+    for (const item of whitelist) {
+        const allowed = String(item ?? '').toLowerCase();
+        if (!allowed) {
+            continue;
+        }
+        // 白名单条目两种写法都认：带端口的与 host:port 全等、不带的与去端口后相等
+        if (requestHost === allowed || bareHost === stripPort(allowed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * CSRF 白名单组装：默认本机三种写法 + config.auth.hosts 自定义项 + 本服务监听地址。
+ * 监听地址是具体 IP（非 0.0.0.0 / ::）时一并收进来：本机改了 listen.host 用局域网 IP 访问管理台，
+ * 不会因为不在默认白名单里被误拦。
+ * 端口只在本服务监听端口上写死一份：白名单条目带不带端口都认（见 csrfAllowed 的两段比较）。
+ */
+export function buildCsrfHosts(config) {
+    const list = [];
+    const push = (value) => {
+        const text = String(value ?? '').trim();
+        if (text) {
+            list.push(text);
+        }
+    };
+    for (const item of DEFAULTS.auth.hosts) {
+        push(item);
+    }
+    for (const item of config?.auth?.hosts ?? []) {
+        push(item);
+    }
+    const listenHost = String(config?.listen?.host ?? '').trim();
+    // 0.0.0.0 / :: 是通配监听，不是一个能出现在 Host 头里的主机名，别收
+    if (listenHost && listenHost !== '0.0.0.0' && listenHost !== '::') {
+        push(listenHost);
+    }
+    return list;
+}
+
+/** 去掉 host:port 的端口部分（[::1]:18796 → [::1]、localhost:18796 → localhost）。 */
+function stripPort(hostWithPort) {
+    const text = String(hostWithPort ?? '');
+    if (text.startsWith('[')) {
+        // 带方括号的 IPv6：取到 ] 为止，端口在 ] 之后
+        const end = text.indexOf(']');
+        if (end >= 0) {
+            return text.slice(0, end + 1);
+        }
+    }
+    const colon = text.lastIndexOf(':');
+    // 冒号后面是纯数字才是端口；裸主机名 / 裸 IP 整体保留
+    if (colon > 0 && /^\d+$/.test(text.slice(colon + 1))) {
+        return text.slice(0, colon);
+    }
+    return text;
 }
 
 /**
