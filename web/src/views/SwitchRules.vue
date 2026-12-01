@@ -69,6 +69,9 @@ const eff = computed(() => {
         charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
         defaultMaxTokens: defaultMaxTokens > 0 ? defaultMaxTokens : 16000,
         upgradeCtx: numOr(r.tierUpgradeContext, 200000),
+        tierOutputCap: numOr(r.tierOutputCap, 64000),
+        tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
+        tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
         tierFirst: tiers[0]?.context ?? 300000,
         tierTop: tiers[tiers.length - 1]?.context ?? 1000000
     };
@@ -102,7 +105,7 @@ const overflowLine = computed(() => {
 /** 各环的悬停长说明：配置数字实时拼进文案；必须 :title 绑定，普通属性不插值。 */
 const stageTitles = computed(() => {
     const e = eff.value;
-    const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出：客户端传的 max_tokens / max_completion_tokens，不传按 ${fmtTokens(e.defaultMaxTokens)} 兜底；\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出需求顺次找第一条「上下文够 && 输出够」的规格（可能是 t2–t6，不一定是最小档）；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
+    const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出要多少（三个里取最小的那个）：\n    · 客户端说要多大：请求里的 max_tokens / max_completion_tokens；不传按 ${fmtTokens(e.defaultMaxTokens)} 算\n    · 最近实际吐多大：每个「渠道×模型」留最近 ${e.tierEstimateWindow} 条成功请求的真实输出，取第 95% 大的那条再乘 ${e.tierEstimateSafety}（样本不足就跳过这条）\n    · 封顶：输出要多少最多算到 ${fmtTokens(e.tierOutputCap)}，防止个别超长请求把档位顶上去\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出要多少顺次找第一条「上下文够 && 输出够」的规格；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
     const stage2 = `渠道候选 8 关（全过才有票，逐关淘汰）：\n① 档位够：模型归档号（人工指定优先）≥ 这单要的档；\n② 没停用：「模型目录」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 30 分钟 / 其它 60 秒），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 道门；\n⑤ 并发没满：在飞 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 粘性放行：活跃号能接这单 / 渠道还没活跃号 / 在飞清零且锁空闲——三选一。\n活跃号接不了这单且在飞没清零时，宁可整渠道不接，也不硬换号。`;
     const stage3 = `渠道内先挑「代表模型」：能力分高 → 官方直转 → 归档最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 网关顺位。\n再跨渠道排主次：渠道顺位（能力档位名次，小能力模型所在渠道先试）→ 实测分 → 官方直转 → 粘性档（直连 > 激活 > 换号）→ 在飞最少 → 最久没服务 → 渠道名。\n口径可切：「调度参数」页「渠道优先顺序」选 capDesc 就退回老口径（能力强的先上）。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
     const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这单直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${e.lock} 秒；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 在飞清零）→ 换 → 再锁 ${e.lock} 秒。\n挑号：从轮换游标位置起挑下一个过门卫的号，挑之前再核 8 道门卫（单号组不重核），全不中整单重选。`;
@@ -236,12 +239,14 @@ onBeforeUnmount(() => {
                                     <td>消息字符数 ÷ {{ eff.charsPerToken }}（宁多勿少，向上取整；每条消息另加 8 字开销）</td>
                                 </tr>
                                 <tr>
-                                    <td>输出</td>
-                                    <td>客户端传的 max_tokens / max_completion_tokens；不传按 {{ fmtTokens(eff.defaultMaxTokens) }} 兜底（按小档算）</td>
+                                    <td>输出要多少（三个取最小）</td>
+                                    <td>① 客户端说要多大：请求里的 max_tokens / max_completion_tokens，不传按 {{ fmtTokens(eff.defaultMaxTokens) }} 算；<br />
+                                        ② 最近实际吐多大：每个「渠道×模型」留最近 {{ eff.tierEstimateWindow }} 条成功请求的真实输出，取第 95% 大的那条再乘 {{ eff.tierEstimateSafety }}（样本不足跳过这条）；<br />
+                                        ③ 封顶：最多算到 {{ fmtTokens(eff.tierOutputCap) }}，防止个别超长请求把档位顶上去</td>
                                 </tr>
                                 <tr>
                                     <td>定档</td>
-                                    <td>上下文门槛：没超 {{ fmtTokens(eff.upgradeCtx) }} 按 {{ fmtTokens(eff.tierFirst) }} 算，超了按 {{ fmtTokens(eff.tierTop) }} 算；再按输出需求顺次找第一条「上下文够 && 输出够」的规格（可能是 t2–t6，不一定是最小档）</td>
+                                    <td>上下文门槛：没超 {{ fmtTokens(eff.upgradeCtx) }} 按 {{ fmtTokens(eff.tierFirst) }} 算，超了按 {{ fmtTokens(eff.tierTop) }} 算；再按「输出要多少」顺次找第一条「上下文够 && 输出够」的规格</td>
                                 </tr>
                             </tbody>
                         </table>
