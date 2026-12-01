@@ -165,22 +165,41 @@ function tierText(event) {
     return event.tier || '—';
 }
 
-/** 档位第二行：本轮实际算出来的上下文 / 客户端声明的输出上限。 */
+/** 档位第二行：本轮上下文 / 定档用的输出需求。 */
 function tierNumbers(event) {
     if (!event) {
         return '—';
     }
-    return `上下文 ${fmtTokens(event.contextTokens)} · 上限 ${fmtTokens(event.outputTokens)}`;
+    return `上下文 ${fmtTokens(event.contextTokens)} · 需求 ${fmtTokens(event.outputTokens)}`;
 }
 
-/** 档位列悬停：完整数字 + 声明值的含义（免得把上限当成实际用量）。 */
+/** 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 配置封顶。 */
+function outputSourceText(event) {
+    if (!event) {
+        return '';
+    }
+    if (event.outputSource === 'observed') {
+        return `实测 P95×系数（声明 ${fmtInt(event.outputDeclared)}）`;
+    }
+    if (event.outputSource === 'cap') {
+        return `配置封顶 ${fmtInt(event.outputCap)}（声明 ${fmtInt(event.outputDeclared)}）`;
+    }
+    return `客户端声明 ${fmtInt(event.outputTokens)}`;
+}
+
+/** 档位列悬停：定档口径 + 三个候选值（声明 / 实测 / 封顶），事后能复算。 */
 function tierTitle(event) {
     if (!event) {
         return '';
     }
     const context = fmtInt(event.contextTokens);
-    const output = fmtInt(event.outputTokens);
-    return `上下文 ${context} · 请求输出上限 ${output}；上限=客户端声明的 max_tokens（决定档位），不是实际吐出量，实际用量看「请求流水」页`;
+    const need = fmtInt(event.outputTokens);
+    const declared = fmtInt(event.outputDeclared ?? event.outputTokens);
+    const estimate = event.outputEstimate === null || event.outputEstimate === undefined ? '无样本' : fmtInt(event.outputEstimate);
+    const cap = event.outputCap === null || event.outputCap === undefined ? '不封顶' : fmtInt(event.outputCap);
+    return `上下文 ${context} · 本轮输出需求 ${need}`
+        + `；需求 = min(声明 ${declared}，实测 P95×系数 ${estimate}，封顶 ${cap})，取最小的那个定档`
+        + `；声明值只是客户端允许的上限，不是实际吐出量，实际用量看「请求流水」页`;
 }
 
 /** 粘性档：0 活跃号直连 / 1 首次激活 / 2 换号。 */
@@ -543,7 +562,7 @@ onBeforeUnmount(() => {
                             <div class="sw-meta">
                                 <span>档位：{{ tierText(active) }}</span>
                                 <span>上下文：{{ fmtTokens(active.contextTokens) }}</span>
-                                <span>请求输出上限：{{ fmtTokens(active.outputTokens) }}</span>
+                                <span>输出需求：{{ fmtTokens(active.outputTokens) }}（{{ outputSourceText(active) }}）</span>
                                 <span>选路：{{ stickyText(active.sticky) }}</span>
                                 <span v-if="active.fromModel">旧模型：{{ active.fromModel }}</span>
                                 <span v-if="active.toModel">新模型：{{ active.toModel }}</span>

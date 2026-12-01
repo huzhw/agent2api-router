@@ -49,11 +49,14 @@ const GROUPS = [
     },
     {
         title: '估算与换大规格',
-        hint: '估算请求大小 · 什么时候换更大的规格',
+        hint: '估算请求大小 · 什么时候换更大的规格 · 输出需求怎么定档',
         fields: [
             { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '越小越保守（更早换大规格）', min: 0.1, step: 0.1, precision: 1 },
             { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
-            { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，30 万是硬性上限', min: 0, step: 10000 }
+            { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，30 万是硬性上限', min: 0, step: 10000 },
+            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「声明值 / 实测 P95×系数 / 这个封顶」三者取最小；0 = 不封顶（只看客户端声明）', min: 0, step: 1000 },
+            { key: 'tierEstimateSafety', label: '实测输出安全系数', hint: '实测 P95 × 这个系数当需求，留余量；默认 1.5', min: 0.1, step: 0.1, precision: 1 },
+            { key: 'tierEstimateWindow', label: '实测输出取最近多少条', hint: '每个渠道×模型保留最近多少条真实输出算 P95；样本不足跳过实测', min: 1, step: 10 }
         ]
     },
     {
