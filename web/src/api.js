@@ -209,6 +209,13 @@ export async function fetchTaskFails(limit = 20) {
 }
 
 /**
+ * 锁与冷却总表：本侧七类锁 + 网关侧受限，拉平成一张列表。
+ */
+export async function fetchLocks() {
+    return requestJson('/api/router/locks');
+}
+
+/**
  * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
  * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
  */
@@ -222,4 +229,38 @@ export async function fetchProviderIcons() {
     } catch {
         return { icons: {}, presets: {} };
     }
+}
+
+/**
+ * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
+ */
+export async function fetchMakeupStatus() {
+    return requestJson('/api/router/makeup/status');
+}
+
+/**
+ * 手动立即补签：后端在跑时回 409，这里原样抛给页面提示。
+ */
+export async function runMakeupNow() {
+    return requestJson('/api/router/makeup/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
+ * 保存补签配置（整块 checkinMakeup）：与运行参数同一套保存路径，
+ * revision 对不上时后端返回 409。
+ */
+export async function saveMakeupConfig(checkinMakeup, revision) {
+    const body = { routing: { checkinMakeup } };
+    if (revision !== undefined && revision !== null) {
+        body.revision = revision;
+    }
+    return requestJson('/api/router/makeup/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
 }

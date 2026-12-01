@@ -29,6 +29,37 @@ export function createGatewayClient(config) {
         return response.json();
     }
 
+    /**
+     * 发 POST（JSON）并解析 JSON；非 2xx 抛错（带状态码与响应片段）。
+     * 成功时网关统一回 `{success:true, data}`，这里只返回 data（没 data 时回整包）。
+     */
+    async function postJson(pathname, body, timeoutMs = config.sync.requestTimeoutMs) {
+        const response = await fetch(`${baseUrl}${pathname}`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body ?? {}),
+            signal: AbortSignal.timeout(timeoutMs)
+        });
+        const text = await response.text().catch(() => '');
+        if (!response.ok) {
+            const detail = text ? `：${text.slice(0, 160)}` : '';
+            throw new Error(`HTTP ${response.status} ${pathname}${detail}`);
+        }
+        let payload = {};
+        try {
+            payload = text ? JSON.parse(text) : {};
+        } catch {
+            payload = {};
+        }
+        if (payload && Object.prototype.hasOwnProperty.call(payload, 'data')) {
+            return payload.data;
+        }
+        return payload;
+    }
+
     return {
         /** 设置每次请求要带的 Key（由调用方从凭据文件读取，不落地）。 */
         setKey(value) {
@@ -75,11 +106,32 @@ export function createGatewayClient(config) {
             };
         },
         /**
+         * 签到中心聚合快照（GET /api/checkin-center）。
+         * daily.providers[].accounts[] 是网关判定「支持签到」的账号与今天是否已签，
+         * 与签到中心页面同一口径 —— 补签名单只认这一份，不自己猜谁支持签到。
+         */
+        async checkinCenter() {
+            const payload = await getJson('/api/checkin-center');
+            const data = payload?.data ?? {};
+            const daily = data.daily && typeof data.daily === 'object' ? data.daily : {};
+            return {
+                providers: Array.isArray(daily.providers) ? daily.providers : [],
+                todayDone: Number(daily.todayDone ?? 0),
+                todayEligible: Number(daily.todayEligible ?? 0)
+            };
+        },
+        /**
+         * 单账号签到（POST /api/accounts/checkin {id}）。
+         * 一次只签一个号，补签逐号错峰走这条，绝不走批量路径（批量会让同渠道连打）。
+         */
+        async checkinAccount(id, timeoutMs) {
+            return postJson('/api/accounts/checkin', { id }, timeoutMs);
+        },
+        /**
          * 拉余额快照（GET /api/accounts/usage/snapshot）。
          * 只读网关已经落好的查询记录，**不会触发任何上游查询**；
          * 从没查过余额的账号在这里就没有记录，页面显示「未查询」。
-         */
-        async usageSnapshot() {
+         */        async usageSnapshot() {
             const payload = await getJson('/api/accounts/usage/snapshot');
             const data = payload?.data ?? {};
             return {

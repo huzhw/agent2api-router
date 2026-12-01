@@ -15,9 +15,18 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases');
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup');
+
+/**
+ * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
+ * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
+ */
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup'];
+
+/** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
+const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
 
 /**
  * 数字型参数的硬下限：并发与队列深度不能是 0。
@@ -123,7 +132,56 @@ export function normalizeRouting(input) {
     routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length);
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
     routing.modelAliases = normalizeModelAliases(source.modelAliases);
+    routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
     return routing;
+}
+
+/**
+ * 补签配置校验：时刻必须是 HH:MM；跨渠道间隔 0–600 秒、同渠道间隔 60–43200 秒（1 分钟–12 小时，
+ * 页面按分钟输入）；重试次数 0–5、重试间隔 1–120 分钟。非法值一律回落默认，保证调度器拿到的形状稳定。
+ */
+export function normalizeCheckinMakeup(input) {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const timeText = String(source.time ?? '').trim();
+    const enabled = typeof source.enabled === 'boolean' ? source.enabled : MAKEUP_DEFAULTS.enabled;
+
+    /** 一对秒数区间：非法回落默认，两端夹进各自的允许范围，写反了就对调。 */
+    function range(minKey, maxKey, low, high) {
+        const rawMin = Number(source[minKey]);
+        const rawMax = Number(source[maxKey]);
+        let min = Number.isFinite(rawMin) ? Math.round(rawMin) : MAKEUP_DEFAULTS[minKey];
+        let max = Number.isFinite(rawMax) ? Math.round(rawMax) : MAKEUP_DEFAULTS[maxKey];
+        min = Math.min(high, Math.max(low, min));
+        max = Math.min(high, Math.max(low, max));
+        if (min > max) {
+            const swapped = min;
+            min = max;
+            max = swapped;
+        }
+        return { min, max };
+    }
+
+    const gap = range('gapSecMin', 'gapSecMax', 0, 600);
+    const sameChannel = range('sameChannelGapMinSec', 'sameChannelGapMaxSec', 60, 43200);
+    const rawAttempts = Number(source.maxAttempts);
+    const maxAttempts = Number.isFinite(rawAttempts)
+        ? Math.min(5, Math.max(0, Math.round(rawAttempts)))
+        : MAKEUP_DEFAULTS.maxAttempts;
+    const rawRetryGap = Number(source.retryGapMin);
+    const retryGapMin = Number.isFinite(rawRetryGap)
+        ? Math.min(120, Math.max(1, Math.round(rawRetryGap)))
+        : MAKEUP_DEFAULTS.retryGapMin;
+
+    return {
+        enabled,
+        time: /^([01]\d|2[0-3]):[0-5]\d$/.test(timeText) ? timeText : MAKEUP_DEFAULTS.time,
+        gapSecMin: gap.min,
+        gapSecMax: gap.max,
+        sameChannelGapMinSec: sameChannel.min,
+        sameChannelGapMaxSec: sameChannel.max,
+        maxAttempts,
+        retryGapMin
+    };
 }
 
 /**
@@ -294,16 +352,13 @@ export function createRoutingStore(config) {
                 [key.slice(0, separator), key.slice(separator + 1), tierNo]
             );
         }
-        // 能力分是一整块 JSON，单独一行存 router_setting（免改表结构）
-        await conn.query(
-            'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
-            ['modelCapability', JSON.stringify(routing.modelCapability)]
-        );
-        // 归类映射同样是整块 JSON 单独一行
-        await conn.query(
-            'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
-            ['modelAliases', JSON.stringify(routing.modelAliases)]
-        );
+        // 整块 JSON 参数（能力分 / 归类映射 / 补签配置）各存 router_setting 一行（免改表结构）
+        for (const key of JSON_KEYS) {
+            await conn.query(
+                'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
+                [key, JSON.stringify(routing[key])]
+            );
+        }
     }
 
     /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
@@ -343,8 +398,8 @@ export function createRoutingStore(config) {
 
         const routing = clone(DEFAULTS.routing);
         for (const row of settingRows) {
-            // 能力分 / 归类映射都是整块 JSON 单独一行，不在标量白名单里
-            if (row.k === 'modelCapability' || row.k === 'modelAliases') {
+            // 整块 JSON 参数（能力分 / 归类映射 / 补签配置），不在标量白名单里
+            if (JSON_KEYS.includes(row.k)) {
                 const parsed = parseJson(row.v_json);
                 if (parsed !== null) {
                     routing[row.k] = parsed;
@@ -359,6 +414,8 @@ export function createRoutingStore(config) {
                 routing[row.k] = value;
             }
         }
+        // 补签配置再归一化一次：库里可能是旧形状 / 手工改过的值
+        routing.checkinMakeup = normalizeCheckinMakeup(routing.checkinMakeup);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({

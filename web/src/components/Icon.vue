@@ -92,6 +92,13 @@ const ICONS = {
         '<polyline points="14.4 5.2 17.6 8.2 14.4 11.2"/>',
         '<path d="M19.8 15.8H6.6"/>',
         '<polyline points="9.6 12.8 6.4 15.8 9.6 18.8"/>'
+    ],
+    calendar: [
+        '<rect x="3.4" y="5" width="17.2" height="15.6" rx="2.2"/>',
+        '<line x1="3.4" y1="9.6" x2="20.6" y2="9.6"/>',
+        '<line x1="8" y1="3.2" x2="8" y2="6.6"/>',
+        '<line x1="16" y1="3.2" x2="16" y2="6.6"/>',
+        '<rect x="7" y="12.4" width="3" height="3" rx="0.8" fill="currentColor" stroke="none"/>'
     ]
 };
 

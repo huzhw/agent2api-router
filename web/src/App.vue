@@ -4,6 +4,7 @@ import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
 import Live from './views/Live.vue';
+import Locks from './views/Locks.vue';
 import Requests from './views/Requests.vue';
 import SwitchLog from './views/SwitchLog.vue';
 import Accounts from './views/Accounts.vue';
@@ -19,6 +20,7 @@ import ChannelClients from './views/ChannelClients.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Tasks from './views/Tasks.vue';
+import Makeup from './views/Makeup.vue';
 import Settings from './views/Settings.vue';
 import { fetchConfig, fetchState } from './api.js';
 import { fmtClock } from './format.js';
@@ -45,6 +47,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 关键数字 · 最近变化' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
+            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'accounts', label: '账号明细', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
@@ -69,6 +72,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'groups', label: '通道对账', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' },
+            { id: 'makeup', label: '每日补签', icon: 'calendar', hint: '网关批量补签已关；这里到点逐号补，同渠道强制错峰防风控' },
             { id: 'settings', label: '服务设置', icon: 'settings', hint: '配置来源 · 数据库状态 · 网关地址' }
         ]
     }
@@ -77,6 +81,7 @@ const NAV_GROUPS = [
 const VIEWS = {
     overview: Overview,
     live: Live,
+    locks: Locks,
     requests: Requests,
     switchlog: SwitchLog,
     accounts: Accounts,
@@ -92,12 +97,14 @@ const VIEWS = {
     groups: Groups,
     pools: Pools,
     tasks: Tasks,
+    makeup: Makeup,
     settings: Settings
 };
 
 const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
+    locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
@@ -113,6 +120,7 @@ const VIEW_META = {
     groups: { title: '通道对账', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '后台各同步任务的运行情况 · 失败写数据库留底' },
+    makeup: { title: '每日补签', subtitle: '到点逐号补今天没签上的账号 · 同渠道强制错峰防风控' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 

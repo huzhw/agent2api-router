@@ -186,6 +186,28 @@ export const DEFAULTS = {
          * 调度器能力分与前端归族 / 精度判定共用 shared/modelMeta.js 的 resolveModelGroup 一个口径。
          */
         modelAliases: {},
+        /**
+         * 每日补签：网关自己的补签轮已关（签到条目 retryTime 置空），由本服务在主轮结束后逐号补。
+         * 错峰口径（架构师定的）：同渠道两个号至少隔半小时起 —— 同一上游短时间内连续多号签到
+         * 是典型机器行为；跨渠道背靠背没关系（各上游互相看不见对方的请求）。
+         * 排期按「每渠道各自记上次时刻」算，不是只看相邻两个号。
+         * 时刻一律按北京时间；enabled 默认关，页面打开开关才跑。
+         */
+        checkinMakeup: {
+            enabled: false,
+            /** 每天开始补签的时刻（北京时间）；放在主轮窗口结束 + 收尾余量之后 */
+            time: '16:30',
+            /** 跨渠道两个号之间的随机间隔（秒）；不同上游互不可见，背靠背即可 */
+            gapSecMin: 0,
+            gapSecMax: 10,
+            /** 同渠道两个号之间的随机间隔（秒）：30–60 分钟起 */
+            sameChannelGapMinSec: 1800,
+            sameChannelGapMaxSec: 3600,
+            /** 每个号最多重试几次（不含第一次）；0 = 不重试 */
+            maxAttempts: 2,
+            /** 重试前的等待（分钟） */
+            retryGapMin: 10
+        },
         tiers: [
             { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
             { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },
