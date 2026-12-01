@@ -19,6 +19,17 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
     .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases');
 
+/**
+ * 数字型参数的硬下限：并发与队列深度不能是 0。
+ * 0 不是「不限制」，而是「一个都不接」：冲突发生在 tryAcquire 的 `inFlight >= max`，
+ * maxInFlightPerChannel=0 时所有请求都抢不到位置；queueMaxDepthPerChannel=0 时排队直接满。
+ * 页面把输入框清空会送 null（已按「没填」回落默认值），这里再兜一次人为填 0 的情况。
+ */
+const SCALAR_MIN = {
+    maxInFlightPerChannel: 1,
+    queueMaxDepthPerChannel: 1
+};
+
 /** 允许的溢出策略：其他值一律回落到 queue。 */
 const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
 
@@ -59,7 +70,7 @@ function validationError(message) {
  * 把外部传入的 routing 归一化：只认白名单键、数字转数字、规格做基本校验。
  * 缺的键用默认值补齐，保证写库后读出来的形状稳定。
  */
-function normalizeRouting(input) {
+export function normalizeRouting(input) {
     const source = input && typeof input === 'object' ? input : {};
     const routing = {};
 
@@ -67,8 +78,21 @@ function normalizeRouting(input) {
         const fallback = DEFAULTS.routing[key];
         const value = source[key];
         if (typeof fallback === 'number') {
+            // 空值按「没填」处理：回落默认值，绝不能因为 Number(null) === 0 把空框存成 0
+            if (value === null || value === undefined || value === '') {
+                routing[key] = fallback;
+                continue;
+            }
             const num = Number(value);
-            routing[key] = Number.isFinite(num) && num >= 0 ? num : fallback;
+            if (!Number.isFinite(num) || num < 0) {
+                routing[key] = fallback;
+                continue;
+            }
+            const floor = SCALAR_MIN[key] ?? 0;
+            routing[key] = num < floor ? floor : num;
+        } else if (typeof fallback === 'boolean') {
+            // 布尔型只收布尔：false 也是有效值（「实测分参与排序」必须能关掉）
+            routing[key] = typeof value === 'boolean' ? value : fallback;
         } else {
             routing[key] = typeof value === 'string' && value ? value : fallback;
         }
@@ -185,6 +209,12 @@ function normalizeTiers(input) {
         let id = typeof tier?.id === 'string' ? tier.id.trim() : '';
         if (!id || usedIds.has(id)) {
             id = `t${index + 1}`;
+        }
+        // 自动补的 id 也可能撞（前段已有 t3、本条又空 id）：递增后缀直到不重，防主键冲突
+        let suffix = index + 1;
+        while (usedIds.has(id)) {
+            suffix += 1;
+            id = `t${suffix}`;
         }
         usedIds.add(id);
 

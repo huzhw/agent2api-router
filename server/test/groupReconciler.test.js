@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { accountSuffix, acctGroupIdOf } from '../src/groupReconciler.js';
+
+/**
+ * 账号后缀回归（2026-12-01）：
+ * 自定义渠道账号是 custom-acct-<hash>，旧实现只认 -account-，取不到就折整串前 8 位，
+ * 同渠道所有号都撞成 custom-a → 同一个单号组 → router 以为在用 B 号，网关实际转给 A 号。
+ */
+
+test('插件账号：-account- 后的前 8 位（老口径保持不变）', () => {
+    assert.equal(accountSuffix('autoclaw-account-29d0c40ae1d1ace4'), '29d0c40a');
+    assert.equal(accountSuffix('codearts-account-61ef40ef4a66f7f9'), '61ef40ef');
+});
+
+test('自定义渠道：-acct- 后的 hash 前 8 位，两个号不再撞同一个组', () => {
+    assert.equal(accountSuffix('custom-acct-f01ab6ed9b79'), 'f01ab6ed');
+    const first = acctGroupIdOf('custom-0495a81e3d68', 'kimi-k3', 'custom-acct-f01ab6ed9b79');
+    const second = acctGroupIdOf('custom-0495a81e3d68', 'kimi-k3', 'custom-acct-aaaaaaaaaaaa');
+    assert.ok(first && second);
+    assert.notEqual(first, second, '同渠道同模型的两个自定义号必须生成不同单号组');
+});
+
+test('没有固定标记：取最后一段的前 8 位，空 id 回落 unknown', () => {
+    assert.equal(accountSuffix('some-accountish-id-1234567890'), '12345678');
+    assert.equal(accountSuffix(''), 'unknown');
+});

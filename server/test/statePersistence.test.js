@@ -22,6 +22,12 @@ test('键解析：不认识的分类与残缺键返回 null', () => {
     assert.notEqual(parseKey(buildKey(KINDS.CHANNEL_BACKOFF, ['p'])), null);
 });
 
+test('键解析：片段带非法百分号编码只丢这一条，不抛错连累整轮恢复', () => {
+    // 手工塞进 Redis 的坏键（%E4%B8 是不完整编码）不该让 SCAN 恢复整体中断
+    assert.equal(parseKey('cool:bad%E4%B8:acc'), null);
+    assert.equal(parseKey('cool:ok%20provider:acc')?.parts[0], 'ok provider');
+});
+
 test('恢复：过期条目丢弃、未过期灌回、同键取更晚', () => {
     const state = createChannelState(config);
     const now = Date.now();

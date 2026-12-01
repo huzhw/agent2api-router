@@ -13,7 +13,7 @@ import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, i
  * 不触发上游查询）；没有快照记录的账号再退回网关 sorting.balances 或只读库记录，
  * 页面据此显示「可用 X / 未查询 / —」，绝不拿 0 冒充未知。
  */
-export function createRegistry(config, { routingStore = null } = {}) {
+export function createRegistry(config, { routingStore = null, persistenceHooks = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
 
@@ -888,6 +888,9 @@ export function createRegistry(config, { routingStore = null } = {}) {
             state.lastSyncAt = Date.now();
             lastLoggedError = '';
             rebuild();
+            // 活跃号键续期：账号同步成功是「Redis 活着 + 服务活着」的双信号，
+            // 顺手把 act 键的 TTL 顶回满窗，长期不换号的渠道重启也不丢活跃号
+            persistenceHooks?.refreshActiveAccounts?.();
             if (fingerprint !== lastFingerprint) {
                 pushChange(describeDiff(accounts));
                 lastFingerprint = fingerprint;
@@ -1606,8 +1609,15 @@ export function createRegistry(config, { routingStore = null } = {}) {
                 result.message = '这个模型已经在池里';
                 return result;
             }
+            // 收号只看持久状态（存在 / 启用 / 有凭证 / 没要重登 / 没过期）：
+            // 临时冷却（429 / 网关侧退避 / 余额受限）是会过去的状态，按它过滤会把
+            // 冷却中的号永久漏在池成员外，恢复后也补不回来（2026-12-01 实踩）。
             const accounts = state.accounts
-                .filter(account => account.provider === provider && isAccountRoutable(account))
+                .filter(account => account.provider === provider
+                    && account.enabled !== false
+                    && account.hasCredentials !== false
+                    && account.needsRelogin !== true
+                    && !(account.expiresAt > 0 && account.expiresAt <= Date.now()))
                 .map(account => account.id);
             if (accounts.length === 0) {
                 throw new Error(`这家没有可用账号：${provider}`);

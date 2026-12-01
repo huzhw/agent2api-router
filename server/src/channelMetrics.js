@@ -191,11 +191,20 @@ export function createChannelMetrics(config) {
              WHERE ts >= ? AND client_model LIKE ?
              ORDER BY row_id ASC LIMIT 5000`
         ).all(since, `${ROUTER_CLIENT_PREFIX}%`);
+        let maxSeen = 0;
         for (const row of rows) {
             ingest(row);
+            maxSeen = Math.max(maxSeen, Number(row.row_id) || 0);
         }
-        const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
-        lastRowId = Number(max?.id) || 0;
+        if (rows.length > 0) {
+            // 游标只走到本次真正吃进去的位置：跳全表 MAX 会把回看窗口内
+            // （启动前一小时超 5000 行时）还没读的样本永久跳过
+            lastRowId = maxSeen;
+        } else {
+            // 窗口内没有 Router 流水：直接对齐全表最大，别从 0 开始逐批扫整张历史表
+            const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
+            lastRowId = Number(max?.id) || 0;
+        }
         recomputeMedian();
         lastPollAt = Date.now();
     }

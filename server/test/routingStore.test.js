@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeRouting } from '../src/routingStore.js';
+
+/**
+ * 配置归一化回归（2026-12-01）：
+ * - 布尔值被当成「非字符串」丢回默认 true，实测分开关永远关不掉；
+ * - 输入框清空送 null，Number(null) === 0 把空值存成 0，maxInFlight=0 会让路由假死；
+ * - 并发 / 队列深度必须 >= 1，其它参数的 0 仍然合法（0 = 关掉 / 不限）。
+ */
+
+test('布尔配置：false 能存进去，字符串与垃圾值回落默认', () => {
+    assert.equal(normalizeRouting({ useObservedMetrics: false }).useObservedMetrics, false);
+    assert.equal(normalizeRouting({ switchTrace: false }).switchTrace, false);
+    assert.equal(normalizeRouting({ useObservedMetrics: true }).useObservedMetrics, true);
+    // 字符串 "false" 不是布尔：按没填处理，回落默认 true（不猜语义）
+    assert.equal(normalizeRouting({ useObservedMetrics: 'false' }).useObservedMetrics, true);
+});
+
+test('数字配置：null / 空串按没填处理，回落默认值而不是 0', () => {
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: null }).maxInFlightPerChannel, 2);
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: '' }).maxInFlightPerChannel, 2);
+    assert.equal(normalizeRouting({ queueTimeoutSec: null }).queueTimeoutSec, 45);
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: 'abc' }).maxInFlightPerChannel, 2);
+});
+
+test('数字配置：并发与队列深度下限 1，其它参数的 0 保持合法', () => {
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: 0 }).maxInFlightPerChannel, 1);
+    assert.equal(normalizeRouting({ queueMaxDepthPerChannel: 0 }).queueMaxDepthPerChannel, 1);
+    // 这些 0 是有意义的值（关锁 / 不封顶 / 不限价），不能被下限表误伤
+    assert.equal(normalizeRouting({ switchLockSec: 0 }).switchLockSec, 0);
+    assert.equal(normalizeRouting({ tierOutputCap: 0 }).tierOutputCap, 0);
+    assert.equal(normalizeRouting({ maxPricePerMTokens: 0 }).maxPricePerMTokens, 0);
+    assert.equal(normalizeRouting({ accountCooldownSec: 0 }).accountCooldownSec, 0);
+});
+
+test('数字配置：字符串数字照收', () => {
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: '3' }).maxInFlightPerChannel, 3);
+    assert.equal(normalizeRouting({ queueTimeoutSec: '30' }).queueTimeoutSec, 30);
+});
+
+test('规格 id：自动补的 id 撞上已有 id 时递增后缀，不写重主键', () => {
+    // 第 3 条空 id 会被补成 t3，但第 1 条已经占用了 t3：必须继续往后找
+    const routing = normalizeRouting({
+        tiers: [
+            { id: 't3', label: 'a', context: 300000, output: 30000 },
+            { id: 'x', label: 'b', context: 1000000, output: 30000 },
+            { id: '', label: 'c', context: 1000000, output: 60000 }
+        ]
+    });
+    const ids = routing.tiers.map(tier => tier.id);
+    assert.equal(new Set(ids).size, ids.length, `id 必须互不相同：${ids.join(',')}`);
+    assert.equal(ids[2], 't4');
+});

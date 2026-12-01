@@ -24,14 +24,21 @@ export function slug(value) {
 
 /**
  * 账号 id 取唯一哈希前 8 位：modelscope-account-b675... → b6753708。
- * 没有 -account- 前缀时退化为整串的前 8 位。
+ * 自定义渠道的账号形如 custom-acct-<hash>（不带 -account-），单独认 -acct-；
+ * 两种 marker 都没有时取最后一个分隔段——整串做后缀会让同渠道所有号撞成同一个组 id
+ * （2026-12-01 实踩：custom-acct-xxx 全被折成前 8 位 custom-a，两个号挤进同一个单号组）。
  */
 export function accountSuffix(accountId) {
     const text = String(accountId ?? '');
-    const marker = '-account-';
-    const index = text.lastIndexOf(marker);
-    const hash = index >= 0 ? text.slice(index + marker.length) : text;
-    return slug(hash).slice(0, 8) || 'unknown';
+    for (const marker of ['-account-', '-acct-']) {
+        const index = text.lastIndexOf(marker);
+        if (index >= 0) {
+            return slug(text.slice(index + marker.length)).slice(0, 8) || 'unknown';
+        }
+    }
+    const segments = text.split(/[^0-9a-zA-Z]+/).filter(Boolean);
+    const tail = segments.length > 0 ? segments[segments.length - 1] : text;
+    return slug(tail).slice(0, 8) || 'unknown';
 }
 
 /**

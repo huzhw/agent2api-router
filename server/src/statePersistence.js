@@ -34,7 +34,7 @@ export const KINDS = {
     SWITCH_LOCK: 'slock'
 };
 
-/** 活跃号键的兜底 TTL：没有自然到期时刻，给个长窗防孤儿键；每次激活 / 换号都会重写刷新。 */
+/** 活跃号键的兜底 TTL：没有自然到期时刻，给个长窗防孤儿键。 */
 const ACTIVE_ACCOUNT_TTL_SEC = 7 * 24 * 3600;
 
 /**
@@ -54,6 +54,8 @@ export function buildKey(kind, parts) {
 
 /**
  * 解析恢复出来的键：[kind, ...parts（已解码）]。不认识的分类返回 null。
+ * 单个片段解码失败（手工塞进去的非法百分号编码）只丢那个片段——
+ * 抛错会让整个 SCAN 恢复中断，一枚坏键连累全部惩罚状态。
  */
 export function parseKey(key) {
     const segments = key.split(':');
@@ -62,7 +64,11 @@ export function parseKey(key) {
     if (!known || segments.length < 2) {
         return null;
     }
-    return { kind, parts: segments.slice(1).map(decodeURIComponent) };
+    try {
+        return { kind, parts: segments.slice(1).map(decodeURIComponent) };
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -81,6 +87,9 @@ export function createStatePersistence({ redis, logLine }) {
     let degraded = false;
     /** 写失败日志节流时刻：Redis 长时间不可用时别每条冷却都刷一行 */
     let lastWriteErrorLogAt = 0;
+    /** 活跃号续期周期：每小时把 act 键 TTL 顶回满窗，别让长期稳定的渠道掉键 */
+    const ACTIVE_ACCOUNT_REFRESH_MS = 60 * 60 * 1000;
+    let lastActiveRefreshAt = 0;
 
     if (enabled) {
         client = new Redis({
@@ -251,6 +260,31 @@ export function createStatePersistence({ redis, logLine }) {
         };
     }
 
+    /**
+     * 活跃号续期：把「内存里在场」的活跃号键重写一遍（SET 同值 + 满窗 TTL），节流到每小时一次。
+     * 渠道可能几周不换号，没有续期的话键 7 天后自然过期，重启就丢活跃号。
+     * 用 SET 而不是 EXPIRE：键被清过 / 当初没写进去也能顺手补上；
+     * 只续内存里认得的号，Redis 里的孤儿键（已不在本进程）不续，交给 TTL 自然清掉。
+     *
+     * @param {Array<{provider: string, accountId: string}>} entries 在场的活跃号
+     */
+    function refreshActiveAccounts(entries) {
+        if (!enabled || degraded || !client) {
+            return;
+        }
+        const now = Date.now();
+        if (now - lastActiveRefreshAt < ACTIVE_ACCOUNT_REFRESH_MS) {
+            return;
+        }
+        lastActiveRefreshAt = now;
+        for (const entry of entries ?? []) {
+            if (!entry?.provider || !entry?.accountId) {
+                continue;
+            }
+            writeThrough(buildKey(KINDS.ACTIVE_ACCOUNT, [entry.provider]), entry.accountId, ACTIVE_ACCOUNT_TTL_SEC);
+        }
+    }
+
     return {
         /** 各分类写穿入口（channelState 的钩子直接调） */
         saveAccountCooldown(provider, accountId, untilMs, now) {
@@ -277,6 +311,8 @@ export function createStatePersistence({ redis, logLine }) {
         saveSwitchLock(provider, untilMs, now) {
             writeThrough(buildKey(KINDS.SWITCH_LOCK, [provider]), untilMs, (untilMs - now) / 1000);
         },
+        /** 活跃号续期入口（registry 账号同步成功后调用）。 */
+        refreshActiveAccounts,
         restore,
         info
     };
