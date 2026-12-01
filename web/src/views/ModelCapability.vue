@@ -602,6 +602,12 @@ function clearMemberAlias(member) {
     }
 }
 
+/* ── 批量改分弹窗：全部家族行的自定义分集中改，落草稿、底部「保存」统一生效 ── */
+
+const scoreOpen = ref(false);
+/** 弹窗表格重挂载计数：还原 / 保存后配置整体换新，输入框清掉组件内部残留的旧显示值。 */
+const scoreRev = ref(0);
+
 /* ── 冗余清理弹窗 / 失效映射删条 ─────────────────────── */
 
 const cleanOpen = ref(false);
@@ -624,11 +630,13 @@ function confirmCleanup() {
 /** 还原：配置回到上次装载值。 */
 function resetAll() {
     reset();
+    scoreRev.value += 1;
 }
 
 /** 保存：成功后配置装载值刷新，归类草稿随 routing 生效。 */
 async function saveAll() {
     await save();
+    scoreRev.value += 1;
 }
 
 onMounted(() => {
@@ -666,6 +674,7 @@ onMounted(() => {
                     >
                         清理冗余<template v-if="redundantEntries.length > 0 || orphanScores.length > 0">（{{ redundantEntries.length + orphanScores.length }}）</template>
                     </button>
+                    <button class="btn small" title="全部模型家族的自定义分集中到一个弹窗里改（落草稿，底部「保存」生效）" @click="scoreOpen = true">批量改分</button>
                     <button class="btn small" :disabled="loadingPlan" @click="pullPlan">刷新</button>
                 </div>
             </div>
@@ -716,25 +725,17 @@ onMounted(() => {
                             </span>
                             <span class="cap-score-cell">
                                 <span class="cap-score-label">自定义分</span>
-                                <span class="score-wrap">
-                                    <n-input-number
-                                        :value="row.custom"
-                                        size="small"
-                                        :min="0"
-                                        :max="100"
-                                        :show-button="false"
-                                        clearable
-                                        placeholder="留空用权威"
-                                        class="score-input"
-                                        @update:value="value => setScore(row, value)"
-                                    />
-                                    <button
-                                        v-if="row.custom !== undefined && row.custom !== null"
-                                        class="score-del"
-                                        :title="scoreDelTitle(row)"
-                                        @click="delScore(row)"
-                                    >×</button>
-                                </span>
+                                <!-- 打分收进「批量改分」弹窗：卡头只留只读徽标，点击打开弹窗改 -->
+                                <button
+                                    class="score-open"
+                                    :title="row.custom !== undefined
+                                        ? `自定义分 ${row.custom}，点击去弹窗改 / 删`
+                                        : '没配自定义分，按权威参考算；点击去弹窗配一个'"
+                                    @click="scoreOpen = true"
+                                >
+                                    <span v-if="row.custom !== undefined" class="score-badge">{{ row.custom }}</span>
+                                    <span v-else class="muted-text">未设置</span>
+                                </button>
                             </span>
                             <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型排序」页">
                                 <span class="cap-score-label">生效分</span>
@@ -879,6 +880,73 @@ onMounted(() => {
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
                 <span class="footer-note">跨渠道排序：渠道顺位 → 实测分 → 官方直转 → 换号档 → 进行中 · 渠道顺位按能力档位排（小能力模型所在渠道先试）</span>
+            </div>
+
+            <!-- 批量改分弹窗：全部家族行的自定义分集中改，改动落草稿、底部「保存」统一生效 -->
+            <div v-if="scoreOpen" class="acct-modal-mask" @click.self="scoreOpen = false">
+                <div class="acct-modal cap-score-modal" role="dialog" aria-label="批量改分">
+                    <div class="acct-modal-head">
+                        <div>
+                            <div class="acct-modal-title">批量改分</div>
+                            <div class="acct-modal-sub">一次改多个模型家族的自定义分 · 留空 = 用权威参考分 · 只动草稿，底部「保存」才生效</div>
+                        </div>
+                        <button class="btn small" @click="scoreOpen = false">关闭</button>
+                    </div>
+                    <div v-if="filteredRows.length === 0" class="empty acct-empty">没有可改的模型家族</div>
+                    <table v-else :key="scoreRev" class="plan-table cap-score-table">
+                        <thead>
+                            <tr>
+                                <th>模型家族</th>
+                                <th>权威参考</th>
+                                <th>自定义分</th>
+                                <th>生效分</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in filteredRows" :key="row.key">
+                                <td>
+                                    <span class="add-model-name" :title="row.key">{{ row.independent ? row.key : (row.version || row.key) }}</span>
+                                    <span class="account-sub">{{ row.key }}</span>
+                                </td>
+                                <td>
+                                    <span :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
+                                </td>
+                                <td>
+                                    <span class="score-wrap">
+                                        <n-input-number
+                                            :value="row.custom"
+                                            size="small"
+                                            :min="0"
+                                            :max="100"
+                                            :show-button="false"
+                                            clearable
+                                            placeholder="留空用权威"
+                                            class="score-input"
+                                            @update:value="value => setScore(row, value)"
+                                        />
+                                    </span>
+                                </td>
+                                <td>
+                                    <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
+                                    <span v-else class="muted-text">其他组</span>
+                                </td>
+                                <td>
+                                    <button
+                                        v-if="row.custom !== undefined && row.custom !== null"
+                                        class="score-del"
+                                        :title="scoreDelTitle(row)"
+                                        @click="delScore(row)"
+                                    >×</button>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <div class="cap-clean-foot">
+                        <button class="btn small primary" @click="scoreOpen = false">完成</button>
+                    </div>
+                </div>
             </div>
 
             <!-- 冗余清理弹窗：删前过目，确认才动草稿 -->

@@ -2885,6 +2885,57 @@ tr:last-child td {
     width: min(720px, 92vw);
 }
 
+/* 批量改分弹窗：五列表格（家族 / 权威参考 / 输入框 / 生效分 / 删除），比清理弹窗略宽 */
+.cap-score-modal {
+    width: min(860px, 94vw);
+}
+
+.cap-score-table {
+    margin-top: 10px;
+}
+
+.cap-score-table th:nth-child(1),
+.cap-score-table td:nth-child(1) {
+    width: 34%;
+}
+
+.cap-score-table th:nth-child(2),
+.cap-score-table td:nth-child(2) {
+    width: 20%;
+    text-align: right;
+}
+
+.cap-score-table th:nth-child(3),
+.cap-score-table td:nth-child(3) {
+    width: 22%;
+}
+
+.cap-score-table th:nth-child(4),
+.cap-score-table td:nth-child(4) {
+    width: 14%;
+    text-align: right;
+}
+
+.cap-score-table th:nth-child(5),
+.cap-score-table td:nth-child(5) {
+    width: 10%;
+    text-align: right;
+}
+
+/* 卡头自定义分只读徽标：无框可点，悬停亮底提示去弹窗改 */
+button.score-open {
+    border: none;
+    background: transparent;
+    padding: 2px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    line-height: 1.4;
+}
+
+button.score-open:hover {
+    background: #eef2ff;
+}
+
 .cap-clean-section {
     margin: 10px 0 4px;
     color: #475569;
