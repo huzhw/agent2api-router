@@ -4,12 +4,14 @@
  * 规则（架构师定的）：
  * - 渠道并发上限（默认 2），同渠道同时只用一个账号；
  * - 换号有互斥锁，换号完成后锁再保持 switchLockSec 秒；
- * - 换号优先去别的渠道，本渠道换号只在在飞清零时做（等清零最多 20s 的语义）；
+ * - 换号优先去别的渠道，本渠道换号只在在飞清零时做；
  * - 账号冷却（429/额度）与渠道短退避（5xx）分开记。
  *
  * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除
  * 五类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
  */
+import { DEFAULTS } from './config.js';
+
 export function createChannelState(config, persistence = null) {
     const routing = config.routing ?? {};
     const channels = new Map();
@@ -27,6 +29,15 @@ export function createChannelState(config, persistence = null) {
     /** 特性限制表的键（渠道 + 账号）。 */
     function featureBlockKey(provider, accountId) {
         return `${provider}\u0000${accountId}`;
+    }
+
+    /**
+     * 换号锁时长（毫秒）：每次用现读 —— 配置保存立即生效，不能在工厂函数里读死。
+     * 兜底与 config.js 的 DEFAULTS 同源，别在这里另写一个魔法数（原来写死 20，与默认 180 差 9 倍）。
+     */
+    function switchLockMs() {
+        const seconds = Number(routing.switchLockSec);
+        return (Number.isFinite(seconds) ? seconds : DEFAULTS.routing.switchLockSec) * 1000;
     }
 
     /** 模型排除表的键（渠道 + 模型）。 */
@@ -240,7 +251,7 @@ export function createChannelState(config, persistence = null) {
         const state = stateOf(provider);
         state.activeAccountId = accountId;
         state.lastSwitchAt = now;
-        state.switchLockUntil = now + (routing.switchLockSec ?? 20) * 1000;
+        state.switchLockUntil = now + switchLockMs();
         // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后渠道不回放「首次激活」
         persistence?.saveActiveAccount(provider, accountId);
         persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
@@ -268,7 +279,7 @@ export function createChannelState(config, persistence = null) {
         state.activeAccountId = accountId;
         state.lastSwitchAt = now;
         state.switching = false;
-        state.switchLockUntil = now + (routing.switchLockSec ?? 20) * 1000;
+        state.switchLockUntil = now + switchLockMs();
         // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后换号结果不丢
         persistence?.saveActiveAccount(provider, accountId);
         persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
