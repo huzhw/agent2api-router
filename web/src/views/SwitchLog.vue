@@ -221,6 +221,22 @@ function officialText(value) {
     return value === 1 ? '官方' : '—';
 }
 
+/** 模型能力：上下文窗口 / 最大输出一屏显示，如「338K / 64K」；旧快照没记这两项就整格显示 —。 */
+function capsText(item) {
+    if (item.contextWindow === null || item.contextWindow === undefined) {
+        return '—';
+    }
+    return `${fmtTokens(item.contextWindow)} / ${fmtTokens(item.maxOutputTokens)}`;
+}
+
+/** 模型能力悬停：精确 token 数，事后能核对快照。 */
+function capsTitle(item) {
+    if (item.contextWindow === null || item.contextWindow === undefined) {
+        return '旧快照没有模型能力字段（升级前记的）';
+    }
+    return `上下文窗口 ${fmtInt(item.contextWindow)} · 最大输出 ${fmtInt(item.maxOutputTokens)}`;
+}
+
 /**
  * 按原因分组：把同原因的渠道 / 条目并成一行，默认只露前几个名字。
  * labelOf 决定每个条目在预览里怎么称呼（渠道名 / 渠道+模型）。
@@ -470,6 +486,7 @@ onBeforeUnmount(() => {
                                     <col class="sw-c-rank" />
                                     <col class="sw-c-sub-provider" />
                                     <col class="sw-c-sub-model" />
+                                    <col class="sw-c-sub-caps" />
                                     <col class="sw-c-sub-group" />
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
@@ -484,6 +501,7 @@ onBeforeUnmount(() => {
                                         <th>名次</th>
                                         <th>渠道</th>
                                         <th>模型</th>
+                                        <th title="该模型的能力上限：上下文窗口 / 最大输出（tokens）；旧快照没记显示 —">模型能力</th>
                                         <th title="代表条目按归类映射 / 内置猜法归属的家族键（模型能力页同一口径）；旧快照没记显示 —">归类</th>
                                         <th title="该代表条目的生效能力分（模型基础分，中转站渠道减 5 分）">能力分</th>
                                         <th title="调度排序第二键：实测健康分（成功率与首字延迟），高的优先；样本不足按中性分">实测分</th>
@@ -499,6 +517,7 @@ onBeforeUnmount(() => {
                                         <td class="num">{{ rank + 1 }}</td>
                                         <td>{{ providerLabel(item.provider) }}</td>
                                         <td class="plan-clip">{{ item.model }}</td>
+                                        <td class="num sw-caps-cell" :title="capsTitle(item)">{{ capsText(item) }}</td>
                                         <td class="sw-group-cell">{{ item.groupKey ?? '—' }}</td>
                                         <td class="num">{{ item.capScore ?? '—' }}</td>
                                         <td class="num">{{ item.observed ?? '—' }}</td>

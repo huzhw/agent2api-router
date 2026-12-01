@@ -481,6 +481,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     provider: item.provider,
                     model: item.entry.model,
                     accounts: item.entry.accounts.length,
+                    // 模型能力（候选表展示用）：上下文窗口 / 最大输出，快照时一并记下，事后不用再查注册表
+                    contextWindow: Number(item.entry.capabilities?.maxInputTokens) || null,
+                    maxOutputTokens: Number(item.entry.capabilities?.maxOutputTokens) || null,
                     capScore: item.capScore,
                     groupKey: item.groupKey ?? null,
                     observed: Math.round(item.observed * 10) / 10,

@@ -4026,16 +4026,34 @@ tr:last-child td {
 }
 
 .sw-log-sub col.sw-c-sub-provider {
-    width: 170px;
+    width: 150px;
 }
 
 .sw-log-sub col.sw-c-sub-model {
-    width: 210px;
+    width: 186px;
 }
 
-/* 决策候选表新增的「归类」列：家族键（ds-v41f-1017 这类），窄一点够放 */
+/* 决策候选表「模型能力」列：上下文窗口 / 最大输出（338K / 64K），单行够放 */
+.sw-log-sub col.sw-c-sub-caps {
+    width: 96px;
+}
+
+/*
+ * 模型能力单元格：单行截断。
+ * 不用 .plan-clip——那个类带 display:block，td 就不再是表格单元格，
+ * 相邻两个这样的单元格会被浏览器合并成一个匿名单元格。
+ */
+.sw-log-sub td.sw-caps-cell {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10.5px;
+    color: #475569;
+}
+
+/* 决策候选表「归类」列：家族键（ds-v41f-1017 这类），窄一点够放 */
 .sw-log-sub col.sw-c-sub-group {
-    width: 130px;
+    width: 112px;
 }
 
 /*
@@ -4053,15 +4071,15 @@ tr:last-child td {
 
 /*
  * 数字列收窄：6 列 × 84px 太占宽，内容最长是「渠道顺位」这类 4 字表头与
- * 「活跃号直连」4 个汉字（约 44px），66px 够放；配合上面两列收窄，
- * 总宽压回弹窗内宽（约 1044px）以内，不再出横向滚动条。
+ * 「活跃号直连」4 个汉字（约 44px），66px 够放；配合上面几列收窄，
+ * 加 96px 的「模型能力」列后总宽约 1042px，仍在弹窗内宽（约 1044px）以内，不出横向滚动条。
  */
 .sw-log-sub col.sw-c-num {
     width: 66px;
 }
 
 .sw-log-sub col.sw-c-pick {
-    width: 52px;
+    width: 50px;
 }
 
 /* 最终选中的那一行：淡蓝底，扫一眼就知道排第一的是谁 */
