@@ -903,33 +903,109 @@ tr:last-child td {
     min-width: 0;
 }
 
-/* ── 模型能力配置页：家族行 + 权威参考 / 自定义 / 生效分 ── */
-.capability-table {
-    min-width: 900px;
+/* ── 模型能力配置页：家族卡片版式（照模型目录页的染色卡） ── */
+/* 卡头：家族名 + 分数编辑（权威参考 / 自定义 / 生效）一横排 */
+.cap-family-card .channel-section-head {
+    align-items: center;
+    padding: 10px 14px 8px;
 }
 
-.capability-table col.c-model {
-    width: auto;
+.cap-family-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
 }
 
-.capability-table col.c-vendor {
-    width: 110px;
+.cap-family-title .channel-name {
+    font-size: 13.5px;
 }
 
-.capability-table col.c-bench {
-    width: 220px;
+.cap-family-sub {
+    margin-top: 2px;
 }
 
-.capability-table col.c-custom {
-    width: 170px;
+/* 分数三联：标签在上、值在下，右对齐一横排；悬停各有说明 */
+.cap-family-scores {
+    display: flex;
+    align-items: stretch;
+    gap: 18px;
+    flex: none;
 }
 
-.capability-table col.c-effective {
-    width: 110px;
+.cap-score-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 3px;
+    min-width: 90px;
+}
+
+.cap-score-label {
+    font-size: 10px;
+    color: #94a3b8;
+    letter-spacing: 0.03em;
+}
+
+.cap-score-cell .meta-main {
+    font-size: 12px;
+}
+
+.cap-score-cell .score-badge {
+    min-width: 44px;
+}
+
+/* 卡体成员表：白底内衬与染色卡头分层 */
+.cap-family-card .cap-members {
+    margin: 0 12px 10px;
+    border: 1px solid hsl(var(--ch-h), 40%, 90%);
+    border-radius: 10px;
+    background: #fff;
+}
+
+/* 无可用成员的家族卡整卡压灰（成员停用 / 已死，调度跳过） */
+.cap-family-idle .channel-name,
+.cap-family-idle .cap-family-sub {
+    color: #9aa3b5;
 }
 
 .score-input {
     width: 130px;
+}
+
+/* 自定义分 + 删除按钮一行摆：输入框缩到 120，右边留 × 的位 */
+.score-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.score-wrap .score-input {
+    width: 120px;
+}
+
+/* 幽灵删除按钮：无框浅灰 ×，悬停才亮红底；不抢输入框的视觉 */
+.score-del {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.score-del:hover {
+    background: #fee2e2;
+    color: #dc2626;
 }
 
 /* 生效分徽标：能力层的最终依据，一眼扫出谁在前面 */
@@ -2611,38 +2687,37 @@ tr:last-child td {
     background: #fffbeb;
 }
 
-/* 模型能力页：家族行展开成员 + 归类徽标 / 编辑条（cap- 前缀防撞名） */
-.cap-toggle {
-    width: 18px;
-    height: 18px;
-    border: 0;
-    background: none;
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 10px;
-    line-height: 1;
-    padding: 0;
-    flex: none;
-}
-
-.cap-toggle:hover {
-    color: var(--text);
-}
-
-.cap-members-row > td {
-    background: #fafbff;
-    padding: 0 12px 10px;
-}
-
 .cap-members {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: #fff;
     padding: 8px 10px;
+}
+
+/* 成员表图例：三种来源一眼对号，悬停徽标看判定依据 */
+.cap-members-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 2px 8px 8px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.cap-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.cap-legend-note {
+    margin-left: auto;
+    color: #94a3b8;
 }
 
 .cap-members-table {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
     font-size: 11.5px;
 }
@@ -2671,19 +2746,23 @@ tr:last-child td {
 }
 
 .cap-members-table .cap-col-provider {
-    width: 210px;
+    width: 200px;
+}
+
+.cap-members-table .cap-col-model {
+    width: auto;
 }
 
 .cap-members-table .cap-col-row {
-    width: 240px;
+    width: 200px;
 }
 
 .cap-members-table .cap-col-source {
-    width: 70px;
+    width: 76px;
 }
 
 .cap-members-table .cap-col-ops {
-    width: 96px;
+    width: 190px;
 }
 
 .cap-provider-cell {
@@ -2700,6 +2779,7 @@ tr:last-child td {
 
 .cap-member-ops {
     white-space: nowrap;
+    text-align: right;
 }
 
 .cap-member-ops .btn + .btn {
@@ -2713,6 +2793,7 @@ tr:last-child td {
     font-size: 10px;
     font-weight: 600;
     line-height: 1.6;
+    cursor: help;
 }
 
 .cap-badge-exact {
@@ -2823,10 +2904,12 @@ tr:last-child td {
     padding-top: 10px;
 }
 
-/* 归类徽标：由映射生成的行 */
+/* 归类徽标：由映射生成的行（实心一点，别灰趴趴看不见） */
 .alias-badge {
     background: #eef2ff;
     color: #4338ca;
+    border: 1px solid #c7d2fe;
+    font-weight: 600;
 }
 
 .add-model-name {

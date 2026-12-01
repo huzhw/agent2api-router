@@ -16,7 +16,7 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 冗余条 = 删掉也不改变任何成员归属的映射，标灰、右上「清理冗余」弹窗确认后清；
  * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形；
  * 死成员（目录无此模型 / 已停用）行内直接「删」——直写网关池组并重读计划；活成员不动（增删走「模型档位」页）。
- * 归类映射（modelAliases）= 架构师断言，优先于内置猜法；
+ * 归类映射（modelAliases）= 架构师断言，优先于知识库默认识别；
  * 双轨：权威参考分 = 知识库采集的官方基准分（只读，采不到如实显示「无」）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。生效分 = 自定义 ?? 权威 ?? 无；
  * 没生效分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
@@ -264,6 +264,21 @@ function setScore(row, value) {
     }
 }
 
+/** 「×」悬停文案：写清删掉后这一行按什么算，别让人猜。 */
+function scoreDelTitle(row) {
+    if (row.reference) {
+        return `删掉自定义分 ${row.custom}，这一行回到权威参考分 ${row.reference}`;
+    }
+    return '删掉自定义分后没有生效分，调度按最小够用兜底（进「其他」组）';
+}
+
+/** 删一条自定义分（草稿层删键；未保存可「还原」撤销）。 */
+function delScore(row) {
+    if (routing.value.modelCapability && typeof routing.value.modelCapability === 'object') {
+        delete routing.value.modelCapability[row.key];
+    }
+}
+
 /** 权威参考分文案：有分带基准名，没分如实写无。 */
 function referenceText(row) {
     if (!row.reference) {
@@ -291,7 +306,32 @@ function rowMembersTitle(row) {
     return row.members.map(m => `${m.provider} / ${m.model}`).join('\n');
 }
 
-/** 成员来源徽标文案。 */
+/**
+ * 家族卡底色色相：行键哈希摊到色环上，同一家族恒定一色（照渠道卡的 hsl 机制）。
+ * 避开黄绿 / 青绿等与状态徽标撞色的区间（150–200），落在蓝紫粉橙这些暖冷中性档。
+ */
+function rowCardTint(row) {
+    let hash = 0;
+    const text = String(row.key ?? '');
+    for (let index = 0; index < text.length; index += 1) {
+        hash = (hash * 31 + text.charCodeAt(index)) % 360;
+    }
+    const hue = hash < 150 || hash > 200 ? hash : hash + 210;
+    return { '--ch-h': String(Math.round(hue)) };
+}
+
+/** 家族卡头「已配 / 默认」徽标的悬停：整行级来源一句话讲清。 */
+function rowSourceTitle(row) {
+    if (row.explicitCount > 0) {
+        return `已配：架构师给这一行配了 ${row.explicitCount} 条归类映射（展开成员表逐条可见），映射优先于知识库默认识别`;
+    }
+    return '默认：这一行没有架构师配置的归类映射，成员按知识库识别 / 归一化模型 id 归到这行；点「改归属」可配';
+}
+
+/**
+ * 成员来源徽标文案：「已配 / 通配」是架构师配的归类映射，「默认」是没配映射时的知识库识别。
+ * 旧词「内置」看不懂，改成「默认」——知识库按归一化模型 id 认出的官方名，就是没配时的默认归属。
+ */
 function memberSourceText(info) {
     if (info.source === 'exact') {
         return '已配';
@@ -299,7 +339,25 @@ function memberSourceText(info) {
     if (info.source === 'wild') {
         return '通配';
     }
-    return '内置';
+    return '默认';
+}
+
+/**
+ * 成员来源徽标悬停：讲清这个来源是怎么判出来的，判定依据写进卡片而不是靠猜。
+ * 已配 = 架构师给这个渠道 × 模型配了归类映射；通配 = 只配了 *|模型 通配条；
+ * 默认 = 没配映射，按知识库条目（识别出官方名 XX）或归一化模型 id 独立成行。
+ */
+function memberSourceTitle(info) {
+    if (info.source === 'exact') {
+        return `已配：架构师给「${info.provider} × ${info.model}」单独配了归类映射 → 归到 ${info.rowKey} 行`;
+    }
+    if (info.source === 'wild') {
+        return `通配：架构师配了 *|${normalizeModelId(info.model)} 一条管所有渠道（此渠道没配精确条，吃这条通配）→ 归到 ${info.rowKey} 行`;
+    }
+    if (info.meta) {
+        return `默认：没配归类映射，知识库按归一化模型 id 识别为「${info.meta.version}」（条目键 ${info.meta.key}）→ 归到 ${info.rowKey} 行；配一条归类映射可覆盖`;
+    }
+    return `默认：没配归类映射，知识库也没收录这个 id，按归一化模型 id「${info.rowKey}」独立成行（无权威分）；配一条归类映射可并进其他行`;
 }
 
 /** 成员来源徽标样式。 */
@@ -313,12 +371,12 @@ function memberSourceClass(info) {
     return 'cap-badge-builtin';
 }
 
-/** 「清」按钮悬停文案：精确条与通配条删掉后的效果不同。 */
+/** 「取消归类」按钮悬停文案：精确条与通配条删掉后的效果不同。 */
 function clearTitle(info) {
     if (info.source === 'exact') {
-        return '删掉这条映射，该渠道该模型回到内置猜法（未保存可还原）';
+        return '删掉这条归类映射，该渠道该模型回到默认（知识库识别或独立成行）；未保存可「还原」撤销';
     }
-    return '删掉通配条，该模型所有未精确配的渠道回到内置猜法（未保存可还原）';
+    return '删掉这条通配映射，该模型所有没配精确条的渠道回到默认；未保存可「还原」撤销';
 }
 
 /** 成员状态文案：死成员（已停用 / 目录无此模型）行内可「删」。 */
@@ -436,7 +494,7 @@ const stats = computed(() => {
         ? '全部在生效（展开家族行逐条可见）'
         : `冗余 ${redundantEntries.value.length} · 失效 ${orphanEntries.value.length} · 右上「清理冗余」`;
     return [
-        { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 内置条目归组' },
+        { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库默认识别归组' },
         { label: '有生效分', value: scoredCount.value, hint: '自定义或权威参考' },
         { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' },
         { label: '归类映射', value: Object.keys(aliasMap.value).length, hint: aliasHint }
@@ -456,18 +514,9 @@ async function pullPlan() {
     }
 }
 
-/* ── 家族行展开：成员逐条归类 ─────────────────────────── */
-
-/** 展开状态：行键 → 是否展开（草稿变化不重置，方便连续改）。 */
-const openRows = ref({});
-
-function toggleRow(key) {
-    openRows.value[key] = !openRows.value[key];
-}
-
 /* ── 就地改归属：一次只编辑一个成员 ───────────────────── */
 
-const editing = ref(null);   // { member }：正在改的成员详情（展开区里那条）
+const editing = ref(null);   // { member }：正在改的成员详情（成员表里那条）
 const editTarget = ref('');
 const editAll = ref(false);
 
@@ -634,156 +683,157 @@ onMounted(() => {
 
             <div v-if="filteredRows.length === 0" class="empty acct-empty">还没有读到模型池，点右上角「刷新」试试</div>
 
+            <!-- 家族卡片版式（照模型目录页）：一个模型家族一张染色卡，成员常显，不搞展开箭头 -->
             <div v-else class="acct-scroll">
-                <table class="models-table capability-table">
-                    <colgroup>
-                        <col class="c-model" />
-                        <col class="c-vendor" />
-                        <col class="c-bench" />
-                        <col class="c-custom" />
-                        <col class="c-effective" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>模型</th>
-                            <th>厂牌</th>
-                            <th title="内置收集的官方基准分（只读）。各家口径不同，跨模型比分数仅供参考">权威参考分</th>
-                            <th title="0–100，留空 = 用权威参考分；清空 = 回到权威参考分或「其他」组">自定义分</th>
-                            <th title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型排序」页。跨渠道选路先看渠道顺位（能力档位，小能力模型所在渠道先试），同档再按实测分 → 官方直转 → 换号档排">生效分</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <template v-for="row in filteredRows" :key="row.key">
-                            <tr :class="{ 'row-disabled': row.usableCount === 0 }">
-                                <td>
-                                    <div class="model-cell">
-                                        <span class="plan-model-line">
-                                            <button
-                                                type="button"
-                                                class="cap-toggle"
-                                                :title="openRows[row.key] ? '收起成员' : '展开成员，逐条归类'"
-                                                @click="toggleRow(row.key)"
-                                            >{{ openRows[row.key] ? '▾' : '▸' }}</button>
-                                            <span class="account-name model-name" :title="row.sample">{{ row.independent ? row.key : (row.version ? row.version : row.key) }}</span>
-                                            <span v-if="row.explicitCount > 0" class="state-badge alias-badge" title="这一行有架构师配置的归类映射（展开成员可逐条改）">归类</span>
-                                        </span>
-                                        <span class="account-sub model-id" :title="rowMembersTitle(row)">
-                                            {{ row.key }} · 成员 {{ row.members.length }} · 可用 {{ row.usableCount }}<template v-if="row.explicitCount > 0"> · 已配 {{ row.explicitCount }}</template><template v-if="row.redundantCount > 0"> · 冗余 {{ row.redundantCount }}</template>
-                                        </span>
-                                    </div>
-                                </td>
-                                <td>{{ row.vendor ? row.vendor : '—' }}</td>
-                                <td class="meta-cell" :title="referenceTitle(row)">
-                                    <span class="meta-main" :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
-                                </td>
-                                <td>
+                <section
+                    v-for="row in filteredRows"
+                    :key="row.key"
+                    class="channel-section channel-tinted cap-family-card"
+                    :class="{ 'cap-family-idle': row.usableCount === 0 }"
+                    :style="rowCardTint(row)"
+                >
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <div class="cap-family-title">
+                                <span class="channel-name">{{ row.independent ? row.key : (row.version ? row.version : row.key) }}</span>
+                                <span v-if="row.explicitCount > 0" class="state-badge alias-badge" title="这一行有架构师配置的归类映射（下方成员表可逐条改）">归类</span>
+                                <span
+                                    class="cap-badge"
+                                    :class="memberSourceClass({ source: row.explicitCount > 0 ? 'exact' : 'built-in' })"
+                                    :title="rowSourceTitle(row)"
+                                >{{ row.explicitCount > 0 ? '已配' : '默认' }}</span>
+                                <span v-if="row.usableCount === 0" class="state-badge" title="这一行没有可用成员：成员都停用 / 死了，调度跳过">无可用成员</span>
+                            </div>
+                            <div class="channel-id cap-family-sub" :title="rowMembersTitle(row)">
+                                {{ row.key }} · 成员 {{ row.members.length }} · 可用 {{ row.usableCount }}<template v-if="row.explicitCount > 0"> · 已配 {{ row.explicitCount }}</template><template v-if="row.redundantCount > 0"> · 冗余 {{ row.redundantCount }}</template>
+                                <template v-if="row.vendor"> · 厂牌 {{ row.vendor }}</template>
+                            </div>
+                        </div>
+                        <div class="channel-counts cap-family-scores">
+                            <span class="cap-score-cell" :title="referenceTitle(row)">
+                                <span class="cap-score-label">权威参考</span>
+                                <span class="meta-main" :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
+                            </span>
+                            <span class="cap-score-cell">
+                                <span class="cap-score-label">自定义分</span>
+                                <span class="score-wrap">
                                     <n-input-number
                                         :value="row.custom"
                                         size="small"
                                         :min="0"
                                         :max="100"
+                                        :show-button="false"
                                         clearable
                                         placeholder="留空用权威"
                                         class="score-input"
                                         @update:value="value => setScore(row, value)"
                                     />
-                                </td>
-                                <td>
-                                    <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
-                                    <span v-else class="muted-text">其他组</span>
-                                </td>
-                            </tr>
-                            <tr v-if="openRows[row.key]" class="cap-members-row">
-                                <td colspan="5">
-                                    <div class="cap-members">
-                                        <table class="cap-members-table">
-                                            <colgroup>
-                                                <col class="cap-col-provider" />
-                                                <col class="cap-col-model" />
-                                                <col class="cap-col-row" />
-                                                <col class="cap-col-source" />
-                                                <col class="cap-col-ops" />
-                                            </colgroup>
-                                            <thead>
-                                                <tr>
-                                                    <th>渠道</th>
-                                                    <th>模型</th>
-                                                    <th>归属行</th>
-                                                    <th>来源</th>
-                                                    <th>操作</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                <tr v-for="(m, mi) in row.members" :key="mi" :class="{ 'cap-member-dim': m.redundant }">
-                                                    <td>
-                                                        <span class="cap-provider-cell">
-                                                            <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider)" :size="16" :radius="4" />
-                                                            <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider) }}</span>
-                                                        </span>
-                                                        <span class="account-sub">{{ m.provider }}</span>
-                                                    </td>
-                                                    <td>
-                                                        <span class="add-model-name" :title="m.model">{{ m.model }}</span>
-                                                        <span v-if="m.state !== 'ok'" class="account-sub">{{ memberStateText(m) }}</span>
-                                                    </td>
-                                                    <td>
-                                                        <span class="plan-tier">{{ m.rowKey }}</span>
-                                                        <span v-if="m.redundant" class="cap-redundant-note">与不配一致 · 删了不变</span>
-                                                    </td>
-                                                    <td>
-                                                        <span class="cap-badge" :class="memberSourceClass(m)">{{ memberSourceText(m) }}</span>
-                                                    </td>
-                                                    <td class="cap-member-ops">
-                                                        <button class="btn small" title="改这条的归属行（草稿，底部「保存」生效）" @click="startEdit(m)">改</button>
-                                                        <button
-                                                            v-if="m.source !== 'built-in'"
-                                                            class="btn small"
-                                                            :title="clearTitle(m)"
-                                                            @click="clearMemberAlias(m)"
-                                                        >清</button>
-                                                        <button
-                                                            v-if="m.state !== 'ok'"
-                                                            class="btn small"
-                                                            :disabled="removing === memberKey(m)"
-                                                            title="从网关池组里删掉这个死成员（目录无此模型 / 已停用）：直写网关，不走本页草稿保存"
-                                                            @click="removeMember(m)"
-                                                        >{{ removing === memberKey(m) ? '删中…' : '删' }}</button>
-                                                    </td>
-                                                </tr>
-                                            </tbody>
-                                        </table>
+                                    <button
+                                        v-if="row.custom !== undefined && row.custom !== null"
+                                        class="score-del"
+                                        :title="scoreDelTitle(row)"
+                                        @click="delScore(row)"
+                                    >×</button>
+                                </span>
+                            </span>
+                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型排序」页">
+                                <span class="cap-score-label">生效分</span>
+                                <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
+                                <span v-else class="muted-text">其他组</span>
+                            </span>
+                        </div>
+                    </div>
+                    <div class="cap-members">
+                        <div class="cap-members-legend">
+                            <span class="cap-legend-item"><span class="cap-badge cap-badge-exact">已配</span>单独配过映射</span>
+                            <span class="cap-legend-item"><span class="cap-badge cap-badge-wild">通配</span>吃 *|模型 通配条</span>
+                            <span class="cap-legend-item"><span class="cap-badge cap-badge-builtin">默认</span>没配映射，按知识库识别 / 归一化 id</span>
+                            <span class="cap-legend-note">悬停徽标看这条为什么归到这行；改动是草稿，底部「保存」生效</span>
+                        </div>
+                        <table class="cap-members-table">
+                            <colgroup>
+                                <col class="cap-col-provider" />
+                                <col class="cap-col-model" />
+                                <col class="cap-col-row" />
+                                <col class="cap-col-source" />
+                                <col class="cap-col-ops" />
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>渠道</th>
+                                    <th>模型</th>
+                                    <th title="这一条最终归到哪一行：已配 / 通配的按架构师映射，默认的按知识库识别或归一化模型 id 独立成行">归属行（按什么归的）</th>
+                                    <th title="已配 = 单独配了映射；通配 = 吃 *|模型 通配条；默认 = 没配映射">来源</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(m, mi) in row.members" :key="mi" :class="{ 'cap-member-dim': m.redundant }">
+                                    <td>
+                                        <span class="cap-provider-cell">
+                                            <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider)" :size="16" :radius="4" />
+                                            <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider) }}</span>
+                                        </span>
+                                        <span class="account-sub">{{ m.provider }}</span>
+                                    </td>
+                                    <td>
+                                        <span class="add-model-name" :title="m.model">{{ m.model }}</span>
+                                        <span v-if="m.state !== 'ok'" class="account-sub">{{ memberStateText(m) }}</span>
+                                    </td>
+                                    <td>
+                                        <span class="plan-tier">{{ m.rowKey }}</span>
+                                        <span v-if="m.redundant" class="cap-redundant-note">与不配一致 · 删了不变</span>
+                                    </td>
+                                    <td>
+                                        <span class="cap-badge" :class="memberSourceClass(m)" :title="memberSourceTitle(m)">{{ memberSourceText(m) }}</span>
+                                    </td>
+                                    <td class="cap-member-ops">
+                                        <button class="btn small" title="改这条的归属行（草稿，底部「保存」生效）" @click="startEdit(m)">改归属</button>
+                                        <button
+                                            v-if="m.source !== 'built-in'"
+                                            class="btn small"
+                                            :title="clearTitle(m)"
+                                            @click="clearMemberAlias(m)"
+                                        >取消归类</button>
+                                        <button
+                                            v-if="m.state !== 'ok'"
+                                            class="btn small"
+                                            :disabled="removing === memberKey(m)"
+                                            title="从网关池组里删掉这个死成员（目录无此模型 / 已停用）：直写网关，不走本页草稿保存"
+                                            @click="removeMember(m)"
+                                        >{{ removing === memberKey(m) ? '移出中…' : '移出池' }}</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
 
-                                        <!-- 就地改归属编辑条：勾「应用到全部渠道」写成通配条 -->
-                                        <div v-if="editing && editing.member.rowKey === row.key" class="cap-member-editor">
-                                            <span class="cap-editor-label">改归属</span>
-                                            <span class="cap-editor-member" :title="editing.member.provider + ' / ' + editing.member.model">
-                                                {{ providerLabel(editing.member.provider) }} / {{ editing.member.model }}
-                                            </span>
-                                            <span class="muted-text">→</span>
-                                            <n-select
-                                                v-model:value="editTarget"
-                                                size="small"
-                                                filterable
-                                                tag
-                                                clearable
-                                                placeholder="现有行键 / 输入独立 id"
-                                                :options="rowKeyOptions"
-                                                class="cap-editor-select"
-                                            />
-                                            <label class="cap-editor-all" title="写成通配条 *|模型：一条管所有渠道（精确条优先于通配条）">
-                                                <n-checkbox v-model:checked="editAll" size="small" />
-                                                <span>应用到全部渠道</span>
-                                            </label>
-                                            <button class="btn small primary" :disabled="!editTarget" @click="commitEdit">保存改动</button>
-                                            <button class="btn small" @click="closeEdit">取消</button>
-                                            <span v-if="editAll" class="account-sub cap-editor-hint">{{ editAllHint }}</span>
-                                        </div>
-                                    </div>
-                                </td>
-                            </tr>
-                        </template>
-                    </tbody>
-                </table>
+                        <!-- 就地改归属编辑条：勾「应用到全部渠道」写成通配条 -->
+                        <div v-if="editing && editing.member.rowKey === row.key" class="cap-member-editor">
+                            <span class="cap-editor-label">改归属</span>
+                            <span class="cap-editor-member" :title="editing.member.provider + ' / ' + editing.member.model">
+                                {{ providerLabel(editing.member.provider) }} / {{ editing.member.model }}
+                            </span>
+                            <span class="muted-text">→</span>
+                            <n-select
+                                v-model:value="editTarget"
+                                size="small"
+                                filterable
+                                tag
+                                clearable
+                                placeholder="现有行键 / 输入独立 id"
+                                :options="rowKeyOptions"
+                                class="cap-editor-select"
+                            />
+                            <label class="cap-editor-all" title="写成通配条 *|模型：一条管所有渠道（精确条优先于通配条）">
+                                <n-checkbox v-model:checked="editAll" size="small" />
+                                <span>应用到全部渠道</span>
+                            </label>
+                            <button class="btn small primary" :disabled="!editTarget" @click="commitEdit">保存改动</button>
+                            <button class="btn small" @click="closeEdit">取消</button>
+                            <span v-if="editAll" class="account-sub cap-editor-hint">{{ editAllHint }}</span>
+                        </div>
+                    </div>
+                </section>
             </div>
 
             <!-- 失效映射：指向的渠道 × 模型不在当前池里，不隐形、可删 -->
