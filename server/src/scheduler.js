@@ -137,6 +137,8 @@ export function createScheduler({ config, channelState, registry }) {
     /**
      * 选路。返回 null 表示当前没有渠道能接（排队 / 429 由调用方决定）。
      * picked.score：0 = 活跃号直接接；1 = 首次激活；2 = 换号（最后手段，需调用方走锁）。
+     * picked.switchInfo：换号现场（换自谁 / 为什么换 / 轮换游标位置）。
+     * picked.trace：决策快照（候选渠道排序键 + 淘汰原因），换号审计用。
      */
     function select({ pools, accounts, body }) {
         const now = Date.now();
@@ -154,31 +156,125 @@ export function createScheduler({ config, channelState, registry }) {
             ? routing.modelAliases
             : {};
 
+        // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长
+        const traceEnabled = routing.switchTrace !== false;
+        const maxCandidates = Number(routing.switchTraceMaxCandidates ?? 20);
+        const maxRejected = Number(routing.switchTraceMaxRejected ?? 30);
+        const maxMembers = Number(routing.switchTraceMaxMembers ?? 30);
+        const maxBlocksPerMember = 8;
+        const candidates = [];
+        const rejected = [];
+        const droppedMembers = [];
+        let rejectedTotal = 0;
+        let droppedTotal = 0;
+
+        /** 记一条渠道级淘汰原因（超上限只加计数）。 */
+        function rejectProvider(provider, reason, detail) {
+            rejectedTotal += 1;
+            if (rejected.length < maxRejected) {
+                rejected.push({ provider, reason, detail });
+            }
+        }
+
+        /** 记一条成员级淘汰原因（超上限只加计数）。 */
+        function rejectMember(provider, model, reason, detail, blocks) {
+            droppedTotal += 1;
+            if (droppedMembers.length < maxMembers) {
+                droppedMembers.push({
+                    provider,
+                    model,
+                    reason,
+                    detail,
+                    blocks: blocks ? blocks.slice(0, maxBlocksPerMember) : null
+                });
+            }
+        }
+
+        // 本轮请求要不要工具调用：带 tools/functions 就算。
+        // 账号被上游判过「不支持工具调用」时只挡这类请求，不带工具的请求照样能用它。
+        let needsTools = false;
+        if (Array.isArray(body?.tools) && body.tools.length > 0) {
+            needsTools = true;
+        } else if (Array.isArray(body?.functions) && body.functions.length > 0) {
+            needsTools = true;
+        }
+
         // 每个渠道的可服务模型条目（硬门槛）：档位按「归档」过滤（人工指定优先），
         // 归档号小于需求档的条目直接淘汰；账号过 8 道门卫 + 第 9 道门（单号组就绪）
         const byProvider = new Map();
+        // 旧号为何不可用：门卫挡住（精确）+ 条目被淘汰（粗）两张表，取用时门卫优先
+        const activeGateBlocks = new Map();
+        const activeEntryDrops = new Map();
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
                 const caps = member.capabilities;
+                const activeAccount = channelState.stateOf(member.provider).activeAccountId;
                 if (!caps) {
+                    rejectMember(member.provider, member.model, 'noCapability', '成员没有能力信息', null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'noCapability');
+                    }
                     continue;
                 }
                 const memberTier = Number(member.maxTier) || 0;
                 const serves = tier ? (memberTier >= tierIdx) : true;
                 if (!serves) {
+                    rejectMember(member.provider, member.model, 'tierTooLow', `条目最高 ${memberTier} 档 < 本轮 ${tierIdx} 档`, null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'tierTooLow');
+                    }
                     continue;
                 }
                 if (registry.isModelEnabled(member.provider, member.model) === false) {
+                    rejectMember(member.provider, member.model, 'modelDisabled', '模型已停用', null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'modelDisabled');
+                    }
                     continue;
                 }
-                const usableAccounts = (member.accounts ?? []).filter(accountId => {
-                    const account = accountById.get(accountId);
-                    return channelState.isAccountUsable(account, now)
-                        && registry.isAccountRoutable(account)
-                        && registry.hasAcctGroup(member.provider, member.model, accountId);
-                });
-                if (usableAccounts.length === 0) {
+                // 条目级排除：route_empty 这类模型级问题只关这个「渠道 × 模型」，不连带整条渠道
+                if (channelState.isModelExcluded(member.provider, member.model, now)) {
+                    rejectMember(member.provider, member.model, 'modelExcluded', '条目被临时排除（组内无可用成员 / 能力不匹配）', null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'modelExcluded');
+                    }
                     continue;
+                }
+                // 过门卫：逐号判定并记下卡在哪道门（原来只留结果，过程丢了）
+                const usableAccounts = [];
+                const blockedAccounts = [];
+                for (const accountId of member.accounts ?? []) {
+                    const account = accountById.get(accountId);
+                    const reason = channelState.accountBlockReason(account, now);
+                    if (reason) {
+                        blockedAccounts.push({ accountId, reason });
+                        continue;
+                    }
+                    // 带工具的请求跳过被判过「不支持工具调用」的号（403 特性限制打上的标记）
+                    if (needsTools && channelState.isFeatureBlocked(member.provider, accountId, 'tools', now)) {
+                        blockedAccounts.push({ accountId, reason: 'featureBlocked' });
+                        continue;
+                    }
+                    if (!registry.isAccountRoutable(account)) {
+                        blockedAccounts.push({ accountId, reason: 'notRoutable' });
+                        continue;
+                    }
+                    if (!registry.hasAcctGroup(member.provider, member.model, accountId)) {
+                        blockedAccounts.push({ accountId, reason: 'noGroup' });
+                        continue;
+                    }
+                    usableAccounts.push(accountId);
+                }
+                if (usableAccounts.length === 0) {
+                    rejectMember(member.provider, member.model, 'noUsableAccount', '该条目下没有过门卫的账号', blockedAccounts);
+                    continue;
+                }
+                // 旧号卡在门卫上 → 记原因（换号审计要写「为什么换」）
+                if (activeAccount && !activeGateBlocks.has(member.provider)) {
+                    const hit = blockedAccounts.find(block => block.accountId === activeAccount);
+                    if (hit) {
+                        activeGateBlocks.set(member.provider, hit.reason);
+                    }
                 }
                 const list = byProvider.get(member.provider) ?? [];
                 list.push({
@@ -206,19 +302,24 @@ export function createScheduler({ config, channelState, registry }) {
         const scored = [];
         for (const [provider, entries] of byProvider) {
             const state = channelState.stateOf(provider);
-            if (state.inFlight >= Number(routing.maxInFlightPerChannel ?? 2)) {
+            const maxInFlight = Number(routing.maxInFlightPerChannel ?? 2);
+            if (state.inFlight >= maxInFlight) {
+                rejectProvider(provider, 'inFlightFull', `在飞 ${state.inFlight} / 上限 ${maxInFlight}`);
                 continue;
             }
             if (channelState.isSwitching(provider)) {
+                rejectProvider(provider, 'switching', '换号进行中');
                 continue;
             }
             if (channelState.isChannelCooling(provider, now)) {
+                rejectProvider(provider, 'channelCooling', '渠道退避中');
                 continue;
             }
             const active = state.activeAccountId;
             const activeUsable = Boolean(active) && entries.some(entry => entry.accounts.includes(active));
             let sticky;
             let servable;
+            let switchReason = null;
             if (activeUsable) {
                 sticky = 0;
                 servable = entries.filter(entry => entry.accounts.includes(active));
@@ -226,9 +327,23 @@ export function createScheduler({ config, channelState, registry }) {
                 sticky = 1;
                 servable = entries;
             } else if (state.inFlight === 0 && !channelState.isSwitchLocked(provider, now)) {
+                // 换号：旧号还在，但这次用不了了（卡门卫 / 不在本轮服务范围）
                 sticky = 2;
                 servable = entries;
+                if (activeGateBlocks.has(provider)) {
+                    switchReason = activeGateBlocks.get(provider);
+                } else if (activeEntryDrops.has(provider)) {
+                    switchReason = activeEntryDrops.get(provider);
+                } else {
+                    switchReason = 'notInEntry';
+                }
             } else {
+                // 旧号不可用，但既不能换号（在飞没清零）也不能换（换号锁没释放）
+                if (state.inFlight > 0) {
+                    rejectProvider(provider, 'activeBusy', `旧号不可用，但渠道在飞 ${state.inFlight} 没清零`);
+                } else {
+                    rejectProvider(provider, 'switchLocked', '旧号不可用，但换号锁未释放');
+                }
                 continue;
             }
 
@@ -264,14 +379,16 @@ export function createScheduler({ config, channelState, registry }) {
             }
             const entry = ranked[0]?.item ?? null;
             if (!entry) {
+                rejectProvider(provider, 'noEntry', '没有可服务条目');
                 continue;
             }
             scored.push({
                 provider,
                 entry,
                 sticky,
-                capScore: capabilityScoreOf(provider, entry.model, capability, aliases),
-                official: officialnessOf(provider, entry.model),
+                switchReason,
+                capScore: ranked[0].cap,
+                official: ranked[0].off,
                 order: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
                 inFlight: state.inFlight,
                 lastServedAt: state.lastServedAt
@@ -307,14 +424,36 @@ export function createScheduler({ config, channelState, registry }) {
         });
         const picked = scored[0];
 
+        // 决策快照：按最终名次记候选渠道，每个排序键都留，事后能核对算法为什么这么排
+        if (traceEnabled) {
+            for (const item of scored) {
+                if (candidates.length >= maxCandidates) {
+                    break;
+                }
+                candidates.push({
+                    provider: item.provider,
+                    model: item.entry.model,
+                    accounts: item.entry.accounts.length,
+                    capScore: item.capScore,
+                    official: item.official,
+                    order: item.order,
+                    sticky: item.sticky,
+                    inFlight: item.inFlight,
+                    lastServedAt: item.lastServedAt,
+                    picked: item === picked
+                });
+            }
+        }
+
         // 账号：粘性直用活跃号；否则从游标位置轮换挑下一个可用号（门卫在候选过滤时已过，此处再核一遍防竞态）
         const state = channelState.stateOf(picked.provider);
         const uniqueAccounts = [...new Set(picked.entry.accounts)];
         let accountId = picked.sticky === 0 ? state.activeAccountId : null;
+        let cursorStart = null;
         if (!accountId) {
-            const start = uniqueAccounts.length > 0 ? channelState.nextCursor(picked.provider) % uniqueAccounts.length : 0;
+            cursorStart = uniqueAccounts.length > 0 ? channelState.nextCursor(picked.provider) % uniqueAccounts.length : 0;
             for (let offset = 0; offset < uniqueAccounts.length; offset++) {
-                const candidate = uniqueAccounts[(start + offset) % uniqueAccounts.length];
+                const candidate = uniqueAccounts[(cursorStart + offset) % uniqueAccounts.length];
                 const account = accountById.get(candidate);
                 if (channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account)) {
                     accountId = candidate;
@@ -326,6 +465,19 @@ export function createScheduler({ config, channelState, registry }) {
             }
         }
 
+        // 换号现场：换自谁 → 换到谁、为什么换、轮换游标落在第几个
+        let switchInfo = null;
+        if (picked.sticky === 2) {
+            switchInfo = {
+                fromAccount: state.activeAccountId,
+                toAccount: accountId,
+                reason: picked.switchReason ?? 'notInEntry',
+                cooldownRemainingSec: channelState.accountCooldownRemaining(picked.provider, state.activeAccountId, now),
+                cursorStart,
+                accountsInEntry: uniqueAccounts.length
+            };
+        }
+
         return {
             provider: picked.provider,
             accountId,
@@ -333,7 +485,18 @@ export function createScheduler({ config, channelState, registry }) {
             score: picked.sticky,
             tier,
             contextTokens,
-            outputTokens
+            outputTokens,
+            switchInfo,
+            trace: traceEnabled
+                ? {
+                    candidates,
+                    rejected,
+                    droppedMembers,
+                    rejectedTotal,
+                    droppedTotal,
+                    candidateTotal: scored.length
+                }
+                : null
         };
     }
 

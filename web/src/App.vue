@@ -5,6 +5,7 @@ import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
 import Live from './views/Live.vue';
 import Requests from './views/Requests.vue';
+import SwitchLog from './views/SwitchLog.vue';
 import Accounts from './views/Accounts.vue';
 import Models from './views/Models.vue';
 import PolicyParams from './views/PolicyParams.vue';
@@ -45,6 +46,7 @@ const NAV_GROUPS = [
             { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 关键数字 · 最近变化' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
+            { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'accounts', label: '账号明细', icon: 'channels', hint: '65 个号的余额 / 到期 / 状态（只读）' },
             { id: 'models', label: '模型目录', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
         ]
@@ -76,6 +78,7 @@ const VIEWS = {
     overview: Overview,
     live: Live,
     requests: Requests,
+    switchlog: SwitchLog,
     accounts: Accounts,
     models: Models,
     params: PolicyParams,
@@ -96,6 +99,7 @@ const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 花了多少 token' },
+    switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
     models: { title: '模型目录', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },

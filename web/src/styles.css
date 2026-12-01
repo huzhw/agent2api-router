@@ -3848,3 +3848,133 @@ tr:last-child td {
 .ranking-table tbody tr:hover {
     background: #f5f7ff;
 }
+
+/* ---------- 换号记录页：主表列宽 + 展开区（决策快照） ---------- */
+.sw-log-table col.sw-c-time {
+    width: 82px;
+}
+
+.sw-log-table col.sw-c-provider {
+    width: 200px;
+}
+
+.sw-log-table col.sw-c-swap {
+    width: 150px;
+}
+
+.sw-log-table col.sw-c-cause {
+    width: 96px;
+}
+
+.sw-log-table col.sw-c-reason {
+    width: auto;
+}
+
+.sw-log-table col.sw-c-state {
+    width: 150px;
+}
+
+.sw-log-table col.sw-c-more {
+    width: 80px;
+}
+
+/* 渠道/账号两行显示：显示名一行、明细一行，别挤成一串 */
+.sw-log-table .account-name,
+.sw-log-table .account-sub,
+.sw-log-table .plan-mono-sub {
+    display: block;
+}
+
+/* 整行可点开决策快照：给个手型，别让人猜 */
+.sw-log-row {
+    cursor: pointer;
+}
+
+.sw-log-row:hover td {
+    background: #f5f7ff;
+}
+
+.sw-log-toggle {
+    white-space: nowrap;
+}
+
+/* 展开行：去掉单元格内边距，让详情自己排 */
+.sw-log-detail-row > td {
+    padding: 0;
+    background: #f8fafc;
+}
+
+.sw-log-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px 14px;
+}
+
+.sw-log-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    font-size: 11px;
+    color: #64748b;
+}
+
+.sw-log-meta code {
+    font-family: ui-monospace, Consolas, monospace;
+    color: #334155;
+}
+
+.sw-log-fail {
+    color: #b91c1c;
+}
+
+.sw-log-block-title {
+    margin-bottom: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+/* 快照子表：白底从灰底里浮出来，一眼分清层级 */
+.sw-log-sub {
+    width: 100%;
+    border-radius: 6px;
+    background: #fff;
+}
+
+.sw-log-sub th {
+    font-size: 10.5px;
+}
+
+.sw-log-sub col.sw-c-rank {
+    width: 52px;
+}
+
+.sw-log-sub col.sw-c-provider {
+    width: 180px;
+}
+
+.sw-log-sub col.sw-c-model {
+    width: 240px;
+}
+
+.sw-log-sub col.sw-c-reason {
+    width: 170px;
+}
+
+.sw-log-sub col.sw-c-detail {
+    width: auto;
+}
+
+.sw-log-sub col.sw-c-num {
+    width: 72px;
+}
+
+.sw-log-sub col.sw-c-pick {
+    width: 52px;
+}
+
+/* 最终选中的那一行：淡蓝底，扫一眼就知道排第一的是谁 */
+.sw-log-picked td {
+    background: #eef6ff;
+}

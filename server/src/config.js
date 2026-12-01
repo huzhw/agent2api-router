@@ -71,6 +71,32 @@ export const DEFAULTS = {
         tierUpgradeContext: 200000,
         groupApplyDelayMs: 60,
         modelTiers: {},
+        /** 换号流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
+        switchLogKeep: 200,
+        /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */
+        switchTrace: true,
+        /** 决策快照里最多记多少个候选渠道（超出的只留计数） */
+        switchTraceMaxCandidates: 20,
+        /** 决策快照里最多记多少条渠道淘汰原因 */
+        switchTraceMaxRejected: 30,
+        /** 决策快照里最多记多少条模型条目淘汰原因 */
+        switchTraceMaxMembers: 30,
+        /** 冷却兜底时长的抖动百分比：只对配置兜底值生效，上游给了精确恢复时间就不抖 */
+        accountCooldownJitterPct: 20,
+        /** 冷却下限（秒）：再短的冷却也要歇这么久，避免同一秒反复打 */
+        accountCooldownMinSec: 5,
+        /** 永久失效账号（没有有效套餐 / 凭证无效 / 封禁）隔离时长（秒） */
+        permanentBlockSec: 86400,
+        /** 「仅支持单轮 / 不支持工具调用」这类特性限制的有效期（秒） */
+        featureBlockSec: 3600,
+        /** route_empty 时把「渠道 × 模型」条目排除多久（秒） */
+        routeEmptyRetrySec: 60,
+        /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */
+        retryBudgetRatio: 0.2,
+        /** 重试预算的统计窗口（秒） */
+        retryBudgetWindowSec: 60,
+        /** 等待队列深度上限：排队人数超过这个数直接拒绝，不无限堆积 */
+        queueMaxDepthPerChannel: 20,
         /**
          * 模型能力分（键 = 归一化模型 id / 知识库条目键 / 家族前缀，值 0–100）：调度器能力层排序用。
          * 默认分依据知识库参数规模 + 世代 + 已采到的基准分给的初始值，模型能力页可随时改。

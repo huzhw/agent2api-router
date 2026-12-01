@@ -1,5 +1,7 @@
 import { readGatewayKey } from './config.js';
 import { externalModelId } from './groupReconciler.js';
+import { describeReason } from '../../shared/switchReasons.js';
+import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 
 /**
  * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
@@ -12,6 +14,12 @@ const PUBLIC_MAX_INPUT_TOKENS = 1000000;
 const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
 
 /**
+ * 选路空转上限：连续这么多次「选到了但占不到位 / 换不了号」就回 429。
+ * 每次空转都 await 让出事件循环，这里再兜一层，保证不可能出现打死进程的死循环。
+ */
+const MAX_SELECT_SPINS = 50;
+
+/**
  * 对外 OpenAI 兼容接口（阶段 2）：
  * - GET  /v1/models：固定下发一个统一代理模型（客户端不感知池与成员）；
  * - POST /v1/chat/completions：调度选路 → 转发到 acct-* 单号组 → SSE 不缓冲直通。
@@ -19,11 +27,72 @@ const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
  * 失败处理：429/额度 → 账号软冷却；401/403 → 账号长冷却；5xx/网络 → 渠道短退避；
  * 同渠道失败不换号，失败后换渠道重试（次数上限 proxyAttempts），全失败回 502。
  */
-export function registerProxy({ app, config, registry, scheduler, channelState, store }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue }) {
     const routing = config.routing ?? {};
+
+    /**
+     * 重试预算：滑动窗口里重试数不超过总请求数的比例，超了不再重试。
+     * 上游整体抖动时，每个请求都换渠道重试会把负载放大数倍，反而把上游压死。
+     */
+    const retryBudget = createRetryBudget({
+        ratio: Number(routing.retryBudgetRatio ?? 0.2),
+        windowMs: Number(routing.retryBudgetWindowSec ?? 60) * 1000
+    });
+
+    /** 能力未声明这类目录问题排除久一点：模型目录 3 小时一轮，期间重试也白搭 */
+    const CAPABILITY_EXCLUDE_SEC = 1800;
+
+    /**
+     * 把失败决策落到状态上：冷却账号 / 退避渠道 / 打特性标记 / 排除模型条目。
+     */
+    function applyFailureDecision(picked, decision) {
+        if (decision.accountCooldownSec !== null) {
+            channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec);
+        }
+        if (decision.channelBackoffSec !== null) {
+            channelState.backoffChannel(picked.provider, decision.channelBackoffSec);
+        }
+        if (decision.featureBlock) {
+            channelState.blockFeature(picked.provider, picked.accountId, decision.featureBlock, decision.featureBlockSec);
+        }
+        if (decision.modelExcludeSec !== null) {
+            const seconds = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
+            channelState.excludeModel(picked.provider, picked.model, seconds);
+        }
+    }
+
+    /**
+     * 把上游错误回给客户端：只带状态码与裁剪后的 code / message。
+     * 不透传整个正文 —— 上游错误里可能带账号名之类不该外泄的信息。
+     */
+    function sendUpstreamError(reply, status, bodyText) {
+        const parsed = parseErrorBody(bodyText);
+        const message = parsed?.message || bodyText || '上游错误';
+        const code = parsed?.code || `upstream_${status}`;
+        let httpStatus = 502;
+        if (status >= 400 && status <= 599) {
+            httpStatus = status;
+        }
+        reply.code(httpStatus).send({
+            error: {
+                message: message.slice(0, 200),
+                type: 'upstream_error',
+                code
+            }
+        });
+    }
 
     function sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    /**
+     * 请求 ID：一次对外请求一个串，请求流水与换号流水都带它，两边能对上。
+     */
+    function newRequestId() {
+        const stamp = Date.now().toString(36);
+        const rand = Math.random().toString(36).slice(2, 8);
+        return `req-${stamp}-${rand}`;
     }
 
     function noChannelError(poolModel) {
@@ -42,6 +111,37 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 message: `上游转发失败：${error ?? '未知'}`,
                 type: 'upstream_error',
                 code: 'upstream_error'
+            }
+        };
+    }
+
+    /** 排队失败：队列满 / 排队超时。 */
+    function queueError(poolModel, error) {
+        if (error?.code === 'QUEUE_FULL') {
+            return {
+                error: {
+                    message: `排队已满，暂时接不了 ${poolModel}`,
+                    type: 'router_queue_full',
+                    code: 'queue_full'
+                }
+            };
+        }
+        return {
+            error: {
+                message: `排队等待超时，暂时接不了 ${poolModel}`,
+                type: 'router_queue_timeout',
+                code: 'queue_timeout'
+            }
+        };
+    }
+
+    /** 重试预算用尽：窗口内重试占比超限。 */
+    function retryBudgetError(poolModel) {
+        return {
+            error: {
+                message: `重试预算用尽，暂时接不了 ${poolModel}，稍后再试`,
+                type: 'router_retry_budget',
+                code: 'retry_budget_exhausted'
             }
         };
     }
@@ -88,9 +188,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const poolModel = String(body?.model ?? '');
         const deadline = Date.now() + Number(routing.queueTimeoutSec ?? 45) * 1000;
         const maxAttempts = Math.max(1, Number(routing.proxyAttempts ?? 3));
+        const requestId = newRequestId();
         let attempt = 0;
         let lastError = null;
+        // 上一轮尝试的现场：用来判「这次换号是不是上一轮失败带出来的」
+        let prev = null;
+        // 空转计数：选到了却占不到位、或换号拿不到锁，连续这么多次就放弃
+        let spins = 0;
 
+        // 本次请求进统计窗口（重试预算的分母）
+        retryBudget.record(false);
         while (true) {
             const picked = scheduler.select({
                 pools: registry.getPools(),
@@ -101,36 +208,152 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
                     return reply.code(429).send(noChannelError(poolModel));
                 }
-                await sleep(500);
+                // 排队等位置（先进先出）：渠道一空出来就立刻唤醒队首，不再各自 500ms 轮询
+                try {
+                    await waitQueue.wait({
+                        timeoutMs: Math.max(1, deadline - Date.now()),
+                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                    });
+                } catch (error) {
+                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                }
                 continue;
             }
+            // 换号必须在占用在飞位之前：beginSwitch 要求渠道在飞为 0，
+            // 先 tryAcquire 会把在飞加到 1，换号永远做不成，还会原地空转打死进程。
+            if (picked.score === 2) {
+                if (!channelState.beginSwitch(picked.provider)) {
+                    spins += 1;
+                    if (spins > MAX_SELECT_SPINS) {
+                        return reply.code(429).send(noChannelError(poolModel));
+                    }
+                    await sleep(20);
+                    continue;
+                }
+                channelState.completeSwitch(picked.provider, picked.accountId);
+            }
             if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
+                spins += 1;
+                if (spins > MAX_SELECT_SPINS) {
+                    return reply.code(429).send(noChannelError(poolModel));
+                }
+                await sleep(20);
                 continue;
             }
             try {
                 if (picked.score === 1) {
                     channelState.activate(picked.provider, picked.accountId);
-                } else if (picked.score === 2) {
-                    if (!channelState.beginSwitch(picked.provider)) {
-                        continue;
-                    }
-                    channelState.completeSwitch(picked.provider, picked.accountId);
                 }
-                const outcome = await forwardOnce({ body, picked, request, reply, attempt });
+                // 换号事件：拿到号就判这次是不是换了号（锁没拿到的不算，换号没发生）
+                const event = buildSwitchEvent({ picked, prev, attempt, requestId, poolModel });
+                if (event) {
+                    switchLog.record(event);
+                }
+                const outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event });
+                // 这一轮真的发出去了：空转计数归零，重试配额重新算
+                spins = 0;
                 if (outcome.handled) {
                     return;
                 }
                 lastError = outcome.error;
+                prev = {
+                    provider: picked.provider,
+                    account: picked.accountId,
+                    model: picked.model,
+                    error: outcome.error,
+                    status: outcome.status ?? 0
+                };
+                // 不可重试（客户端参数错 / 凭证失效 / 特性限制）：原样回给客户端，不换渠道瞎试
+                if (outcome.decision && outcome.decision.retryable === false) {
+                    if (outcome.decision.passthrough) {
+                        sendUpstreamError(reply, outcome.status ?? 0, outcome.bodyText ?? outcome.error);
+                        return;
+                    }
+                    break;
+                }
             } finally {
                 channelState.release(picked.provider);
+                // 空出一个位置：叫醒队首，别让对方干等到超时
+                waitQueue.notifyOne();
             }
             attempt += 1;
             if (attempt >= maxAttempts) {
                 break;
             }
+            // 重试预算：窗口内重试占比超限就停手，避免把上游压死
+            if (!retryBudget.allowed()) {
+                return reply.code(429).header('retry-after', '1').send(retryBudgetError(poolModel));
+            }
+            retryBudget.record(true);
         }
         return reply.code(502).send(upstreamError(poolModel, lastError));
     });
+
+    /**
+     * 造一条换号事件：这次选路是不是换了号、为什么换、当时排过谁。
+     *
+     * 三种触发源：
+     * - failure：上一轮失败把号/渠道顶掉了，这次换的（带上一轮的状态码与错误）；
+     * - switch：调度器主动换（旧号这次用不了了，带门卫原因）；
+     * - activate：渠道首次激活（不算换号，但要看渠道是怎么起量的）。
+     * 不换号（活跃号直连）返回 null。
+     */
+    function buildSwitchEvent({ picked, prev, attempt, requestId, poolModel }) {
+        const changed = prev !== null && (prev.provider !== picked.provider || prev.account !== picked.accountId);
+        if (!changed && picked.score !== 2 && picked.score !== 1) {
+            return null;
+        }
+        const info = picked.switchInfo ?? {};
+        let cause = 'switch';
+        let reason = info.reason ?? 'unknown';
+        let fromAccount = info.fromAccount ?? null;
+        let fromProvider = picked.provider;
+        let fromModel = null;
+        let failStatus = null;
+        let failError = null;
+        if (changed) {
+            // 上一轮失败带出来的换号：失败现场才是根因
+            cause = 'failure';
+            fromProvider = prev.provider;
+            fromAccount = prev.account;
+            fromModel = prev.model;
+            failStatus = prev.status ?? null;
+            failError = prev.error ?? null;
+            if (prev.provider !== picked.provider) {
+                reason = 'channelSwitch';
+            } else if (reason === 'unknown') {
+                reason = 'failureSwitch';
+            }
+        } else if (picked.score === 1) {
+            cause = 'activate';
+            reason = 'firstActivate';
+            fromProvider = null;
+            fromAccount = null;
+        }
+        return {
+            requestId,
+            poolModel,
+            attempt,
+            cause,
+            provider: picked.provider,
+            fromProvider,
+            fromAccount,
+            toAccount: picked.accountId,
+            fromModel,
+            toModel: picked.model,
+            reason,
+            reasonText: describeReason(reason),
+            failStatus,
+            failError,
+            sticky: picked.score,
+            tier: picked.tier?.id ?? null,
+            contextTokens: picked.contextTokens,
+            outputTokens: picked.outputTokens,
+            cooldownRemainingSec: info.cooldownRemainingSec ?? 0,
+            cursorStart: info.cursorStart ?? null,
+            decision: picked.trace ?? null
+        };
+    }
 
     /**
      * 透传给网关的请求头：只带调用方的 User-Agent（来源列才能显示真实客户端）。
@@ -152,20 +375,30 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null }) {
         const started = Date.now();
+        /**
+         * 记一次尝试：请求 ID 与换号现场一并带上（请求流水能和换号流水对上）。
+         */
+        const record = (extra) => store.record(attemptRecord({
+            started,
+            body,
+            picked,
+            attempt,
+            requestId,
+            switchEvent,
+            ...extra
+        }));
         const poolModel = String(body?.model ?? '');
         const external = externalModelId(picked.provider, picked.model, picked.accountId);
         if (!external) {
             // 组还没对账出来：短冷却该号，换渠道试
             channelState.cooldownAccount(picked.provider, picked.accountId, 60);
-            store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '单号组缺失' }));
+            record({ status: 0, error: '单号组缺失' });
             return { handled: false, error: '单号组缺失（还没对账）' };
         }
         const payload = { ...body, model: external };
         const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? 60)) * 1000;
-        const slowChannelBackoffSec = Number(routing.slowChannelBackoffSec ?? 120);
-        const slowAccountCooldownSec = Number(routing.slowAccountCooldownSec ?? 300);
         const controller = new AbortController();
         let slowHit = false;
         let slowTimer = null;
@@ -196,6 +429,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         };
         reply.raw.on('close', onClose);
 
+        /**
+         * 读响应体阶段的失败（非 JSON / 流读失败 / 流为空）：统一按连接层处理。
+         * 超时中断与普通连接失败分开：前者还要冷却当前号，后者只退避渠道。
+         */
+        function bodyFailure(reason, status = 0) {
+            let kind = 'network';
+            if (slowHit) {
+                kind = 'timeout';
+            }
+            const decision = classifyFailure({ kind, status, routing });
+            applyFailureDecision(picked, decision);
+            record({ status, error: reason, failKind: decision.kind });
+            return { handled: false, error: reason, status, decision, bodyText: '' };
+        }
+
         let response;
         armSlowTimer();
         try {
@@ -213,19 +461,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             clearSlowTimer();
             reply.raw.off('close', onClose);
             if (clientGone) {
-                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                record({ status: 0, error: '客户端断开' });
                 return { handled: true };
             }
+            // 连接层失败：超时走慢渠道退避 + 慢账号冷却，其它走渠道短退避
+            let kind = 'network';
             if (slowHit) {
-                channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
-                channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
-                const reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
-                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
-                return { handled: false, error: reason };
+                kind = 'timeout';
             }
-            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-            store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: `上游连不上：${error.message}` }));
-            return { handled: false, error: `上游连不上：${error.message}` };
+            const decision = classifyFailure({ kind, routing });
+            applyFailureDecision(picked, decision);
+            let reason = `上游连不上：${error.message}`;
+            if (slowHit) {
+                reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
+            }
+            record({ status: 0, error: reason, failKind: decision.kind });
+            return { handled: false, error: reason, status: 0, decision, bodyText: '' };
         }
 
         if (!response.ok) {
@@ -233,18 +484,17 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             reply.raw.off('close', onClose);
             const text = await response.text().catch(() => '');
             const status = response.status;
-            if (status === 429) {
-                channelState.cooldownAccount(picked.provider, picked.accountId, Number(routing.accountCooldownSec ?? 300));
-            } else if (status === 401 || status === 403) {
-                channelState.cooldownAccount(picked.provider, picked.accountId, Number(routing.accountHardBlockSec ?? 1800));
-            } else if (status >= 500) {
-                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-            } else {
-                // 400 等：可能是组缺失 / 参数问题，短冷却换渠道试
-                channelState.cooldownAccount(picked.provider, picked.accountId, 60);
-            }
-            store.record(attemptRecord({ started, body, picked, attempt, status, error: text.slice(0, 160) }));
-            return { handled: false, error: `上游 ${status}：${text.slice(0, 160)}`, status };
+            // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
+            const decision = classifyFailure({ status, bodyText: text, routing });
+            applyFailureDecision(picked, decision);
+            record({ status, error: text.slice(0, 160), failKind: decision.kind });
+            return {
+                handled: false,
+                error: `上游 ${status}：${text.slice(0, 160)}`,
+                status,
+                decision,
+                bodyText: text
+            };
         }
 
         const contentType = response.headers.get('content-type') ?? '';
@@ -258,36 +508,24 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 clearSlowTimer();
                 reply.raw.off('close', onClose);
                 if (clientGone) {
-                    store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                    record({ status: 0, error: '客户端断开' });
                     return { handled: true };
                 }
-                if (slowHit) {
-                    channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
-                    channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
-                    const reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
-                    store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
-                    return { handled: false, error: reason };
-                }
-                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-                store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游返回非 JSON' }));
-                return { handled: false, error: '上游返回非 JSON' };
+                return bodyFailure('上游返回非 JSON', response.status);
             }
             clearSlowTimer();
             reply.raw.off('close', onClose);
             if (!json) {
-                channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-                store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游返回非 JSON' }));
-                return { handled: false, error: '上游返回非 JSON' };
+                return bodyFailure('上游返回非 JSON', response.status);
             }
             const usage = json.usage ?? null;
-            store.record(attemptRecord({
-                started, body, picked, attempt,
+            record({
                 status: response.status,
                 promptTokens: usage?.prompt_tokens ?? null,
                 completionTokens: usage?.completion_tokens ?? null,
                 totalTokens: usage?.total_tokens ?? null,
                 stream: false
-            }));
+            });
             reply.code(response.status).header('content-type', contentType || 'application/json').send(json);
             return { handled: true };
         }
@@ -302,26 +540,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             clearSlowTimer();
             reply.raw.off('close', onClose);
             if (clientGone) {
-                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: '客户端断开' }));
+                record({ status: 0, error: '客户端断开' });
                 return { handled: true };
             }
-            if (slowHit) {
-                channelState.backoffChannel(picked.provider, slowChannelBackoffSec);
-                channelState.cooldownAccount(picked.provider, picked.accountId, slowAccountCooldownSec);
-                const reason = `上游首字超时（超过 ${slowFirstByteMs / 1000} 秒）`;
-                store.record(attemptRecord({ started, body, picked, attempt, status: 0, error: reason }));
-                return { handled: false, error: reason };
-            }
-            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-            store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: `上游流读取失败：${error.message}` }));
-            return { handled: false, error: `上游流读取失败：${error.message}` };
+            return bodyFailure(`上游流读取失败：${error.message}`, response.status);
         }
         clearSlowTimer();
         if (!firstChunk || firstChunk.done) {
             reply.raw.off('close', onClose);
-            channelState.backoffChannel(picked.provider, Number(routing.channelBackoffSec ?? 10));
-            store.record(attemptRecord({ started, body, picked, attempt, status: response.status, error: '上游流为空' }));
-            return { handled: false, error: '上游流为空' };
+            return bodyFailure('上游流为空', response.status);
         }
         reply.hijack();
         const raw = reply.raw;
@@ -386,8 +613,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         } finally {
             reply.raw.off('close', onClose);
         }
-        store.record(attemptRecord({
-            started: startedAt, body, picked, attempt,
+        record({
+            started: startedAt,
             status: response.status,
             firstResponseMs: firstAt ? firstAt - startedAt : null,
             promptTokens: usage?.prompt_tokens ?? null,
@@ -395,13 +622,18 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             totalTokens: usage?.total_tokens ?? null,
             stream: true,
             error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
-        }));
+        });
         return { handled: true };
     }
 
-    function attemptRecord({ started, body, picked, attempt, status, error = null, ...rest }) {
+    /**
+     * 一次尝试的流水记录。带 requestId 与换号现场（轻量四字段），
+     * 完整决策快照在换号流水那边，两边靠 requestId 对齐。
+     */
+    function attemptRecord({ started, body, picked, attempt, status, error = null, requestId = null, switchEvent = null, ...rest }) {
         return {
             poolModel: String(body?.model ?? ''),
+            requestId,
             provider: picked.provider,
             account: picked.accountId,
             upstreamModel: picked.model,
@@ -411,6 +643,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             durationMs: Date.now() - started,
             error,
             attempt,
+            switchCause: switchEvent?.cause ?? null,
+            switchFrom: switchEvent?.fromAccount ?? null,
+            switchTo: switchEvent?.toAccount ?? null,
+            switchReason: switchEvent?.reason ?? null,
             ...rest
         };
     }

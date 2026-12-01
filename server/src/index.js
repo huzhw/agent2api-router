@@ -6,8 +6,10 @@ import { ROOT_DIR, ensureDataDir, loadConfig, logLine } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createChannelState } from './channelState.js';
+import { createWaitQueue } from './waitQueue.js';
 import { createScheduler, capabilityScoreOf, officialnessOf } from './scheduler.js';
 import { createStateStore } from './stateStore.js';
+import { createSwitchLog } from './switchLog.js';
 import { registerProxy } from './proxy.js';
 
 /**
@@ -37,6 +39,10 @@ const registry = createRegistry(config, { routingStore });
 const channelState = createChannelState(config);
 const scheduler = createScheduler({ config, channelState, registry });
 const store = createStateStore(config);
+const switchLog = createSwitchLog(config);
+// 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
+const waitQueue = createWaitQueue({ tickMs: 1000 });
+waitQueue.start();
 registry.start();
 
 // bodyLimit 放宽：长会话（几十万 token）的请求体可能好几 MB
@@ -364,6 +370,9 @@ app.put('/api/router/config', async (request, reply) => {
  */
 app.get('/api/router/status', async () => ({
     channels: channelState.snapshot(),
+    /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
+    restrictions: channelState.restrictions(),
+    queueDepth: waitQueue.depth(),
     routing: config.routing,
     pools: registry.state.pools,
     publicModelsAt: registry.state.publicModelsAt
@@ -383,8 +392,16 @@ app.get('/api/router/requests', async (request) => ({
     requests: store.recentRequests(Number(request.query?.limit ?? 50))
 }));
 
+/**
+ * 换号流水尾部（内存环形 + data/switches-YYYYMMDD.jsonl）。
+ * 每条带决策快照：候选渠道排序键 + 淘汰原因 + 换号原因。
+ */
+app.get('/api/router/switches', async (request) => ({
+    switches: switchLog.recentSwitches(Number(request.query?.limit ?? 50))
+}));
+
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
-registerProxy({ app, config, registry, scheduler, channelState, store });
+registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue });
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON
 app.setNotFoundHandler((request, reply) => {

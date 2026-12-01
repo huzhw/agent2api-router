@@ -86,6 +86,12 @@ const ICONS = {
     clock: [
         '<circle cx="12" cy="12" r="8.6"/>',
         '<polyline points="12 7.2 12 12 15.2 14.1"/>'
+    ],
+    swap: [
+        '<path d="M4.2 8.2h13.2"/>',
+        '<polyline points="14.4 5.2 17.6 8.2 14.4 11.2"/>',
+        '<path d="M19.8 15.8H6.6"/>',
+        '<polyline points="9.6 12.8 6.4 15.8 9.6 18.8"/>'
     ]
 };
 

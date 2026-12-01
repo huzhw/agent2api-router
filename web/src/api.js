@@ -87,6 +87,14 @@ export async function fetchRequests(limit = 50) {
 }
 
 /**
+ * 最近的换号流水（内存环形，默认 50 条）。
+ * 每条带决策快照：候选渠道排序键 + 淘汰原因 + 换号原因。
+ */
+export async function fetchSwitches(limit = 50) {
+    return requestJson(`/api/router/switches?limit=${limit}`);
+}
+
+/**
  * 路由配置读写：GET 当前值（含配置来源与数据库信息）；
  * PUT 写 MySQL 并立即生效，revision 对不上时后端返回 409。
  */

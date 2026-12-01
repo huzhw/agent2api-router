@@ -1,0 +1,383 @@
+/**
+ * 上游失败策略：把网关返回的错误翻译成「能不能重试 / 冷却谁、冷却多久 / 是不是模型级问题」。
+ *
+ * 为什么要单独一层：
+ * - 网关自己有一套错误策略（熔断、退避、冷却作用域），但 Router 是跨渠道调度的，
+ *   收到的是「这一次转发失败」的结果，需要立刻决定「换渠道还是直接回给客户端」；
+ * - 网关的退避没有随机抖动，冷却到期会齐放，正好踩「同渠道多号并行」的坑，
+ *   抖动补在这一层；
+ * - 403 在网关里没有专门的错误类型（落在 Unknown），长冷却/特性限制只能 Router 自己判。
+ *
+ * 分类口径（与网关的 9 类错误语义对齐，但不重复它的实现）：
+ * - rateLimit：429，按上游给的恢复时间冷却，取不到用配置值 + 抖动；
+ * - auth：401，凭证问题，长冷却；
+ * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
+ * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
+ * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
+ * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
+ * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
+ * - serverError / network / timeout：可重试，退避该渠道。
+ */
+
+/** 403 里属于「永久失效」的错误码 */
+const PERMANENT_CODES = new Set(['codingplan', 'account_banned', 'credential_invalid']);
+
+/** 403 里属于「永久失效」的文案关键词 */
+const PERMANENT_WORDS = ['没有有效', '套餐', '封禁', '凭证无效', '账号已停用'];
+
+/** 403 里属于「特性限制」的错误码 */
+const FEATURE_CODES = new Set(['client_not_supported']);
+
+/** 403 里属于「特性限制」的文案关键词 */
+const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
+
+/** route_empty 里属于「能力未声明」的文案关键词 */
+const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
+
+/**
+ * 解析上游错误体（网关可能返回 JSON，也可能是纯文本）。
+ * 解析失败返回 null，由调用方按状态码兜底。
+ */
+export function parseErrorBody(text) {
+    if (typeof text !== 'string') {
+        return null;
+    }
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{')) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed);
+        if (!parsed || typeof parsed !== 'object') {
+            return null;
+        }
+        const inner = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+        return {
+            code: typeof inner.code === 'string' ? inner.code : '',
+            message: typeof inner.message === 'string' ? inner.message : ''
+        };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 上游给的恢复时间：优先 reset_at / resetAt / resets_at，其次 retry_after_secs / resets_in_seconds。
+ * 已经是过去时间或解析不出来就返回 null（交给配置值兜底）。
+ *
+ * 网关在错误体里透传了上游的恢复时间（见其 retry_after / error_policy_evidence 实现），
+ * Router 只读不重算，避免两边口径分叉。
+ */
+export function upstreamRecoverAtMs(text, now = Date.now()) {
+    const parsed = parseErrorBody(text);
+    if (!parsed) {
+        return null;
+    }
+    // 绝对时间：毫秒时间戳 / 秒级时间戳 / RFC3339 字符串
+    const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
+    for (const key of absoluteKeys) {
+        const raw = readKey(text, key);
+        if (raw === null) {
+            continue;
+        }
+        const at = toTimestampMs(raw);
+        if (at !== null && at > now) {
+            return at;
+        }
+    }
+    // 相对秒数
+    const relativeKeys = ['retry_after_secs', 'retryAfterSecs', 'resets_in_seconds', 'retryAfter'];
+    for (const key of relativeKeys) {
+        const raw = readKey(text, key);
+        if (raw === null) {
+            continue;
+        }
+        const seconds = Number(raw);
+        if (Number.isFinite(seconds) && seconds > 0) {
+            return now + Math.round(seconds * 1000);
+        }
+    }
+    return null;
+}
+
+/**
+ * 从原始 JSON 文本里按 key 取值（顶层、error、detail 三层都找）。
+ * 返回原始值（字符串或数字），取不到返回 null。
+ */
+function readKey(text, key) {
+    const pattern = new RegExp(`"${key}"\\s*:\\s*("([^"]*)"|(-?\\d+(?:\\.\\d+)?))`);
+    const match = text.match(pattern);
+    if (!match) {
+        return null;
+    }
+    if (match[2] !== undefined) {
+        return match[2];
+    }
+    return match[3];
+}
+
+/**
+ * 时间值归一成毫秒时间戳：
+ * 10 位以下按秒、13 位按毫秒，字符串按 ISO 日期解析。
+ */
+function toTimestampMs(raw) {
+    if (typeof raw === 'number') {
+        return raw < 100000000000 ? Math.round(raw * 1000) : Math.round(raw);
+    }
+    const text = String(raw ?? '').trim();
+    if (!text) {
+        return null;
+    }
+    if (/^\d+$/.test(text)) {
+        const value = Number(text);
+        if (value < 100000000000) {
+            return Math.round(value * 1000);
+        }
+        return Math.round(value);
+    }
+    const parsed = Date.parse(text);
+    if (Number.isFinite(parsed)) {
+        return parsed;
+    }
+    return null;
+}
+
+/**
+ * 给配置兜底的冷却时长加随机抖动（只对兜底值加，上游给了精确恢复时间就不抖）。
+ *
+ * 目的：多个账号/渠道同时进冷却时，不要让它们在同一个瞬间一起解禁 ——
+ * 同渠道多号并行正是要躲的聚类信号。
+ */
+export function withJitter(seconds, pct) {
+    const base = Number(seconds);
+    if (!Number.isFinite(base) || base <= 0) {
+        return 0;
+    }
+    let ratio = Number(pct);
+    if (!Number.isFinite(ratio) || ratio <= 0) {
+        return Math.round(base);
+    }
+    if (ratio > 100) {
+        ratio = 100;
+    }
+    const span = base * (ratio / 100);
+    const low = base - span;
+    const high = base + span;
+    return Math.round(low + Math.random() * (high - low));
+}
+
+/**
+ * 失败分类的主入口。
+ *
+ * @param {object} input
+ * @param {number} input.status    上游 HTTP 状态码；0 表示还没拿到响应
+ * @param {string} input.bodyText  上游返回的正文（用于识别错误码与恢复时间）
+ * @param {object} input.routing   当前路由配置（取冷却/退避参数）
+ * @param {string} input.kind      非 HTTP 失败时的来源：'network' | 'timeout' | 'clientGone'
+ * @returns {object} 决策对象，字段见文件头
+ */
+export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '' }) {
+    const now = Date.now();
+    const body = parseErrorBody(bodyText);
+    const code = body?.code ?? '';
+    const message = body?.message ?? '';
+    const jitterPct = Number(routing.accountCooldownJitterPct ?? 20);
+    const minSec = Number(routing.accountCooldownMinSec ?? 5);
+
+    /** 兜底冷却时长：先保下限，再加抖动（上游精确值不走这里）。 */
+    function fallbackCooldown(seconds) {
+        let value = Number(seconds);
+        if (!Number.isFinite(value) || value <= 0) {
+            value = minSec;
+        }
+        if (value < minSec) {
+            value = minSec;
+        }
+        return withJitter(value, jitterPct);
+    }
+
+    /** 上游给了精确恢复时间就用它，否则用配置兜底 + 抖动。 */
+    function cooldownSeconds(seconds) {
+        const recoverAt = upstreamRecoverAtMs(bodyText, now);
+        if (recoverAt !== null) {
+            return Math.max(minSec, Math.ceil((recoverAt - now) / 1000));
+        }
+        return fallbackCooldown(seconds);
+    }
+
+    // 连接层失败：没拿到响应
+    if (kind === 'network') {
+        return decision({
+            kind: 'network',
+            retryable: true,
+            channelBackoffSec: Number(routing.channelBackoffSec ?? 10)
+        });
+    }
+    if (kind === 'timeout') {
+        return decision({
+            kind: 'timeout',
+            retryable: true,
+            channelBackoffSec: Number(routing.slowChannelBackoffSec ?? 120),
+            accountCooldownSec: fallbackCooldown(Number(routing.slowAccountCooldownSec ?? 300))
+        });
+    }
+    if (kind === 'clientGone') {
+        return decision({ kind: 'clientGone', retryable: false });
+    }
+
+    if (status === 429) {
+        return decision({
+            kind: 'rateLimit',
+            retryable: true,
+            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 300))
+        });
+    }
+
+    if (status === 401) {
+        return decision({
+            kind: 'auth',
+            retryable: false,
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 1800)),
+            passthrough: true
+        });
+    }
+
+    if (status === 403) {
+        const text = `${code} ${message}`;
+        if (PERMANENT_CODES.has(code) || PERMANENT_WORDS.some(word => text.includes(word))) {
+            return decision({
+                kind: 'permanent',
+                retryable: false,
+                accountCooldownSec: fallbackCooldown(Number(routing.permanentBlockSec ?? 86400)),
+                passthrough: true
+            });
+        }
+        if (FEATURE_CODES.has(code) || FEATURE_WORDS.some(word => text.includes(word))) {
+            return decision({
+                kind: 'feature',
+                retryable: false,
+                featureBlock: 'tools',
+                featureBlockSec: Number(routing.featureBlockSec ?? 3600),
+                passthrough: true
+            });
+        }
+        return decision({
+            kind: 'auth',
+            retryable: false,
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 1800)),
+            passthrough: true
+        });
+    }
+
+    // 网关把「组内没有可用成员」包装成 503 + route_empty
+    if (status === 503 && code === 'route_empty') {
+        const capability = CAPABILITY_WORDS.some(word => message.includes(word));
+        if (capability) {
+            return decision({
+                kind: 'routeEmptyCapability',
+                retryable: false,
+                modelExcludeSec: Number(routing.routeEmptyRetrySec ?? 60),
+                capabilityUnknown: true,
+                passthrough: true
+            });
+        }
+        return decision({
+            kind: 'routeEmptyOther',
+            retryable: true,
+            modelExcludeSec: Number(routing.routeEmptyRetrySec ?? 60)
+        });
+    }
+
+    if (status === 400 || status === 404 || status === 413 || status === 422) {
+        return decision({
+            kind: status === 404 ? 'notFound' : 'badRequest',
+            retryable: false,
+            passthrough: true
+        });
+    }
+
+    if (status >= 500) {
+        return decision({
+            kind: 'serverError',
+            retryable: true,
+            channelBackoffSec: Number(routing.channelBackoffSec ?? 10),
+            passthrough: true
+        });
+    }
+
+    return decision({
+        kind: 'unknown',
+        retryable: true,
+        channelBackoffSec: Number(routing.channelBackoffSec ?? 10)
+    });
+}
+
+/**
+ * 决策对象归一化：缺省值写全，调用方不用到处判 undefined。
+ */
+function decision(input) {
+    return {
+        kind: input.kind ?? 'unknown',
+        retryable: input.retryable === true,
+        accountCooldownSec: input.accountCooldownSec ?? null,
+        channelBackoffSec: input.channelBackoffSec ?? null,
+        featureBlock: input.featureBlock ?? null,
+        featureBlockSec: input.featureBlockSec ?? 0,
+        modelExcludeSec: input.modelExcludeSec ?? null,
+        capabilityUnknown: input.capabilityUnknown === true,
+        passthrough: input.passthrough === true
+    };
+}
+
+/**
+ * 重试预算：滑动窗口里「重试数 ≤ max(3, 总请求数 × 比例)」才允许再试。
+ *
+ * 依据 Envoy RetryBudget（默认 20%，最少 3 个并发重试）与 Google SRE 的客户端级重试预算：
+ * 上游整体抖动时，每个请求都重试 3 次会让负载放大 3 倍，反而把上游压死。
+ *
+ * @param {object} options
+ * @param {number} options.ratio    重试占比上限（0–1）
+ * @param {number} options.windowMs 统计窗口
+ * @param {number} options.minRetries 最少允许的重试数（窗口内）
+ */
+export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 3 } = {}) {
+    /** 窗口内的事件：{ at, retry } */
+    let events = [];
+
+    /** 丢掉窗口外的事件。 */
+    function prune(now) {
+        const start = now - windowMs;
+        let index = 0;
+        while (index < events.length && events[index].at < start) {
+            index += 1;
+        }
+        if (index > 0) {
+            events = events.slice(index);
+        }
+    }
+
+    /** 记一次请求（retry=true 表示这次是重试）。 */
+    function record(retry, now = Date.now()) {
+        prune(now);
+        events.push({ at: now, retry: retry === true });
+    }
+
+    /**
+     * 现在还能不能再重试：窗口内重试数 < max(最少重试数, 总请求数 × 比例)。
+     */
+    function allowed(now = Date.now()) {
+        prune(now);
+        let total = 0;
+        let retries = 0;
+        for (const event of events) {
+            total += 1;
+            if (event.retry) {
+                retries += 1;
+            }
+        }
+        const budget = Math.max(minRetries, Math.floor(total * ratio));
+        return retries < budget;
+    }
+
+    return { record, allowed };
+}

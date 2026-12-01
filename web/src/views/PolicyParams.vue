@@ -28,6 +28,13 @@ const GROUPS = [
             { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
             { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },
             { key: 'slowAccountCooldownSec', label: '慢账号暂停多少秒', hint: '被判慢时当前号冷却多久，换个号再试', min: 0, step: 10 },
+            { key: 'accountCooldownJitterPct', label: '暂停时长加多少百分比抖动', hint: '只对配置兜底值生效，上游给了精确恢复时间就不抖；避免多个号在同一秒一起解禁', min: 0, step: 5 },
+            { key: 'accountCooldownMinSec', label: '最短暂停多少秒', hint: '再短的冷却也不低于这个值', min: 0, step: 1 },
+            { key: 'permanentBlockSec', label: '账号永久失效后隔离多少秒', hint: '上游说「没有有效套餐 / 凭证无效 / 封禁」时隔离这么久', min: 0, step: 600 },
+            { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用', min: 0, step: 60 },
+            { key: 'routeEmptyRetrySec', label: '模型条目临时排除多少秒', hint: '组内没有可用成员时只关这个渠道上的这个模型，不连带整条渠道', min: 0, step: 10 },
+            { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴', min: 0, step: 0.05, precision: 2 },
+            { key: 'retryBudgetWindowSec', label: '重试预算统计窗口（秒）', hint: '按这个窗口统计请求数与重试数', min: 1, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
         ]
     },
@@ -35,7 +42,8 @@ const GROUPS = [
         title: '排队与拒绝',
         hint: '全部忙时排队还是直接拒绝',
         fields: [
-            { key: 'queueTimeoutSec', label: '全部忙时排队多少秒', hint: '排队超时就告诉客户端「太忙了」', min: 0, step: 5 }
+            { key: 'queueTimeoutSec', label: '全部忙时排队多少秒', hint: '排队超时就告诉客户端「太忙了」', min: 0, step: 5 },
+            { key: 'queueMaxDepthPerChannel', label: '最多同时排多少人', hint: '排队人数超过这个数直接拒绝，不无限堆积', min: 1, step: 5 }
         ],
         extra: 'overflow'
     },
