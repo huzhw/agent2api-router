@@ -21,28 +21,31 @@
  * - serverError / network / timeout：可重试，退避该渠道。
  */
 
+// 以下关键词集合与风控码对外导出：管理台「上锁规则」弹窗直接引用同一份，
+// 避免规则文档与分类实现各写一份、改一处忘另一处。
+
 /** 403 里属于「永久失效」的错误码 */
-const PERMANENT_CODES = new Set(['codingplan', 'account_banned', 'credential_invalid']);
+export const PERMANENT_CODES = new Set(['codingplan', 'account_banned', 'credential_invalid']);
 
 /** 403 里属于「永久失效」的文案关键词 */
-const PERMANENT_WORDS = ['没有有效', '套餐', '封禁', '凭证无效', '账号已停用'];
+export const PERMANENT_WORDS = ['没有有效', '套餐', '封禁', '凭证无效', '账号已停用'];
 
 /** 403 里属于「特性限制」的错误码 */
-const FEATURE_CODES = new Set(['client_not_supported']);
+export const FEATURE_CODES = new Set(['client_not_supported']);
 
 /** 403 里属于「特性限制」的文案关键词 */
-const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
+export const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
 
 /** route_empty 里属于「能力未声明」的文案关键词 */
-const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
+export const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
 
 /**
  * LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒）。
  * 命中后锁号 4 小时、渠道退避 2 小时；两个时长是固定策略值，不加抖动。
  */
-const LOBSTERAI_RISK_CODE = 40302;
-const LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC = 4 * 3600;
-const LOBSTERAI_RISK_CHANNEL_FREEZE_SEC = 2 * 3600;
+export const LOBSTERAI_RISK_CODE = 40302;
+export const LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC = 4 * 3600;
+export const LOBSTERAI_RISK_CHANNEL_FREEZE_SEC = 2 * 3600;
 
 /**
  * 解析上游错误体（网关可能返回 JSON，也可能是纯文本）。
