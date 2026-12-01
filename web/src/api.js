@@ -5,12 +5,47 @@
  */
 
 /**
+ * 对外鉴权 token（localStorage 键 routerAuthToken）：
+ * config.auth.enabled=true 时后端要求 /v1/* 与 /api/router/* 写接口带 Bearer；
+ * 设置页填过（存浏览器本地，不进 git）这里自动带上，没填就不带（鉴权关着时无影响）。
+ */
+const AUTH_STORAGE_KEY = 'routerAuthToken';
+
+export function readAuthToken() {
+    try {
+        return window.localStorage.getItem(AUTH_STORAGE_KEY) ?? '';
+    } catch {
+        // localStorage 不可用（隐私模式等）：按没填处理
+        return '';
+    }
+}
+
+export function saveAuthToken(token) {
+    try {
+        const value = String(token ?? '').trim();
+        if (value) {
+            window.localStorage.setItem(AUTH_STORAGE_KEY, value);
+        } else {
+            window.localStorage.removeItem(AUTH_STORAGE_KEY);
+        }
+    } catch {
+        // 存不进去就算了：鉴权关着时无影响
+    }
+}
+
+/**
  * 统一请求帮手：非 2xx 抛错；错话优先取 Fastify 的 message（网关原话），
  * 再取后端手工回的 error（配置接口），都没有报 HTTP 状态码。
  * 成功返回解析好的 JSON；JSON 解析失败按空对象处理。
+ * 已保存鉴权 token 时统一带 Authorization 头（读接口带了也无害）。
  */
 async function requestJson(url, options = {}) {
-    const response = await fetch(url, { cache: 'no-store', ...options });
+    const token = readAuthToken();
+    const headers = { ...options.headers };
+    if (token) {
+        headers.authorization = `Bearer ${token}`;
+    }
+    const response = await fetch(url, { cache: 'no-store', ...options, headers });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
         const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);

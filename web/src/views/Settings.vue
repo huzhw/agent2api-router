@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchConfig, fetchState } from '../api.js';
+import { fetchConfig, fetchState, readAuthToken, saveAuthToken } from '../api.js';
 import { fmtClock, fmtDuration } from '../format.js';
 
 /**
  * 服务设置页（只读）：配置来源与数据库状态、网关地址、同步频率、监听地址。
  * 这些都是启动引导配置，改要改 server/config.json 并重启；页面上只做展示。
+ * 对外鉴权 token 是唯一的可写项：存浏览器 localStorage（不进 git、不进库），
+ * 鉴权开着时全部接口自动带上；服务端 token 改动后这里同步改一次即可。
  */
 const REFRESH_MS = 30000;
 
@@ -15,6 +17,22 @@ const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 let timer = null;
+
+/** 鉴权 token：页面打开时读一次本地存的值，保存按钮写回 localStorage。 */
+const authToken = ref(readAuthToken());
+const authSaved = ref(false);
+let authSavedTimer = null;
+
+function saveAuth() {
+    saveAuthToken(authToken.value);
+    authSaved.value = true;
+    if (authSavedTimer) {
+        clearTimeout(authSavedTimer);
+    }
+    authSavedTimer = setTimeout(() => {
+        authSaved.value = false;
+    }, 2000);
+}
 
 async function pull() {
     loading.value = true;
@@ -39,6 +57,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
     if (timer) {
         clearInterval(timer);
+    }
+    if (authSavedTimer) {
+        clearTimeout(authSavedTimer);
     }
 });
 
@@ -177,6 +198,40 @@ function syncPeriodTitle(key) {
                 <section class="channel-section settings-card">
                     <div class="channel-section-head">
                         <div class="channel-head-left">
+                            <div class="plan-pool-badge">钥</div>
+                            <div>
+                                <div class="channel-name">对外鉴权</div>
+                                <div class="channel-id">config.auth.enabled=true 时接口要求 Bearer token</div>
+                            </div>
+                        </div>
+                    </div>
+                    <dl class="kv-list">
+                        <div class="kv-row">
+                            <dt>本机 token<span class="kv-hint">只存这台浏览器的 localStorage，不进 git 不进库</span></dt>
+                            <dd>
+                                <div class="auth-token-row">
+                                    <input
+                                        v-model="authToken"
+                                        class="auth-token-input"
+                                        type="password"
+                                        autocomplete="off"
+                                        placeholder="鉴权关着时留空即可"
+                                    />
+                                    <button class="btn small" @click="saveAuth">保存</button>
+                                    <span v-if="authSaved" class="chip status ok"><i class="chip-dot"></i>已保存</span>
+                                </div>
+                            </dd>
+                        </div>
+                    </dl>
+                    <div class="plan-notice settings-note">
+                        服务端 token 在 server/config.json 的 auth 段（改后重启）；这里填同一个值，
+                        管理台全部接口自动带上，不填则只在鉴权关闭时能用写接口。
+                    </div>
+                </section>
+
+                <section class="channel-section settings-card">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
                             <div class="plan-pool-badge">同</div>
                             <div>
                                 <div class="channel-name">同步频率</div>
@@ -194,9 +249,28 @@ function syncPeriodTitle(key) {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">只读 · 端口和网关地址改本地配置文件后重启</span>
+                <span class="footer-note">只读 · 端口和网关地址改本地配置文件后重启 · 鉴权 token 存本机浏览器</span>
                 <span class="footer-note">路由策略在「运行参数 / 规格档位 / 模型档位」页改</span>
             </div>
         </section>
     </div>
 </template>
+
+<style scoped>
+/* 鉴权 token 行：输入框与保存按钮同行，宽度吃满卡片 */
+.auth-token-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.auth-token-input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--border, #d0d7de);
+    border-radius: 6px;
+    font-size: 13px;
+    font-family: monospace;
+}
+</style>
