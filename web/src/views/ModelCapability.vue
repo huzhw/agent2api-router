@@ -662,7 +662,7 @@ onMounted(() => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方直转渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「模型名次」页
+                    生效分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方直转渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「调度排序」页
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
@@ -737,7 +737,7 @@ onMounted(() => {
                                     <span v-else class="muted-text">未设置</span>
                                 </button>
                             </span>
-                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「模型名次」页">
+                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方直转渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「调度排序」页">
                                 <span class="cap-score-label">生效分</span>
                                 <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
                                 <span v-else class="muted-text">其他组</span>
