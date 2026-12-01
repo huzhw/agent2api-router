@@ -3539,10 +3539,10 @@ tr:last-child td {
 }
 
 /* ── 模型规格：默认规格 + 自定义规格 ─────────────────── */
-/* 固定列合计 1486px，模型列（auto）只在有余量时显示：低于这个宽度模型列会被挤成 0，
-   给表一个最小宽度让它出横向滚动（与模型目录 models-table 同机制） */
+/* 固定列合计 1310px，模型列（auto）吃剩余宽度：壳内视口能完整看到「账号 / 移出」，
+   又不会窄到把内容挤进隔壁列（全局 td nowrap，窄列必须配截断，见下方 td 规则） */
 .mapping-table {
-    min-width: 1700px;
+    min-width: 1310px;
 }
 
 .mapping-table col.c-model {
@@ -3551,40 +3551,53 @@ tr:last-child td {
 
 /* 精度判定列：与模型目录同口径（precisionVerdict.js），厂牌官方 / 无法确认 */
 .mapping-table col.c-verdict {
-    width: 190px;
+    width: 150px;
 }
 
 .mapping-table col.c-default {
-    width: 240px;
+    width: 200px;
 }
 
 .mapping-table col.c-custom {
-    width: 360px;
+    width: 240px;
 }
 
 .mapping-table col.c-ctx {
-    width: 110px;
+    width: 88px;
 }
 
 .mapping-table col.c-out {
+    width: 100px;
+}
+
+/* 能力徽标 4 个约 132px + 间隙，150 与模型目录页同口径 */
+.mapping-table col.c-caps {
+    width: 150px;
+}
+
+/* 成本列：与模型目录页同一套两行样式（单价 / 计价来源），¥xx.x / ¥x.x 约 110px + 余量 */
+.mapping-table col.c-cost {
     width: 130px;
 }
 
-.mapping-table col.c-caps {
-    width: 148px;
-}
-
-/* 成本列：与模型目录页同一套两行样式（单价 / 计价来源） */
-.mapping-table col.c-cost {
-    width: 160px;
-}
-
 .mapping-table col.c-acc {
-    width: 70px;
+    width: 60px;
 }
 
 .mapping-table col.c-op {
-    width: 78px;
+    width: 80px;
+}
+
+/* mapping 表单元格：窄列下省略号截断（全局 td 是 nowrap，不截会把内容叠进隔壁列），
+   模型列与自定义规格下拉除外（下拉控件自己有宽） */
+.mapping-table td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mapping-table td .cap-cell,
+.mapping-table td .spec-default {
+    overflow: hidden;
 }
 
 /* 默认规格两行：名称 + 参数，自定义列只负责覆盖 */
