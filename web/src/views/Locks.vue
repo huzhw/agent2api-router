@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -132,13 +133,13 @@ const shownLocks = computed(() => (
         : locks.value.filter(lock => lock.type === filterType.value)
 ));
 
-/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号全称（本页不脱敏，排障要能直接定位到号）。 */
+/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号（跟随右上角脱敏开关）。 */
 function subjectOf(lock) {
     if (lock.model) {
         return lock.model;
     }
     if (lock.accountId) {
-        return lock.accountName || accountShort(lock.accountId);
+        return maskAccount(lock.accountName || accountShort(lock.accountId));
     }
     return '整条渠道';
 }
