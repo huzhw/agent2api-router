@@ -1,0 +1,99 @@
+<script setup>
+import SwitchShell from './SwitchShell.vue';
+import { useSwitchRules } from './useSwitchRules.js';
+import { fmtDuration } from '../../format.js';
+import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS } from '../../../../shared/failureDurations.js';
+
+/**
+ * 换号规则 · 渠道专属失败：按渠道识别的失败，怎么认、歇谁、歇多久、影响面。
+ * 通用分级（429 / 401 / 403 / 5xx / 慢响应等）留在「失败重试」页，本页只写四个渠道的专属规则。
+ */
+const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
+
+/** 回通用失败页：改 hash，由 App.vue 的 hashchange 切页。 */
+function goFailure() {
+    window.location.hash = '#sw-fail';
+}
+</script>
+
+<template>
+    <SwitchShell
+        :stage="0"
+        :flow="false"
+        lead="渠道专属失败：先按渠道识别，没命中再走「失败重试」的通用分级"
+        :updated-at="updatedAt"
+        :loading="loading"
+        @refresh="refreshLocal"
+    >
+        <div class="plan-sw-flow">
+            <div class="plan-sw-card" :title="stageTitles.stageVendor">
+                <div class="plan-sw-head">
+                    <div>
+                        <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
+                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit 四类 · 其余失败沿用「失败重试」页的通用分级</div>
+                    </div>
+                </div>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">命中渠道规则 → 按本页锁号 / 退避 / 排除条目</span>
+                    <span class="sw-chip info">没命中 → 回「失败重试」页按通用分级</span>
+                </div>
+                <div class="plan-sw-legend">
+                    <span class="plan-sw-exit-label">行色</span>
+                    <span class="sw-chip danger">歇该号</span>
+                    <span class="sw-chip warn">歇整渠道 / 条目</span>
+                </div>
+                <table class="plan-table plan-switch-table">
+                    <colgroup>
+                        <col class="c-what" />
+                        <col class="c-how" />
+                        <col class="c-lock" />
+                        <col class="c-impact" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>怎么认（上游返回）</th>
+                            <th>歇谁</th>
+                            <th>歇多久</th>
+                            <th>影响面</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr class="row-acct">
+                            <td>LobsterAI 风控码 40302（错误体 upstream_code）</td>
+                            <td>该号 + 整渠道</td>
+                            <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }}</td>
+                            <td>上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>Loomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）</td>
+                            <td>该号 + 整渠道</td>
+                            <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }}（固定值）</td>
+                            <td>插件判定请求参数不兼容、要求换 provider；本单换渠道重试，客户端拿到正常回答；冻结期间整条 Loomy 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>Trae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000) }}（固定值）</td>
+                            <td>插件判定连接或服务异常；只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>Tabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
+                            <td>本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="plan-sw-cap">与通用规则的关系</div>
+                <div class="plan-notice info">
+                    先按渠道专属识别（错误码 / 文案 / 渠道 id），命中就按上表处理；没命中再回「失败重试」页按 429 / 401 / 403 / 5xx / 慢响应等通用分级处理。
+                    渠道专属规则不改变通用重试上限与重试预算。
+                </div>
+                <div class="plan-sw-more">
+                    <button class="btn small" type="button" @click="goFailure">← 回「失败重试」页看通用分级</button>
+                </div>
+            </div>
+        </div>
+    </SwitchShell>
+</template>

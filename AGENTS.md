@@ -109,7 +109,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
 - `server/src/checkinMakeup.js`：每日补签（名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
-- `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS：运行参数 / 规格档位 / 路由规则 / 换号规则 / 渠道客户端 / 服务设置，见 `web/src/App.vue` 的 NAV_GROUPS；
+- `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS，四组：调度参数 / 调度规则 / 换号规则与失败 / 参考与系统；换号规则拆为五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试五个阶段页，另设渠道专属失败页（LobsterAI / Loomy / Trae / Tabbit）；规格档位归模型配置中心只读组（页面仍可编辑，一般不改），见 `web/src/App.vue` 的 NAV_GROUPS；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
 
 ## 四、数据真源

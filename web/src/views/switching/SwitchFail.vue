@@ -1,0 +1,207 @@
+<script setup>
+import SwitchShell from './SwitchShell.vue';
+import { useSwitchRules } from './useSwitchRules.js';
+import { fmtDuration } from '../../format.js';
+import { FIXED_FAILURE_SEC } from '../../../../shared/failureDurations.js';
+
+/**
+ * 换号规则 · 第 5 环「失败重试」：失败分级歇号 / 歇渠道，重试重新选路。
+ * 固定时长取 shared/failureDurations.js，可配值取共享 composable。
+ */
+const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = useSwitchRules();
+</script>
+
+<template>
+    <SwitchShell
+        :stage="5"
+        lead="第 5 环 · 失败重试：分级歇号 / 歇渠道，重试重新选路"
+        :updated-at="updatedAt"
+        :loading="loading"
+        @refresh="refreshLocal"
+    >
+        <div class="plan-sw-flow">
+            <div class="plan-sw-card" :title="stageTitles.stage5">
+                <div class="plan-sw-head">
+                    <div>
+                        <div class="plan-sw-title">失败分级歇，重试重新选路</div>
+                        <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 歇完自动恢复</div>
+                    </div>
+                </div>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
+                    <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
+                    <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
+                    <span class="sw-chip danger">全失败 → 502</span>
+                    <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
+                </div>
+                <div class="plan-sw-legend">
+                    <span class="plan-sw-exit-label">行色</span>
+                    <span class="sw-chip danger">歇该号</span>
+                    <span class="sw-chip warn">歇整渠道</span>
+                    <span class="sw-chip muted">不重试不冷却</span>
+                </div>
+                <table class="plan-table plan-switch-table">
+                    <colgroup>
+                        <col class="c-what" />
+                        <col class="c-how" />
+                        <col class="c-lock" />
+                        <col class="c-impact" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>上游返回</th>
+                            <th>歇谁</th>
+                            <th>歇多久</th>
+                            <th>影响面</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr class="row-acct">
+                            <td>429（限流 / 额度不足）</td>
+                            <td>该号</td>
+                            <td class="num">上游给的时间不短于 {{ eff.acctCd }} 秒才采用；更短或没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次（不区分账号），升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
+                            <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 {{ fmtDuration(eff.acctCd * 1000) }} 白试一次</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
+                            <td>该号</td>
+                            <td class="num">隔离 {{ fmtDuration(eff.permanentCd * 1000) }}</td>
+                            <td>只该号；需要人工去处理账号本身</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>403 特性限制（仅支持单轮 / 不支持工具）</td>
+                            <td>不歇号，只打标记</td>
+                            <td class="num">标记 {{ fmtDuration(eff.featureBlock * 1000) }}</td>
+                            <td>带工具的请求跳过这个号，不带工具的照常用</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）</td>
+                            <td>该号</td>
+                            <td class="num">{{ eff.acctCd }} 秒 ±20% 抖动</td>
+                            <td>冷却该号并换号重试；换号锁没到期时本单换渠道重试；不当凭证失效长锁</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>401 / 其他 403（被拒）</td>
+                            <td>该号</td>
+                            <td class="num">{{ eff.hardCd }} 秒</td>
+                            <td>只该号，同渠道其他号照常</td>
+                        </tr>
+                        <tr class="row-none">
+                            <td>400 / 404（未命中渠道规则）</td>
+                            <td>—</td>
+                            <td class="num">—</td>
+                            <td>不重试不冷却，把上游状态码原样回给客户端；命中 loomy / tabbit 渠道规则的 4xx 按上表处理</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>route_empty 且能力未声明</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">{{ fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000) }}</td>
+                            <td>不重试；换渠道也一样，得先去补模型的能力声明</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>route_empty 其它原因</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">{{ fmtDuration(eff.routeEmptyRetry * 1000) }}</td>
+                            <td>只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>单号组还没对账出来</td>
+                            <td>该号</td>
+                            <td class="num">{{ fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000) }}（固定）</td>
+                            <td>只该号，本单重新选路</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>5xx（上游出错）</td>
+                            <td>整渠道</td>
+                            <td class="num">{{ eff.backoff }} 秒</td>
+                            <td>渠道里所有号</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>连不上上游</td>
+                            <td>整渠道</td>
+                            <td class="num">{{ eff.backoff }} 秒</td>
+                            <td>渠道里所有号</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>上游返回非 JSON</td>
+                            <td>整渠道</td>
+                            <td class="num">{{ eff.backoff }} 秒</td>
+                            <td>渠道里所有号</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>响应慢（超过 {{ eff.slowSec }} 秒没首块）</td>
+                            <td>整渠道 + 该号</td>
+                            <td class="num">渠道 {{ eff.slowBackoff }} 秒 / 号 {{ eff.slowAcctCd }} 秒</td>
+                            <td>锁整渠道，同时换掉当前号；本单换渠道重试</td>
+                        </tr>
+                        <tr class="row-none">
+                            <td>客户端先断开</td>
+                            <td>—</td>
+                            <td class="num">—</td>
+                            <td>本次直接结束，不重试不冷却</td>
+                        </tr>
+                        <tr class="row-none">
+                            <td>流式传输中断</td>
+                            <td>—</td>
+                            <td class="num">—</td>
+                            <td>已写回客户端，本次结束，不重试不冷却</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="plan-notice info">
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                </div>
+                <div class="plan-sw-cap">重试与兜底</div>
+                <div class="plan-sw-more">
+                <table class="plan-table plan-switch-table">
+                    <colgroup>
+                        <col class="c-case" />
+                        <col class="c-rule" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>情况</th>
+                            <th>规矩</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>只重试这些</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、401、403（凭证或特性限制）、能力未声明不重试，直接把上游状态码回给客户端</td>
+                        </tr>
+                        <tr>
+                            <td>渠道专属失败</td>
+                            <td>LobsterAI 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                        </tr>
+                        <tr>
+                            <td>同渠道失败</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 / 403：只歇该号，本单重新选路时原渠道仍可能入选并换号（403 上游繁忙会立刻重试，换号锁没到期则换渠道）</td>
+                        </tr>
+                        <tr>
+                            <td>上游慢</td>
+                            <td>超过 {{ eff.slowSec }} 秒没首块 / 完整响应：中断本次，锁渠道 {{ eff.slowBackoff }} 秒、锁号 {{ eff.slowAcctCd }} 秒，换渠道重试；已开始输出的流不中断</td>
+                        </tr>
+                        <tr>
+                            <td>并发被抢</td>
+                            <td>选好渠道去抢并发名额，没抢到等 20 毫秒重新选路，不计入重试次数；连续 50 次抢不到回 429</td>
+                        </tr>
+                        <tr>
+                            <td>重试预算</td>
+                            <td>{{ eff.retryWindow }} 秒窗口内重试数不超过总请求数的 {{ Math.round(eff.retryRatio * 100) }}%，超了直接回 429 并带 Retry-After，避免上游抖动时把负载放大</td>
+                        </tr>
+                        <tr>
+                            <td>重试上限</td>
+                            <td>一次请求最多转发 {{ eff.attempts }} 次，全失败回 502「上游转发失败」</td>
+                        </tr>
+                        <tr>
+                            <td>没渠道可接</td>
+                            <td>{{ overflowLine }}；排队时按先来后到，渠道一空出来立刻唤醒队首，排队人数超过上限直接 429</td>
+                        </tr>
+                    </tbody>
+                </table>
+                </div>
+            </div>
+        </div>
+    </SwitchShell>
+</template>

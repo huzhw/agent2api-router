@@ -19,7 +19,13 @@ import AiLeaderboard from './views/AiLeaderboard.vue';
 import Ranking from './views/Ranking.vue';
 import RouteVerdicts from './views/RouteVerdicts.vue';
 import Rules from './views/Rules.vue';
-import SwitchRules from './views/SwitchRules.vue';
+import SwitchOverview from './views/switching/SwitchOverview.vue';
+import SwitchDemand from './views/switching/SwitchDemand.vue';
+import SwitchChannel from './views/switching/SwitchChannel.vue';
+import SwitchSort from './views/switching/SwitchSort.vue';
+import SwitchAccount from './views/switching/SwitchAccount.vue';
+import SwitchFail from './views/switching/SwitchFail.vue';
+import SwitchVendorFail from './views/switching/SwitchVendorFail.vue';
 import ChannelClients from './views/ChannelClients.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
@@ -52,7 +58,7 @@ const themeOverrides = {
  * 菜单四组照业务域分：模型总览（台账与模型配置）、运行监控（实时状态与锁）、
  * 系统维护（补签 · 自动同步 · 设置）、运行日志（请求 / 换号 / 同步 / 补签 / 变更）。
  * 模型组只挂一个「模型配置中心」入口：点进去后由页面内二级导航（MODEL_STD_TABS）在
- * 能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 权重来源 / AIHOT模型排行榜 / 模型网关通道之间切换，形态与「设置」页一致。
+ * 能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 规格档位 / 权重来源 / AIHOT模型排行榜 / 模型网关通道之间切换，形态与「设置」页一致。
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
  * 页面 id 保持稳定（地址栏 hash 深链靠它）。hint = 悬停一句话说明。
  */
@@ -63,7 +69,7 @@ const NAV_GROUPS = [
             { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日领取与消耗 · 关键数字 · 最近变化' },
             { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
             { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
-            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 排行榜补录 · 权重来源 · AIHOT模型排行榜 · 模型网关通道' },
+            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 排行榜补录 · 规格档位 · 权重来源 · AIHOT模型排行榜 · 模型网关通道' },
             { id: 'ranking', label: '调度排名', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
         ]
     },
@@ -79,7 +85,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'makeup', label: '每日补签', icon: 'calendar', hint: '网关批量补签已关；这里到点逐号补，同渠道强制错峰防风控' },
             { id: 'tasks', label: '自动同步', icon: 'clock', hint: '后台各同步任务跑没跑、跑到哪一步' },
-            { id: 'settings', label: '设置', icon: 'settings', hint: '运行参数 · 规格档位 · 规则 · 模型清单 · 服务设置' }
+            { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统' }
         ]
     },
     {
@@ -96,30 +102,48 @@ const NAV_GROUPS = [
 
 /**
  * 「设置」页二级导航：配置与参考类页面的第二套菜单栏（照 Agent2API 网关设置页形态）。
+ * 四段分组：调度参数（可改）→ 调度规则（只读）→ 换号规则与失败 → 参考与系统。
+ * 换号规则拆成五个阶段页 + 一个总览页；总览沿用旧 id `switching`，老深链原样有效。
  * 这些 id 不挂主侧栏，但 hash 深链（#/params 等）原样有效——直进时主侧栏高亮落在「设置」上。
  */
+const SETTING_GROUPS = [
+    { key: 'params', label: '调度参数' },
+    { key: 'rules', label: '调度规则' },
+    { key: 'switching', label: '换号规则与失败' },
+    { key: 'system', label: '参考与系统' }
+];
+
 const SETTING_TABS = [
-    { id: 'params', label: '运行参数', icon: 'sliders' },
-    { id: 'tiers', label: '规格档位', icon: 'stack' },
-    { id: 'rules', label: '路由规则', icon: 'flow' },
-    { id: 'switching', label: '换号规则', icon: 'policy' },
-    { id: 'channelclients', label: '渠道客户端', icon: 'policy' },
-    { id: 'settings', label: '服务设置', icon: 'settings' }
+    { id: 'params', label: '运行参数', icon: 'sliders', group: 'params' },
+    { id: 'rules', label: '路由规则', icon: 'flow', group: 'rules' },
+    { id: 'switching', label: '五环总览', icon: 'policy', group: 'switching' },
+    { id: 'sw-demand', label: '定需求', icon: 'policy', group: 'switching' },
+    { id: 'sw-channel', label: '渠道候选', icon: 'policy', group: 'switching' },
+    { id: 'sw-sort', label: '挑模型排序', icon: 'policy', group: 'switching' },
+    { id: 'sw-account', label: '定号换号', icon: 'swap', group: 'switching' },
+    { id: 'sw-fail', label: '失败重试', icon: 'clock', group: 'switching' },
+    { id: 'sw-vendor-fail', label: '渠道专属失败', icon: 'policy', group: 'switching' },
+    { id: 'channelclients', label: '渠道客户端', icon: 'policy', group: 'system' },
+    { id: 'settings', label: '服务设置', icon: 'settings', group: 'system' }
 ];
 
 /** 设置族 id 集合：判断当前页是否由「设置」页二级导航承载。 */
 const SETTING_IDS = new Set(SETTING_TABS.map((item) => item.id));
 
+/** 换号规则族 id 集合：顶栏标题按「换号规则 · 阶段名」显示，不再套「设置 · 」前缀。 */
+const SW_RULE_IDS = new Set(['switching', 'sw-demand', 'sw-channel', 'sw-sort', 'sw-account', 'sw-fail', 'sw-vendor-fail']);
+
 /**
  * 「模型配置中心」页二级导航：按新渠道的配置顺序排，分「需要设置」与「只读查看」两段。
  * 顺序 = 来一个新渠道时从上到下挨个走：加模型 → 补能力 → 归家族 → 打分 → 只读核对。
- * 形态与「设置」页一致；各 id 的 hash 深链原样有效。
+ * 规格档位只读查看（页面本身仍可编辑，一般不改），表单 id 不变；各 id 的 hash 深链原样有效。
  */
 const MODEL_STD_TABS = [
     { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档' },
     { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文人工值' },
     { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族' },
     { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分' },
+    { id: 'tiers', label: '规格档位', icon: 'stack', group: 'readonly', hint: '只读查看：请求按上下文 / 输出规格档从小到大匹配' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对' },
     { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜，每天 12:00 同步' },
     { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' }
@@ -152,7 +176,13 @@ const VIEWS = {
     ranking: Ranking,
     verdicts: RouteVerdicts,
     rules: Rules,
-    switching: SwitchRules,
+    switching: SwitchOverview,
+    'sw-demand': SwitchDemand,
+    'sw-channel': SwitchChannel,
+    'sw-sort': SwitchSort,
+    'sw-account': SwitchAccount,
+    'sw-fail': SwitchFail,
+    'sw-vendor-fail': SwitchVendorFail,
     channelclients: ChannelClients,
     groups: Groups,
     pools: Pools,
@@ -182,7 +212,13 @@ const VIEW_META = {
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 · 每天 12:00 同步 · 只读参考' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
-    switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
+    switching: { title: '换号规则', subtitle: '一次请求五环总览 · 换号是其中两环' },
+    'sw-demand': { title: '定需求', subtitle: '算清上下文与输出，落到哪条规格' },
+    'sw-channel': { title: '渠道候选', subtitle: '10 关门禁 + 单号 10 项检查，全过才有票' },
+    'sw-sort': { title: '挑模型排序', subtitle: '渠道内挑代表模型，再跨渠道排主次' },
+    'sw-account': { title: '定号换号', subtitle: '活跃号直连优先，换号是渠道内的最后手段' },
+    'sw-fail': { title: '失败重试', subtitle: '失败分级歇号 / 歇渠道，重试重新选路' },
+    'sw-vendor-fail': { title: '渠道专属失败', subtitle: 'LobsterAI / Loomy / Trae / Tabbit：怎么认、歇谁、歇多久' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
@@ -285,6 +321,13 @@ const isModelStdView = computed(() => MODEL_STD_IDS.has(activeView.value));
 
 const viewMeta = computed(() => {
     const meta = VIEW_META[activeView.value] ?? VIEW_META.overview;
+    // 换号规则族：总览显示「换号规则」，阶段页显示「换号规则 · 定需求」，不再套「设置 · 」前缀
+    if (SW_RULE_IDS.has(activeView.value)) {
+        if (activeView.value === 'switching') {
+            return { title: meta.title, subtitle: meta.subtitle };
+        }
+        return { title: `换号规则 · ${meta.title}`, subtitle: meta.subtitle };
+    }
     // 设置族页面挂「设置」入口下，标题加前缀体现两级；「服务设置」自身不再套一层
     if (SETTING_IDS.has(activeView.value) && activeView.value !== 'settings') {
         return { title: `设置 · ${meta.title}`, subtitle: meta.subtitle };
@@ -381,16 +424,19 @@ const maskToggleTip = computed(() => {
                 </header>
                 <div v-if="isSettingsView" class="settings-shell">
                     <aside class="settings-side">
-                        <button
-                            v-for="item in SETTING_TABS"
-                            :key="item.id"
-                            class="settings-btn"
-                            :class="{ active: activeView === item.id }"
-                            @click="activeView = item.id"
-                        >
-                            <Icon :name="item.icon" />
-                            <span>{{ item.label }}</span>
-                        </button>
+                        <template v-for="section in SETTING_GROUPS" :key="section.key">
+                            <div class="settings-group-title">{{ section.label }}</div>
+                            <button
+                                v-for="item in SETTING_TABS.filter(tab => tab.group === section.key)"
+                                :key="item.id"
+                                class="settings-btn"
+                                :class="{ active: activeView === item.id }"
+                                @click="activeView = item.id"
+                            >
+                                <Icon :name="item.icon" />
+                                <span>{{ item.label }}</span>
+                            </button>
+                        </template>
                     </aside>
                     <div class="settings-body">
                         <component :is="VIEWS[activeView]" />

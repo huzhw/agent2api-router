@@ -1,0 +1,183 @@
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { fetchConfig } from '../../api.js';
+import { fmtDuration, fmtTokens } from '../../format.js';
+import {
+    FIXED_FAILURE_SEC,
+    ROUTING_DURATION_DEFAULTS,
+    CONTEXT_CAP_MIN_TOKENS
+} from '../../../../shared/failureDurations.js';
+
+/**
+ * 「换号规则」五环页共享数据：配置轮询 + 生效值 + 各环悬停说明 + 环 3 排序口径。
+ *
+ * 拆分前整页是一个组件，拆成五个阶段页后各页各拉一份配置会出现刷新节奏和数字口径漂移；
+ * 这里把取数、兜底与文案统一收在一处，五个页面只负责各自的模板。
+ * - 数字全部实时读路由配置；配置没配的键按代码默认值显示（与 scheduler / proxy 同一口径）。
+ * - 规则本体在 server/src 的 scheduler.js（选路排序）/ channelState.js（换号锁与冷却）/ proxy.js（失败分级与重试）。
+ * - 渠道专属规则与各种固定时长统一在 shared/failureDurations.js（前后端同一份），页面兜底与固定值都从这里读。
+ */
+const REFRESH_MS = 60 * 1000;
+
+/**
+ * 数值取值：只有没配（null / undefined / NaN）才用默认；显式 0 照用。
+ * 后端 routingStore 允许 0，调度器 / proxy 用 ?? 取值，0 是有效配置（例如把换号锁关掉）；
+ * 把 0 当没配会让页面显示 20 秒、实际却是 0 秒，口径对不上。
+ */
+function numOr(value, fallback) {
+    if (value === null || value === undefined) {
+        return fallback;
+    }
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
+}
+
+/** 排队策略是否「忙时排队」：queue 取值算排队，其他取值一律直接拒。 */
+function isQueuePolicy(value) {
+    return String(value || 'queue') === 'queue';
+}
+
+export function useSwitchRules() {
+    const routing = ref({});
+    const loading = ref(false);
+    const updatedAt = ref(0);
+    let timer = null;
+
+    async function refreshLocal() {
+        loading.value = true;
+        try {
+            const payload = await fetchConfig();
+            routing.value = payload.routing ?? {};
+            updatedAt.value = Date.now();
+        } catch {
+            // 读不到就保留上次数据（首帧空对象时按默认值显示）
+        } finally {
+            loading.value = false;
+        }
+    }
+
+    /**
+     * 页面用到的全部生效值：与后端取值口径一一对应。
+     * - 0 照用（换号锁 / 冷却 / 排队都可以配 0）；
+     * - 字符折算比、默认输出量为 0 时后端会回落到默认值，这里同样回落；
+     * - 重试次数后端 Math.max(1, …)，页面也按至少 1 次显示。
+     */
+    const eff = computed(() => {
+        const r = routing.value;
+        const tiers = Array.isArray(r.tiers) && r.tiers.length > 0 ? r.tiers : [];
+        const charsPerToken = numOr(r.estimateCharsPerToken, 1.5);
+        const defaultMaxTokens = numOr(r.defaultMaxTokens, 16000);
+        return {
+            lock: numOr(r.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec),
+            maxInFlight: numOr(r.maxInFlightPerChannel, 2),
+            acctCd: numOr(r.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec),
+            hardCd: numOr(r.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec),
+            backoff: numOr(r.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec),
+            slowSec: numOr(r.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec),
+            slowBackoff: numOr(r.slowChannelBackoffSec, ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec),
+            slowAcctCd: numOr(r.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec),
+            attempts: Math.max(1, numOr(r.proxyAttempts, 3)),
+            queueSec: numOr(r.queueTimeoutSec, ROUTING_DURATION_DEFAULTS.queueTimeoutSec),
+            routeEmptyRetry: numOr(r.routeEmptyRetrySec, ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec),
+            contextCap: numOr(r.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec),
+            permanentCd: numOr(r.permanentBlockSec, ROUTING_DURATION_DEFAULTS.permanentBlockSec),
+            featureBlock: numOr(r.featureBlockSec, ROUTING_DURATION_DEFAULTS.featureBlockSec),
+            retryWindow: numOr(r.retryBudgetWindowSec, ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec),
+            retryRatio: numOr(r.retryBudgetRatio, 0.2),
+            charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
+            defaultMaxTokens: defaultMaxTokens > 0 ? defaultMaxTokens : 16000,
+            upgradeCtx: numOr(r.tierUpgradeContext, 200000),
+            tierOutputCap: numOr(r.tierOutputCap, 64000),
+            tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
+            tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
+            escalateCount: numOr(r.rateLimitEscalateCount, 5),
+            escalateWindow: numOr(r.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec),
+            escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec),
+            tierFirst: tiers[0]?.context ?? 300000,
+            tierTop: tiers[tiers.length - 1]?.context ?? 1000000
+        };
+    });
+
+    /**
+     * 没渠道可接时的兜底一句话：两种策略业务含义不同，逐支写，不拼三元。
+     * queue = 排队等位等渠道空出来（每 500ms 重选一次）；其他 = 忙时当场回 429。
+     */
+    const overflowLine = computed(() => {
+        if (isQueuePolicy(routing.value.overflowPolicy)) {
+            return `排队最多等 ${eff.value.queueSec} 秒，超时回 429「没有可用渠道」（排队期间每 500ms 重选一次）`;
+        }
+        return '不排队，忙时直接回 429「没有可用渠道」';
+    });
+
+    /** 各环的悬停长说明：配置数字实时拼进文案；必须 :title 绑定，普通属性不插值。 */
+    const stageTitles = computed(() => {
+        const e = eff.value;
+        const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出要多少（三个里取最小的那个）：\n    · 客户端说要多大：请求里的 max_tokens / max_completion_tokens；不传按 ${fmtTokens(e.defaultMaxTokens)} 算\n    · 最近实际吐多大：每个「渠道×模型」留最近 ${e.tierEstimateWindow} 条成功请求的真实输出，取第 95% 大的那条再乘 ${e.tierEstimateSafety}（样本不足就跳过这条）\n    · 封顶：输出要多少最多算到 ${fmtTokens(e.tierOutputCap)}，防止个别超长请求把档位顶上去\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出要多少顺次找第一条「上下文够 && 输出够」的规格；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
+        const stage2 = `渠道候选 10 关（全过才有票，逐关淘汰）：\n① 档位够：模型池号（人工指定优先）≥ 这个请求要的档；\n② 没停用：「模型清单明细」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 ${fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000)} / 其它 ${fmtDuration(e.routeEmptyRetry * 1000)}），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 项检查；\n⑤ 并发没满：进行中 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 换号档放行：活跃号能接这个请求 / 渠道还没活跃号 / 进行中清零且锁空闲——三选一；\n⑨ 视觉够（只挡带图请求）：人工三态（跟随目录 / 有 / 无）优先于目录声明，运行时图片屏蔽始终优先；\n⑩ 上下文够：请求估算 ≤ min(目录声明, 人工上限, 自动上限)，超了跳过该条目。\n活跃号接不了这个请求且进行中没清零时，宁可整渠道不接，也不硬换号。`;
+        const stage3 = `渠道内先挑「代表模型」：模型评分高 → 官方来源 → 档位最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 池内顺位。\n再跨渠道排主次：尝试顺序（1 起，按渠道内最小启用模型的上下文/输出规格档从小到大）→ 模型评分 → 实测健康分 → 官方来源 → 换号档（直连 > 激活 > 换号）→ 进行中最少 → 最久没服务 → 渠道名。\n口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（直接按模型评分高的先上）。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
+        const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这个请求直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${fmtDuration(e.lock * 1000)}；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 进行中清零）→ 换 → 再锁 ${fmtDuration(e.lock * 1000)}（同渠道两次换号至少隔这么久）。\n挑号：从轮换游标位置起挑下一个过检查的号，挑之前再核 8 项检查（单号组不重核），全不中整个请求重选。`;
+        const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；同一个渠道在 ${Math.round(e.escalateWindow / 60)} 分钟内累计撞满 ${e.escalateCount} 次（不区分账号）就升级成锁 ${fmtDuration(e.escalateBlock * 1000)}（0 次阈值 = 不升级）；\n401 / 未识别 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）→ 该号冷却 ${e.acctCd} 秒，本单换号重试（换号锁没到期时换渠道）；\n渠道专属失败（LobsterAI / Loomy / Trae / Tabbit）见同组「渠道专属失败」页；\n400 / 404（未命中渠道规则）→ 不重试、不冷却，把上游状态码原样回给客户端；\n单号组缺失 → 该号短冷却 ${fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000)}（固定），本单换渠道重试；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
+        const stageVendor = `渠道专属失败（先按渠道识别，命中就按这里处理；没命中回「失败重试」页）：\nLobsterAI 风控码 40302（错误体 upstream_code）→ 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)}（固定值），本单换渠道重试；\nLoomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）→ 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)}（固定值），本单换渠道重试；\nTrae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）→ 只排除该「渠道 × 模型」条目 ${fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000)}（固定值），同渠道其它模型照常，本单换渠道重试；\nTabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）→ 本单换渠道；大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记该条目 ${fmtDuration(e.contextCap * 1000)} 上下文上限。`;
+        return { stage1, stage2, stage3, stage4, stage5, stageVendor };
+    });
+
+    /**
+     * 环 3 两段排序的完整口径：胶囊串（速览）与明细表（详情）共用这一份数据，
+     * 胶囊悬停提示就是明细表「查什么」一列，改口径只改这里，不会两处说两样。
+     */
+    const sortStages = computed(() => {
+        return [
+            {
+                key: 'inner',
+                label: '渠道内挑模型',
+                lead: '每个有票渠道先选出「代表模型条目」，一个渠道只出一个代表',
+                rows: [
+                    { k: '模型评分', pill: '模型评分高', d: '看「排行榜补录」页：\n① 先取这一行的「自定义分」\n② 没配就用 AIHOT 编程分\n③ 都没配归「其他」组垫底\n归类（展开成员里的「归到」）决定它算哪一行的分\n调度时按来源类型比例扣减：官转 0 / 自部署 -5% / 转售 -10% / 未证 -12% / 无法确认 -15%（调度排名页显示的是减完的分）' },
+                    { k: '官方来源', pill: '官方来源', d: '看「模型清单明细」页「精度判定」列：点名厂牌（如 GLM官方（智谱））= 1；「无法确认 · 无权重证据」或「无法确认 · 该渠道未见此模型托管记录」= 0。官方渠道上「未收录该模型」的，调度仍算 1' },
+                    { k: '档位最小', pill: '档位最小', d: '看「能力档位」页「最高可服务规格（按能力）」列（人工指定优先），挑最小够用的，省成本' },
+                    { k: '上下文最小', pill: '上下文最小', d: '看「模型清单明细」页「上下文窗口」列，小的优先' },
+                    { k: '输出最小', pill: '输出最小', d: '看「模型清单明细」页「最大输出 Token」列，小的优先' },
+                    { k: '池内顺位', pill: '池内顺位', d: '全平按网关池表成员原序：同一个池里，成员表从上往下排，小的优先（页面不单列显示）' }
+                ],
+                special: '输出需求比最大规格还大：每个渠道内改挑输出最大的条目（其他键让位）；跨渠道仍按上面的键正常排'
+            },
+            {
+                key: 'cross',
+                label: '跨渠道挑冠军',
+                lead: '各渠道带着自己的代表条目同场比拼，选出冠军渠道',
+                rows: [
+                    { k: '尝试顺序', pill: '尝试顺序', d: '看「调度排名」页「尝试顺序」列（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号\n小规格（小上下文 / 小输出）所在渠道先试，大规格留兜底；同档并列，同档内再比后面的键\n口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（直接按模型评分高的先上）' },
+                    { k: '模型评分', pill: '模型评分高', d: '看「调度排名」页「模型评分」列（代表模型那一行）：官转不扣，中转站按来源比例扣 5%–15%；同一尝试顺序内评分高的优先' },
+                    { k: '实测健康分', pill: '实测健康分', d: '看「调度排名」页「实测健康分」列（代表模型那一行）：近半衰期窗口的成功率与首字延迟，高的优先\n样本不足按中性分；可在「运行参数」页关掉这一键' },
+                    { k: '官方来源', pill: '官方来源', d: '看「模型清单明细」页「精度判定」列（代表模型那一行）：点名厂牌 = 1，否则 0' },
+                    { k: '换号档', pill: '换号档', d: '看「调度排名」页「换号档」列：活跃号能直连 = 0，首次激活 = 1，要换号 = 2，小的优先。它排在实测健康分与官方来源后面——别的渠道同档更强照样换渠道，换号档只在同分内防反复换号', warn: true },
+                    { k: '进行中最少', pill: '进行中最少', d: '看「调度排名」页「进行中」列（与实时状态页同源）：该渠道此刻没跑完的请求数，少的优先' },
+                    { k: '最久没服务', pill: '最久没服务', d: '看「调度排名」页「最久没服务」列：上一单结束得最早的优先（轮流用）' },
+                    { k: '渠道名', pill: '渠道名', d: '看「调度排名」页「渠道」列：还平就按渠道名排序，纯兜底' }
+                ],
+                special: null
+            }
+        ];
+    });
+
+    onMounted(() => {
+        refreshLocal();
+        timer = setInterval(refreshLocal, REFRESH_MS);
+    });
+
+    onBeforeUnmount(() => {
+        if (timer) {
+            clearInterval(timer);
+        }
+    });
+
+    return {
+        routing,
+        loading,
+        updatedAt,
+        refreshLocal,
+        eff,
+        overflowLine,
+        stageTitles,
+        sortStages
+    };
+}
