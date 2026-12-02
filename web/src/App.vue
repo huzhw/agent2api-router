@@ -78,7 +78,8 @@ const NAV_GROUPS = [
         title: '运行监控',
         items: [
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
-            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' }
+            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
+            { id: 'switchlog', label: '换号监控', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' }
         ]
     },
     {
@@ -93,7 +94,6 @@ const NAV_GROUPS = [
         title: '运行日志',
         items: [
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
-            { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'tasklogs', label: '同步日志', icon: 'list', hint: '任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
             { id: 'makeuplogs', label: '每日补签日志', icon: 'list', hint: '今天一轮补签的逐号明细：计划时刻 / 状态 / 已试' },
             { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' },
@@ -203,7 +203,7 @@ const VIEW_META = {
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
     vision: { title: '能力补录', subtitle: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
-    switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
+    switchlog: { title: '换号监控', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },

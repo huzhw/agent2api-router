@@ -4938,7 +4938,7 @@ button.score-open:hover {
     background: #f5f7ff;
 }
 
-/* ---------- 换号记录页：主表列宽 + 决策弹窗 ---------- */
+/* ---------- 换号监控页：主表列宽 + 决策弹窗 ---------- */
 .sw-log-table col.sw-c-time {
     width: 120px;
 }

@@ -12,7 +12,7 @@ import { describeReason } from '../../../shared/switchReasons.js';
 import { explainCandidate, explainSummary } from '../../../shared/decisionWhy.js';
 
 /**
- * 换号记录页（大白话）：每次换号为什么换、换自谁、换到谁、当时还排过谁。
+ * 换号监控页（大白话）：每次换号为什么换、换自谁、换到谁、当时还排过谁。
  *
  * 三种触发源：
  * - switch  调度器主动换（旧号这次用不了了）
