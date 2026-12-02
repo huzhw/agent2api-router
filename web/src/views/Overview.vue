@@ -378,34 +378,67 @@ const claimTip = computed(() => {
             : '回执未带额度，只计号数';
         return `${label}：成功 ${item.ok} / ${item.accounts} 号（${amounts}）`;
     });
-    return `今日签到成功 ${data.today.ok} 号（网关签到 + 路由补签都算；同号重试只按最后一条计）。\n`
+    return `今日有记录 ${data.today.accounts} 号，成功 ${data.today.ok} 号（${checkinSplit.value.text}；同号重试只按最后一条计）。\n`
         + (lines.length ? lines.join('\n') : '今天还没有签到记录。')
         + '\n额度取自签到回执原文，各渠道单位不同（积分 / 魔粒 / 额度），不相加、不换算。';
 });
 
 /**
- * 签到时刻行：主轮窗口（网关固定口径）+ 补签起点（Router 配置，实时读）。
- * 补签读不到写「—」；补签关闭写「已关」，不误导成今天还会跑。
+ * 签到时刻行：网关签到主轮窗口（网关固定口径）+ 路由补签起点（Router 配置，实时读）。
+ * 路由补签读不到写「—」；补签关闭写「已关」，不误导成今天还会跑。
  */
 const checkinSchedule = computed(() => {
     const config = makeup.value?.config ?? null;
     if (!config) {
         return {
-            text: `签到 ${CHECKIN_MAIN_ROUND} · 补签 —`,
-            tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n补签状态这次没读到；补签由 Router 逐号错峰执行。`
+            text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 —`,
+            tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n路由补签状态这次没读到；路由补签由 Router 逐号错峰执行。`
         };
     }
     if (config.enabled !== true) {
         return {
-            text: `签到 ${CHECKIN_MAIN_ROUND} · 补签已关`,
-            tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
+            text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签已关`,
+            tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
         };
     }
     return {
-        text: `签到 ${CHECKIN_MAIN_ROUND} · 补签 ${config.time} 起`,
-        tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n`
+        text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 ${config.time} 起`,
+        tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n`
             + `Router 每天 ${config.time} 起逐号错峰补签（同渠道两个号强制隔开）；时刻可在「每日补签」页改。`
     };
+});
+
+/**
+ * 今日已签拆分：网关签到 / 路由补签。
+ * 总数取网关签到记录（按号去重）；路由补签数取 Router 当天补签进度里 status=done 的号，
+ * 日期对不上按 0（今天补签还没开始）。路由补签数不超过总数，拆分与总数始终对得上。
+ * 补签状态没读到时只写「—」，不拿 0 冒充。
+ */
+const checkinSplit = computed(() => {
+    const data = checkin.value;
+    if (!data) {
+        return { text: '', tip: '' };
+    }
+    const totalOk = Number(data.today.ok) || 0;
+    const status = makeup.value?.today ?? null;
+    if (!status) {
+        return {
+            text: `网关签到 ${totalOk} · 路由补签 —`,
+            tip: `今日成功 ${totalOk} 号；补签状态这次没读到，路由补签数显示「—」。`
+        };
+    }
+    const sameDay = String(status.date ?? '') === String(brief.value?.date ?? '');
+    const done = sameDay
+        ? (status.items ?? []).filter(item => item.status === 'done').length
+        : 0;
+    const makeupOk = Math.min(totalOk, done);
+    const gatewayOk = totalOk - makeupOk;
+    let tip = `今日成功 ${totalOk} 号（网关签到 ${gatewayOk} 号 · 路由补签 ${makeupOk} 号；同号只按最后一次计）。`;
+    if (!sameDay) {
+        tip += '\n路由补签今天还没开始，按 0 计；到点后这里会实时更新。';
+    }
+    tip += '\n路由补签数取 Router 当天补签进度，只算已完成（done）的号。';
+    return { text: `网关签到 ${gatewayOk} · 路由补签 ${makeupOk}`, tip };
 });
 
 /** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */
@@ -810,7 +843,7 @@ const changeTitle = computed(() => state.value.recentChanges
                         <div class="today-hero">
                             <b v-if="checkin">{{ checkin.today.ok }}<i>号已签</i></b>
                             <b v-else class="is-na">—</b>
-                            <em v-if="checkin">今日有记录 {{ checkin.today.accounts }} 号</em>
+                            <em v-if="checkin" :title="checkinSplit.tip">{{ checkinSplit.text }}</em>
                             <em v-else>网关库没读到</em>
                         </div>
                         <div class="today-chips">
