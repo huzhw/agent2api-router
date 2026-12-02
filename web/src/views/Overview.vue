@@ -298,7 +298,8 @@ const RING_RADIUS = 52;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 /**
- * 环形图分段：可用（绿）/ 受限（琥珀）/ 其他（灰）。
+ * 环形图分段：可用（绿）/ 受限（琥珀）/ 异常（红）/ 停用（灰）。
+ * 口径与渠道卡进度条一致：停用是自己关掉的号，不算异常。
  */
 const donutSegments = computed(() => {
     const s = summary.value;
@@ -306,7 +307,8 @@ const donutSegments = computed(() => {
     const raw = [
         { key: 'ok', value: s.ok, color: '#22c55e' },
         { key: 'limited', value: s.limited, color: '#f59e0b' },
-        { key: 'other', value: s.relogin + s.expired + s.disabled, color: '#cbd5e1' }
+        { key: 'risk', value: s.relogin + s.expired, color: '#ef4444' },
+        { key: 'disabled', value: s.disabled, color: '#cbd5e1' }
     ];
     let offset = 0;
     return raw.map(segment => {
@@ -597,14 +599,6 @@ const changeTitle = computed(() => state.value.recentChanges
                             <div class="hero-title">账号健康度</div>
                             <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
                             <div class="hero-facts">
-                                <span
-                                    class="hero-fact"
-                                    :title="`共 ${summary.accounts} 号：启用 ${summary.enabledState} · 禁用 ${summary.disabledState}`"
-                                >
-                                    <i class="fact-dot muted"></i>
-                                    <em>账号总数</em>
-                                    <b>{{ summary.accounts }}</b>
-                                </span>
                                 <span class="hero-fact" title="无暂停、无重登、未到期">
                                     <i class="fact-dot ok"></i>
                                     <em>可用</em>
@@ -617,11 +611,19 @@ const changeTitle = computed(() => state.value.recentChanges
                                 </span>
                                 <span
                                     class="hero-fact"
-                                    :title="`重登 ${summary.relogin} · 到期 ${summary.expired} · 停用 ${summary.disabled}`"
+                                    :title="`需要处理：重登 ${summary.relogin} · 到期 ${summary.expired}`"
                                 >
                                     <i class="fact-dot danger"></i>
                                     <em>异常</em>
-                                    <b>{{ summary.relogin + summary.expired + summary.disabled }}</b>
+                                    <b>{{ summary.relogin + summary.expired }}</b>
+                                </span>
+                                <span
+                                    class="hero-fact"
+                                    :title="`你自己停用的号，不参与转发 · 共 ${summary.accounts} 号：启用 ${summary.enabledState} · 禁用 ${summary.disabledState}`"
+                                >
+                                    <i class="fact-dot muted"></i>
+                                    <em>停用</em>
+                                    <b>{{ summary.disabled }}</b>
                                 </span>
                             </div>
                         </div>
