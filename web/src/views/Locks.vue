@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -138,7 +139,7 @@ function subjectOf(lock) {
         return lock.model;
     }
     if (lock.accountId) {
-        return lock.accountName || accountShort(lock.accountId);
+        return maskAccount(lock.accountName || accountShort(lock.accountId));
     }
     return '整条渠道';
 }
@@ -254,7 +255,7 @@ function remainingRatio(lock) {
                                 </span>
                             </td>
                             <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
-                            <td class="mono" :title="lock.accountId || lock.model || ''">{{ subjectOf(lock) }}</td>
+                            <td class="mono" :title="maskAccount(lock.accountId || lock.model || '')">{{ subjectOf(lock) }}</td>
                             <td class="locks-cause">
                                 {{ lock.reason }}
                                 <span v-if="lock.inferred" class="locks-inferred">（推断）</span>

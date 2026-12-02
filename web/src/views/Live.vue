@@ -4,6 +4,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
@@ -126,7 +127,7 @@ function coolingText(channel) {
 
 function coolingTitle(channel) {
     return (channel.cooldowns ?? [])
-        .map(item => `${accountShort(item.accountId)} 歇到 ${fmtFullTime(item.until)}`)
+        .map(item => `${maskAccount(accountShort(item.accountId))} 歇到 ${fmtFullTime(item.until)}`)
         .join('，');
 }
 </script>
@@ -210,8 +211,8 @@ function coolingTitle(channel) {
                                         <span class="account-name">{{ providerLabel(channel.provider) }}</span>
                                     </div>
                                 </td>
-                                <td class="plan-mono" :title="channel.activeAccountId || ''">
-                                    {{ accountShort(channel.activeAccountId) }}
+                                <td class="plan-mono" :title="maskAccount(channel.activeAccountId || '')">
+                                    {{ maskAccount(accountShort(channel.activeAccountId)) }}
                                 </td>
                                 <td>
                                     <span class="chip status" :class="channel.inFlight > 0 ? 'ok' : 'muted'">

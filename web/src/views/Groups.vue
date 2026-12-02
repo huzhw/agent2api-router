@@ -7,6 +7,7 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
 import { fmtClock, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
@@ -482,7 +483,7 @@ async function doClean() {
                                             <ModelName :provider="provider.id" :model="item.model" />
                                         </td>
                                         <td>
-                                            <span class="plan-mono" :title="item.account">{{ accountShort(item.account) }}</span>
+                                            <span class="plan-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
                                         </td>
                                         <td>
                                             <span class="plan-mono" :title="item.id">{{ item.id }}</span>
@@ -534,7 +535,7 @@ async function doClean() {
                                         <span class="account-sub">{{ item.provider }}</span>
                                     </td>
                                     <td>
-                                        <span class="plan-mono" :title="item.account">{{ accountShort(item.account) }}</span>
+                                        <span class="plan-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
                                     </td>
                                     <td class="num">{{ item.refs }}</td>
                                     <td :title="item.models.join('、')">

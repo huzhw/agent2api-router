@@ -1,22 +1,28 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchCheckinCenter, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
+import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock, fmtInt } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
+import { maskAccount } from '../mask.js';
 
 /**
- * 总览页（一屏版）：健康度 / 今日领取 / 消耗小账 / Top 提供商并排，
- * 第二排四张关键数 + Top 账号 + 模型用量，渠道卡铺满剩余高度。
+ * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日领取 / 消耗小账，
+ * 第二排三张榜单 = Top 提供商 / Top 账号 / 模型用量（各前 5 名），渠道卡铺满剩余高度。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
  */
 const REFRESH_MS = 30000;
+
+/**
+ * 网关签到主轮窗口（北京时间）：网关固定口径，Router 没有接口能读到，只能写常量。
+ * 依据 README「每日补签」一节；网关若改窗口，这里跟着改。
+ */
+const CHECKIN_MAIN_ROUND = '10:01–16:10';
 
 const state = ref(emptyState());
 /** 今日读数：{ checkin, usage, ledger }；没读到为 null，页面写「—」 */
@@ -25,6 +31,8 @@ const briefError = ref('');
 /** 签到中心每渠道进度：{ ok, stale, data:{providers:[{provider,done,total}]} }；没读到为 null */
 const center = ref(null);
 const centerError = ref('');
+/** 补签状态：{ config:{enabled,time}, nextRunAt, today:{…} }；没读到为 null */
+const makeup = ref(null);
 const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -36,11 +44,12 @@ async function load(force = false) {
         if (force) {
             await forceRefresh();
         }
-        // 状态、今日读数、签到进度各拉各的：一个失败不拖垮另一个
-        const [stateResult, briefResult, centerResult] = await Promise.allSettled([
+        // 状态、今日读数、签到进度、补签状态各拉各的：一个失败不拖垮另一个
+        const [stateResult, briefResult, centerResult, makeupResult] = await Promise.allSettled([
             fetchState(),
             fetchOverviewBrief(),
-            fetchCheckinCenter(force)
+            fetchCheckinCenter(force),
+            fetchMakeupStatus()
         ]);
         if (stateResult.status === 'fulfilled') {
             const data = stateResult.value;
@@ -66,6 +75,8 @@ async function load(force = false) {
         } else {
             centerError.value = `签到中心没读到：${centerResult.reason?.message ?? centerResult.reason}`;
         }
+        // 补签状态只用来写时刻，读不到就显示「—」，不单独报错占版面
+        makeup.value = makeupResult.status === 'fulfilled' ? makeupResult.value : null;
     } finally {
         loading.value = false;
     }
@@ -229,6 +240,31 @@ const claimTip = computed(() => {
         + '\n额度取自签到回执原文，各渠道单位不同（积分 / 魔粒 / 额度），不相加、不换算。';
 });
 
+/**
+ * 签到时刻行：主轮窗口（网关固定口径）+ 补签起点（Router 配置，实时读）。
+ * 补签读不到写「—」；补签关闭写「已关」，不误导成今天还会跑。
+ */
+const checkinSchedule = computed(() => {
+    const config = makeup.value?.config ?? null;
+    if (!config) {
+        return {
+            text: `签到 ${CHECKIN_MAIN_ROUND} · 补签 —`,
+            tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n补签状态这次没读到；补签由 Router 逐号错峰执行。`
+        };
+    }
+    if (config.enabled !== true) {
+        return {
+            text: `签到 ${CHECKIN_MAIN_ROUND} · 补签已关`,
+            tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
+        };
+    }
+    return {
+        text: `签到 ${CHECKIN_MAIN_ROUND} · 补签 ${config.time} 起`,
+        tip: `主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n`
+            + `Router 每天 ${config.time} 起逐号错峰补签（同渠道两个号强制隔开）；时刻可在「每日补签」页改。`
+    };
+});
+
 /** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */
 const capabilityWarnings = computed(() => state.value.capabilityWarnings ?? []);
 
@@ -309,15 +345,18 @@ function barSegments(counts) {
         }));
 }
 
-const statCards = computed(() => {
-    const s = summary.value;
-    return [
-        { key: 'accounts', label: '账号总数', value: s.accounts, hint: `启用 ${s.enabledState} · 禁用 ${s.disabledState}`, icon: 'channels', tone: 'indigo' },
-        { key: 'ok', label: '可用', value: s.ok, hint: '无暂停、无重登、未到期', icon: 'overview', tone: 'green' },
-        { key: 'limited', label: '受限 / 暂停', value: s.limited, hint: '余额不足或正在暂停', icon: 'policy', tone: 'amber' },
-        { key: 'risk', label: '重登 / 到期 / 停用', value: s.relogin + s.expired + s.disabled, hint: `重登 ${s.relogin} · 到期 ${s.expired} · 停用 ${s.disabled}`, icon: 'flow', tone: 'slate' }
-    ];
-});
+/**
+ * 榜单前 5 名合计占比：回答「榜外还剩多少」。
+ * 没读到（为空）时不写，卡头留空，不拿 0% 冒充。
+ */
+function topShareOf(list) {
+    const rows = Array.isArray(list) ? list.slice(0, 5) : [];
+    if (rows.length === 0) {
+        return '';
+    }
+    const share = rows.reduce((total, item) => total + (Number(item.share) || 0), 0);
+    return `前 ${rows.length} 占 ${share.toFixed(1)}%`;
+}
 
 /**
  * 渠道卡片数据：渠道本体 + 右上角余额读数。
@@ -378,6 +417,21 @@ const reportSub = computed(() => {
     return `全部 · ${data.since.slice(5)} 起 · ${data.days} 天`;
 });
 
+/** 账期合计：提供商卡头右侧一行（三张榜单同账期，总量只写一次） */
+const reportTotalText = computed(() => {
+    const data = report.value;
+    if (!data) {
+        return '';
+    }
+    return `合计 ${fmtAmount(data.totalTokens)} tok · ${fmtInt(data.totalRequests)} 次`;
+});
+
+/** Top 账号卡头：前 5 名覆盖的 token 占比 */
+const accountTopShare = computed(() => topShareOf(report.value?.accounts));
+
+/** 模型用量卡头：前 5 名覆盖的 token 占比 */
+const modelTopShare = computed(() => topShareOf(report.value?.models));
+
 /** 元 → 两位小数；没读到写「—」 */
 function fmtCny(value) {
     const number = Number(value);
@@ -394,11 +448,11 @@ function shareBar(share, max) {
     return `${((value / base) * 100).toFixed(2)}%`;
 }
 
-/** Top 提供商：前 3 行，名称用渠道显示名，meta 是调用次数 */
+/** Top 提供商：前 5 行，名称用渠道显示名，meta 是调用次数 */
 const providerRows = computed(() => {
     const list = report.value?.providers ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 3).map(item => {
+    return list.slice(0, 5).map(item => {
         const label = providerLabels.value.get(item.provider) || item.provider;
         return {
             key: item.provider,
@@ -412,16 +466,16 @@ const providerRows = computed(() => {
     });
 });
 
-/** Top 账号：前 3 行，副题是所属渠道 */
+/** Top 账号：前 5 行，副题是所属渠道（账号名与悬停文案都走脱敏） */
 const accountRows = computed(() => {
     const list = report.value?.accounts ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 3).map(item => {
+    return list.slice(0, 5).map(item => {
         // 老账行可能没带 provider，这时只显示账号名，不硬编渠道
         const provider = item.provider
             ? (providerLabels.value.get(item.provider) || item.provider)
             : '';
-        const label = item.accountName || '未命名账号';
+        const label = maskAccount(item.accountName || '未命名账号');
         return {
             key: item.accountId,
             label,
@@ -434,11 +488,11 @@ const accountRows = computed(() => {
     });
 });
 
-/** 模型用量：前 3 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
+/** 模型用量：前 5 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
 const modelRows = computed(() => {
     const list = report.value?.models ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 3).map(item => ({
+    return list.slice(0, 5).map(item => ({
         key: item.model,
         label: item.model,
         value: `${fmtAmount(item.tokens)} tok`,
@@ -449,7 +503,7 @@ const modelRows = computed(() => {
     }));
 });
 
-/** 报表整卡悬停：总量 + 前 5 名逐条（卡面只亮前 3） */
+/** 报表整卡悬停：总量 + 前 5 名逐条（卡面就是前 5，悬停补合计与口径） */
 function reportTipOf(kind) {
     const data = report.value;
     if (!data) {
@@ -463,9 +517,8 @@ function reportTipOf(kind) {
             const provider = item.provider
                 ? (providerLabels.value.get(item.provider) || item.provider)
                 : '';
-            name = provider
-                ? `${item.accountName || '未命名账号'}（${provider}）`
-                : (item.accountName || '未命名账号');
+            const account = maskAccount(item.accountName || '未命名账号');
+            name = provider ? `${account}（${provider}）` : account;
         } else {
             name = item.model;
         }
@@ -543,12 +596,33 @@ const changeTitle = computed(() => state.value.recentChanges
                         <div class="hero-info">
                             <div class="hero-title">账号健康度</div>
                             <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
-                            <div class="hero-sub">共 {{ summary.accounts }} 号 · 启用 {{ summary.enabledState }} · 禁用 {{ summary.disabledState }}</div>
-                            <div class="hero-legend">
-                                <span class="legend-item"><i class="legend-dot ok"></i>可用 {{ summary.ok }}</span>
-                                <span class="legend-item"><i class="legend-dot warn"></i>受限 {{ summary.limited }}</span>
-                                <span class="legend-item"><i class="legend-dot danger"></i>重登/到期 {{ summary.relogin + summary.expired }}</span>
-                                <span class="legend-item"><i class="legend-dot muted"></i>停用 {{ summary.disabled }}</span>
+                            <div class="hero-facts">
+                                <span
+                                    class="hero-fact"
+                                    :title="`共 ${summary.accounts} 号：启用 ${summary.enabledState} · 禁用 ${summary.disabledState}`"
+                                >
+                                    <i class="fact-dot muted"></i>
+                                    <em>账号总数</em>
+                                    <b>{{ summary.accounts }}</b>
+                                </span>
+                                <span class="hero-fact" title="无暂停、无重登、未到期">
+                                    <i class="fact-dot ok"></i>
+                                    <em>可用</em>
+                                    <b>{{ summary.ok }}</b>
+                                </span>
+                                <span class="hero-fact" title="余额不足或正在暂停">
+                                    <i class="fact-dot warn"></i>
+                                    <em>受限</em>
+                                    <b>{{ summary.limited }}</b>
+                                </span>
+                                <span
+                                    class="hero-fact"
+                                    :title="`重登 ${summary.relogin} · 到期 ${summary.expired} · 停用 ${summary.disabled}`"
+                                >
+                                    <i class="fact-dot danger"></i>
+                                    <em>异常</em>
+                                    <b>{{ summary.relogin + summary.expired + summary.disabled }}</b>
+                                </span>
                             </div>
                         </div>
                     </div>
@@ -556,7 +630,7 @@ const changeTitle = computed(() => state.value.recentChanges
                     <div class="today-card" :title="claimTip">
                         <div class="today-head">
                             <span class="today-name">今日领取</span>
-                            <span class="today-sub">网关签到 · 路由补签</span>
+                            <span class="today-sub" :title="checkinSchedule.tip">{{ checkinSchedule.text }}</span>
                         </div>
                         <div class="today-hero">
                             <b v-if="checkin">{{ checkin.today.ok }}<i>号已签</i></b>
@@ -593,31 +667,22 @@ const changeTitle = computed(() => state.value.recentChanges
                         :stale="brief?.ledger?.stale === true"
                         :error="brief?.ledger?.ok === false ? brief.ledger.error : ''"
                     />
+                </div>
 
+                <div class="overview-stats">
                     <ReportListCard
                         title="Top 提供商"
                         :sub="reportSub"
+                        :extra="reportTotalText"
                         :rows="providerRows"
                         :tip="providerTip"
                         empty-text="报表没读到"
                     />
-                </div>
-
-                <div class="overview-stats">
-                    <div v-for="card in statCards" :key="card.key" class="stat-card">
-                        <div class="stat-top">
-                            <span class="stat-icon" :class="`tone-${card.tone}`">
-                                <Icon :name="card.icon" />
-                            </span>
-                            <span class="stat-label">{{ card.label }}</span>
-                        </div>
-                        <div class="stat-value">{{ card.value }}</div>
-                        <div class="stat-hint">{{ card.hint }}</div>
-                    </div>
 
                     <ReportListCard
                         title="Top 账号"
                         :sub="reportSub"
+                        :extra="accountTopShare"
                         :rows="accountRows"
                         :tip="accountTip"
                         empty-text="报表没读到"
@@ -626,6 +691,7 @@ const changeTitle = computed(() => state.value.recentChanges
                     <ReportListCard
                         title="模型用量"
                         :sub="reportSub"
+                        :extra="modelTopShare"
                         :rows="modelRows"
                         :tip="modelUsageTip"
                         empty-text="报表没读到"

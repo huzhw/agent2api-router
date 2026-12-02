@@ -4,6 +4,7 @@ import { NInput } from 'naive-ui';
 import { fetchGroupPlan, forceRefresh } from '../api.js';
 import ModelName from '../components/ModelName.vue';
 import { fmtClock, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -179,8 +180,8 @@ const stats = computed(() => {
                                 </td>
                                 <td class="num">{{ member.accounts.length }}</td>
                                 <td>
-                                    <span class="plan-accounts" :title="member.accounts.join('、')">
-                                        {{ member.accounts.slice(0, 4).map(accountShort).join('、') }}
+                                    <span class="plan-accounts" :title="member.accounts.map(account => maskAccount(account)).join('、')">
+                                        {{ member.accounts.slice(0, 4).map(account => maskAccount(accountShort(account))).join('、') }}
                                         <template v-if="member.accounts.length > 4"> +{{ member.accounts.length - 4 }}</template>
                                     </span>
                                 </td>

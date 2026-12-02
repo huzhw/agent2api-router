@@ -6,6 +6,7 @@ import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchSwitches } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
+import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { explainCandidate, explainSummary } from '../../../shared/decisionWhy.js';
@@ -141,12 +142,12 @@ function summaryText(event) {
     if (!event) {
         return '';
     }
-    const to = accountShort(event.toAccount);
+    const to = maskAccount(accountShort(event.toAccount));
     const channel = providerLabel(event.provider);
     if (event.cause === 'activate') {
         return `${channel} 第一次启用，第 ${event.attempt} 次尝试落到 ${to}`;
     }
-    const from = event.fromAccount ? accountShort(event.fromAccount) : '（无旧号）';
+    const from = event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无旧号）';
     if (event.cause === 'failure') {
         if (event.fromProvider && event.fromProvider !== event.provider) {
             return `第 ${event.attempt} 次尝试换到 ${channel} 的 ${to}：上一轮在 ${providerLabel(event.fromProvider)} 被${failPhrase(event)}顶掉`;
@@ -461,8 +462,8 @@ onBeforeUnmount(() => {
                                 <span class="plan-mono-sub">{{ tierNumbers(event) }}</span>
                             </td>
                             <td>
-                                <span class="plan-mono" :title="event.fromAccount || '（无旧号）'">{{ event.fromAccount ? accountShort(event.fromAccount) : '（无）' }}</span>
-                                <span class="plan-mono-sub">→ {{ accountShort(event.toAccount) }}</span>
+                                <span class="plan-mono" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
+                                <span class="plan-mono-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
                                 <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
                             </td>
                             <td>
@@ -616,7 +617,7 @@ onBeforeUnmount(() => {
                                             {{ item.detail || '—' }}
                                             <template v-if="item.blocks && item.blocks.length">
                                                 <br />
-                                                卡住的号：{{ item.blocks.map(block => accountShort(block.accountId) + '（' + describeReason(block.reason) + '）').join('、') }}
+                                                卡住的号：{{ item.blocks.map(block => maskAccount(accountShort(block.accountId)) + '（' + describeReason(block.reason) + '）').join('、') }}
                                             </template>
                                         </span>
                                     </div>

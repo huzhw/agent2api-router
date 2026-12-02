@@ -31,6 +31,7 @@ import Changes from './views/Changes.vue';
 import Settings from './views/Settings.vue';
 import { fetchConfig, fetchState } from './api.js';
 import { fmtClock } from './format.js';
+import { maskForced, maskOn, toggleMask } from './mask.js';
 
 /**
  * 应用外壳：侧栏导航（概览 / 转发链路 / 诊断 / 系统四组）+ 设置页二级导航 + 顶栏（网关与配置源状态）+ 内容区。
@@ -304,6 +305,17 @@ const statusPillText = computed(() => {
 
 const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
 const configSourceText = computed(() => (configSource.value === 'mysql' ? '配置：数据库' : '配置：本地文件'));
+
+/** 脱敏按钮说明：强制模式解释为什么关不掉，普通模式说清当前会遮什么 */
+const maskToggleTip = computed(() => {
+    if (maskForced) {
+        return '地址栏带 mask=1：本次强制隐藏账号标识（截图 / 演示用）。去掉参数并刷新即可恢复。';
+    }
+    if (maskOn.value) {
+        return '当前已隐藏账号名、账号 ID 与 uid（金额照常显示）。点一下恢复真实账号。';
+    }
+    return '点一下隐藏账号名、账号 ID 与 uid（截图 / 演示前用）。';
+});
 </script>
 
 <template>
@@ -347,6 +359,16 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                         <p class="sub">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
+                        <button
+                            class="mask-toggle"
+                            :class="{ on: maskOn }"
+                            :disabled="maskForced"
+                            :title="maskToggleTip"
+                            @click="toggleMask"
+                        >
+                            <Icon :name="maskOn ? 'eye-off' : 'eye'" />
+                            <span>{{ maskOn ? '已脱敏' : '脱敏' }}</span>
+                        </button>
                         <div class="status-pill" :class="{ bad: configSource !== 'mysql' }">
                             <span :class="configSource === 'mysql' ? 'dot ok' : 'dot err'"></span>
                             <span>{{ configSourceText }}</span>

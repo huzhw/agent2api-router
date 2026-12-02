@@ -3,7 +3,7 @@
  * 报表小卡（照 Agent2API 客户端「报表」页的 Top 榜形态，压到一屏用）。
  *
  * 一行一个名次：名次 + 名称（副题可选）+ 占比条 + 主读数 + 占比。
- * 页面只传前 3 名，完整前 5 名与口径说明放整卡悬停（tip）。
+ * 页面传前 5 名铺满卡身；卡头右侧可挂一行合计 / 覆盖占比，完整口径放整卡悬停。
  * 没读到（rows 为空）写「—」，不画空壳、不拿 0 冒充。
  */
 defineProps({
@@ -11,6 +11,8 @@ defineProps({
     title: { type: String, required: true },
     /** 卡头副题（账期口径） */
     sub: { type: String, default: '' },
+    /** 卡头右侧小字（合计 / 前 5 覆盖占比）；空串不占位 */
+    extra: { type: String, default: '' },
     /** 行：[{ key, label, meta, value, pct, bar }] */
     rows: { type: Array, default: () => [] },
     /** 整卡悬停：完整榜单与口径 */
@@ -25,6 +27,7 @@ defineProps({
         <div class="report-head">
             <span class="report-name">{{ title }}</span>
             <span class="report-sub">{{ sub }}</span>
+            <span v-if="extra" class="report-extra">{{ extra }}</span>
         </div>
         <div v-if="rows.length > 0" class="report-rows">
             <div v-for="(row, index) in rows" :key="row.key" class="report-row" :title="row.tip || ''">
@@ -78,6 +81,16 @@ defineProps({
     white-space: nowrap;
     font-size: 10.5px;
     color: var(--muted);
+}
+
+/* 卡头右侧小字：顶到最右，账期与合计分列两端 */
+.report-extra {
+    margin-left: auto;
+    flex-shrink: 0;
+    font-size: 10px;
+    color: #94a3b8;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 
 .report-rows {

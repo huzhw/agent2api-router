@@ -7,6 +7,7 @@ import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
+import { maskAccount } from '../mask.js';
 
 /**
  * 账号与余额页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
@@ -457,9 +458,9 @@ function detailRows(account) {
         ? `${enabledModels} / ${channelModels.length}（启用 / 总数）`
         : '— / —';
     return [
-        { label: '账号 ID', value: account.id },
+        { label: '账号 ID', value: maskAccount(account.id) },
         { label: '提供商', value: `${account.providerLabel || account.provider}（${account.provider}）` },
-        { label: 'uid / userId', value: [account.uid, account.userId].filter(Boolean).join(' / ') || '—' },
+        { label: 'uid / userId', value: maskAccount([account.uid, account.userId].filter(Boolean).join(' / ')) || '—' },
         { label: '来源', value: account.source === 'imported' ? '旧数据导入' : account.source === 'plugin' ? '插件登录' : (account.source || '—') },
         { label: '凭据', value: account.hasCredentials ? '已保存' : '缺失' },
         { label: '代理', value: proxyText(account) },
@@ -614,10 +615,10 @@ function detailRows(account) {
                             >
                                 <td class="cell-order"><span class="order-rank">#{{ account.rank }}</span></td>
                                 <td class="cell-account">
-                                    <div class="acct-name" :title="account.id">{{ account.name }}</div>
+                                    <div class="acct-name" :title="maskAccount(account.id)">{{ maskAccount(account.name) }}</div>
                                     <div class="acct-sub">
-                                        <span v-if="account.uid" class="sub-item" title="账号 uid">uid {{ account.uid }}</span>
-                                        <span class="sub-item mono" title="账号 ID 后 8 位">{{ account.shortId }}</span>
+                                        <span v-if="account.uid" class="sub-item" title="账号 uid">uid {{ maskAccount(account.uid) }}</span>
+                                        <span class="sub-item mono" title="账号 ID 后 8 位">{{ maskAccount(account.shortId) }}</span>
                                     </div>
                                 </td>
                                 <td class="cell-proxy" :title="proxyTitle(account)">

@@ -5,6 +5,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import SimplePager from '../components/SimplePager.vue';
 import { fetchMakeupStatus } from '../api.js';
 import { fmtClock, fmtFullTime } from '../format.js';
+import { maskAccount } from '../mask.js';
 
 /**
  * 每日补签日志页（只读）：今天一轮补签的逐号明细。
@@ -160,7 +161,7 @@ watch(keyword, () => {
                                     <span>{{ item.provider }}</span>
                                 </span>
                             </td>
-                            <td>{{ item.name || item.id }}</td>
+                            <td>{{ maskAccount(item.name || item.id) }}</td>
                             <td>{{ fmtFullTime(item.at) }}</td>
                             <td>
                                 <span class="chip status" :class="rowMeta(item).cls"><i class="chip-dot"></i>{{ rowMeta(item).text }}</span>

@@ -250,6 +250,43 @@ body {
     box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
 }
 
+/* 顶栏脱敏开关：开启时琥珀底强调「现在看到的是掩码」，不跟状态胶囊混色 */
+.mask-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 4px 11px;
+    font-size: 11.5px;
+    font-family: inherit;
+    color: #475569;
+    box-shadow: var(--shadow);
+    cursor: pointer;
+}
+
+.mask-toggle .nav-icon {
+    width: 13px;
+    height: 13px;
+}
+
+.mask-toggle:hover {
+    border-color: #c7d2fe;
+    color: #4338ca;
+}
+
+.mask-toggle.on {
+    background: #fef3c7;
+    border-color: #fcd34d;
+    color: #92400e;
+}
+
+/* 强制模式（?mask=1）按钮不可关，去掉可点的手感 */
+.mask-toggle:disabled {
+    cursor: default;
+}
+
 /* ── 设置页二级导航：配置与参考类页面的第二套菜单栏（照网关设置页形态）── */
 .settings-shell {
     display: flex;
@@ -392,7 +429,7 @@ body {
 /* ── 总览：健康度 ─────────────────────────────────────── */
 .hero-grid {
     display: grid;
-    grid-template-columns: 1.05fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     align-items: stretch;
 }
@@ -465,6 +502,7 @@ body {
 }
 
 .hero-info {
+    flex: 1;
     min-width: 0;
 }
 
@@ -479,51 +517,57 @@ body {
     color: var(--muted);
 }
 
-.hero-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px 12px;
-    margin-top: 10px;
-}
-
-/* 总览四卡并排后健康度卡变窄：图例收紧一档，四项挤进一行 */
-.overview-fit .hero-legend {
-    gap: 4px 9px;
+/* 健康度卡内 2×2 细分数字：替代原先单列的四张统计卡，四类一眼看全 */
+.hero-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 18px;
     margin-top: 8px;
 }
 
-.overview-fit .legend-item {
-    font-size: 10.5px;
-}
-
-.legend-item {
-    display: inline-flex;
+.hero-fact {
+    display: grid;
+    grid-template-columns: 7px auto 1fr;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    color: #4b5563;
+    gap: 6px;
+    min-width: 0;
 }
 
-.legend-dot {
+.hero-fact em {
+    font-style: normal;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.hero-fact b {
+    justify-self: end;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.2;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.fact-dot {
     width: 7px;
     height: 7px;
     border-radius: 2px;
-    display: inline-block;
 }
 
-.legend-dot.ok {
+.fact-dot.ok {
     background: #22c55e;
 }
 
-.legend-dot.warn {
+.fact-dot.warn {
     background: #f59e0b;
 }
 
-.legend-dot.danger {
+.fact-dot.danger {
     background: #ef4444;
 }
 
-.legend-dot.muted {
+.fact-dot.muted {
     background: #cbd5e1;
 }
 
@@ -1431,22 +1475,18 @@ tr:last-child td {
     overflow: hidden;
 }
 
-/* 顶部四卡：健康度 / 今日领取 / 消耗小账 / Top 提供商 */
+/* 顶部三卡：健康度（含细分数字）/ 今日领取 / 消耗小账 */
 .overview-fit .hero-grid {
-    grid-template-columns: 1fr 0.95fr 1.05fr 1.05fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     flex-shrink: 0;
 }
 
-/* 第二排：四张关键数 + Top 账号 + 模型用量（模型名长，最后一格再宽一点） */
+/* 第二排：三张榜单并排，每张前 5 名铺满卡身 */
 .overview-stats {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) 1.15fr 1.45fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     flex-shrink: 0;
-}
-
-.overview-stats .stat-card {
-    padding: 7px 10px;
 }
 
 .overview-fit .section-title {
@@ -1454,13 +1494,19 @@ tr:last-child td {
     flex-shrink: 0;
 }
 
-/* 渠道区吃剩余高度：卡密一点，20 个渠道 3 行内放下 */
+/* 渠道区吃剩余高度：卡密一点，20 个渠道 3 行内放下；行高等分填满，内容垂直居中 */
 .overview-fit .channel-grid {
     flex: 1;
     min-height: 0;
-    align-content: start;
+    align-content: stretch;
+    grid-auto-rows: minmax(0, 1fr);
     grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
     overflow: hidden;
+}
+
+/* 行高被拉高后，卡内三段（头 / 进度条 / 状态）整体垂直居中，不挤顶也不散开 */
+.overview-fit .channel-card {
+    justify-content: center;
 }
 
 .overview-fit .channel-card {
