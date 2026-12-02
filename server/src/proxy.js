@@ -289,12 +289,20 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
-     * 这个渠道是不是在「人工无视觉名单」里（运行参数 visionDisabledProviders）。
-     * 每次现读配置：保存后热生效，不在工厂函数里读死。
+     * 人工视觉三态：'on' 强制有 / 'off' 强制无 / null 跟随目录。
+     * 名单每次现读配置：保存后热生效，不在工厂函数里读死。
      */
-    function isVisionDisabledProvider(provider) {
-        const list = Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : [];
-        return list.includes(String(provider ?? ''));
+    function visionManualOf(provider) {
+        const id = String(provider ?? '');
+        const enabled = Array.isArray(routing.visionEnabledProviders) ? routing.visionEnabledProviders : [];
+        if (enabled.includes(id)) {
+            return 'on';
+        }
+        const disabled = Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : [];
+        if (disabled.includes(id)) {
+            return 'off';
+        }
+        return null;
     }
 
     app.get('/v1/models', async () => {
@@ -317,8 +325,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
             }
         }
-        const { images, toolCall } = publicModelCapabilities(memberEntries, list[0], entry => (
-            !isVisionDisabledProvider(entry.provider)
+        // 人工标「有视觉」的渠道：先把目录的 false 提升为 true，再算并集；
+        // 人工标「无视觉」/ 运行时屏蔽的成员不参与并集。
+        const visionEntries = memberEntries.map(entry => (
+            visionManualOf(entry?.provider) === 'on' ? { ...entry, supportsImages: true } : entry
+        ));
+        const { images, toolCall } = publicModelCapabilities(visionEntries, list[0], entry => (
+            visionManualOf(entry.provider) !== 'off'
             && !channelState.isVisionBlocked(String(entry.provider ?? ''), String(entry.id ?? ''))
         ));
         return {

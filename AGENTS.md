@@ -46,7 +46,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 角色 | 职责 | 落点 | 端口 | 启动 / 维护 |
 |---|---|---|---|---|
 | 客户端 | 调模型 | DSH 配置 `~/.dsh/profiles/web/cordis.patch.yml` | — | 人 |
-| Router | 跨渠道选号、单活跃号、排队、实测分、成本比价、管理台 | 本仓库 | 18796 | NSSM `agent2api-router` |
+| Router | 跨渠道选号、单活跃号、排队、实测健康分、成本比价、管理台 | 本仓库 | 18796 | NSSM `agent2api-router` |
 | 网关 | 账号聚合、令牌刷新、插件、签到 | `C:\Program Files\Agent2API` | 18795 | HKCU Run `agent2api.exe --autostart` |
 | 日报面板 | 只读网关库出页面、模型勾选写回 DSH、重启 Router | `F:\idea-workspase-skills\daily-report-panel` | 18787 | NSSM `daily-report-panel` |
 | MySQL | 路由配置真源 + 面板台账 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
@@ -168,6 +168,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
 9. **共享 Redis 只碰 `a2a:router:` 前缀**：禁止 `FLUSHALL`、`KEYS *`；别的系统清库只影响重启恢复，不影响运行期。
 10. **面板边界**：Router 不写面板表；为 Router 改面板属跨项目改动，另案确认。
+11. **禁止直连生产 `acct-*` 组做探测 / 模拟请求**：绕过 Router 直连会让同渠道多个号在几分钟内先后活跃，
+   正是上游风控要抓的模式。任何探测只能用隔离实例（`AGENT2API_PROXY_HOME` 临时目录 + 临时端口 + 专用测试号），
+   或先经架构师明确同意；探测请求也要逐条串行、同账号限频。
 
 ## 七、已知坑（细节在 memory-ai）
 

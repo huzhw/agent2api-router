@@ -155,8 +155,15 @@ export const DEFAULTS = {
          * 把该渠道（或该条目）的图片能力屏蔽这么久；只挡带图请求，纯文本照常。
          */
         visionBlockSec: 3600,
-        /** 人工无视觉渠道名单（provider id）：整条渠道不接带图请求；页面「无视觉名单」只读展示 */
+        /** 人工无视觉渠道名单（provider id）：整条渠道不接带图请求；页面「能力核对」可编辑 */
         visionDisabledProviders: [],
+        /** 人工强制有视觉渠道名单（provider id）：覆盖目录的 supports_images=false；运行时失败仍然优先 */
+        visionEnabledProviders: [],
+        /**
+         * 人工上下文上限（键 provider|model，值 token）：覆盖/收紧目录声明的上下文窗口。
+         * 调度只挡超过上限的请求，小请求照常；运行时学到的上限（ctxcap）取更小的那个。
+         */
+        contextLimits: {},
         /**
          * 上下文上限有效期（秒）：渠道报「参数 / 上下文不兼容」且请求较大时，
          * 记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求直接绕过它。
@@ -176,7 +183,7 @@ export const DEFAULTS = {
         observedHalfLifeSec: 600,
         /** 样本数低于这个值给中性分（不奖不罚，避免新渠道饿死） */
         observedMinSamples: 5,
-        /** 实测分放大系数：0 = 完全不看实测，1 = 原始分 */
+        /** 实测健康分放大系数：0 = 完全不看实测，1 = 原始分 */
         observedWeight: 1,
         /** 实测指标刷新间隔（秒）：从网关库增量读新请求 */
         metricsRefreshSec: 30,
@@ -190,7 +197,7 @@ export const DEFAULTS = {
          */
         channelPriorityMode: 'capAsc',
         /**
-         * 模型能力分（键 = 归一化模型 id / 知识库条目键 / 家族前缀，值 0–100）：调度器能力层排序用。
+         * 模型评分（键 = 归一化模型 id / 知识库条目键 / 家族前缀，值 0–100）：调度器排序用。
          * 默认分依据知识库参数规模 + 世代 + 已采到的基准分给的初始值，模型能力页可随时改。
          */
         modelCapability: {
@@ -202,7 +209,7 @@ export const DEFAULTS = {
         /**
          * 模型归类映射（键 / 值都是归一化模型 id）：架构师手配「渠道上的模型归到哪一行」，
          * 优先于内置知识库的猜测。值填知识库条目键 = 并入那行；填任意其他 id（含自己）= 独立成行。
-         * 调度器能力分与前端归族 / 精度判定共用 shared/modelMeta.js 的 resolveModelGroup 一个口径。
+         * 调度器模型评分与前端归族 / 精度判定共用 shared/modelMeta.js 的 resolveModelGroup 一个口径。
          */
         modelAliases: {},
         /**

@@ -15,15 +15,16 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders / visionEnabledProviders / contextLimits 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup' && key !== 'visionDisabledProviders');
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup'
+        && key !== 'visionDisabledProviders' && key !== 'visionEnabledProviders' && key !== 'contextLimits');
 
 /**
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders'];
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders', 'contextLimits'];
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
@@ -100,7 +101,7 @@ export function normalizeRouting(input) {
             const floor = SCALAR_MIN[key] ?? 0;
             routing[key] = num < floor ? floor : num;
         } else if (typeof fallback === 'boolean') {
-            // 布尔型只收布尔：false 也是有效值（「实测分参与排序」必须能关掉）
+            // 布尔型只收布尔：false 也是有效值（「实测健康分参与排序」必须能关掉）
             routing[key] = typeof value === 'boolean' ? value : fallback;
         } else {
             routing[key] = typeof value === 'string' && value ? value : fallback;
@@ -133,7 +134,9 @@ export function normalizeRouting(input) {
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
     routing.modelAliases = normalizeModelAliases(source.modelAliases);
     routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
-    routing.visionDisabledProviders = normalizeVisionDisabledProviders(source.visionDisabledProviders);
+    routing.visionDisabledProviders = normalizeProviderList(source.visionDisabledProviders);
+    routing.visionEnabledProviders = normalizeProviderList(source.visionEnabledProviders);
+    routing.contextLimits = normalizeContextLimits(source.contextLimits);
     return routing;
 }
 
@@ -186,7 +189,7 @@ export function normalizeCheckinMakeup(input) {
 }
 
 /**
- * 模型能力分校验：键 = 归一化模型 id / 知识库条目键 / 家族前缀（非空 ≤64 字符），值 0–100。
+ * 模型评分校验：键 = 归一化模型 id / 知识库条目键 / 家族前缀（非空 ≤64 字符），值 0–100。
  * 非法条目直接丢弃；最多 500 条，防止误灌把配置表撑爆。
  */
 function normalizeModelCapability(input) {
@@ -242,10 +245,10 @@ function normalizeModelAliases(input) {
 }
 
 /**
- * 人工无视觉渠道名单校验：provider id 数组，去空 / 去重 / 超长丢弃，最多 200 条。
+ * 人工渠道名单校验（视觉有 / 无）：provider id 数组，去空 / 去重 / 超长丢弃，最多 200 条。
  * 只校验形状：渠道是否存在于目录由页面提示，配置本身不因目录暂时没同步到就丢弃。
  */
-function normalizeVisionDisabledProviders(input) {
+function normalizeProviderList(input) {
     if (!Array.isArray(input)) {
         return [];
     }
@@ -259,6 +262,35 @@ function normalizeVisionDisabledProviders(input) {
             result.push(provider);
         }
         if (result.length >= 200) {
+            break;
+        }
+    }
+    return result;
+}
+
+/**
+ * 人工上下文上限校验：键 = 「provider|model」，值 = 正整数 token（≤1 亿），最多 500 条。
+ * 空值 / 非法键 / 非法数值一律丢弃（丢弃 = 跟随目录声明）。
+ */
+function normalizeContextLimits(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [key, value] of Object.entries(input)) {
+        const text = String(key ?? '');
+        const separator = text.indexOf('|');
+        if (separator <= 0 || separator === text.length - 1 || text.length > 200) {
+            continue;
+        }
+        const provider = text.slice(0, separator).trim();
+        const model = text.slice(separator + 1).trim();
+        const tokens = Number(value);
+        if (!provider || !model || !Number.isFinite(tokens) || tokens <= 0 || tokens > 100000000) {
+            continue;
+        }
+        result[`${provider}|${model}`] = Math.round(tokens);
+        if (Object.keys(result).length >= 500) {
             break;
         }
     }
@@ -377,7 +409,7 @@ export function createRoutingStore(config) {
                 [key.slice(0, separator), key.slice(separator + 1), tierNo]
             );
         }
-        // 整块 JSON 参数（能力分 / 归类映射 / 补签配置）各存 router_setting 一行（免改表结构）
+        // 整块 JSON 参数（模型评分 / 归类映射 / 补签配置）各存 router_setting 一行（免改表结构）
         for (const key of JSON_KEYS) {
             await conn.query(
                 'INSERT INTO router_setting (k, v_json, updated_at) VALUES (?, ?, NOW())',
@@ -423,7 +455,7 @@ export function createRoutingStore(config) {
 
         const routing = clone(DEFAULTS.routing);
         for (const row of settingRows) {
-            // 整块 JSON 参数（能力分 / 归类映射 / 补签配置），不在标量白名单里
+            // 整块 JSON 参数（模型评分 / 归类映射 / 补签配置），不在标量白名单里
             if (JSON_KEYS.includes(row.k)) {
                 const parsed = parseJson(row.v_json);
                 if (parsed !== null) {
@@ -441,8 +473,10 @@ export function createRoutingStore(config) {
         }
         // 补签配置再归一化一次：库里可能是旧形状 / 手工改过的值
         routing.checkinMakeup = normalizeCheckinMakeup(routing.checkinMakeup);
-        // 人工无视觉名单同理：老库没有这一行 / 手工改过形状，都收回到字符串数组
-        routing.visionDisabledProviders = normalizeVisionDisabledProviders(routing.visionDisabledProviders);
+        // 人工无视觉 / 有视觉名单、上下文上限同理：老库没有这几行 / 手工改过形状，都收回到稳定形状
+        routing.visionDisabledProviders = normalizeProviderList(routing.visionDisabledProviders);
+        routing.visionEnabledProviders = normalizeProviderList(routing.visionEnabledProviders);
+        routing.contextLimits = normalizeContextLimits(routing.contextLimits);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({

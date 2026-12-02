@@ -6,7 +6,7 @@ import { computeChannelOrders } from '../src/channelOrder.js';
 
 /**
  * 选路测试：用假 registry + 真 channelState，只验本轮新加的过滤与排序键
- * （特性限制、模型排除、实测分、价格上限、成本比价）。
+ * （特性限制、模型排除、实测健康分、价格上限、成本比价）。
  */
 
 /** 假 registry：目录相关全部放行，计价按传入的函数给 */
@@ -119,7 +119,7 @@ test('模型条目排除：只影响被排除的那条', () => {
     assert.equal(picked?.model, 'm2', '被排除的条目不该被选中');
 });
 
-test('实测分：数据好的渠道排在顺位前面', () => {
+test('实测健康分：数据好的渠道排在顺位前面', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -132,12 +132,12 @@ test('实测分：数据好的渠道排在顺位前面', () => {
         pools: [[memberOf('b', 'm1', 'acc1')], [memberOf('a', 'm1', 'acc2')]],
         metrics
     });
-    // b 在池 0（渠道顺位 0）本该优先；a 实测分高，应该反超
+    // b 在池 0（渠道顺位 0）本该优先；a 实测健康分高，应该反超
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
     assert.equal(picked?.provider, 'a');
 });
 
-test('实测分开关：关掉后同档并列，按渠道名兜底', () => {
+test('实测健康分开关：关掉后同档并列，按渠道名兜底', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -151,12 +151,12 @@ test('实测分开关：关掉后同档并列，按渠道名兜底', () => {
         metrics,
         routing: { useObservedMetrics: false }
     });
-    // 两个渠道能力同档（都没配能力分 → 其他组），实测分也关掉了，最后按渠道名兜底
+    // 两个渠道能力同档（都没配模型评分 → 其他组），实测健康分也关掉了，最后按渠道名兜底
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
     assert.equal(picked?.provider, 'a', '全平后按渠道名兜底，选 a');
 });
 
-test('先试顺序：渠道内最小模型的上下文/输出规格小的先试（capAsc 默认口径，编号从 1 起）', () => {
+test('尝试顺序：渠道内最小模型的上下文/输出规格小的先试（capAsc 默认口径，编号从 1 起）', () => {
     const { scheduler, pools, accounts } = setup({
         members: [
             memberOf('a', 'm1', 'acc1', { maxTier: 1, capabilities: { maxInputTokens: 300000, maxOutputTokens: 32000, supportsToolCall: true } }),
@@ -168,11 +168,11 @@ test('先试顺序：渠道内最小模型的上下文/输出规格小的先试�
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
     assert.equal(picked?.provider, 'a', '小规格渠道先试');
     assert.equal(picked?.model, 'm1');
-    assert.equal(picked?.trace?.candidates?.[0]?.tier, 1, '先试顺序从 1 开始，不写 0');
+    assert.equal(picked?.trace?.candidates?.[0]?.tier, 1, '尝试顺序从 1 开始，不写 0');
     assert.equal(picked?.trace?.candidates?.[1]?.tier, 2);
 });
 
-test('先试顺序：渠道有多个模型时按渠道内最小启用模型定序', () => {
+test('尝试顺序：渠道有多个模型时按渠道内最小启用模型定序', () => {
     const { scheduler, pools, accounts } = setup({
         members: [
             memberOf('a', 'small', 'acc1', { maxTier: 4, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 131072, supportsToolCall: true } }),
@@ -188,7 +188,7 @@ test('先试顺序：渠道有多个模型时按渠道内最小启用模型定�
     assert.equal(picked?.trace?.candidates?.[1]?.tier, 2);
 });
 
-test('渠道优先顺序：capDesc 退回老口径，不按规格分批直接按生效分高的先选', () => {
+test('渠道优先顺序：capDesc 退回老口径，不按规格分批直接按模型评分高的先选', () => {
     const { scheduler, pools, accounts } = setup({
         members: [
             memberOf('a', 'm1', 'acc1', { maxTier: 1, capabilities: { maxInputTokens: 300000, maxOutputTokens: 32000, supportsToolCall: true } }),
@@ -197,10 +197,10 @@ test('渠道优先顺序：capDesc 退回老口径，不按规格分批直接按
         routing: { modelCapability: { m1: 50, m2: 90 }, channelPriorityMode: 'capDesc' }
     });
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'b', '老口径下生效分高的先选');
+    assert.equal(picked?.provider, 'b', '老口径下模型评分高的先选');
 });
 
-test('先试顺序：同规格档并列时生效分高的先试，防低分模型插队', () => {
+test('尝试顺序：同规格档并列时模型评分高的先试，防低分模型插队', () => {
     const { scheduler, pools, accounts } = setup({
         members: [
             memberOf('a', 'm1', 'acc1', { maxTier: 6 }),
@@ -208,12 +208,12 @@ test('先试顺序：同规格档并列时生效分高的先试，防低分模�
         ],
         routing: { modelCapability: { m1: 45, m2: 72 } }
     });
-    // 两个渠道都是 t6（同顺位 1），生效分高的 b（72 > 45）先试，避免低分模型按字母序抢先
+    // 两个渠道都是 t6（同顺位 1），模型评分高的 b（72 > 45）先试，避免低分模型按字母序抢先
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'b', '同规格档内生效分高的先试');
+    assert.equal(picked?.provider, 'b', '同规格档内模型评分高的先试');
 });
 
-test('先试顺序：同规格档且同生效分时实测分高的先试', () => {
+test('尝试顺序：同规格档且同模型评分时实测健康分高的先试', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -227,12 +227,12 @@ test('先试顺序：同规格档且同生效分时实测分高的先试', () =>
         routing: { modelCapability: { m1: 60, m2: 60 } },
         metrics
     });
-    // 两个渠道同规格（都是 t6）且同生效分（60 分），实测分高的 a 先试
+    // 两个渠道同规格（都是 t6）且同模型评分（60 分），实测健康分高的 a 先试
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'a', '同规格同分内按实测分');
+    assert.equal(picked?.provider, 'a', '同规格同分内按实测健康分');
 });
 
-test('先试顺序：无规格信息（maxTier=0）的渠道垫底，停用模型不参与取最小', () => {
+test('尝试顺序：无规格信息（maxTier=0）的渠道垫底，停用模型不参与取最小', () => {
     const pools = [
         poolOf('p1', [
             memberOf('a', 'm-none', 'acc1', { maxTier: 0 }),
@@ -488,4 +488,49 @@ test('上下文上限：超限请求跳过该条目，小请求照常', () => {
     // 20 万字符 → 估算约 13.3 万 token，超过上限
     const big = bodyOf({ messages: [{ role: 'user', content: 'x'.repeat(200000) }] });
     assert.equal(scheduler.select({ pools, accounts, body: big }), null);
+});
+
+/**
+ * 人工列（2026-12-02）：视觉三态（有 / 无 / 跟随）与上下文人工上限。
+ * 生效顺序：运行时失败 > 人工 > 目录默认。
+ */
+test('视觉人工：强制有视觉覆盖目录 false，运行时屏蔽仍然优先', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1', { capabilities: BLIND_CAPS })],
+        routing: { visionEnabledProviders: ['a'] }
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() })?.provider, 'a', '人工标有视觉应覆盖目录 false');
+    channelState.blockVision('a', 'm1', 60, '图片上传失败');
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() }), null, '运行时失败优先于人工');
+});
+
+test('视觉人工：强制无视觉即使目录说有也不接图', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1', { capabilities: VISION_CAPS })],
+        routing: { visionDisabledProviders: ['a'] }
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: imageBodyOf() }), null);
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a', '纯文本照常');
+});
+
+test('上下文人工上限：超过标注上限的请求跳过，小请求照常', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { contextLimits: { 'a|m1': 50000 } }
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a');
+    // 10 万字符 → 估算约 6.7 万 token，超过人工上限 5 万
+    const big = bodyOf({ messages: [{ role: 'user', content: 'x'.repeat(100000) }] });
+    assert.equal(scheduler.select({ pools, accounts, body: big }), null);
+});
+
+test('上下文上限：人工与自动取更小的那个', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { contextLimits: { 'a|m1': 60000 } }
+    });
+    channelState.capContext('a', 'm1', 30000, 3600, '参数不兼容');
+    // 6 万字符 → 约 4 万 token：小于人工 6 万、大于自动 3 万 → 跳过
+    const body = bodyOf({ messages: [{ role: 'user', content: 'x'.repeat(60000) }] });
+    assert.equal(scheduler.select({ pools, accounts, body }), null);
 });

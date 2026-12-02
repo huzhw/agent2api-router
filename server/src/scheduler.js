@@ -11,30 +11,30 @@ import {
 } from './channelOrder.js';
 
 /**
- * 调度器（阶段 2）：先试顺序 → 生效分 → 实测健康分 → 官方性 → 粘性 → 负载平局 → 账号。
+ * 调度器（阶段 2）：尝试顺序 → 模型评分 → 实测健康分 → 官方性 → 粘性 → 负载平局 → 账号。
  *
  * 规则（架构师定的）：
  * - 渠道并发上限（默认 2，跨池跨模型合计）；同渠道同时只用一个活跃号；
  * - 选路排序键（从主到次，capAsc 口径 = 默认）：
- *   ① 先试顺序（1 起）：该渠道内最小启用模型的规格档（上下文 / 输出）从小到大编名次——
+ *   ① 尝试顺序（1 起）：该渠道内最小启用模型的规格档（上下文 / 输出）从小到大编名次——
  *      小规格（小上下文 / 小输出）的渠道先试，大规格留兜底；同规格档并列；
- *   ② 生效分：模型评分（官方直转维持原分，中转站减 5 分），高的优先；
+ *   ② 模型评分（官方来源维持原分，中转站减 5 分），高的优先；
  *   ③ 实测健康分：近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
- *   ④ 官方性：中转给的是模型厂牌原版权重（官方直转）优先于「无法确认」；
+ *   ④ 官方性：中转给的是模型厂牌原版权重（官方来源）优先于「无法确认」；
  *   ⑤ 成本（costMode=prefer 时）：官方性之后直接比价格，便宜的优先；
  *   ⑥ 粘性：活跃号直连 > 首次激活 > 换号——降为组内平局，避免同偏好内反复换号；
  *   ⑦ 负载：在飞最少 → 最久没服务 → 渠道名；
  *   ⑧ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
- *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按生效分高的先选，其余键顺序不变。
+ *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按模型评分高的先选，其余键顺序不变。
  * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档；输出需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)，
  *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；档位只做硬门槛，不参与挑模型；
- * - 模型在渠道里按「能力分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
- * - 带图请求只走视觉可用条目（目录标注有视觉 + 不在人工无视觉名单 + 没被运行时屏蔽）；
- *   纯文本请求不看这三项，无视觉渠道照常接活；
- * - 上下文上限（失败学习）：请求估算超过该条目实测上限时跳过它，小请求照常用；
+ * - 模型在渠道里按「模型评分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
+ * - 带图请求只走视觉可用条目（人工三态 > 目录声明；运行时失败始终优先）；
+ *   纯文本请求不看视觉，无视觉渠道照常接活；
+ * - 上下文上限：人工标注与运行时学习取更小的那个，请求估算超过上限时跳过该条目，小请求照常用；
  * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
  *
- * 排序键的实现（打分、先试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
+ * 排序键的实现（打分、尝试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
  */
 
 export { capabilityScoreOf, officialnessOf };
@@ -43,7 +43,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
     const routing = config.routing ?? {};
 
     /**
-     * 实测分（0–100，50 = 中性）：数据不足时给中性分，既不奖励也不惩罚。
+     * 实测健康分（0–100，50 = 中性）：数据不足时给中性分，既不奖励也不惩罚。
      * observedWeight 是放大系数：0 = 完全不看实测（等价关掉），1 = 原始分。
      */
     function observedScoreOf(provider, model) {
@@ -184,7 +184,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
         const capability = routing.modelCapability && typeof routing.modelCapability === 'object' && !Array.isArray(routing.modelCapability)
             ? routing.modelCapability
             : {};
-        // 归类映射每次选路现读（与能力分同口径，改配置热生效）
+        // 归类映射每次选路现读（与模型评分同口径，改配置热生效）
         const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
             ? routing.modelAliases
             : {};
@@ -241,10 +241,17 @@ export function createScheduler({ config, channelState, registry, metrics = null
 
         // 本轮请求带不带图片：视觉硬门槛只作用于带图请求，纯文本请求照常用无视觉渠道。
         const needsImages = requestNeedsImages(body);
-        // 人工无视觉渠道名单（provider id）：整条渠道不接带图请求
+        // 人工视觉名单（provider id）：有视觉名单覆盖目录的 false，无视觉名单整条渠道不接带图请求
+        const visionEnabledProviders = new Set(
+            (Array.isArray(routing.visionEnabledProviders) ? routing.visionEnabledProviders : []).map(String)
+        );
         const visionDisabledProviders = new Set(
             (Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : []).map(String)
         );
+        // 人工上下文上限（键 provider|model，值 token）：与运行时上限取更小的那个
+        const contextLimits = routing.contextLimits && typeof routing.contextLimits === 'object' && !Array.isArray(routing.contextLimits)
+            ? routing.contextLimits
+            : {};
 
         // 每个渠道的可服务模型条目（硬门槛）：档位按「归档」过滤（人工指定优先），
         // 归档号小于需求档的条目直接淘汰；账号过 8 道门卫 + 第 9 道门（单号组就绪）
@@ -263,17 +270,21 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     }
                     continue;
                 }
-                // 视觉硬门槛（只对带图请求）：目录标记无视觉 / 人工名单 / 运行时屏蔽，
+                // 视觉硬门槛（只对带图请求）：人工名单三态（有 / 无 / 跟随目录）+ 运行时失败屏蔽，
                 // 任一命中就跳过这个条目；纯文本请求不走到这里。
                 if (needsImages) {
-                    if (visionDisabledProviders.has(member.provider)) {
+                    const manualVision = visionEnabledProviders.has(member.provider)
+                        ? 'on'
+                        : (visionDisabledProviders.has(member.provider) ? 'off' : null);
+                    if (manualVision === 'off') {
                         rejectMember(member.provider, member.model, 'visionDisabled', '渠道在人工无视觉名单里', null);
                         if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
                             activeEntryDrops.set(member.provider, 'visionDisabled');
                         }
                         continue;
                     }
-                    if (caps.supportsImages !== true) {
+                    // 人工标「有视觉」时覆盖目录的 false；运行时失败仍然优先（下面单独判）
+                    if (manualVision !== 'on' && caps.supportsImages !== true) {
                         rejectMember(member.provider, member.model, 'noImageSupport', '目录标记该模型不支持图片', null);
                         if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
                             activeEntryDrops.set(member.provider, 'noImageSupport');
@@ -288,20 +299,28 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         continue;
                     }
                 }
-                // 上下文上限（失败学习来的）：只跳过超过该条目实测上限的请求，小请求照常用
-                if (channelState.isContextCapped(member.provider, member.model, contextTokens, now)) {
-                    const cap = channelState.contextCapOf(member.provider, member.model, now);
-                    rejectMember(
-                        member.provider,
-                        member.model,
-                        'contextCap',
-                        `本轮约 ${contextTokens} token，超过该条目实测上限 ${cap?.tokens ?? '?'}`,
-                        null
-                    );
-                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
-                        activeEntryDrops.set(member.provider, 'contextCap');
+                // 上下文上限：人工标注与运行时学习取更小的那个；只跳过超过上限的请求，小请求照常用
+                {
+                    const manualLimit = Math.round(Number(contextLimits[`${member.provider}|${member.model}`]) || 0);
+                    const runtimeCap = channelState.contextCapOf(member.provider, member.model, now);
+                    let contextLimit = manualLimit > 0 ? manualLimit : 0;
+                    if (runtimeCap && runtimeCap.tokens > 0) {
+                        contextLimit = contextLimit > 0 ? Math.min(contextLimit, runtimeCap.tokens) : runtimeCap.tokens;
                     }
-                    continue;
+                    if (contextLimit > 0 && Number(contextTokens) > contextLimit) {
+                        const source = runtimeCap && contextLimit === runtimeCap.tokens ? '自动' : '人工';
+                        rejectMember(
+                            member.provider,
+                            member.model,
+                            'contextCap',
+                            `本轮约 ${contextTokens} token，超过${source}上限 ${contextLimit}`,
+                            null
+                        );
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'contextCap');
+                        }
+                        continue;
+                    }
                 }
                 const memberTier = Number(member.maxTier) || 0;
                 const serves = tier ? (memberTier >= tierIdx) : true;
@@ -394,13 +413,13 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
         }
 
-        // 先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
+        // 尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
         // 与「调度排序」页同源：同一份池数据 + 同一个算法，两边不会对不上
         const channelOrders = computeChannelOrders(
             pools,
             (provider, model) => registry.isModelEnabled(provider, model) !== false
         );
-        // 池下标：老口径（capDesc）里渠道顺位就是它，只在能力分等全平后才比
+        // 池下标：老口径（capDesc）里渠道顺位就是它，只在模型评分等全平后才比
         const providerOrder = new Map();
         (pools ?? []).forEach((pool, index) => {
             for (const member of pool.members ?? []) {
@@ -459,7 +478,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 continue;
             }
 
-            // 条目挑选：能力分 → 实测分 → 官方性 → 成本（按模式）→ 最小够用（档位为 null 时改挑最大输出兜底）
+            // 条目挑选：模型评分 → 实测健康分 → 官方性 → 成本（按模式）→ 最小够用（档位为 null 时改挑最大输出兜底）
             const ranked = servable.map(item => {
                 const price = costOfEntry(provider, item.model, contextTokens, outputTokens);
                 return {
@@ -532,8 +551,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
         }
 
         // 选路排序（比较器在 channelOrder.js，与「模型排序」页共用）：
-        // 渠道顺位 → 实测分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
-        // capDesc 口径退回老顺序：能力分 → 实测分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
+        // 渠道顺位 → 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
+        // capDesc 口径退回老顺序：模型评分 → 实测健康分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
         const compareCtx = {
             mode: priorityMode,
             costMode,

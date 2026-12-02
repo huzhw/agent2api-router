@@ -1,41 +1,75 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { NInput } from 'naive-ui';
+import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
-import { fetchVision } from '../api.js';
-import { fmtClock, fmtDuration } from '../format.js';
+import { fetchConfig, fetchVision, saveConfig } from '../api.js';
+import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 import { ensureIcons } from '../icons.js';
 
 /**
- * 无视觉名单（只读）：
- * 列出池内全部「渠道 × 模型」的视觉能力来源 —— 网关目录标记 / 人工名单 / 运行时图片屏蔽，
- * 以及最终生效结论（带图请求只会走生效的条目）。
- * 数据来自 GET /api/router/vision；60 秒自动刷新，屏蔽倒计时按秒自走。
- * 页面不提供任何增删改：运行时屏蔽到期自动解除，人工名单由后端配置维护。
+ * 能力核对（只读聚合 + 人工列可编辑）：
+ * 每个「渠道 × 模型」一行，视觉 / 上下文各三列：
+ *   默认 = 网关目录（supportsImages / maxInputTokens，可能是假的）
+ *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限）
+ *   人工 = 本页填写（视觉按渠道三态，上下文按渠道 × 模型填 token），保存走 routingStore。
+ * 生效优先级：自动（真实失败）> 人工 > 默认。
+ * 默认 60 秒刷新自动列；配置只在进页与保存后重读，避免把未保存的人工编辑冲掉。
  */
 const REFRESH_MS = 60000;
 
 const entries = ref([]);
-const config = ref({ visionBlockSec: 3600, visionDisabledProviders: [] });
+const config = ref({ visionBlockSec: 3600 });
+const revision = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
+const saving = ref(false);
 const error = ref('');
+const savedAt = ref(0);
 const keyword = ref('');
-/** 只看无视觉：过滤掉「生效 = 可接图」的条目 */
-const onlyBlind = ref(false);
-/** 每秒跳一次的时钟：运行时屏蔽倒计时用，只驱动显示 */
+/** 只看受限：视觉被挡或上下文有上限（人工/自动） */
+const onlyLimited = ref(false);
+/** 每秒跳一次的时钟：运行时屏蔽/上限倒计时用 */
 const nowTick = ref(Date.now());
+
+/** 人工标注的本地编辑态：vision = provider → 'on'|'off'|''；context = provider|model → 数字字符串 */
+const visionManual = ref({});
+const contextManual = ref({});
+const originalVision = ref({});
+const originalContext = ref({});
 let timer = null;
 let tickTimer = null;
 
-async function pull() {
+/** 把配置里的名单/上限灌进编辑态（同时留一份原始快照做脏检查）。 */
+function applyConfig(routing = {}) {
+    const enabled = new Set(Array.isArray(routing.visionEnabledProviders) ? routing.visionEnabledProviders : []);
+    const disabled = new Set(Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : []);
+    const vision = {};
+    for (const provider of new Set([...enabled, ...disabled])) {
+        vision[provider] = enabled.has(provider) ? 'on' : 'off';
+    }
+    const context = {};
+    for (const [key, value] of Object.entries(routing.contextLimits ?? {})) {
+        context[key] = String(value);
+    }
+    visionManual.value = vision;
+    originalVision.value = JSON.parse(JSON.stringify(vision));
+    contextManual.value = context;
+    originalContext.value = JSON.parse(JSON.stringify(context));
+}
+
+async function pull(reloadConfig = false) {
     loading.value = true;
     error.value = '';
     try {
         const payload = await fetchVision();
         entries.value = Array.isArray(payload.entries) ? payload.entries : [];
-        config.value = payload.config ?? { visionBlockSec: 3600, visionDisabledProviders: [] };
+        config.value = { ...config.value, ...(payload.config ?? {}) };
+        if (reloadConfig) {
+            const cfg = await fetchConfig();
+            applyConfig(cfg?.routing ?? {});
+            revision.value = cfg?.db?.revision ?? null;
+        }
         updatedAt.value = Date.now();
     } catch (e) {
         error.value = e.message || String(e);
@@ -45,14 +79,14 @@ async function pull() {
 }
 
 onMounted(() => {
-    pull();
+    pull(true);
     ensureIcons().catch(() => {
         // 图标读不到就用渠道名文字
     });
     ensureChannelMeta().catch(() => {
         // 渠道名读不到就先显示 id
     });
-    timer = setInterval(pull, REFRESH_MS);
+    timer = setInterval(() => pull(false), REFRESH_MS);
     tickTimer = setInterval(() => {
         nowTick.value = Date.now();
     }, 1000);
@@ -67,28 +101,67 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 计数：总数 / 生效无视觉 / 目录无视觉 / 人工名单 / 运行时屏蔽。 */
+/** 所有出现过的渠道（配置 ∪ 列表） */
+const allProviders = computed(() => {
+    const set = new Set(Object.keys(originalVision.value));
+    for (const row of entries.value) {
+        set.add(row.provider);
+    }
+    return [...set];
+});
+
+/** 脏项：人工列与原始快照不一致的数量。 */
+const dirtyCount = computed(() => {
+    let count = 0;
+    for (const provider of allProviders.value) {
+        if ((visionManual.value[provider] ?? '') !== (originalVision.value[provider] ?? '')) {
+            count += 1;
+        }
+    }
+    const keys = new Set([...Object.keys(originalContext.value), ...Object.keys(contextManual.value)]);
+    for (const key of keys) {
+        if (String(contextManual.value[key] ?? '').trim() !== String(originalContext.value[key] ?? '').trim()) {
+            count += 1;
+        }
+    }
+    return count;
+});
+
+/** 视觉选择项：跟随目录 / 强制有 / 强制无。 */
+const visionOptions = [
+    { label: '跟随目录', value: '' },
+    { label: '有视觉', value: 'on' },
+    { label: '无视觉', value: 'off' }
+];
+
+/** 计数：总数 / 视觉受限 / 上下文受限 / 人工标注渠道数。 */
 const counts = computed(() => {
     const list = entries.value;
     return {
         total: list.length,
-        blind: list.filter(item => !item.effective).length,
-        catalog: list.filter(item => !item.catalogImages).length,
-        manual: list.filter(item => item.manual).length,
-        runtime: list.filter(item => item.runtime).length
+        visionLimited: list.filter(row => !row.vision?.effective).length,
+        contextLimited: list.filter(row => row.context?.auto || Number(row.context?.manualTokens) > 0).length,
+        manual: allProviders.value.filter(provider => visionManual.value[provider]).length
     };
 });
 
-/** 展示顺序：与渠道页同口径（渠道顺位），同渠道按模型名。 */
+/** 展示顺序：渠道顺位 → 模型名；支持只看受限与关键词筛选。 */
 const shownEntries = computed(() => {
     const text = keyword.value.trim().toLowerCase();
     return entries.value
-        .filter(item => !onlyBlind.value || !item.effective)
-        .filter(item => {
+        .filter(row => {
+            if (!onlyLimited.value) {
+                return true;
+            }
+            const visionLimited = !row.vision?.effective;
+            const contextLimited = Boolean(row.context?.auto) || Number(row.context?.manualTokens) > 0;
+            return visionLimited || contextLimited;
+        })
+        .filter(row => {
             if (!text) {
                 return true;
             }
-            return `${item.provider} ${item.model}`.toLowerCase().includes(text);
+            return `${row.provider} ${row.model}`.toLowerCase().includes(text);
         })
         .sort((left, right) => {
             const rankDiff = providerRank(left.provider) - providerRank(right.provider);
@@ -102,16 +175,85 @@ const shownEntries = computed(() => {
         });
 });
 
-/** 运行时屏蔽剩余时长文案。 */
-function remainingText(item) {
-    if (!item.runtime?.until) {
+/** 运行时屏蔽/上限的剩余时长文案。 */
+function remainingText(node) {
+    if (!node?.until) {
         return '—';
     }
-    const ms = item.runtime.until - nowTick.value;
+    const ms = node.until - nowTick.value;
     if (ms <= 0) {
         return '即将解除';
     }
     return fmtDuration(ms);
+}
+
+/** 视觉人工选择：同一渠道所有行共用一份标注。 */
+function setVision(provider, value) {
+    visionManual.value[provider] = value;
+}
+
+/** 上下文人工上限：按渠道 × 模型存数字字符串，空 = 跟随目录。 */
+function setContext(row, value) {
+    contextManual.value[`${row.provider}|${row.model}`] = value;
+}
+
+/** 还原未保存的人工改动。 */
+function resetEdits() {
+    visionManual.value = JSON.parse(JSON.stringify(originalVision.value));
+    contextManual.value = JSON.parse(JSON.stringify(originalContext.value));
+    error.value = '';
+}
+
+/** 保存人工列：视觉名单 + 上下文上限，走 routingStore（全量合并 + 版本锁）。 */
+async function save() {
+    saving.value = true;
+    error.value = '';
+    try {
+        const enabled = [];
+        const disabled = [];
+        for (const [provider, value] of Object.entries(visionManual.value)) {
+            if (value === 'on') {
+                enabled.push(provider);
+            } else if (value === 'off') {
+                disabled.push(provider);
+            }
+        }
+        const limits = {};
+        for (const [key, raw] of Object.entries(contextManual.value)) {
+            const text = String(raw ?? '').trim();
+            if (!text) {
+                continue;
+            }
+            const value = Number(text);
+            if (!Number.isFinite(value) || value <= 0) {
+                throw new Error(`上下文上限「${key}」必须是正整数 token（留空 = 跟随目录）`);
+            }
+            limits[key] = Math.round(value);
+        }
+        const payload = await saveConfig({
+            visionEnabledProviders: enabled,
+            visionDisabledProviders: disabled,
+            contextLimits: limits
+        }, revision.value);
+        applyConfig(payload?.routing ?? {});
+        revision.value = payload?.db?.revision ?? revision.value;
+        await pull(false);
+        savedAt.value = Date.now();
+    } catch (e) {
+        if (e.status === 409) {
+            error.value = '别处已经改过配置，点「刷新配置」拿最新值再改';
+        } else {
+            error.value = e.message || String(e);
+        }
+    } finally {
+        saving.value = false;
+    }
+}
+
+/** 重读配置（放弃未保存编辑）。 */
+async function reloadConfig() {
+    await pull(true);
+    savedAt.value = 0;
 }
 </script>
 
@@ -120,7 +262,7 @@ function remainingText(item) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    带图请求只会走「生效 = 可接图」的条目；运行时屏蔽到期自动解除，人工名单由后端配置维护（本页只读）
+                    默认 = 网关目录（可能是假的）· 自动 = 运行时学习 · 人工 = 你填；生效顺序：自动 &gt; 人工 &gt; 默认
                 </span>
                 <div class="acct-toolbar-actions">
                     <NInput
@@ -130,37 +272,37 @@ function remainingText(item) {
                         clearable
                         style="width: 200px"
                     />
-                    <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
-                    <button class="btn small" :disabled="loading" @click="pull">刷新</button>
+                    <span class="refresh-note">每 60 秒刷新自动列 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" @click="pull(false)">刷新</button>
+                    <button class="btn small" :disabled="loading" @click="reloadConfig">刷新配置</button>
                 </div>
             </div>
 
-            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
+            <div v-if="error" class="plan-notice danger">{{ error }}</div>
 
-            <!-- 筛选与计数：目录 / 人工 / 运行时三个来源分别可数 -->
             <div class="locks-filter">
                 <button
                     class="locks-chip"
-                    :class="{ active: !onlyBlind }"
-                    @click="onlyBlind = false"
+                    :class="{ active: !onlyLimited }"
+                    @click="onlyLimited = false"
                 >全部 {{ counts.total }}</button>
                 <button
                     class="locks-chip tone-warn"
-                    :class="{ active: onlyBlind }"
-                    @click="onlyBlind = true"
-                >只看无视觉 {{ counts.blind }}</button>
-                <span class="chip muted" title="网关目录 supports_images = false 的条目">目录标记 {{ counts.catalog }}</span>
-                <span class="chip muted" title="后端配置 visionDisabledProviders 里的渠道">人工名单 {{ counts.manual }}</span>
-                <span class="chip muted" title="图片失败学习后临时屏蔽的条目">运行时屏蔽 {{ counts.runtime }}</span>
+                    :class="{ active: onlyLimited }"
+                    @click="onlyLimited = true"
+                >只看受限 {{ counts.visionLimited + counts.contextLimited }}</button>
+                <span class="chip muted">视觉受限 {{ counts.visionLimited }}</span>
+                <span class="chip muted">上下文受限 {{ counts.contextLimited }}</span>
+                <span class="chip muted">人工标注渠道 {{ counts.manual }}</span>
             </div>
 
             <section class="channel-section">
                 <div class="channel-section-head">
                     <div class="channel-head-left">
-                        <div class="plan-pool-badge">视觉</div>
+                        <div class="plan-pool-badge">能力</div>
                         <div>
-                            <div class="channel-name">渠道 × 模型的视觉能力</div>
-                            <div class="channel-id">屏蔽时长 {{ Math.round(config.visionBlockSec / 60) }} 分钟 · 人工名单 {{ config.visionDisabledProviders.length }} 个渠道</div>
+                            <div class="channel-name">视觉 / 上下文：默认 · 自动 · 人工</div>
+                            <div class="channel-id">人工列可编辑（视觉按渠道三态，上下文按渠道 × 模型填 token，留空跟随目录）；取消 = 跟随</div>
                         </div>
                     </div>
                     <div class="channel-counts">
@@ -174,61 +316,105 @@ function remainingText(item) {
 
                 <table v-else class="plan-table locks-table">
                     <colgroup>
-                        <col style="width: 210px" />
+                        <col style="width: 190px" />
                         <col />
-                        <col style="width: 110px" />
                         <col style="width: 100px" />
-                        <col style="width: 240px" />
-                        <col style="width: 110px" />
+                        <col style="width: 190px" />
+                        <col style="width: 130px" />
+                        <col style="width: 100px" />
+                        <col style="width: 190px" />
+                        <col style="width: 150px" />
+                        <col style="width: 170px" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>渠道</th>
                             <th>模型</th>
-                            <th>目录标记</th>
-                            <th>人工名单</th>
-                            <th>运行时屏蔽</th>
-                            <th>生效结论</th>
+                            <th>视觉·默认</th>
+                            <th>视觉·自动</th>
+                            <th>视觉·人工</th>
+                            <th>上下文·默认</th>
+                            <th>上下文·自动</th>
+                            <th>上下文·人工（token）</th>
+                            <th>结论</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="item in shownEntries" :key="`${item.provider}-${item.model}`">
+                        <tr v-for="row in shownEntries" :key="`${row.provider}-${row.model}`">
                             <td>
                                 <div class="plan-ch">
-                                    <ProviderLogo :provider="item.provider" :label="providerLabel(item.provider)" :size="20" :radius="5" />
+                                    <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider)" :size="20" :radius="5" />
                                     <div class="rk-ch-text">
-                                        <span class="account-name" :title="providerLabel(item.provider)">{{ providerLabel(item.provider) }}</span>
-                                        <span class="account-sub" :title="item.provider">{{ item.provider }}</span>
+                                        <span class="account-name" :title="providerLabel(row.provider)">{{ providerLabel(row.provider) }}</span>
+                                        <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                     </div>
                                 </div>
                             </td>
-                            <td class="mono" :title="item.model">{{ item.model }}</td>
+                            <td class="mono" :title="row.model">{{ row.model }}</td>
                             <td>
-                                <span class="chip" :class="item.catalogImages ? 'ok' : 'danger'">
-                                    {{ item.catalogImages ? '有视觉' : '无视觉' }}
+                                <span class="chip" :class="row.vision?.default ? 'ok' : 'danger'">
+                                    {{ row.vision?.default ? '有视觉' : '无视觉' }}
                                 </span>
                             </td>
                             <td>
-                                <span v-if="item.manual" class="chip danger">在名单</span>
-                                <span v-else class="muted-text">—</span>
-                            </td>
-                            <td>
-                                <template v-if="item.runtime">
-                                    <span class="chip warn">{{ item.runtime.providerWide ? '整条渠道' : '该模型' }}</span>
-                                    <span class="muted-text"> · 剩 {{ remainingText(item) }}</span>
-                                    <div class="muted-text" :title="item.runtime.reason">{{ item.runtime.reason || '—' }}</div>
+                                <template v-if="row.vision?.auto">
+                                    <span class="chip warn">{{ row.vision.auto.providerWide ? '整条渠道' : '该模型' }}</span>
+                                    <span class="muted-text"> · 剩 {{ remainingText(row.vision.auto) }}</span>
+                                    <div class="muted-text" :title="row.vision.auto.reason">{{ row.vision.auto.reason || '—' }}</div>
                                 </template>
                                 <span v-else class="muted-text">—</span>
                             </td>
                             <td>
-                                <span class="chip" :class="item.effective ? 'ok' : 'danger'">
-                                    {{ item.effective ? '可接图' : '跳过' }}
+                                <NSelect
+                                    size="small"
+                                    :value="visionManual[row.provider] ?? ''"
+                                    :options="visionOptions"
+                                    @update:value="value => setVision(row.provider, value)"
+                                />
+                            </td>
+                            <td class="mono">{{ fmtTokens(row.context?.defaultTokens) }}</td>
+                            <td>
+                                <template v-if="row.context?.auto">
+                                    <span class="chip warn">≈{{ fmtTokens(row.context.auto.tokens) }}</span>
+                                    <span class="muted-text"> · 剩 {{ remainingText(row.context.auto) }}</span>
+                                    <div class="muted-text" :title="row.context.auto.reason">{{ row.context.auto.reason || '—' }}</div>
+                                </template>
+                                <span v-else class="muted-text">—</span>
+                            </td>
+                            <td>
+                                <NInput
+                                    size="small"
+                                    :value="contextManual[`${row.provider}|${row.model}`] ?? ''"
+                                    placeholder="跟随目录"
+                                    @update:value="value => setContext(row, value)"
+                                />
+                            </td>
+                            <td>
+                                <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
+                                    视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
                                 </span>
+                                <div class="muted-text" style="margin-top: 4px">
+                                    上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
+                                </div>
                             </td>
                         </tr>
                     </tbody>
                 </table>
             </section>
+
+            <div class="save-bar">
+                <div class="save-bar-text">
+                    <span v-if="savedAt">已保存 · {{ fmtClock(savedAt) }}</span>
+                    <span v-else-if="dirtyCount > 0">{{ dirtyCount }} 项未保存</span>
+                    <span v-else class="muted-text">人工列没有改动</span>
+                </div>
+                <div class="save-bar-actions">
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetEdits">还原</button>
+                    <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
+                        {{ saving ? '保存中…' : '保存人工列' }}
+                    </button>
+                </div>
+            </div>
         </section>
     </div>
 </template>

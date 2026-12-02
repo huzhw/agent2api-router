@@ -62,7 +62,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
             { id: 'mapping', label: '模型档位', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往档位里加模型就在这一页' },
-            { id: 'capability', label: '模型评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按生效分挑模型' },
+            { id: 'capability', label: '模型评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按模型评分挑模型' },
             { id: 'ranking', label: '调度排序', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
             { id: 'groups', label: '通道核对', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' }
         ]
@@ -73,7 +73,7 @@ const NAV_GROUPS = [
             { id: 'verdicts', label: '官渠官转', icon: 'policy', hint: '按渠道 × 模型逐条判定官转 / 官渠（只读）' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
-            { id: 'vision', label: '无视觉名单', icon: 'eye', hint: '哪些渠道不接带图请求：目录标记 / 人工名单 / 运行时屏蔽（只读）' },
+            { id: 'vision', label: '能力核对', icon: 'eye', hint: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' }
@@ -132,7 +132,7 @@ const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
-    vision: { title: '无视觉名单', subtitle: '哪些渠道不接带图请求：目录标记 / 人工名单 / 运行时图片屏蔽（只读）' },
+    vision: { title: '能力核对', subtitle: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
@@ -140,8 +140,8 @@ const VIEW_META = {
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '模型档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    capability: { title: '模型评分', subtitle: '权威参考分 + 自定义分 · 调度器按生效分挑模型' },
-    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 先试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
+    capability: { title: '模型评分', subtitle: '权威参考分 + 自定义分 · 调度器按模型评分挑模型' },
+    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
     verdicts: { title: '官渠官转', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },

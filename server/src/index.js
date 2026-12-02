@@ -309,12 +309,12 @@ app.get('/api/router/ranking', async () => {
         : {};
     const pools = registry.getPools();
     const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
-    // 先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
+    // 尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
     const channelOrders = computeChannelOrders(
         pools,
         (provider, model) => registry.isModelEnabled(provider, model) !== false
     );
-    // 池下标：老口径（capDesc）里只在生效分等全平后才比
+    // 池下标：老口径（capDesc）里只在模型评分等全平后才比
     const providerOrder = new Map();
     pools.forEach((pool, index) => {
         for (const member of pool.members ?? []) {
@@ -354,8 +354,8 @@ app.get('/api/router/ranking', async () => {
             });
         }
     }
-    // 排序：capAsc 为先试顺序升序 → 生效分降序 → 实测分降序 → 官方直转降序 → 规格档升序 → 上下文升序 → 输出升序 → 网关顺位升序
-    // capDesc 跳过先试顺序，直接从生效分降序起排（与调度器同一口径）
+    // 排序：capAsc 为尝试顺序升序 → 模型评分降序 → 实测健康分降序 → 官方来源降序 → 规格档升序 → 上下文升序 → 输出升序 → 池内顺位升序
+    // capDesc 跳过尝试顺序，直接从模型评分降序起排（与调度器同一口径）
     rows.sort((left, right) => {
         if (priorityMode !== 'capDesc') {
             const leftTier = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
@@ -439,7 +439,7 @@ app.get('/api/router/ranking', async () => {
             activeAccountId: state.activeAccountId
         });
     }
-    // 跨渠道排序：与调度器共用同一个比较器（先试顺序 → 生效分 → 实测分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
+    // 跨渠道排序：与调度器共用同一个比较器（尝试顺序 → 模型评分 → 实测健康分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
     const compareCtx = {
         mode: priorityMode,
         costMode: 'off',
@@ -746,15 +746,27 @@ app.get('/api/router/locks', async () => {
 });
 
 /**
- * 无视觉名单（只读）：池内全部「渠道 × 模型」的视觉能力来源与生效结论。
- * 三个来源：网关目录 supportsImages / 人工名单 visionDisabledProviders / 运行时图片屏蔽（失败学习）。
- * 只读聚合，不碰任何写状态；管理台「无视觉名单」页直接展示。
+ * 能力核对（只读）：池内全部「渠道 × 模型」的视觉 / 上下文三列来源与生效结论。
+ *
+ * 每类能力三个来源：
+ *   默认 = 网关目录（supportsImages / maxInputTokens，可能是假的）
+ *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限）
+ *   人工 = routing.visionEnabledProviders / visionDisabledProviders / contextLimits
+ *
+ * 生效优先级：运行时失败 > 人工标注 > 目录默认。
+ * 只读聚合，不碰写状态；人工列由页面「能力核对」保存回 routingStore。
  */
 app.get('/api/router/vision', async () => {
     const now = Date.now();
-    const manual = new Set(
+    const visionEnabled = new Set(
+        (Array.isArray(config.routing.visionEnabledProviders) ? config.routing.visionEnabledProviders : []).map(String)
+    );
+    const visionDisabled = new Set(
         (Array.isArray(config.routing.visionDisabledProviders) ? config.routing.visionDisabledProviders : []).map(String)
     );
+    const contextLimits = config.routing.contextLimits && typeof config.routing.contextLimits === 'object' && !Array.isArray(config.routing.contextLimits)
+        ? config.routing.contextLimits
+        : {};
     const blocks = channelState.restrictions(now).vision ?? [];
     // 模型级与渠道级（'*'）都存进同一张表：查条目时先看模型级，再回落渠道级
     const blockByKey = new Map();
@@ -769,21 +781,56 @@ app.get('/api/router/vision', async () => {
             if (!provider || !model) {
                 continue;
             }
-            // 目录标记：成员能力来自模型目录（未同步到 / 缺能力位都按「无视觉」保守处理）
+            // 视觉：默认（目录）/ 自动（运行时屏蔽）/ 人工（有 / 无 / 跟随）
             const catalogImages = member.capabilities?.supportsImages === true;
-            const manualHit = manual.has(provider);
+            const manualVision = visionEnabled.has(provider) ? 'on' : (visionDisabled.has(provider) ? 'off' : null);
             const block = blockByKey.get(`${provider}\u0000${model}`)
                 ?? blockByKey.get(`${provider}\u0000*`)
                 ?? null;
+            // 生效优先级：运行时失败 > 人工标注 > 目录默认
+            const visionEffective = manualVision === 'off'
+                ? false
+                : (block ? false : (manualVision === 'on' ? true : catalogImages));
+            // 上下文：默认（目录声明）/ 自动（ctxcap）/ 人工（contextLimits），生效取三者最小
+            const declaredContext = Number(member.capabilities?.maxInputTokens) || 0;
+            const manualContext = Math.round(Number(contextLimits[`${provider}|${model}`]) || 0) || null;
+            const runtimeCap = channelState.contextCapOf(provider, model, now);
+            const limits = [];
+            if (declaredContext > 0) {
+                limits.push(declaredContext);
+            }
+            if (manualContext > 0) {
+                limits.push(manualContext);
+            }
+            if (runtimeCap?.tokens > 0) {
+                limits.push(runtimeCap.tokens);
+            }
             entries.push({
                 provider,
                 model,
+                // 兼容旧字段（视觉结论），新页面读下面的 vision / context
                 catalogImages,
-                manual: manualHit,
+                manual: manualVision === 'off',
                 runtime: block
                     ? { until: block.until, reason: block.reason, providerWide: block.model === '*' }
                     : null,
-                effective: catalogImages && !manualHit && !block
+                effective: visionEffective,
+                vision: {
+                    default: catalogImages,
+                    auto: block
+                        ? { until: block.until, reason: block.reason, providerWide: block.model === '*' }
+                        : null,
+                    manual: manualVision,
+                    effective: visionEffective
+                },
+                context: {
+                    defaultTokens: declaredContext,
+                    auto: runtimeCap
+                        ? { tokens: runtimeCap.tokens, until: runtimeCap.until, reason: runtimeCap.reason }
+                        : null,
+                    manualTokens: manualContext,
+                    effectiveTokens: limits.length > 0 ? Math.min(...limits) : null
+                }
             });
         }
     }
@@ -801,7 +848,9 @@ app.get('/api/router/vision', async () => {
         entries,
         config: {
             visionBlockSec: Number(config.routing.visionBlockSec ?? 3600),
-            visionDisabledProviders: [...manual]
+            visionDisabledProviders: [...visionDisabled],
+            visionEnabledProviders: [...visionEnabled],
+            contextLimits: { ...contextLimits }
         }
     };
 });

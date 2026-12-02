@@ -4,7 +4,7 @@ import { normalizeRouting } from '../src/routingStore.js';
 
 /**
  * 配置归一化回归（2026-12-01）：
- * - 布尔值被当成「非字符串」丢回默认 true，实测分开关永远关不掉；
+ * - 布尔值被当成「非字符串」丢回默认 true，实测健康分开关永远关不掉；
  * - 输入框清空送 null，Number(null) === 0 把空值存成 0，maxInFlight=0 会让路由假死；
  * - 并发 / 队列深度必须 >= 1，其它参数的 0 仍然合法（0 = 关掉 / 不限）。
  */
@@ -64,4 +64,15 @@ test('人工无视觉名单：字符串数组去空去重，垃圾值回落空�
     // 图片屏蔽时长按数字收，空值回落默认 1 小时
     assert.equal(normalizeRouting({ visionBlockSec: 120 }).visionBlockSec, 120);
     assert.equal(normalizeRouting({ visionBlockSec: null }).visionBlockSec, 3600);
+});
+
+test('人工视觉三态与上下文上限：归一化成稳定形状', () => {
+    const routing = normalizeRouting({
+        visionEnabledProviders: ['a', 'a', '', 42],
+        visionDisabledProviders: ['b', ' b '],
+        contextLimits: { 'p|m1': 128000, 'p|m2': '160000', bad: 1, 'p|': 2, 'p|m3': -1, 'p|m4': 200000000 }
+    });
+    assert.deepEqual(routing.visionEnabledProviders, ['a']);
+    assert.deepEqual(routing.visionDisabledProviders, ['b']);
+    assert.deepEqual(routing.contextLimits, { 'p|m1': 128000, 'p|m2': 160000 });
 });
