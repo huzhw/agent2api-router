@@ -456,7 +456,7 @@ const maskToggleTip = computed(() => {
                     <div>{{ iterVersion || 'v-' }} · 迭代记录</div>
                 </div>
             </aside>
-            <main class="main" :class="{ 'main-fit': activeView === 'overview' }">
+            <main class="main" :class="{ 'main-fit': activeView === 'overview', 'main-tall': activeView === 'tasks' }">
                 <header class="topbar">
                     <div>
                         <h1>{{ viewMeta.title }}</h1>

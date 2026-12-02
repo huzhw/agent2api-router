@@ -1666,6 +1666,28 @@ tr:last-child td {
     flex-direction: column;
 }
 
+/* ── 自动同步页：内容少时卡片撑到视口底部，避免下方露出大片页面背景 ──
+   只撑 min-height、不锁 overflow：任务变多超过一屏时照常整页滚动。 */
+.main.main-tall {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+.tasks-fill {
+    flex: 1;
+    min-height: 0;
+}
+
+.tasks-fill .acct-panel {
+    flex: 1;
+}
+
+/* 中间分区吃掉剩余高度，页脚贴到卡片底边 */
+.tasks-fill .channel-section {
+    flex: 1;
+}
+
 .overview-fit .acct-panel {
     flex: 1;
     min-height: 0;

@@ -9,7 +9,7 @@ import SimplePager from '../components/SimplePager.vue';
  * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「同步日志」页。
  */
 const REFRESH_MS = 30000;
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 20;
 
 const tasks = ref([]);
 const page = ref(1);
@@ -77,7 +77,7 @@ function fmtInterval(sec) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page tasks-fill">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
