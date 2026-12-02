@@ -181,7 +181,7 @@ const ledgerNote = computed(() => {
     background: linear-gradient(160deg, #fbfbff 0%, #ffffff 70%);
     border: 1px solid var(--line);
     border-left: 3px solid #c7cdf7;
-    border-radius: var(--radius);
+    border-radius: 16px;
     box-shadow: var(--shadow);
     padding: 8px 11px;
     display: flex;
@@ -199,7 +199,7 @@ const ledgerNote = computed(() => {
 .ledger-name {
     flex-shrink: 0;
     font-weight: 600;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text);
 }
 
@@ -246,7 +246,7 @@ const ledgerNote = computed(() => {
 }
 
 .ledger-main b {
-    font-size: 22px;
+    font-size: 26px;
     font-weight: 700;
     line-height: 1.1;
     color: var(--text);

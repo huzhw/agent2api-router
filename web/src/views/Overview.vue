@@ -3,16 +3,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
+import CacheRateCard from '../components/CacheRateCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
+import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock, fmtInt } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount } from '../mask.js';
 
 /**
  * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日领取 / 消耗小账，
- * 第二排三张榜单 = Top 提供商 / Top 账号 / 模型用量（各前 5 名），渠道卡铺满剩余高度。
+ * 第二排四卡 = Top 提供商 / Top 账号 / 模型用量（各前 4 名）+ 缓存命中率（四窗），渠道卡铺满剩余高度。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
  */
@@ -33,6 +34,8 @@ const center = ref(null);
 const centerError = ref('');
 /** 补签状态：{ config:{enabled,time}, nextRunAt, today:{…} }；没读到为 null */
 const makeup = ref(null);
+/** 实时使用状态：/api/router/status 的 channels + queueDepth；没读到为 null */
+const live = ref(null);
 const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -44,12 +47,13 @@ async function load(force = false) {
         if (force) {
             await forceRefresh();
         }
-        // 状态、今日读数、签到进度、补签状态各拉各的：一个失败不拖垮另一个
-        const [stateResult, briefResult, centerResult, makeupResult] = await Promise.allSettled([
+        // 状态、今日读数、签到进度、补签状态、实时使用各拉各的：一个失败不拖垮另一个
+        const [stateResult, briefResult, centerResult, makeupResult, liveResult] = await Promise.allSettled([
             fetchState(),
             fetchOverviewBrief(force),
             fetchCheckinCenter(force),
-            fetchMakeupStatus()
+            fetchMakeupStatus(),
+            fetchStatus()
         ]);
         if (stateResult.status === 'fulfilled') {
             const data = stateResult.value;
@@ -77,6 +81,8 @@ async function load(force = false) {
         }
         // 补签状态只用来写时刻，读不到就显示「—」，不单独报错占版面
         makeup.value = makeupResult.status === 'fulfilled' ? makeupResult.value : null;
+        // 实时使用读不到就整块写「—」，不拿旧数冒充
+        live.value = liveResult.status === 'fulfilled' ? liveResult.value : null;
     } finally {
         loading.value = false;
     }
@@ -136,6 +142,120 @@ const providerLabels = computed(() => {
         map.set(channel.id, channel.label || channel.id);
     }
     return map;
+});
+
+/**
+ * 实时使用状态（健康度卡右侧那块）：
+ * - inFlight：所有渠道正在处理的请求合计；
+ * - active：有在用号的渠道数 / 渠道总数；
+ * - cooling：整条渠道暂停中的数量（单个号暂停不算，已经在健康度里体现）；
+ * - queue：排队等待的请求数；
+ * - busy：正在出力的渠道（inFlight > 0），按处理数降序，卡面只挂前 4 个。
+ * 读不到时 ready=false，整块写「—」，不拿旧数冒充。
+ */
+const liveSummary = computed(() => {
+    const data = live.value;
+    const channels = Array.isArray(data?.channels) ? data.channels : [];
+    let inFlight = 0;
+    let active = 0;
+    let cooling = 0;
+    const busy = [];
+    for (const channel of channels) {
+        const count = Number(channel.inFlight) || 0;
+        inFlight += count;
+        if (channel.activeAccountId) {
+            active += 1;
+        }
+        if (channel.channelCooling) {
+            cooling += 1;
+        }
+        if (count > 0) {
+            busy.push({
+                provider: channel.provider,
+                label: providerLabels.value.get(channel.provider) || channel.provider,
+                count
+            });
+        }
+    }
+    busy.sort((left, right) => right.count - left.count);
+    return {
+        ready: data !== null,
+        inFlight,
+        active,
+        total: channels.length,
+        cooling,
+        queue: Number(data?.queueDepth) || 0,
+        busy: busy.slice(0, 4),
+        busyMore: Math.max(0, busy.length - 4)
+    };
+});
+
+/**
+ * 需要处理：从账号快照里挑出要动手的号（自己停用的不算待办）。
+ * 顺序：要重登 / 已过期在前，余额不足 / 受限在后；卡面只挂前 3 条，其余写 +N。
+ */
+const attention = computed(() => {
+    const now = Date.now();
+    const rows = [];
+    for (const channel of state.value.channels) {
+        const label = providerLabels.value.get(channel.id) || channel.id;
+        for (const account of channel.accounts ?? []) {
+            if (!account.enabled) {
+                continue;
+            }
+            let reason = '';
+            if (account.needsRelogin) {
+                reason = account.needsReloginReason || '要重登';
+            } else if (Number(account.expiresAt) > 0 && Number(account.expiresAt) <= now) {
+                reason = '已过期';
+            } else if (account.limited) {
+                reason = account.limitedReason || '余额不足';
+            }
+            if (!reason) {
+                continue;
+            }
+            const name = account.name || account.shortId || account.id;
+            const urgent = reason === '已过期' || reason.includes('重登');
+            rows.push({
+                key: account.id,
+                provider: label,
+                name: maskAccount(name),
+                reason,
+                tone: urgent ? 'danger' : 'warn',
+                tip: `${label} · ${maskAccount(name)}：${reason}`
+            });
+        }
+    }
+    // 重登 / 过期先修，受限其次（受限多了网关会自动跳过，不阻塞转发）
+    rows.sort((left, right) => {
+        const urgent = reason => (reason === '已过期' || reason.includes('重登') ? 0 : 1);
+        return urgent(left.reason) - urgent(right.reason);
+    });
+    return {
+        rows: rows.slice(0, 3),
+        rest: Math.max(0, rows.length - 3),
+        total: rows.length
+    };
+});
+
+/** 待办列悬停：口径与来源写清楚 */
+const attentionTip = computed(() => {
+    const data = attention.value;
+    if (data.total === 0) {
+        return '所有启用中的号都能正常转发（没有要重登 / 已过期 / 余额不足的）。自己停用的号不算待办。';
+    }
+    return `共 ${data.total} 个号需要处理：要重登 / 已过期优先，余额不足其次。`
+        + '\n自己停用的号不算待办；卡面最多列 3 条，其余看「账号与余额」页。';
+});
+
+/** 实时块悬停：把四个读数的口径写清楚，并说明刷新节奏 */
+const liveTip = computed(() => {
+    const data = liveSummary.value;
+    if (!data.ready) {
+        return '实时状态没读到（/api/router/status），显示「—」不是 0。';
+    }
+    return `正在处理 ${data.inFlight} 个请求 · 在用渠道 ${data.active}/${data.total} · 整条渠道暂停 ${data.cooling} 条 · 排队 ${data.queue} 个。\n`
+        + '每 30 秒随总览刷新；要看逐秒跳动去「实时状态」页。';
 });
 
 /** 签到中心读数：{ todayDone, todayEligible, providers }；没读到为 null */
@@ -374,11 +494,11 @@ function barSegments(counts) {
 }
 
 /**
- * 榜单前 5 名合计占比：回答「榜外还剩多少」。
+ * 榜单前 4 名合计占比：回答「榜外还剩多少」。
  * 没读到（为空）时不写，卡头留空，不拿 0% 冒充。
  */
 function topShareOf(list) {
-    const rows = Array.isArray(list) ? list.slice(0, 5) : [];
+    const rows = Array.isArray(list) ? list.slice(0, 4) : [];
     if (rows.length === 0) {
         return '';
     }
@@ -454,10 +574,10 @@ const reportTotalText = computed(() => {
     return `合计 ${fmtAmount(data.totalTokens)} tok · ${fmtInt(data.totalRequests)} 次`;
 });
 
-/** Top 账号卡头：前 5 名覆盖的 token 占比 */
+/** Top 账号卡头：前 4 名覆盖的 token 占比 */
 const accountTopShare = computed(() => topShareOf(report.value?.accounts));
 
-/** 模型用量卡头：前 5 名覆盖的 token 占比 */
+/** 模型用量卡头：前 4 名覆盖的 token 占比 */
 const modelTopShare = computed(() => topShareOf(report.value?.models));
 
 /** 元 → 两位小数；没读到写「—」 */
@@ -476,11 +596,11 @@ function shareBar(share, max) {
     return `${((value / base) * 100).toFixed(2)}%`;
 }
 
-/** Top 提供商：前 5 行，名称用渠道显示名，meta 是调用次数 */
+/** Top 提供商：前 4 行，名称用渠道显示名，meta 是调用次数 */
 const providerRows = computed(() => {
     const list = report.value?.providers ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 5).map(item => {
+    return list.slice(0, 4).map(item => {
         const label = providerLabels.value.get(item.provider) || item.provider;
         return {
             key: item.provider,
@@ -494,11 +614,11 @@ const providerRows = computed(() => {
     });
 });
 
-/** Top 账号：前 5 行，副题是所属渠道（账号名与悬停文案都走脱敏） */
+/** Top 账号：前 4 行，副题是所属渠道（账号名与悬停文案都走脱敏） */
 const accountRows = computed(() => {
     const list = report.value?.accounts ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 5).map(item => {
+    return list.slice(0, 4).map(item => {
         // 老账行可能没带 provider，这时只显示账号名，不硬编渠道
         const provider = item.provider
             ? (providerLabels.value.get(item.provider) || item.provider)
@@ -516,11 +636,11 @@ const accountRows = computed(() => {
     });
 });
 
-/** 模型用量：前 5 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
+/** 模型用量：前 4 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
 const modelRows = computed(() => {
     const list = report.value?.models ?? [];
     const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 5).map(item => ({
+    return list.slice(0, 4).map(item => ({
         key: item.model,
         label: item.model,
         value: `${fmtAmount(item.tokens)} tok`,
@@ -531,7 +651,7 @@ const modelRows = computed(() => {
     }));
 });
 
-/** 报表整卡悬停：总量 + 前 5 名逐条（卡面就是前 5，悬停补合计与口径） */
+/** 报表整卡悬停：总量 + 前 5 名逐条（卡面 4 行，悬停补第 5 名、合计与口径） */
 function reportTipOf(kind) {
     const data = report.value;
     if (!data) {
@@ -653,6 +773,36 @@ const changeTitle = computed(() => state.value.recentChanges
                                 </span>
                             </div>
                         </div>
+                        <div class="hero-attn" :title="attentionTip">
+                            <div class="hero-attn-title">需要处理</div>
+                            <div v-if="attention.rows.length > 0" class="hero-attn-list">
+                                <div v-for="row in attention.rows" :key="row.key" class="hero-attn-row" :class="`is-${row.tone}`" :title="row.tip">
+                                    <span class="hero-attn-name">{{ row.name }}</span>
+                                    <span class="hero-attn-reason">{{ row.reason }}</span>
+                                </div>
+                                <div v-if="attention.rest > 0" class="hero-attn-more">还有 {{ attention.rest }} 个</div>
+                            </div>
+                            <div v-else class="hero-attn-ok">全部正常</div>
+                        </div>
+                        <div class="hero-live" :title="liveTip">
+                            <div class="hero-live-title">实时使用</div>
+                            <div class="hero-live-main">
+                                <b>{{ liveSummary.ready ? liveSummary.inFlight : '—' }}<i>处理中</i></b>
+                                <span class="hero-live-nums">
+                                    <span>在用渠道 <b>{{ liveSummary.ready ? `${liveSummary.active}/${liveSummary.total}` : '—' }}</b></span>
+                                    <span>暂停中 <b>{{ liveSummary.ready ? liveSummary.cooling : '—' }}</b></span>
+                                    <span>排队 <b>{{ liveSummary.ready ? liveSummary.queue : '—' }}</b></span>
+                                </span>
+                            </div>
+                            <div class="hero-live-chips">
+                                <span v-for="item in liveSummary.busy" :key="item.provider" class="hero-live-chip">
+                                    {{ item.label }}<b>{{ item.count }}</b>
+                                </span>
+                                <span v-if="liveSummary.ready && liveSummary.busyMore > 0" class="hero-live-muted">+{{ liveSummary.busyMore }}</span>
+                                <span v-if="liveSummary.ready && liveSummary.busy.length === 0" class="hero-live-muted">此刻没有正在处理的请求</span>
+                                <span v-if="!liveSummary.ready" class="hero-live-muted">实时状态没读到</span>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="today-card" :title="claimTip">
@@ -702,6 +852,7 @@ const changeTitle = computed(() => state.value.recentChanges
                         title="Top 提供商"
                         :sub="reportSub"
                         :extra="reportTotalText"
+                        tone="indigo"
                         :rows="providerRows"
                         :tip="providerTip"
                         empty-text="报表没读到"
@@ -711,6 +862,7 @@ const changeTitle = computed(() => state.value.recentChanges
                         title="Top 账号"
                         :sub="reportSub"
                         :extra="accountTopShare"
+                        tone="teal"
                         :rows="accountRows"
                         :tip="accountTip"
                         empty-text="报表没读到"
@@ -720,10 +872,13 @@ const changeTitle = computed(() => state.value.recentChanges
                         title="模型用量"
                         :sub="reportSub"
                         :extra="modelTopShare"
+                        tone="violet"
                         :rows="modelRows"
                         :tip="modelUsageTip"
                         empty-text="报表没读到"
                     />
+
+                    <CacheRateCard :rates="brief?.cacheRates ?? null" />
                 </div>
 
                 <div class="section-title">渠道概览</div>

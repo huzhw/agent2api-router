@@ -571,6 +571,168 @@ body {
     background: #cbd5e1;
 }
 
+/* 健康度卡「需要处理」列：最多三条，重登 / 过期红、余额不足琥珀 */
+.hero-attn {
+    flex: 0 0 auto;
+    width: 168px;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding-left: 14px;
+    border-left: 1px dashed #e2e8f0;
+}
+
+.hero-attn-title {
+    font-size: 10.5px;
+    color: var(--muted);
+    letter-spacing: 0.3px;
+}
+
+.hero-attn-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.hero-attn-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    font-size: 9.5px;
+}
+
+.hero-attn-name {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: #334155;
+}
+
+.hero-attn-reason {
+    flex-shrink: 0;
+    color: #b45309;
+    white-space: nowrap;
+}
+
+.hero-attn-row.is-danger .hero-attn-reason {
+    color: #b91c1c;
+}
+
+.hero-attn-more {
+    font-size: 9px;
+    color: #94a3b8;
+}
+
+.hero-attn-ok {
+    font-size: 10.5px;
+    color: #15803d;
+}
+
+/* 窄屏：四列放不下，先让待办列走开，保留四格数字与实时块 */
+@media (max-width: 1500px) {
+    .overview-fit .hero-attn {
+        display: none;
+    }
+}
+
+/* 健康度卡右侧实时块：虚线分隔，读数固定三行，读不到整块写「—」 */
+.hero-live {
+    flex: 0 0 auto;
+    min-width: 148px;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding-left: 14px;
+    border-left: 1px dashed #e2e8f0;
+}
+
+.hero-live-title {
+    font-size: 10.5px;
+    color: var(--muted);
+    letter-spacing: 0.3px;
+}
+
+.hero-live-main {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+}
+
+.hero-live-main > b {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    color: #0f172a;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.hero-live-main > b i {
+    margin-left: 3px;
+    font-style: normal;
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.hero-live-nums {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    min-width: 0;
+    font-size: 9.5px;
+    color: var(--muted);
+}
+
+.hero-live-nums b {
+    margin-left: 2px;
+    font-weight: 600;
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+}
+
+.hero-live-chips {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow: hidden;
+    min-height: 16px;
+}
+
+.hero-live-chip {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #4338ca;
+    font-size: 9.5px;
+}
+
+.hero-live-chip b {
+    margin-left: 4px;
+    font-weight: 600;
+}
+
+.hero-live-muted {
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
 /* ── 统计卡 ───────────────────────────────────────────── */
 .stat-grid {
     display: grid;
@@ -1475,16 +1637,29 @@ tr:last-child td {
     overflow: hidden;
 }
 
-/* 顶部三卡：健康度（含细分数字）/ 今日领取 / 消耗小账 */
+/* 顶部三卡：健康度（约 53%，含细分数字 + 实时使用）/ 今日领取（28.5%）/ 消耗小账（约 18.5%，= 原宽度的 65%） */
 .overview-fit .hero-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 53fr) minmax(0, 28.5fr) minmax(0, 18.5fr);
     flex-shrink: 0;
 }
 
-/* 第二排：三张榜单并排，每张前 5 名铺满卡身 */
+/* 第一排是主卡：比第二排更高、圆角更大、阴影更深，形成上重下轻的层级 */
+.overview-fit .hero-card,
+.overview-fit .today-card {
+    border-radius: 16px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 30px -22px rgba(16, 24, 40, 0.45);
+}
+
+/* 第一排标题一档、主数字一档：健康度 / 今日领取 */
+.overview-fit .hero-title,
+.overview-fit .today-name {
+    font-size: 14px;
+}
+
+/* 第二排：3 张榜单（各前 4 名）+ 缓存命中率，四列并排；比第一排更小更紧 */
 .overview-stats {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: 1fr 1fr 1.2fr 1fr;
     gap: 8px;
     flex-shrink: 0;
 }

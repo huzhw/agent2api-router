@@ -260,6 +260,35 @@ export function summarizeUsage(rows, rate) {
 }
 
 /**
+ * 缓存命中率分窗折算（口径照 Agent2API 报表「缓存命中率」卡）：
+ * 命中率 = 缓存读取 Token ÷ 输入 Token；上游把两者分开上报时合法地可能超过 100%，
+ * 这里不夹取值。窗口内没有输入 Token 时 rate 为 null（页面写「—」，不拿 0 冒充）。
+ *
+ * @param {{p10:number,c10:number,p1h:number,c1h:number,p24h:number,c24h:number,p7d:number,c7d:number}|null} row
+ *   一条 SQL 聚合出的四窗输入 / 命中 Token
+ * @returns {{last10m:object|null,last1h:object|null,last24h:object|null,last7d:object|null}|null}
+ */
+export function summarizeCacheRates(row) {
+    if (!row) {
+        return null;
+    }
+    const windowOf = (inputTokens, hitTokens) => {
+        const input = Number(inputTokens) || 0;
+        const hit = Number(hitTokens) || 0;
+        if (input <= 0) {
+            return null;
+        }
+        return { inputTokens: input, hitTokens: hit, rate: hit / input };
+    };
+    return {
+        last10m: windowOf(row.p10, row.c10),
+        last1h: windowOf(row.p1h, row.c1h),
+        last24h: windowOf(row.p24h, row.c24h),
+        last7d: windowOf(row.p7d, row.c7d)
+    };
+}
+
+/**
  * 本机自然日的毫秒区间 [今天 00:00, 明天 00:00)。
  * 与面板 dayjs().startOf('day') 同一个时区口径（NSSM 服务跑在同一台机器上）。
  *
@@ -287,6 +316,24 @@ function parseJsonArray(text) {
 }
 
 /**
+ * 账号的渠道：账行自带 provider 优先；没有就查网关账号表；
+ * 表里也没有（账号已删）时从账号 id 前缀取（`qwenwork-account-<hash>` → `qwenwork`）。
+ * 老式 `渠道|名字` 键不含 -account-，不解析，留空。
+ */
+function providerOfAccount(item, accountId, accountProviders) {
+    const direct = String(item?.provider ?? '');
+    if (direct) {
+        return direct;
+    }
+    const mapped = accountProviders.get(accountId);
+    if (mapped) {
+        return String(mapped);
+    }
+    const match = String(accountId).match(/^(.+)-account-[0-9a-f]+$/i);
+    return match ? match[1] : '';
+}
+
+/**
  * 把网关 request_daily（按天聚合的 提供商 / 账号 / 模型统计）折成报表卡读数。
  *
  * 口径照 Agent2API 客户端「报表」页：
@@ -298,9 +345,10 @@ function parseJsonArray(text) {
  * @param {Array<object>} rows request_daily 行（date / tokens / requests / cost_usd / 三个 JSON 列）
  * @param {number} rate 美元兑人民币汇率
  * @param {object} aliases 架构师模型归类（routing.modelAliases）
+ * @param {Map<string,string>} accountProviders 账号 id → 渠道（网关 accounts 表，补齐老账行缺的 provider）
  * @returns {object|null} 没有账行返回 null，页面写「—」
  */
-export function summarizeDailyReport(rows, rate, aliases = {}) {
+export function summarizeDailyReport(rows, rate, aliases = {}, accountProviders = new Map()) {
     const list = Array.isArray(rows) ? rows : [];
     if (list.length === 0) {
         return null;
@@ -352,11 +400,15 @@ export function summarizeDailyReport(rows, rate, aliases = {}) {
             const bucket = accounts.get(accountId) || {
                 accountId,
                 accountName: String(item?.accountName ?? ''),
-                provider: String(item?.provider ?? ''),
+                provider: providerOfAccount(item, accountId, accountProviders),
                 requests: 0,
                 tokens: 0,
                 costUsd: 0
             };
+            // 老行没带渠道、后面同账号的行带了：用后到的渠道补上，别一直留空
+            if (!bucket.provider) {
+                bucket.provider = providerOfAccount(item, accountId, accountProviders);
+            }
             bucket.requests += Number(item?.requests) || 0;
             bucket.tokens += Number(item?.tokens) || 0;
             bucket.costUsd += Number(item?.costUsd) || 0;
@@ -510,19 +562,47 @@ export function createOverviewBrief({ config }) {
               WHERE ts >= ? AND ts < ? AND ${PROD_COND}
               GROUP BY provider`
         ).all(dayStart, dayEnd));
+        // 缓存命中率：四个窗口一条 SQL 扫近 7 天（每个窗口按 CASE 分桶，避免四次查库）
+        const now = Date.now();
+        const cacheRows = read(handle => handle.prepare(
+            `SELECT
+                    SUM(CASE WHEN ts >= ? THEN prompt_tokens ELSE 0 END) p10,
+                    SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c10,
+                    SUM(CASE WHEN ts >= ? THEN prompt_tokens ELSE 0 END) p1h,
+                    SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c1h,
+                    SUM(CASE WHEN ts >= ? THEN prompt_tokens ELSE 0 END) p24h,
+                    SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c24h,
+                    SUM(prompt_tokens) p7d,
+                    SUM(cache_read_tokens) c7d
+               FROM requests
+              WHERE ts >= ? AND ${PROD_COND}`
+        ).get(
+            now - 10 * 60 * 1000, now - 10 * 60 * 1000,
+            now - 60 * 60 * 1000, now - 60 * 60 * 1000,
+            now - 24 * 60 * 60 * 1000, now - 24 * 60 * 60 * 1000,
+            now - 7 * 24 * 60 * 60 * 1000
+        ));
         // 报表卡：网关按天落好的 提供者 / 账号 / 模型统计（长期保留，账期 = 全部有账以来）
         const reportRows = read(handle => handle.prepare(
             `SELECT date, requests, tokens, cost_usd, provider_stats, account_stats, model_tokens
                FROM request_daily
               ORDER BY date`
         ).all());
+        // 账号表 id → 渠道：request_daily 里的老账行可能没记 provider，用它对回来
+        const accountRows = read(handle => handle.prepare(
+            'SELECT id, provider FROM accounts'
+        ).all());
+        const accountProviders = new Map(
+            (accountRows ?? []).map(row => [String(row.id), String(row.provider ?? '')])
+        );
         return {
             at: Date.now(),
             date: clock.date,
             checkin: checkinRows ? summarizeCheckin(checkinRows) : null,
             usage: usageRows ? summarizeUsage(usageRows, rate) : null,
+            cacheRates: summarizeCacheRates(cacheRows),
             report: reportRows
-                ? summarizeDailyReport(reportRows, rate, config.routing?.modelAliases ?? {})
+                ? summarizeDailyReport(reportRows, rate, config.routing?.modelAliases ?? {}, accountProviders)
                 : null
         };
     }

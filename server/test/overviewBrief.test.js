@@ -5,6 +5,7 @@ import {
     summarizeCheckin,
     summarizeCheckinCenter,
     summarizeUsage,
+    summarizeCacheRates,
     summarizeDailyReport,
     localDayRange
 } from '../src/overviewBrief.js';
@@ -191,4 +192,47 @@ test('报表聚合：没有账行返回 null，坏 JSON 列按空数组处理', 
     assert.deepEqual(report.providers, []);
     assert.deepEqual(report.accounts, []);
     assert.equal(report.totalCostCny, 0);
+});
+
+test('缓存命中率：四窗各自算比值，无输入的窗口写 null', () => {
+    const rates = summarizeCacheRates({
+        p10: 1000, c10: 800,
+        p1h: 5000, c1h: 4750,
+        p24h: 0, c24h: 0,
+        p7d: 100, c7d: 130
+    });
+    assert.equal(rates.last10m.rate, 0.8);
+    assert.equal(rates.last1h.rate, 0.95);
+    // 24 小时窗口没有输入 Token：rate 为 null，页面写「—」而不是 0
+    assert.equal(rates.last24h, null);
+    // 上游分开上报时命中可能超过输入：不夹取值
+    assert.equal(rates.last7d.rate, 1.3);
+    assert.equal(rates.last7d.hitTokens, 130);
+});
+
+test('缓存命中率：聚合行读不到返回 null', () => {
+    assert.equal(summarizeCacheRates(null), null);
+});
+
+test('报表聚合：账号行缺 provider 时按网关账号表 / id 前缀补齐渠道', () => {
+    const report = summarizeDailyReport([
+        {
+            date: '2026-12-02', requests: 2, tokens: 300, cost_usd: 0,
+            provider_stats: '[]',
+            account_stats: JSON.stringify([
+                { accountId: 'officeace-account-abc123', accountName: 'hzw', requests: 1, tokens: 100, costUsd: 0 },
+                { accountId: 'qwenwork-account-def456', accountName: '6896', requests: 1, tokens: 200, costUsd: 0 },
+                // 老式「渠道|名字」键：不含 -account-，表里也查不到，保持留空
+                { accountId: 'legacy|name', accountName: 'name', requests: 1, tokens: 0, costUsd: 0 }
+            ]),
+            model_tokens: '[]'
+        }
+    ], 7.1, {}, new Map([['qwenwork-account-def456', 'qwenwork']]));
+    const byName = new Map(report.accounts.map(item => [item.accountName, item]));
+    // 账号表里有 → 用表里的渠道
+    assert.equal(byName.get('6896').provider, 'qwenwork');
+    // 表里没有 → 从 id 前缀解析
+    assert.equal(byName.get('hzw').provider, 'officeace');
+    // 老式键 → 留空，不乱猜
+    assert.equal(byName.get('name').provider, '');
 });
