@@ -23,7 +23,7 @@ const GROUPS = [
         hint: '账号被限流 / 被拒绝 / 渠道出错后暂停多久',
         fields: [
             { key: 'accountCooldownSec', label: '账号被限流后暂停多少秒', hint: '被限流（429）或额度不足后的休息时间；上游给的恢复时间更短时不采用（网关兜底常见 60 秒），至少歇这么久', min: 0, step: 10 },
-            { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '401 与未识别的 403 后的长暂停，不影响同渠道其他账号；403 上游繁忙按上面的限流冷却走并换号重试', min: 0, step: 60 },
+            { key: 'accountHardBlockSec', label: '账号被拒绝后暂停多少秒', hint: '401 与未识别的 403 后的长暂停，只锁该号；403 上游繁忙按上面的限流冷却走并换渠道重试；失败后另加换号锁（见下一条），锁期内同渠道不换号', min: 0, step: 60 },
             { key: 'channelBackoffSec', label: '渠道出错后暂停多少秒', hint: '上游服务出错（5xx）后整条渠道暂时不用', min: 0, step: 1 },
             { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
             { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },

@@ -24,13 +24,14 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">失败分级歇，重试重新选路</div>
-                        <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 歇完自动恢复</div>
+                        <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 失败另加 {{ eff.failLock }} 秒换号锁，同渠道不换号 · 歇完自动恢复</div>
                     </div>
                 </div>
                 <div class="plan-sw-exit">
                     <span class="plan-sw-exit-label">出口</span>
                     <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
                     <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
+                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道</span>
                     <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
                     <span class="sw-chip danger">全失败 → 502</span>
                     <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
@@ -57,11 +58,17 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                     </thead>
                     <tbody>
+                        <tr class="row-chan">
+                            <td>任意失败（通用）</td>
+                            <td>该渠道换号锁</td>
+                            <td class="num">{{ eff.failLock }} 秒（独立于账号锁）</td>
+                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的</td>
+                        </tr>
                         <tr class="row-acct">
                             <td>429（限流 / 额度不足）</td>
                             <td>该号</td>
                             <td class="num">上游给的时间不短于 {{ eff.acctCd }} 秒才采用；更短或没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次（不区分账号），升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
-                            <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 {{ fmtDuration(eff.acctCd * 1000) }} 白试一次</td>
+                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 {{ fmtDuration(eff.acctCd * 1000) }} 白试一次</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
@@ -79,19 +86,19 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.acctCd }} 秒 ±20% 抖动</td>
-                            <td>冷却该号并换号重试；换号锁没到期时本单换渠道重试；不当凭证失效长锁</td>
+                            <td>冷却该号；失败换号锁 {{ eff.failLock }} 秒同时生效，本单换渠道重试；不当凭证失效长锁</td>
                         </tr>
                         <tr class="row-acct">
                             <td>401 / 其他 403（被拒）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.hardCd }} 秒</td>
-                            <td>只该号，同渠道其他号照常</td>
+                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道</td>
                         </tr>
                         <tr class="row-none">
                             <td>400 / 404（未命中渠道规则）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>不重试不冷却，把上游状态码原样回给客户端；命中 loomy / tabbit 渠道规则的 4xx 按上表处理</td>
+                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中 loomy / tabbit 渠道规则的 4xx 按上表处理</td>
                         </tr>
                         <tr class="row-chan">
                             <td>route_empty 且能力未声明</td>
@@ -109,7 +116,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>单号组还没对账出来</td>
                             <td>该号</td>
                             <td class="num">{{ fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000) }}（固定）</td>
-                            <td>只该号，本单重新选路</td>
+                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，本单换渠道重试</td>
                         </tr>
                         <tr class="row-chan">
                             <td>5xx（上游出错）</td>
@@ -176,7 +183,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 / 403：只歇该号，本单重新选路时原渠道仍可能入选并换号（403 上游繁忙会立刻重试，换号锁没到期则换渠道）</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 / 403：只锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（403 上游繁忙会立刻重试）</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>
