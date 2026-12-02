@@ -28,6 +28,7 @@ const GROUPS = [
             { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
             { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },
             { key: 'slowAccountCooldownSec', label: '慢账号暂停多少秒', hint: '被判慢时当前号冷却多久，换个号再试', min: 0, step: 10 },
+            { key: 'callFailSwitchLockSec', label: '失败后锁换号多少秒', hint: '任意调用失败后给该渠道加一把独立的换号锁（默认 600 秒 = 10 分钟）；锁期内同渠道不换号，本单和后续请求都换其他渠道；账号锁照原规则独立生效', min: 0, step: 10 },
             { key: 'accountCooldownJitterPct', label: '暂停时长加多少百分比抖动', hint: '只对配置兜底值生效，上游给了精确恢复时间就不抖；避免多个号在同一秒一起解禁', min: 0, step: 5 },
             { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个渠道在下面窗口内累计撞满这么多次 429（不区分账号），说明这条渠道结构性不够用，锁号并把渠道一起退避；0 = 不升级', min: 0, step: 1 },
             { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: '在这个窗口内数 429 次数；默认 1 小时', min: 60, step: 60 },

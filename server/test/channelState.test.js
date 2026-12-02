@@ -260,3 +260,28 @@ test('上下文上限：超限才挡，只收紧不放宽', () => {
     // 过期失效
     assert.equal(state.isContextCapped('p', 'm1', 999999, now + 3601000), false);
 });
+
+/**
+ * 失败后换号锁（2026-12-02）：与账号锁相互独立的一把锁。
+ * 失败时固定锁 10 分钟，锁期内同渠道不换号；只延长不缩短，不受账号冷却影响。
+ */
+test('失败后换号锁：独立生效，只延长不缩短', () => {
+    const state = createChannelState({ routing: { switchLockSec: 20 } });
+    const now = Date.now();
+    assert.equal(state.isSwitchLocked('p', now), false, '初始没有换号锁');
+
+    // 失败后加 10 分钟换号锁
+    state.lockSwitch('p', 600, '调用失败锁换号', now);
+    assert.equal(state.isSwitchLocked('p', now + 599000), true, '10 分钟内换号锁生效');
+    assert.equal(state.isSwitchLocked('p', now + 601000), false, '10 分钟后自动释放');
+    assert.equal(state.isSwitchLocked('q', now + 1000), false, '只锁发生失败的渠道');
+
+    // 更短的锁不覆盖更长的锁
+    state.lockSwitch('p', 10, '', now + 1000);
+    assert.equal(state.isSwitchLocked('p', now + 599000), true);
+
+    // 账号锁与换号锁相互独立：账号冷却不影响换号锁到期时间
+    state.cooldownAccount('p', 'a', 60, '401', now);
+    assert.equal(state.isSwitchLocked('p', now + 599000), true);
+    assert.equal(state.isSwitchLocked('p', now + 601000), false);
+});

@@ -32,6 +32,8 @@ export const FIXED_FAILURE_SEC = {
 export const ROUTING_DURATION_DEFAULTS = {
     /** 换号后锁的秒数：同渠道两次换号至少隔这么久 */
     switchLockSec: 1800,
+    /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道（与账号锁相互独立） */
+    callFailSwitchLockSec: 600,
     /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */
     accountCooldownSec: 1800,
     /** 401 / 未识别 403 的长冷却 */

@@ -83,6 +83,7 @@ function buildPenaltyRules(routing) {
     const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec);
     const slowFirstByteSec = num(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec);
     const switchLockSec = num(routing.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec);
+    const callFailSwitchLockSec = num(routing.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec);
 
     return [
         {
@@ -236,6 +237,16 @@ function buildPenaltyRules(routing) {
             current: asDuration(switchLockSec),
             params: ['switchLockSec'],
             source: 'channelState.js · switchLockSec'
+        },
+        {
+            key: 'callFailSwitchLock',
+            label: '失败后换号锁',
+            trigger: '任意调用失败（客户端主动断开除外）',
+            scope: '渠道',
+            action: '加一把独立的换号锁：锁期内同渠道不换号，本单与后续请求都换其他渠道；账号锁照原规则独立生效',
+            current: asDuration(callFailSwitchLockSec),
+            params: ['callFailSwitchLockSec'],
+            source: 'proxy.js · applyFailureDecision'
         }
     ];
 }

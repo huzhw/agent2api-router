@@ -458,6 +458,31 @@ export function createChannelState(config, persistence = null) {
         stateOf(provider).switching = false;
     }
 
+    /**
+     * 独立给渠道加换号锁（与账号冷却无关）。
+     *
+     * 调用失败后使用：锁期内同渠道不再换号，请求只能换其他渠道。
+     * 只取更晚的到期时间，不会被更短的锁覆盖。
+     *
+     * @param {number} seconds 锁多久（秒）
+     * @param {string} reason 原因（人话，管理台展示）
+     */
+    function lockSwitch(provider, seconds, reason = '', now = Date.now()) {
+        const value = Number(seconds);
+        if (!Number.isFinite(value) || value <= 0) {
+            return false;
+        }
+        const state = stateOf(provider);
+        const until = now + value * 1000;
+        if (until <= state.switchLockUntil) {
+            return false;
+        }
+        state.switchLockUntil = until;
+        // 写穿 Redis（fire-and-forget）：失败锁重启不丢
+        persistence?.saveSwitchLock(provider, until, now);
+        return true;
+    }
+
     /** 在飞 +1（带渠道上限），抢不到返回 false，调用方重新选路。 */
     function tryAcquire(provider, max) {
         const state = stateOf(provider);
@@ -780,6 +805,7 @@ export function createChannelState(config, persistence = null) {
         beginSwitch,
         completeSwitch,
         abortSwitch,
+        lockSwitch,
         tryAcquire,
         release,
         nextCursor,

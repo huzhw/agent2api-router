@@ -98,6 +98,8 @@ export const DEFAULTS = {
         maxInFlightPerChannel: 2,
         /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
         switchLockSec: ROUTING_DURATION_DEFAULTS.switchLockSec,
+        /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道 */
+        callFailSwitchLockSec: ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec,
         /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */
         accountCooldownSec: ROUTING_DURATION_DEFAULTS.accountCooldownSec,
         accountHardBlockSec: ROUTING_DURATION_DEFAULTS.accountHardBlockSec,

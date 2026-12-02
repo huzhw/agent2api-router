@@ -131,6 +131,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     function applyFailureDecision(picked, decision) {
         const reason = failureReason(decision);
+        // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道
+        channelState.lockSwitch(
+            picked.provider,
+            Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
+            '调用失败锁换号'
+        );
         if (decision.accountCooldownSec !== null) {
             channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
         }
@@ -732,6 +738,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
             if (isMissingGroupResponse(status, text, external)) {
                 channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组在网关侧缺失（404）');
+                // 失败后独立加换号锁：同渠道不换号，本单和后续请求都换其他渠道
+                channelState.lockSwitch(
+                    picked.provider,
+                    Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
+                    '调用失败锁换号'
+                );
                 record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
                 registry.syncRoutingGroups().catch(() => {});
                 return {
