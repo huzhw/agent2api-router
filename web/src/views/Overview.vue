@@ -82,17 +82,43 @@ async function load(force = false) {
     }
 }
 
+/** 开始 30 秒轮询（只在页签可见时跑）。 */
+function startPolling() {
+    if (timer) {
+        return;
+    }
+    timer = setInterval(() => load(false), REFRESH_MS);
+}
+
+/** 停止轮询：页签隐藏时不再定时打接口。 */
+function stopPolling() {
+    if (timer) {
+        clearInterval(timer);
+        timer = null;
+    }
+}
+
+/** 页签切走就停，切回先补一次再继续：后台不空转，回来不落后。 */
+function onVisibilityChange() {
+    if (document.hidden) {
+        stopPolling();
+        return;
+    }
+    startPolling();
+    load(false);
+}
+
 onMounted(() => {
     load();
     // 渠道 logo 与账号页共用同一份缓存，只拉一次
     ensureIcons();
-    timer = setInterval(() => load(false), REFRESH_MS);
+    startPolling();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 });
 
 onBeforeUnmount(() => {
-    if (timer) {
-        clearInterval(timer);
-    }
+    stopPolling();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 
 const summary = computed(() => state.value.summary);
