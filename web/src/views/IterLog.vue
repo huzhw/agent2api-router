@@ -138,6 +138,11 @@ onBeforeUnmount(() => {
                     <li>重启 Router：管理台「重启」按钮，或 <code>nssm restart agent2api-router</code></li>
                 </ol>
                 <p class="iter-hint">只改后端代码时也要重启服务；前端构建后浏览器强刷一次，避免旧 index.html 缓存。</p>
+                <p class="iter-repos">
+                    <a href="https://github.com/aimod-cc/Agent2API" target="_blank" rel="noopener noreferrer">Agent2API 网关仓库</a>
+                    <span>·</span>
+                    <a href="https://github.com/huzhw/agent2api-router" target="_blank" rel="noopener noreferrer">Agent2API 路由仓库</a>
+                </p>
             </section>
 
             <!-- 版本列表：最新在前，首条标当前版本 -->
@@ -205,6 +210,26 @@ onBeforeUnmount(() => {
     padding: 0 18px 14px;
     color: var(--muted);
     font-size: 12px;
+}
+
+.iter-repos {
+    margin: 0;
+    padding: 0 18px 14px;
+    font-size: 12px;
+}
+
+.iter-repos a {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+.iter-repos a:hover {
+    text-decoration: underline;
+}
+
+.iter-repos span {
+    margin: 0 6px;
+    color: var(--muted);
 }
 
 .iter-items {

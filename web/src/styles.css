@@ -187,6 +187,35 @@ body {
     word-break: break-all;
 }
 
+/* 顶栏仓库入口：与状态胶囊同款几何，GitHub 图标 + 简名 */
+.repo-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 4px 11px;
+    font-size: 11.5px;
+    color: #475569;
+    text-decoration: none;
+    box-shadow: var(--shadow);
+    white-space: nowrap;
+    transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.repo-link:hover {
+    border-color: #c7d2fe;
+    color: #4338ca;
+}
+
+.repo-link svg {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 auto;
+    fill: currentColor;
+}
+
 /* ── 主区 ─────────────────────────────────────────────── */
 .main {
     flex: 1;
