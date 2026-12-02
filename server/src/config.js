@@ -183,6 +183,10 @@ export const DEFAULTS = {
         visionDisabledProviders: [],
         /** 人工强制有视觉渠道名单（provider id）：覆盖目录的 supports_images=false；运行时失败仍然优先 */
         visionEnabledProviders: [],
+        /** 人工不支持工具渠道名单（provider id）：整条渠道不接带工具的请求；页面「能力补录」可编辑 */
+        toolDisabledProviders: [],
+        /** 人工强制支持工具渠道名单（provider id）：覆盖目录的 supportsToolCall=false；运行时账号标记仍然优先 */
+        toolEnabledProviders: [],
         /**
          * 人工上下文上限（键 provider|model，值 token）：覆盖/收紧目录声明的上下文窗口。
          * 调度只挡超过上限的请求，小请求照常；运行时学到的上限（ctxcap）取更小的那个。

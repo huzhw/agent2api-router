@@ -13,7 +13,8 @@
  * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
  *   网关自身 Key 失效（invalid_api_key / model_api_key_required / 无业务码）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
- * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
+ * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号，
+ *   本单换渠道重试；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
  * - channelFreeze：渠道专属规则里的风控型失败（如 LobsterAI 40302），锁号 + 渠道退避，
@@ -485,13 +486,15 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
                 passthrough: true
             });
         }
+        // 特性限制：该号接不了这一单（带工具的请求），别的渠道可能接得住。
+        // 打工具标记让后续带工具的请求跳过它，本单换渠道重试 —— 标记已生效，
+        // 重试不会再选中同号；失败换号锁由 applyFailureDecision 加。
         if (FEATURE_CODES.has(code) || FEATURE_WORDS.some(word => text.includes(word))) {
             return decision({
                 kind: 'feature',
-                retryable: false,
+                retryable: true,
                 featureBlock: 'tools',
-                featureBlockSec: Number(routing.featureBlockSec ?? ROUTING_DURATION_DEFAULTS.featureBlockSec),
-                passthrough: true
+                featureBlockSec: Number(routing.featureBlockSec ?? ROUTING_DURATION_DEFAULTS.featureBlockSec)
             });
         }
         // 上游临时繁忙 / 高峰限流：不是凭证问题，换号或换渠道可能立刻成功。

@@ -80,7 +80,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>403 特性限制（仅支持单轮 / 不支持工具）</td>
                             <td>不歇号，只打标记</td>
                             <td class="num">标记 {{ fmtDuration(eff.featureBlock * 1000) }}</td>
-                            <td>带工具的请求跳过这个号，不带工具的照常用</td>
+                            <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）</td>
@@ -181,7 +181,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证或特性限制）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
@@ -189,7 +189,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>

@@ -248,6 +248,14 @@ export function createScheduler({ config, channelState, registry, metrics = null
         const visionDisabledProviders = new Set(
             (Array.isArray(routing.visionDisabledProviders) ? routing.visionDisabledProviders : []).map(String)
         );
+        // 人工工具名单（provider id）：不支持工具名单整条渠道不接带工具请求；
+        // 支持工具名单覆盖目录的 supportsToolCall=false（运行时账号标记仍然逐个跳过）
+        const toolEnabledProviders = new Set(
+            (Array.isArray(routing.toolEnabledProviders) ? routing.toolEnabledProviders : []).map(String)
+        );
+        const toolDisabledProviders = new Set(
+            (Array.isArray(routing.toolDisabledProviders) ? routing.toolDisabledProviders : []).map(String)
+        );
         // 人工上下文上限（键 provider|model，值 token）：与运行时上限取更小的那个
         const contextLimits = routing.contextLimits && typeof routing.contextLimits === 'object' && !Array.isArray(routing.contextLimits)
             ? routing.contextLimits
@@ -295,6 +303,28 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         rejectMember(member.provider, member.model, 'visionBlocked', '图片能力被运行时屏蔽（上传失败 / 不支持图片输入）', null);
                         if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
                             activeEntryDrops.set(member.provider, 'visionBlocked');
+                        }
+                        continue;
+                    }
+                }
+                // 工具硬门槛（只对带工具请求）：人工三态（支持 / 不支持 / 跟随目录）优先于目录声明；
+                // 账号级的「不支持工具」标记仍由下面账号门卫逐个跳过（同渠道其它号照常可用）。
+                if (needsTools) {
+                    const manualTool = toolEnabledProviders.has(member.provider)
+                        ? 'on'
+                        : (toolDisabledProviders.has(member.provider) ? 'off' : null);
+                    if (manualTool === 'off') {
+                        rejectMember(member.provider, member.model, 'toolDisabled', '渠道在人工不支持工具名单里', null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'toolDisabled');
+                        }
+                        continue;
+                    }
+                    // 人工标「支持工具」时覆盖目录的 false；运行时账号标记仍然优先（下面单独判）
+                    if (manualTool !== 'on' && caps.supportsToolCall !== true) {
+                        rejectMember(member.provider, member.model, 'noToolSupport', '目录标记该模型不支持工具调用', null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'noToolSupport');
                         }
                         continue;
                     }

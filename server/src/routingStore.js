@@ -15,16 +15,18 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders / visionEnabledProviders / contextLimits 之外的全部键。 */
+/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders / visionEnabledProviders / toolDisabledProviders / toolEnabledProviders / contextLimits 之外的全部键。 */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
     .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup'
-        && key !== 'visionDisabledProviders' && key !== 'visionEnabledProviders' && key !== 'contextLimits');
+        && key !== 'visionDisabledProviders' && key !== 'visionEnabledProviders'
+        && key !== 'toolDisabledProviders' && key !== 'toolEnabledProviders' && key !== 'contextLimits');
 
 /**
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders', 'contextLimits'];
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits'];
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
@@ -136,6 +138,8 @@ export function normalizeRouting(input) {
     routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
     routing.visionDisabledProviders = normalizeProviderList(source.visionDisabledProviders);
     routing.visionEnabledProviders = normalizeProviderList(source.visionEnabledProviders);
+    routing.toolDisabledProviders = normalizeProviderList(source.toolDisabledProviders);
+    routing.toolEnabledProviders = normalizeProviderList(source.toolEnabledProviders);
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     return routing;
 }
@@ -473,9 +477,11 @@ export function createRoutingStore(config) {
         }
         // 补签配置再归一化一次：库里可能是旧形状 / 手工改过的值
         routing.checkinMakeup = normalizeCheckinMakeup(routing.checkinMakeup);
-        // 人工无视觉 / 有视觉名单、上下文上限同理：老库没有这几行 / 手工改过形状，都收回到稳定形状
+        // 人工无视觉 / 有视觉名单、工具名单、上下文上限同理：老库没有这几行 / 手工改过形状，都收回到稳定形状
         routing.visionDisabledProviders = normalizeProviderList(routing.visionDisabledProviders);
         routing.visionEnabledProviders = normalizeProviderList(routing.visionEnabledProviders);
+        routing.toolDisabledProviders = normalizeProviderList(routing.toolDisabledProviders);
+        routing.toolEnabledProviders = normalizeProviderList(routing.toolEnabledProviders);
         routing.contextLimits = normalizeContextLimits(routing.contextLimits);
 
         if (tierRows.length > 0) {

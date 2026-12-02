@@ -42,20 +42,25 @@ const MAX_SELECT_SPINS = 50;
  * isVisionUsable 可选：判断某个成员此刻能不能接图（人工无视觉名单 / 运行时图片屏蔽），
  * 缺省全部算可用（便于单测）。导出给测试用；handler 里的逻辑就是调它。
  *
+ * isToolUsable 可选：判断某个成员此刻能不能接带工具的请求（人工支持 / 不支持名单 +
+ * 目录声明），缺省按目录 supportsToolCall 取并集。
+ *
  * @param {Array} memberEntries 池成员在模型目录里的条目（可能为空）
  * @param {object} gatewayEntry 网关下发的池组条目（回落用）
  * @param {Function|null} isVisionUsable 成员是否还能接图
+ * @param {Function|null} isToolUsable 成员是否还能接带工具的请求
  */
-export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsable = null) {
+export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsable = null, isToolUsable = null) {
     const list = Array.isArray(memberEntries) ? memberEntries.filter(Boolean) : [];
     const catalogReady = list.length > 0;
     const usable = typeof isVisionUsable === 'function' ? isVisionUsable : () => true;
+    const usableTool = typeof isToolUsable === 'function' ? isToolUsable : null;
     const some = (key) => list.some(entry => entry?.[key] === true);
     const images = catalogReady
         ? list.some(entry => entry?.supportsImages === true && usable(entry))
         : gatewayEntry?.supports_images === true;
     const toolCall = catalogReady
-        ? some('supportsToolCall')
+        ? list.some(entry => (usableTool ? usableTool(entry) : entry?.supportsToolCall === true))
         : gatewayEntry?.supports_tool_call === true;
     return { images, toolCall };
 }
@@ -102,7 +107,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             case 'permanent':
                 return '403 永久失效（套餐/凭证/封禁）';
             case 'feature':
-                return '403 特性限制（不支持工具）';
+                return '403 特性限制（不支持工具，换渠道重试）';
             case 'upstreamBusy':
                 return '403 上游繁忙（换号重试）';
             case 'channelFreeze':
@@ -317,6 +322,35 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         return null;
     }
 
+    /**
+     * 人工工具三态：'on' 强制支持 / 'off' 强制不支持 / null 跟随目录。
+     * 与调度器同一口径（人工 > 目录；运行时账号标记由调度器逐号跳过）。
+     */
+    function toolManualOf(provider) {
+        const id = String(provider ?? '');
+        const enabled = Array.isArray(routing.toolEnabledProviders) ? routing.toolEnabledProviders : [];
+        if (enabled.includes(id)) {
+            return 'on';
+        }
+        const disabled = Array.isArray(routing.toolDisabledProviders) ? routing.toolDisabledProviders : [];
+        if (disabled.includes(id)) {
+            return 'off';
+        }
+        return null;
+    }
+
+    /** 某个目录条目此刻能不能接带工具的请求：人工三态优先，否则看目录 supportsToolCall。 */
+    function toolUsableOf(entry) {
+        const manual = toolManualOf(entry?.provider);
+        if (manual === 'off') {
+            return false;
+        }
+        if (manual === 'on') {
+            return true;
+        }
+        return entry?.supportsToolCall === true;
+    }
+
     app.get('/v1/models', async () => {
         const list = (Array.isArray(registry.state.publicModels) ? registry.state.publicModels : [])
             .filter(entry => entry && entry.id);
@@ -345,7 +379,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const { images, toolCall } = publicModelCapabilities(visionEntries, list[0], entry => (
             visionManualOf(entry.provider) !== 'off'
             && !channelState.isVisionBlocked(String(entry.provider ?? ''), String(entry.id ?? ''))
-        ));
+        ), entry => toolUsableOf(entry));
         return {
             object: 'list',
             data: [{
@@ -482,7 +516,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     error: outcome.error,
                     status: outcome.status ?? 0
                 };
-                // 不可重试（客户端参数错 / 凭证失效 / 特性限制）：原样回给客户端，不换渠道瞎试
+                // 不可重试（客户端参数错 / 凭证失效 / 网关自身 Key 失效）：原样回给客户端，不换渠道瞎试
+                // 特性限制已改为可重试：打工具标记后换渠道继续（见 failurePolicy.js 的 feature 分支）
                 if (outcome.decision && outcome.decision.retryable === false) {
                     if (outcome.decision.passthrough) {
                         sendUpstreamError(reply, outcome.status ?? 0, outcome.bodyText ?? outcome.error);

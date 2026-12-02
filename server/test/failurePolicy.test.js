@@ -171,7 +171,7 @@ test('403 永久失效：不重试，长期隔离', () => {
     assert.ok(decision.accountCooldownSec > 60000, `冷却 ${decision.accountCooldownSec}`);
 });
 
-test('403 特性限制：只打工具标记，不冷却整号', () => {
+test('403 特性限制：只打工具标记，不冷却整号，本单换渠道重试', () => {
     const decision = classifyFailure({
         status: 403,
         bodyText: '{"error":{"code":"client_not_supported","message":"当前登录凭证仅支持单轮无工具请求"}}',
@@ -180,7 +180,8 @@ test('403 特性限制：只打工具标记，不冷却整号', () => {
     assert.equal(decision.kind, 'feature');
     assert.equal(decision.featureBlock, 'tools');
     assert.equal(decision.accountCooldownSec, null);
-    assert.equal(decision.retryable, false);
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false);
 });
 
 test('403 上游繁忙（系统繁忙 / 使用人数较多）：可重试 + 账号软冷却，不按凭证失效处理', () => {

@@ -58,7 +58,7 @@ export const ROUTING_DURATION_DEFAULTS = {
     accountCooldownMinSec: 5,
     /** 永久失效账号的隔离时长 */
     permanentBlockSec: 86400,
-    /** 特性限制（仅支持单轮 / 不支持工具）的有效期 */
+    /** 特性限制（仅支持单轮 / 不支持工具）的有效期：命中时打标记并本单换渠道重试 */
     featureBlockSec: 3600,
     /** route_empty 时把「渠道 × 模型」条目排除多久 */
     routeEmptyRetrySec: 60,

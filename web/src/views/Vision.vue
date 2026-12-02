@@ -11,10 +11,10 @@ import { ensureIcons } from '../icons.js';
 
 /**
  * 能力核对（只读聚合 + 人工列可编辑）：
- * 每个「渠道 × 模型」一行，视觉 / 上下文各三列：
- *   默认 = 网关目录（supportsImages / maxInputTokens，可能是假的）
- *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限）
- *   人工 = 本页填写（视觉按渠道三态，上下文按渠道 × 模型填 token），保存走 routingStore。
+ * 每个「渠道 × 模型」一行，视觉 / 上下文 / 工具各三列：
+ *   默认 = 网关目录（supportsImages / maxInputTokens / supportsToolCall，可能是假的）
+ *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限 / feat 账号工具标记按渠道聚合）
+ *   人工 = 本页填写（视觉 / 工具按渠道三态，上下文按渠道 × 模型填 token），保存走 routingStore。
  * 生效优先级：自动（真实失败）> 人工 > 默认。
  * 默认 60 秒刷新自动列；配置只在进页与保存后重读，避免把未保存的人工编辑冲掉。
  */
@@ -29,15 +29,17 @@ const saving = ref(false);
 const error = ref('');
 const savedAt = ref(0);
 const keyword = ref('');
-/** 只看受限：视觉被挡或上下文有上限（人工/自动） */
+/** 只看受限：视觉被挡 / 上下文有上限 / 工具不可用（人工或自动） */
 const onlyLimited = ref(false);
 /** 每秒跳一次的时钟：运行时屏蔽/上限倒计时用 */
 const nowTick = ref(Date.now());
 
-/** 人工标注的本地编辑态：vision = provider → 'on'|'off'|''；context = provider|model → 数字字符串 */
+/** 人工标注的本地编辑态：vision / tool = provider → 'on'|'off'|''；context = provider|model → 数字字符串 */
 const visionManual = ref({});
+const toolManual = ref({});
 const contextManual = ref({});
 const originalVision = ref({});
+const originalTool = ref({});
 const originalContext = ref({});
 let timer = null;
 let tickTimer = null;
@@ -50,12 +52,20 @@ function applyConfig(routing = {}) {
     for (const provider of new Set([...enabled, ...disabled])) {
         vision[provider] = enabled.has(provider) ? 'on' : 'off';
     }
+    const toolEnabled = new Set(Array.isArray(routing.toolEnabledProviders) ? routing.toolEnabledProviders : []);
+    const toolDisabled = new Set(Array.isArray(routing.toolDisabledProviders) ? routing.toolDisabledProviders : []);
+    const tool = {};
+    for (const provider of new Set([...toolEnabled, ...toolDisabled])) {
+        tool[provider] = toolEnabled.has(provider) ? 'on' : 'off';
+    }
     const context = {};
     for (const [key, value] of Object.entries(routing.contextLimits ?? {})) {
         context[key] = String(value);
     }
     visionManual.value = vision;
     originalVision.value = JSON.parse(JSON.stringify(vision));
+    toolManual.value = tool;
+    originalTool.value = JSON.parse(JSON.stringify(tool));
     contextManual.value = context;
     originalContext.value = JSON.parse(JSON.stringify(context));
 }
@@ -119,6 +129,9 @@ const dirtyCount = computed(() => {
         if ((visionManual.value[provider] ?? '') !== (originalVision.value[provider] ?? '')) {
             count += 1;
         }
+        if ((toolManual.value[provider] ?? '') !== (originalTool.value[provider] ?? '')) {
+            count += 1;
+        }
     }
     const keys = new Set([...Object.keys(originalContext.value), ...Object.keys(contextManual.value)]);
     for (const key of keys) {
@@ -136,13 +149,21 @@ const visionOptions = [
     { label: '无视觉', value: 'off' }
 ];
 
-/** 计数：总数 / 视觉受限 / 上下文受限 / 人工标注渠道数。 */
+/** 工具选择项：跟随目录 / 强制支持 / 强制不支持。 */
+const toolOptions = [
+    { label: '跟随目录', value: '' },
+    { label: '支持工具', value: 'on' },
+    { label: '不支持', value: 'off' }
+];
+
+/** 计数：总数 / 视觉受限 / 上下文受限 / 工具受限 / 人工标注渠道数。 */
 const counts = computed(() => {
     const list = entries.value;
     return {
         total: list.length,
         visionLimited: list.filter(row => !row.vision?.effective).length,
         contextLimited: list.filter(row => row.context?.auto || Number(row.context?.manualTokens) > 0).length,
+        toolLimited: list.filter(row => row.tool?.effective === false).length,
         manual: allProviders.value.filter(provider => visionManual.value[provider]).length
     };
 });
@@ -157,7 +178,8 @@ const shownEntries = computed(() => {
             }
             const visionLimited = !row.vision?.effective;
             const contextLimited = Boolean(row.context?.auto) || Number(row.context?.manualTokens) > 0;
-            return visionLimited || contextLimited;
+            const toolLimited = row.tool?.effective === false;
+            return visionLimited || contextLimited || toolLimited;
         })
         .filter(row => {
             if (!text) {
@@ -218,6 +240,11 @@ function setVision(provider, value) {
     visionManual.value[provider] = value;
 }
 
+/** 工具人工选择：同一渠道所有行共用一份标注。 */
+function setTool(provider, value) {
+    toolManual.value[provider] = value;
+}
+
 /** 上下文人工上限：按渠道 × 模型存数字字符串，空 = 跟随目录。 */
 function setContext(row, value) {
     contextManual.value[`${row.provider}|${row.model}`] = value;
@@ -226,11 +253,12 @@ function setContext(row, value) {
 /** 还原未保存的人工改动。 */
 function resetEdits() {
     visionManual.value = JSON.parse(JSON.stringify(originalVision.value));
+    toolManual.value = JSON.parse(JSON.stringify(originalTool.value));
     contextManual.value = JSON.parse(JSON.stringify(originalContext.value));
     error.value = '';
 }
 
-/** 保存人工列：视觉名单 + 上下文上限，走 routingStore（全量合并 + 版本锁）。 */
+/** 保存人工列：视觉名单 + 工具名单 + 上下文上限，走 routingStore（全量合并 + 版本锁）。 */
 async function save() {
     saving.value = true;
     error.value = '';
@@ -242,6 +270,15 @@ async function save() {
                 enabled.push(provider);
             } else if (value === 'off') {
                 disabled.push(provider);
+            }
+        }
+        const toolEnabled = [];
+        const toolDisabled = [];
+        for (const [provider, value] of Object.entries(toolManual.value)) {
+            if (value === 'on') {
+                toolEnabled.push(provider);
+            } else if (value === 'off') {
+                toolDisabled.push(provider);
             }
         }
         const limits = {};
@@ -259,6 +296,8 @@ async function save() {
         const payload = await saveConfig({
             visionEnabledProviders: enabled,
             visionDisabledProviders: disabled,
+            toolEnabledProviders: toolEnabled,
+            toolDisabledProviders: toolDisabled,
             contextLimits: limits
         }, revision.value);
         applyConfig(payload?.routing ?? {});
@@ -288,7 +327,7 @@ async function reloadConfig() {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    默认 = 网关目录（可能是假的）· 自动 = 运行时学习 · 人工 = 你填（视觉按渠道三态，上下文按渠道 × 模型填 token，留空跟随目录）· 生效顺序：自动 &gt; 人工 &gt; 默认
+                    默认 = 网关目录（可能是假的）· 自动 = 运行时学习 · 人工 = 你填（视觉 / 工具按渠道三态，上下文按渠道 × 模型填 token，留空跟随目录）· 生效顺序：自动 &gt; 人工 &gt; 默认
                 </span>
                 <div class="acct-toolbar-actions">
                     <NInput
@@ -316,9 +355,10 @@ async function reloadConfig() {
                     class="locks-chip tone-warn"
                     :class="{ active: onlyLimited }"
                     @click="onlyLimited = true"
-                >只看受限 {{ counts.visionLimited + counts.contextLimited }}</button>
+                >只看受限 {{ counts.visionLimited + counts.contextLimited + counts.toolLimited }}</button>
                 <span class="chip muted">视觉受限 {{ counts.visionLimited }}</span>
                 <span class="chip muted">上下文受限 {{ counts.contextLimited }}</span>
+                <span class="chip muted">工具受限 {{ counts.toolLimited }}</span>
                 <span class="chip muted">人工标注渠道 {{ counts.manual }}</span>
             </div>
 
@@ -352,12 +392,15 @@ async function reloadConfig() {
                     <table v-if="!collapsed[group.id]" class="plan-table locks-table">
                         <colgroup>
                             <col />
-                            <col style="width: 100px" />
-                            <col style="width: 190px" />
-                            <col style="width: 130px" />
-                            <col style="width: 100px" />
-                            <col style="width: 190px" />
-                            <col style="width: 150px" />
+                            <col style="width: 92px" />
+                            <col style="width: 170px" />
+                            <col style="width: 118px" />
+                            <col style="width: 92px" />
+                            <col style="width: 170px" />
+                            <col style="width: 140px" />
+                            <col style="width: 92px" />
+                            <col style="width: 160px" />
+                            <col style="width: 118px" />
                             <col style="width: 170px" />
                         </colgroup>
                         <thead>
@@ -369,6 +412,9 @@ async function reloadConfig() {
                                 <th>上下文·默认</th>
                                 <th>上下文·自动</th>
                                 <th>上下文·人工（token）</th>
+                                <th>工具·默认</th>
+                                <th>工具·自动</th>
+                                <th>工具·人工</th>
                                 <th>结论</th>
                             </tr>
                         </thead>
@@ -414,11 +460,35 @@ async function reloadConfig() {
                                     />
                                 </td>
                                 <td>
+                                    <span class="chip" :class="row.tool?.default ? 'ok' : 'danger'">
+                                        {{ row.tool?.default ? '支持工具' : '不支持' }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <template v-if="row.tool?.auto">
+                                        <span class="chip warn">{{ row.tool.auto.count }} 个号</span>
+                                        <span class="muted-text"> · 剩 {{ remainingText(row.tool.auto) }}</span>
+                                        <div class="muted-text" :title="row.tool.auto.reason">{{ row.tool.auto.reason || '—' }}</div>
+                                    </template>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                                <td>
+                                    <NSelect
+                                        size="small"
+                                        :value="toolManual[row.provider] ?? ''"
+                                        :options="toolOptions"
+                                        @update:value="value => setTool(row.provider, value)"
+                                    />
+                                </td>
+                                <td>
                                     <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
                                         视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
                                     </span>
                                     <div class="muted-text" style="margin-top: 4px">
                                         上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
+                                    </div>
+                                    <div class="muted-text" style="margin-top: 4px">
+                                        工具 {{ row.tool?.effective ? '可接' : '跳过' }}
                                     </div>
                                 </td>
                             </tr>

@@ -857,7 +857,7 @@ app.get('/api/router/locks', async () => {
         }
     }
 
-    // ④ 特性限制（账号不支持工具调用，只挡带工具的请求）与 ⑤ 模型条目排除
+    // ④ 特性限制（账号不支持工具调用，只挡带工具的请求；命中时本单换渠道重试）与 ⑤ 模型条目排除
     const restrictions = channelState.restrictions(now);
     for (const item of restrictions.features ?? []) {
         locks.push({
@@ -866,7 +866,7 @@ app.get('/api/router/locks', async () => {
             accountId: item.accountId,
             model: item.feature === 'tools' ? null : item.feature,
             until: item.until,
-            reason: item.reason || '403 特性限制：该号不带工具照常用',
+            reason: item.reason || '403 特性限制：该号不带工具照常用，撞上时本单换渠道重试',
             inferred: !item.reason,
             at: item.at ?? 0
         });
@@ -962,15 +962,16 @@ app.get('/api/router/locks', async () => {
 });
 
 /**
- * 能力核对（只读）：池内全部「渠道 × 模型」的视觉 / 上下文三列来源与生效结论。
+ * 能力核对（只读）：池内全部「渠道 × 模型」的视觉 / 上下文 / 工具三列来源与生效结论。
  *
  * 每类能力三个来源：
- *   默认 = 网关目录（supportsImages / maxInputTokens，可能是假的）
- *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限）
- *   人工 = routing.visionEnabledProviders / visionDisabledProviders / contextLimits
+ *   默认 = 网关目录（supportsImages / maxInputTokens / supportsToolCall，可能是假的）
+ *   自动 = 运行时学习（novis 图片屏蔽 / ctxcap 上下文上限 / feat 工具标记，账号级按渠道聚合）
+ *   人工 = routing.visionEnabledProviders / visionDisabledProviders / toolEnabledProviders /
+ *          toolDisabledProviders / contextLimits
  *
  * 生效优先级：运行时失败 > 人工标注 > 目录默认。
- * 只读聚合，不碰写状态；人工列由页面「能力核对」保存回 routingStore。
+ * 只读聚合，不碰写状态；人工列由页面「能力补录」保存回 routingStore。
  */
 app.get('/api/router/vision', async () => {
     const now = Date.now();
@@ -980,14 +981,43 @@ app.get('/api/router/vision', async () => {
     const visionDisabled = new Set(
         (Array.isArray(config.routing.visionDisabledProviders) ? config.routing.visionDisabledProviders : []).map(String)
     );
+    const toolEnabled = new Set(
+        (Array.isArray(config.routing.toolEnabledProviders) ? config.routing.toolEnabledProviders : []).map(String)
+    );
+    const toolDisabled = new Set(
+        (Array.isArray(config.routing.toolDisabledProviders) ? config.routing.toolDisabledProviders : []).map(String)
+    );
     const contextLimits = config.routing.contextLimits && typeof config.routing.contextLimits === 'object' && !Array.isArray(config.routing.contextLimits)
         ? config.routing.contextLimits
         : {};
-    const blocks = channelState.restrictions(now).vision ?? [];
+    const restrictions = channelState.restrictions(now);
+    const blocks = restrictions.vision ?? [];
     // 模型级与渠道级（'*'）都存进同一张表：查条目时先看模型级，再回落渠道级
     const blockByKey = new Map();
     for (const item of blocks) {
         blockByKey.set(`${item.provider}\u0000${item.model}`, item);
+    }
+    // 工具标记是账号级的（哪些号被上游判过不支持工具），按渠道聚合成一行给页面看：
+    // 数量 + 最晚到期时刻（同一渠道可能多个号先后被标）
+    const toolAutoByProvider = new Map();
+    for (const item of restrictions.features ?? []) {
+        if (item.feature !== 'tools') {
+            continue;
+        }
+        const entry = toolAutoByProvider.get(item.provider);
+        if (!entry) {
+            toolAutoByProvider.set(item.provider, {
+                count: 1,
+                until: item.until,
+                reason: item.reason || ''
+            });
+            continue;
+        }
+        entry.count += 1;
+        if (item.until > entry.until) {
+            entry.until = item.until;
+            entry.reason = item.reason || entry.reason;
+        }
     }
     const entries = [];
     for (const pool of registry.getPools() ?? []) {
@@ -1021,10 +1051,16 @@ app.get('/api/router/vision', async () => {
             if (runtimeCap?.tokens > 0) {
                 limits.push(runtimeCap.tokens);
             }
+            // 工具：默认（目录声明）/ 自动（该渠道被标不支持工具的账号聚合）/ 人工（支持 / 不支持 / 跟随）
+            const catalogTool = member.capabilities?.supportsToolCall === true;
+            const manualTool = toolEnabled.has(provider) ? 'on' : (toolDisabled.has(provider) ? 'off' : null);
+            const toolEffective = manualTool === 'off'
+                ? false
+                : (manualTool === 'on' ? true : catalogTool);
             entries.push({
                 provider,
                 model,
-                // 兼容旧字段（视觉结论），新页面读下面的 vision / context
+                // 兼容旧字段（视觉结论），新页面读下面的 vision / context / tool
                 catalogImages,
                 manual: manualVision === 'off',
                 runtime: block
@@ -1046,6 +1082,12 @@ app.get('/api/router/vision', async () => {
                         : null,
                     manualTokens: manualContext,
                     effectiveTokens: limits.length > 0 ? Math.min(...limits) : null
+                },
+                tool: {
+                    default: catalogTool,
+                    auto: toolAutoByProvider.get(provider) ?? null,
+                    manual: manualTool,
+                    effective: toolEffective
                 }
             });
         }
@@ -1066,6 +1108,8 @@ app.get('/api/router/vision', async () => {
             visionBlockSec: Number(config.routing.visionBlockSec ?? 3600),
             visionDisabledProviders: [...visionDisabled],
             visionEnabledProviders: [...visionEnabled],
+            toolDisabledProviders: [...toolDisabled],
+            toolEnabledProviders: [...toolEnabled],
             contextLimits: { ...contextLimits }
         }
     };

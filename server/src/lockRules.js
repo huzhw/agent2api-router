@@ -135,7 +135,7 @@ function buildPenaltyRules(routing) {
             trigger: `403 且错误码 ∈ {${words(FEATURE_CODES)}}，`
                 + `或文案含「${FEATURE_WORDS.join(' / ')}」`,
             scope: '账号',
-            action: '不封号：带工具的请求跳过它，不带工具照常用',
+            action: '不封号：带工具的请求跳过它，不带工具照常用；本单换渠道重试',
             current: `限制有效 ${asDuration(featureBlockSec)}`,
             params: ['featureBlockSec'],
             source: 'failurePolicy.js · feature'

@@ -39,6 +39,8 @@ export const REJECT_REASONS = {
     visionDisabled: '渠道在人工无视觉名单里',
     noImageSupport: '目录标记该模型不支持图片',
     visionBlocked: '图片能力被临时屏蔽（上传失败 / 不支持图片输入）',
+    toolDisabled: '渠道在人工不支持工具名单里',
+    noToolSupport: '目录标记该模型不支持工具调用',
     contextCap: '本轮上下文超过该条目实测上限'
 };
 

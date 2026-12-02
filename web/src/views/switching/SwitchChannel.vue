@@ -170,7 +170,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         <tr>
                             <td>⑨ 工具特性</td>
                             <td>带工具的请求：这个号没被标「不支持工具调用」</td>
-                            <td>上游报过「仅支持单轮 / 不支持工具」，只挡带工具的请求，整号照常用</td>
+                            <td>上游报过「仅支持单轮 / 不支持工具」，只挡带工具的请求，整号照常用；撞上时本单换渠道重试</td>
                         </tr>
                         <tr>
                             <td>⑩ 单号组就绪</td>

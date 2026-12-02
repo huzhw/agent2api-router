@@ -35,6 +35,15 @@ test('能力位自算：工具位取并集（一个成员支持即可），不�
     assert.equal(result.images, true, '有两个能接图的成员，对外就声明支持');
 });
 
+test('能力位自算：工具人工三态参与对外声明', () => {
+    const members = [{ provider: 'a', id: 'm1', supportsToolCall: false }];
+    const manualOn = publicModelCapabilities(members, {}, null, entry => entry.provider === 'a');
+    assert.equal(manualOn.toolCall, true, '人工支持工具覆盖目录 false');
+
+    const manualOff = publicModelCapabilities(members, {}, null, () => false);
+    assert.equal(manualOff.toolCall, false, '人工不支持工具时对外不声明');
+});
+
 test('能力位自算：图片位取并集（还有一条能接图就声明支持）', () => {
     const members = [
         { supportsToolCall: true, supportsImages: true },

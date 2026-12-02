@@ -38,7 +38,7 @@ const TYPE_DEFS = [
     { key: 'accountCooldown', label: '账号冷却', tone: 'danger', hint: '失败策略歇号：429 / 401 / 403 / 风控 / 慢超时' },
     { key: 'channelBackoff', label: '渠道退避', tone: 'warn', hint: '整条渠道歇：5xx / 连不上 / 超时 / 40302 冻结' },
     { key: 'switchLock', label: '换号锁', tone: 'muted', hint: '换号后的稳定锁，只挡换号不挡请求' },
-    { key: 'featureBlock', label: '特性限制', tone: 'info', hint: '该号不带工具照常用，带工具的请求跳过它' },
+    { key: 'featureBlock', label: '特性限制', tone: 'info', hint: '该号不带工具照常用，带工具的请求跳过它；撞上的那单换渠道重试' },
     { key: 'modelExclusion', label: '条目排除', tone: 'info', hint: '「渠道 × 模型」临时排除，同渠道其它模型照常' },
     { key: 'visionBlock', label: '图片屏蔽', tone: 'info', hint: '只挡带图请求：图片上传失败 / 不支持图片输入，纯文本照常' },
     { key: 'contextCap', label: '上下文上限', tone: 'info', hint: '该条目实测装不下更大的请求：超过上限的请求跳过它，小请求照常' },

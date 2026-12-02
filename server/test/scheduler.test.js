@@ -109,6 +109,43 @@ test('特性限制：带工具的请求跳过该号，不带的照常用', () =>
     assert.equal(withoutTools?.provider, 'a', '不带工具仍然可用');
 });
 
+test('工具门槛：目录声明不支持工具的条目，带工具请求跳过，不带工具照常用', () => {
+    const capsWithoutTools = { maxInputTokens: 1000000, maxOutputTokens: 300000, supportsToolCall: false };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1', { capabilities: capsWithoutTools })]
+    });
+    const withTools = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ tools: [{ type: 'function', function: { name: 'f' } }] })
+    });
+    assert.equal(withTools, null, '目录不支持工具：带工具没有候选');
+
+    const withoutTools = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(withoutTools?.provider, 'a', '不带工具仍然可用');
+});
+
+test('工具门槛：人工不支持名单整条渠道不接带工具请求，人工支持覆盖目录 false', () => {
+    const capsWithoutTools = { maxInputTokens: 1000000, maxOutputTokens: 300000, supportsToolCall: false };
+    const toolBody = bodyOf({ tools: [{ type: 'function', function: { name: 'f' } }] });
+
+    const disabled = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { toolDisabledProviders: ['a'] }
+    });
+    assert.equal(disabled.scheduler.select({ pools: disabled.pools, accounts: disabled.accounts, body: toolBody }), null,
+        '人工不支持工具：带工具没有候选');
+    assert.equal(disabled.scheduler.select({ pools: disabled.pools, accounts: disabled.accounts, body: bodyOf() })?.provider, 'a',
+        '不带工具照常用');
+
+    const enabled = setup({
+        members: [memberOf('a', 'm1', 'acc1', { capabilities: capsWithoutTools })],
+        routing: { toolEnabledProviders: ['a'] }
+    });
+    assert.equal(enabled.scheduler.select({ pools: enabled.pools, accounts: enabled.accounts, body: toolBody })?.provider, 'a',
+        '人工支持工具覆盖目录 false');
+});
+
 test('模型条目排除：只影响被排除的那条', () => {
     const { scheduler, channelState, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1')]
