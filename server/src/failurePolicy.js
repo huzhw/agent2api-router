@@ -10,7 +10,8 @@
  *
  * 分类口径（与网关的 9 类错误语义对齐，但不重复它的实现）：
  * - rateLimit：429，按上游给的恢复时间冷却，取不到用配置值 + 抖动；
- * - auth：401，凭证问题，长冷却；
+ * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
+ *   网关自身 Key 失效（invalid_api_key / model_api_key_required / 无业务码）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
@@ -49,6 +50,14 @@ export const FEATURE_CODES = new Set(['client_not_supported']);
 
 /** 403 里属于「特性限制」的文案关键词 */
 export const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
+
+/**
+ * 网关自身鉴权失败的错误码：Router → 网关这把 Key 缺失 / 失效 / 该模型没选 Key。
+ *
+ * 这类 401 换哪个上游账号都会得到同一个错误，不能按账号凭证失效处理（一单就能白锁多个号）。
+ * 网关中间件只回 `type: invalid_api_key`、没有业务码；模型级 Key 校验用下面两个 code。
+ */
+export const GATEWAY_AUTH_CODES = new Set(['invalid_api_key', 'model_api_key_required']);
 
 /**
  * 403 里属于「上游繁忙 / 高峰限流」的文案关键词。
@@ -153,11 +162,46 @@ export function parseErrorBody(text) {
         return {
             code: typeof inner.code === 'string' ? inner.code : '',
             message: typeof inner.message === 'string' ? inner.message : '',
+            // 凭证作用域：gateway 输出的字段名是 credential_scope（插件协议里可能是 camelCase）。
+            // provider / model 表示坏的是共享凭证，同渠道换号也会撞同一堵墙。
+            credentialScope: readCredentialScope(inner),
             upstreamCode
         };
     } catch {
         return null;
     }
+}
+
+/**
+ * 读取错误体里的凭证作用域（credential_scope / credentialScope）。
+ * 不存在或不是字符串时返回空串，调用方按「没有作用域信息」处理。
+ */
+function readCredentialScope(inner) {
+    if (typeof inner.credential_scope === 'string') {
+        return inner.credential_scope;
+    }
+    if (typeof inner.credentialScope === 'string') {
+        return inner.credentialScope;
+    }
+    return '';
+}
+
+/**
+ * 这条 401 是不是「Router → 网关」自己的鉴权失败。
+ *
+ * 判断顺序：
+ * - 带 credential_scope 的说明是上游 / 插件侧凭证问题，即使码不熟也不按网关处理；
+ * - 没有业务码（网关中间件只给 type=invalid_api_key）或命中网关 Key 错误码 → 网关自身；
+ * - 其余（officeace_model_error 这类 provider 业务码）→ 上游账号凭证失效，可以换渠道试。
+ */
+export function isGatewayAuthFailure({ code = '', credentialScope = '' } = {}) {
+    if (credentialScope) {
+        return false;
+    }
+    if (!code) {
+        return true;
+    }
+    return GATEWAY_AUTH_CODES.has(code);
 }
 
 /**
@@ -288,6 +332,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     const body = parseErrorBody(bodyText);
     const code = body?.code ?? '';
     const message = body?.message ?? '';
+    const credentialScope = body?.credentialScope ?? '';
     const upstreamCode = body?.upstreamCode ?? null;
     const jitterPct = Number(routing.accountCooldownJitterPct ?? 20);
     const minSec = Number(routing.accountCooldownMinSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownMinSec);
@@ -407,11 +452,26 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     }
 
     if (status === 401) {
+        // 网关自己的 Key 坏了：换哪个上游号都是同一个 401，不重试、原样回客户端。
+        // 账号锁保持原口径（这个号没接住这次请求），但不去烧其他号。
+        if (isGatewayAuthFailure({ code, credentialScope })) {
+            return decision({
+                kind: 'auth',
+                retryable: false,
+                accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? ROUTING_DURATION_DEFAULTS.accountHardBlockSec)),
+                passthrough: true
+            });
+        }
+        // 上游 / 插件侧 401：该号凭证失效，本单换渠道重试（失败换号锁由 applyFailureDecision 加）。
+        // 共享凭证（credential_scope=provider/model）坏了时，同渠道换号也会撞同一堵墙：
+        // 顺手排除该「渠道 × 模型」条目，后续请求不再白烧同渠道其他号。
+        const authBlockSec = fallbackCooldown(Number(routing.accountHardBlockSec ?? ROUTING_DURATION_DEFAULTS.accountHardBlockSec));
+        const sharedCredential = credentialScope === 'provider' || credentialScope === 'model';
         return decision({
             kind: 'auth',
-            retryable: false,
-            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? ROUTING_DURATION_DEFAULTS.accountHardBlockSec)),
-            passthrough: true
+            retryable: true,
+            accountCooldownSec: authBlockSec,
+            modelExcludeSec: sharedCredential ? authBlockSec : null
         });
     }
 

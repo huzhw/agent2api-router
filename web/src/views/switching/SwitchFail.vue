@@ -89,10 +89,16 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>冷却该号；失败换号锁 {{ eff.failLock }} 秒同时生效，本单换渠道重试；不当凭证失效长锁</td>
                         </tr>
                         <tr class="row-acct">
-                            <td>401 / 其他 403（被拒）</td>
+                            <td>401 上游凭证失效</td>
+                            <td>该号（共享凭证再加条目）</td>
+                            <td class="num">{{ eff.hardCd }} 秒</td>
+                            <td>锁该号，本单换渠道重试；错误体 credential_scope 为 provider / model（共享凭证）时，同时排除该「渠道 × 模型」条目 {{ eff.hardCd }} 秒，别让后续请求烧同渠道其他号；网关自身 Key 失效的 401 不重试，原样回客户端</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>其他 403（被拒）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.hardCd }} 秒</td>
-                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道</td>
+                            <td>只锁该号，错误原样回客户端（不重试）；失败换号锁 {{ eff.failLock }} 秒照加，后续请求只能换其他渠道</td>
                         </tr>
                         <tr class="row-none">
                             <td>400 / 404（未命中渠道规则）</td>
@@ -175,7 +181,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、401、403（凭证或特性限制）、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证或特性限制）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
@@ -183,7 +189,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 / 403：只锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（403 上游繁忙会立刻重试）</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>

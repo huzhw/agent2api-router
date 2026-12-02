@@ -110,10 +110,11 @@ function buildPenaltyRules(routing) {
         {
             key: 'authBlock',
             label: '账号冷却（凭证 / 被拒）',
-            trigger: '401 凭证失效；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
+            trigger: '401 上游 / 插件侧凭证失效；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
             scope: '账号',
-            action: '冷却该号，本次错误原样回给客户端（不再换号重试）',
-            current: `兜底 ${asDuration(hardBlockSec)}，加 ±${jitterPct}% 抖动`,
+            action: '401 冷却该号，本单换渠道重试；credential_scope 为 provider / model（共享凭证）时顺手排除该「渠道 × 模型」条目。'
+                + '未识别 403 冷却该号，错误原样回客户端（不重试）；网关自身 Key 失效的 401 同样原样回客户端',
+            current: `兜底 ${asDuration(hardBlockSec)}，加 ±${jitterPct}% 抖动；401 的账号锁与共享凭证条目排除同值`,
             params: ['accountHardBlockSec'],
             source: 'failurePolicy.js · auth'
         },

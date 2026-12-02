@@ -25,16 +25,25 @@ const routing = {
 test('错误体解析：JSON 与纯文本', () => {
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"x","message":"y"}}'),
-        { code: 'x', message: 'y', upstreamCode: null }
+        { code: 'x', message: 'y', credentialScope: '', upstreamCode: null }
     );
     // 上游业务码：数字与数字字符串都认（LobsterAI 40302 就靠它识别）
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"lobsterai_upstream","message":"未接受","upstream_code":40302}}'),
-        { code: 'lobsterai_upstream', message: '未接受', upstreamCode: 40302 }
+        { code: 'lobsterai_upstream', message: '未接受', credentialScope: '', upstreamCode: 40302 }
     );
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"x","message":"y","upstreamCode":"40302"}}'),
-        { code: 'x', message: 'y', upstreamCode: 40302 }
+        { code: 'x', message: 'y', credentialScope: '', upstreamCode: 40302 }
+    );
+    // 凭证作用域：网关输出 snake_case，插件协议可能给 camelCase，两种都认
+    assert.equal(
+        parseErrorBody('{"error":{"code":"officeace_model_error","message":"上游返回 401","credential_scope":"model"}}').credentialScope,
+        'model'
+    );
+    assert.equal(
+        parseErrorBody('{"error":{"code":"officeace_model_error","message":"上游返回 401","credentialScope":"provider"}}').credentialScope,
+        'provider'
     );
     assert.equal(parseErrorBody('oops'), null);
     assert.equal(parseErrorBody('{"broken":'), null);
@@ -86,6 +95,61 @@ test('402 没给恢复时间：走兜底值冷却，不留空窗让坏号反复�
     const decision = classifyFailure({ status: 402, bodyText: '{}', routing });
     assert.equal(decision.kind, 'quota');
     assert.ok(decision.accountCooldownSec >= 240, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('401 网关自身 Key 失效：不重试，原样回客户端', () => {
+    // 网关中间件：只有 type，没有业务码
+    const middleware = classifyFailure({
+        status: 401,
+        bodyText: '{"error":{"message":"Unauthorized: invalid or missing API key","type":"invalid_api_key"}}',
+        routing
+    });
+    assert.equal(middleware.kind, 'auth');
+    assert.equal(middleware.retryable, false);
+    assert.equal(middleware.passthrough, true);
+
+    // 模型级 Key 校验：带业务码
+    const modelKey = classifyFailure({
+        status: 401,
+        bodyText: '{"error":{"code":"model_api_key_required","message":"模型调用必须选择并携带 API Key"}}',
+        routing
+    });
+    assert.equal(modelKey.retryable, false);
+    assert.equal(modelKey.passthrough, true);
+});
+
+test('401 上游账号凭证失效：锁号 + 本单换渠道重试', () => {
+    const decision = classifyFailure({
+        status: 401,
+        bodyText: '{"error":{"code":"trae_model_error","credential_scope":"account","message":"上游返回 401"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'auth');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false);
+    // 1800 秒 ±20% → 1440–2160 秒
+    assert.ok(decision.accountCooldownSec >= 1440 && decision.accountCooldownSec <= 2160, `冷却 ${decision.accountCooldownSec}`);
+    // 账号级凭证：只锁号，不排除条目
+    assert.equal(decision.modelExcludeSec, null);
+});
+
+test('401 共享凭证失效（provider/model）：连条目一起排除，别烧同渠道其他号', () => {
+    for (const scope of ['provider', 'model']) {
+        const decision = classifyFailure({
+            status: 401,
+            bodyText: JSON.stringify({
+                error: {
+                    code: 'officeace_model_error',
+                    credential_scope: scope,
+                    message: '上游返回 401：AppKey or AppSecret is invalid'
+                }
+            }),
+            routing
+        });
+        assert.equal(decision.retryable, true);
+        assert.ok(decision.accountCooldownSec >= 1440, `冷却 ${decision.accountCooldownSec}`);
+        assert.ok(decision.modelExcludeSec >= 1440, `条目排除 ${decision.modelExcludeSec}`);
+    }
 });
 
 test('抖动只放大在配置值上，且有下限', () => {
