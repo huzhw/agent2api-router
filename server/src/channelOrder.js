@@ -9,16 +9,22 @@ import { lookupRouteVerdict } from '../../shared/routeMeta.js';
  */
 
 /**
- * 中转站渠道的能力分扣减：官方直转渠道维持模型原分，其余（中转站 / 渠道未收录 / 存疑）减 5 分。
- * 这样同一个模型在官方直转渠道上天然排在前面；扣减后的分才是调度排序用的「生效分」。
+ * 渠道形态扣分表：官转不扣，官渠·自部署 -3，官渠·转售 / 未证 -5，无法确认 -10。
+ * 扣减后的分才是调度排序用的「模型评分」；同一个模型在越可信的来源上排得越前。
  */
-export const RELAY_PENALTY = 5;
+export const RELAY_PENALTY_BY_VERDICT = {
+    direct: 0,
+    selfhost: 3,
+    resale: 5,
+    platform: 5,
+    unknown: 10
+};
 
-/** 允许的渠道优先顺序：capAsc = 渠道内最小模型上下文/输出规格小的先试；capDesc = 不按规格分批、直接按生效分降序（老口径，可一键回退）。 */
+/** 允许的渠道优先顺序：capAsc = 渠道内最小模型上下文/输出规格小的先试；capDesc = 不按规格分批、直接按模型评分降序（老口径，可一键回退）。 */
 export const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
 
 /**
- * 模型基础能力分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
+ * 模型基础评分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
  * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
  * 归类走 resolveModelGroup（渠道×模型粒度）：架构师配的 modelAliases 优先，没配时与内置猜法完全一致。
  */
@@ -64,22 +70,29 @@ export function officialnessOf(provider, model) {
 }
 
 /**
- * 调度用的生效能力分：模型基础分再按渠道形态调整——
- * 官方直转渠道维持原分，中转站渠道减 RELAY_PENALTY。
+ * 调度用的模型评分：模型基础分再按渠道形态扣减——
+ * 官转维持原分，官渠·自部署 -3，官渠·转售 / 未证 -5，无法确认 -10。
  */
 export function capabilityScoreOf(provider, model, conf, aliases) {
     const base = baseCapabilityScoreOf(provider, model, conf, aliases);
     if (base === null) {
         return null;
     }
-    if (officialnessOf(provider, model) === 1) {
-        return base;
-    }
-    return base - RELAY_PENALTY;
+    const verdict = routeVerdictOf(provider, model);
+    const penalty = RELAY_PENALTY_BY_VERDICT[verdict] ?? RELAY_PENALTY_BY_VERDICT.unknown;
+    return base - penalty;
 }
 
 /**
- * 实测分（0–100，50 = 中性）的统一算式：样本不足给中性分，权重放大后返回。
+ * 渠道 × 模型的形态判定（direct / selfhost / resale / platform / unknown），
+ * 页面「来源类型」列与扣分表共用。
+ */
+export function routeVerdictOf(provider, model) {
+    return lookupRouteVerdict(provider, model).verdict;
+}
+
+/**
+ * 实测健康分（0–100，50 = 中性）的统一算式：样本不足给中性分，权重放大后返回。
  * observedWeight 是放大系数：0 = 完全不看实测（等价关掉），1 = 原始分。
  * 关掉实测（useObservedMetrics=false）时一律给中性分，排序键也会跳过这一项。
  * 页面上显示的是原始分，排序用的是这个算式后的值——两边同一口径。
@@ -98,17 +111,17 @@ export function observedRankOf(metrics, routing, provider, model) {
 }
 
 /**
- * 先试顺序（跨渠道选路第一键，capAsc 口径）。
+ * 尝试顺序（跨渠道选路第一键，capAsc 口径）。
  *
  * 口径：每个渠道取「池内启用成员里规格最小的模型」的规格档（maxTier，1 起），
  * 全站去重后从小到大编名次（1 起）：小上下文 / 小输出的渠道先试，能扛大规格的渠道留兜底。
- * 只看规格（上下文 / 输出），不看模型评分——模型好不好用交给后面的键（生效分 / 实测分 / 官方直转）。
+ * 只看规格（上下文 / 输出），不看模型评分——模型好不好用交给后面的键（模型评分 / 实测健康分 / 官方来源）。
  *
  * 没有任何带规格成员的渠道排最后（tier = 档数 + 1，minTier = null）。
  * 停用模型不参与取最小（目录里关了就不算这个渠道的家底）。
  *
  * @param {Array} pools 池组列表（调度器与排名接口喂同一份输入，算出来的顺位一致）
- * @param {Function} isEnabled 判断某渠道某模型是否启用（目录状态）
+ * @param {Function} isEnabled 判断某渠道某模型是否启用（启用状态）
  * @returns {Map<string, {tier: number, minTier: number|null, minContext: number|null, minOutput: number|null}>}
  */
 export function computeChannelOrders(pools, isEnabled = null) {
@@ -149,7 +162,7 @@ export function computeChannelOrders(pools, isEnabled = null) {
             }
         }
     }
-    // 规格档去重后升序编号（1 起）：最小规格档相同的渠道共用一个先试顺序号
+    // 规格档去重后升序编号（1 起）：最小规格档相同的渠道共用一个尝试顺序号
     const levels = [...new Set([...smallest.values()].map(item => item.minTier))].sort((left, right) => left - right);
     const tierByLevel = new Map(levels.map((level, index) => [level, index + 1]));
     const lastTier = levels.length + 1;
@@ -175,13 +188,13 @@ export function computeChannelOrders(pools, isEnabled = null) {
 /**
  * 跨渠道候选比较：调度器选路与「调度排序」页冠军表共用同一个比较器，防两边口径分叉。
  *
- * 候选字段：provider / tier（先试顺序，1 起）/ capScore（生效分）/ observedRank（实测分算式后的值）
+ * 候选字段：provider / tier（尝试顺序，1 起）/ capScore（模型评分）/ observedRank（实测健康分算式后的值）
  *          / official（0|1）/ cost（本单预估成本，可空）/ poolOrder（池下标）
  *          / sticky / inFlight / lastServedAt
  *
- * capAsc（默认）：① 先试顺序升序（渠道内最小模型上下文/输出规格档小的先试）② 生效分降序
- *                ③ 实测分降序 ④ 官方直转降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
- * capDesc（老口径）：① 生效分降序 ② 实测分降序 ③ 官方直转降序 ④〔成本 prefer〕⑤ 池下标
+ * capAsc（默认）：① 尝试顺序升序（渠道内最小模型上下文/输出规格档小的先试）② 模型评分降序
+ *                ③ 实测健康分降序 ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
+ * capDesc（老口径）：① 模型评分降序 ② 实测健康分降序 ③ 官方来源降序 ④〔成本 prefer〕⑤ 池下标
  *                ⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  */
 export function compareChannelCandidates(left, right, ctx = {}) {
@@ -190,7 +203,7 @@ export function compareChannelCandidates(left, right, ctx = {}) {
     const useObserved = ctx.useObserved !== false;
 
     if (mode !== 'capDesc') {
-        // 默认口径第一键：先试顺序小的先上（渠道内最小模型的上下文/输出规格档小的先试）
+        // 默认口径第一键：尝试顺序小的先上（渠道内最小模型的上下文/输出规格档小的先试）
         const leftTier = left.tier ?? Number.MAX_SAFE_INTEGER;
         const rightTier = right.tier ?? Number.MAX_SAFE_INTEGER;
         if (leftTier !== rightTier) {
@@ -198,7 +211,7 @@ export function compareChannelCandidates(left, right, ctx = {}) {
         }
     }
 
-    // 同批内（或老口径首位）：生效分高的先上（避免低分模型在同规格批里压过高分模型）
+    // 同批内（或老口径首位）：模型评分高的先上（避免低分模型在同规格批里压过高分模型）
     const leftCap = left.capScore ?? -1;
     const rightCap = right.capScore ?? -1;
     if (leftCap !== rightCap) {
@@ -219,7 +232,7 @@ export function compareChannelCandidates(left, right, ctx = {}) {
         }
     }
     if (mode === 'capDesc') {
-        // 老口径里渠道顺位是池下标，只在能力分等全平后才比
+        // 老口径里渠道顺位是池下标，只在模型评分等全平后才比
         const leftOrder = left.poolOrder ?? Number.MAX_SAFE_INTEGER;
         const rightOrder = right.poolOrder ?? Number.MAX_SAFE_INTEGER;
         if (leftOrder !== rightOrder) {

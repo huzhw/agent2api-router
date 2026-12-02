@@ -200,6 +200,7 @@ function precisionTitle(provider, model) {
         lines.push('归属版本：未收录该模型，版本未知');
     }
     lines.push(`权重判定：${model.verdictLine}`);
+    lines.push(`精度档：${model.weight}（按厂牌官方发布口径归类，非中转实测）`);
     lines.push(`判定依据：${model.basisLine}（渠道形态 + 公开资料，非实测权重比对）`);
     if (channel) {
         lines.push(`渠道：${channel.desc}`);
@@ -209,6 +210,20 @@ function precisionTitle(provider, model) {
     }
     lines.push('', `渠道情报公开资料核实 ${VERIFIED_AT}，查不到不硬猜`);
     return lines.join('\n');
+}
+
+/** 精度档徽标配色：原版绿、官方量化黄、轻量档蓝、未公开灰。 */
+function weightChip(weight) {
+    if (weight === '原版') {
+        return 'ok';
+    }
+    if (weight === '官方量化') {
+        return 'warn';
+    }
+    if (weight === '轻量档') {
+        return 'info';
+    }
+    return 'muted';
 }
 
 /**
@@ -304,7 +319,8 @@ function channelBadgeTitle(provider) {
                     <table class="models-table">
                         <colgroup>
                             <col class="c-model" />
-                            <col class="c-meta" />
+                            <col class="c-verdict" />
+                            <col class="c-weight" />
                             <col class="c-kind" />
                             <col class="c-status" />
                             <col class="c-context" />
@@ -316,7 +332,8 @@ function channelBadgeTitle(provider) {
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th title="判定该中转给的是不是这个模型厂牌的官方原版权重，成立就点名厂牌；依据渠道形态 + 公开资料，非实测；悬停看版本映射与渠道问题">精度判定</th>
+                                <th title="来源判定：请求是不是真的到厂牌官方。官转 = 有公开依据的官方直发；官渠 = 渠道官方但上游形态未证；无法确认 = 转售 / 黑箱 / 未收录">来源</th>
+                                <th title="精度档：按厂牌官方发布口径归类，回答「是不是满血」。原版 = 官方发布格式；官方量化 = INT4/INT8/W8A8 等；轻量档 = Flash/Turbo/Lite/highspeed；未公开 = 查不到口径">精度档</th>
                                 <th>类型</th>
                                 <th>状态</th>
                                 <th>上下文窗口</th>
@@ -341,6 +358,11 @@ function channelBadgeTitle(provider) {
                                 <td class="meta-cell" :title="precisionTitle(provider, model)">
                                     <span class="meta-main" :class="{ unknown: model.unknown }">{{ model.verdictLine }}</span>
                                     <span class="meta-sub">{{ model.basisLine }}</span>
+                                </td>
+                                <td>
+                                    <span class="chip" :class="weightChip(model.weight)">
+                                        <i class="chip-dot"></i>{{ model.weight }}
+                                    </span>
                                 </td>
                                 <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
                                 <td>

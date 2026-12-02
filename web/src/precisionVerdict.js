@@ -4,7 +4,7 @@
  * 模型身份走 resolveModelGroup：架构师配的归类映射（routing.modelAliases）优先于内置猜法，
  * 映射是架构师对「这个 id 是哪个模型」的断言，判定跟着断言走。
  */
-import { resolveModelGroup, officialLabel } from '../../shared/modelMeta.js';
+import { resolveModelGroup, officialLabel, weightClassOf } from '../../shared/modelMeta.js';
 import { lookupChannelMeta } from '../../shared/channelMeta.js';
 import { lookupRouteVerdict } from '../../shared/routeMeta.js';
 
@@ -35,22 +35,35 @@ export function verdictOf(providerId, modelId, aliases = {}) {
             verdictLine = officialLabel(meta.vendor);
             basisLine = `${channel.label}直转${route.source === 'channel' ? '（渠道默认）' : ''}`;
         } else {
-            // 官方直转渠道但知识库未收录该模型，点不出厂牌
+            // 官方来源渠道但知识库未收录该模型，点不出厂牌
             basisLine = '未收录该模型';
         }
-    } else if (route.verdict === 'platform') {
+    } else if (route.verdict === 'selfhost') {
         if (meta && meta.vendor) {
-            // 渠道官方，但上游是自部署 / 额度转售 / 平台托管：直转未证，不硬判原版
-            verdictLine = `${meta.vendor}（${channel.label}·上游未证）`;
-            basisLine = `${channel.label}：渠道官方，直转/自部署未证${route.source === 'channel' ? '（渠道默认）' : ''}`;
+            // 官方自有算力部署开源权重：权重原版，但不是厂牌 API 直转
+            verdictLine = `${meta.vendor}（自部署）`;
+            basisLine = `${channel.label}：官方自有算力部署开源权重，非厂牌 API 直转`;
         } else {
             basisLine = '未收录该模型';
         }
     } else if (route.verdict === 'resale') {
-        // 官方渠道里挂的第三方权重：不硬判原版
-        basisLine = route.reason || '第三方转售，权重无证据';
+        if (meta && meta.vendor) {
+            // 官方渠道转售第三方额度 / 权重：来源是官方，权重归属另有上游
+            verdictLine = `${meta.vendor}（转售）`;
+            basisLine = `${channel.label}：官方渠道转售第三方额度 / 权重`;
+        } else {
+            basisLine = '未收录该模型';
+        }
+    } else if (route.verdict === 'platform') {
+        if (meta && meta.vendor) {
+            // 渠道官方，但上游形态查不到依据：直转/自部署都未证
+            verdictLine = `${meta.vendor}（上游未证）`;
+            basisLine = `${channel.label}：渠道官方，直转/自部署未证${route.source === 'channel' ? '（渠道默认）' : ''}`;
+        } else {
+            basisLine = '未收录该模型';
+        }
     } else {
         basisLine = route.reason || '未收录该模型';
     }
-    return { verdictLine, basisLine, unknown: verdictLine === '无法确认', meta, route };
+    return { verdictLine, basisLine, unknown: verdictLine === '无法确认', meta, route, weight: weightClassOf(meta) };
 }

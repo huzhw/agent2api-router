@@ -912,7 +912,7 @@ tr:last-child td {
 /* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ── */
 .models-table {
     width: 100%;
-    min-width: 1420px;
+    min-width: 1442px;
     table-layout: fixed;
     border-collapse: collapse;
 }
@@ -921,9 +921,14 @@ tr:last-child td {
     width: 440px;
 }
 
-/* 版本 / 精度列：模型级知识库（modelMeta.js）的版本 · 精度与发布时间 */
-.models-table col.c-meta {
-    width: 210px;
+/* 来源列：官转 / 官渠 / 无法确认（routeMeta.js 逐模型判定） */
+.models-table col.c-verdict {
+    width: 140px;
+}
+
+/* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
+.models-table col.c-weight {
+    width: 92px;
 }
 
 .models-table col.c-kind {
@@ -3770,16 +3775,21 @@ button.score-open:hover {
 /* 固定列合计 1310px，模型列（auto）吃剩余宽度：壳内视口能完整看到「账号 / 移出」，
    又不会窄到把内容挤进隔壁列（全局 td nowrap，窄列必须配截断，见下方 td 规则） */
 .mapping-table {
-    min-width: 1310px;
+    min-width: 1414px;
 }
 
 .mapping-table col.c-model {
     width: auto;
 }
 
-/* 精度判定列：与模型目录同口径（precisionVerdict.js），厂牌官方 / 无法确认 */
+/* 来源列：类型 + 厂牌两行显示（与官渠官转页同口径），窄了会截断「官渠·自部署」 */
 .mapping-table col.c-verdict {
-    width: 150px;
+    width: 170px;
+}
+
+/* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
+.mapping-table col.c-weight {
+    width: 84px;
 }
 
 .mapping-table col.c-default {
@@ -4088,9 +4098,6 @@ button.score-open:hover {
     width: 76px;
 }
 
-.ranking-table col.rk-gateway {
-    width: 74px;
-}
 
 .ranking-table col.rk-channelorder {
     width: 84px;

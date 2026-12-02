@@ -15,6 +15,7 @@ import { createScheduler } from './scheduler.js';
 import {
     capabilityScoreOf,
     officialnessOf,
+    routeVerdictOf,
     observedRankOf,
     computeChannelOrders,
     compareChannelCandidates
@@ -339,6 +340,7 @@ app.get('/api/router/ranking', async () => {
                 observed: metrics.scoreOf(member.provider, member.model),
                 observedRank: observedRankOf(metrics, routing, member.provider, member.model),
                 official: officialnessOf(member.provider, member.model),
+                route: routeVerdictOf(member.provider, member.model),
                 pricePerMillion: rankingPriceOf(member.provider, member.model),
                 maxTier: Number(member.maxTier) || 0,
                 contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
@@ -354,7 +356,7 @@ app.get('/api/router/ranking', async () => {
             });
         }
     }
-    // 排序：capAsc 为尝试顺序升序 → 模型评分降序 → 实测健康分降序 → 官方来源降序 → 规格档升序 → 上下文升序 → 输出升序 → 池内顺位升序
+    // 排序：capAsc 为尝试顺序升序 → 模型评分降序 → 实测健康分降序 → 官方来源降序 → 规格档升序 → 上下文升序 → 输出升序 → 渠道名
     // capDesc 跳过尝试顺序，直接从模型评分降序起排（与调度器同一口径）
     rows.sort((left, right) => {
         if (priorityMode !== 'capDesc') {
@@ -383,9 +385,6 @@ app.get('/api/router/ranking', async () => {
         }
         if (left.outputTokens !== right.outputTokens) {
             return left.outputTokens - right.outputTokens;
-        }
-        if (left.gatewayOrder !== right.gatewayOrder) {
-            return left.gatewayOrder - right.gatewayOrder;
         }
         if (left.provider !== right.provider) {
             return left.provider.localeCompare(right.provider);
@@ -426,6 +425,7 @@ app.get('/api/router/ranking', async () => {
             observed: row.observed,
             observedRank: row.observedRank,
             official: row.official,
+            route: row.route,
             pricePerMillion: row.pricePerMillion,
             tier: row.channelOrder,
             channelOrder: row.channelOrder,

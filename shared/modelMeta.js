@@ -881,9 +881,38 @@ const VENDORS = {
     'ea-29b': 'EA'
 };
 
-// 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）；key = 条目键，能力分配置按键匹配
+/**
+ * 精度档：按厂牌官方口径把模型归成四档，回答「是不是满血」。
+ *   - 原版：厂牌发布的原版权重格式（BF16 / FP16 / FP8 / FP4 / MXFP*），官方就这么发；
+ *   - 官方量化：厂牌额外提供的整数位宽 / 权重量化版（INT4 / INT8 / W8A8 / AWQ / GPTQ）；
+ *   - 轻量档：小参数 / 加速型号（Flash / Turbo / Lite / highspeed），不是旗舰完整权重；
+ *   - 未公开：知识库查不到精度口径，不硬猜。
+ * 轻量档优先于量化档：Flash 系常同时是官方量化，页面只显示一档，悬停看精度原文。
+ */
+export function weightClassOf(meta, vendor = '') {
+    if (!meta) {
+        return '未公开';
+    }
+    const version = String(meta.version ?? '');
+    const precision = String(meta.precision ?? '');
+    // DeepSeek 的 -flash 是主力型号命名（V4.1-Flash 是旗舰），不算轻量档
+    const lightByFlash = /Flash/i.test(version) && vendor !== 'DeepSeek';
+    if (lightByFlash || /Turbo|Lite|highspeed/i.test(version)) {
+        return '轻量档';
+    }
+    if (/INT4|INT8|W8A8|AWQ|GPTQ/.test(precision)) {
+        return '官方量化';
+    }
+    if (/BF16|FP16|FP8|FP4|MXFP/.test(precision)) {
+        return '原版';
+    }
+    return '未公开';
+}
+
+// 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）；key = 条目键，模型评分配置按键匹配
 function withVendor(entry, key) {
-    return { ...entry, key, vendor: VENDORS[key] ?? '' };
+    const vendor = VENDORS[key] ?? '';
+    return { ...entry, key, vendor, weight: weightClassOf(entry, vendor) };
 }
 
 // 厂牌 → 主体中文名（只收录有把握的，查无中文名的不硬凑，主行只写 XX官方）
@@ -1139,7 +1168,7 @@ export function lookupModelMeta(id) {
  *     认不出才按归一 id 独立成行（2026-12-01 修订：原「一律独立成行」会把认得出的成员甩成
  *     独立行、与页面「按知识库条目归家族」的口径打架，改为认得出就归组；要单独算分的成员
  *     用「改归属」显式压回独立行，覆盖机制不变）。
- * 返回 { key, meta }：key = 最终归属行键（能力分 / 家族归组都用它），meta = 该行上的知识库条目（可为 null）。
+ * 返回 { key, meta }：key = 最终归属行键（模型评分 / 家族归组都用它），meta = 该行上的知识库条目（可为 null）。
  */
 export function resolveModelGroup(provider, model, aliases = {}) {
     const normalized = normalizeModelId(model);
@@ -1157,7 +1186,7 @@ export function resolveModelGroup(provider, model, aliases = {}) {
     if (wildcard) {
         return aliasResolved(wildcard);
     }
-    // 没配归类：知识库认得出就并入家族行（能力分 / 精度判定跟着条目键走），认不出才独立成行
+    // 没配归类：知识库认得出就并入家族行（模型评分 / 精度判定跟着条目键走），认不出才独立成行
     const meta = lookupModelMeta(normalized);
     if (meta) {
         return { key: meta.key, meta };

@@ -21,7 +21,7 @@ const statusFilter = ref('all');
 const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
-/** 当前渠道优先口径：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按生效分从高到低（老口径） */
+/** 当前渠道优先口径：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按模型评分从高到低（老口径） */
 const mode = ref('capAsc');
 let timer = null;
 
@@ -93,11 +93,11 @@ const stats = computed(() => {
     const observedCount = rows.value.filter(row => row.observed && row.observed.neutral !== true).length;
 
     let modeTitle = '小规格先试';
-    let modeSub = '按渠道最小模型上下文/输出规格从小到大，同档再比生效分';
+    let modeSub = '按渠道最小模型上下文/输出规格从小到大，同档再比模型评分';
     if (mode.value === 'capDesc') {
-        // 老口径：不按规格分批，直接按生效分降序
-        modeTitle = '生效分先上';
-        modeSub = '老口径 · 不按规格分批，直接按生效分从高到低';
+        // 老口径：不按规格分批，直接按模型评分降序
+        modeTitle = '模型评分先上';
+        modeSub = '老口径 · 不按规格分批，直接按模型评分从高到低';
     }
 
     return [
@@ -124,7 +124,7 @@ const stats = computed(() => {
     ];
 });
 
-/** 生效分展示：没配分（其他组）原样写出来，别显示成 0。 */
+/** 模型评分展示：没配分（其他组）原样写出来，别显示成 0。 */
 function capText(value) {
     if (value === null || value === undefined) {
         return '其他组';
@@ -132,42 +132,48 @@ function capText(value) {
     return String(value);
 }
 
-/** 官方直转文案：厂牌原版权重 vs 无法确认。 */
-function officialBadgeText(value) {
-    if (value === 1) {
-        // 厂牌官方直转且不在存疑清单
-        return '官方直转';
-    }
-    // 其余渠道无法确认权重来源
-    return '无法确认';
+/** 来源类型文案：与「官渠官转」页同一口径（routeMeta.js）。 */
+const ROUTE_TEXT = {
+    direct: '官转',
+    selfhost: '官渠·自部署',
+    resale: '官渠·转售',
+    platform: '官渠·未证',
+    unknown: '无法确认'
+};
+
+function routeText(route) {
+    return ROUTE_TEXT[route] ?? '无法确认';
 }
 
-/** 官方直转胶囊色系：直转用信息蓝，无法确认置灰。 */
-function officialBadgeClass(value) {
-    if (value === 1) {
-        // 官方直转高亮
-        return 'info';
-    }
-    // 无法确认弱化展示
-    return 'muted';
+/** 来源类型胶囊色系：官转高亮，其余弱化。 */
+function routeClass(route) {
+    return route === 'direct' ? 'info' : 'muted';
 }
 
-/** 官方直转悬停说明。 */
-function officialTitle(value) {
-    if (value === 1) {
-        // 对应调度器官方性 = 1
-        return '1 · 官方直转（厂牌原版权重）';
+/** 来源类型悬停说明。 */
+function routeTitle(route) {
+    const text = routeText(route);
+    if (route === 'direct') {
+        return `${text}：厂牌官方直转，模型评分不扣分`;
     }
-    // 对应调度器官方性 = 0
-    return '0 · 无法确认';
+    if (route === 'selfhost') {
+        return `${text}：官方自有算力部署开源权重，模型评分 -3`;
+    }
+    if (route === 'resale') {
+        return `${text}：官方渠道转售第三方额度 / 权重，模型评分 -5`;
+    }
+    if (route === 'platform') {
+        return `${text}：渠道官方但上游形态未证，模型评分 -5`;
+    }
+    return `${text}：权重来源无法确认，模型评分 -10`;
 }
 
-/** 实测分是否已有有效样本（非中性兜底分）。 */
+/** 实测健康分是否已有有效样本（非中性兜底分）。 */
 function hasObservedScore(value) {
     return Boolean(value && value.neutral !== true);
 }
 
-/** 实测分展示：样本不够写「—」，别把中性 50 当成真实分数。 */
+/** 实测健康分展示：样本不够写「—」，别把中性 50 当成真实分数。 */
 function observedText(value) {
     if (!hasObservedScore(value)) {
         return '—';
@@ -175,7 +181,7 @@ function observedText(value) {
     return Number(value.score).toFixed(1);
 }
 
-/** 实测分胶囊色系：80 分以上绿、50 分以上蓝、低于 50 警告黄。 */
+/** 实测健康分胶囊色系：80 分以上绿、50 分以上蓝、低于 50 警告黄。 */
 function observedTone(value) {
     const score = Number(value?.score);
     if (score >= 80) {
@@ -190,7 +196,7 @@ function observedTone(value) {
     return 'warn';
 }
 
-/** 实测分悬停明细：首字延迟、成功率、样本数。 */
+/** 实测健康分悬停明细：首字延迟、成功率、样本数。 */
 function observedTitle(value) {
     if (!hasObservedScore(value)) {
         return `样本不足（${value?.samples ?? 0} 条），按中性分算`;
@@ -290,7 +296,7 @@ function servedText(value) {
     return `${Math.round(seconds / 3600)} 小时前`;
 }
 
-/** 先试顺序展示：1 起的规格顺位名次；无规格信息写「—」。 */
+/** 尝试顺序展示：1 起的规格顺位名次；无规格信息写「—」。 */
 function channelOrderText(value) {
     if (value === null || value === undefined) {
         return '—';
@@ -298,7 +304,7 @@ function channelOrderText(value) {
     return String(value);
 }
 
-/** 先试顺序悬停：该顺位由渠道内最小启用模型的上下文 / 输出规格定出。 */
+/** 尝试顺序悬停：该顺位由渠道内最小启用模型的上下文 / 输出规格定出。 */
 function channelOrderTitle(row) {
     const minTier = row.channelMinTier;
     const minContext = row.channelMinContext;
@@ -311,17 +317,9 @@ function channelOrderTitle(row) {
         // 兼容仅有上下文 / 输出字段的场景
         detail = `该渠道最小规格成员：上下文 ${fmtTokens(minContext)}、输出 ${fmtTokens(minOutput)}`;
     }
-    return `先试顺序 ${channelOrderText(row.channelOrder)}：${detail}。并列时再按生效分、实测分、官方直转分先后。`;
+    return `尝试顺序 ${channelOrderText(row.channelOrder)}：${detail}。并列时再按模型评分、实测健康分、来源类型分先后。`;
 }
 
-/** 网关顺位展示：从 1 开始编号（后端 gatewayOrder 为 0 起下标）。 */
-function gatewayOrderText(value) {
-    const num = Number(value);
-    if (!Number.isFinite(num) || num < 0) {
-        return '—';
-    }
-    return String(num + 1);
-}
 </script>
 
 <template>
@@ -364,7 +362,7 @@ function gatewayOrderText(value) {
             </div>
 
             <div class="plan-notice info">
-                排序口径：<b>先试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>生效分</b>（官方直转维持原分，中转站减 5 分）→ <b>实测分</b> → <b>官方直转</b> → 规格档 / 上下文 / 输出 / 网关顺位。
+                排序口径：<b>尝试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>模型评分</b>（官转维持原分；官渠·自部署 -3；官渠·转售 / 未证 -5；无法确认 -10）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。
             </div>
 
             <div v-if="filteredRows.length === 0" class="empty acct-empty">
@@ -407,7 +405,6 @@ function gatewayOrderText(value) {
                                 <col class="rk-tier" />
                                 <col class="rk-context" />
                                 <col class="rk-output" />
-                                <col class="rk-gateway" />
                                 <col class="rk-channelorder" />
                                 <col class="rk-status" />
                                 <col class="rk-accounts" />
@@ -417,16 +414,15 @@ function gatewayOrderText(value) {
                                     <th>名次</th>
                                     <th>渠道</th>
                                     <th>模型</th>
-                                    <th title="模型基础分（自定义分 → 权威参考分 → 其他组）再按渠道调整：官方直转渠道维持原分，中转站渠道减 5 分">生效分</th>
-                                    <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测分</th>
+                                    <th title="模型基础分（自定义分 → 权威参考分 → 其他组）再按来源类型扣减：官转维持原分；官渠·自部署 -3；官渠·转售 / 未证 -5；无法确认 -10">模型评分</th>
+                                    <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测健康分</th>
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
-                                    <th title="渠道官方转发且该模型不在该渠道存疑清单 = 1；否则 0">官方直转</th>
+                                    <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
                                     <th title="模型档位页的最高可服务规格（人工指定优先）">规格档</th>
                                     <th>上下文</th>
                                     <th>输出</th>
-                                    <th title="同一池内，成员表从上往下的行号（1 起）；全平就按这个原序排">网关顺位</th>
-                                    <th title="先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比生效分、实测分、官方直转">先试顺序</th>
-                                    <th>目录状态</th>
+                                    <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
+                                    <th title="该「渠道 × 模型」在模型目录里是启用还是停用">启用状态</th>
                                     <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
                                 </tr>
                             </thead>
@@ -462,9 +458,9 @@ function gatewayOrderText(value) {
                                         <span v-else class="muted-text">—</span>
                                     </td>
                                     <td class="num" :class="{ 'muted-text': row.pricePerMillion === null }">{{ priceText(row.pricePerMillion) }}</td>
-                                    <td :title="officialTitle(row.official)">
-                                        <span class="chip status" :class="officialBadgeClass(row.official)">
-                                            <i class="chip-dot"></i>{{ officialBadgeText(row.official) }}
+                                    <td :title="routeTitle(row.route)">
+                                        <span class="chip status" :class="routeClass(row.route)">
+                                            <i class="chip-dot"></i>{{ routeText(row.route) }}
                                         </span>
                                     </td>
                                     <td>
@@ -473,7 +469,6 @@ function gatewayOrderText(value) {
                                     </td>
                                     <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
                                     <td class="num">{{ fmtTokens(row.outputTokens) }}</td>
-                                    <td class="num">{{ gatewayOrderText(row.gatewayOrder) }}</td>
                                     <td class="num" :title="channelOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                     <td>
                                         <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
@@ -521,11 +516,11 @@ function gatewayOrderText(value) {
                                     <th>名次</th>
                                     <th>渠道</th>
                                     <th>代表模型</th>
-                                    <th title="代表条目在模型评分页的生效分">生效分</th>
-                                    <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测分</th>
+                                    <th title="代表条目在模型评分页的模型评分">模型评分</th>
+                                    <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测健康分</th>
                                     <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
-                                    <th title="模型清单页「精度判定」点名厂牌 = 1，否则 0">官方直转</th>
-                                    <th title="先试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比生效分、实测分、官方直转">先试顺序</th>
+                                    <th title="来源类型：官转 / 官渠·自部署 / 官渠·转售 / 官渠·未证 / 无法确认">来源类型</th>
+                                    <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
                                     <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这个请求">换号档</th>
                                     <th title="该渠道此刻没跑完的请求数">进行中</th>
                                     <th title="上一单结束距今多久，早的优先">最久没服务</th>
@@ -559,9 +554,9 @@ function gatewayOrderText(value) {
                                         <span v-else class="muted-text">—</span>
                                     </td>
                                     <td class="num" :class="{ 'muted-text': item.pricePerMillion === null }">{{ priceText(item.pricePerMillion) }}</td>
-                                    <td :title="officialTitle(item.official)">
-                                        <span class="chip status" :class="officialBadgeClass(item.official)">
-                                            <i class="chip-dot"></i>{{ officialBadgeText(item.official) }}
+                                    <td :title="routeTitle(item.route)">
+                                        <span class="chip status" :class="routeClass(item.route)">
+                                            <i class="chip-dot"></i>{{ routeText(item.route) }}
                                         </span>
                                     </td>
                                     <td class="num" :title="channelOrderTitle(item)">{{ channelOrderText(item.channelOrder) }}</td>
@@ -584,7 +579,7 @@ function gatewayOrderText(value) {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">只读快照 · 能力分去「模型评分」页调整，口径切换去「设置 → 运行参数」</span>
+                <span class="footer-note">只读快照 · 分数去「模型评分」页调整，口径切换去「设置 → 运行参数」</span>
                 <span class="footer-note">名次按后端全量排序定死，搜索筛选不重排</span>
             </div>
         </section>

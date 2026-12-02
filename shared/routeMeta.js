@@ -4,10 +4,11 @@
  * 本文件只补「具体渠道 × 具体模型」这一层的例外；查询粒度到 (provider, model)。
  *
  * 判定值：
- *   - direct   ：有公开依据的厂牌官方直转（官转）
- *   - platform ：渠道官方，但上游是自部署 / 额度转售 / 平台托管，直转未证（官渠）
- *   - resale   ：官方渠道里挂的第三方权重（转售）
- *   - unknown  ：无依据（渠道未收录 / 上游形态未证）
+ *   - direct   ：有公开依据的厂牌官方直发（官转）
+ *   - selfhost ：官方自有算力部署开源权重（官渠·自部署）
+ *   - resale   ：官方渠道转售第三方额度 / 权重（官渠·转售）
+ *   - platform ：渠道官方但上游形态查不到依据（官渠·未证）
+ *   - unknown  ：无依据（渠道未收录 / 官方渠道挂第三方权重）
  *
  * 查询顺序：精确条目 → 最长前缀条目 → 渠道默认（channelMeta.upstream）→ 无法确认。
  * 例外条目只写与渠道默认不同的；键 = 归一化 provider|model，末尾 * 表示前缀通配。
@@ -56,10 +57,17 @@ export function lookupRouteVerdict(providerId, modelId) {
     }
     // 渠道默认：官方渠道上的第三方权重按转售处理，其余看 upstream 定性
     if (isSuspectModel(channel, modelId)) {
-        return { verdict: 'resale', source: 'channel', reason: '该渠道未见此模型托管记录' };
+        // 官方渠道挂的第三方权重：没有托管记录，按无法确认处理，不算渠道转售
+        return { verdict: 'unknown', source: 'channel', reason: '该渠道未见此模型托管记录' };
     }
     if (channel.upstream === 'direct') {
         return { verdict: 'direct', source: 'channel', reason: '' };
+    }
+    if (channel.upstream === 'selfhost') {
+        return { verdict: 'selfhost', source: 'channel', reason: '' };
+    }
+    if (channel.upstream === 'resale') {
+        return { verdict: 'resale', source: 'channel', reason: '' };
     }
     if (channel.upstream === 'platform') {
         return { verdict: 'platform', source: 'channel', reason: '' };

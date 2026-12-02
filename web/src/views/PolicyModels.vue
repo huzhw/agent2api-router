@@ -143,7 +143,34 @@ const rows = computed(() => {
  * 精度判定悬停：判定 + 依据，口径与模型清单一致（precisionVerdict.js，渠道形态 + 公开资料，非实测）。
  */
 function verdictTitle(verdict) {
-    return `权重判定：${verdict.verdictLine}\n判定依据：${verdict.basisLine}（渠道形态 + 公开资料，非实测权重比对）`;
+    return `来源类型：${routeText(verdict.route?.verdict)}\n权重判定：${verdict.verdictLine}\n精度档：${verdict.weight}（按厂牌官方发布口径归类，非中转实测）\n判定依据：${verdict.basisLine}（渠道形态 + 公开资料，非实测权重比对）`;
+}
+
+/** 来源类型文案：与官渠官转页同一口径（routeMeta.js）。 */
+const ROUTE_TEXT = {
+    direct: '官转',
+    selfhost: '官渠·自部署',
+    resale: '官渠·转售',
+    platform: '官渠·未证',
+    unknown: '无法确认'
+};
+
+function routeText(route) {
+    return ROUTE_TEXT[route] ?? '无法确认';
+}
+
+/** 精度档徽标配色：原版绿、官方量化黄、轻量档蓝、未公开灰。 */
+function weightChip(weight) {
+    if (weight === '原版') {
+        return 'ok';
+    }
+    if (weight === '官方量化') {
+        return 'warn';
+    }
+    if (weight === '轻量档') {
+        return 'info';
+    }
+    return 'muted';
 }
 
 /** 自动选规格：按能力挑第一条够用的（5% 容差，和后端同口径）。 */
@@ -635,6 +662,7 @@ onMounted(() => {
                         <colgroup>
                             <col class="c-model" />
                             <col class="c-verdict" />
+                            <col class="c-weight" />
                             <col class="c-default" />
                             <col class="c-custom" />
                             <col class="c-ctx" />
@@ -647,7 +675,8 @@ onMounted(() => {
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th title="判定该中转给的是不是这个模型厂牌的官方原版权重，成立就点名厂牌；依据渠道形态 + 公开资料，非实测；无法确认的原因悬停可见">精度判定</th>
+                                <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
+                                <th title="精度档：按厂牌官方发布口径归类，回答「是不是满血」。原版 = 官方发布格式；官方量化 = INT4/INT8/W8A8 等；轻量档 = Flash/Turbo/Lite/highspeed；未公开 = 查不到口径">精度档</th>
                                 <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高可服务规格（按能力）</th>
                                 <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
                                 <th>上下文窗口</th>
@@ -673,7 +702,13 @@ onMounted(() => {
                                     </div>
                                 </td>
                                 <td class="meta-cell" :title="verdictTitle(row.verdict)">
-                                    <span class="meta-main" :class="{ unknown: row.verdict.unknown }">{{ row.verdict.verdictLine }}</span>
+                                    <span class="meta-main" :class="{ unknown: row.verdict.unknown }">{{ routeText(row.verdict.route?.verdict) }}</span>
+                                    <span class="meta-sub">{{ row.verdict.unknown ? row.verdict.basisLine : row.verdict.verdictLine }}</span>
+                                </td>
+                                <td>
+                                    <span class="chip" :class="weightChip(row.verdict.weight)">
+                                        <i class="chip-dot"></i>{{ row.verdict.weight }}
+                                    </span>
                                 </td>
                                 <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型评分不满足任何一条规格'">
                                     <div v-if="row.autoTier > 0" class="spec-default">

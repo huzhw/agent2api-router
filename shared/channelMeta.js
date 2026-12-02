@@ -3,9 +3,11 @@
  * 转发形态（relay）决定模型目录「精度判定」列的主行：
  *   - 'official'：官方转发渠道（官方网关 / 官方客户端 / 官方套餐 / 额度转发）
  *   - 'unknown'：消费端转API / 黑箱 / 自接上游，权重无证据，主行「无法确认」
- * upstream 细分为 official 渠道的上游形态（决定主行是点名厂牌还是「上游未证」）：
- *   - 'direct'：有公开依据证明厂牌官方直转，主行点名厂牌（GLM官方（智谱）…）
- *   - 'platform'：渠道官方，但上游是自部署 / 额度转售 / 平台托管，直转未证，主行写「XX（渠道形态·上游未证）」
+ * upstream 细分为 official 渠道的上游形态（决定主行是点名厂牌还是标具体形态）：
+ *   - 'direct'：有公开依据证明厂牌官方直发，主行点名厂牌（GLM官方（智谱）…）
+ *   - 'selfhost'：官方自有算力部署开源权重，非厂牌 API 直转，主行写「XX（自部署）」
+ *   - 'resale'：官方渠道转售第三方额度 / 权重，主行写「XX（转售）」
+ *   - 'platform'：渠道官方，但上游形态查不到依据，主行写「XX（上游未证）」
  *   - 不写：无依据，保守按「无法确认」处理
  * suspectModels：官方渠道上未见托管记录的第三方模型 ID 前缀，命中即强制「无法确认」；确认官方合作后手动移除。
  * 只描述渠道，不描述模型；模型本身的版本映射与官方口径在 modelMeta.js，两者不混写。
@@ -54,6 +56,7 @@ const CHANNELS = {
         label: '官方客户端',
         desc: '网易有道开源桌面 Agent（LobsterAI），内置有道官方模型目录，也支持自带 key',
         relay: 'official',
+        // 有道自己的模型目录，但目录里的模型怎么接入没有公开依据
         upstream: 'platform',
         issues: []
     },
@@ -61,8 +64,8 @@ const CHANNELS = {
         label: '额度转发',
         desc: '字节 AI IDE；官方文档写明额度来自各服务商 Coding Plan / Agent Plan 套餐或按量计费',
         relay: 'official',
-        // 额度来自服务商 ≠ 每个模型都是厂牌直转，可能落自部署，直转未证
-        upstream: 'platform',
+        // 额度来自服务商套餐 = 转售；不等于模型权重是第三方原版
+        upstream: 'resale',
         issues: []
     },
     modelscope: {
