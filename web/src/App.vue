@@ -314,8 +314,8 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                 <div class="brand">
                     <div class="brand-mark">A2</div>
                     <div class="brand-text">
-                        <strong>Agent2API</strong>
-                        <small>Router · 单账号路由</small>
+                        <strong>Agent2API-Router</strong>
+                        <small>单号路由 · 调度中枢</small>
                     </div>
                 </div>
                 <nav class="nav">
