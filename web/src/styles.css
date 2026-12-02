@@ -287,6 +287,49 @@ body {
     cursor: default;
 }
 
+/* 顶栏更新提示：蓝色 = 刷新页面即可；琥珀 = 上游有新代码，要去拉取重启 */
+.update-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    padding: 4px 11px;
+    font-size: 11.5px;
+    font-family: inherit;
+    color: #4338ca;
+    box-shadow: var(--shadow);
+    cursor: pointer;
+}
+
+.update-chip:hover {
+    background: #e0e7ff;
+}
+
+.update-chip .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4f46e5;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
+}
+
+.update-chip.warn {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #92400e;
+}
+
+.update-chip.warn:hover {
+    background: #fef3c7;
+}
+
+.update-chip.warn .dot {
+    background: #f59e0b;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+}
+
 /* ── 设置页二级导航：配置与参考类页面的第二套菜单栏（照网关设置页形态）── */
 .settings-shell {
     display: flex;

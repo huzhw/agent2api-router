@@ -8,6 +8,8 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
+import { createIterLog } from './iterLog.js';
+import { createUpdateCheck } from './updateCheck.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedgerProxy } from './ledgerProxy.js';
 import { createChannelState } from './channelState.js';
@@ -108,6 +110,10 @@ const checkinMakeup = createCheckinMakeup({
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
 const aihotLeaderboard = createAihotLeaderboard({ logLine });
+// 更新日志（迭代版本）：每天 12:00 把 git 新提交叠成一条版本记录；页面可手动收录
+const iterLog = createIterLog({ routingStore, logLine });
+// 上游更新检测：给各自 clone 部署的实例提示「上游有新代码」，与本地版本提示分开
+const updateCheck = createUpdateCheck({ config, logLine });
 // 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口
 const overviewBrief = createOverviewBrief({ config });
 const ledgerProxy = createLedgerProxy({ config });
@@ -118,6 +124,18 @@ metrics.start();
 registry.start();
 checkinMakeup.start();
 aihotLeaderboard.start();
+// 更新日志：先建表 / 补起始记录，再开定时；库不可用也不阻塞启动，后续收录会自愈
+iterLog.init()
+    .then((version) => {
+        logLine('iter', `更新日志已载入，当前版本 ${version || '（空）'}`);
+    })
+    .catch((error) => {
+        logLine('iter', `更新日志初始化失败（库不可用？）：${error.message}`);
+    })
+    .finally(() => {
+        iterLog.start();
+    });
+updateCheck.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -194,7 +212,8 @@ if (hasWebDist) {
 app.get('/healthz', async () => ({
     ok: true,
     service: 'agent2api-router',
-    version: '0.2.0'
+    // 迭代版本：与侧栏 / 更新提示同一份内存值；库还没载入时给占位，不阻塞健康检查
+    version: iterLog.latest() || 'v0.0'
 }));
 
 /**
@@ -213,6 +232,26 @@ function aihotTaskRow() {
         lastMs: null,
         lastOk: status.lastAttemptAt === 0 ? null : !status.lastError,
         lastDetail: status.lastError || '',
+        nextAt: status.nextAt,
+        runs: []
+    };
+}
+
+/**
+ * 更新日志任务的台账行：每天 12:00 自动收录，页面手动「立即收录」走同一套逻辑。
+ */
+function iterTaskRow() {
+    const status = iterLog.status();
+    return {
+        label: '更新日志',
+        desc: 'git 提交自动叠迭代版本',
+        descDetail: '每天 12:00（北京时间）读 .git/logs/HEAD，把基线之后的新提交合并成一条版本记录；也可在「更新日志」页手动收录',
+        source: '.git/logs/HEAD',
+        intervalSec: 24 * 60 * 60,
+        lastAt: status.lastAt,
+        lastMs: null,
+        lastOk: status.lastOk,
+        lastDetail: status.lastResult || status.lastError,
         nextAt: status.nextAt,
         runs: []
     };
@@ -251,7 +290,7 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
-    tasks: [...registry.state.tasks, aihotTaskRow()],
+    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow()],
     recentChanges: registry.state.recentChanges
 }));
 
@@ -1153,6 +1192,38 @@ app.put('/api/router/makeup/config', async (request, reply) => {
         reply.code(503).send({ error: error.message });
     }
 });
+
+/**
+ * 更新日志（迭代版本）：列表 + 当前版本号。
+ * 库不可用时回 503，页面提示「数据库不可用」；代理与其它页面不受影响。
+ */
+app.get('/api/router/iterlog', async (request, reply) => {
+    try {
+        return { version: iterLog.latest(), list: await iterLog.list() };
+    } catch (error) {
+        reply.code(503).send({ error: error.message });
+    }
+});
+
+/**
+ * 轻量版本接口：顶栏「有新版本」轮询用，只读内存，不查库。
+ */
+app.get('/api/router/iterlog/version', async () => ({ version: iterLog.latest() }));
+
+/**
+ * 手动立即收录：与每天 12:00 的定时收录同一套逻辑；正在收录时回「running」。
+ */
+app.post('/api/router/iterlog/sync', async () => iterLog.sync());
+
+/**
+ * 删除一条迭代记录（误录整理用）。
+ */
+app.delete('/api/router/iterlog/:id', async request => iterLog.remove(request.params.id));
+
+/**
+ * 上游更新检测（只读）：其他 clone 部署的实例据此知道该拉代码了。
+ */
+app.get('/api/router/update-check', async () => updateCheck.status());
 
 /**
  * 请求流水尾部（内存环形 + data/requests-YYYYMMDD.jsonl）。

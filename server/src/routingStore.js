@@ -675,5 +675,6 @@ export function createRoutingStore(config) {
         };
     }
 
-    return { init, tryReload, save, ping, info, logTaskFail, recentTaskFails, pruneTaskFails };
+    // pool 一并暴露：更新日志模块借用同一个连接池，避免再建第二个
+    return { init, tryReload, save, ping, info, logTaskFail, recentTaskFails, pruneTaskFails, pool: db.pool };
 }

@@ -81,6 +81,15 @@ export const DEFAULTS = {
         /** 断线重连间隔（毫秒） */
         reconnectDelayMs: 3000
     },
+    /**
+     * 上游更新检测：服务进程里调 git.exe 需要绝对路径（NSSM 以 LocalSystem 跑，PATH 没有 Git）。
+     * path 留空时自动探测常见安装位置；remote / branch 指向要对比的上游分支。
+     */
+    git: {
+        path: '',
+        remote: 'origin',
+        branch: 'master'
+    },
     sync: {
         accountsIntervalSec: 15,
         usageIntervalSec: 60,

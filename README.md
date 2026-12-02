@@ -113,13 +113,20 @@ nssm start agent2api-router
 - 模型总览：总览 / 账号与余额 / 模型清单明细 / 模型配置中心 / 调度排名
 - 运行监控：实时状态 / 锁与冷却
 - 系统维护：每日补签 / 自动同步 / 设置
-- 运行日志：请求流水 / 换号记录 / 同步日志 / 每日补签日志 / 变更记录
+- 运行日志：请求流水 / 换号记录 / 同步日志 / 每日补签日志 / 变更记录 / 更新日志
 
 「模型配置中心」二级导航：能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 规格档位 / 权重来源 / AIHOT模型排行榜 / 模型网关通道。
 
 「设置」二级导航：调度参数 / 调度规则 / 换号规则与失败（五环总览、定需求、渠道候选、挑模型排序、定号换号、失败重试、渠道专属失败）/ 参考与系统。
 
 账号名默认脱敏（前 2 位 + `•••`），顶栏可切换；截图 / 演示可加 `?mask=1` 强制脱敏。
+
+### 迭代版本与更新提示
+
+- 每次提交后，每天 12:00（北京时间）自动把基线之后的 git 新提交合并成一条迭代版本（v1.x）；也可在「更新日志」页点「立即收录」。
+- 迭代记录落 MySQL `router_iter_log`，基线文件 `server/data/.iterSyncHead` 不进 git；首次运行只记基线、不回溯历史。
+- 顶栏两种提示分开：页面加载后服务端叠了新版本 → 「有新版本 · 刷新」；上游仓库有新代码 → 「上游有新代码 · 拉取后重启」。
+- 更新步骤：`git pull` → `cd web && npm install && npm run build` → 重启 Router。
 
 ## 接口
 
@@ -137,6 +144,8 @@ nssm start agent2api-router
 - `GET /api/router/status` / `metrics` / `locks`：运行状态、指标、锁与冷却
 - `GET /api/router/requests` / `switches`：请求流水、换号流水
 - `GET /api/router/makeup/status` / `POST /api/router/makeup/run`：补签状态与手动补签
+- `GET /api/router/iterlog` / `version` / `POST sync` / `DELETE :id`：更新日志、当前版本、手动收录、删除记录
+- `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
 
 完整清单见 `server/src/index.js`。
 

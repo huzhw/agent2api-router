@@ -34,8 +34,9 @@ import TaskLogs from './views/TaskLogs.vue';
 import Makeup from './views/Makeup.vue';
 import MakeupLogs from './views/MakeupLogs.vue';
 import Changes from './views/Changes.vue';
+import IterLog from './views/IterLog.vue';
 import Settings from './views/Settings.vue';
-import { fetchConfig, fetchState } from './api.js';
+import { fetchConfig, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
 import { fmtClock } from './format.js';
 import { maskForced, maskOn, toggleMask } from './mask.js';
 
@@ -95,7 +96,8 @@ const NAV_GROUPS = [
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'tasklogs', label: '同步日志', icon: 'list', hint: '任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
             { id: 'makeuplogs', label: '每日补签日志', icon: 'list', hint: '今天一轮补签的逐号明细：计划时刻 / 状态 / 已试' },
-            { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' }
+            { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' },
+            { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
         ]
     }
 ];
@@ -191,6 +193,7 @@ const VIEWS = {
     makeup: Makeup,
     makeuplogs: MakeupLogs,
     changes: Changes,
+    iterlog: IterLog,
     settings: Settings
 };
 
@@ -227,6 +230,7 @@ const VIEW_META = {
     makeup: { title: '每日补签', subtitle: '到点逐号补今天没签上的账号 · 同渠道强制错峰防风控' },
     makeuplogs: { title: '每日补签日志', subtitle: '今天一轮补签的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
+    iterlog: { title: '更新日志', subtitle: '每次提交自动叠迭代版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 
@@ -252,6 +256,14 @@ const statusAt = ref(0);
 const configSource = ref('mysql');
 let timer = null;
 
+// 更新提示：页面加载时记一次版本，之后每 60 秒对后端；版本变了 = 服务已更新，页面该刷新
+const iterVersion = ref('');
+const pageVersion = ref('');
+// 上游检测：其他 clone 部署的实例据此知道该 git pull 了（自己会刷页面，基本看不到这枚提示）
+const upstream = ref({ enabled: false, behind: false, upstreamHash: '', checkedAt: 0, lastError: '' });
+let versionTimer = null;
+let upstreamTimer = null;
+
 /**
  * 外壳状态：网关可达性 + 配置来源。
  * 两个请求互不牵连，配置接口失败时保留上一次的来源显示。
@@ -272,15 +284,64 @@ async function loadShell() {
     }
 }
 
+/**
+ * 拉当前迭代版本：首次成功记为页面基准，之后只更新显示值。
+ * 后端刚启动、库还没载入时版本为空，等下一轮再记基准，避免误报「有新版本」。
+ */
+async function loadVersion() {
+    try {
+        const payload = await fetchIterVersion();
+        const latest = String(payload?.version ?? '').trim();
+        if (!latest) {
+            return;
+        }
+        iterVersion.value = latest;
+        if (!pageVersion.value) {
+            pageVersion.value = latest;
+        }
+    } catch {
+        // 版本接口失败不打扰页面，下次轮询再试
+    }
+}
+
+/** 上游更新检测：失败保持上次结果，不弹误报。 */
+async function loadUpstream() {
+    try {
+        upstream.value = await fetchUpdateCheck();
+    } catch {
+        // 检测接口失败保持上次结果
+    }
+}
+
+/** 页面加载后服务端叠过版本：前端资源可能还是旧的，提示刷新。 */
+const newVersion = computed(() => Boolean(pageVersion.value)
+    && Boolean(iterVersion.value)
+    && iterVersion.value !== pageVersion.value);
+
+/** 刷新页面（重新拉当前前端资源）。 */
+function reloadPage() {
+    window.location.reload();
+}
+
 onMounted(() => {
     loadShell();
+    loadVersion();
+    loadUpstream();
     timer = setInterval(loadShell, 30000);
+    versionTimer = setInterval(loadVersion, 60000);
+    upstreamTimer = setInterval(loadUpstream, 30 * 60 * 1000);
     window.addEventListener('hashchange', onHashChange);
 });
 
 onBeforeUnmount(() => {
     if (timer) {
         clearInterval(timer);
+    }
+    if (versionTimer) {
+        clearInterval(versionTimer);
+    }
+    if (upstreamTimer) {
+        clearInterval(upstreamTimer);
     }
     window.removeEventListener('hashchange', onHashChange);
 });
@@ -392,7 +453,7 @@ const maskToggleTip = computed(() => {
                 </nav>
                 <div class="sidebar-foot">
                     <div>网关 {{ gateway.baseUrl || '地址未配置' }}</div>
-                    <div>v0.2.0 · 配置入库</div>
+                    <div>{{ iterVersion || 'v-' }} · 迭代记录</div>
                 </div>
             </aside>
             <main class="main" :class="{ 'main-fit': activeView === 'overview' }">
@@ -402,6 +463,26 @@ const maskToggleTip = computed(() => {
                         <p class="sub">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
+                        <!-- 页面加载后服务端叠过版本：刷新即可拿到新前端 -->
+                        <button
+                            v-if="newVersion"
+                            class="update-chip"
+                            title="服务端已叠新版本，刷新页面加载最新前端"
+                            @click="reloadPage"
+                        >
+                            <span class="dot"></span>
+                            <span>有新版本 {{ iterVersion }} · 刷新</span>
+                        </button>
+                        <!-- 上游仓库有新代码：不是刷新能解决的，要去拉代码、构建、重启 -->
+                        <button
+                            v-if="upstream.behind"
+                            class="update-chip warn"
+                            title="上游有新代码：git pull → cd web && npm install && npm run build → 重启 Router（详见更新日志页）"
+                            @click="activeView = 'iterlog'"
+                        >
+                            <span class="dot"></span>
+                            <span>上游有新代码 · 拉取后重启</span>
+                        </button>
                         <button
                             class="mask-toggle"
                             :class="{ on: maskOn }"
