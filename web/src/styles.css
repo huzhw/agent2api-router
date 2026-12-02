@@ -574,7 +574,7 @@ body {
 /* 健康度卡「需要处理」列：最多三条，重登 / 过期红、余额不足琥珀 */
 .hero-attn {
     flex: 0 0 auto;
-    width: 168px;
+    width: 200px;
     align-self: stretch;
     display: flex;
     flex-direction: column;
@@ -606,8 +606,8 @@ body {
     font-size: 9.5px;
 }
 
-.hero-attn-name {
-    flex-shrink: 1;
+.hero-attn-who {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

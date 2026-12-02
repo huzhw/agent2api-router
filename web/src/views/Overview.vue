@@ -191,8 +191,9 @@ const liveSummary = computed(() => {
 });
 
 /**
- * 需要处理：从账号快照里挑出要动手的号（自己停用的不算待办）。
- * 顺序：要重登 / 已过期在前，余额不足 / 受限在后；卡面只挂前 3 条，其余写 +N。
+ * 待处理账号：只留真需要人动手的两类——要重登 / 已过期。
+ * 余额不足、限流暂停由网关自动跳过或等待恢复，不算待办；自己停用的号也不算。
+ * 卡面最多 3 条，其余写 +N。
  */
 const attention = computed(() => {
     const now = Date.now();
@@ -204,33 +205,29 @@ const attention = computed(() => {
                 continue;
             }
             let reason = '';
+            let detail = '';
             if (account.needsRelogin) {
-                reason = account.needsReloginReason || '要重登';
+                reason = '要重登';
+                detail = account.needsReloginReason || '';
             } else if (Number(account.expiresAt) > 0 && Number(account.expiresAt) <= now) {
                 reason = '已过期';
-            } else if (account.limited) {
-                reason = account.limitedReason || '余额不足';
             }
             if (!reason) {
                 continue;
             }
             const name = account.name || account.shortId || account.id;
-            const urgent = reason === '已过期' || reason.includes('重登');
             rows.push({
                 key: account.id,
                 provider: label,
                 name: maskAccount(name),
                 reason,
-                tone: urgent ? 'danger' : 'warn',
-                tip: `${label} · ${maskAccount(name)}：${reason}`
+                tone: 'danger',
+                tip: `${label} · ${maskAccount(name)}：${reason}${detail ? `（${detail}）` : ''}`
             });
         }
     }
-    // 重登 / 过期先修，受限其次（受限多了网关会自动跳过，不阻塞转发）
-    rows.sort((left, right) => {
-        const urgent = reason => (reason === '已过期' || reason.includes('重登') ? 0 : 1);
-        return urgent(left.reason) - urgent(right.reason);
-    });
+    // 要重登的排前面（还在转发里试），已过期其次
+    rows.sort((left, right) => (left.reason === '要重登' ? 0 : 1) - (right.reason === '要重登' ? 0 : 1));
     return {
         rows: rows.slice(0, 3),
         rest: Math.max(0, rows.length - 3),
@@ -242,10 +239,10 @@ const attention = computed(() => {
 const attentionTip = computed(() => {
     const data = attention.value;
     if (data.total === 0) {
-        return '所有启用中的号都能正常转发（没有要重登 / 已过期 / 余额不足的）。自己停用的号不算待办。';
+        return '没有要重登或已过期的号。余额不足、限流暂停由网关自动跳过或等待恢复，不算待办。';
     }
-    return `共 ${data.total} 个号需要处理：要重登 / 已过期优先，余额不足其次。`
-        + '\n自己停用的号不算待办；卡面最多列 3 条，其余看「账号与余额」页。';
+    return `共 ${data.total} 个号需要你处理（要重登 / 已过期），网关不会自动修好。`
+        + '\n余额不足、限流暂停由网关自动跳过或等待恢复，不在这里；卡面最多列 3 条，其余看「账号与余额」页。';
 });
 
 /** 实时块悬停：把四个读数的口径写清楚，并说明刷新节奏 */
@@ -774,10 +771,10 @@ const changeTitle = computed(() => state.value.recentChanges
                             </div>
                         </div>
                         <div class="hero-attn" :title="attentionTip">
-                            <div class="hero-attn-title">需要处理</div>
+                            <div class="hero-attn-title">待处理账号</div>
                             <div v-if="attention.rows.length > 0" class="hero-attn-list">
                                 <div v-for="row in attention.rows" :key="row.key" class="hero-attn-row" :class="`is-${row.tone}`" :title="row.tip">
-                                    <span class="hero-attn-name">{{ row.name }}</span>
+                                    <span class="hero-attn-who">{{ row.provider }} {{ row.name }}</span>
                                     <span class="hero-attn-reason">{{ row.reason }}</span>
                                 </div>
                                 <div v-if="attention.rest > 0" class="hero-attn-more">还有 {{ attention.rest }} 个</div>
