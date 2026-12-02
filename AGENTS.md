@@ -103,6 +103,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/proxy.js`：`/v1/models`、`/v1/chat/completions`、失败决策落地
 - `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）
 - `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
+- `server/src/poolMaintenance.js`：池自动维护纯逻辑（挑自动加模型的候选、清失效归类）
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
@@ -166,7 +167,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 
 1. **不写网关库**：`~/.agent2api/agent2api.db`（含 `-wal` / `-shm`）只读；不存任何账号凭证。
 2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
-3. **对网关只写四类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出 / **补挂成员的账号清单**——2026-12-01 架构师确认放宽，组级 strategy / sticky 等其他字段不动）、多余单号组清理（`group: null`）。
+3. **对网关只写这些类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出 / **补挂成员的账号清单**——2026-12-01 架构师确认放宽，组级 strategy / sticky 等其他字段不动）、多余单号组清理（`group: null`）、**模型启停**（`POST /api/models/state`）与**模型映射推理等级**（`POST /api/models/mappings`）——2026-12-02 架构师确认：前者只由「模型启停清理」任务禁用「已启用、不在池、规格缺一项或价格超上限」的模型，后者只由「模型映射等级」任务把启用中映射设成该模型登记的最高档。
    另加一类**签到调用**（只走网关 HTTP 接口，不写库）：补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
 5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。

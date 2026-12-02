@@ -2,7 +2,8 @@
  * 网关客户端：读接口 + 受限写。
  *
  * 读：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）。
- * 写：只有 putGroup 一个口子 —— 单号组建 / 改 / 删，以及池组成员名单的加 / 移出；
+ * 写：putGroup（单号组建 / 改 / 删、池组成员名单的加 / 移出）、
+ * setModelState（模型启停）、setMappingReasoning（模型映射的推理等级）。
  * 池组的其他字段由调用方原样带回，不做任何改动。
  * 红线：不写 agent2api.db、不保存任何账号凭证。
  */
@@ -209,11 +210,27 @@ export function createGatewayClient(config) {
             return {
                 models: Array.isArray(data.models) ? data.models : [],
                 mappings: Array.isArray(data.mappings) ? data.mappings : [],
+                /** 全局推理等级表（低 → 高排序；挑每模型最高档时按它的名次比） */
+                reasoningLevels: Array.isArray(data.reasoningLevels) ? data.reasoningLevels : [],
                 /** 计价展示口径：默认币种与汇率（模型单价原币种见各条 pricing.currency） */
                 pricingSettings: data.pricingSettings && typeof data.pricingSettings === 'object'
                     ? data.pricingSettings
                     : null
             };
+        },
+        /**
+         * 模型启停（POST /api/models/state）：启停粒度是「提供商 × 模型 id」。
+         * 只用于「模型启停清理」任务禁用知识库认不出的杂模型。
+         */
+        async setModelState({ provider, id, enabled }) {
+            return postJson('/api/models/state', { provider, id, enabled: enabled === true });
+        },
+        /**
+         * 改已有映射的推理等级（POST /api/models/mappings）：按 (alias, target, provider)
+         * 三元组命中同一条；只带 reasoning，不动映射开关。
+         */
+        async setMappingReasoning({ provider, alias, target, reasoning }) {
+            return postJson('/api/models/mappings', { provider, alias, target, reasoning });
         },
         /**
          * 拉路由组清单（GET /api/routing/groups）：

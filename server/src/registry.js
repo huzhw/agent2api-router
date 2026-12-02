@@ -2,6 +2,7 @@ import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
+import { pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 
 /**
@@ -2101,6 +2102,118 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         setTimeout(tick, 0);
     }
 
+    /**
+     * 池自动维护（定时任务）：清失效归类 + 自动加新模型。
+     *
+     * - 目录没同步完（providers 为空）本轮不动，返回失败原因让台账显示；
+     * - 加模型走 updatePoolModel（池成员 + 补单号组），每轮上限 sync.poolAutoMaxPerRun；
+     *   sync.poolAutoAdd=false 只清归类、不加模型；
+     * - 归类清理走 routingStore 全量保存（带 revision 乐观锁），撞上人工保存就放弃本轮，下轮重试。
+     */
+    async function autoMaintainPools() {
+        const providers = state.modelCatalog?.providers ?? [];
+        if (providers.length === 0) {
+            return '模型目录还没同步，本轮跳过';
+        }
+        // ① 失效归类清理：删掉指向已消失模型的映射（目录为空时 prune 原样返回）
+        const aliasPrune = pruneStaleAliases({ aliases: config.routing?.modelAliases ?? {}, providers });
+        if (aliasPrune.removed.length > 0 && routingStore) {
+            const before = { ...(config.routing?.modelAliases ?? {}) };
+            config.routing.modelAliases = aliasPrune.aliases;
+            try {
+                const revision = routingStore.info(true).revision;
+                const saved = await routingStore.save(config.routing, revision);
+                Object.assign(config.routing, saved.routing);
+                pushChange(`失效归类清理：${aliasPrune.removed.join('、')}`);
+                logLine('config', `失效归类清理 ${aliasPrune.removed.length} 条：${aliasPrune.removed.join('、')}`);
+            } catch (error) {
+                // 撞上人工保存 / 库暂时不可用：还原内存，下轮重试
+                config.routing.modelAliases = before;
+                logLine('config', `失效归类清理保存失败：${error.message}（下轮重试）`);
+            }
+        }
+        // ② 自动加新模型
+        if (config.sync?.poolAutoAdd === false) {
+            return;
+        }
+        const max = Math.max(0, Math.floor(Number(config.sync?.poolAutoMaxPerRun ?? 5) || 0));
+        if (max === 0) {
+            return;
+        }
+        const candidates = pickAutoAddCandidates({
+            providers,
+            pools: getPools(),
+            accounts: state.accounts,
+            max,
+            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10)
+        });
+        for (const item of candidates) {
+            try {
+                await updatePoolModel({ provider: item.provider, model: item.model, action: 'add' });
+                pushChange(`自动加模型：${item.provider}/${item.model}`);
+                logLine('groups', `自动加模型：${item.provider}/${item.model}`);
+            } catch (error) {
+                logLine('groups', `自动加模型失败 ${item.provider}/${item.model}：${error.message}`);
+            }
+        }
+    }
+
+    /**
+     * 模型映射推理等级（定时任务）：启用中的映射统一设成该模型登记的最高档。
+     * 模型没有登记 reasoningLevels 的不设置（不写自定义值）。
+     */
+    async function syncModelReasoning() {
+        if (config.sync?.modelReasoningAuto === false) {
+            return;
+        }
+        client.setKey(readGatewayKey(config));
+        const view = await client.modelManage();
+        const updates = pickReasoningUpdates({
+            models: view.models,
+            mappings: view.mappings,
+            levels: view.reasoningLevels
+        });
+        let changed = 0;
+        for (const item of updates) {
+            try {
+                await client.setMappingReasoning(item);
+                changed += 1;
+            } catch (error) {
+                logLine('models', `设置推理等级失败 ${item.provider}/${item.target}：${error.message}`);
+            }
+        }
+        if (changed > 0) {
+            pushChange(`模型映射等级：${changed} 条设为最高档`);
+            logLine('models', `模型映射等级：${changed} 条设为最高档`);
+        }
+    }
+
+    /**
+     * 模型启停清理（定时任务）：禁用网关里知识库认不出、又不在池里的杂模型。
+     * 池里的模型一律不动（禁用会让单号组悬空）。
+     */
+    async function syncModelPrune() {
+        if (config.sync?.modelPruneAuto === false) {
+            return;
+        }
+        client.setKey(readGatewayKey(config));
+        const view = await client.modelManage();
+        const junk = pickJunkModels({
+            models: view.models,
+            pools: getPools(),
+            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10)
+        });
+        for (const item of junk) {
+            try {
+                await client.setModelState({ provider: item.provider, id: item.id, enabled: false });
+                pushChange(`禁用杂模型：${item.provider}/${item.id}`);
+                logLine('models', `禁用杂模型：${item.provider}/${item.id}`);
+            } catch (error) {
+                logLine('models', `禁用杂模型失败 ${item.provider}/${item.id}：${error.message}`);
+            }
+        }
+    }
+
     async function start() {
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
         // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明]。
@@ -2125,6 +2238,18 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 '对账单号组与池组；通道对账页用',
                 'Agent2API 路由组接口',
                 '对账 Agent2API 里的单号组与池组名单：该建的建、该改的改、多了的标出来；通道对账页与模型池成员页直接展示'],
+            ['池自动维护', 'poolAutoIntervalSec', autoMaintainPools, true,
+                '自动加新模型、清失效归类',
+                'Agent2API 模型目录 + 路由组',
+                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全（输入/输出上限都有）、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」'],
+            ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
+                '启用中的映射设成各自最高推理等级',
+                'Agent2API 模型管理接口',
+                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最后一档（最高档）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。动作写「变更记录」'],
+            ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
+                '禁用网关里认不出的杂模型',
+                'Agent2API 模型管理接口',
+                '已启用、不在任何池、且「规格缺一项（输入/输出上限为 0 或 null）」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用；池里的模型一律不动。动作写「变更记录」'],
             ['渠道图标', 'iconsIntervalSec', syncIcons, false,
                 '渠道 logo 头像缓存；全站头像用它',
                 'Agent2API 账号索引接口',

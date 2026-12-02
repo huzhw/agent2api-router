@@ -101,6 +101,22 @@ export const DEFAULTS = {
         publicModelsIntervalSec: 300,
         /** 每渠道累计调用数（网关 requests 表聚合）：渠道排序用，30 分钟一轮 */
         callCountsIntervalSec: 1800,
+        /** 池自动维护周期（秒）：自动加新模型 + 清失效归类 */
+        poolAutoIntervalSec: 1800,
+        /** 池自动维护开关：false = 只清失效归类，不自动加模型 */
+        poolAutoAdd: true,
+        /** 每次自动维护最多加几个模型（防上游目录误标 enabled 一次灌爆池） */
+        poolAutoMaxPerRun: 5,
+        /** 模型价格上限（每百万 token，输入 / 输出任一超过即视为太贵，不加也不留） */
+        modelMaxPricePerM: 10,
+        /** 模型映射推理等级周期（秒）：启用中的映射设为各模型登记的最高档 */
+        modelReasoningIntervalSec: 1800,
+        /** 模型映射推理等级开关：false = 不自动设置 */
+        modelReasoningAuto: true,
+        /** 模型启停清理周期（秒）：禁用知识库认不出的已启用杂模型 */
+        modelPruneIntervalSec: 1800,
+        /** 模型启停清理开关：false = 不自动禁用 */
+        modelPruneAuto: true,
         requestTimeoutMs: 15000
     },
     routing: {
