@@ -663,7 +663,7 @@ body {
     margin-top: 1px;
 }
 
-/* 渠道卡片右上角余额读数：与「账号明细」分组带同一套口径，数值不换行 */
+/* 渠道卡片右上角余额读数：与「账号与余额」分组带同一套口径，数值不换行 */
 .channel-total {
     display: inline-flex;
     align-items: baseline;
