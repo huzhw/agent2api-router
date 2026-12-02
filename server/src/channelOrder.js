@@ -39,8 +39,8 @@ export function baseCapabilityScoreOf(provider, model, conf, aliases) {
             return byKey;
         }
     }
-    // 权威参考分 = AIHOT 编程分（榜单没收录才回退知识库 bench）
-    const aihot = aihotCodingOf(provider, model);
+    // 权威参考分 = AIHOT 编程分（归类后的家族名匹配；榜单没收录才回退知识库 bench）
+    const aihot = aihotCodingOf(provider, model, aliases);
     if (aihot !== null) {
         return aihot;
     }

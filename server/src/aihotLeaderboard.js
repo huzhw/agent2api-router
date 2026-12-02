@@ -48,14 +48,16 @@ function rebuildCodingIndex(rows) {
 }
 
 /**
- * 查某「渠道 × 模型」的 AIHOT 编程分：先按知识库版本名匹配，再按原始 id 匹配。
+ * 查某「渠道 × 模型」的 AIHOT 编程分：先按归类后的版本名匹配，再按原始 id 匹配。
+ * 归类映射（modelAliases）要一起传：架构师把某模型归到别的家族后，AIHOT 分跟着家族走，
+ * 不能页面按家族显示一个分、调度按原 id 回退知识库拿到另一个分。
  * 榜单没收录 / 还没同步时返回 null（调用方回退知识库 bench）。
  */
-export function aihotCodingOf(provider, model) {
+export function aihotCodingOf(provider, model, aliases = {}) {
     if (codingIndex.size === 0) {
         return null;
     }
-    const resolved = resolveModelGroup(provider, model);
+    const resolved = resolveModelGroup(provider, model, aliases);
     for (const candidate of [resolved?.meta?.version, model]) {
         const key = nameKeyOf(candidate);
         if (key && codingIndex.has(key)) {
