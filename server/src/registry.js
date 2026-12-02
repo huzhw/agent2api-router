@@ -2210,18 +2210,18 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             if (item.removeFromPool) {
                 try {
                     await updatePoolModel({ provider: item.provider, model: item.id, action: 'remove' });
-                    pushChange(`移出无规格模型：${item.provider}/${item.id}`);
-                    logLine('models', `移出无规格模型：${item.provider}/${item.id}`);
+                    pushChange(`移出不可用模型：${item.provider}/${item.id}（${item.reason}）`);
+                    logLine('models', `移出不可用模型：${item.provider}/${item.id}（${item.reason}）`);
                 } catch (error) {
-                    logLine('models', `移出无规格模型失败 ${item.provider}/${item.id}：${error.message}`);
+                    logLine('models', `移出不可用模型失败 ${item.provider}/${item.id}：${error.message}`);
                 }
             }
             try {
                 await client.setModelState({ provider: item.provider, id: item.id, enabled: false });
-                pushChange(`禁用杂模型：${item.provider}/${item.id}`);
-                logLine('models', `禁用杂模型：${item.provider}/${item.id}`);
+                pushChange(`禁用不可用模型：${item.provider}/${item.id}（${item.reason}）`);
+                logLine('models', `禁用不可用模型：${item.provider}/${item.id}（${item.reason}）`);
             } catch (error) {
-                logLine('models', `禁用杂模型失败 ${item.provider}/${item.id}：${error.message}`);
+                logLine('models', `禁用不可用模型失败 ${item.provider}/${item.id}：${error.message}`);
             }
         }
     }
@@ -2253,7 +2253,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             ['池自动维护', 'poolAutoIntervalSec', autoMaintainPools, true,
                 '自动加新模型、清失效归类',
                 'Agent2API 模型目录 + 路由组',
-                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全（输入/输出上限都有）、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」'],
+                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全且支持思考、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万；排除名单 sync.poolAutoExclude）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」'],
             ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
                 '启用中的映射设成各自最高推理等级',
                 'Agent2API 模型管理接口',
@@ -2261,7 +2261,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
                 '禁用网关里认不出的杂模型',
                 'Agent2API 模型管理接口',
-                '已启用、不在任何池、且「规格缺一项（输入/输出上限为 0 或 null）」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用；池里的模型一律不动。动作写「变更记录」'],
+                '已启用、且「规格缺一项 / 没有思考能力」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用：用不了的（缺规格 / 无思考）先移出池再禁，贵的只禁池外；保留名单（sync.modelPruneKeep）只挡「太贵」。动作写「变更记录」'],
             ['渠道图标', 'iconsIntervalSec', syncIcons, false,
                 '渠道 logo 头像缓存；全站头像用它',
                 'Agent2API 账号索引接口',

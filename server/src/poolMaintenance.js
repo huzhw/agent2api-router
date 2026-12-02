@@ -46,6 +46,15 @@ export function hasFullSpecs(maxInputTokens, maxOutputTokens) {
 }
 
 /**
+ * 模型能不能用：规格齐全 + 有思考能力。
+ * 没思考能力的模型（supportsReasoning=false）在 agent 场景里没有意义，不自动加、在池里也要摘掉。
+ */
+export function isUsableModel(model) {
+    return hasFullSpecs(model?.maxInputTokens, model?.maxOutputTokens)
+        && model?.supportsReasoning === true;
+}
+
+/**
  * 账号是否算「持久可用」（与加模型收号同一口径）：
  * 临时冷却（429 / 网关退避 / 余额受限）是会过去的状态，不算失效。
  */
@@ -161,8 +170,8 @@ export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [
             if (!modelId) {
                 continue;
             }
-            // 规格不全的模型选不了档，录进池也用不了：不自动加
-            if (!hasFullSpecs(model?.maxInputTokens, model?.maxOutputTokens)) {
+            // 规格不全 / 没思考能力的模型用不了：不自动加
+            if (!isUsableModel(model)) {
                 continue;
             }
             // 太贵的（输入 / 输出每百万超上限）不进池，用不起
@@ -257,17 +266,16 @@ export function pruneStaleAliases({ aliases = {}, providers = [] } = {}) {
 /**
  * 挑出网关里「乱七八糟」的已启用模型（要自动禁用的）：
  * 已启用，且命中任一条：
- *   - 规格缺一项（输入 / 输出上限为 0 或 null）：选不了档，录进池也用不了——
- *     在池里的先移出池再禁用（removeFromPool=true）；
- *   - 输入或输出每百万 token 超过上限：太贵，用不起——只禁池外的，池内不动。
- * `keep` 人工保留名单优先，命中的一律跳过。
+ *   - 规格缺一项（输入 / 输出上限为 0 或 null）或没有思考能力：用不了——
+ *     在池里的先移出池再禁用（removeFromPool=true）；保留名单只挡「太贵」误杀，挡不住这一条；
+ *   - 输入或输出每百万 token 超过上限：太贵，用不起——只禁池外的，池内不动，保留名单可豁免。
  *
  * @param {object} input
  * @param {Array} input.models 网关模型管理清单（modelManage().models）
  * @param {Array} input.pools  当前池组（getPools()）
  * @param {number} input.maxPricePerM 每百万 token 价格上限（0 = 不设上限）
- * @param {Array} input.keep   人工保留名单（sync.modelPruneKeep）
- * @returns {Array<{provider: string, id: string, removeFromPool: boolean}>}
+ * @param {Array} input.keep   人工保留名单（sync.modelPruneKeep）：只挡「太贵」，用不了的挡不住
+ * @returns {Array<{provider: string, id: string, removeFromPool: boolean, reason: string}>}
  */
 export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT_MAX_PRICE_PER_M, keep = [] } = {}) {
     const kept = parseModelMatcher(keep);
@@ -287,23 +295,30 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
         if (!provider || !id) {
             continue;
         }
-        if (matchesModelMatcher(kept, provider, id)) {
-            continue;
-        }
         const inPoolNow = inPool.has(`${provider}\u0000${id}`);
-        const missingSpec = !hasFullSpecs(
-            model?.capabilities?.maxInputTokens,
-            model?.capabilities?.maxOutputTokens
-        );
+        const specs = {
+            maxInputTokens: model?.capabilities?.maxInputTokens,
+            maxOutputTokens: model?.capabilities?.maxOutputTokens
+        };
+        const missingSpec = !hasFullSpecs(specs.maxInputTokens, specs.maxOutputTokens);
+        const noReasoning = model?.capabilities?.supportsReasoning !== true;
+        if (missingSpec || noReasoning) {
+            // 用不了：不分池内外，先移出池再禁用；保留名单不豁免
+            const reason = missingSpec
+                ? (noReasoning ? '缺规格且无思考能力' : '缺规格')
+                : '无思考能力';
+            junk.push({ provider, id, removeFromPool: inPoolNow, reason });
+            continue;
+        }
         const tooExpensive = isTooExpensive(model?.pricing?.base, maxPricePerM);
-        if (!missingSpec && !tooExpensive) {
+        if (!tooExpensive) {
             continue;
         }
-        // 贵的只禁池外（池内按「系统里的不能动」）；缺规格的不分池内外，先移出池再禁
-        if (tooExpensive && !missingSpec && inPoolNow) {
+        // 贵的只禁池外（池内按「系统里的不能动」），人工保留名单可豁免
+        if (inPoolNow || matchesModelMatcher(kept, provider, id)) {
             continue;
         }
-        junk.push({ provider, id, removeFromPool: missingSpec && inPoolNow });
+        junk.push({ provider, id, removeFromPool: false, reason: '价格超上限' });
     }
     return junk;
 }

@@ -119,8 +119,8 @@ export const DEFAULTS = {
         modelPruneIntervalSec: 1800,
         /** 模型启停清理开关：false = 不自动禁用 */
         modelPruneAuto: true,
-        /** 人工保留名单：命中的模型不自动禁用（写模型 id，任一渠道都算；或 provider|model 只保指定渠道） */
-        modelPruneKeep: ['glm-5-4', 'qwen4-max'],
+        /** 人工保留名单：只挡「价格超上限」误杀；缺规格 / 无思考能力的挡不住（写模型 id 或 provider|model） */
+        modelPruneKeep: ['qwen4-max'],
         requestTimeoutMs: 15000
     },
     routing: {
