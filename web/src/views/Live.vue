@@ -63,12 +63,11 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 只显示「有动静」的渠道：有活跃号 / 在干 / 换号锁 / 冷却；先后跟渠道顺位（累计调用口径）。 */
+/** 只显示「三列里有内容」的渠道：有在飞请求 / 换号锁 / 暂停号；先后跟渠道顺位（累计调用口径）。 */
 const busyChannels = computed(() => (
     (channels.value || [])
         .filter(channel => (
-            channel.activeAccountId || channel.inFlight > 0 || channel.switching
-            || channel.switchLocked || channel.channelCooling || (channel.cooldowns?.length > 0)
+            channel.inFlight > 0 || channel.switchLocked || (channel.cooldowns?.length > 0)
         ))
         .sort((left, right) => providerRank(left.provider) - providerRank(right.provider))
 ));
@@ -180,7 +179,7 @@ function coolingTitle(channel) {
                 <div class="stat-card">
                     <div class="stat-label">活跃渠道</div>
                     <div class="stat-value">{{ stats.channels }}</div>
-                    <div class="stat-hint">有正在使用的账号或请求</div>
+                    <div class="stat-hint">有在飞请求 / 换号锁 / 暂停号</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-label">进行中的请求</div>
@@ -200,7 +199,7 @@ function coolingTitle(channel) {
             </div>
 
             <div v-if="busyChannels.length === 0" class="empty acct-empty">
-                还没有请求进来。等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。
+                现在没有在飞的请求、换号锁或暂停中的号。等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。
             </div>
 
             <div v-else class="acct-scroll">
@@ -247,7 +246,7 @@ function coolingTitle(channel) {
                                     <div v-if="activeAccountShort(channel)" class="live-acct-sub">{{ activeAccountShort(channel) }}</div>
                                 </td>
                                 <td>
-                                    <span class="chip status" :class="channel.inFlight > 0 ? 'ok' : 'muted'">
+                                    <span v-if="channel.inFlight > 0" class="chip status ok">
                                         <i class="chip-dot"></i>{{ channel.inFlight }} 个
                                     </span>
                                 </td>
@@ -259,13 +258,11 @@ function coolingTitle(channel) {
                                     >
                                         <i class="chip-dot"></i>{{ lockCountdown(channel.switchLockUntil) }}
                                     </span>
-                                    <span v-else class="muted-text">—</span>
                                 </td>
                                 <td>
                                     <span v-if="coolingText(channel)" class="chip status danger" :title="coolingTitle(channel)">
                                         <i class="chip-dot"></i>{{ coolingText(channel) }}
                                     </span>
-                                    <span v-else class="muted-text">—</span>
                                 </td>
                             </tr>
                         </tbody>
