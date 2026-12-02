@@ -109,6 +109,8 @@ export const DEFAULTS = {
         poolAutoMaxPerRun: 5,
         /** 模型价格上限（每百万 token，输入 / 输出任一超过即视为太贵，不加也不留） */
         modelMaxPricePerM: 10,
+        /** 自动加入排除名单：命中不进池（写模型 id，任一渠道都算；或 provider|model 限定渠道） */
+        poolAutoExclude: ['hy4', 'hy4-flash'],
         /** 模型映射推理等级周期（秒）：启用中的映射设为各模型登记的最高档 */
         modelReasoningIntervalSec: 1800,
         /** 模型映射推理等级开关：false = 不自动设置 */
@@ -117,6 +119,8 @@ export const DEFAULTS = {
         modelPruneIntervalSec: 1800,
         /** 模型启停清理开关：false = 不自动禁用 */
         modelPruneAuto: true,
+        /** 人工保留名单：命中的模型不自动禁用（写模型 id，任一渠道都算；或 provider|model 只保指定渠道） */
+        modelPruneKeep: ['glm-5-4', 'qwen4-max'],
         requestTimeoutMs: 15000
     },
     routing: {

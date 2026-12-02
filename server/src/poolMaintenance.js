@@ -69,6 +69,51 @@ export function isAccountPersistent(account, now = Date.now()) {
 }
 
 /**
+ * 解析「模型名单」（自动加的排除名单 / 启停清理的保留名单共用）：
+ * 条目是归一化模型 id（任一渠道都算）或 `provider|model`（限定渠道）。
+ */
+function parseModelMatcher(entries = []) {
+    const any = new Set();
+    const byProvider = new Map();
+    for (const raw of entries ?? []) {
+        const text = String(raw ?? '').trim();
+        if (!text) {
+            continue;
+        }
+        const separator = text.indexOf('|');
+        if (separator > 0) {
+            const provider = text.slice(0, separator).trim().toLowerCase();
+            const model = normalizeModelId(text.slice(separator + 1));
+            if (!provider || !model) {
+                continue;
+            }
+            const set = byProvider.get(provider) ?? new Set();
+            set.add(model);
+            byProvider.set(provider, set);
+            continue;
+        }
+        const model = normalizeModelId(text);
+        if (model) {
+            any.add(model);
+        }
+    }
+    return { any, byProvider };
+}
+
+/** 这个模型是否命中名单（按归一化 id 比，可限定渠道）。 */
+function matchesModelMatcher(matcher, provider, id) {
+    const normalized = normalizeModelId(id);
+    if (!normalized) {
+        return false;
+    }
+    if (matcher.any.has(normalized)) {
+        return true;
+    }
+    const set = matcher.byProvider.get(String(provider ?? '').toLowerCase());
+    return Boolean(set && set.has(normalized));
+}
+
+/**
  * 挑本轮的自动加模型候选：目录里启用、非图片、渠道至少 1 个持久可用账号、
  * 不在任何池成员里；最多 max 个（目录顺序，先到先得）。
  *
@@ -78,9 +123,11 @@ export function isAccountPersistent(account, now = Date.now()) {
  * @param {Array} input.accounts  账号清单（state.accounts）
  * @param {number} input.max      本轮上限（0 = 不加）
  * @param {number} input.maxPricePerM 每百万 token 价格上限（0 = 不设上限）
+ * @param {Array} input.exclude   人工排除名单（sync.poolAutoExclude）
  * @param {number} input.now      当前时间（测试用）
  */
-export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [], max = 5, maxPricePerM = DEFAULT_MAX_PRICE_PER_M, now = Date.now() } = {}) {
+export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [], max = 5, maxPricePerM = DEFAULT_MAX_PRICE_PER_M, exclude = [], now = Date.now() } = {}) {
+    const excluded = parseModelMatcher(exclude);
     const inPool = new Set();
     for (const pool of pools ?? []) {
         for (const member of pool?.members ?? []) {
@@ -120,6 +167,10 @@ export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [
             }
             // 太贵的（输入 / 输出每百万超上限）不进池，用不起
             if (isTooExpensive(model?.pricing, maxPricePerM)) {
+                continue;
+            }
+            // 人工排除名单（如混元）：不进池
+            if (matchesModelMatcher(excluded, providerId, modelId)) {
                 continue;
             }
             if (inPool.has(`${providerId}\u0000${modelId}`)) {
@@ -205,18 +256,21 @@ export function pruneStaleAliases({ aliases = {}, providers = [] } = {}) {
 
 /**
  * 挑出网关里「乱七八糟」的已启用模型（要自动禁用的）：
- * 已启用、不在任何池里，且命中任一条：
- *   - 规格缺一项（输入 / 输出上限为 0 或 null）：选不了档，录进池也用不了；
- *   - 输入或输出每百万 token 超过上限：太贵，用不起。
- *
- * 池里的模型一律不动：池是选路白名单，禁用会让单号组悬空。
+ * 已启用，且命中任一条：
+ *   - 规格缺一项（输入 / 输出上限为 0 或 null）：选不了档，录进池也用不了——
+ *     在池里的先移出池再禁用（removeFromPool=true）；
+ *   - 输入或输出每百万 token 超过上限：太贵，用不起——只禁池外的，池内不动。
+ * `keep` 人工保留名单优先，命中的一律跳过。
  *
  * @param {object} input
  * @param {Array} input.models 网关模型管理清单（modelManage().models）
  * @param {Array} input.pools  当前池组（getPools()）
  * @param {number} input.maxPricePerM 每百万 token 价格上限（0 = 不设上限）
+ * @param {Array} input.keep   人工保留名单（sync.modelPruneKeep）
+ * @returns {Array<{provider: string, id: string, removeFromPool: boolean}>}
  */
-export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT_MAX_PRICE_PER_M } = {}) {
+export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT_MAX_PRICE_PER_M, keep = [] } = {}) {
+    const kept = parseModelMatcher(keep);
     const inPool = new Set();
     for (const pool of pools ?? []) {
         for (const member of pool?.members ?? []) {
@@ -233,9 +287,10 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
         if (!provider || !id) {
             continue;
         }
-        if (inPool.has(`${provider}\u0000${id}`)) {
+        if (matchesModelMatcher(kept, provider, id)) {
             continue;
         }
+        const inPoolNow = inPool.has(`${provider}\u0000${id}`);
         const missingSpec = !hasFullSpecs(
             model?.capabilities?.maxInputTokens,
             model?.capabilities?.maxOutputTokens
@@ -244,7 +299,11 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
         if (!missingSpec && !tooExpensive) {
             continue;
         }
-        junk.push({ provider, id });
+        // 贵的只禁池外（池内按「系统里的不能动」）；缺规格的不分池内外，先移出池再禁
+        if (tooExpensive && !missingSpec && inPoolNow) {
+            continue;
+        }
+        junk.push({ provider, id, removeFromPool: missingSpec && inPoolNow });
     }
     return junk;
 }

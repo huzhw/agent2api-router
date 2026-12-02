@@ -93,7 +93,20 @@ test('自动加模型：每轮上限生效，0 = 不加', () => {
     assert.equal(pickAutoAddCandidates({ providers, pools: [], accounts, max: 0, maxPricePerM: 10, now: NOW }).length, 0);
 });
 
-test('杂模型清理：启用、不在池、规格缺一项或价格超上限的才禁用', () => {
+test('自动加模型：人工排除名单里的不进池（混元）', () => {
+    const providers = [providerOf('a', [modelOf('hy4'), modelOf('hy4-flash'), modelOf('glm-5.4')])];
+    const picked = pickAutoAddCandidates({
+        providers,
+        pools: [],
+        accounts: [accountOf('a')],
+        max: 5,
+        maxPricePerM: 10,
+        exclude: ['hy4', 'hy4-flash']
+    });
+    assert.deepEqual(picked, [{ provider: 'a', model: 'glm-5.4' }]);
+});
+
+test('杂模型清理：缺规格的不分池内外先移出再禁，太贵的只禁池外', () => {
     const models = [
         // 规格全缺 → 禁
         { provider: 'kuku', id: 'gateway-glm-5.4', enabled: true, capabilities: { maxInputTokens: null, maxOutputTokens: null }, pricing: {} },
@@ -103,18 +116,37 @@ test('杂模型清理：启用、不在池、规格缺一项或价格超上限�
         { provider: 'lobsterai', id: 'glm-5.3', enabled: true, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 131072 }, pricing: { base: { input: 8, output: 28 } } },
         // 规格齐全、价格正常 → 留
         { provider: 'codar', id: 'hy4', enabled: true, capabilities: { maxInputTokens: 1048576, maxOutputTokens: 65536 }, pricing: { base: { input: 0.834, output: 2.501 } } },
-        // 已在池 → 不动（哪怕缺规格）
+        // 在池里但缺规格 → 先移出池再禁
         { provider: 'kuku', id: 'gateway-glm-5.3-flash', enabled: true, capabilities: { maxInputTokens: 0, maxOutputTokens: 0 }, pricing: {} },
+        // 在池里且贵 → 池内不动（系统里的不能动）
+        { provider: 'codar', id: 'kimi-k3.1-pro', enabled: true, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 300000 }, pricing: { base: { input: 13, output: 68 } } },
         // 已禁用 → 不重复处理
         { provider: 'kuku', id: 'qianfan-ernie', enabled: false, capabilities: { maxInputTokens: null, maxOutputTokens: null }, pricing: {} }
     ];
-    const pools = [{ id: 'p1', members: [{ provider: 'kuku', model: 'gateway-glm-5.3-flash' }] }];
+    const pools = [{ id: 'p1', members: [
+        { provider: 'kuku', model: 'gateway-glm-5.3-flash' },
+        { provider: 'codar', model: 'kimi-k3.1-pro' }
+    ] }];
     const junk = pickJunkModels({ models, pools, maxPricePerM: 10 });
     assert.deepEqual(junk, [
-        { provider: 'kuku', id: 'gateway-glm-5.4' },
-        { provider: 'cline-free', id: 'nemotron-3.5' },
-        { provider: 'lobsterai', id: 'glm-5.3' }
+        { provider: 'kuku', id: 'gateway-glm-5.4', removeFromPool: false },
+        { provider: 'cline-free', id: 'nemotron-3.5', removeFromPool: false },
+        { provider: 'lobsterai', id: 'glm-5.3', removeFromPool: false },
+        { provider: 'kuku', id: 'gateway-glm-5.3-flash', removeFromPool: true }
     ]);
+});
+
+test('杂模型清理：人工保留名单里的不自动禁用（按归一化 id，可限定渠道）', () => {
+    const models = [
+        { provider: 'kuku', id: 'gateway-glm-5.4', enabled: true, capabilities: { maxInputTokens: null, maxOutputTokens: null }, pricing: {} },
+        { provider: 'trae', id: 'glm-5.4', enabled: true, capabilities: { maxInputTokens: null, maxOutputTokens: null }, pricing: {} }
+    ];
+    // 只保 kuku 的 glm-5.4
+    const providerKeep = pickJunkModels({ models, pools: [], maxPricePerM: 10, keep: ['kuku|glm-5-4'] });
+    assert.deepEqual(providerKeep, [{ provider: 'trae', id: 'glm-5.4', removeFromPool: false }]);
+    // 不限定渠道：两条都保
+    const anyKeep = pickJunkModels({ models, pools: [], maxPricePerM: 10, keep: ['glm-5-4'] });
+    assert.deepEqual(anyKeep, []);
 });
 
 test('推理等级：启用中的映射设成该模型登记的最高档，没登记等级的不设置', () => {

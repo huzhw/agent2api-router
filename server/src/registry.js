@@ -2145,7 +2145,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             pools: getPools(),
             accounts: state.accounts,
             max,
-            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10)
+            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10),
+            exclude: Array.isArray(config.sync?.poolAutoExclude) ? config.sync.poolAutoExclude : []
         });
         for (const item of candidates) {
             try {
@@ -2201,9 +2202,20 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         const junk = pickJunkModels({
             models: view.models,
             pools: getPools(),
-            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10)
+            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10),
+            keep: Array.isArray(config.sync?.modelPruneKeep) ? config.sync.modelPruneKeep : []
         });
         for (const item of junk) {
+            // 缺规格的如果还在池里：先移出池（连带清单号组），再禁用
+            if (item.removeFromPool) {
+                try {
+                    await updatePoolModel({ provider: item.provider, model: item.id, action: 'remove' });
+                    pushChange(`移出无规格模型：${item.provider}/${item.id}`);
+                    logLine('models', `移出无规格模型：${item.provider}/${item.id}`);
+                } catch (error) {
+                    logLine('models', `移出无规格模型失败 ${item.provider}/${item.id}：${error.message}`);
+                }
+            }
             try {
                 await client.setModelState({ provider: item.provider, id: item.id, enabled: false });
                 pushChange(`禁用杂模型：${item.provider}/${item.id}`);
