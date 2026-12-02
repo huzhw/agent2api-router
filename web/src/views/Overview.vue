@@ -151,7 +151,7 @@ const statCards = computed(() => {
  * - 绝对值型：直接写合计数值（单位收进悬停）；
  * - 百分比型：N 个号的剩余比例加起来 ÷ N，写平均值；
  * - 没有读数：写「—」。
- * 口径与账号明细分组带共用（usageReadings.balanceAggregateView）。
+ * 口径与账号与余额分组带共用（usageReadings.balanceAggregateView）。
  */
 const channelCards = computed(() => state.value.channels.map(channel => {
     const balance = channel.balance;
@@ -202,7 +202,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
             <div v-if="capabilityWarnings.length > 0" class="plan-notice danger">
                 有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
-                带工具的请求会被网关直接跳过。去「模型清单列表」对应渠道里补上工具调用能力就能恢复。
+                带工具的请求会被网关直接跳过。去「模型清单明细」对应渠道里补上工具调用能力就能恢复。
             </div>
             <div v-if="rebindFailures.length > 0" class="plan-notice danger">
                 自动补挂失败（{{ rebindFailures.map(item => `${item.provider}/${item.model}：${item.error}`).join('；') }}），
@@ -306,16 +306,6 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                         </div>
                     </div>
                 </div>
-
-                <template v-if="state.recentChanges.length > 0">
-                    <div class="section-title">最近变化</div>
-                    <div class="change-list">
-                        <div v-for="(item, index) in state.recentChanges" :key="index" class="change-item">
-                            <span class="change-time">{{ fmtClock(item.ts) }}</span>
-                            <span>{{ item.text }}</span>
-                        </div>
-                    </div>
-                </template>
             </div>
         </section>
     </div>

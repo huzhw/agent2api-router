@@ -15,6 +15,7 @@ import PolicyTiers from './views/PolicyTiers.vue';
 import PolicyModels from './views/PolicyModels.vue';
 import ScoreReference from './views/ScoreReference.vue';
 import ModelAlias from './views/ModelAlias.vue';
+import AiLeaderboard from './views/AiLeaderboard.vue';
 import Ranking from './views/Ranking.vue';
 import RouteVerdicts from './views/RouteVerdicts.vue';
 import Rules from './views/Rules.vue';
@@ -23,7 +24,10 @@ import ChannelClients from './views/ChannelClients.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Tasks from './views/Tasks.vue';
+import TaskLogs from './views/TaskLogs.vue';
 import Makeup from './views/Makeup.vue';
+import MakeupLogs from './views/MakeupLogs.vue';
+import Changes from './views/Changes.vue';
 import Settings from './views/Settings.vue';
 import { fetchConfig, fetchState } from './api.js';
 import { fmtClock } from './format.js';
@@ -44,44 +48,47 @@ const themeOverrides = {
 };
 
 /**
- * 菜单四组照 Agent2API 网关的口径按业务域分：概览（状态与台账）、模型（清单 · 配置中心 · 调度）、
- * 诊断（排障与流水）、系统（只挂「设置」入口）。
+ * 菜单四组照业务域分：模型总览（台账与模型配置）、运行监控（实时状态与锁）、
+ * 系统维护（补签 · 自动同步 · 设置）、运行日志（请求 / 换号 / 同步 / 补签 / 变更）。
  * 模型组只挂一个「模型配置中心」入口：点进去后由页面内二级导航（MODEL_STD_TABS）在
- * 能力档位 / 能力补录 / 模型归类 / 权威参考分 / 权重来源 / 模型网关通道之间切换，形态与「设置」页一致。
+ * 能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 权重来源 / AIHOT模型排行榜 / 模型网关通道之间切换，形态与「设置」页一致。
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
  * 页面 id 保持稳定（地址栏 hash 深链靠它）。hint = 悬停一句话说明。
  */
 const NAV_GROUPS = [
     {
-        title: '概览',
+        title: '模型总览',
         items: [
             { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 关键数字 · 最近变化' },
-            { id: 'accounts', label: '账号明细', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
-            { id: 'makeup', label: '每日补签', icon: 'calendar', hint: '网关批量补签已关；这里到点逐号补，同渠道强制错峰防风控' }
+            { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
+            { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
+            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 排行榜补录 · 权重来源 · AIHOT模型排行榜 · 模型网关通道' },
+            { id: 'ranking', label: '调度排名', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
         ]
     },
     {
-        title: '模型',
-        items: [
-            { id: 'models', label: '模型清单列表', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
-            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 权威参考分 · 权重来源 · 模型网关通道' },
-            { id: 'ranking', label: '调度算法列表', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
-        ]
-    },
-    {
-        title: '诊断',
+        title: '运行监控',
         items: [
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
-            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
-            { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
-            { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
-            { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' }
+            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' }
         ]
     },
     {
-        title: '系统',
+        title: '系统维护',
         items: [
+            { id: 'makeup', label: '每日补签', icon: 'calendar', hint: '网关批量补签已关；这里到点逐号补，同渠道强制错峰防风控' },
+            { id: 'tasks', label: '自动同步', icon: 'clock', hint: '后台各同步任务跑没跑、跑到哪一步' },
             { id: 'settings', label: '设置', icon: 'settings', hint: '运行参数 · 规格档位 · 规则 · 模型清单 · 服务设置' }
+        ]
+    },
+    {
+        title: '运行日志',
+        items: [
+            { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
+            { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
+            { id: 'tasklogs', label: '同步日志', icon: 'list', hint: '任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
+            { id: 'makeuplogs', label: '每日补签日志', icon: 'list', hint: '今天一轮补签的逐号明细：计划时刻 / 状态 / 已试' },
+            { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' }
         ]
     }
 ];
@@ -111,8 +118,9 @@ const MODEL_STD_TABS = [
     { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档' },
     { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文人工值' },
     { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族' },
-    { id: 'score', label: '权威参考分', icon: 'policy', group: 'setting', hint: '设置项：权威参考分 + 自定义分' },
+    { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对' },
+    { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜，每天 12:00 同步' },
     { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' }
 ];
 
@@ -139,6 +147,7 @@ const VIEWS = {
     mapping: PolicyModels,
     score: ScoreReference,
     alias: ModelAlias,
+    leaderboard: AiLeaderboard,
     ranking: Ranking,
     verdicts: RouteVerdicts,
     rules: Rules,
@@ -147,7 +156,10 @@ const VIEWS = {
     groups: Groups,
     pools: Pools,
     tasks: Tasks,
+    tasklogs: TaskLogs,
     makeup: Makeup,
+    makeuplogs: MakeupLogs,
+    changes: Changes,
     settings: Settings
 };
 
@@ -158,27 +170,31 @@ const VIEW_META = {
     vision: { title: '能力补录', subtitle: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
-    accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
-    models: { title: '模型清单列表', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
+    accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
+    models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    score: { title: '权威参考分', subtitle: '权威参考分 + 自定义分 · 模型评分 = 自定义 ?? 权威参考 · 调度器按模型评分挑模型' },
+    score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型' },
     alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效' },
-    ranking: { title: '调度算法列表', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
+    ranking: { title: '调度排名', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
+    leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 · 每天 12:00 同步 · 只读参考' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
-    tasks: { title: '定时任务', subtitle: '后台各同步任务的运行情况 · 失败写数据库留底' },
+    tasks: { title: '自动同步', subtitle: '后台各同步任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
+    tasklogs: { title: '同步日志', subtitle: '任务失败记录 · 落库跨重启可查 · 新的在前' },
     makeup: { title: '每日补签', subtitle: '到点逐号补今天没签上的账号 · 同渠道强制错峰防风控' },
+    makeuplogs: { title: '每日补签日志', subtitle: '今天一轮补签的逐号明细 · 计划时刻 / 状态 / 已试次数' },
+    changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
 };
 
 /**
- * 旧页面 id 的深链兼容：拆分前的「智能评分」#capability 自动落到「权威参考分」。
+ * 旧页面 id 的深链兼容：拆分前的「智能评分」#capability 自动落到「排行榜补录」。
  * 命中后 activeView 变成新 id，watch 会把地址栏 hash 一并改写。
  */
 const LEGACY_VIEW_IDS = { capability: 'score' };

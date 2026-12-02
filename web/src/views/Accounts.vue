@@ -9,7 +9,7 @@ import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
 
 /**
- * 账号明细页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
+ * 账号与余额页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
  *
  * 本页是只读快照：
  * - 启停开关、代理下拉、添加账号、查询余额、设置等写入口一律不出现；

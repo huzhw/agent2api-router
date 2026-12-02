@@ -83,7 +83,7 @@ export function fmtDateTime(ts) {
 
 /**
  * 时间戳 → 2026-12-01 09:18:03（完整年月日时分秒），空值显示 —。
- * 悬停提示 / 详情弹窗用；账号明细页原本自己抄了一份，现统一走这里。
+ * 悬停提示 / 详情弹窗用；账号与余额页原本自己抄了一份，现统一走这里。
  */
 export function fmtFullTime(ts) {
     const time = toMillis(ts);

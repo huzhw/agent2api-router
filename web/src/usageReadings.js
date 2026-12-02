@@ -401,15 +401,15 @@ export function usageDetailLines(usage) {
 }
 
 /**
- * 渠道 / 分组余额合计 → 一行展示串（账号明细分组带、总览渠道卡片共用）。
+ * 渠道 / 分组余额合计 → 一行展示串（账号与余额分组带、总览渠道卡片共用）。
  * 数据来自后端 aggregateBalance：绝对值按同类单位求和，比例型取组内最紧一条。
  * - 绝对值：label + 数值 + 单位；
- * - 比例型：固定「最紧额度」+ 百分比（账号明细分组带用；总览卡片改用
+ * - 比例型：固定「最紧额度」+ 百分比（账号与余额分组带用；总览卡片改用
  *   后端 percentAvg 的平均百分比）；
  * - 组内有「不限」账号：值写 ∞；
  * - 完全没有读数：值写 —（灰），不拿 0 冒充。
  *
- * `options.additiveLabel` 由调用方定口径名：账号明细分组带用「可用合计」，
+ * `options.additiveLabel` 由调用方定口径名：账号与余额分组带用「可用合计」，
  * 卡片类展示可以只取数值与单位、忽略 label。
  */
 export function balanceAggregateView(balance, options = {}) {

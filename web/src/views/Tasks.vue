@@ -1,31 +1,42 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchState, fetchTaskFails } from '../api.js';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { fetchState } from '../api.js';
 import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
+import SimplePager from '../components/SimplePager.vue';
 
 /**
- * 定时任务页（只读）：后台各同步任务跑得怎么样、最近失败记录。
- * 运行台账在后端内存里（重启后从第一轮重新记）；
- * 失败历史写 MySQL 的 router_task_fail 表，跨重启可查。
+ * 自动同步页（只读）：后台各同步任务跑得怎么样。
+ * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「同步日志」页。
  */
 const REFRESH_MS = 30000;
+const PAGE_SIZE = 10;
 
 const tasks = ref([]);
-const fails = ref([]);
+const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 let timer = null;
 
+/** 当前页的任务行。 */
+const pagedTasks = computed(() => tasks.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
+
+/** 页码夹回有效范围：任务清单变短时停到最后一页。 */
+function clampPage() {
+    const maxPage = Math.max(1, Math.ceil(tasks.value.length / PAGE_SIZE));
+    if (page.value > maxPage) {
+        page.value = maxPage;
+    }
+}
+
 async function pull() {
     loading.value = true;
     error.value = '';
     try {
-        // fetchTaskFails 内部吞错返回空表，失败历史拿不到也不挡任务台账
-        const [statePayload, failRows] = await Promise.all([fetchState(), fetchTaskFails()]);
+        const statePayload = await fetchState();
         tasks.value = Array.isArray(statePayload.tasks) ? statePayload.tasks : [];
-        fails.value = failRows;
         updatedAt.value = Date.now();
+        clampPage();
     } catch (e) {
         error.value = e.message || String(e);
     } finally {
@@ -70,7 +81,7 @@ function fmtInterval(sec) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    每个任务按各自的间隔自动跑；失败写数据库 router_task_fail 表留底，同一错误连着失败只记一条
+                    每个任务按各自的间隔自动跑；失败记录去「同步日志」页看
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -117,7 +128,7 @@ function fmtInterval(sec) {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="task in tasks" :key="task.label">
+                        <tr v-for="task in pagedTasks" :key="task.label">
                             <td>{{ task.label }}</td>
                             <td class="task-desc" :title="task.descDetail || task.desc">{{ task.descDetail || task.desc || '—' }}</td>
                             <td class="task-source" :title="task.source">{{ task.source || '—' }}</td>
@@ -136,52 +147,12 @@ function fmtInterval(sec) {
                         </tr>
                     </tbody>
                 </table>
-            </section>
-
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">败</div>
-                        <div>
-                            <div class="channel-name">最近失败</div>
-                            <div class="channel-id">数据库留底，跨重启可查；新的在前</div>
-                        </div>
-                    </div>
-                    <div class="channel-counts">
-                        <span class="chip status" :class="fails.length > 0 ? 'warn' : 'ok'">
-                            <i class="chip-dot"></i>{{ fails.length }} 条
-                        </span>
-                    </div>
-                </div>
-                <table class="plan-table settings-task-table">
-                    <colgroup>
-                        <col class="t-time" />
-                        <col class="t-task" />
-                        <col class="t-reason" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>时刻</th>
-                            <th>任务</th>
-                            <th>失败原话</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="(fail, index) in fails" :key="index">
-                            <td>{{ fail.at || '—' }}</td>
-                            <td>{{ fail.task || '—' }}</td>
-                            <td class="task-detail" :title="fail.message">{{ fail.message || '—' }}</td>
-                        </tr>
-                        <tr v-if="fails.length === 0">
-                            <td colspan="3" class="muted-text">还没有失败记录</td>
-                        </tr>
-                    </tbody>
-                </table>
+                <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="tasks.length" unit="个任务" />
             </section>
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 30 秒自动刷新</span>
-                <span class="footer-note">失败原话在数据库 router_task_fail 表</span>
+                <span class="footer-note">失败原话去「同步日志」页看</span>
             </div>
         </section>
     </div>

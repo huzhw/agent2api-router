@@ -1,7 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
-import ProviderLogo from '../components/ProviderLogo.vue';
 import { fetchMakeupStatus, runMakeupNow, saveMakeupConfig } from '../api.js';
 import { fmtClock, fmtFullTime, fmtSecondsHuman } from '../format.js';
 
@@ -124,20 +123,6 @@ const today = computed(() => status.value?.today ?? null);
 const counts = computed(() => today.value?.counts ?? { total: 0, done: 0, failed: 0, waiting: 0, pending: 0 });
 const running = computed(() => status.value?.running === true);
 
-/** 明细行状态的人话与配色。 */
-function rowMeta(item) {
-    if (item.status === 'done') {
-        return { cls: 'ok', text: item.message ? `已签 · ${item.message}` : '已签' };
-    }
-    if (item.status === 'failed') {
-        return { cls: 'danger', text: `失败 · ${item.message || '未领取'}` };
-    }
-    if (item.status === 'running') {
-        return { cls: 'info', text: '正在签' };
-    }
-    return { cls: 'muted', text: `等待 ${fmtClock(item.at)}` };
-}
-
 onMounted(() => {
     pull();
     timer = setInterval(() => pull(), REFRESH_MS);
@@ -259,35 +244,8 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
                 <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
-                <table v-if="today && today.items.length > 0" class="plan-table">
-                    <thead>
-                        <tr>
-                            <th>渠道</th>
-                            <th>账号</th>
-                            <th>计划时刻</th>
-                            <th>状态</th>
-                            <th>已试</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="item in today.items" :key="item.id">
-                            <td>
-                                <span class="makeup-provider">
-                                    <ProviderLogo :provider="item.provider" :label="item.provider" :size="18" />
-                                    <span>{{ item.provider }}</span>
-                                </span>
-                            </td>
-                            <td>{{ item.name || item.id }}</td>
-                            <td>{{ fmtFullTime(item.at) }}</td>
-                            <td>
-                                <span class="chip status" :class="rowMeta(item).cls"><i class="chip-dot"></i>{{ rowMeta(item).text }}</span>
-                            </td>
-                            <td>{{ item.attempts }} 次</td>
-                        </tr>
-                    </tbody>
-                </table>
-                <div v-else class="muted-text makeup-empty">
-                    今天没有待补名单（都签上了，或还没到开始时刻）
+                <div class="muted-text makeup-empty">
+                    逐号明细（每号计划时刻 / 状态 / 已试）去「每日补签日志」页看
                 </div>
             </section>
         </section>

@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import SimplePager from '../components/SimplePager.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRequests } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact } from '../format.js';
@@ -15,10 +16,12 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
  * 时间 / 耗时 / token 三类数字统一走 format.js：表格用紧凑写法，悬停给精确值。
  */
 const REFRESH_MS = 5000;
+const PAGE_SIZE = 50;
 
 const requests = ref([]);
 const keyword = ref('');
 const filter = ref('all');
+const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
 let timer = null;
@@ -26,9 +29,11 @@ let timer = null;
 async function pull() {
     loading.value = true;
     try {
-        const flow = await fetchRequests(100);
+        // 内存环形最多留 200 条：一次取全量，本地分页
+        const flow = await fetchRequests(200);
         requests.value = Array.isArray(flow.requests) ? flow.requests : [];
         updatedAt.value = Date.now();
+        clampPage();
     } catch {
         // 失败保留上次数据
     } finally {
@@ -75,6 +80,22 @@ const filteredRequests = computed(() => {
         const text = `${request.provider} ${providerLabel(request.provider)} ${request.poolModel} ${request.upstreamModel} ${request.error || ''}`.toLowerCase();
         return text.includes(kw);
     });
+});
+
+/** 当前页的请求行（统计仍按筛选后的全量算）。 */
+const pagedRequests = computed(() => filteredRequests.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
+
+/** 页码夹回有效范围：新请求进来/筛选变化时不会停在空页。 */
+function clampPage() {
+    const maxPage = Math.max(1, Math.ceil(filteredRequests.value.length / PAGE_SIZE));
+    if (page.value > maxPage) {
+        page.value = maxPage;
+    }
+}
+
+// 搜索或结果筛选一变，回到第一页
+watch([keyword, filter], () => {
+    page.value = 1;
 });
 
 /** 顶部读数：本次显示的条数、成功率、平均耗时、token 合计。 */
@@ -128,7 +149,7 @@ onBeforeUnmount(() => {
                         <button class="seg-btn" :class="{ active: filter === 'fail' }" @click="filter = 'fail'">失败</button>
                     </div>
                 </div>
-                <span class="muted-text acct-toolbar-note">只显示最近 100 条，完整记录保留 7 天</span>
+                <span class="muted-text acct-toolbar-note">只显示最近 200 条，完整记录保留 7 天</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
@@ -192,7 +213,7 @@ onBeforeUnmount(() => {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="(request, index) in filteredRequests" :key="request.ts + '-' + index">
+                            <tr v-for="(request, index) in pagedRequests" :key="request.ts + '-' + index">
                                 <td class="num" :title="fmtFullTime(request.ts)">{{ fmtDateTime(request.ts) }}</td>
                                 <td>
                                     <div class="plan-ch">
@@ -220,6 +241,7 @@ onBeforeUnmount(() => {
                             </tr>
                         </tbody>
                     </table>
+                    <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filteredRequests.length" unit="条" />
                 </section>
             </div>
 
