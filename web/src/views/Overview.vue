@@ -47,7 +47,7 @@ async function load(force = false) {
         // 状态、今日读数、签到进度、补签状态各拉各的：一个失败不拖垮另一个
         const [stateResult, briefResult, centerResult, makeupResult] = await Promise.allSettled([
             fetchState(),
-            fetchOverviewBrief(),
+            fetchOverviewBrief(force),
             fetchCheckinCenter(force),
             fetchMakeupStatus()
         ]);

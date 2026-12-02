@@ -44,7 +44,7 @@ npm run build   # 产物进 web/dist，由后端托管
   第二排 = Top 提供商 / Top 账号 / 模型用量三张榜单（各前 5 名，卡头带合计或前 5 覆盖占比），
   整页按一屏设计（`main-fit` 锁视口高度，渠道区行高等分填满剩余高度；窄屏 + 矮屏 ≤1460×820 时退回自然滚动，避免内容被裁）。
   今日领取读网关 `checkin_records`（网关签到 + 路由补签，按号去重；回执带额度才按渠道原单位显示），今日消耗读网关
-  `requests`；三张报表卡读网关 `request_daily`（全部有账以来，按 token 排名与占比，模型按家族归并）；
+  `requests`（总览读数接口 Router 侧 30 秒缓存，手动「刷新」强制取新）；三张报表卡读网关 `request_daily`（全部有账以来，按 token 排名与占比，模型按家族归并）；
   渠道卡名下标「今日 N 次」（网关 `requests` 今日按渠道计数，与消耗小账同源），右下角标「已签 x/y」
   （网关 `/api/checkin-center` 的 doneCount / totalCount，Router 侧 60 秒缓存；没有签到链路的渠道标「无签到」）；
   消耗小账的累计走日报管家只读接口 `GET /api/agent2api/usage-ledger`（60 秒缓存，面板不可用时回 10 分钟内旧读数或「—」，不写面板库）。

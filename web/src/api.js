@@ -64,10 +64,16 @@ export async function fetchState() {
 
 /**
  * 总览页今日读数：今日签到领取（网关库只读）+ 今日消耗（按渠道）+ 面板消耗小账。
- * 后端对面板读数有 60 秒缓存，页面按自己的刷新节奏调即可。
+ * 后端对整份读数有 30 秒缓存，页面按自己的刷新节奏调即可；手动刷新传 true 强制取新。
+ *
+ * @param {boolean} force 是否跳过后端缓存（手动刷新时用）
  */
-export async function fetchOverviewBrief() {
-    return requestJson('/api/router/overview-brief');
+export async function fetchOverviewBrief(force = false) {
+    let url = '/api/router/overview-brief';
+    if (force) {
+        url += '?force=1';
+    }
+    return requestJson(url);
 }
 
 /**

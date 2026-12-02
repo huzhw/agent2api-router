@@ -261,20 +261,40 @@ app.get('/api/router/state', async () => ({
  * - usage：网关 requests 今天按渠道聚合（与面板同一判据：在途 / 测试行不算）；
  * - ledger：日报管家「消耗小账」只读代理（60 秒缓存；面板不在线回旧读数或 null）。
  * 汇率优先用面板返回的（保证渠道合计与消耗小账卡的今日数对得上），面板不可用退网关缓存，再退 7.1。
+ * 本接口每次要查网关库三处（今日签到 / 今日请求 / 历史日报），页面 30 秒轮询不重复查：
+ * 结果缓存 30 秒，手动「刷新」带 force=1 跳过；并发请求共用同一次查询，避免多人同时开页叠加查库。
  */
-app.get('/api/router/overview-brief', async () => {
-    const ledger = await ledgerProxy.get();
-    const panelRate = ledger.ok ? Number(ledger.data?.rate) : NaN;
-    const rate = Number.isFinite(panelRate) && panelRate > 0
-        ? panelRate
-        : (overviewBrief.gatewayRate() ?? 7.1);
-    const brief = overviewBrief.snapshot(rate);
-    return {
-        ...brief,
-        usage: brief.usage ? { ...brief.usage, rate } : null,
-        ledger
-    };
-});
+const OVERVIEW_BRIEF_TTL_MS = 30000;
+let overviewBriefCache = { at: 0, data: null };
+let overviewBriefPending = null;
+
+async function readOverviewBrief(force = false) {
+    if (!force && overviewBriefCache.at > 0 && Date.now() - overviewBriefCache.at < OVERVIEW_BRIEF_TTL_MS) {
+        return overviewBriefCache.data;
+    }
+    if (!overviewBriefPending) {
+        overviewBriefPending = (async () => {
+            const ledger = await ledgerProxy.get();
+            const panelRate = ledger.ok ? Number(ledger.data?.rate) : NaN;
+            const rate = Number.isFinite(panelRate) && panelRate > 0
+                ? panelRate
+                : (overviewBrief.gatewayRate() ?? 7.1);
+            const brief = overviewBrief.snapshot(rate);
+            return {
+                ...brief,
+                usage: brief.usage ? { ...brief.usage, rate } : null,
+                ledger
+            };
+        })().finally(() => {
+            overviewBriefPending = null;
+        });
+    }
+    const data = await overviewBriefPending;
+    overviewBriefCache = { at: Date.now(), data };
+    return data;
+}
+
+app.get('/api/router/overview-brief', async request => readOverviewBrief(request.query?.force === '1'));
 
 /**
  * 提供商图标（base64 data URL，约 700KB）：低频拉取、单独下发，
