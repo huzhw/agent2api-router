@@ -3,14 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
+import ReportListCard from '../components/ReportListCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
-import { fmtAmount, fmtClock } from '../format.js';
+import { fmtAmount, fmtClock, fmtInt } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 
 /**
- * 总览页（一屏版）：健康度 + 今日领取 + 消耗小账并排，四张关键数一行，渠道卡铺满剩余高度。
+ * 总览页（一屏版）：健康度 / 今日领取 / 消耗小账 / Top 提供商并排，
+ * 第二排四张关键数 + Top 账号 + 模型用量，渠道卡铺满剩余高度。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
  */
@@ -265,6 +267,119 @@ const channelCards = computed(() => state.value.channels.map(channel => {
     };
 }));
 
+/** 报表卡：网关 request_daily 的累计（提供商 / 账号 / 模型，照客户端「报表」页口径） */
+const report = computed(() => brief.value?.report ?? null);
+
+/** 账期副题：全部有账以来 + 起始日 + 有账天数 */
+const reportSub = computed(() => {
+    const data = report.value;
+    if (!data || !data.since) {
+        return '全部有账以来';
+    }
+    return `全部 · ${data.since.slice(5)} 起 · ${data.days} 天`;
+});
+
+/** 元 → 两位小数；没读到写「—」 */
+function fmtCny(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toFixed(2) : '—';
+}
+
+/** 占比条宽度：以卡面第一名为满格，其余线性折算 */
+function shareBar(share, max) {
+    const value = Number(share) || 0;
+    const base = Number(max) || 0;
+    if (base <= 0 || value <= 0) {
+        return '0%';
+    }
+    return `${((value / base) * 100).toFixed(2)}%`;
+}
+
+/** Top 提供商：前 3 行，名称用渠道显示名，meta 是调用次数 */
+const providerRows = computed(() => {
+    const list = report.value?.providers ?? [];
+    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
+    return list.slice(0, 3).map(item => {
+        const label = providerLabels.value.get(item.provider) || item.provider;
+        return {
+            key: item.provider,
+            label,
+            meta: `${fmtInt(item.requests)} 次`,
+            value: `${fmtAmount(item.tokens)} tok`,
+            pct: `${item.share}%`,
+            bar: shareBar(item.share, max),
+            tip: `${label}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
+        };
+    });
+});
+
+/** Top 账号：前 3 行，副题是所属渠道 */
+const accountRows = computed(() => {
+    const list = report.value?.accounts ?? [];
+    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
+    return list.slice(0, 3).map(item => {
+        // 老账行可能没带 provider，这时只显示账号名，不硬编渠道
+        const provider = item.provider
+            ? (providerLabels.value.get(item.provider) || item.provider)
+            : '';
+        const label = item.accountName || '未命名账号';
+        return {
+            key: item.accountId,
+            label,
+            meta: provider,
+            value: `${fmtAmount(item.tokens)} tok`,
+            pct: `${item.share}%`,
+            bar: shareBar(item.share, max),
+            tip: `${label}${provider ? `（${provider}）` : ''}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
+        };
+    });
+});
+
+/** 模型用量：前 3 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
+const modelRows = computed(() => {
+    const list = report.value?.models ?? [];
+    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
+    return list.slice(0, 3).map(item => ({
+        key: item.model,
+        label: item.model,
+        value: `${fmtAmount(item.tokens)} tok`,
+        pct: `${item.share}%`,
+        bar: shareBar(item.share, max),
+        tip: `${item.model}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
+            + (Array.isArray(item.aliases) && item.aliases.length ? `\n并入上游名：${item.aliases.join('、')}` : '')
+    }));
+});
+
+/** 报表整卡悬停：总量 + 前 5 名逐条（卡面只亮前 3） */
+function reportTipOf(kind) {
+    const data = report.value;
+    if (!data) {
+        return '报表没读到（网关 request_daily 不可用），显示「—」不是 0。';
+    }
+    const lines = (data[kind] ?? []).map((item, index) => {
+        let name = '';
+        if (kind === 'providers') {
+            name = providerLabels.value.get(item.provider) || item.provider;
+        } else if (kind === 'accounts') {
+            const provider = item.provider
+                ? (providerLabels.value.get(item.provider) || item.provider)
+                : '';
+            name = provider
+                ? `${item.accountName || '未命名账号'}（${provider}）`
+                : (item.accountName || '未命名账号');
+        } else {
+            name = item.model;
+        }
+        return `${index + 1}. ${name} · ${fmtInt(item.tokens)} tok · ≈¥${fmtCny(item.costCny)}（${item.share}%）`;
+    });
+    return `全部有账以来（${data.since} 起 · ${data.days} 天）：token ${fmtInt(data.totalTokens)} · 调用 ${fmtInt(data.totalRequests)} 次 · ≈¥${fmtCny(data.totalCostCny)}\n`
+        + lines.join('\n');
+}
+
+const providerTip = computed(() => reportTipOf('providers'));
+const accountTip = computed(() => reportTipOf('accounts'));
+const modelUsageTip = computed(() => reportTipOf('models'));
+
 /** 最近变化：一行横条最多挂 3 条，完整清单在悬停里 */
 const changePreview = computed(() => state.value.recentChanges.slice(0, 3));
 const changeTitle = computed(() => state.value.recentChanges
@@ -329,6 +444,7 @@ const changeTitle = computed(() => state.value.recentChanges
                         <div class="hero-info">
                             <div class="hero-title">账号健康度</div>
                             <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
+                            <div class="hero-sub">共 {{ summary.accounts }} 号 · 启用 {{ summary.enabledState }} · 禁用 {{ summary.disabledState }}</div>
                             <div class="hero-legend">
                                 <span class="legend-item"><i class="legend-dot ok"></i>可用 {{ summary.ok }}</span>
                                 <span class="legend-item"><i class="legend-dot warn"></i>受限 {{ summary.limited }}</span>
@@ -378,9 +494,17 @@ const changeTitle = computed(() => state.value.recentChanges
                         :stale="brief?.ledger?.stale === true"
                         :error="brief?.ledger?.ok === false ? brief.ledger.error : ''"
                     />
+
+                    <ReportListCard
+                        title="Top 提供商"
+                        :sub="reportSub"
+                        :rows="providerRows"
+                        :tip="providerTip"
+                        empty-text="报表没读到"
+                    />
                 </div>
 
-                <div class="stat-grid overview-stats">
+                <div class="overview-stats">
                     <div v-for="card in statCards" :key="card.key" class="stat-card">
                         <div class="stat-top">
                             <span class="stat-icon" :class="`tone-${card.tone}`">
@@ -391,6 +515,22 @@ const changeTitle = computed(() => state.value.recentChanges
                         <div class="stat-value">{{ card.value }}</div>
                         <div class="stat-hint">{{ card.hint }}</div>
                     </div>
+
+                    <ReportListCard
+                        title="Top 账号"
+                        :sub="reportSub"
+                        :rows="accountRows"
+                        :tip="accountTip"
+                        empty-text="报表没读到"
+                    />
+
+                    <ReportListCard
+                        title="模型用量"
+                        :sub="reportSub"
+                        :rows="modelRows"
+                        :tip="modelUsageTip"
+                        empty-text="报表没读到"
+                    />
                 </div>
 
                 <div class="section-title">渠道概览</div>

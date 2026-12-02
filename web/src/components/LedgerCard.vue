@@ -10,8 +10,8 @@ import { computed } from 'vue';
  * - stale        = 面板暂时不通，显示的是 10 分钟内的旧读数；
  * - error        = 面板失败原因，卡底一行说明，绝不把「没读到」画成 0。
  *
- * 版面压到一屏内用：今日消耗 / 今日调用 + 累计两行 + 模型分布一行 chip。
- * 完整逐模型明细（token 拆分、缓存命中、折算）收进 chip 的悬停。
+ * 版面压到一屏内用：今日消耗 / 今日调用 + 累计一行。
+ * 模型分布由总览的「模型用量」报表卡承担，这里不重复列。
  */
 
 const props = defineProps({
@@ -93,27 +93,6 @@ function cachePct(stats) {
     return ((cached / prompt) * 100).toFixed(1);
 }
 
-/** 模型分布：面板已按 token 降序并过滤小量，卡面只留前 3 个 */
-const models = computed(() => {
-    const list = Array.isArray(props.ledger?.models) ? props.ledger.models : [];
-    return list.filter(item => Number(item.totalTokens) > 0).slice(0, 3);
-});
-
-/** 模型 chip 悬停：次数 / token 拆分 / 折算 / 缓存命中，与面板小账同一口径 */
-function modelTip(model) {
-    const aliases = Array.isArray(model.aliases) && model.aliases.length
-        ? `\n并入上游名：${model.aliases.join('、')}`
-        : '';
-    return `${model.model}：调用 ${Number(model.requests || 0).toLocaleString('zh-CN')} 次`
-        + ` · token ${Number(model.totalTokens || 0).toLocaleString('zh-CN')}`
-        + `（输入 ${Number(model.promptTokens || 0).toLocaleString('zh-CN')}`
-        + ` · 缓存命中 ${Number(model.cachedTokens || 0).toLocaleString('zh-CN')}`
-        + ` · 输出 ${Number(model.completionTokens || 0).toLocaleString('zh-CN')}）`
-        + (Number(model.costCny) > 0 ? ` · 折算 ≈¥${fmtCny(model.costCny)}` : '')
-        + (model.cacheHitPct != null ? ` · 缓存命中率 ${model.cacheHitPct}%` : '')
-        + aliases;
-}
-
 /** 卡头副题：台账起始日 + 有账天数（跨年显示全年份，当年只写 MM-DD） */
 const ledgerSub = computed(() => {
     const ledger = props.ledger?.ledger ?? {};
@@ -137,20 +116,20 @@ const ledgerSub = computed(() => {
 const cardTip = computed(() => {
     const all = allTime.value;
     if (!all) {
-        return '今日消耗为网关库现算（准实时）；累计与模型分布来自日报管家面板的折叠账，这次没读到，显示「—」不是 0。';
+        return '今日消耗为网关库现算（准实时）；累计来自日报管家面板的折叠账，这次没读到，显示「—」不是 0。';
     }
     return `累计：调用 ${Number(all.requests || 0).toLocaleString('zh-CN')} 次 · ≈¥${fmtCny(all.costCny)}（$${fmtMoney(all.costUsd)}，历史按入账当时汇率冻结）\n`
         + `　　　token ${Number(all.totalTokens || 0).toLocaleString('zh-CN')}`
         + `（输入 ${Number(all.promptTokens || 0).toLocaleString('zh-CN')}`
         + ` · 输出 ${Number(all.completionTokens || 0).toLocaleString('zh-CN')}`
         + ` · 缓存命中 ${Number(all.cachedTokens || 0).toLocaleString('zh-CN')}）\n`
-        + '今日段由网关库现算（准实时）；累计与模型分布来自日报管家面板每小时折叠的长期账，面板清台账不影响这里的累计。';
+        + '今日段由网关库现算（准实时）；累计来自日报管家面板每小时折叠的长期账，面板清台账不影响这里的累计。';
 });
 
 /** 面板不可用的说明：有旧读数也要说清「这是旧的」 */
 const ledgerNote = computed(() => {
     if (!props.ledger && props.error) {
-        return `累计与模型分布没读到：面板不可达（${props.error}），今日段仍由网关库现算。`;
+        return `累计没读到：面板不可达（${props.error}），今日段仍由网关库现算。`;
     }
     if (props.stale) {
         return `面板暂时不通，这里是旧读数（${props.error || '原因未知'}）。`;
@@ -189,17 +168,6 @@ const ledgerNote = computed(() => {
                 <b>≈¥{{ fmtCny(allTime.costCny) }}</b>
                 <i class="ledger-note">${{ fmtMoney(allTime.costUsd) }} · {{ fmtCalls(allTime.requests) }} 次</i>
             </div>
-        </div>
-        <div v-if="models.length" class="ledger-models">
-            <span class="ledger-mlabel">模型分布</span>
-            <span
-                v-for="model in models"
-                :key="model.model"
-                class="ledger-chip"
-                :title="modelTip(model)"
-            >
-                {{ model.model }}<b>{{ fmtTok(model.totalTokens) }}</b>
-            </span>
         </div>
         <div v-if="ledgerNote" class="ledger-foot" :title="ledgerNote">{{ ledgerNote }}</div>
     </section>
@@ -361,41 +329,6 @@ const ledgerNote = computed(() => {
     color: var(--text);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-}
-
-.ledger-models {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    padding-top: 4px;
-    border-top: 1px dashed var(--line);
-    overflow: hidden;
-}
-
-.ledger-mlabel {
-    flex-shrink: 0;
-    font-size: 10.5px;
-    color: var(--muted);
-}
-
-.ledger-chip {
-    min-width: 0;
-    max-width: 34%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 10.5px;
-    color: #475569;
-    background: var(--brand-soft);
-    border-radius: 999px;
-    padding: 1px 7px;
-}
-
-.ledger-chip b {
-    margin-left: 3px;
-    font-weight: 600;
-    color: var(--brand);
 }
 
 .ledger-foot {

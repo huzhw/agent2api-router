@@ -1,0 +1,185 @@
+<script setup>
+/**
+ * 报表小卡（照 Agent2API 客户端「报表」页的 Top 榜形态，压到一屏用）。
+ *
+ * 一行一个名次：名次 + 名称（副题可选）+ 占比条 + 主读数 + 占比。
+ * 页面只传前 3 名，完整前 5 名与口径说明放整卡悬停（tip）。
+ * 没读到（rows 为空）写「—」，不画空壳、不拿 0 冒充。
+ */
+defineProps({
+    /** 卡名（Top 提供商 / Top 账号 / 模型用量） */
+    title: { type: String, required: true },
+    /** 卡头副题（账期口径） */
+    sub: { type: String, default: '' },
+    /** 行：[{ key, label, meta, value, pct, bar }] */
+    rows: { type: Array, default: () => [] },
+    /** 整卡悬停：完整榜单与口径 */
+    tip: { type: String, default: '' },
+    /** 没读到时的说明 */
+    emptyText: { type: String, default: '—' }
+});
+</script>
+
+<template>
+    <section class="report-card" :title="tip">
+        <div class="report-head">
+            <span class="report-name">{{ title }}</span>
+            <span class="report-sub">{{ sub }}</span>
+        </div>
+        <div v-if="rows.length > 0" class="report-rows">
+            <div v-for="(row, index) in rows" :key="row.key" class="report-row" :title="row.tip || ''">
+                <span class="report-rank">{{ index + 1 }}</span>
+                <span class="report-label">
+                    <b>{{ row.label }}</b>
+                    <i v-if="row.meta">{{ row.meta }}</i>
+                </span>
+                <span class="report-bar"><i :style="{ width: row.bar }"></i></span>
+                <b class="report-value">{{ row.value }}</b>
+                <i class="report-pct">{{ row.pct }}</i>
+            </div>
+        </div>
+        <div v-else class="report-empty">{{ emptyText }}</div>
+    </section>
+</template>
+
+<style scoped>
+.report-card {
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 11px;
+    background: linear-gradient(160deg, #fbfcff 0%, #ffffff 70%);
+    border: 1px solid var(--line);
+    border-left: 3px solid #cdd5f6;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.report-head {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
+}
+
+.report-name {
+    flex-shrink: 0;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
+}
+
+.report-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.report-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.report-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.report-rank {
+    flex-shrink: 0;
+    width: 14px;
+    font-size: 10px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.report-label {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.report-label b {
+    flex-shrink: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: #334155;
+}
+
+.report-label i {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-style: normal;
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.report-bar {
+    flex: 1 1 44px;
+    min-width: 18px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+}
+
+.report-bar i {
+    display: block;
+    height: 100%;
+    min-width: 2px;
+    border-radius: 999px;
+    background: #818cf8;
+}
+
+.report-row:first-child .report-bar i {
+    background: var(--brand);
+}
+
+.report-value {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.report-pct {
+    flex-shrink: 0;
+    width: 34px;
+    text-align: right;
+    font-style: normal;
+    font-size: 10px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.report-empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+}
+</style>

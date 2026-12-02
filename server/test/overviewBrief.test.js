@@ -4,6 +4,7 @@ import {
     parseClaimAmount,
     summarizeCheckin,
     summarizeUsage,
+    summarizeDailyReport,
     localDayRange
 } from '../src/overviewBrief.js';
 
@@ -84,4 +85,81 @@ test('日界：本机自然日 00:00 起，跨度正好 24 小时', () => {
     assert.equal(startDate.getSeconds(), 0);
     assert.equal(startDate.getDate(), 2);
     assert.equal(end - start, 24 * 60 * 60 * 1000);
+});
+
+test('报表聚合：提供商 / 账号 / 模型按 token 聚合，成本折人民币，模型按归类合并', () => {
+    const rows = [
+        {
+            date: '2026-12-01',
+            requests: 10,
+            tokens: 1000,
+            cost_usd: 1,
+            provider_stats: JSON.stringify([
+                { provider: 'qwenwork', requests: 6, tokens: 600, costUsd: 0.6 },
+                { provider: 'trae', requests: 4, tokens: 400, costUsd: 0.4 }
+            ]),
+            account_stats: JSON.stringify([
+                { accountId: 'a1', accountName: '6896', provider: 'qwenwork', requests: 6, tokens: 600, costUsd: 0.6 },
+                { accountId: 'a2', accountName: 'A2', provider: 'trae', requests: 4, tokens: 400, costUsd: 0.4 }
+            ]),
+            model_tokens: JSON.stringify([
+                { model: 'deepseek-v4.1-flash-1017', requests: 6, tokens: 600, costUsd: 0.6 },
+                { model: 'glm-5.3-flash', requests: 4, tokens: 400, costUsd: 0.4 }
+            ])
+        },
+        {
+            date: '2026-12-02',
+            requests: 5,
+            tokens: 500,
+            cost_usd: 0.5,
+            provider_stats: JSON.stringify([
+                { provider: 'qwenwork', requests: 5, tokens: 500, costUsd: 0.5 }
+            ]),
+            account_stats: JSON.stringify([
+                { accountId: 'a1', accountName: '6896', provider: 'qwenwork', requests: 5, tokens: 500, costUsd: 0.5 }
+            ]),
+            model_tokens: JSON.stringify([
+                { model: 'deepseek-flash', requests: 5, tokens: 500, costUsd: 0.5 }
+            ])
+        }
+    ];
+    // 显式把两个上游名归到同一行（键按 normalizeModelId 归一：点/下划线都变横线）
+    const aliases = {
+        '*|deepseek-v4-1-flash-1017': 'family-x',
+        '*|deepseek-flash': 'family-x'
+    };
+    const report = summarizeDailyReport(rows, 7.1, aliases);
+    assert.equal(report.since, '2026-12-01');
+    assert.equal(report.days, 2);
+    assert.equal(report.totalTokens, 1500);
+    assert.equal(report.totalRequests, 15);
+    assert.equal(report.totalCostUsd, 1.5);
+    assert.equal(report.totalCostCny, 10.65);
+
+    // 提供商：qwenwork 1100 tok 占 73.3%，排第一
+    assert.equal(report.providers[0].provider, 'qwenwork');
+    assert.equal(report.providers[0].tokens, 1100);
+    assert.equal(report.providers[0].costCny, 7.81);
+    assert.equal(report.providers[0].share, 73.3);
+
+    // 账号：同一个账号跨两天合并
+    const account = report.accounts.find(item => item.accountId === 'a1');
+    assert.equal(account.tokens, 1100);
+    assert.equal(account.share, 73.3);
+
+    // 模型：两个上游名并成一行 1100 tok，别名清单留着给悬停
+    const family = report.models.find(item => item.tokens === 1100);
+    assert.ok(family);
+    assert.equal(family.aliases.length, 1);
+});
+
+test('报表聚合：没有账行返回 null，坏 JSON 列按空数组处理', () => {
+    assert.equal(summarizeDailyReport([], 7.1), null);
+    const report = summarizeDailyReport([
+        { date: '2026-12-02', requests: 0, tokens: 0, cost_usd: 0, provider_stats: '{bad', account_stats: 'null', model_tokens: '[]' }
+    ], 7.1);
+    assert.equal(report.totalTokens, 0);
+    assert.deepEqual(report.providers, []);
+    assert.deepEqual(report.accounts, []);
+    assert.equal(report.totalCostCny, 0);
 });

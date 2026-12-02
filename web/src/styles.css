@@ -486,6 +486,16 @@ body {
     margin-top: 10px;
 }
 
+/* 总览四卡并排后健康度卡变窄：图例收紧一档，四项挤进一行 */
+.overview-fit .hero-legend {
+    gap: 4px 9px;
+    margin-top: 8px;
+}
+
+.overview-fit .legend-item {
+    font-size: 10.5px;
+}
+
 .legend-item {
     display: inline-flex;
     align-items: center;
@@ -1421,15 +1431,17 @@ tr:last-child td {
     overflow: hidden;
 }
 
-/* 顶部三卡：健康度 / 今日领取 / 消耗小账 */
+/* 顶部四卡：健康度 / 今日领取 / 消耗小账 / Top 提供商 */
 .overview-fit .hero-grid {
-    grid-template-columns: 1.05fr 0.95fr 1.3fr;
+    grid-template-columns: 1fr 0.95fr 1.05fr 1.05fr;
     flex-shrink: 0;
 }
 
-/* 四张关键数一行，不再占 2×2 两行 */
+/* 第二排：四张关键数 + Top 账号 + 模型用量（模型名长，最后一格再宽一点） */
 .overview-stats {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) 1.15fr 1.45fr;
+    gap: 8px;
     flex-shrink: 0;
 }
 
@@ -1673,7 +1685,7 @@ tr:last-child td {
     }
 
     .overview-stats {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 }
 

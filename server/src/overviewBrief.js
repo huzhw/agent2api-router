@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expandHome, logLine } from './config.js';
 import { beijingClock } from './checkinMakeup.js';
+import { resolveModelGroup } from '../../shared/modelMeta.js';
 
 /**
  * 总览页「今日领取 / 今日消耗」读数（全部只读）。
@@ -26,6 +27,9 @@ import { beijingClock } from './checkinMakeup.js';
 
 /** 与面板 agent2apiLedger.js 同一判据：在途行与测试行不算生产调用 */
 const PROD_COND = 'status != 0 AND is_test = 0';
+
+/** 报表卡每类最多返回多少名（页面只亮前 3，其余进悬停） */
+const REPORT_TOP = 5;
 
 /**
  * 签到回执里的额度识别规则（只认原文，不做单位换算）。
@@ -232,6 +236,146 @@ export function localDayRange(nowMs = Date.now()) {
 }
 
 /**
+ * 解析 request_daily 里的 JSON 数组列（provider_stats / account_stats / model_tokens）。
+ * 列被写坏 / 不是数组都按空数组处理，不连累整张报表。
+ */
+function parseJsonArray(text) {
+    try {
+        const value = JSON.parse(String(text ?? '[]'));
+        return Array.isArray(value) ? value : [];
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * 把网关 request_daily（按天聚合的 提供商 / 账号 / 模型统计）折成报表卡读数。
+ *
+ * 口径照 Agent2API 客户端「报表」页：
+ * - 账期 = 全部有账以来（request_daily 现存的行；网关自己按天落，长期保留）；
+ * - 排序与占比都按 token；成本用各行 cost_usd 合计，再按面板返回的汇率折人民币；
+ * - 模型按家族归并（resolveModelGroup：架构师 modelAliases 优先 → 知识库），
+ *   展示官方版本名，原名清单进 aliases 供悬浮说明。
+ *
+ * @param {Array<object>} rows request_daily 行（date / tokens / requests / cost_usd / 三个 JSON 列）
+ * @param {number} rate 美元兑人民币汇率
+ * @param {object} aliases 架构师模型归类（routing.modelAliases）
+ * @returns {object|null} 没有账行返回 null，页面写「—」
+ */
+export function summarizeDailyReport(rows, rate, aliases = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length === 0) {
+        return null;
+    }
+    const usdRate = Number(rate) > 0 ? Number(rate) : null;
+    const toCny = (usd) => {
+        if (usd === null || usd === undefined || !Number.isFinite(Number(usd)) || !usdRate) {
+            return null;
+        }
+        return Math.round(Number(usd) * usdRate * 1e6) / 1e6;
+    };
+
+    const providers = new Map();
+    const accounts = new Map();
+    const models = new Map();
+    const dates = new Set();
+    let totalTokens = 0;
+    let totalRequests = 0;
+    let totalCostUsd = 0;
+
+    for (const row of list) {
+        const date = String(row?.date ?? '');
+        if (date) {
+            dates.add(date);
+        }
+        totalTokens += Number(row?.tokens) || 0;
+        totalRequests += Number(row?.requests) || 0;
+        totalCostUsd += Number(row?.cost_usd) || 0;
+
+        for (const item of parseJsonArray(row?.provider_stats)) {
+            const provider = String(item?.provider ?? '');
+            if (!provider) {
+                continue;
+            }
+            const bucket = providers.get(provider) || { provider, requests: 0, tokens: 0, costUsd: 0 };
+            bucket.requests += Number(item?.requests) || 0;
+            bucket.tokens += Number(item?.tokens) || 0;
+            bucket.costUsd += Number(item?.costUsd) || 0;
+            providers.set(provider, bucket);
+        }
+
+        for (const item of parseJsonArray(row?.account_stats)) {
+            // 账号以 accountId 为准；老行没有 id 时才退回「渠道|名字」
+            const accountId = String(item?.accountId ?? '')
+                || `${String(item?.provider ?? '')}|${String(item?.accountName ?? '')}`;
+            if (!accountId) {
+                continue;
+            }
+            const bucket = accounts.get(accountId) || {
+                accountId,
+                accountName: String(item?.accountName ?? ''),
+                provider: String(item?.provider ?? ''),
+                requests: 0,
+                tokens: 0,
+                costUsd: 0
+            };
+            bucket.requests += Number(item?.requests) || 0;
+            bucket.tokens += Number(item?.tokens) || 0;
+            bucket.costUsd += Number(item?.costUsd) || 0;
+            accounts.set(accountId, bucket);
+        }
+
+        for (const item of parseJsonArray(row?.model_tokens)) {
+            const rawName = String(item?.model ?? '').trim();
+            if (!rawName) {
+                continue;
+            }
+            // 与「模型能力」页同一个归类口径；渠道为空时只走通配条与知识库
+            const resolved = resolveModelGroup('', rawName, aliases);
+            const key = resolved.key || rawName;
+            const label = resolved.meta?.version || rawName;
+            const bucket = models.get(key) || { model: label, aliases: [], requests: 0, tokens: 0, costUsd: 0 };
+            // 合并进来的上游名留一份清单（与展示名相同的那个不用重复记）
+            if (bucket.model !== rawName && !bucket.aliases.includes(rawName)) {
+                bucket.aliases.push(rawName);
+            }
+            bucket.requests += Number(item?.requests) || 0;
+            bucket.tokens += Number(item?.tokens) || 0;
+            bucket.costUsd += Number(item?.costUsd) || 0;
+            models.set(key, bucket);
+        }
+    }
+
+    /** 占比按 token 算（与报表页一致），保留一位小数 */
+    const shareOf = (tokens) => (totalTokens > 0
+        ? Math.round((Number(tokens) / totalTokens) * 1000) / 10
+        : 0);
+    /** 统一收尾：折人民币 + 占比 + 按 token 降序，只留前 REPORT_TOP 名 */
+    const finish = (map) => [...map.values()]
+        .filter(item => Number(item.tokens) > 0 || Number(item.requests) > 0)
+        .map(item => ({
+            ...item,
+            costCny: toCny(item.costUsd),
+            share: shareOf(item.tokens)
+        }))
+        .sort((left, right) => Number(right.tokens) - Number(left.tokens)
+            || Number(right.requests) - Number(left.requests))
+        .slice(0, REPORT_TOP);
+
+    return {
+        since: [...dates].sort()[0] ?? null,
+        days: dates.size,
+        totalTokens,
+        totalRequests,
+        totalCostUsd: Math.round(totalCostUsd * 1e6) / 1e6,
+        totalCostCny: toCny(totalCostUsd),
+        providers: finish(providers),
+        accounts: finish(accounts),
+        models: finish(models)
+    };
+}
+
+/**
  * 创建总览读数模块。
  *
  * @param {object} options
@@ -328,11 +472,20 @@ export function createOverviewBrief({ config }) {
               WHERE ts >= ? AND ts < ? AND ${PROD_COND}
               GROUP BY provider`
         ).all(dayStart, dayEnd));
+        // 报表卡：网关按天落好的 提供者 / 账号 / 模型统计（长期保留，账期 = 全部有账以来）
+        const reportRows = read(handle => handle.prepare(
+            `SELECT date, requests, tokens, cost_usd, provider_stats, account_stats, model_tokens
+               FROM request_daily
+              ORDER BY date`
+        ).all());
         return {
             at: Date.now(),
             date: clock.date,
             checkin: checkinRows ? summarizeCheckin(checkinRows) : null,
-            usage: usageRows ? summarizeUsage(usageRows, rate) : null
+            usage: usageRows ? summarizeUsage(usageRows, rate) : null,
+            report: reportRows
+                ? summarizeDailyReport(reportRows, rate, config.routing?.modelAliases ?? {})
+                : null
         };
     }
 
