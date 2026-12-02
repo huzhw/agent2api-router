@@ -2,8 +2,8 @@
  * 决策弹窗「为啥选它 / 输在哪」解释器（服务端与前端共用）。
  *
  * 口径锚死 server/src/channelOrder.js 的 compareChannelCandidates（capAsc 默认口径）：
- * ① 先试顺序升序（1 起，渠道内最小启用模型的上下文/输出规格档）② 生效分降序 ③ 实测分降序
- * ④ 官方直转降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
+ * ① 尝试顺序升序（1 起，渠道内最小启用模型的上下文/输出规格档）② 模型评分降序 ③ 实测健康分降序
+ * ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
  * 服务端改排序时两边同步改；快照缺字段时解释降级为「—」，不编造。
  */
 
@@ -23,18 +23,18 @@ function stickyText(sticky) {
     return String(sticky);
 }
 
-/** 实测分短语：50 = 没数据（中性分），要跟真跑出来的分区分开。 */
+/** 实测健康分短语：50 = 没数据（中性分），要跟真跑出来的分区分开。 */
 function observedPhrase(item) {
     if (item.observed === null || item.observed === undefined) {
         return null;
     }
     if (Number(item.observed) === 50) {
-        return '实测分 50（样本不足按中性算）';
+        return '实测健康分 50（样本不足按中性算）';
     }
-    return `实测分 ${item.observed}`;
+    return `实测健康分 ${item.observed}`;
 }
 
-/** 同档候选里挑出「实测分比选中行低」的那些（挑不出来返回空数组）。 */
+/** 同档候选里挑出「实测健康分比选中行低」的那些（挑不出来返回空数组）。 */
 function lowerObsOthers(picked, sameTier) {
     if (picked.observed === null || picked.observed === undefined) {
         return [];
@@ -73,30 +73,30 @@ function explainPicked(picked, all, labelOf) {
 
 /** 落选行：输在哪一把钥匙（从第一把往后找第一个比不过的点）。 */
 function explainLoser(item, picked, labelOf) {
-    // ① 先试顺序（渠道内最小模型规格档）：顺位比选中行大 → 「没轮到比」
+    // ① 尝试顺序（渠道内最小模型规格档）：顺位比选中行大 → 「没轮到比」
     if (item.tier !== null && item.tier !== undefined &&
         picked.tier !== null && picked.tier !== undefined &&
         item.tier > picked.tier) {
-        return `先试顺序 ${item.tier}，没轮到比（选中行先试顺序 ${picked.tier} 更靠前）`;
+        return `尝试顺序 ${item.tier}，没轮到比（选中行尝试顺序 ${picked.tier} 更靠前）`;
     }
-    // ② 生效分：同规格批里模型评分更低
+    // ② 模型评分：同规格批里模型评分更低
     const itemCap = item.capScore ?? -1;
     const pickedCap = picked.capScore ?? -1;
     if (itemCap < pickedCap) {
         const mine = item.capScore === null || item.capScore === undefined ? '其他组' : String(item.capScore);
-        return `同档生效分更低：${mine} < ${labelOf(picked)} ${picked.capScore}`;
+        return `同档模型评分更低：${mine} < ${labelOf(picked)} ${picked.capScore}`;
     }
-    // ③ 实测分
+    // ③ 实测健康分
     if (item.observed !== null && item.observed !== undefined &&
         picked.observed !== null && picked.observed !== undefined &&
         Number(item.observed) < Number(picked.observed)) {
         const mine = observedPhrase(item);
         const its = picked.observed === 50 ? '50（中性）' : String(picked.observed);
-        return `同档实测分更低：${mine} < ${labelOf(picked)} ${its}`;
+        return `同档实测健康分更低：${mine} < ${labelOf(picked)} ${its}`;
     }
     // ④ 官方性
     if ((item.official ?? 0) < (picked.official ?? 0)) {
-        return '同档但不是官方直转（选中行是官方）';
+        return '同档但不是官方来源（选中行是官方）';
     }
     // ⑥ 粘性档
     if (Number.isFinite(item.sticky) && Number.isFinite(picked.sticky) && item.sticky > picked.sticky) {

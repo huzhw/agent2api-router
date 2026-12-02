@@ -260,7 +260,7 @@ export function createChannelMetrics(config) {
         } else {
             emptyPollStreak += 1;
             // 连续几轮零行且全表最大 row_id 比游标还小 = 网关库被清库重建过，
-            // 游标停在旧值上永远等不到新行，实测分会静默冻结 —— 把游标跟到新表头。
+            // 游标停在旧值上永远等不到新行，实测健康分会静默冻结 —— 把游标跟到新表头。
             // row_id 是自增主键，正常运行只会变大，这里永不触发。
             if (emptyPollStreak >= EMPTY_ROLLS_BEFORE_RESET) {
                 const max = handle.prepare('SELECT MAX(row_id) AS id FROM requests').get();
@@ -298,7 +298,7 @@ export function createChannelMetrics(config) {
     }
 
     /**
-     * 某条目的实测分（0–100，50 = 中性）：
+     * 某条目的实测健康分（0–100，50 = 中性）：
      * 成功率占七成，首字延迟占三成（以全体中位数为参照，越快分越高）。
      * 样本不足返回中性分，既不奖励也不惩罚。
      */

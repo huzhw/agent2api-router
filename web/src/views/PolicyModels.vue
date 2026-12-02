@@ -757,7 +757,7 @@ onMounted(() => {
                                         :title="`移出失效的 ${row.model}，换成同渠道已启用的 ${row.fixTarget}`"
                                         @click="doFix(row)"
                                     >换成 {{ row.fixTarget }}</button>
-                                    <button class="btn small danger-text" :disabled="acting" title="从模型档位移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
+                                    <button class="btn small danger-text" :disabled="acting" title="从能力档位移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
                                 </td>
                             </tr>
                         </tbody>

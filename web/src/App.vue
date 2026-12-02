@@ -43,8 +43,9 @@ const themeOverrides = {
 };
 
 /**
- * 菜单四组照 Agent2API 网关的口径按业务域分：概览（状态与台账）、模型（清单 · 档位 · 评分 · 名次 · 通道核对）、
+ * 菜单四组照 Agent2API 网关的口径按业务域分：概览（状态与台账）、模型（清单 · 能力 · 评分 · 调度 · 网关通道）、
  * 诊断（排障与流水）、系统（只挂「设置」入口）。
+ * 模型组带一个可折叠父项「模型能力」（子项：能力档位 / 能力补录）：父项只负责展开收起，点击子项才换页。
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
  * 页面 id 保持稳定（地址栏 hash 深链靠它）。hint = 悬停一句话说明。
  */
@@ -60,11 +61,20 @@ const NAV_GROUPS = [
     {
         title: '模型',
         items: [
-            { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
-            { id: 'mapping', label: '模型档位', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往档位里加模型就在这一页' },
-            { id: 'capability', label: '模型评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按模型评分挑模型' },
-            { id: 'ranking', label: '调度排序', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
-            { id: 'groups', label: '通道核对', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' }
+            { id: 'models', label: '模型清单列表', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
+            {
+                id: 'modelcap',
+                label: '模型能力',
+                icon: 'policy',
+                hint: '模型能提供什么：能力档位（加 / 移 / 换）与能力补录（视觉 / 上下文）',
+                children: [
+                    { id: 'mapping', label: '能力档位', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往档位里加模型就在这一页' },
+                    { id: 'vision', label: '能力补录', icon: 'eye', hint: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）' }
+                ]
+            },
+            { id: 'capability', label: '模型智能评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按模型评分挑模型' },
+            { id: 'ranking', label: '调度算法列表', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
+            { id: 'groups', label: '模型网关通道', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' }
         ]
     },
     {
@@ -73,7 +83,6 @@ const NAV_GROUPS = [
             { id: 'verdicts', label: '官渠官转', icon: 'policy', hint: '按渠道 × 模型逐条判定官转 / 官渠（只读）' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
-            { id: 'vision', label: '能力核对', icon: 'eye', hint: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'switchlog', label: '换号记录', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各同步任务跑没跑、失败记录（落库留底）' }
@@ -132,21 +141,21 @@ const VIEW_META = {
     overview: { title: '总览', subtitle: '健康度 · 关键数字 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
-    vision: { title: '能力核对', subtitle: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
+    vision: { title: '能力补录', subtitle: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号记录', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号明细', subtitle: '按提供商分组的账号明细（只读快照）' },
-    models: { title: '模型清单', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
+    models: { title: '模型清单列表', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
-    mapping: { title: '模型档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    capability: { title: '模型评分', subtitle: '权威参考分 + 自定义分 · 调度器按模型评分挑模型' },
-    ranking: { title: '调度排序', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
+    mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
+    capability: { title: '模型智能评分', subtitle: '权威参考分 + 自定义分 · 调度器按模型评分挑模型' },
+    ranking: { title: '调度算法列表', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
     verdicts: { title: '官渠官转', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
-    groups: { title: '通道核对', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
+    groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '后台各同步任务的运行情况 · 失败写数据库留底' },
     makeup: { title: '每日补签', subtitle: '到点逐号补今天没签上的账号 · 同渠道强制错峰防风控' },
@@ -203,6 +212,8 @@ onBeforeUnmount(() => {
 
 // 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
 watch(activeView, (view) => {
+    // 切到子页时自动展开它所在的父项（页面内跳转 / 前进后退进来都看得到子项）
+    expandParentOf(view);
     const next = `#${view}`;
     if (String(window.location.hash || '') !== next) {
         history.replaceState(null, '', next);
@@ -214,6 +225,40 @@ function onHashChange() {
     if (view !== activeView.value) {
         activeView.value = view;
     }
+}
+
+/**
+ * 可折叠父项（模型 → 模型能力）的展开状态，键 = 父项 id。
+ * 启动先展开包含当前页的父项：深链直进 #vision / #mapping 时子项和高亮都看得见。
+ */
+const expandedParents = ref({});
+
+/** 展开包含指定页的父项，其余父项的展开状态保持不动。 */
+function expandParentOf(view) {
+    for (const group of NAV_GROUPS) {
+        for (const item of group.items) {
+            if (item.children && item.children.some((child) => child.id === view)) {
+                expandedParents.value = { ...expandedParents.value, [item.id]: true };
+            }
+        }
+    }
+}
+
+expandParentOf(activeView.value);
+
+/** 父项是否展开。 */
+function isParentExpanded(id) {
+    return expandedParents.value[id] === true;
+}
+
+/** 点父项只切换展开 / 收起，不换页。 */
+function toggleParent(id) {
+    expandedParents.value = { ...expandedParents.value, [id]: !isParentExpanded(id) };
+}
+
+/** 父项高亮：它下面任一子页正在显示时，父项跟着亮（子项自身也亮）。 */
+function parentActive(item) {
+    return (item.children || []).some((child) => child.id === activeView.value);
 }
 
 /**
@@ -264,17 +309,44 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                 <nav class="nav">
                     <template v-for="group in NAV_GROUPS" :key="group.title">
                         <div class="nav-section">{{ group.title }}</div>
-                        <button
-                            v-for="item in group.items"
-                            :key="item.id"
-                            class="nav-item"
-                            :class="{ active: navActive(item.id) }"
-                            :title="item.hint"
-                            @click="activeView = item.id"
-                        >
-                            <Icon :name="item.icon" />
-                            <span class="nav-label">{{ item.label }}</span>
-                        </button>
+                        <template v-for="item in group.items" :key="item.id">
+                            <!-- 可折叠父项：点击只展开 / 收起；子页在显示时父项高亮 -->
+                            <button
+                                v-if="item.children"
+                                class="nav-item nav-parent"
+                                :class="{ active: parentActive(item) }"
+                                :title="item.hint"
+                                @click="toggleParent(item.id)"
+                            >
+                                <Icon :name="item.icon" />
+                                <span class="nav-label">{{ item.label }}</span>
+                                <span class="nav-caret" :class="{ open: isParentExpanded(item.id) }">▾</span>
+                            </button>
+                            <button
+                                v-else
+                                class="nav-item"
+                                :class="{ active: navActive(item.id) }"
+                                :title="item.hint"
+                                @click="activeView = item.id"
+                            >
+                                <Icon :name="item.icon" />
+                                <span class="nav-label">{{ item.label }}</span>
+                            </button>
+                            <!-- 子项：缩进一级，只有展开时才渲染 -->
+                            <template v-if="item.children && isParentExpanded(item.id)">
+                                <button
+                                    v-for="child in item.children"
+                                    :key="child.id"
+                                    class="nav-item nav-child"
+                                    :class="{ active: navActive(child.id) }"
+                                    :title="child.hint"
+                                    @click="activeView = child.id"
+                                >
+                                    <Icon :name="child.icon" />
+                                    <span class="nav-label">{{ child.label }}</span>
+                                </button>
+                            </template>
+                        </template>
                     </template>
                 </nav>
                 <div class="sidebar-foot">

@@ -64,12 +64,12 @@ const GROUPS = [
         ]
     },
     {
-        title: '实测分与成本',
+        title: '实测健康分与成本',
         hint: '用实测首字延迟与成功率参与排序 · 成本上限与比价',
         fields: [
             { key: 'observedHalfLifeSec', label: '实测指标半衰期（秒）', hint: '越新的样本权重越大；默认 10 分钟', min: 60, step: 60 },
             { key: 'observedMinSamples', label: '样本数少于多少算没数据', hint: '样本不够给中性分，不奖也不罚', min: 1, step: 1 },
-            { key: 'observedWeight', label: '实测分放大系数', hint: '0 = 完全不看实测，1 = 原始分', min: 0, step: 0.1, precision: 1 },
+            { key: 'observedWeight', label: '实测健康分放大系数', hint: '0 = 完全不看实测，1 = 原始分', min: 0, step: 0.1, precision: 1 },
             { key: 'metricsRefreshSec', label: '实测数据刷新间隔（秒）', hint: '从网关请求流水增量读新请求', min: 5, step: 5 },
             { key: 'maxPricePerMTokens', label: '每百万 token 价格上限', hint: '超过的条目直接不用；0 = 不设上限', min: 0, step: 0.1, precision: 2 }
         ],
@@ -85,7 +85,7 @@ const GROUPS = [
         title: '死成员自动清理',
         hint: '渠道模型清单里消失的池成员，连续缺席达到次数就自动移出，并清掉它的单号通道',
         fields: [
-            { key: 'poolDeadMemberThreshold', label: '连续缺席多少次自动摘除', hint: '模型清单每 3 小时同步一次，2 次 ≈ 6 小时；在「模型档位」重新加回该模型即取消倒计时', min: 1, step: 1 }
+            { key: 'poolDeadMemberThreshold', label: '连续缺席多少次自动摘除', hint: '模型清单每 3 小时同步一次，2 次 ≈ 6 小时；在「能力档位」重新加回该模型即取消倒计时', min: 1, step: 1 }
         ]
     }
 ];
@@ -143,10 +143,10 @@ const overflowOptions = [
     { label: '直接拒绝（全忙就 429）', value: 'reject' }
 ];
 
-/** 渠道优先顺序：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按生效分高的先上（老口径，一键回退）。 */
+/** 渠道优先顺序：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按模型评分高的先上（老口径，一键回退）。 */
 const channelPriorityOptions = [
     { label: '小规格先试（上下文/输出小的先试）', value: 'capAsc' },
-    { label: '生效分先上（老口径，直接按评分排）', value: 'capDesc' }
+    { label: '模型评分先上（老口径，直接按评分排）', value: 'capDesc' }
 ];
 
 const costOptions = [
@@ -261,9 +261,9 @@ onMounted(refresh);
                         </div>
                         <div v-if="group.extra === 'cost'" class="param-row">
                             <div class="param-text">
-                                <div class="account-name">实测分参与排序</div>
+                                <div class="account-name">实测健康分参与排序</div>
                                 <div class="account-sub">useObservedMetrics</div>
-                                <div class="param-hint">关掉后只按先试顺序、生效分和官方直转排</div>
+                                <div class="param-hint">关掉后只按尝试顺序、模型评分和官方来源排</div>
                             </div>
                             <div class="param-input">
                                 <n-switch v-model:value="routing.useObservedMetrics" size="small" />
@@ -274,7 +274,7 @@ onMounted(refresh);
                             <div class="param-text">
                                 <div class="account-name">先挑哪个渠道</div>
                                 <div class="account-sub">channelPriorityMode</div>
-                                <div class="param-hint">按渠道内最小模型的上下文 / 输出规格从小到大先试（大规格留兜底）／不按规格分批、直接按生效分高的先上（老口径，一键回退）</div>
+                                <div class="param-hint">按渠道内最小模型的上下文 / 输出规格从小到大先试（大规格留兜底）／不按规格分批、直接按模型评分高的先上（老口径，一键回退）</div>
                             </div>
                             <div class="param-input">
                                 <n-select

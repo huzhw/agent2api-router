@@ -151,6 +151,32 @@ body {
     background: linear-gradient(180deg, #818cf8, #22d3ee);
 }
 
+/* 三级菜单：可折叠父项右侧箭头 + 子项缩进一级（模型 → 模型能力 → 能力档位 / 能力补录） */
+.nav-caret {
+    flex: 0 0 auto;
+    font-size: 10px;
+    line-height: 1;
+    color: #7c8aa5;
+    transition: transform 0.15s;
+}
+
+.nav-caret.open {
+    transform: rotate(180deg);
+}
+
+.nav-item.nav-parent.active .nav-caret {
+    color: #c7d2fe;
+}
+
+.nav-item.nav-child {
+    padding-left: 30px;
+    font-size: 12px;
+}
+
+.nav-item.nav-child .nav-icon {
+    opacity: 0.65;
+}
+
 .nav-icon {
     width: 15px;
     height: 15px;

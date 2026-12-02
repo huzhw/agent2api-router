@@ -418,7 +418,7 @@ function channelOrderTitle(row) {
                                     <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测健康分</th>
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
-                                    <th title="模型档位页的最高可服务规格（人工指定优先）">规格档</th>
+                                    <th title="能力档位页的最高可服务规格（人工指定优先）">规格档</th>
                                     <th>上下文</th>
                                     <th>输出</th>
                                     <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
@@ -579,7 +579,7 @@ function channelOrderTitle(row) {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">只读快照 · 分数去「模型评分」页调整，口径切换去「设置 → 运行参数」</span>
+                <span class="footer-note">只读快照 · 分数去「模型智能评分」页调整，口径切换去「设置 → 运行参数」</span>
                 <span class="footer-note">名次按后端全量排序定死，搜索筛选不重排</span>
             </div>
         </section>
