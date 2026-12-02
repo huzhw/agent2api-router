@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 /**
  * 配置装载与运行时工具。
@@ -96,19 +97,19 @@ export const DEFAULTS = {
     routing: {
         maxInFlightPerChannel: 2,
         /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
-        switchLockSec: 1800,
+        switchLockSec: ROUTING_DURATION_DEFAULTS.switchLockSec,
         /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */
-        accountCooldownSec: 1800,
-        accountHardBlockSec: 3600,
-        channelBackoffSec: 10,
+        accountCooldownSec: ROUTING_DURATION_DEFAULTS.accountCooldownSec,
+        accountHardBlockSec: ROUTING_DURATION_DEFAULTS.accountHardBlockSec,
+        channelBackoffSec: ROUTING_DURATION_DEFAULTS.channelBackoffSec,
         /** 慢请求判定：发出到首块数据（流式）/ 完整响应（非流式）超过这个秒数算慢，中断并换渠道 */
-        slowFirstByteSec: 60,
+        slowFirstByteSec: ROUTING_DURATION_DEFAULTS.slowFirstByteSec,
         /** 慢渠道退避秒数：被判慢的渠道锁这么久，后续请求不再选它 */
-        slowChannelBackoffSec: 120,
+        slowChannelBackoffSec: ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec,
         /** 慢账号冷却秒数：被判慢时当前号也冷却，换个号再试 */
-        slowAccountCooldownSec: 600,
+        slowAccountCooldownSec: ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec,
         proxyAttempts: 3,
-        queueTimeoutSec: 45,
+        queueTimeoutSec: ROUTING_DURATION_DEFAULTS.queueTimeoutSec,
         overflowPolicy: 'queue',
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
@@ -136,14 +137,14 @@ export const DEFAULTS = {
          */
         rateLimitEscalateCount: 2,
         /** 429 升级计数窗口（秒）：默认 1 小时 */
-        rateLimitEscalateWindowSec: 3600,
+        rateLimitEscalateWindowSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec,
         /** 429 升级后的锁号时长（秒）：默认 4 小时 */
-        rateLimitEscalateBlockSec: 14400,
+        rateLimitEscalateBlockSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec,
         /**
          * 429 升级时整条渠道一起退避的时长（秒）：默认 2 小时，0 = 不退避渠道。
          * 只有这一个号结构性不够用时，同渠道其它号下一轮还会撞同一堵墙，歇渠道省重试。
          */
-        rateLimitEscalateChannelBackoffSec: 7200,
+        rateLimitEscalateChannelBackoffSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec,
         /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */
         switchTrace: true,
         /** 决策快照里最多记多少个候选渠道（超出的只留计数） */
@@ -155,18 +156,18 @@ export const DEFAULTS = {
         /** 冷却兜底时长的抖动百分比：只对配置兜底值生效，上游给了精确恢复时间就不抖 */
         accountCooldownJitterPct: 20,
         /** 冷却下限（秒）：再短的冷却也要歇这么久，避免同一秒反复打 */
-        accountCooldownMinSec: 5,
+        accountCooldownMinSec: ROUTING_DURATION_DEFAULTS.accountCooldownMinSec,
         /** 永久失效账号（没有有效套餐 / 凭证无效 / 封禁）隔离时长（秒） */
-        permanentBlockSec: 86400,
+        permanentBlockSec: ROUTING_DURATION_DEFAULTS.permanentBlockSec,
         /** 「仅支持单轮 / 不支持工具调用」这类特性限制的有效期（秒） */
-        featureBlockSec: 3600,
+        featureBlockSec: ROUTING_DURATION_DEFAULTS.featureBlockSec,
         /** route_empty 时把「渠道 × 模型」条目排除多久（秒） */
-        routeEmptyRetrySec: 60,
+        routeEmptyRetrySec: ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec,
         /**
          * 图片能力屏蔽时长（秒）：带图请求撞上「图片上传失败 / 不支持图片输入」后，
          * 把该渠道（或该条目）的图片能力屏蔽这么久；只挡带图请求，纯文本照常。
          */
-        visionBlockSec: 3600,
+        visionBlockSec: ROUTING_DURATION_DEFAULTS.visionBlockSec,
         /** 人工无视觉渠道名单（provider id）：整条渠道不接带图请求；页面「能力核对」可编辑 */
         visionDisabledProviders: [],
         /** 人工强制有视觉渠道名单（provider id）：覆盖目录的 supports_images=false；运行时失败仍然优先 */
@@ -180,11 +181,11 @@ export const DEFAULTS = {
          * 上下文上限有效期（秒）：渠道报「参数 / 上下文不兼容」且请求较大时，
          * 记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求直接绕过它。
          */
-        contextCapSec: 21600,
+        contextCapSec: ROUTING_DURATION_DEFAULTS.contextCapSec,
         /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */
         retryBudgetRatio: 0.2,
         /** 重试预算的统计窗口（秒） */
-        retryBudgetWindowSec: 60,
+        retryBudgetWindowSec: ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec,
         /** 定时任务失败台账（router_task_fail）保留天数：启动时与每天各清一次；0 = 不清理 */
         taskFailKeepDays: 30,
         /** 等待队列深度上限：排队人数超过这个数直接拒绝，不无限堆积 */
@@ -192,13 +193,13 @@ export const DEFAULTS = {
         /** 实测健康分开关：从网关请求流水算首字延迟与成功率，参与选路排序 */
         useObservedMetrics: true,
         /** 实测指标半衰期（秒）：越新样本权重越大 */
-        observedHalfLifeSec: 600,
+        observedHalfLifeSec: ROUTING_DURATION_DEFAULTS.observedHalfLifeSec,
         /** 样本数低于这个值给中性分（不奖不罚，避免新渠道饿死） */
         observedMinSamples: 5,
         /** 实测健康分放大系数：0 = 完全不看实测，1 = 原始分 */
         observedWeight: 1,
         /** 实测指标刷新间隔（秒）：从网关库增量读新请求 */
-        metricsRefreshSec: 30,
+        metricsRefreshSec: ROUTING_DURATION_DEFAULTS.metricsRefreshSec,
         /** 成本模式：off 不看成本 / tiebreak 同分时选便宜的 / prefer 官方性之后直接比价格 */
         costMode: 'off',
         /** 价格硬上限（每百万 token，展示币种）：超过的条目直接不用；0 = 不设上限 */

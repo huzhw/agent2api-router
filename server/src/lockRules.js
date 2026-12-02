@@ -17,11 +17,15 @@ import {
     FEATURE_CODES,
     FEATURE_WORDS,
     BUSY_WORDS,
-    CAPABILITY_WORDS,
-    LOBSTERAI_RISK_CODE,
-    LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
-    LOBSTERAI_RISK_CHANNEL_FREEZE_SEC
+    CAPABILITY_WORDS
 } from './failurePolicy.js';
+import {
+    LOBSTERAI_RISK_CODE,
+    LOOMY_BAD_STATUSES,
+    TABBIT_BAD_STATUSES,
+    TRAE_TRANSPORT_STATUSES
+} from './providerFailureRules.js';
+import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 
 /**
@@ -63,22 +67,22 @@ function words(list) {
  * 现行值全部现读 routing，页面刷新即反映最新配置。
  */
 function buildPenaltyRules(routing) {
-    const accountCooldownSec = num(routing.accountCooldownSec, 1200);
+    const accountCooldownSec = num(routing.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec);
     const jitterPct = num(routing.accountCooldownJitterPct, 20);
-    const minSec = num(routing.accountCooldownMinSec, 5);
-    const hardBlockSec = num(routing.accountHardBlockSec, 3600);
-    const permanentBlockSec = num(routing.permanentBlockSec, 86400);
-    const featureBlockSec = num(routing.featureBlockSec, 3600);
+    const minSec = num(routing.accountCooldownMinSec, ROUTING_DURATION_DEFAULTS.accountCooldownMinSec);
+    const hardBlockSec = num(routing.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec);
+    const permanentBlockSec = num(routing.permanentBlockSec, ROUTING_DURATION_DEFAULTS.permanentBlockSec);
+    const featureBlockSec = num(routing.featureBlockSec, ROUTING_DURATION_DEFAULTS.featureBlockSec);
     const escalateCount = num(routing.rateLimitEscalateCount, 5);
-    const escalateWindowSec = num(routing.rateLimitEscalateWindowSec, 3600);
-    const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, 21600);
-    const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, 3600);
-    const routeEmptyRetrySec = num(routing.routeEmptyRetrySec, 60);
-    const channelBackoffSec = num(routing.channelBackoffSec, 10);
-    const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, 120);
-    const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, 600);
-    const slowFirstByteSec = num(routing.slowFirstByteSec, 60);
-    const switchLockSec = num(routing.switchLockSec, 1800);
+    const escalateWindowSec = num(routing.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec);
+    const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
+    const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
+    const routeEmptyRetrySec = num(routing.routeEmptyRetrySec, ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec);
+    const channelBackoffSec = num(routing.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec);
+    const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec);
+    const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec);
+    const slowFirstByteSec = num(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec);
+    const switchLockSec = num(routing.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec);
 
     return [
         {
@@ -152,7 +156,8 @@ function buildPenaltyRules(routing) {
             trigger: `503 + route_empty（组内无可用成员）；能力未声明（含「${CAPABILITY_WORDS.join(' / ')}」）时直接回客户端、不重试`,
             scope: '渠道 × 模型',
             action: '只排除这个条目，同渠道其它模型照常服务',
-            current: `排除 ${asDuration(routeEmptyRetrySec)}`,
+            current: `能力未声明 ${asDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude)}；`
+                + `其它原因 ${asDuration(routeEmptyRetrySec)}`,
             params: ['routeEmptyRetrySec'],
             source: 'failurePolicy.js · routeEmptyCapability / routeEmptyOther'
         },
@@ -173,10 +178,44 @@ function buildPenaltyRules(routing) {
             trigger: `LobsterAI 上游返回 ${LOBSTERAI_RISK_CODE}（TEMP_RESTRICTED）`,
             scope: '账号 + 整条渠道',
             action: '锁号并退避整条渠道，本单换渠道重试',
-            current: `锁号 ${asDuration(LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC)}、`
-                + `渠道退避 ${asDuration(LOBSTERAI_RISK_CHANNEL_FREEZE_SEC)}（固定策略值，不可配、不抖动）`,
+            current: `锁号 ${asDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze)}、`
+                + `渠道退避 ${asDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze)}（固定策略值，不可配、不抖动）`,
             params: [],
-            source: 'failurePolicy.js · channelFreeze'
+            source: 'providerFailureRules.js · lobsterai-risk-40302'
+        },
+        {
+            key: 'loomyUpstream',
+            label: 'Loomy 上游 4xx 冻结',
+            trigger: `loomy 返回 ${LOOMY_BAD_STATUSES.join(' / ')} 且错误码以 _upstream 结尾`
+                + '（插件判定请求参数不兼容，动作是换 provider）',
+            scope: '账号 + 整条渠道',
+            action: '锁号并退避整条渠道，本单换渠道重试',
+            current: `锁号 ${asDuration(FIXED_FAILURE_SEC.loomyAccountLock)}、`
+                + `渠道退避 ${asDuration(FIXED_FAILURE_SEC.loomyChannelBackoff)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · loomy-upstream-bad-request'
+        },
+        {
+            key: 'tabbitToolsBudget',
+            label: 'Tabbit 工具声明超预算',
+            trigger: `tabbit 返回 ${TABBIT_BAD_STATUSES.join(' / ')}，错误码 web_tools_invalid_request`
+                + '或文案含「输入预算」',
+            scope: '渠道 × 模型（条目）',
+            action: '本单换渠道；大请求（估算 ≥ 10 万 token）顺带记该条目的上下文上限，后续同样大的请求绕开',
+            current: `上下文上限保留 ${asDuration(num(routing.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec))}`,
+            params: ['contextCapSec'],
+            source: 'providerFailureRules.js · tabbit-tools-budget'
+        },
+        {
+            key: 'traeTransport',
+            label: 'Trae 传输失败（条目排除）',
+            trigger: `trae 返回 ${TRAE_TRANSPORT_STATUSES.join(' / ')}，错误码 trae_transport`
+                + '或文案含「上游未接受本次请求」',
+            scope: '渠道 × 模型',
+            action: '只排除这个模型条目，同渠道其它模型照常服务；本单换渠道重试',
+            current: `排除 ${asDuration(FIXED_FAILURE_SEC.traeModelExclude)}（固定策略值）`,
+            params: [],
+            source: 'providerFailureRules.js · trae-transport-502'
         },
         {
             key: 'noGroup',
@@ -184,9 +223,9 @@ function buildPenaltyRules(routing) {
             trigger: '转发时网关报单号组不存在（含 404）',
             scope: '账号',
             action: '该号短冷却，等单号组对账重建后再用',
-            current: '60 秒（固定值）',
+            current: `${asDuration(FIXED_FAILURE_SEC.noGroupCooldown)}（固定值）`,
             params: [],
-            source: 'proxy.js · cooldownAccount(60)'
+            source: 'proxy.js · cooldownAccount(noGroupCooldown)'
         },
         {
             key: 'switchLock',

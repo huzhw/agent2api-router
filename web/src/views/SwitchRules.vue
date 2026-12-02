@@ -2,6 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchConfig } from '../api.js';
 import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
+import {
+    FIXED_FAILURE_SEC,
+    ROUTING_DURATION_DEFAULTS,
+    CONTEXT_CAP_MIN_TOKENS,
+    GROUP_SNAPSHOT_STALE_SEC
+} from '../../../shared/failureDurations.js';
 
 /**
  * 换号规则页（大白话只读）：一次请求的完整旅程，竖向流程轴从上往下走——
@@ -9,6 +15,8 @@ import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
  * 每环三件套：环名 + 干什么 + 出口（彩色标签写清「过了去哪、挂了去哪」）。
  * 数字全部实时读路由配置；配置没配的键按代码里的默认值显示（与 scheduler / proxy 同一口径）。
  * 规则本体在 server/src 的 scheduler.js（选路排序）/ channelState.js（换号锁与冷却）/ proxy.js（失败分级与重试）。
+ * 渠道专属规则与各种固定时长统一在 shared/failureDurations.js（前后端同一份），
+ * 页面兜底与固定值都从这里读；改时长只改那一个文件。
  * 注意：悬停长说明必须走 :title 绑定——普通 title 属性里写 {{ }} 不会插值，数字统一在 stageTitles 里拼好。
  */
 const REFRESH_MS = 60 * 1000;
@@ -56,16 +64,22 @@ const eff = computed(() => {
     const charsPerToken = numOr(r.estimateCharsPerToken, 1.5);
     const defaultMaxTokens = numOr(r.defaultMaxTokens, 16000);
     return {
-        lock: numOr(r.switchLockSec, 1800),
+        lock: numOr(r.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec),
         maxInFlight: numOr(r.maxInFlightPerChannel, 2),
-        acctCd: numOr(r.accountCooldownSec, 1200),
-        hardCd: numOr(r.accountHardBlockSec, 3600),
-        backoff: numOr(r.channelBackoffSec, 10),
-        slowSec: numOr(r.slowFirstByteSec, 60),
-        slowBackoff: numOr(r.slowChannelBackoffSec, 120),
-        slowAcctCd: numOr(r.slowAccountCooldownSec, 600),
+        acctCd: numOr(r.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec),
+        hardCd: numOr(r.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec),
+        backoff: numOr(r.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec),
+        slowSec: numOr(r.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec),
+        slowBackoff: numOr(r.slowChannelBackoffSec, ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec),
+        slowAcctCd: numOr(r.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec),
         attempts: Math.max(1, numOr(r.proxyAttempts, 3)),
-        queueSec: numOr(r.queueTimeoutSec, 45),
+        queueSec: numOr(r.queueTimeoutSec, ROUTING_DURATION_DEFAULTS.queueTimeoutSec),
+        routeEmptyRetry: numOr(r.routeEmptyRetrySec, ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec),
+        contextCap: numOr(r.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec),
+        permanentCd: numOr(r.permanentBlockSec, ROUTING_DURATION_DEFAULTS.permanentBlockSec),
+        featureBlock: numOr(r.featureBlockSec, ROUTING_DURATION_DEFAULTS.featureBlockSec),
+        retryWindow: numOr(r.retryBudgetWindowSec, ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec),
+        retryRatio: numOr(r.retryBudgetRatio, 0.2),
         charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
         defaultMaxTokens: defaultMaxTokens > 0 ? defaultMaxTokens : 16000,
         upgradeCtx: numOr(r.tierUpgradeContext, 200000),
@@ -73,8 +87,8 @@ const eff = computed(() => {
         tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
         tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
         escalateCount: numOr(r.rateLimitEscalateCount, 5),
-        escalateWindow: numOr(r.rateLimitEscalateWindowSec, 3600),
-        escalateBlock: numOr(r.rateLimitEscalateBlockSec, 21600),
+        escalateWindow: numOr(r.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec),
+        escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec),
         tierFirst: tiers[0]?.context ?? 300000,
         tierTop: tiers[tiers.length - 1]?.context ?? 1000000
     };
@@ -109,10 +123,10 @@ const overflowLine = computed(() => {
 const stageTitles = computed(() => {
     const e = eff.value;
     const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出要多少（三个里取最小的那个）：\n    · 客户端说要多大：请求里的 max_tokens / max_completion_tokens；不传按 ${fmtTokens(e.defaultMaxTokens)} 算\n    · 最近实际吐多大：每个「渠道×模型」留最近 ${e.tierEstimateWindow} 条成功请求的真实输出，取第 95% 大的那条再乘 ${e.tierEstimateSafety}（样本不足就跳过这条）\n    · 封顶：输出要多少最多算到 ${fmtTokens(e.tierOutputCap)}，防止个别超长请求把档位顶上去\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出要多少顺次找第一条「上下文够 && 输出够」的规格；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
-    const stage2 = `渠道候选 10 关（全过才有票，逐关淘汰）：\n① 档位够：模型池号（人工指定优先）≥ 这个请求要的档；\n② 没停用：「模型清单明细」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 30 分钟 / 其它 60 秒），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 项检查；\n⑤ 并发没满：进行中 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 换号档放行：活跃号能接这个请求 / 渠道还没活跃号 / 进行中清零且锁空闲——三选一；\n⑨ 视觉够（只挡带图请求）：人工三态（跟随目录 / 有 / 无）优先于目录声明，运行时图片屏蔽始终优先；\n⑩ 上下文够：请求估算 ≤ min(目录声明, 人工上限, 自动上限)，超了跳过该条目。\n活跃号接不了这个请求且进行中没清零时，宁可整渠道不接，也不硬换号。`;
+    const stage2 = `渠道候选 10 关（全过才有票，逐关淘汰）：\n① 档位够：模型池号（人工指定优先）≥ 这个请求要的档；\n② 没停用：「模型清单明细」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 ${fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000)} / 其它 ${fmtDuration(e.routeEmptyRetry * 1000)}），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 10 项检查；\n⑤ 并发没满：进行中 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 换号档放行：活跃号能接这个请求 / 渠道还没活跃号 / 进行中清零且锁空闲——三选一；\n⑨ 视觉够（只挡带图请求）：人工三态（跟随目录 / 有 / 无）优先于目录声明，运行时图片屏蔽始终优先；\n⑩ 上下文够：请求估算 ≤ min(目录声明, 人工上限, 自动上限)，超了跳过该条目。\n活跃号接不了这个请求且进行中没清零时，宁可整渠道不接，也不硬换号。`;
     const stage3 = `渠道内先挑「代表模型」：模型评分高 → 官方来源 → 档位最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 池内顺位。\n再跨渠道排主次：尝试顺序（1 起，按渠道内最小启用模型的上下文/输出规格档从小到大）→ 模型评分 → 实测健康分 → 官方来源 → 换号档（直连 > 激活 > 换号）→ 进行中最少 → 最久没服务 → 渠道名。\n口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（直接按模型评分高的先上）。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
     const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这个请求直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${fmtDuration(e.lock * 1000)}；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 进行中清零）→ 换 → 再锁 ${fmtDuration(e.lock * 1000)}（同渠道两次换号至少隔这么久）。\n挑号：从轮换游标位置起挑下一个过检查的号，挑之前再核 8 项检查（单号组不重核），全不中整个请求重选。`;
-    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；同一个渠道在 ${Math.round(e.escalateWindow / 60)} 分钟内累计撞满 ${e.escalateCount} 次（不区分账号）就升级成锁 ${fmtDuration(e.escalateBlock * 1000)}（0 次阈值 = 不升级）；\n401 / 未识别 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）→ 该号冷却 ${e.acctCd} 秒，本单换号重试（换号锁没到期时换渠道）；\nLobsterAI 风控码 40302 → 该号锁 4 小时 + 整渠道退避 2 小时（固定值，不抖动），本单换渠道重试；\n400 / 404 客户端参数错 → 不重试、不冷却，把上游状态码原样回给客户端；\n单号组缺失 → 该号短冷却 60 秒（固定），本单换渠道重试；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
+    const stage5 = `失败分级（撞错谁歇多久）：\n429 限流 / 额度不足 → 该号冷却 ${e.acctCd} 秒；同一个渠道在 ${Math.round(e.escalateWindow / 60)} 分钟内累计撞满 ${e.escalateCount} 次（不区分账号）就升级成锁 ${fmtDuration(e.escalateBlock * 1000)}（0 次阈值 = 不升级）；\n401 / 未识别 403 被拒 → 该号长冷却 ${e.hardCd} 秒（不影响同渠道其他号）；\n403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）→ 该号冷却 ${e.acctCd} 秒，本单换号重试（换号锁没到期时换渠道）；\nLobsterAI 风控码 40302 → 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)}（固定值，不抖动），本单换渠道重试；\nLoomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）→ 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)}（固定值），本单换渠道重试；\nTrae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）→ 只排除该「渠道 × 模型」条目 ${fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000)}（固定值），同渠道其它模型照常，本单换渠道重试；\nTabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）→ 本单换渠道；大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记该条目 ${fmtDuration(e.contextCap * 1000)} 上下文上限；\n400 / 404（未命中渠道规则）→ 不重试、不冷却，把上游状态码原样回给客户端；\n单号组缺失 → 该号短冷却 ${fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000)}（固定），本单换渠道重试；\n5xx / 连不上 / 返回非 JSON → 整渠道退避 ${e.backoff} 秒；\n上游响应慢（超过 ${e.slowSec} 秒没首块）→ 整渠道退避 ${e.slowBackoff} 秒 + 该号冷却 ${e.slowAcctCd} 秒；\n客户端先断开 / 流式中断 → 本次直接结束，不重试不冷却。\n失败后重新选路重试（最多 ${e.attempts} 次转发，可能同渠道换号），全失败回 502。\n没渠道可接：${overflowLine.value}。`;
     return { stage1, stage2, stage3, stage4, stage5 };
 });
 
@@ -307,7 +321,7 @@ onBeforeUnmount(() => {
                                 <tr>
                                     <td>3</td>
                                     <td>条目没被排除</td>
-                                    <td>不在「route_empty 后临时排除」期（能力未声明 30 分钟，其它原因 60 秒）；每百万 token 价没超上限</td>
+                                    <td>不在「route_empty 后临时排除」期（能力未声明 {{ fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000) }}，其它原因 {{ fmtDuration(eff.routeEmptyRetry * 1000) }}）；每百万 token 价没超上限</td>
                                     <td>淘汰该模型条目（同渠道其它模型照常）</td>
                                 </tr>
                                 <tr>
@@ -418,7 +432,7 @@ onBeforeUnmount(() => {
                                 <tr>
                                     <td>⑩ 单号组就绪</td>
                                     <td>「渠道×模型×账号」的组在网关侧已建好</td>
-                                    <td>组还没对账出来（快照超 10 分钟则放行，转发时 60 秒短冷却兜底）</td>
+                                    <td>组还没对账出来（快照超 {{ fmtDuration(GROUP_SNAPSHOT_STALE_SEC * 1000) }} 则放行，转发时 {{ fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000) }} 短冷却兜底）</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -587,7 +601,7 @@ onBeforeUnmount(() => {
                             <span class="plan-sw-exit-label">出口</span>
                             <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
                             <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
-                            <span class="sw-chip muted">不可重试 → 上游状态码原样回客户端</span>
+                            <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
                             <span class="sw-chip danger">全失败 → 502</span>
                             <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
                         </div>
@@ -617,18 +631,18 @@ onBeforeUnmount(() => {
                                     <td>429（限流 / 额度不足）</td>
                                     <td>该号</td>
                                     <td class="num">上游给的时间不短于 {{ eff.acctCd }} 秒才采用；更短或没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次（不区分账号），升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
-                                    <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 5 分钟白试一次</td>
+                                    <td>只该号，同渠道其他号照常；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 {{ fmtDuration(eff.acctCd * 1000) }} 白试一次</td>
                                 </tr>
                                 <tr class="row-acct">
                                     <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
                                     <td>该号</td>
-                                    <td class="num">隔离 24 小时</td>
+                                    <td class="num">隔离 {{ fmtDuration(eff.permanentCd * 1000) }}</td>
                                     <td>只该号；需要人工去处理账号本身</td>
                                 </tr>
                                 <tr class="row-acct">
                                     <td>403 特性限制（仅支持单轮 / 不支持工具）</td>
                                     <td>不歇号，只打标记</td>
-                                    <td class="num">标记 1 小时</td>
+                                    <td class="num">标记 {{ fmtDuration(eff.featureBlock * 1000) }}</td>
                                     <td>带工具的请求跳过这个号，不带工具的照常用</td>
                                 </tr>
                                 <tr class="row-acct">
@@ -646,31 +660,49 @@ onBeforeUnmount(() => {
                                 <tr class="row-acct">
                                     <td>LobsterAI 风控码 40302（错误体 upstream_code）</td>
                                     <td>该号 + 整渠道</td>
-                                    <td class="num">号锁 4 小时 / 渠道退避 2 小时</td>
-                                    <td>上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，2 小时后坏号仍在冷却、自动改用同渠道其它号</td>
+                                    <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }}</td>
+                                    <td>上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
+                                </tr>
+                                <tr class="row-acct">
+                                    <td>Loomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）</td>
+                                    <td>该号 + 整渠道</td>
+                                    <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }}（固定值）</td>
+                                    <td>插件判定请求参数不兼容、要求换 provider；本单换渠道重试，客户端拿到正常回答；冻结期间整条 Loomy 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
+                                </tr>
+                                <tr class="row-chan">
+                                    <td>Trae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）</td>
+                                    <td>该「渠道 × 模型」条目</td>
+                                    <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000) }}（固定值）</td>
+                                    <td>插件判定连接或服务异常；只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
+                                </tr>
+                                <tr class="row-chan">
+                                    <td>Tabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）</td>
+                                    <td>该「渠道 × 模型」条目</td>
+                                    <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
+                                    <td>本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
                                 </tr>
                                 <tr class="row-none">
-                                    <td>400 / 404（请求本身有问题）</td>
+                                    <td>400 / 404（未命中渠道规则）</td>
                                     <td>—</td>
                                     <td class="num">—</td>
-                                    <td>不重试不冷却，把上游状态码原样回给客户端</td>
+                                    <td>不重试不冷却，把上游状态码原样回给客户端；命中 loomy / tabbit 渠道规则的 4xx 按上表处理</td>
                                 </tr>
                                 <tr class="row-chan">
                                     <td>route_empty 且能力未声明</td>
                                     <td>该「渠道 × 模型」条目</td>
-                                    <td class="num">30 分钟</td>
+                                    <td class="num">{{ fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000) }}</td>
                                     <td>不重试；换渠道也一样，得先去补模型的能力声明</td>
                                 </tr>
                                 <tr class="row-chan">
                                     <td>route_empty 其它原因</td>
                                     <td>该「渠道 × 模型」条目</td>
-                                    <td class="num">60 秒</td>
+                                    <td class="num">{{ fmtDuration(eff.routeEmptyRetry * 1000) }}</td>
                                     <td>只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
                                 </tr>
                                 <tr class="row-acct">
                                     <td>单号组还没对账出来</td>
                                     <td>该号</td>
-                                    <td class="num">60 秒（固定）</td>
+                                    <td class="num">{{ fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000) }}（固定）</td>
                                     <td>只该号，本单重新选路</td>
                                 </tr>
                                 <tr class="row-chan">
@@ -727,7 +759,11 @@ onBeforeUnmount(() => {
                             <tbody>
                                 <tr>
                                     <td>只重试这些</td>
-                                    <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙；400、401、403（凭证或特性限制）、能力未声明一律不重试，直接把上游状态码回给客户端</td>
+                                    <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / loomy 4xx / tabbit 工具预算 / trae 传输失败；未命中渠道规则的 400、401、403（凭证或特性限制）、能力未声明不重试，直接把上游状态码回给客户端</td>
+                                </tr>
+                                <tr>
+                                    <td>渠道专属规则</td>
+                                    <td>Loomy 4xx：锁号 {{ fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000) }} + 整渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }}；Tabbit 工具预算：换渠道，大请求记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限；Trae 传输失败：只排除该「渠道 × 模型」条目 {{ fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000) }}；LobsterAI 40302 见上表</td>
                                 </tr>
                                 <tr>
                                     <td>同渠道失败</td>
@@ -743,7 +779,7 @@ onBeforeUnmount(() => {
                                 </tr>
                                 <tr>
                                     <td>重试预算</td>
-                                    <td>60 秒窗口内重试数不超过总请求数的 20%，超了直接回 429 并带 Retry-After，避免上游抖动时把负载放大</td>
+                                    <td>{{ eff.retryWindow }} 秒窗口内重试数不超过总请求数的 {{ Math.round(eff.retryRatio * 100) }}%，超了直接回 429 并带 Retry-After，避免上游抖动时把负载放大</td>
                                 </tr>
                                 <tr>
                                     <td>重试上限</td>

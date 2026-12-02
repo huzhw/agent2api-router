@@ -2,6 +2,7 @@ import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
+import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -1694,11 +1695,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     /**
      * 第 9 道门：这个「渠道 × 模型 × 账号」的单号组在网关侧就绪吗？
-     * 就绪 = 组 id 在最近一次网关同步快照里。fail-open：从未同步成功或快照超过 10 分钟一律放行，
-     * 别让一次同步故障把选路卡死；组真缺失时 proxy 转发仍有 60 秒短冷却兜底。
+     * 就绪 = 组 id 在最近一次网关同步快照里。fail-open：从未同步成功或快照超过
+     * GROUP_SNAPSHOT_STALE_SEC 一律放行，别让一次同步故障把选路卡死；组真缺失时 proxy 转发仍有短冷却兜底。
      */
     function hasAcctGroup(provider, model, accountId) {
-        if (!state.groupsAt || Date.now() - state.groupsAt > 10 * 60 * 1000) {
+        if (!state.groupsAt || Date.now() - state.groupsAt > GROUP_SNAPSHOT_STALE_SEC * 1000) {
             return true;
         }
         const id = acctGroupIdOf(provider, model, accountId);

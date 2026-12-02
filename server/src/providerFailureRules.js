@@ -1,0 +1,140 @@
+/**
+ * 渠道专属失败规则：把「某个渠道 / 插件的这个错误码到底什么意思」集中成一张表，
+ * 在通用分类之前匹配，命中即返回。
+ *
+ * 为什么单列一层：
+ * - 通用分类只能看状态码 / 错误码的表面语义（400 = 客户端错、403 = 凭证问题），
+ *   渠道专属错误码的含义只有插件自己知道（LobsterAI 40302 = 风控、loomy 4xx = 上游参数不兼容）；
+ * - 渠道规则必须先于通用判断匹配，否则会被通用 400 / 403 分支吞掉；
+ * - 规则里的 decision 与 failurePolicy 的 decision 同构，proxy 的落地逻辑不用改。
+ *
+ * 匹配口径：
+ * - statuses 写了就必须命中其一（不写表示不限状态码）；
+ * - 识别条件 codes / codeSuffix / messageIncludes / upstreamCodes 之间是 OR：
+ *   有错误码就认码，插件没给码时认文案（trae 部分 502 就没有 code）；
+ * - 同一渠道多条规则按数组顺序，先命中先返回。
+ */
+
+import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
+
+/** LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒） */
+export const LOBSTERAI_RISK_CODE = 40302;
+
+/** Loomy 上游 4xx：插件错误策略把 400 / 413 / 422 判为「请求参数不兼容」，要求换 provider */
+export const LOOMY_BAD_STATUSES = [400, 413, 422];
+
+/** Tabbit 网页端工具声明预算：超预算时上游回 400，换渠道可接 */
+export const TABBIT_BAD_STATUSES = [400, 413, 422];
+
+/** Trae 传输失败：插件把连接 / 服务异常映射成 502 */
+export const TRAE_TRANSPORT_STATUSES = [502];
+
+/**
+ * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
+ */
+function asHours(seconds) {
+    return `${Math.round(Number(seconds) / 3600)} 小时`;
+}
+
+/**
+ * 规则表：新增渠道怪癖往这里加一条，不再改 failurePolicy 的 if / else。
+ * decision 字段与 failurePolicy.decision() 同构；learnContextCap=true 表示
+ * 大请求失败时顺手记一条该条目的上下文上限（由 failurePolicy 统一计算）。
+ */
+export const PROVIDER_FAILURE_RULES = [
+    {
+        id: 'lobsterai-risk-40302',
+        provider: 'lobsterai',
+        label: 'LobsterAI 风控码 40302',
+        match: { upstreamCodes: [LOBSTERAI_RISK_CODE] },
+        decision: {
+            kind: 'channelFreeze',
+            retryable: true,
+            accountCooldownSec: FIXED_FAILURE_SEC.lobsteraiAccountFreeze,
+            channelBackoffSec: FIXED_FAILURE_SEC.lobsteraiChannelFreeze,
+            reason: `LobsterAI 风控码 40302（锁号 ${asHours(FIXED_FAILURE_SEC.lobsteraiAccountFreeze)}`
+                + ` + 渠道退避 ${asHours(FIXED_FAILURE_SEC.lobsteraiChannelFreeze)}）`
+        }
+    },
+    {
+        id: 'loomy-upstream-bad-request',
+        provider: 'loomy',
+        label: 'Loomy 上游 4xx（请求参数不兼容）',
+        match: { statuses: LOOMY_BAD_STATUSES, codeSuffix: '_upstream' },
+        decision: {
+            kind: 'channelFreeze',
+            retryable: true,
+            accountCooldownSec: FIXED_FAILURE_SEC.loomyAccountLock,
+            channelBackoffSec: FIXED_FAILURE_SEC.loomyChannelBackoff,
+            reason: `loomy 上游 4xx（锁号 ${asHours(FIXED_FAILURE_SEC.loomyAccountLock)}`
+                + ` + 渠道退避 ${asHours(FIXED_FAILURE_SEC.loomyChannelBackoff)}）`
+        }
+    },
+    {
+        id: 'tabbit-tools-budget',
+        provider: 'tabbit',
+        label: 'Tabbit 工具声明超网页输入预算',
+        match: {
+            statuses: TABBIT_BAD_STATUSES,
+            codes: ['web_tools_invalid_request'],
+            messageIncludes: ['输入预算']
+        },
+        decision: {
+            kind: 'channelIncompatible',
+            retryable: true,
+            learnContextCap: true,
+            reason: 'tabbit 工具声明超网页输入预算（换渠道）'
+        }
+    },
+    {
+        id: 'trae-transport-502',
+        provider: 'trae',
+        label: 'Trae 传输失败',
+        match: {
+            statuses: TRAE_TRANSPORT_STATUSES,
+            codes: ['trae_transport'],
+            messageIncludes: ['上游未接受本次请求']
+        },
+        decision: {
+            kind: 'serverError',
+            retryable: true,
+            modelExcludeSec: FIXED_FAILURE_SEC.traeModelExclude,
+            reason: `Trae 传输失败（模型条目排除 ${asHours(FIXED_FAILURE_SEC.traeModelExclude)}）`
+        }
+    }
+];
+
+/**
+ * 按渠道 + 状态码 + 错误码 / 文案匹配一条规则。
+ * 返回命中的规则对象（含 decision），没命中返回 null。
+ *
+ * @param {object} input
+ * @param {string} input.provider     渠道 id
+ * @param {number} input.status       HTTP 状态码（0 表示没拿到响应）
+ * @param {string} input.code         错误体里的 code
+ * @param {string} input.message      错误体里的 message
+ * @param {number|null} input.upstreamCode 插件透传的上游业务码
+ */
+export function matchProviderRule({ provider = '', status = 0, code = '', message = '', upstreamCode = null } = {}) {
+    const text = `${code} ${message}`;
+    for (const rule of PROVIDER_FAILURE_RULES) {
+        if (rule.provider !== provider) {
+            continue;
+        }
+        const match = rule.match ?? {};
+        // 状态码是硬门槛：写了就必须命中
+        if (Array.isArray(match.statuses) && !match.statuses.includes(Number(status))) {
+            continue;
+        }
+        // 识别条件是 OR：错误码 / 码后缀 / 文案 / 上游业务码，任一命中即可
+        const identified = (Array.isArray(match.codes) && match.codes.includes(code))
+            || (typeof match.codeSuffix === 'string' && code.endsWith(match.codeSuffix))
+            || (Array.isArray(match.messageIncludes) && match.messageIncludes.some(word => text.includes(word)))
+            || (Array.isArray(match.upstreamCodes) && upstreamCode !== null && match.upstreamCodes.includes(Number(upstreamCode)));
+        if (!identified) {
+            continue;
+        }
+        return rule;
+    }
+    return null;
+}

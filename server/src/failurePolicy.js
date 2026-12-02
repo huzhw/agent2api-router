@@ -15,7 +15,7 @@
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
- * - channelFreeze：LobsterAI 风控码 40302，锁号 4 小时 + 渠道退避 2 小时；
+ * - channelFreeze：渠道专属规则里的风控型失败（如 LobsterAI 40302），锁号 + 渠道退避，
  *   本单换渠道重试（冻结已生效，不会再撞同一堵墙）；
  * - visionUnsupported：带图请求撞上「图片上传失败 / 不支持图片输入」——不是号坏了，
  *   只把该渠道的图片能力屏蔽一段时间（不锁号、不退避渠道），本单换渠道继续；
@@ -23,7 +23,17 @@
  *   请求本身未必有错，换渠道重试；大请求顺手记一条该条目的上下文上限；
  * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
  * - serverError / network / timeout：可重试，退避该渠道。
+ *
+ * 渠道专属规则（LobsterAI 40302、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）
+ * 统一放在 providerFailureRules.js，先于通用分类匹配。
  */
+
+import { matchProviderRule } from './providerFailureRules.js';
+import {
+    ROUTING_DURATION_DEFAULTS,
+    CONTEXT_CAP_MIN_TOKENS,
+    CONTEXT_CAP_SAFETY
+} from '../../shared/failureDurations.js';
 
 // 以下关键词集合与风控码对外导出：管理台「上锁规则」弹窗直接引用同一份，
 // 避免规则文档与分类实现各写一份、改一处忘另一处。
@@ -82,11 +92,7 @@ export const INCOMPATIBLE_CODES = new Set(['doubaowork_invalid_input']);
 /** 兼容文案：上游明确说当前模型不接受这组参数（错误码之外的兜底） */
 export const INCOMPATIBLE_WORDS = ['不适用于当前模型', '参数不兼容'];
 
-/** 记上下文上限的最小请求规模：小于这个估算量不记（参数错误别误伤小请求） */
-const CONTEXT_CAP_MIN_TOKENS = 100000;
-
-/** 上下文上限安全系数：失败时的估算值打折，宁可早一点绕开 */
-const CONTEXT_CAP_SAFETY = 0.8;
+/** 记上下文上限的最小请求规模与安全系数见 shared/failureDurations.js（前后端同一份）。 */
 
 /**
  * 这条错误是不是「渠道参数 / 上下文不兼容」。
@@ -111,13 +117,8 @@ export function isVisionFailure({ code = '', message = '' } = {}) {
     return VISION_WORDS.some(word => text.includes(word));
 }
 
-/**
- * LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒）。
- * 命中后锁号 4 小时、渠道退避 2 小时；两个时长是固定策略值，不加抖动。
- */
-export const LOBSTERAI_RISK_CODE = 40302;
-export const LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC = 4 * 3600;
-export const LOBSTERAI_RISK_CHANNEL_FREEZE_SEC = 2 * 3600;
+// LobsterAI 风控码等渠道专属规则（含时长常量）见 providerFailureRules.js：
+// 规则表是唯一真源，管理台与测试都按它读，别在本文件再写一份。
 
 /**
  * 解析上游错误体（网关可能返回 JSON，也可能是纯文本）。
@@ -289,7 +290,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     const message = body?.message ?? '';
     const upstreamCode = body?.upstreamCode ?? null;
     const jitterPct = Number(routing.accountCooldownJitterPct ?? 20);
-    const minSec = Number(routing.accountCooldownMinSec ?? 5);
+    const minSec = Number(routing.accountCooldownMinSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownMinSec);
 
     /** 兜底冷却时长：先保下限，再加抖动（上游精确值不走这里）。 */
     function fallbackCooldown(seconds) {
@@ -322,32 +323,37 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'network',
             retryable: true,
-            channelBackoffSec: Number(routing.channelBackoffSec ?? 10)
+            channelBackoffSec: Number(routing.channelBackoffSec ?? ROUTING_DURATION_DEFAULTS.channelBackoffSec)
         });
     }
     if (kind === 'timeout') {
         return decision({
             kind: 'timeout',
             retryable: true,
-            channelBackoffSec: Number(routing.slowChannelBackoffSec ?? 120),
-            accountCooldownSec: fallbackCooldown(Number(routing.slowAccountCooldownSec ?? 600))
+            channelBackoffSec: Number(routing.slowChannelBackoffSec ?? ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec),
+            accountCooldownSec: fallbackCooldown(Number(routing.slowAccountCooldownSec ?? ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec))
         });
     }
     if (kind === 'clientGone') {
         return decision({ kind: 'clientGone', retryable: false });
     }
 
-    // LobsterAI 风控码 40302（TEMP_RESTRICTED）：上游限制的是账号/代理形态，
-    // 换号也会撞同一堵墙。锁号 4 小时 + 渠道退避 2 小时；本单继续选路换渠道走
-    // （冻结已生效，调度器不会再选中 LobsterAI），客户端拿到正常回答而不是裸 400。
-    // 渠道退避到期后坏号仍在号冷却里，调度器会自然改用同渠道其它可用号。
-    if (provider === 'lobsterai' && upstreamCode === LOBSTERAI_RISK_CODE) {
-        return decision({
-            kind: 'channelFreeze',
-            retryable: true,
-            accountCooldownSec: LOBSTERAI_RISK_ACCOUNT_FREEZE_SEC,
-            channelBackoffSec: LOBSTERAI_RISK_CHANNEL_FREEZE_SEC
-        });
+    // 渠道专属规则：先于通用分类匹配（LobsterAI 40302、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）。
+    // 命中即返回，后续通用分支不再参与；规则表见 providerFailureRules.js。
+    const providerRule = matchProviderRule({ provider, status, code, message, upstreamCode });
+    if (providerRule) {
+        const input = { ...providerRule.decision };
+        // 大请求撞上「工具 / 输入预算」这类容量问题：顺手记一条该条目的上下文上限，
+        // 后续同样大的请求直接绕开该条目（小请求照常用）。口径与通用不兼容分支一致。
+        if (input.learnContextCap) {
+            delete input.learnContextCap;
+            const largeRequest = Number(contextTokens) >= CONTEXT_CAP_MIN_TOKENS;
+            if (largeRequest) {
+                input.contextCapTokens = Math.floor(Number(contextTokens) * CONTEXT_CAP_SAFETY);
+                input.contextCapSec = Number(routing.contextCapSec ?? ROUTING_DURATION_DEFAULTS.contextCapSec);
+            }
+        }
+        return decision(input);
     }
 
     // 图片能力失败（只对带图请求生效）：渠道 / 插件处理不了图片，不是号坏了。
@@ -357,7 +363,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'visionUnsupported',
             retryable: true,
-            visionBlockSec: Number(routing.visionBlockSec ?? 3600),
+            visionBlockSec: Number(routing.visionBlockSec ?? ROUTING_DURATION_DEFAULTS.visionBlockSec),
             visionScope: VISION_PROVIDER_CODES.has(code) ? 'provider' : 'model'
         });
     }
@@ -372,12 +378,12 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             kind: 'channelIncompatible',
             retryable: true,
             contextCapTokens: largeRequest ? Math.floor(Number(contextTokens) * CONTEXT_CAP_SAFETY) : null,
-            contextCapSec: largeRequest ? Number(routing.contextCapSec ?? 21600) : null
+            contextCapSec: largeRequest ? Number(routing.contextCapSec ?? ROUTING_DURATION_DEFAULTS.contextCapSec) : null
         });
     }
 
     if (status === 429) {
-        const configured = Number(routing.accountCooldownSec ?? 1200);
+        const configured = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
         // 上游给的恢复时间不能全信：网关对没给时间的 429 会自己兜底 60 秒
         // （errorPolicy.timeSource=fallback），照单全收会让号 1 分钟后又撞同一堵墙。
         // 上游时间不短于配置值才采用，否则按配置值 + 抖动冷却。
@@ -396,7 +402,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'quota',
             retryable: true,
-            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? 1200))
+            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec))
         });
     }
 
@@ -404,7 +410,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'auth',
             retryable: false,
-            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 3600)),
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? ROUTING_DURATION_DEFAULTS.accountHardBlockSec)),
             passthrough: true
         });
     }
@@ -415,7 +421,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             return decision({
                 kind: 'permanent',
                 retryable: false,
-                accountCooldownSec: fallbackCooldown(Number(routing.permanentBlockSec ?? 86400)),
+                accountCooldownSec: fallbackCooldown(Number(routing.permanentBlockSec ?? ROUTING_DURATION_DEFAULTS.permanentBlockSec)),
                 passthrough: true
             });
         }
@@ -424,14 +430,14 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
                 kind: 'feature',
                 retryable: false,
                 featureBlock: 'tools',
-                featureBlockSec: Number(routing.featureBlockSec ?? 3600),
+                featureBlockSec: Number(routing.featureBlockSec ?? ROUTING_DURATION_DEFAULTS.featureBlockSec),
                 passthrough: true
             });
         }
         // 上游临时繁忙 / 高峰限流：不是凭证问题，换号或换渠道可能立刻成功。
         // 按账号软冷却处理并允许本单重试，不把整号按凭证失效长锁。
         if (BUSY_WORDS.some(word => text.includes(word))) {
-            const configured = Number(routing.accountCooldownSec ?? 1200);
+            const configured = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
             const upstreamSec = cooldownSeconds(configured);
             return decision({
                 kind: 'upstreamBusy',
@@ -442,7 +448,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'auth',
             retryable: false,
-            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? 3600)),
+            accountCooldownSec: fallbackCooldown(Number(routing.accountHardBlockSec ?? ROUTING_DURATION_DEFAULTS.accountHardBlockSec)),
             passthrough: true
         });
     }
@@ -454,7 +460,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             return decision({
                 kind: 'routeEmptyCapability',
                 retryable: false,
-                modelExcludeSec: Number(routing.routeEmptyRetrySec ?? 60),
+                modelExcludeSec: Number(routing.routeEmptyRetrySec ?? ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec),
                 capabilityUnknown: true,
                 passthrough: true
             });
@@ -462,7 +468,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'routeEmptyOther',
             retryable: true,
-            modelExcludeSec: Number(routing.routeEmptyRetrySec ?? 60)
+            modelExcludeSec: Number(routing.routeEmptyRetrySec ?? ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec)
         });
     }
 
@@ -478,7 +484,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'serverError',
             retryable: true,
-            channelBackoffSec: Number(routing.channelBackoffSec ?? 10),
+            channelBackoffSec: Number(routing.channelBackoffSec ?? ROUTING_DURATION_DEFAULTS.channelBackoffSec),
             passthrough: true
         });
     }
@@ -507,7 +513,9 @@ function decision(input) {
         contextCapTokens: input.contextCapTokens ?? null,
         contextCapSec: input.contextCapSec ?? null,
         capabilityUnknown: input.capabilityUnknown === true,
-        passthrough: input.passthrough === true
+        passthrough: input.passthrough === true,
+        // 渠道规则自带的人话原因（写进锁 / 排除记录，管理台直接展示）；空串表示按 kind 生成
+        reason: typeof input.reason === 'string' ? input.reason : ''
     };
 }
 

@@ -3,6 +3,7 @@ import { externalModelId } from './groupReconciler.js';
 import { describeReason } from '../../shared/switchReasons.js';
 import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 import { requestNeedsImages } from './requestFeatures.js';
+import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 /**
  * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
@@ -76,16 +77,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     const retryBudget = createRetryBudget({
         ratio: Number(routing.retryBudgetRatio ?? 0.2),
-        windowMs: Number(routing.retryBudgetWindowSec ?? 60) * 1000
+        windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000
     });
 
     /** 能力未声明这类目录问题排除久一点：模型目录 3 小时一轮，期间重试也白搭 */
-    const CAPABILITY_EXCLUDE_SEC = 1800;
+    const CAPABILITY_EXCLUDE_SEC = FIXED_FAILURE_SEC.routeEmptyCapabilityExclude;
 
     /**
      * 失败决策的人话原因：随锁一起写进状态，管理台「锁与冷却」页直接展示，不再按剩余时长猜。
      */
     function failureReason(decision) {
+        // 渠道规则自带原因（如「loomy 上游 4xx（锁号 4 小时 + 渠道退避 2 小时）」）优先，
+        // 不再按 generic kind 猜一个不准的文案
+        if (typeof decision.reason === 'string' && decision.reason !== '') {
+            return decision.reason;
+        }
         switch (decision.kind) {
             case 'rateLimit':
                 return '429 限流';
@@ -132,8 +138,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.kind === 'rateLimit') {
             const strike = channelState.noteRateLimit(picked.provider);
             if (strike.escalated) {
-                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? 14400);
-                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? 7200);
+                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
+                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
                 const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流`;
                 channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
                 // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
@@ -362,7 +368,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const poolModel = String(body?.model ?? '');
         // 本轮是否带图：选出站渠道时已经筛过视觉，失败分类还要用它区分「图片能力失败」和普通 5xx
         const needsImages = requestNeedsImages(body);
-        const deadline = Date.now() + Number(routing.queueTimeoutSec ?? 45) * 1000;
+        const deadline = Date.now() + Number(routing.queueTimeoutSec ?? ROUTING_DURATION_DEFAULTS.queueTimeoutSec) * 1000;
         const maxAttempts = Math.max(1, Number(routing.proxyAttempts ?? 3));
         const requestId = newRequestId();
         let attempt = 0;
@@ -628,12 +634,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (!external || !registry.hasAcctGroup(picked.provider, picked.model, picked.accountId)) {
             // 组还没对账出来 / 网关侧快照里没有这个组：短冷却该号，换渠道试。
             // 不核就发会被网关按 404 model_not_found 拒（组 id 找不到不回落全局路由）。
-            channelState.cooldownAccount(picked.provider, picked.accountId, 60, '单号组缺失');
+            channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组缺失');
             record({ status: 0, error: '单号组缺失' });
             return { handled: false, error: '单号组缺失（还没对账）' };
         }
         const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
-        const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? 60)) * 1000;
+        const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? ROUTING_DURATION_DEFAULTS.slowFirstByteSec)) * 1000;
         const controller = new AbortController();
         let slowHit = false;
         let slowTimer = null;
@@ -725,7 +731,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 这不是客户端错，是单号组缺失（对账间隙被删 / 快照过期没拦住）——
             // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
             if (isMissingGroupResponse(status, text, external)) {
-                channelState.cooldownAccount(picked.provider, picked.accountId, 60, '单号组在网关侧缺失（404）');
+                channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组在网关侧缺失（404）');
                 record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
                 registry.syncRoutingGroups().catch(() => {});
                 return {
