@@ -1468,6 +1468,42 @@ tr:last-child td {
     gap: 6px;
 }
 
+/* 渠道卡标题块：允许收缩，长渠道名走省略号（完整 id 与账号数在悬停里） */
+.overview-fit .channel-title {
+    min-width: 0;
+}
+
+/* 渠道卡今日调用：渠道名下方第二行，与日报管家「今日调用 次」同口径 */
+.overview-fit .channel-calls {
+    margin-top: 1px;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 渠道卡右下角签到标记：与状态 chip 同一行靠右；全签绿、部分琥珀、未签 / 无签到灰 */
+.overview-fit .checkin-badge {
+    margin-left: auto;
+    font-size: 10.5px;
+    line-height: 1.6;
+    white-space: nowrap;
+    color: #94a3b8;
+}
+
+.overview-fit .checkin-badge.is-ok {
+    color: #15803d;
+}
+
+.overview-fit .checkin-badge.is-warn {
+    color: #b45309;
+}
+
+.overview-fit .checkin-badge.is-muted {
+    color: #94a3b8;
+}
+
 /* 最近变化：一行横条，最多挂 3 条，完整清单在悬停里 */
 .change-strip {
     display: flex;

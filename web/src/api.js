@@ -71,6 +71,19 @@ export async function fetchOverviewBrief() {
 }
 
 /**
+ * 总览渠道卡签到进度：网关签到中心每渠道的「已签 / 应签」，后端 60 秒缓存。
+ *
+ * @param {boolean} force 是否跳过后端缓存（手动刷新时用）
+ */
+export async function fetchCheckinCenter(force = false) {
+    let url = '/api/router/checkin-center';
+    if (force) {
+        url += '?force=1';
+    }
+    return requestJson(url);
+}
+
+/**
  * 页面初始空状态：字段与后端返回保持一致，避免模板到处判空。
  */
 export function emptyState() {

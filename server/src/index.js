@@ -8,7 +8,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
-import { createOverviewBrief } from './overviewBrief.js';
+import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedgerProxy } from './ledgerProxy.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
@@ -1025,6 +1025,58 @@ app.get('/api/router/task-fails', async (request) => ({
  * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  */
 app.get('/api/router/makeup/status', async () => checkinMakeup.status());
+
+/**
+ * 签到中心每渠道进度（总览渠道卡右下角「已签 x / y」）：
+ * - 数据直接读网关 GET /api/checkin-center 的 daily 段，只读，不写网关库；
+ * - 60 秒缓存：页面 30 秒轮询不会把网关打满；?force=1 跳缓存（手动刷新用）；
+ * - 网关不通回上次读数并标 stale；一次都没读到过 data 为 null，页面写「签到 —」。
+ */
+const CHECKIN_CENTER_TTL_MS = 60 * 1000;
+let checkinCenterCache = { at: 0, data: null };
+let checkinCenterPending = null;
+let checkinCenterErrorAt = 0;
+
+/**
+ * 读签到中心快照（带缓存与并发合并）。
+ *
+ * @param {boolean} force 是否跳过缓存
+ */
+async function readCheckinCenter(force) {
+    if (!force && checkinCenterCache.at > 0 && Date.now() - checkinCenterCache.at < CHECKIN_CENTER_TTL_MS) {
+        return { ok: true, stale: false, at: checkinCenterCache.at, data: checkinCenterCache.data };
+    }
+    // 同一时刻多个页面来问只打一次网关
+    if (!checkinCenterPending) {
+        checkinCenterPending = (async () => {
+            makeupClient.setKey(readGatewayKey(config));
+            return makeupClient.checkinCenter();
+        })().finally(() => {
+            checkinCenterPending = null;
+        });
+    }
+    try {
+        const center = await checkinCenterPending;
+        const data = summarizeCheckinCenter(center);
+        checkinCenterCache = { at: Date.now(), data };
+        return { ok: true, stale: false, at: checkinCenterCache.at, data };
+    } catch (error) {
+        // 网关不通时页面每 30 秒会来问一次，日志按分钟收敛，别刷屏
+        if (Date.now() - checkinCenterErrorAt > 60000) {
+            checkinCenterErrorAt = Date.now();
+            logLine('overview', `签到中心读取失败：${error.message}`);
+        }
+        return {
+            ok: false,
+            stale: Boolean(checkinCenterCache.data),
+            at: checkinCenterCache.at,
+            error: String(error?.message ?? error),
+            data: checkinCenterCache.data
+        };
+    }
+}
+
+app.get('/api/router/checkin-center', async (request) => readCheckinCenter(request.query?.force === '1'));
 
 /**
  * AIHOT 模型榜单快照（只读参考）：每天 12:00 同步，页面显示更新时间。

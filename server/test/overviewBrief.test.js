@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     parseClaimAmount,
     summarizeCheckin,
+    summarizeCheckinCenter,
     summarizeUsage,
     summarizeDailyReport,
     localDayRange
@@ -51,6 +52,34 @@ test('今日签到：同一个号多行只按最后一条计（失败重试不�
     const raccoon = summary.providers.find(item => item.provider === 'raccoon');
     assert.deepEqual(raccoon.amounts, []);
     assert.equal(raccoon.pending, 1);
+});
+
+test('签到中心：按渠道折成已签 / 应签，无签到链路的渠道不进列表', () => {
+    const summary = summarizeCheckinCenter({
+        todayDone: 5,
+        todayEligible: 12,
+        providers: [
+            { id: 'lobsterai', totalCount: 6, doneCount: 5 },
+            { id: 'catpaw', totalCount: 0, doneCount: 0 },
+            { id: '', totalCount: 2, doneCount: 1 },
+            { id: 'trae', totalCount: 2, doneCount: 3 }
+        ]
+    });
+    assert.deepEqual(summary, {
+        todayDone: 5,
+        todayEligible: 12,
+        providers: [
+            { provider: 'lobsterai', done: 5, total: 6 },
+            // done 超过 total 时夹住上限，避免出现「3 / 2」
+            { provider: 'trae', done: 2, total: 2 }
+        ]
+    });
+});
+
+test('签到中心：没读到 / 形状不对返回 null，页面写「签到 —」', () => {
+    assert.equal(summarizeCheckinCenter(null), null);
+    assert.equal(summarizeCheckinCenter({}), null);
+    assert.equal(summarizeCheckinCenter({ providers: 'bad' }), null);
 });
 
 test('今日用量：按汇率折人民币，没有成本的行不给 0', () => {

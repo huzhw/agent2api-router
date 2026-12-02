@@ -6,7 +6,7 @@ import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
+import { emptyState, fetchCheckinCenter, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock, fmtInt } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 
@@ -22,6 +22,9 @@ const state = ref(emptyState());
 /** 今日读数：{ checkin, usage, ledger }；没读到为 null，页面写「—」 */
 const brief = ref(null);
 const briefError = ref('');
+/** 签到中心每渠道进度：{ ok, stale, data:{providers:[{provider,done,total}]} }；没读到为 null */
+const center = ref(null);
+const centerError = ref('');
 const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -33,10 +36,11 @@ async function load(force = false) {
         if (force) {
             await forceRefresh();
         }
-        // 状态与今日读数各拉各的：一个失败不拖垮另一个
-        const [stateResult, briefResult] = await Promise.allSettled([
+        // 状态、今日读数、签到进度各拉各的：一个失败不拖垮另一个
+        const [stateResult, briefResult, centerResult] = await Promise.allSettled([
             fetchState(),
-            fetchOverviewBrief()
+            fetchOverviewBrief(),
+            fetchCheckinCenter(force)
         ]);
         if (stateResult.status === 'fulfilled') {
             const data = stateResult.value;
@@ -55,6 +59,12 @@ async function load(force = false) {
             briefError.value = '';
         } else {
             briefError.value = `今日读数没读到：${briefResult.reason?.message ?? briefResult.reason}`;
+        }
+        if (centerResult.status === 'fulfilled') {
+            center.value = centerResult.value;
+            centerError.value = '';
+        } else {
+            centerError.value = `签到中心没读到：${centerResult.reason?.message ?? centerResult.reason}`;
         }
     } finally {
         loading.value = false;
@@ -90,6 +100,89 @@ const providerLabels = computed(() => {
     }
     return map;
 });
+
+/** 签到中心读数：{ todayDone, todayEligible, providers }；没读到为 null */
+const checkinCenter = computed(() => center.value?.data ?? null);
+
+/** 签到中心按渠道索引：provider → { provider, done, total } */
+const checkinCenterByProvider = computed(() => {
+    const map = new Map();
+    for (const item of checkinCenter.value?.providers ?? []) {
+        map.set(item.provider, item);
+    }
+    return map;
+});
+
+/**
+ * 渠道卡右下角签到标记：
+ * - 有应签号：已签 done / total（全签绿、部分琥珀、一个没签灰）；
+ * - 渠道没有签到链路：灰字「无签到」；
+ * - 签到中心没读到：灰字「签到 —」，并带上失败原因。
+ */
+function checkinOf(provider) {
+    const data = checkinCenter.value;
+    if (!data) {
+        const reason = centerError.value ? `（${centerError.value}）` : '';
+        return {
+            text: '签到 —',
+            tone: 'muted',
+            title: `签到中心这次没读到${reason}，不是没签。`
+        };
+    }
+    const item = checkinCenterByProvider.value.get(provider);
+    if (!item || item.total <= 0) {
+        return {
+            text: '无签到',
+            tone: 'muted',
+            title: '该渠道没有签到链路，不参与每日签到。'
+        };
+    }
+    let tone = 'warn';
+    if (item.done >= item.total) {
+        tone = 'ok';
+    } else if (item.done === 0) {
+        tone = 'muted';
+    }
+    const stale = center.value?.ok === true ? '' : '；网关暂时不通，这是上次读到的旧数';
+    return {
+        text: `已签 ${item.done}/${item.total}`,
+        tone,
+        title: `今日签到 ${item.done} / ${item.total} 个号（签到中心口径，含网关签到与路由补签${stale}）`
+    };
+}
+
+/** 今日用量按渠道索引：provider → { requests, costCny, … } */
+const usageByProvider = computed(() => {
+    const map = new Map();
+    for (const item of usage.value?.providers ?? []) {
+        map.set(item.provider, item);
+    }
+    return map;
+});
+
+/**
+ * 渠道卡「今日调用」读数：与日报管家「今日调用 次」、消耗小账今日段同源（网关 requests 今日聚合）。
+ * 今天没有调用就是 0 次；整份用量没读到时写「—」，不拿 0 冒充。
+ */
+function callsOf(provider) {
+    if (!usage.value) {
+        return {
+            text: '今日 — 次',
+            title: '今日用量这次没读到，显示「—」不是 0 次。'
+        };
+    }
+    const item = usageByProvider.value.get(provider);
+    const requests = Number(item?.requests) || 0;
+    let title = `今日调用 ${fmtInt(requests)} 次`;
+    const cost = Number(item?.costCny);
+    if (Number.isFinite(cost) && cost > 0) {
+        title += ` · ≈¥${cost.toFixed(2)}`;
+    }
+    return {
+        text: `今日 ${fmtInt(requests)} 次`,
+        title: `${title}（网关 requests 今日聚合，与消耗小账同源）`
+    };
+}
 
 /** 签到额度数字：整数原样，小数留一位 */
 function fmtClaimNumber(value) {
@@ -239,6 +332,8 @@ const channelCards = computed(() => state.value.channels.map(channel => {
     if (balance && balance.mode === 'additive') {
         return {
             ...channel,
+            calls: callsOf(channel.id),
+            checkin: checkinOf(channel.id),
             balanceTotal: {
                 text: view.value,
                 muted: view.muted,
@@ -252,6 +347,8 @@ const channelCards = computed(() => state.value.channels.map(channel => {
         const hasAverage = typeof average === 'number' && Number.isFinite(average);
         return {
             ...channel,
+            calls: callsOf(channel.id),
+            checkin: checkinOf(channel.id),
             balanceTotal: {
                 text: hasAverage ? `${fmtAmount(average)}%` : '—',
                 muted: !hasAverage,
@@ -263,6 +360,8 @@ const channelCards = computed(() => state.value.channels.map(channel => {
     }
     return {
         ...channel,
+        calls: callsOf(channel.id),
+        checkin: checkinOf(channel.id),
         balanceTotal: { text: '—', muted: true, title: view.title }
     };
 }));
@@ -544,9 +643,12 @@ const changeTitle = computed(() => state.value.recentChanges
                         <div class="channel-head">
                             <div class="channel-head-left">
                                 <ProviderLogo :provider="channel.id" :label="channel.label" :size="28" :radius="8" />
-                                <div>
-                                    <div class="channel-name">{{ channel.label }}</div>
-                                    <div class="channel-id">{{ channel.id }} · {{ channel.counts.total }} 个账号</div>
+                                <div class="channel-title">
+                                    <div
+                                        class="channel-name"
+                                        :title="`${channel.id} · ${channel.counts.total} 个账号`"
+                                    >{{ channel.label }}</div>
+                                    <div class="channel-calls" :title="channel.calls.title">{{ channel.calls.text }}</div>
                                 </div>
                             </div>
                             <div
@@ -570,6 +672,11 @@ const changeTitle = computed(() => state.value.recentChanges
                             <span v-if="channel.counts.relogin" class="chip status warn"><i class="chip-dot"></i>重登 {{ channel.counts.relogin }}</span>
                             <span v-if="channel.counts.expired" class="chip status danger"><i class="chip-dot"></i>到期 {{ channel.counts.expired }}</span>
                             <span v-if="channel.counts.disabled" class="chip status muted"><i class="chip-dot"></i>停用 {{ channel.counts.disabled }}</span>
+                            <span
+                                class="checkin-badge"
+                                :class="`is-${channel.checkin.tone}`"
+                                :title="channel.checkin.title"
+                            >{{ channel.checkin.text }}</span>
                         </div>
                     </div>
                 </div>

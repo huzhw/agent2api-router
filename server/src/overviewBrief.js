@@ -152,6 +152,44 @@ export function summarizeCheckin(rows) {
 }
 
 /**
+ * 把网关签到中心（GET /api/checkin-center 的 daily 段）折成渠道卡用的「已签 / 应签」。
+ *
+ * 口径：doneCount / totalCount 由网关自己算（它判定的支持签到且今天应签的号），
+ * 与 checkin_records 的「今天有记录号数」不同 —— 后者在签到主轮还没跑到的渠道上会是 0，
+ * 拿来当分母会把「还没来得及签」误判成「全部未签」。
+ *
+ * @param {{providers:Array<{id:string,totalCount:number,doneCount:number}>,
+ *   todayDone:number, todayEligible:number}} center 网关签到中心快照
+ * @returns {{todayDone:number, todayEligible:number,
+ *   providers:Array<{provider:string,done:number,total:number}>}|null}
+ *   没有应签账号的渠道（totalCount = 0）不返回，页面自己标「无签到」；形状不对返回 null
+ */
+export function summarizeCheckinCenter(center) {
+    if (!center || !Array.isArray(center.providers)) {
+        return null;
+    }
+    const providers = [];
+    for (const group of center.providers) {
+        const provider = String(group?.id ?? '');
+        if (!provider) {
+            continue;
+        }
+        const total = Math.max(0, Number(group?.totalCount) || 0);
+        if (total <= 0) {
+            continue;
+        }
+        // 网关偶尔可能先写 done 再写 total，夹住上限避免出现「7 / 6」
+        const done = Math.min(total, Math.max(0, Number(group?.doneCount) || 0));
+        providers.push({ provider, done, total });
+    }
+    return {
+        todayDone: Math.max(0, Number(center.todayDone) || 0),
+        todayEligible: Math.max(0, Number(center.todayEligible) || 0),
+        providers
+    };
+}
+
+/**
  * 把今天的请求流水（已按渠道聚合）折成读数，并按汇率折人民币。
  * costUsd 为 null（该渠道今天还没有可计价请求）时 costCny 也是 null，页面写「—」。
  *
