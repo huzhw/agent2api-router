@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
-import { maskAccount } from '../mask.js';
+import { maskAccount, maskAccountName } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -133,13 +133,19 @@ const shownLocks = computed(() => (
         : locks.value.filter(lock => lock.type === filterType.value)
 ));
 
-/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号（跟随右上角脱敏开关）。 */
+/**
+ * 锁对象展示主体：模型条目锁显示模型名，其余显示账号
+ * （账号名只遮夹带的手机号，没有账号名才退回短号按 ID 口径遮）。
+ */
 function subjectOf(lock) {
     if (lock.model) {
         return lock.model;
     }
     if (lock.accountId) {
-        return maskAccount(lock.accountName || accountShort(lock.accountId));
+        if (lock.accountName) {
+            return maskAccountName(lock.accountName);
+        }
+        return maskAccount(accountShort(lock.accountId));
     }
     return '整条渠道';
 }

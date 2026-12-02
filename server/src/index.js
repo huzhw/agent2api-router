@@ -745,27 +745,61 @@ app.put('/api/router/config', async (request, reply) => {
 
 /**
  * 运行时状态：各渠道活跃号、在飞、换号锁、冷却表 + 路由参数。
+ *
+ * 活跃号与冷却号原本只带 id，管理台「当前账号」列只能显示 8 位短号；
+ * 这里按账号表拼一次真实账号名一起下发（账号表接口 170KB 级，不能让 5 秒轮询去拉）。
  */
-app.get('/api/router/status', async () => ({
-    channels: channelState.snapshot(),
-    /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
-    restrictions: channelState.restrictions(),
-    /** 惩罚状态持久化模式：redis / memory（降级）/ disabled */
-    persistence: { ...persistence.info(), restoredAtBoot: restoredState.restored },
-    /** 能力位未声明的模型：网关会把它们当「不支持」跳过，需要去模型管理里补声明 */
-    capabilityWarnings: registry.capabilityWarnings(),
-    /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
-    poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
-    /** 已从渠道模型清单消失、正在倒计时的死成员（连续缺席到阈值自动摘除） */
-    poolDeadMembers: registry.state.poolDeadMembers ?? [],
-    /** 自动补挂最近一次失败（成功清空；总览告警用） */
-    rebindFailures: registry.state.rebindFailures ?? [],
-    queueDepth: waitQueue.depth(),
-    metrics: metrics.info(),
-    routing: config.routing,
-    pools: registry.state.pools,
-    publicModelsAt: registry.state.publicModelsAt
-}));
+app.get('/api/router/status', async () => {
+    /** 账号 id → 账号名：每次请求重建一次，账号同步完立刻生效，不缓存旧名 */
+    const accountNames = new Map(
+        (registry.state.accounts ?? []).map(account => [account.id, account.name ?? ''])
+    );
+
+    /**
+     * 取账号展示名：账号表里查不到（刚建组未同步 / 已删除）回空串，
+     * 前端见空串退回短号，绝不把 undefined 渲染到页面。
+     */
+    function accountNameOf(accountId) {
+        if (!accountId) {
+            return '';
+        }
+        const name = accountNames.get(accountId);
+        if (name === undefined) {
+            return '';
+        }
+        return name;
+    }
+
+    const channels = channelState.snapshot().map(channel => ({
+        ...channel,
+        activeAccountName: accountNameOf(channel.activeAccountId),
+        cooldowns: (channel.cooldowns ?? []).map(item => ({
+            ...item,
+            accountName: accountNameOf(item.accountId)
+        }))
+    }));
+
+    return {
+        channels,
+        /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
+        restrictions: channelState.restrictions(),
+        /** 惩罚状态持久化模式：redis / memory（降级）/ disabled */
+        persistence: { ...persistence.info(), restoredAtBoot: restoredState.restored },
+        /** 能力位未声明的模型：网关会把它们当「不支持」跳过，需要去模型管理里补声明 */
+        capabilityWarnings: registry.capabilityWarnings(),
+        /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
+        poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
+        /** 已从渠道模型清单消失、正在倒计时的死成员（连续缺席到阈值自动摘除） */
+        poolDeadMembers: registry.state.poolDeadMembers ?? [],
+        /** 自动补挂最近一次失败（成功清空；总览告警用） */
+        rebindFailures: registry.state.rebindFailures ?? [],
+        queueDepth: waitQueue.depth(),
+        metrics: metrics.info(),
+        routing: config.routing,
+        pools: registry.state.pools,
+        publicModelsAt: registry.state.publicModelsAt
+    };
+});
 
 /**
  * 实测指标明细：每条「渠道 × 模型」的首字延迟、成功率与失败分级（近半衰期窗口）。

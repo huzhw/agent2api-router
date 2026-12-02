@@ -4,7 +4,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
-import { maskAccount } from '../mask.js';
+import { maskAccount, maskAccountName } from '../mask.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
@@ -125,9 +125,40 @@ function coolingText(channel) {
     return `${count} 个 · 歇到 ${fmtClock(earliest)}`;
 }
 
+/**
+ * 当前账号上行：真实账号名优先；名字查不到（刚建组未同步 / 已删除）退回 8 位短号。
+ * 名字只遮夹带的手机号（跟右上角脱敏开关走），短号按 ID 口径前 2 位 + •••。
+ */
+function activeAccountLabel(channel) {
+    const name = channel.activeAccountName ?? '';
+    if (name) {
+        return maskAccountName(name);
+    }
+    return maskAccount(accountShort(channel.activeAccountId));
+}
+
+/** 当前账号下行短号：只有拿到真实名才显示，避免名字本身就是短号时重复一遍。 */
+function activeAccountShort(channel) {
+    if (!channel.activeAccountName) {
+        return '';
+    }
+    return maskAccount(accountShort(channel.activeAccountId));
+}
+
+/** 悬停提示：完整账号 id，按 ID 口径遮。 */
+function activeAccountTitle(channel) {
+    return maskAccount(channel.activeAccountId ?? '');
+}
+
 function coolingTitle(channel) {
     return (channel.cooldowns ?? [])
-        .map(item => `${maskAccount(accountShort(item.accountId))} 歇到 ${fmtFullTime(item.until)}`)
+        .map(item => {
+            const name = item.accountName ?? '';
+            if (name) {
+                return `${maskAccountName(name)} 歇到 ${fmtFullTime(item.until)}`;
+            }
+            return `${maskAccount(accountShort(item.accountId))} 歇到 ${fmtFullTime(item.until)}`;
+        })
         .join('，');
 }
 </script>
@@ -211,8 +242,9 @@ function coolingTitle(channel) {
                                         <span class="account-name">{{ providerLabel(channel.provider) }}</span>
                                     </div>
                                 </td>
-                                <td class="plan-mono" :title="maskAccount(channel.activeAccountId || '')">
-                                    {{ maskAccount(accountShort(channel.activeAccountId)) }}
+                                <td :title="activeAccountTitle(channel)">
+                                    <div class="live-acct-name">{{ activeAccountLabel(channel) }}</div>
+                                    <div v-if="activeAccountShort(channel)" class="live-acct-sub">{{ activeAccountShort(channel) }}</div>
                                 </td>
                                 <td>
                                     <span class="chip status" :class="channel.inFlight > 0 ? 'ok' : 'muted'">

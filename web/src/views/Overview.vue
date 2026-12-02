@@ -9,7 +9,7 @@ import { ensureIcons } from '../icons.js';
 import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock, fmtInt } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
-import { maskAccount } from '../mask.js';
+import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
  * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日领取 / 消耗小账，
@@ -215,14 +215,16 @@ const attention = computed(() => {
             if (!reason) {
                 continue;
             }
-            const name = account.name || account.shortId || account.id;
+            const name = account.name
+                ? maskAccountName(account.name)
+                : maskAccount(account.shortId || account.id);
             rows.push({
                 key: account.id,
                 provider: label,
-                name: maskAccount(name),
+                name,
                 reason,
                 tone: 'danger',
-                tip: `${label} · ${maskAccount(name)}：${reason}${detail ? `（${detail}）` : ''}`
+                tip: `${label} · ${name}：${reason}${detail ? `（${detail}）` : ''}`
             });
         }
     }
@@ -653,7 +655,7 @@ const accountRows = computed(() => {
         const provider = item.provider
             ? (providerLabels.value.get(item.provider) || item.provider)
             : '';
-        const label = maskAccount(item.accountName || '未命名账号');
+        const label = maskAccountName(item.accountName || '未命名账号');
         return {
             key: item.accountId,
             label,
@@ -695,7 +697,7 @@ function reportTipOf(kind) {
             const provider = item.provider
                 ? (providerLabels.value.get(item.provider) || item.provider)
                 : '';
-            const account = maskAccount(item.accountName || '未命名账号');
+            const account = maskAccountName(item.accountName || '未命名账号');
             name = provider ? `${account}（${provider}）` : account;
         } else {
             name = item.model;

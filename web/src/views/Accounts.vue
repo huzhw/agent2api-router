@@ -7,7 +7,7 @@ import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
-import { maskAccount } from '../mask.js';
+import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
  * 账号与余额页：按提供商分组的账号大表（内容对齐 Agent2API 原生「账号」页）。
@@ -615,7 +615,7 @@ function detailRows(account) {
                             >
                                 <td class="cell-order"><span class="order-rank">#{{ account.rank }}</span></td>
                                 <td class="cell-account">
-                                    <div class="acct-name" :title="maskAccount(account.id)">{{ maskAccount(account.name) }}</div>
+                                    <div class="acct-name" :title="maskAccount(account.id)">{{ maskAccountName(account.name) }}</div>
                                     <div class="acct-sub">
                                         <span v-if="account.uid" class="sub-item" title="账号 uid">uid {{ maskAccount(account.uid) }}</span>
                                         <span class="sub-item mono" title="账号 ID 后 8 位">{{ maskAccount(account.shortId) }}</span>
