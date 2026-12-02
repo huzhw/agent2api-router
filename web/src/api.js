@@ -203,6 +203,14 @@ export async function fetchRanking() {
 }
 
 /**
+ * AIHOT 模型榜单快照（只读参考，每天 12:00 北京时间后端自动同步）。
+ * 含榜单更新时间、抓取时间、排名行与上次同步错误。
+ */
+export async function fetchAiLeaderboard() {
+    return requestJson('/api/router/aihot-leaderboard');
+}
+
+/**
  * 定时任务最近失败记录（数据库 router_task_fail 留底，新的在前）。
  * 读取失败返回空表：失败历史只是补充展示，别挡住设置页主数据。
  */

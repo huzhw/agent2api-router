@@ -1,5 +1,6 @@
 import { resolveModelGroup } from '../../shared/modelMeta.js';
-import { lookupRouteVerdict } from '../../shared/routeMeta.js';
+import { lookupRouteVerdict, ROUTE_PENALTY_RATE } from '../../shared/routeMeta.js';
+import { aihotCodingOf } from './aihotLeaderboard.js';
 
 /**
  * 打分与排序键口径（服务端唯一实现）。
@@ -9,16 +10,10 @@ import { lookupRouteVerdict } from '../../shared/routeMeta.js';
  */
 
 /**
- * 渠道形态扣分表：官转不扣，官渠·自部署 -3，官渠·转售 / 未证 -5，无法确认 -10。
+ * 渠道形态扣分比例：官转不扣，官渠·自部署 -5%，官渠·转售 -10%，官渠·未证 -12%，无法确认 -15%。
  * 扣减后的分才是调度排序用的「模型评分」；同一个模型在越可信的来源上排得越前。
+ * 比例表在 shared/routeMeta.js，前端「权重来源」页共用同一份。
  */
-export const RELAY_PENALTY_BY_VERDICT = {
-    direct: 0,
-    selfhost: 3,
-    resale: 5,
-    platform: 5,
-    unknown: 10
-};
 
 /** 允许的渠道优先顺序：capAsc = 渠道内最小模型上下文/输出规格小的先试；capDesc = 不按规格分批、直接按模型评分降序（老口径，可一键回退）。 */
 export const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
@@ -43,9 +38,14 @@ export function baseCapabilityScoreOf(provider, model, conf, aliases) {
         if (Number.isFinite(byKey)) {
             return byKey;
         }
-        if (meta.bench && Number.isFinite(Number(meta.bench.score))) {
-            return Number(meta.bench.score);
-        }
+    }
+    // 权威参考分 = AIHOT 编程分（榜单没收录才回退知识库 bench）
+    const aihot = aihotCodingOf(provider, model);
+    if (aihot !== null) {
+        return aihot;
+    }
+    if (meta && meta.bench && Number.isFinite(Number(meta.bench.score))) {
+        return Number(meta.bench.score);
     }
     let best = null;
     for (const [key, value] of Object.entries(conf)) {
@@ -70,8 +70,9 @@ export function officialnessOf(provider, model) {
 }
 
 /**
- * 调度用的模型评分：模型基础分再按渠道形态扣减——
- * 官转维持原分，官渠·自部署 -3，官渠·转售 / 未证 -5，无法确认 -10。
+ * 调度用的模型评分：模型基础分再按渠道形态比例扣减——
+ * 官转不扣，官渠·自部署 -5%，官渠·转售 -10%，官渠·未证 -12%，无法确认 -15%。
+ * 扣后分保留一位小数（AIHOT 编程分本身带小数）。
  */
 export function capabilityScoreOf(provider, model, conf, aliases) {
     const base = baseCapabilityScoreOf(provider, model, conf, aliases);
@@ -79,8 +80,19 @@ export function capabilityScoreOf(provider, model, conf, aliases) {
         return null;
     }
     const verdict = routeVerdictOf(provider, model);
-    const penalty = RELAY_PENALTY_BY_VERDICT[verdict] ?? RELAY_PENALTY_BY_VERDICT.unknown;
-    return base - penalty;
+    const rate = ROUTE_PENALTY_RATE[verdict] ?? ROUTE_PENALTY_RATE.unknown;
+    return Math.round(base * (1 - rate) * 10) / 10;
+}
+
+/** 来源扣掉的分（基础分 × 扣减率，保留一位小数）：排行页小字与悬停用。 */
+export function capabilityPenaltyOf(provider, model, conf, aliases) {
+    const base = baseCapabilityScoreOf(provider, model, conf, aliases);
+    if (base === null) {
+        return null;
+    }
+    const verdict = routeVerdictOf(provider, model);
+    const rate = ROUTE_PENALTY_RATE[verdict] ?? ROUTE_PENALTY_RATE.unknown;
+    return Math.round(base * rate * 10) / 10;
 }
 
 /**

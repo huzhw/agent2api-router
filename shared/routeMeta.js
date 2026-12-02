@@ -74,3 +74,16 @@ export function lookupRouteVerdict(providerId, modelId) {
     }
     return { verdict: 'unknown', source: 'channel', reason: '渠道上游形态未证' };
 }
+
+/**
+ * 渠道形态扣分比例（模型评分 = 权威参考分 × (1 − 扣减率)）：
+ * 官转不扣；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%。
+ * 后端调度（channelOrder.js）与「权重来源」页共用这一份，避免两处口径漂移。
+ */
+export const ROUTE_PENALTY_RATE = {
+    direct: 0,
+    selfhost: 0.05,
+    resale: 0.10,
+    platform: 0.12,
+    unknown: 0.15
+};

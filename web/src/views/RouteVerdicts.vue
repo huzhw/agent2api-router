@@ -5,6 +5,7 @@ import { ensureIcons } from '../icons.js';
 import { fetchModels, fetchWorkbuddyModels } from '../api.js';
 import { fmtClock } from '../format.js';
 import { verdictOf } from '../precisionVerdict.js';
+import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
 
 /**
  * 权重来源页（只读）：按「渠道 × 模型」逐条列出判定，官转、官渠同表展示，类型列区分：
@@ -88,6 +89,8 @@ const allRows = computed(() => {
                 verdictLine: verdict.verdictLine,
                 basisLine: verdict.basisLine,
                 weight: verdict.weight,
+                // 模型评分扣减比例：与后端调度共用 shared/routeMeta.js 的同一份表
+                penaltyRate: ROUTE_PENALTY_RATE[kind] ?? ROUTE_PENALTY_RATE.unknown,
                 source: verdict.route?.source ?? 'channel'
             });
         }
@@ -104,6 +107,7 @@ const allRows = computed(() => {
             verdictLine: 'WorkBuddy 渠道转售第三方模型',
             basisLine: `来自 hub /v1/models · ${model.ownedBy ?? '—'} · 非腾讯自家模型`,
             weight: '未公开',
+            penaltyRate: ROUTE_PENALTY_RATE.resale,
             source: 'hub'
         });
     }
@@ -127,6 +131,14 @@ const rows = computed(() => {
         return text.includes(kw);
     });
 });
+
+/** 评分扣减文案：0 显示「不扣」，其余显示 -15% 这种。 */
+function penaltyText(rate) {
+    if (!rate) {
+        return '不扣';
+    }
+    return `-${Math.round(rate * 100)}%`;
+}
 
 /** 类型文案：官转与官渠三种形态（自部署 / 转售 / 未证）。 */
 const KIND_TEXT = {
@@ -218,6 +230,7 @@ onBeforeUnmount(() => {
                     <col class="vp-c-kind" />
                     <col class="vp-c-verdict" />
                     <col class="vp-c-weight" />
+                    <col class="vp-c-penalty" />
                     <col class="vp-c-basis" />
                     <col class="vp-c-source" />
                 </colgroup>
@@ -228,6 +241,7 @@ onBeforeUnmount(() => {
                         <th title="官转 = 有公开依据的厂牌官方直发；官渠 = 渠道官方但上游形态未证">类型</th>
                         <th>来源判定</th>
                         <th title="按厂牌官方发布口径归类：原版 / 官方量化 / 轻量档 / 未公开">精度档</th>
+                        <th title="模型评分 = 权威参考分 × (1 − 扣减率)：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%">评分扣减</th>
                         <th>依据</th>
                         <th title="逐条核对 = routeMeta.js 里显式配置；渠道默认 = 只按渠道定性推出来的，没有逐条核实">判定来源</th>
                     </tr>
@@ -262,6 +276,11 @@ onBeforeUnmount(() => {
                                 <i class="chip-dot"></i>{{ row.weight }}
                             </span>
                         </td>
+                        <td>
+                            <span class="chip" :class="row.penaltyRate > 0 ? 'warn' : 'ok'">
+                                <i class="chip-dot"></i>{{ penaltyText(row.penaltyRate) }}
+                            </span>
+                        </td>
                         <td class="vp-basis">{{ row.basisLine }}</td>
                         <td>
                             <span class="chip" :class="row.source === 'channel' ? 'muted' : 'ok'">
@@ -270,7 +289,7 @@ onBeforeUnmount(() => {
                         </td>
                     </tr>
                     <tr v-if="rows.length === 0 && !loading">
-                        <td colspan="7" class="vp-empty">
+                        <td colspan="8" class="vp-empty">
                             当前没有官转或官渠条目
                         </td>
                     </tr>
@@ -299,11 +318,15 @@ onBeforeUnmount(() => {
 }
 
 .vp-table col.vp-c-weight {
+    width: 7%;
+}
+
+.vp-table col.vp-c-penalty {
     width: 8%;
 }
 
 .vp-table col.vp-c-basis {
-    width: 22%;
+    width: 18%;
 }
 
 .vp-table col.vp-c-source {

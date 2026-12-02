@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fetchGroupPlan, updatePoolModel } from '../api.js';
+import { fetchGroupPlan, updatePoolModel, fetchAiLeaderboard } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
@@ -10,7 +10,7 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
 
 /**
  * 模型评估页（两种模式共用同一套加载 / 草稿 / 保存逻辑）：
- *   - mode = score（权威参考分）：家族卡头显示权威参考 / 自定义分 / 模型评分，配批量改分与无主分清理；
+ *   - mode = score（排行榜补录）：家族卡头显示权威参考 / 自定义分 / 模型评分，配批量改分与无主分清理；
  *   - mode = alias（归类）：只显示各家族成员表，逐条改归属 / 取消归类 / 移出死成员，配冗余映射清理。
  *
  * 模型评分配置：给池成员模型定分，调度器按模型评分挑模型。
@@ -22,12 +22,12 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 指向不在池里的渠道 × 模型的映射单独列「失效映射」区，不隐形；
  * 死成员（目录无此模型 / 已停用）行内直接「删」——直写网关池组并重读计划；活成员不动（增删走「模型档位」页）。
  * 归类映射（modelAliases）= 架构师断言，优先于知识库默认识别；
- * 双轨：权威参考分 = 知识库采集的官方基准分（只读，采不到如实显示「无」）；
+ * 权威参考分 = AIHOT 榜单的「编程分」（只读，榜单每天 12:00 同步；没收录的模型回退知识库 DeepSWE 分）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。模型评分 = 自定义 ?? 权威 ?? 无；
  * 没模型评分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
  */
 const props = defineProps({
-    // 页面模式：score = 权威参考分；alias = 归类
+    // 页面模式：score = 排行榜补录；alias = 归类
     mode: {
         type: String,
         default: 'score'
@@ -116,6 +116,54 @@ function cleanAliases(input) {
 
 /** 归类映射草稿（已归一化）：页面所有判定都吃这一份。 */
 const aliasMap = computed(() => cleanAliases(routing.value.modelAliases));
+
+/**
+ * AIHOT 榜单：权威参考分改用它的「编程分」。
+ * key = 归一化模型名（去掉空格 / 连字符 / 点），值 = 编程分；缺测的模型不进 map。
+ */
+const aihotCoding = ref(new Map());
+const aihotMeta = ref({ updatedText: '', fetchedAt: 0 });
+
+/** 模型名归一化：两边命名格式不同（DeepSeek-V4.1-Flash-1017 ↔ DeepSeek V4.1 Flash 1017），去掉非字母数字后比对。 */
+function nameKey(value) {
+    return String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** 家族行的 AIHOT 编程分：先按知识库版本名匹配，再按成员模型 id 匹配；没有返回 null。 */
+function aihotCodingOf(row) {
+    const map = aihotCoding.value;
+    if (map.size === 0) {
+        return null;
+    }
+    for (const candidate of [row.version, row.sample, row.key]) {
+        const key = nameKey(candidate);
+        if (key && map.has(key)) {
+            return map.get(key);
+        }
+    }
+    return null;
+}
+
+/** 拉 AIHOT 榜单建索引；失败保持空表（权威参考回退知识库分）。 */
+async function loadAihot() {
+    try {
+        const payload = await fetchAiLeaderboard();
+        const map = new Map();
+        for (const item of payload?.rows ?? []) {
+            if (item.coding === null || item.coding === undefined) {
+                continue;
+            }
+            map.set(nameKey(item.model), item.coding);
+        }
+        aihotCoding.value = map;
+        aihotMeta.value = {
+            updatedText: payload?.updatedText ?? '',
+            fetchedAt: payload?.fetchedAt ?? 0
+        };
+    } catch {
+        // 榜单读不到：保持空表，reference 回退知识库 bench
+    }
+}
 
 /** 模型池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定 / 删成员共用（带池 id）。 */
 const poolMembers = computed(() => {
@@ -247,9 +295,14 @@ const rows = computed(() => {
     return [...map2.values()]
         .map(row => {
             const custom = customOf(row.key);
-            const reference = row.bench && Number.isFinite(Number(row.bench.score)) ? Number(row.bench.score) : null;
+            // 权威参考分：AIHOT 编程分优先；榜单没收录才回退知识库 DeepSWE
+            const aihot = aihotCodingOf(row);
+            const benchScore = row.bench && Number.isFinite(Number(row.bench.score)) ? Number(row.bench.score) : null;
+            const reference = aihot !== null ? aihot : benchScore;
+            // 来源标记：aihot / bench / none；文案与悬停据此说明分数从哪来
+            const referenceSource = aihot !== null ? 'aihot' : (benchScore !== null ? 'bench' : 'none');
             const effective = custom ?? reference;
-            return { ...row, custom, reference, effective, explicitCount: row.exactCount + row.wildCount };
+            return { ...row, custom, reference, referenceSource, effective, explicitCount: row.exactCount + row.wildCount };
         })
         .sort((l, r) => {
             const left = l.effective ?? -1;
@@ -295,26 +348,36 @@ function delScore(row) {
     }
 }
 
-/** 权威参考分文案：有分带基准名，没分如实写无。 */
+/** 权威参考分文案：AIHOT 编程分优先，回退知识库分时标明口径，没分如实写无。 */
 function referenceText(row) {
-    if (!row.reference) {
+    if (row.reference === null || row.reference === undefined) {
         return '无权威分';
     }
-    return `${row.bench.score}${row.bench.unit ?? ''}（${row.bench.metric}）`;
+    if (row.referenceSource === 'aihot') {
+        return `${row.reference}（AIHOT 编程）`;
+    }
+    return `${row.reference}${row.bench?.unit ?? ''}（${row.bench?.metric ?? 'DeepSWE'}）`;
 }
 
-/** 权威参考分悬停：基准名 + 来源 + 采集日期 + 口径提醒。 */
+/** 权威参考分悬停：来源 + 更新时间 + 口径提醒；回退时说明为什么。 */
 function referenceTitle(row) {
-    if (!row.bench) {
-        return '官方页 / 权威榜单没采到可比分数，建议用自定义分裁定';
+    if (row.referenceSource === 'aihot') {
+        return [
+            `AIHOT 编程榜：${row.reference} 分`,
+            `榜单更新：${aihotMeta.value.updatedText || '未记录'}`,
+            '',
+            'AIHOT 评分是第三方实测聚合分，不是正确率；与 DeepSWE 口径不同，跨榜单分数不可直接比较'
+        ].join('\n');
     }
-    return [
-        `基准：${row.bench.metric}`,
-        `来源：${row.bench.source ?? '未记录'}`,
-        `采集：${row.bench.checkedAt ?? '未记录'}`,
-        '',
-        '各家基准口径不同，跨模型比分数仅供参考，最终以自定义分为准'
-    ].join('\n');
+    if (row.referenceSource === 'bench') {
+        return [
+            'AIHOT 榜单未收录这个模型，回退知识库权威参考分',
+            `基准：${row.bench.metric}`,
+            `来源：${row.bench.source ?? '未记录'}`,
+            `采集：${row.bench.checkedAt ?? '未记录'}`
+        ].join('\n');
+    }
+    return 'AIHOT 榜单未收录，知识库也没有可比分数；建议用自定义分裁定';
 }
 
 /** 行头悬停：成员清单（渠道 / 模型）。 */
@@ -670,6 +733,8 @@ async function saveAll() {
 onMounted(() => {
     refresh();
     pullPlan();
+    // AIHOT 编程分：权威参考分的数据源（失败回退知识库分，不阻塞页面）
+    loadAihot();
     // 渠道中文名走共享缓存，读不到就先显示 id
     ensureChannelMeta().catch(() => {});
 });
@@ -690,7 +755,7 @@ onMounted(() => {
                     />
                 </div>
                 <span v-if="!isAliasMode" class="muted-text acct-toolbar-note">
-                    模型评分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底。调度时官方来源渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「调度算法列表」页
+                    模型评分 = 自定义 ?? AIHOT 编程分；榜单没收录的模型回退知识库权威分。没分的归「其他」组，调度按最小够用兜底。调度时按来源类型比例扣减（官转 0 / 自部署 -5% / 转售 -10% / 未证 -12% / 无法确认 -15%）；本页显示模型基础分，渠道级减完的分看「调度排名」页
                 </span>
                 <span v-else class="muted-text acct-toolbar-note">
                     归类映射 = 架构师断言，优先于知识库默认识别；改归属 / 取消归类落草稿，底部「保存」才生效。冗余与失效映射走右上「清理冗余」
@@ -768,7 +833,7 @@ onMounted(() => {
                                     <span v-else class="muted-text">未设置</span>
                                 </button>
                             </span>
-                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? 权威参考）。调度时官方来源渠道维持原分，中转站渠道减 5 分；渠道级减完的分看「调度算法列表」页">
+                            <span class="cap-score-cell" title="本页显示模型基础分（自定义 ?? AIHOT 编程分，未收录回退知识库分）。调度时按来源类型比例扣减（官转 0 / 自部署 -5% / 转售 -10% / 未证 -12% / 无法确认 -15%）；渠道级减完的分看「调度排名」页">
                                 <span class="cap-score-label">模型评分</span>
                                 <span v-if="row.effective !== null && row.effective !== undefined" class="score-badge">{{ row.effective }}</span>
                                 <span v-else class="muted-text">其他组</span>
@@ -910,6 +975,7 @@ onMounted(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
+                <span v-if="!isAliasMode" class="footer-note">权威参考分 = AIHOT 编程榜（每天 12:00 同步 · 榜单更新于 {{ aihotMeta.updatedText || '—' }}）</span>
                 <span v-if="!isAliasMode" class="footer-note">跨渠道排序：尝试顺序（渠道内最小模型上下文/输出规格档，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中</span>
             </div>
 
@@ -919,7 +985,7 @@ onMounted(() => {
                     <div class="acct-modal-head">
                         <div>
                             <div class="acct-modal-title">批量改分</div>
-                            <div class="acct-modal-sub">一次改多个模型家族的自定义分 · 留空 = 用权威参考分 · 只动草稿，底部「保存」才生效</div>
+                            <div class="acct-modal-sub">一次改多个模型家族的自定义分 · 留空 = 用 AIHOT 编程分 · 只动草稿，底部「保存」才生效</div>
                         </div>
                         <button class="btn small" @click="scoreOpen = false">关闭</button>
                     </div>

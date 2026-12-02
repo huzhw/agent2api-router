@@ -11,11 +11,13 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
 /**
  * 调度排序页（只读）：池里全部「渠道 × 模型」按调度器口径排成一张连续名次表，
  * 每个排序键的实际值各占一列，调度器为什么把某渠道排前面、某模型排后面，
- * 对着这一行就能看全；下方附「跨渠道挑冠军」实时快照。
+ * 对着这一行就能看全；顶部可切到「跨渠道冠军」实时快照（每渠道第 1 名同场比拼）。
  */
 const REFRESH_MS = 60 * 1000;
 
 const rows = ref([]);
+/** 当前视图：detail = 调度排序明细；champion = 跨渠道冠军 */
+const tab = ref('detail');
 const champions = ref([]);
 const keyword = ref('');
 const statusFilter = ref('all');
@@ -140,9 +142,11 @@ function scoreTitle(row) {
         // 官转不扣分：小字不显示，悬停里说清原因
         return `模型评分 ${capText(row.capScore)}：来源${routeText(row.route)}，不扣分`;
     }
-    // 扣后分 + 扣分 = 基础分，与表头「先算基础分再扣减」的口径对上
-    const base = Number(row.capScore) + penalty;
-    return `模型评分 ${capText(row.capScore)}：基础分 ${base} − 来源${routeText(row.route)} ${penalty} 分`;
+    // 基础分优先用后端给的 capBase（扣前分），避免浮点尾数
+    const base = row.capBase ?? Math.round((Number(row.capScore) + penalty) * 10) / 10;
+    // 扣减率从实际扣分反算，悬停里把「扣多少、按什么比例」一起写清
+    const rate = base > 0 ? Math.round((penalty / base) * 100) : 0;
+    return `模型评分 ${capText(row.capScore)}：基础分 ${base} − 扣 ${penalty}（${routeText(row.route)} ${rate}%）`;
 }
 
 /** 来源类型文案：与「权重来源」页同一口径（routeMeta.js）。 */
@@ -346,6 +350,13 @@ function specTitle(row) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
+                    <span class="acct-field-label">视图</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: tab === 'detail' }" @click="tab = 'detail'">排序明细</button>
+                        <button class="seg-btn" :class="{ active: tab === 'champion' }" @click="tab = 'champion'">跨渠道冠军</button>
+                    </div>
+                </div>
+                <div v-if="tab === 'detail'" class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
                         v-model:value="keyword"
@@ -355,7 +366,7 @@ function specTitle(row) {
                         class="acct-search"
                     />
                 </div>
-                <div class="acct-field">
+                <div v-if="tab === 'detail'" class="acct-field">
                     <span class="acct-field-label">状态</span>
                     <div class="seg">
                         <button class="seg-btn" :class="{ active: statusFilter === 'all' }" @click="statusFilter = 'all'">全部</button>
@@ -363,7 +374,8 @@ function specTitle(row) {
                         <button class="seg-btn" :class="{ active: statusFilter === 'disabled' }" @click="statusFilter = 'disabled'">仅停用</button>
                     </div>
                 </div>
-                <span class="muted-text acct-toolbar-note">显示 {{ filteredRows.length }} / {{ rows.length }} 条</span>
+                <span v-if="tab === 'detail'" class="muted-text acct-toolbar-note">显示 {{ filteredRows.length }} / {{ rows.length }} 条</span>
+                <span v-else class="muted-text acct-toolbar-note">{{ champions.length }} 个渠道</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读本后台的排序快照，不访问网关" @click="refreshLocal">刷新</button>
@@ -372,19 +384,21 @@ function specTitle(row) {
 
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
 
-            <div class="stat-grid stat-grid-4">
-                <div v-for="item in stats" :key="item.label" class="stat-card">
-                    <div class="stat-label">{{ item.label }}</div>
-                    <div class="stat-value">{{ item.value }}</div>
-                    <div class="stat-hint">{{ item.hint }}</div>
+            <template v-if="tab === 'detail'">
+                <div class="stat-grid stat-grid-4">
+                    <div v-for="item in stats" :key="item.label" class="stat-card">
+                        <div class="stat-label">{{ item.label }}</div>
+                        <div class="stat-value">{{ item.value }}</div>
+                        <div class="stat-hint">{{ item.hint }}</div>
+                    </div>
                 </div>
-            </div>
 
-            <div class="plan-notice info">
-                排序口径：<b>尝试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>模型评分</b>（官转维持原分；官渠·自部署 -3；官渠·转售 / 未证 -5；无法确认 -10）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。
-            </div>
+                <div class="plan-notice info">
+                    排序口径：<b>尝试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>模型评分</b>（按来源比例扣减：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。
+                </div>
+            </template>
 
-            <div v-if="filteredRows.length === 0" class="empty acct-empty">
+            <div v-if="tab === 'detail' && filteredRows.length === 0" class="empty acct-empty">
                 <template v-if="rows.length === 0">
                     还没有读到池成员。等网关同步完成后这里会显示排序明细。
                 </template>
@@ -394,7 +408,7 @@ function specTitle(row) {
             </div>
 
             <div v-else class="acct-scroll">
-                <section class="channel-section">
+                <section v-if="tab === 'detail'" class="channel-section">
                     <div class="channel-section-head">
                         <div class="channel-head-left">
                             <div class="plan-pool-badge">排</div>
@@ -431,7 +445,7 @@ function specTitle(row) {
                                     <th>名次</th>
                                     <th>渠道</th>
                                     <th>模型</th>
-                                    <th title="模型基础分（自定义分 → 权威参考分 → 其他组）再按来源类型扣减：官转维持原分；官渠·自部署 -3；官渠·转售 / 未证 -5；无法确认 -10">模型评分</th>
+                                    <th title="模型基础分（自定义分 → AIHOT 编程分 → 其他组）再按来源类型比例扣减：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%">模型评分</th>
                                     <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测健康分</th>
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
@@ -502,7 +516,7 @@ function specTitle(row) {
                 </section>
 
                 <!-- 跨渠道挑冠军（独立卡片） -->
-                <section v-if="champions.length > 0" class="channel-section">
+                <section v-if="tab === 'champion' && champions.length > 0" class="channel-section">
                     <div class="channel-section-head">
                         <div class="channel-head-left">
                             <div class="plan-pool-badge">冠</div>
@@ -598,10 +612,14 @@ function specTitle(row) {
                         </table>
                     </div>
                 </section>
+
+                <div v-if="tab === 'champion' && champions.length === 0" class="empty acct-empty">
+                    还没有冠军数据，等网关同步完成后这里会显示每个渠道的第 1 名。
+                </div>
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">只读快照 · 分数去「权威参考分」页调整，口径切换去「设置 → 运行参数」</span>
+                <span class="footer-note">只读快照 · 分数去「排行榜补录」页调整，口径切换去「设置 → 运行参数」</span>
                 <span class="footer-note">名次按后端全量排序定死，搜索筛选不重排</span>
             </div>
         </section>

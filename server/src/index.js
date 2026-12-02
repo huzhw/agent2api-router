@@ -7,6 +7,7 @@ import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
+import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -14,12 +15,12 @@ import { createChannelMetrics } from './channelMetrics.js';
 import { createScheduler } from './scheduler.js';
 import {
     capabilityScoreOf,
+    capabilityPenaltyOf,
     officialnessOf,
     routeVerdictOf,
     observedRankOf,
     computeChannelOrders,
-    compareChannelCandidates,
-    RELAY_PENALTY_BY_VERDICT
+    compareChannelCandidates
 } from './channelOrder.js';
 import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
@@ -103,12 +104,15 @@ const checkinMakeup = createCheckinMakeup({
     },
     logLine
 });
+// AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
+const aihotLeaderboard = createAihotLeaderboard({ logLine });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
 metrics.start();
 registry.start();
 checkinMakeup.start();
+aihotLeaderboard.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -189,6 +193,27 @@ app.get('/healthz', async () => ({
 }));
 
 /**
+ * AIHOT 榜单任务的台账行：它不是网关同步任务（独立定时器），
+ * 这里拼进 state.tasks，让「定时任务」页能看见运行结果与下次时刻。
+ */
+function aihotTaskRow() {
+    const status = aihotLeaderboard.status();
+    return {
+        label: 'AIHOT 榜单',
+        desc: '模型榜单（综合 + 编程 / 科研 / 办公 / 知识评分）',
+        descDetail: '抓 aihot.news 综合榜与 4 个分类榜的 Markdown，按模型名合并后落快照；只读参考，不参与调度',
+        source: 'aihot.news 榜单 Markdown',
+        intervalSec: 24 * 60 * 60,
+        lastAt: status.fetchedAt || status.lastAttemptAt || 0,
+        lastMs: null,
+        lastOk: status.lastAttemptAt === 0 ? null : !status.lastError,
+        lastDetail: status.lastError || '',
+        nextAt: status.nextAt,
+        runs: []
+    };
+}
+
+/**
  * 页面主数据：一次返回网关状态、同步信息、汇总、渠道与账号（含余额与连接数读数）。
  * 前端按页面各自节奏轮询此接口。
  */
@@ -221,7 +246,7 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
-    tasks: registry.state.tasks,
+    tasks: [...registry.state.tasks, aihotTaskRow()],
     recentChanges: registry.state.recentChanges
 }));
 
@@ -379,16 +404,19 @@ app.get('/api/router/ranking', async () => {
             // 来源判定先取出来：模型评分与扣分小字共用同一次查询，页面口径与调度一致
             const route = routeVerdictOf(member.provider, member.model);
             const capScore = capabilityScoreOf(member.provider, member.model, capability, aliases);
+            // 来源扣分（按比例算出实际扣掉的分）：没基础分（其他组）时置空，页面不显示小字
+            const capPenalty = capScore === null
+                ? null
+                : capabilityPenaltyOf(member.provider, member.model, capability, aliases);
             rows.push({
                 poolId: pool.id,
                 poolName: pool.name,
                 provider: member.provider,
                 model: member.model,
                 capScore,
-                // 来源扣分（0/3/5/10）：没基础分（其他组）时置空，页面不显示小字
-                capPenalty: capScore === null
-                    ? null
-                    : (RELAY_PENALTY_BY_VERDICT[route] ?? RELAY_PENALTY_BY_VERDICT.unknown),
+                // 扣前基础分：排行页悬停要写「基础分 − 扣分 = 扣后分」，前端直接相减会有浮点尾数
+                capBase: capScore === null ? null : Math.round((capScore + capPenalty) * 10) / 10,
+                capPenalty,
                 observed: metrics.scoreOf(member.provider, member.model),
                 observedRank: observedRankOf(metrics, routing, member.provider, member.model),
                 official: officialnessOf(member.provider, member.model),
@@ -474,6 +502,7 @@ app.get('/api/router/ranking', async () => {
             provider: row.provider,
             model: row.model,
             capScore: row.capScore,
+            capBase: row.capBase,
             capPenalty: row.capPenalty,
             observed: row.observed,
             observedRank: row.observedRank,
@@ -970,6 +999,12 @@ app.get('/api/router/task-fails', async (request) => ({
  * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  */
 app.get('/api/router/makeup/status', async () => checkinMakeup.status());
+
+/**
+ * AIHOT 模型榜单快照（只读参考）：每天 12:00 同步，页面显示更新时间。
+ * 数据与调度无关，不含任何账号 / 凭据信息。
+ */
+app.get('/api/router/aihot-leaderboard', async () => aihotLeaderboard.status());
 
 /**
  * 手动立即补签：不看时刻与开关，点一次跑一轮（今天已签的号自动跳过）。
