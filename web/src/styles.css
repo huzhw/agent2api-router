@@ -5386,7 +5386,7 @@ button.score-open:hover {
 .locks-bar {
     display: inline-block;
     vertical-align: middle;
-    width: 90px;
+    width: 80px;
     height: 5px;
     margin-right: 8px;
     border-radius: 3px;
@@ -5409,13 +5409,20 @@ button.score-open:hover {
     font-size: 12.5px;
 }
 
-/* 列宽：类型 / 渠道 / 主体窄，原因与解锁时刻宽 */
+/* 列宽：类型 / 渠道 / 主体窄，原因与解锁时刻宽；剩余列要装下「进度条 + 最长倒计时」 */
 .locks-table col.l-type { width: 90px; }
-.locks-table col.l-channel { width: 110px; }
-.locks-table col.l-subject { width: 160px; }
+.locks-table col.l-channel { width: 120px; }
+.locks-table col.l-subject { width: 180px; }
 .locks-table col.l-cause { width: auto; }
-.locks-table col.l-remain { width: 150px; }
-.locks-table col.l-until { width: 150px; }
+.locks-table col.l-remain { width: 190px; }
+.locks-table col.l-until { width: 170px; }
+
+/* 主体列：账号全称 / 长模型名一行放不下就省略，悬停看完整值，别溢出压到原因列 */
+.locks-table td.locks-subject {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 .locks-inferred {
     color: #94a3b8;

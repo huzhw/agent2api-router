@@ -906,6 +906,17 @@ app.get('/api/router/locks', async () => {
         });
     }
 
+    // 统一补账号名：锁里只存 accountId，页面要显示账号全称；已下线的号查不到就留空，前端回退短 id
+    const accountNames = new Map();
+    for (const account of registry.state.accounts ?? []) {
+        accountNames.set(account.id, account.name);
+    }
+    for (const lock of locks) {
+        if (lock.accountId && !lock.accountName) {
+            lock.accountName = accountNames.get(lock.accountId) ?? '';
+        }
+    }
+
     // 过滤掉已过期条目（快照间隙解冻的），按解锁时刻近的在前
     const active = locks.filter(lock => lock.until === null || lock.until > now);
     active.sort((left, right) => (left.until ?? Infinity) - (right.until ?? Infinity));

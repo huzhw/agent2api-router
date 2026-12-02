@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
-import { maskAccount } from '../mask.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -133,13 +132,13 @@ const shownLocks = computed(() => (
         : locks.value.filter(lock => lock.type === filterType.value)
 ));
 
-/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号。 */
+/** 锁对象展示主体：模型条目锁显示模型名，其余显示账号全称（本页不脱敏，排障要能直接定位到号）。 */
 function subjectOf(lock) {
     if (lock.model) {
         return lock.model;
     }
     if (lock.accountId) {
-        return maskAccount(lock.accountName || accountShort(lock.accountId));
+        return lock.accountName || accountShort(lock.accountId);
     }
     return '整条渠道';
 }
@@ -255,7 +254,7 @@ function remainingRatio(lock) {
                                 </span>
                             </td>
                             <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
-                            <td class="mono" :title="maskAccount(lock.accountId || lock.model || '')">{{ subjectOf(lock) }}</td>
+                            <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
                             <td class="locks-cause">
                                 {{ lock.reason }}
                                 <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
