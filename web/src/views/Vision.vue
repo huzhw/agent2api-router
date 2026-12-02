@@ -2,9 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { fetchConfig, fetchVision, saveConfig } from '../api.js';
 import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
+import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 
 /**
@@ -187,6 +189,30 @@ function remainingText(node) {
     return fmtDuration(ms);
 }
 
+/** 按渠道分组：一渠道一张染色卡（照能力档位页），组内模型沿用 shownEntries 的顺序。 */
+const groups = computed(() => {
+    const map = new Map();
+    for (const row of shownEntries.value) {
+        if (!map.has(row.provider)) {
+            map.set(row.provider, {
+                id: row.provider,
+                label: providerLabel(row.provider),
+                rows: []
+            });
+        }
+        map.get(row.provider).rows.push(row);
+    }
+    return [...map.values()];
+});
+
+/** 渠道卡折叠状态：默认全展开。 */
+const collapsed = ref({});
+
+/** 折叠 / 展开一张渠道卡。 */
+function toggleProvider(provider) {
+    collapsed.value = { ...collapsed.value, [provider]: !collapsed.value[provider] };
+}
+
 /** 视觉人工选择：同一渠道所有行共用一份标注。 */
 function setVision(provider, value) {
     visionManual.value[provider] = value;
@@ -262,7 +288,7 @@ async function reloadConfig() {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    默认 = 网关目录（可能是假的）· 自动 = 运行时学习 · 人工 = 你填；生效顺序：自动 &gt; 人工 &gt; 默认
+                    默认 = 网关目录（可能是假的）· 自动 = 运行时学习 · 人工 = 你填（视觉按渠道三态，上下文按渠道 × 模型填 token，留空跟随目录）· 生效顺序：自动 &gt; 人工 &gt; 默认
                 </span>
                 <div class="acct-toolbar-actions">
                     <NInput
@@ -296,111 +322,110 @@ async function reloadConfig() {
                 <span class="chip muted">人工标注渠道 {{ counts.manual }}</span>
             </div>
 
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">能力</div>
-                        <div>
-                            <div class="channel-name">视觉 / 上下文：默认 · 自动 · 人工</div>
-                            <div class="channel-id">人工列可编辑（视觉按渠道三态，上下文按渠道 × 模型填 token，留空跟随目录）；取消 = 跟随</div>
+            <div v-if="groups.length === 0" class="locks-empty">
+                {{ entries.length === 0 ? '还没有池成员数据（等模型目录与池组同步完再刷新）' : '没有符合筛选条件的条目' }}
+            </div>
+
+            <div v-else class="acct-scroll">
+                <section
+                    v-for="group in groups"
+                    :key="group.id"
+                    class="channel-section channel-tinted"
+                    :style="providerTint(group.id)"
+                >
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <ProviderLogo :provider="group.id" :label="group.label" :size="24" :radius="6" />
+                            <div>
+                                <div class="channel-name">{{ group.label }}</div>
+                                <div class="channel-id">{{ group.id }}</div>
+                            </div>
+                        </div>
+                        <div class="channel-counts">
+                            <span class="chip status info"><i class="chip-dot"></i>{{ group.rows.length }} 条</span>
+                            <button class="btn small" @click="toggleProvider(group.id)">
+                                {{ collapsed[group.id] ? '展开' : '折叠' }}
+                            </button>
                         </div>
                     </div>
-                    <div class="channel-counts">
-                        <span class="chip status info"><i class="chip-dot"></i>{{ shownEntries.length }} 条</span>
-                    </div>
-                </div>
 
-                <div v-if="shownEntries.length === 0" class="locks-empty">
-                    {{ entries.length === 0 ? '还没有池成员数据（等模型目录与池组同步完再刷新）' : '没有符合筛选条件的条目' }}
-                </div>
-
-                <table v-else class="plan-table locks-table">
-                    <colgroup>
-                        <col style="width: 190px" />
-                        <col />
-                        <col style="width: 100px" />
-                        <col style="width: 190px" />
-                        <col style="width: 130px" />
-                        <col style="width: 100px" />
-                        <col style="width: 190px" />
-                        <col style="width: 150px" />
-                        <col style="width: 170px" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>渠道</th>
-                            <th>模型</th>
-                            <th>视觉·默认</th>
-                            <th>视觉·自动</th>
-                            <th>视觉·人工</th>
-                            <th>上下文·默认</th>
-                            <th>上下文·自动</th>
-                            <th>上下文·人工（token）</th>
-                            <th>结论</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="row in shownEntries" :key="`${row.provider}-${row.model}`">
-                            <td>
-                                <div class="plan-ch">
-                                    <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider)" :size="20" :radius="5" />
-                                    <div class="rk-ch-text">
-                                        <span class="account-name" :title="providerLabel(row.provider)">{{ providerLabel(row.provider) }}</span>
-                                        <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
+                    <table v-if="!collapsed[group.id]" class="plan-table locks-table">
+                        <colgroup>
+                            <col />
+                            <col style="width: 100px" />
+                            <col style="width: 190px" />
+                            <col style="width: 130px" />
+                            <col style="width: 100px" />
+                            <col style="width: 190px" />
+                            <col style="width: 150px" />
+                            <col style="width: 170px" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>模型</th>
+                                <th>视觉·默认</th>
+                                <th>视觉·自动</th>
+                                <th>视觉·人工</th>
+                                <th>上下文·默认</th>
+                                <th>上下文·自动</th>
+                                <th>上下文·人工（token）</th>
+                                <th>结论</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in group.rows" :key="`${row.provider}-${row.model}`">
+                                <td><ModelName :provider="row.provider" :model="row.model" /></td>
+                                <td>
+                                    <span class="chip" :class="row.vision?.default ? 'ok' : 'danger'">
+                                        {{ row.vision?.default ? '有视觉' : '无视觉' }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <template v-if="row.vision?.auto">
+                                        <span class="chip warn">{{ row.vision.auto.providerWide ? '整条渠道' : '该模型' }}</span>
+                                        <span class="muted-text"> · 剩 {{ remainingText(row.vision.auto) }}</span>
+                                        <div class="muted-text" :title="row.vision.auto.reason">{{ row.vision.auto.reason || '—' }}</div>
+                                    </template>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                                <td>
+                                    <NSelect
+                                        size="small"
+                                        :value="visionManual[row.provider] ?? ''"
+                                        :options="visionOptions"
+                                        @update:value="value => setVision(row.provider, value)"
+                                    />
+                                </td>
+                                <td class="mono">{{ fmtTokens(row.context?.defaultTokens) }}</td>
+                                <td>
+                                    <template v-if="row.context?.auto">
+                                        <span class="chip warn">≈{{ fmtTokens(row.context.auto.tokens) }}</span>
+                                        <span class="muted-text"> · 剩 {{ remainingText(row.context.auto) }}</span>
+                                        <div class="muted-text" :title="row.context.auto.reason">{{ row.context.auto.reason || '—' }}</div>
+                                    </template>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                                <td>
+                                    <NInput
+                                        size="small"
+                                        :value="contextManual[`${row.provider}|${row.model}`] ?? ''"
+                                        placeholder="跟随目录"
+                                        @update:value="value => setContext(row, value)"
+                                    />
+                                </td>
+                                <td>
+                                    <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
+                                        视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
+                                    </span>
+                                    <div class="muted-text" style="margin-top: 4px">
+                                        上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
                                     </div>
-                                </div>
-                            </td>
-                            <td class="mono" :title="row.model">{{ row.model }}</td>
-                            <td>
-                                <span class="chip" :class="row.vision?.default ? 'ok' : 'danger'">
-                                    {{ row.vision?.default ? '有视觉' : '无视觉' }}
-                                </span>
-                            </td>
-                            <td>
-                                <template v-if="row.vision?.auto">
-                                    <span class="chip warn">{{ row.vision.auto.providerWide ? '整条渠道' : '该模型' }}</span>
-                                    <span class="muted-text"> · 剩 {{ remainingText(row.vision.auto) }}</span>
-                                    <div class="muted-text" :title="row.vision.auto.reason">{{ row.vision.auto.reason || '—' }}</div>
-                                </template>
-                                <span v-else class="muted-text">—</span>
-                            </td>
-                            <td>
-                                <NSelect
-                                    size="small"
-                                    :value="visionManual[row.provider] ?? ''"
-                                    :options="visionOptions"
-                                    @update:value="value => setVision(row.provider, value)"
-                                />
-                            </td>
-                            <td class="mono">{{ fmtTokens(row.context?.defaultTokens) }}</td>
-                            <td>
-                                <template v-if="row.context?.auto">
-                                    <span class="chip warn">≈{{ fmtTokens(row.context.auto.tokens) }}</span>
-                                    <span class="muted-text"> · 剩 {{ remainingText(row.context.auto) }}</span>
-                                    <div class="muted-text" :title="row.context.auto.reason">{{ row.context.auto.reason || '—' }}</div>
-                                </template>
-                                <span v-else class="muted-text">—</span>
-                            </td>
-                            <td>
-                                <NInput
-                                    size="small"
-                                    :value="contextManual[`${row.provider}|${row.model}`] ?? ''"
-                                    placeholder="跟随目录"
-                                    @update:value="value => setContext(row, value)"
-                                />
-                            </td>
-                            <td>
-                                <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
-                                    视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
-                                </span>
-                                <div class="muted-text" style="margin-top: 4px">
-                                    上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
-                                </div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </section>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            </div>
 
             <div class="save-bar">
                 <div class="save-bar-text">

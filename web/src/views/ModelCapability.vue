@@ -4,11 +4,16 @@ import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fetchGroupPlan, updatePoolModel } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
 
 /**
- * 模型评分配置页：给池成员模型定分，调度器按模型评分挑模型。
+ * 模型评估页（两种模式共用同一套加载 / 草稿 / 保存逻辑）：
+ *   - mode = score（权威参考分）：家族卡头显示权威参考 / 自定义分 / 模型评分，配批量改分与无主分清理；
+ *   - mode = alias（归类）：只显示各家族成员表，逐条改归属 / 取消归类 / 移出死成员，配冗余映射清理。
+ *
+ * 模型评分配置：给池成员模型定分，调度器按模型评分挑模型。
  * 主表 = 模型家族行（池成员按归类映射 / 知识库条目归家族，-max 等变体并入各自家族），按模型评分排序；
  * 每行可展开，成员（渠道 × 模型）逐条列出就地归类：来源三种——已配（精确渠道条）/ 通配（*|模型条，管所有渠道）/
  * 默认（没配映射，知识库认得出就并入家族行，认不出按归一 id 独立成行）；「改归属」就地下拉，勾「应用到全部渠道」写成通配条
@@ -21,6 +26,17 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。模型评分 = 自定义 ?? 权威 ?? 无；
  * 没模型评分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
  */
+const props = defineProps({
+    // 页面模式：score = 权威参考分；alias = 归类
+    mode: {
+        type: String,
+        default: 'score'
+    }
+});
+
+/** 是否归类模式：模板据此决定显示分数区还是成员表。 */
+const isAliasMode = computed(() => props.mode === 'alias');
+
 const plan = ref({ pools: [] });
 const loadingPlan = ref(false);
 const keyword = ref('');
@@ -490,16 +506,28 @@ function removeScoreKey(key) {
 }
 
 const stats = computed(() => {
-    const aliasHint = redundantEntries.value.length === 0 && orphanEntries.value.length === 0
-        ? '全部在生效（展开家族行逐条可见）'
-        : `冗余 ${redundantEntries.value.length} · 失效 ${orphanEntries.value.length} · 右上「清理冗余」`;
+    if (isAliasMode.value) {
+        // 归类页只报映射与成员归属，不重复报分数
+        return [
+            { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库默认识别归组' },
+            { label: '归类映射', value: Object.keys(aliasMap.value).length, hint: '架构师断言，优先于知识库默认识别' },
+            { label: '冗余映射', value: redundantEntries.value.length, hint: '删掉也不改变任何成员归属' },
+            { label: '失效映射', value: orphanEntries.value.length, hint: '指向的渠道 × 模型不在当前池里' }
+        ];
+    }
+    // 评分页报分数覆盖情况
     return [
         { label: '模型家族', value: rows.value.length, hint: '池成员按归类映射 / 知识库默认识别归组' },
         { label: '有模型评分', value: scoredCount.value, hint: '自定义或权威参考' },
         { label: '其他组', value: rows.value.length - scoredCount.value, hint: '没分的模型，调度按最小够用兜底' },
-        { label: '归类映射', value: Object.keys(aliasMap.value).length, hint: aliasHint }
+        { label: '自定义分', value: Object.keys(cleanScores(routing.value.modelCapability)).length, hint: '手填分，优先于权威参考' }
     ];
 });
+
+/** 清理弹窗待清清单是否为空：两种模式各自的清单。 */
+const cleanListEmpty = computed(() => (isAliasMode.value
+    ? redundantEntries.value.length === 0
+    : orphanScores.value.length === 0));
 
 /** 拉模型池成员（只读，失败保留上次数据）。 */
 async function pullPlan() {
@@ -661,20 +689,23 @@ onMounted(() => {
                         class="acct-search"
                     />
                 </div>
-                <span class="muted-text acct-toolbar-note">
-                    模型评分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底；展开家族行逐成员归类。调度时官方来源渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「调度算法列表」页
+                <span v-if="!isAliasMode" class="muted-text acct-toolbar-note">
+                    模型评分 = 自定义 ?? 权威参考；没分的归「其他」组，调度按最小够用兜底。调度时官方来源渠道维持模型原分，中转站渠道减 5 分；本页显示模型基础分，渠道级减完的分看「调度算法列表」页
+                </span>
+                <span v-else class="muted-text acct-toolbar-note">
+                    归类映射 = 架构师断言，优先于知识库默认识别；改归属 / 取消归类落草稿，底部「保存」才生效。冗余与失效映射走右上「清理冗余」
                 </span>
                 <div class="acct-toolbar-actions">
                     <span v-if="savedAt" class="refresh-note">已保存 · 新分即时参与选路</span>
                     <button
                         class="btn small"
-                        :disabled="redundantEntries.length === 0 && orphanScores.length === 0"
-                        title="删掉冗余映射 / 无主的自定义分（弹窗里确认）"
+                        :disabled="isAliasMode ? redundantEntries.length === 0 : orphanScores.length === 0"
+                        :title="isAliasMode ? '删掉冗余归类映射（弹窗里确认）' : '删掉无主的自定义分（弹窗里确认）'"
                         @click="cleanOpen = true"
                     >
-                        清理冗余<template v-if="redundantEntries.length > 0 || orphanScores.length > 0">（{{ redundantEntries.length + orphanScores.length }}）</template>
+                        {{ isAliasMode ? '清理冗余' : '清理无主分' }}<template v-if="isAliasMode && redundantEntries.length > 0">（{{ redundantEntries.length }}）</template><template v-if="!isAliasMode && orphanScores.length > 0">（{{ orphanScores.length }}）</template>
                     </button>
-                    <button class="btn small" title="全部模型家族的自定义分集中到一个弹窗里改（落草稿，底部「保存」生效）" @click="scoreOpen = true">批量改分</button>
+                    <button v-if="!isAliasMode" class="btn small" title="全部模型家族的自定义分集中到一个弹窗里改（落草稿，底部「保存」生效）" @click="scoreOpen = true">批量改分</button>
                     <button class="btn small" :disabled="loadingPlan" @click="pullPlan">刷新</button>
                 </div>
             </div>
@@ -718,7 +749,7 @@ onMounted(() => {
                                 <template v-if="row.vendor"> · 厂牌 {{ row.vendor }}</template>
                             </div>
                         </div>
-                        <div class="channel-counts cap-family-scores">
+                        <div v-if="!isAliasMode" class="channel-counts cap-family-scores">
                             <span class="cap-score-cell" :title="referenceTitle(row)">
                                 <span class="cap-score-label">权威参考</span>
                                 <span class="meta-main" :class="{ unknown: !row.reference }">{{ referenceText(row) }}</span>
@@ -744,7 +775,7 @@ onMounted(() => {
                             </span>
                         </div>
                     </div>
-                    <div class="cap-members">
+                    <div v-if="isAliasMode" class="cap-members">
                         <div class="cap-members-legend">
                             <span class="cap-legend-item"><span class="cap-badge cap-badge-exact">已配</span>单独配过映射</span>
                             <span class="cap-legend-item"><span class="cap-badge cap-badge-wild">通配</span>吃 *|模型 通配条</span>
@@ -778,7 +809,7 @@ onMounted(() => {
                                         <span class="account-sub">{{ m.provider }}</span>
                                     </td>
                                     <td>
-                                        <span class="add-model-name" :title="m.model">{{ m.model }}</span>
+                                        <ModelName :provider="m.provider" :model="m.model" />
                                         <span v-if="m.state !== 'ok'" class="account-sub">{{ memberStateText(m) }}</span>
                                     </td>
                                     <td>
@@ -837,8 +868,8 @@ onMounted(() => {
                 </section>
             </div>
 
-            <!-- 失效映射：指向的渠道 × 模型不在当前池里，不隐形、可删 -->
-            <div v-if="orphanEntries.length > 0" class="cap-orphan">
+            <!-- 失效映射：只在归类页展示（指向的渠道 × 模型不在当前池里，不隐形、可删） -->
+            <div v-if="isAliasMode && orphanEntries.length > 0" class="cap-orphan">
                 <div class="cap-orphan-head">失效映射 {{ orphanEntries.length }} 条 · 指向的渠道 × 模型不在当前模型池里，不参与调度；池里出现会自动生效</div>
                 <table class="plan-table">
                     <thead>
@@ -856,7 +887,7 @@ onMounted(() => {
                                 <template v-else>{{ providerLabel(entry.provider) }}</template>
                                 <span class="account-sub">{{ entry.provider }}</span>
                             </td>
-                            <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
+                            <td><ModelName :provider="entry.provider" :model="entry.model" /></td>
                             <td><span class="plan-tier">{{ entry.target }}</span></td>
                             <td><button class="btn small" title="从草稿里删掉这条失效映射" @click="removeAliasKey(entry.key)">删</button></td>
                         </tr>
@@ -879,7 +910,7 @@ onMounted(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
-                <span class="footer-note">跨渠道排序：尝试顺序（渠道内最小模型上下文/输出规格档，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中</span>
+                <span v-if="!isAliasMode" class="footer-note">跨渠道排序：尝试顺序（渠道内最小模型上下文/输出规格档，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中</span>
             </div>
 
             <!-- 批量改分弹窗：全部家族行的自定义分集中改，改动落草稿、底部「保存」统一生效 -->
@@ -949,19 +980,19 @@ onMounted(() => {
                 </div>
             </div>
 
-            <!-- 冗余清理弹窗：删前过目，确认才动草稿 -->
+            <!-- 清理弹窗：score 模式清无主分，alias 模式清冗余映射；删前过目，确认才动草稿 -->
             <div v-if="cleanOpen" class="acct-modal-mask" @click.self="cleanOpen = false">
-                <div class="acct-modal cap-clean-modal" role="dialog" aria-label="清理冗余映射">
+                <div class="acct-modal cap-clean-modal" role="dialog" :aria-label="isAliasMode ? '清理冗余映射' : '清理无主分'">
                     <div class="acct-modal-head">
                         <div>
-                            <div class="acct-modal-title">清理冗余</div>
-                            <div class="acct-modal-sub">冗余映射 = 删掉也不改变任何成员归属 · 无主分 = 没有成员再用到 · 只动草稿，底部「保存」才生效</div>
+                            <div class="acct-modal-title">{{ isAliasMode ? '清理冗余映射' : '清理无主分' }}</div>
+                            <div class="acct-modal-sub">{{ isAliasMode ? '冗余映射 = 删掉也不改变任何成员归属 · 只动草稿，底部「保存」才生效' : '无主分 = 没有成员再用到 · 只动草稿，底部「保存」才生效' }}</div>
                         </div>
                         <button class="btn small" @click="cleanOpen = false">关闭</button>
                     </div>
-                    <div v-if="redundantEntries.length === 0 && orphanScores.length === 0" class="empty acct-empty">没有冗余条，也没有无主的分</div>
+                    <div v-if="cleanListEmpty" class="empty acct-empty">{{ isAliasMode ? '没有冗余条' : '没有无主的分' }}</div>
                     <template v-else>
-                        <template v-if="redundantEntries.length > 0">
+                        <template v-if="isAliasMode && redundantEntries.length > 0">
                             <div class="cap-clean-section">冗余归类映射 {{ redundantEntries.length }} 条</div>
                             <table class="plan-table cap-clean-table">
                                 <thead>
@@ -979,7 +1010,7 @@ onMounted(() => {
                                             <template v-else>{{ providerLabel(entry.provider) }}</template>
                                             <span class="account-sub">{{ entry.provider }}</span>
                                         </td>
-                                        <td class="add-model-name" :title="entry.model">{{ entry.model }}</td>
+                                        <td><ModelName :provider="entry.provider" :model="entry.model" /></td>
                                         <td><span class="plan-tier">{{ entry.target }}</span></td>
                                         <td><button class="btn small" title="从草稿里删掉这条冗余映射" @click="removeAliasKey(entry.key)">删</button></td>
                                     </tr>
@@ -991,7 +1022,7 @@ onMounted(() => {
                                 </button>
                             </div>
                         </template>
-                        <template v-if="orphanScores.length > 0">
+                        <template v-if="!isAliasMode && orphanScores.length > 0">
                             <div class="cap-clean-section">无主的自定义分 {{ orphanScores.length }} 条 · 没有成员再用到这个键，可删</div>
                             <table class="plan-table cap-clean-table">
                                 <thead>

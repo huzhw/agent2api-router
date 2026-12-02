@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
@@ -478,7 +479,7 @@ async function doClean() {
                                             </span>
                                         </td>
                                         <td>
-                                            <span class="account-name plan-model" :title="item.model">{{ item.model }}</span>
+                                            <ModelName :provider="provider.id" :model="item.model" />
                                         </td>
                                         <td>
                                             <span class="plan-mono" :title="item.account">{{ accountShort(item.account) }}</span>

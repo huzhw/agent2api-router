@@ -13,7 +13,8 @@ import Models from './views/Models.vue';
 import PolicyParams from './views/PolicyParams.vue';
 import PolicyTiers from './views/PolicyTiers.vue';
 import PolicyModels from './views/PolicyModels.vue';
-import ModelCapability from './views/ModelCapability.vue';
+import ScoreReference from './views/ScoreReference.vue';
+import ModelAlias from './views/ModelAlias.vue';
 import Ranking from './views/Ranking.vue';
 import RouteVerdicts from './views/RouteVerdicts.vue';
 import Rules from './views/Rules.vue';
@@ -43,9 +44,10 @@ const themeOverrides = {
 };
 
 /**
- * 菜单四组照 Agent2API 网关的口径按业务域分：概览（状态与台账）、模型（清单 · 能力 · 评分 · 调度 · 网关通道）、
+ * 菜单四组照 Agent2API 网关的口径按业务域分：概览（状态与台账）、模型（清单 · 配置中心 · 调度）、
  * 诊断（排障与流水）、系统（只挂「设置」入口）。
- * 模型组带一个可折叠父项「模型能力」（子项：能力档位 / 能力补录）：父项只负责展开收起，点击子项才换页。
+ * 模型组只挂一个「模型配置中心」入口：点进去后由页面内二级导航（MODEL_STD_TABS）在
+ * 能力档位 / 能力补录 / 模型归类 / 权威参考分 / 权重来源 / 模型网关通道之间切换，形态与「设置」页一致。
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
  * 页面 id 保持稳定（地址栏 hash 深链靠它）。hint = 悬停一句话说明。
  */
@@ -62,25 +64,13 @@ const NAV_GROUPS = [
         title: '模型',
         items: [
             { id: 'models', label: '模型清单列表', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
-            {
-                id: 'modelcap',
-                label: '模型能力',
-                icon: 'policy',
-                hint: '模型能提供什么：能力档位（加 / 移 / 换）与能力补录（视觉 / 上下文）',
-                children: [
-                    { id: 'mapping', label: '能力档位', icon: 'policy', hint: '加模型 / 移出 / 失效换成 —— 往档位里加模型就在这一页' },
-                    { id: 'vision', label: '能力补录', icon: 'eye', hint: '视觉 / 上下文：默认（网关）· 自动（运行时）· 人工（可填）' }
-                ]
-            },
-            { id: 'capability', label: '模型智能评分', icon: 'policy', hint: '模型评分：权威参考 + 自定义，调度按模型评分挑模型' },
-            { id: 'ranking', label: '调度算法列表', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' },
-            { id: 'groups', label: '模型网关通道', icon: 'groups', hint: '网关单号组待建 / 待改 / 失效引用' }
+            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 权威参考分 · 权重来源 · 模型网关通道' },
+            { id: 'ranking', label: '调度算法列表', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
         ]
     },
     {
         title: '诊断',
         items: [
-            { id: 'verdicts', label: '官渠官转', icon: 'policy', hint: '按渠道 × 模型逐条判定官转 / 官渠（只读）' },
             { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
             { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
@@ -112,6 +102,29 @@ const SETTING_TABS = [
 /** 设置族 id 集合：判断当前页是否由「设置」页二级导航承载。 */
 const SETTING_IDS = new Set(SETTING_TABS.map((item) => item.id));
 
+/**
+ * 「模型配置中心」页二级导航：按新渠道的配置顺序排，分「需要设置」与「只读查看」两段。
+ * 顺序 = 来一个新渠道时从上到下挨个走：加模型 → 补能力 → 归家族 → 打分 → 只读核对。
+ * 形态与「设置」页一致；各 id 的 hash 深链原样有效。
+ */
+const MODEL_STD_TABS = [
+    { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档' },
+    { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文人工值' },
+    { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族' },
+    { id: 'score', label: '权威参考分', icon: 'policy', group: 'setting', hint: '设置项：权威参考分 + 自定义分' },
+    { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对' },
+    { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' }
+];
+
+/** 二级导航段题：需要设置的排前面，只读查看的排最后。 */
+const MODEL_STD_GROUPS = [
+    { key: 'setting', label: '需要设置' },
+    { key: 'readonly', label: '只读查看' }
+];
+
+/** 模型评估族 id 集合：判断当前页是否由「模型评估」页二级导航承载。 */
+const MODEL_STD_IDS = new Set(MODEL_STD_TABS.map((item) => item.id));
+
 const VIEWS = {
     overview: Overview,
     live: Live,
@@ -124,7 +137,8 @@ const VIEWS = {
     params: PolicyParams,
     tiers: PolicyTiers,
     mapping: PolicyModels,
-    capability: ModelCapability,
+    score: ScoreReference,
+    alias: ModelAlias,
     ranking: Ranking,
     verdicts: RouteVerdicts,
     rules: Rules,
@@ -149,9 +163,10 @@ const VIEW_META = {
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    capability: { title: '模型智能评分', subtitle: '权威参考分 + 自定义分 · 调度器按模型评分挑模型' },
+    score: { title: '权威参考分', subtitle: '权威参考分 + 自定义分 · 模型评分 = 自定义 ?? 权威参考 · 调度器按模型评分挑模型' },
+    alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效' },
     ranking: { title: '调度算法列表', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
-    verdicts: { title: '官渠官转', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
+    verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求从进来到出结果 · 换号是其中两环' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
@@ -163,11 +178,18 @@ const VIEW_META = {
 };
 
 /**
+ * 旧页面 id 的深链兼容：拆分前的「智能评分」#capability 自动落到「权威参考分」。
+ * 命中后 activeView 变成新 id，watch 会把地址栏 hash 一并改写。
+ */
+const LEGACY_VIEW_IDS = { capability: 'score' };
+
+/**
  * 当前页签：支持地址栏 hash 深链（#requests / #models …）。
  * 面板请求日志页的「路由流水」按钮就是靠它直接打开到请求流水，不用先点侧栏。
  */
 function viewFromHash() {
-    const key = String(window.location.hash || '').replace(/^#\/?/, '');
+    const raw = String(window.location.hash || '').replace(/^#\/?/, '');
+    const key = LEGACY_VIEW_IDS[raw] ?? raw;
     return Object.prototype.hasOwnProperty.call(VIEWS, key) ? key : 'overview';
 }
 
@@ -212,8 +234,6 @@ onBeforeUnmount(() => {
 
 // 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
 watch(activeView, (view) => {
-    // 切到子页时自动展开它所在的父项（页面内跳转 / 前进后退进来都看得到子项）
-    expandParentOf(view);
     const next = `#${view}`;
     if (String(window.location.hash || '') !== next) {
         history.replaceState(null, '', next);
@@ -228,45 +248,14 @@ function onHashChange() {
 }
 
 /**
- * 可折叠父项（模型 → 模型能力）的展开状态，键 = 父项 id。
- * 启动先展开包含当前页的父项：深链直进 #vision / #mapping 时子项和高亮都看得见。
- */
-const expandedParents = ref({});
-
-/** 展开包含指定页的父项，其余父项的展开状态保持不动。 */
-function expandParentOf(view) {
-    for (const group of NAV_GROUPS) {
-        for (const item of group.items) {
-            if (item.children && item.children.some((child) => child.id === view)) {
-                expandedParents.value = { ...expandedParents.value, [item.id]: true };
-            }
-        }
-    }
-}
-
-expandParentOf(activeView.value);
-
-/** 父项是否展开。 */
-function isParentExpanded(id) {
-    return expandedParents.value[id] === true;
-}
-
-/** 点父项只切换展开 / 收起，不换页。 */
-function toggleParent(id) {
-    expandedParents.value = { ...expandedParents.value, [id]: !isParentExpanded(id) };
-}
-
-/** 父项高亮：它下面任一子页正在显示时，父项跟着亮（子项自身也亮）。 */
-function parentActive(item) {
-    return (item.children || []).some((child) => child.id === activeView.value);
-}
-
-/**
- * 主侧栏高亮：普通页精确匹配 id；设置族页面（含旧深链 #/params 直进）统一让「设置」入口亮着。
+ * 主侧栏高亮：普通页精确匹配 id；设置族 / 模型配置中心族页面（含旧深链直进）统一让各入口亮着。
  */
 function navActive(id) {
     if (id === 'settings') {
         return SETTING_IDS.has(activeView.value);
+    }
+    if (id === 'modelstd') {
+        return MODEL_STD_IDS.has(activeView.value);
     }
     return activeView.value === id;
 }
@@ -274,11 +263,18 @@ function navActive(id) {
 /** 当前页是否由「设置」页二级导航承载。 */
 const isSettingsView = computed(() => SETTING_IDS.has(activeView.value));
 
+/** 当前页是否由「模型配置中心」页二级导航承载。 */
+const isModelStdView = computed(() => MODEL_STD_IDS.has(activeView.value));
+
 const viewMeta = computed(() => {
     const meta = VIEW_META[activeView.value] ?? VIEW_META.overview;
     // 设置族页面挂「设置」入口下，标题加前缀体现两级；「服务设置」自身不再套一层
     if (SETTING_IDS.has(activeView.value) && activeView.value !== 'settings') {
         return { title: `设置 · ${meta.title}`, subtitle: meta.subtitle };
+    }
+    // 模型配置中心族同理，标题带上入口名，切 tab 时知道自己在哪个菜单下
+    if (MODEL_STD_IDS.has(activeView.value)) {
+        return { title: `模型配置中心 · ${meta.title}`, subtitle: meta.subtitle };
     }
     return meta;
 });
@@ -310,42 +306,16 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                     <template v-for="group in NAV_GROUPS" :key="group.title">
                         <div class="nav-section">{{ group.title }}</div>
                         <template v-for="item in group.items" :key="item.id">
-                            <!-- 可折叠父项：点击只展开 / 收起；子页在显示时父项高亮 -->
+                            <!-- 模型评估入口带默认 tab：点进去落在二级导航的第一页 -->
                             <button
-                                v-if="item.children"
-                                class="nav-item nav-parent"
-                                :class="{ active: parentActive(item) }"
-                                :title="item.hint"
-                                @click="toggleParent(item.id)"
-                            >
-                                <Icon :name="item.icon" />
-                                <span class="nav-label">{{ item.label }}</span>
-                                <span class="nav-caret" :class="{ open: isParentExpanded(item.id) }">▾</span>
-                            </button>
-                            <button
-                                v-else
                                 class="nav-item"
                                 :class="{ active: navActive(item.id) }"
                                 :title="item.hint"
-                                @click="activeView = item.id"
+                                @click="activeView = item.tab || item.id"
                             >
                                 <Icon :name="item.icon" />
                                 <span class="nav-label">{{ item.label }}</span>
                             </button>
-                            <!-- 子项：缩进一级，只有展开时才渲染 -->
-                            <template v-if="item.children && isParentExpanded(item.id)">
-                                <button
-                                    v-for="child in item.children"
-                                    :key="child.id"
-                                    class="nav-item nav-child"
-                                    :class="{ active: navActive(child.id) }"
-                                    :title="child.hint"
-                                    @click="activeView = child.id"
-                                >
-                                    <Icon :name="child.icon" />
-                                    <span class="nav-label">{{ child.label }}</span>
-                                </button>
-                            </template>
                         </template>
                     </template>
                 </nav>
@@ -383,6 +353,28 @@ const configSourceText = computed(() => (configSource.value === 'mysql' ? '配�
                             <Icon :name="item.icon" />
                             <span>{{ item.label }}</span>
                         </button>
+                    </aside>
+                    <div class="settings-body">
+                        <component :is="VIEWS[activeView]" />
+                    </div>
+                </div>
+                <!-- 模型评估：与「设置」同形态的第二套菜单（内容区左侧竖排按钮） -->
+                <div v-else-if="isModelStdView" class="settings-shell">
+                    <aside class="settings-side">
+                        <template v-for="section in MODEL_STD_GROUPS" :key="section.key">
+                            <div class="settings-group-title">{{ section.label }}</div>
+                            <button
+                                v-for="item in MODEL_STD_TABS.filter(tab => tab.group === section.key)"
+                                :key="item.id"
+                                class="settings-btn"
+                                :class="{ active: activeView === item.id }"
+                                :title="item.hint"
+                                @click="activeView = item.id"
+                            >
+                                <Icon :name="item.icon" />
+                                <span>{{ item.label }}</span>
+                            </button>
+                        </template>
                     </aside>
                     <div class="settings-body">
                         <component :is="VIEWS[activeView]" />

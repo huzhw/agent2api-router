@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { fetchGroupPlan, forceRefresh } from '../api.js';
+import ModelName from '../components/ModelName.vue';
 import { fmtClock, accountShort } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
@@ -173,9 +174,8 @@ const stats = computed(() => {
                                     <span class="account-name">{{ providerLabel(member.provider) }}</span>
                                     <span class="account-sub">{{ member.provider }}</span>
                                 </td>
-                                <td>
-                                    <span class="account-name plan-model" :title="member.model">{{ member.model }}</span>
-                                    <span class="account-sub">{{ member.id }}</span>
+                                <td :title="'成员组 id：' + member.id">
+                                    <ModelName :provider="member.provider" :model="member.model" />
                                 </td>
                                 <td class="num">{{ member.accounts.length }}</td>
                                 <td>

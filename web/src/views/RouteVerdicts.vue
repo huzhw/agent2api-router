@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { ensureIcons } from '../icons.js';
-import { fetchModels } from '../api.js';
+import { fetchModels, fetchWorkbuddyModels } from '../api.js';
 import { fmtClock } from '../format.js';
 import { verdictOf } from '../precisionVerdict.js';
 
 /**
- * 官渠官转页（只读）：按「渠道 × 模型」逐条列出判定，官转、官渠同表展示，类型列区分：
+ * 权重来源页（只读）：按「渠道 × 模型」逐条列出判定，官转、官渠同表展示，类型列区分：
  *   - 官转（direct）：有公开依据的厂牌官方直发；
  *   - 官渠·自部署（selfhost）：官方自有算力部署开源权重；
  *   - 官渠·转售（resale）：官方渠道转售第三方额度 / 权重；
@@ -20,6 +20,8 @@ import { verdictOf } from '../precisionVerdict.js';
 const REFRESH_MS = 3 * 60 * 60 * 1000;
 
 const catalog = ref({ providers: [] });
+/** WorkBuddy Hub（另一个反代）：只读展示，不参与调度 */
+const workbuddy = ref({ ok: false, baseUrl: '', models: [], error: '' });
 const keyword = ref('');
 const loading = ref(false);
 const error = ref('');
@@ -27,12 +29,21 @@ const updatedAt = ref(0);
 let timer = null;
 let lastLoadAt = 0;
 
-/** 拉本地模型目录并逐条算判定。 */
+/** 拉本地模型目录与 WorkBuddy Hub 清单并逐条算判定（hub 失败不影响主目录）。 */
 async function load() {
     loading.value = true;
     try {
-        const payload = await fetchModels();
+        const [payload, hub] = await Promise.all([
+            fetchModels(),
+            fetchWorkbuddyModels().catch(() => null)
+        ]);
         catalog.value = payload.catalog ?? { providers: [] };
+        // hub 接口不可用时置成未连上，页面顶部提示，主表照常显示
+        if (hub === null) {
+            workbuddy.value = { ok: false, baseUrl: '', models: [], error: '接口不可用' };
+        } else {
+            workbuddy.value = hub;
+        }
         lastLoadAt = Date.now();
         updatedAt.value = lastLoadAt;
         error.value = '';
@@ -45,7 +56,8 @@ async function load() {
 }
 
 /**
- * 展开成「渠道 × 模型」行，带判定与来源；只保留 direct / platform。
+ * 展开成「渠道 × 模型」行，带判定与来源：官转 + 官渠三种形态进表；
+ * 末尾追加 WorkBuddy Hub 的模型（另一个反代，只展示）。
  * 停用的模型也列出（置灰），核对时能看全渠道目录。
  */
 const allRows = computed(() => {
@@ -79,6 +91,21 @@ const allRows = computed(() => {
                 source: verdict.route?.source ?? 'channel'
             });
         }
+    }
+    // WorkBuddy Hub 的模型：另一个反代，只展示、不参与调度
+    for (const model of workbuddy.value.models ?? []) {
+        out.push({
+            key: `workbuddy\u0000${model.id}`,
+            providerId: 'workbuddy',
+            providerLabel: 'WorkBuddy Hub',
+            modelId: model.id,
+            modelName: model.name,
+            kind: 'resale',
+            verdictLine: 'WorkBuddy 渠道转售第三方模型',
+            basisLine: `来自 hub /v1/models · ${model.ownedBy ?? '—'} · 非腾讯自家模型`,
+            weight: '未公开',
+            source: 'hub'
+        });
     }
     return out;
 });
@@ -135,6 +162,9 @@ function sourceText(source) {
     if (source === 'prefix') {
         return '前缀配置';
     }
+    if (source === 'hub') {
+        return 'hub 接口';
+    }
     return '渠道默认';
 }
 
@@ -177,6 +207,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="error" class="vp-error">{{ error }}</div>
+            <div v-if="workbuddy.ok === false && workbuddy.error" class="vp-error">
+                WorkBuddy Hub 未连上（{{ workbuddy.error }}）；下面只显示 Agent2API 渠道
+            </div>
 
             <table class="models-table vp-table">
                 <colgroup>

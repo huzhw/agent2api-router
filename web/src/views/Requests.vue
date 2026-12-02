@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRequests } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact } from '../format.js';
@@ -202,7 +203,7 @@ onBeforeUnmount(() => {
                                         </div>
                                     </div>
                                 </td>
-                                <td class="plan-mono" :title="request.poolModel">{{ request.poolModel }}</td>
+                                <td><ModelName :provider="request.provider" :model="request.poolModel" /></td>
                                 <td>
                                     <span class="chip status" :class="outcomeClass(request)">
                                         <i class="chip-dot"></i>{{ outcome(request) }}

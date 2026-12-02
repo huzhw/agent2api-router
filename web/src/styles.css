@@ -151,32 +151,6 @@ body {
     background: linear-gradient(180deg, #818cf8, #22d3ee);
 }
 
-/* 三级菜单：可折叠父项右侧箭头 + 子项缩进一级（模型 → 模型能力 → 能力档位 / 能力补录） */
-.nav-caret {
-    flex: 0 0 auto;
-    font-size: 10px;
-    line-height: 1;
-    color: #7c8aa5;
-    transition: transform 0.15s;
-}
-
-.nav-caret.open {
-    transform: rotate(180deg);
-}
-
-.nav-item.nav-parent.active .nav-caret {
-    color: #c7d2fe;
-}
-
-.nav-item.nav-child {
-    padding-left: 30px;
-    font-size: 12px;
-}
-
-.nav-item.nav-child .nav-icon {
-    opacity: 0.65;
-}
-
 .nav-icon {
     width: 15px;
     height: 15px;
@@ -295,6 +269,18 @@ body {
     border: 1px solid var(--line);
     border-radius: 12px;
     box-shadow: var(--shadow);
+}
+
+/* 二级导航段题：区分「需要设置」与「只读查看」 */
+.settings-group-title {
+    margin: 8px 12px 2px;
+    font-size: 10px;
+    letter-spacing: 1.2px;
+    color: #94a3b8;
+}
+
+.settings-group-title:first-child {
+    margin-top: 2px;
 }
 
 .settings-btn {
@@ -989,9 +975,27 @@ tr:last-child td {
 /* 模型列：名字 + id 同行，长了各自省略（原生 title 看全名） */
 .model-cell {
     display: flex;
-    align-items: baseline;
-    gap: 6px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
     min-width: 0;
+}
+
+/* 模型名两行（全站统一）：大名在上、原始 id 小字在下 */
+.model-name-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+}
+
+.model-name-cell .account-name,
+.model-name-cell .account-sub {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* ── 模型能力配置页：家族卡片版式（照模型目录页的染色卡） ── */
@@ -1111,20 +1115,25 @@ tr:last-child td {
     text-align: center;
 }
 
+/* 模型评分：分胶囊 + 右跟来源扣分小字（-10 / -5 / -3），一行横排 */
+.score-cell {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+}
+
+.score-penalty {
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
 .model-cell .model-name,
 .model-cell .model-id {
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.model-cell .model-name {
-    flex: 0 1 auto;
-}
-
-.model-cell .model-id {
-    flex: 1 1 auto;
-    margin-left: 0;
 }
 
 /* 成本列：第一行输入 / 输出单价，第二行计价来源，悬停看完整明细 */
@@ -3808,7 +3817,7 @@ button.score-open:hover {
     width: auto;
 }
 
-/* 来源列：类型 + 厂牌两行显示（与官渠官转页同口径），窄了会截断「官渠·自部署」 */
+/* 来源列：类型 + 厂牌两行显示（与权重来源页同口径），窄了会截断「官渠·自部署」 */
 .mapping-table col.c-verdict {
     width: 170px;
 }
@@ -4112,16 +4121,23 @@ button.score-open:hover {
     width: 96px;
 }
 
-.ranking-table col.rk-tier {
-    width: 74px;
+/* 规格列：档位胶囊在上、上下文 / 输出小字在下，两行竖排不撑宽 */
+.ranking-table col.rk-spec {
+    width: 96px;
 }
 
-.ranking-table col.rk-context {
-    width: 76px;
+.ranking-table .rk-spec {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
 }
 
-.ranking-table col.rk-output {
-    width: 76px;
+.ranking-table .rk-spec-sub {
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 

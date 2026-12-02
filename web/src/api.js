@@ -109,6 +109,13 @@ export async function fetchModels() {
 }
 
 /**
+ * WorkBuddy Hub 的模型清单（另一反代，只读展示）。
+ */
+export async function fetchWorkbuddyModels() {
+    return requestJson('/api/router/workbuddy-models');
+}
+
+/**
  * 实时状态：各渠道正在用的号、进行中请求数、换号锁、暂停表 + 路由参数。
  */
 export async function fetchStatus() {

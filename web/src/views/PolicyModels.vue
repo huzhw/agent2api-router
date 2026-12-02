@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
@@ -146,7 +147,7 @@ function verdictTitle(verdict) {
     return `来源类型：${routeText(verdict.route?.verdict)}\n权重判定：${verdict.verdictLine}\n精度档：${verdict.weight}（按厂牌官方发布口径归类，非中转实测）\n判定依据：${verdict.basisLine}（渠道形态 + 公开资料，非实测权重比对）`;
 }
 
-/** 来源类型文案：与官渠官转页同一口径（routeMeta.js）。 */
+/** 来源类型文案：与权重来源页同一口径（routeMeta.js）。 */
 const ROUTE_TEXT = {
     direct: '官转',
     selfhost: '官渠·自部署',
@@ -691,7 +692,7 @@ onMounted(() => {
                             <tr v-for="row in group.rows" :key="row.key">
                                 <td>
                                     <div class="plan-model-line">
-                                        <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                        <ModelName :provider="row.provider" :model="row.model" />
                                         <span
                                             v-if="row.catalogState !== 'ok'"
                                             class="state-badge"

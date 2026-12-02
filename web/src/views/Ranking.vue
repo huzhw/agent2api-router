@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
 import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
@@ -132,7 +133,19 @@ function capText(value) {
     return String(value);
 }
 
-/** 来源类型文案：与「官渠官转」页同一口径（routeMeta.js）。 */
+/** 模型评分悬停：写全「基础分 − 来源扣分 = 扣后分」；列内只放小字，不撑宽。 */
+function scoreTitle(row) {
+    const penalty = Number(row.capPenalty) || 0;
+    if (penalty <= 0) {
+        // 官转不扣分：小字不显示，悬停里说清原因
+        return `模型评分 ${capText(row.capScore)}：来源${routeText(row.route)}，不扣分`;
+    }
+    // 扣后分 + 扣分 = 基础分，与表头「先算基础分再扣减」的口径对上
+    const base = Number(row.capScore) + penalty;
+    return `模型评分 ${capText(row.capScore)}：基础分 ${base} − 来源${routeText(row.route)} ${penalty} 分`;
+}
+
+/** 来源类型文案：与「权重来源」页同一口径（routeMeta.js）。 */
 const ROUTE_TEXT = {
     direct: '官转',
     selfhost: '官渠·自部署',
@@ -320,6 +333,12 @@ function channelOrderTitle(row) {
     return `尝试顺序 ${channelOrderText(row.channelOrder)}：${detail}。并列时再按模型评分、实测健康分、来源类型分先后。`;
 }
 
+/** 规格列悬停：档位 / 上下文 / 最大输出三要素写全；列内只放缩写，避免撑宽。 */
+function specTitle(row) {
+    const tier = row.maxTier > 0 ? `第 ${row.maxTier} 档` : '档位未定';
+    return `${tier} · 上下文 ${fmtTokens(row.contextTokens)} · 最大输出 ${fmtTokens(row.outputTokens)}`;
+}
+
 </script>
 
 <template>
@@ -402,9 +421,7 @@ function channelOrderTitle(row) {
                                 <col class="rk-observed" />
                                 <col class="rk-price" />
                                 <col class="rk-official" />
-                                <col class="rk-tier" />
-                                <col class="rk-context" />
-                                <col class="rk-output" />
+                                <col class="rk-spec" />
                                 <col class="rk-channelorder" />
                                 <col class="rk-status" />
                                 <col class="rk-accounts" />
@@ -418,9 +435,7 @@ function channelOrderTitle(row) {
                                     <th title="近半衰期窗口的实测健康分（0–100，50 = 中性）：成功率占七成、首字延迟占三成；样本不足显示「—」">实测健康分</th>
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
-                                    <th title="能力档位页的最高可服务规格（人工指定优先）">规格档</th>
-                                    <th>上下文</th>
-                                    <th>输出</th>
+                                    <th title="规格档（能力档位页最高可服务规格，人工指定优先）／ 上下文 ／ 最大输出">规格</th>
                                     <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
                                     <th title="该「渠道 × 模型」在模型目录里是启用还是停用">启用状态</th>
                                     <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
@@ -445,10 +460,13 @@ function channelOrderTitle(row) {
                                         </div>
                                     </td>
                                     <td>
-                                        <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                        <ModelName :provider="row.provider" :model="row.model" />
                                     </td>
                                     <td>
-                                        <span v-if="row.capScore !== null && row.capScore !== undefined" class="score-badge">{{ capText(row.capScore) }}</span>
+                                        <span v-if="row.capScore !== null && row.capScore !== undefined" class="score-cell" :title="scoreTitle(row)">
+                                            <span class="score-badge">{{ capText(row.capScore) }}</span>
+                                            <span v-if="row.capPenalty > 0" class="score-penalty">-{{ row.capPenalty }}</span>
+                                        </span>
                                         <span v-else class="chip status muted">其他组</span>
                                     </td>
                                     <td :title="observedTitle(row.observed)">
@@ -464,11 +482,12 @@ function channelOrderTitle(row) {
                                         </span>
                                     </td>
                                     <td>
-                                        <span v-if="row.maxTier > 0" class="plan-tier" :class="tierBadgeClass(row.maxTier)">第{{ row.maxTier }}档</span>
-                                        <span v-else class="muted-text">—</span>
+                                        <div class="rk-spec" :title="specTitle(row)">
+                                            <span v-if="row.maxTier > 0" class="plan-tier" :class="tierBadgeClass(row.maxTier)">第{{ row.maxTier }}档</span>
+                                            <span v-else class="muted-text">—</span>
+                                            <span class="rk-spec-sub">{{ fmtTokens(row.contextTokens) }} / {{ fmtTokens(row.outputTokens) }}</span>
+                                        </div>
                                     </td>
-                                    <td class="num">{{ fmtTokens(row.contextTokens) }}</td>
-                                    <td class="num">{{ fmtTokens(row.outputTokens) }}</td>
                                     <td class="num" :title="channelOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                     <td>
                                         <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
@@ -541,10 +560,13 @@ function channelOrderTitle(row) {
                                         </div>
                                     </td>
                                     <td>
-                                        <span class="account-name plan-model" :title="item.model">{{ item.model }}</span>
+                                        <ModelName :provider="item.provider" :model="item.model" />
                                     </td>
                                     <td>
-                                        <span v-if="item.capScore !== null && item.capScore !== undefined" class="score-badge">{{ capText(item.capScore) }}</span>
+                                        <span v-if="item.capScore !== null && item.capScore !== undefined" class="score-cell" :title="scoreTitle(item)">
+                                            <span class="score-badge">{{ capText(item.capScore) }}</span>
+                                            <span v-if="item.capPenalty > 0" class="score-penalty">-{{ item.capPenalty }}</span>
+                                        </span>
                                         <span v-else class="chip status muted">其他组</span>
                                     </td>
                                     <td :title="observedTitle(item.observed)">
@@ -579,7 +601,7 @@ function channelOrderTitle(row) {
             </div>
 
             <div class="acct-footer">
-                <span class="footer-note">只读快照 · 分数去「模型智能评分」页调整，口径切换去「设置 → 运行参数」</span>
+                <span class="footer-note">只读快照 · 分数去「权威参考分」页调整，口径切换去「设置 → 运行参数」</span>
                 <span class="footer-note">名次按后端全量排序定死，搜索筛选不重排</span>
             </div>
         </section>

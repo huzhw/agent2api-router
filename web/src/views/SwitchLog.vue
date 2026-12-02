@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchSwitches } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
@@ -552,7 +553,7 @@ onBeforeUnmount(() => {
                                     <tr v-for="(item, rank) in active.decision.candidates" :key="item.provider + '-' + rank" :class="{ 'sw-log-picked': item.picked }" :title="whyText(item)">
                                         <td class="num">{{ rank + 1 }}</td>
                                         <td>{{ providerLabel(item.provider) }}</td>
-                                        <td class="plan-clip">{{ item.model }}</td>
+                                        <td><ModelName :provider="item.provider" :model="item.model" /></td>
                                         <td class="num sw-caps-cell" :title="capsTitle(item)">{{ capsText(item) }}</td>
                                         <td class="sw-group-cell">{{ item.groupKey ?? '—' }}</td>
                                         <td class="num">{{ item.capScore ?? '—' }}</td>

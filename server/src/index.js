@@ -18,7 +18,8 @@ import {
     routeVerdictOf,
     observedRankOf,
     computeChannelOrders,
-    compareChannelCandidates
+    compareChannelCandidates,
+    RELAY_PENALTY_BY_VERDICT
 } from './channelOrder.js';
 import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
@@ -268,6 +269,50 @@ app.get('/api/router/models', async () => ({
 }));
 
 /**
+ * WorkBuddy Hub 模型清单（只读展示）：接入另一个反代的 OpenAI 兼容接口。
+ * Hub 没起时返回 ok:false，页面只少这一块，不影响主表；5 秒超时。
+ * 地址默认 127.0.0.1:18791，可用环境变量 WORKBUDDY_HUB_BASE 覆盖。
+ * 只展示架构师指定的三个模型（id 与 hub /v1/models 对齐）。
+ */
+const WORKBUDDY_HUB_BASE = process.env.WORKBUDDY_HUB_BASE ?? 'http://127.0.0.1:18791';
+const WORKBUDDY_MODEL_IDS = new Set([
+    'minimax-m3.1-flash',
+    'deepseek-v4.1-flash',
+    'glm-5.3-flash'
+]);
+
+app.get('/api/router/workbuddy-models', async () => {
+    try {
+        const response = await fetch(`${WORKBUDDY_HUB_BASE}/v1/models`, {
+            signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        const payload = await response.json();
+        const models = Array.isArray(payload?.data) ? payload.data : [];
+        return {
+            ok: true,
+            baseUrl: WORKBUDDY_HUB_BASE,
+            models: models
+                .filter((item) => WORKBUDDY_MODEL_IDS.has(item.id))
+                .map((item) => ({
+                    id: item.id,
+                    name: item.name ?? item.id,
+                    ownedBy: item.owned_by ?? ''
+                }))
+        };
+    } catch (error) {
+        return {
+            ok: false,
+            baseUrl: WORKBUDDY_HUB_BASE,
+            models: [],
+            error: error?.message ?? String(error)
+        };
+    }
+});
+
+/**
  * 单号组对账计划（只读）：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
  * 真写走 POST /api/router/groups/apply。
  */
@@ -331,16 +376,23 @@ app.get('/api/router/ranking', async () => {
             const order = providerOrder.get(member.provider);
             const orderInfo = channelOrders.get(member.provider);
             memberByKey.set(`${member.provider}\u0000${member.model}`, member);
+            // 来源判定先取出来：模型评分与扣分小字共用同一次查询，页面口径与调度一致
+            const route = routeVerdictOf(member.provider, member.model);
+            const capScore = capabilityScoreOf(member.provider, member.model, capability, aliases);
             rows.push({
                 poolId: pool.id,
                 poolName: pool.name,
                 provider: member.provider,
                 model: member.model,
-                capScore: capabilityScoreOf(member.provider, member.model, capability, aliases),
+                capScore,
+                // 来源扣分（0/3/5/10）：没基础分（其他组）时置空，页面不显示小字
+                capPenalty: capScore === null
+                    ? null
+                    : (RELAY_PENALTY_BY_VERDICT[route] ?? RELAY_PENALTY_BY_VERDICT.unknown),
                 observed: metrics.scoreOf(member.provider, member.model),
                 observedRank: observedRankOf(metrics, routing, member.provider, member.model),
                 official: officialnessOf(member.provider, member.model),
-                route: routeVerdictOf(member.provider, member.model),
+                route: route,
                 pricePerMillion: rankingPriceOf(member.provider, member.model),
                 maxTier: Number(member.maxTier) || 0,
                 contextTokens: Number(member.capabilities?.maxInputTokens) || 0,
@@ -422,6 +474,7 @@ app.get('/api/router/ranking', async () => {
             provider: row.provider,
             model: row.model,
             capScore: row.capScore,
+            capPenalty: row.capPenalty,
             observed: row.observed,
             observedRank: row.observedRank,
             official: row.official,

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchConfig, fetchGroupPlan, forceRefresh } from '../api.js';
 import { fmtTokens, fmtClock } from '../format.js';
@@ -194,7 +195,7 @@ const modelRows = computed(() => {
                     </div>
                 </div>
                 <div class="plan-step" title="渠道内挑模型：
-① 模型评分：看「模型智能评分」页该列，高者优先；
+① 模型评分：看「权威参考分」页该列，高者优先；
 ② 官方来源：看「模型清单列表」页「精度判定」列，点名厂牌优先；
 ③ 同分挑规格最省的：看「能力档位」页「最高可服务规格（按能力）」，再比上下文、输出；
 ④ 全平按网关池表成员原序。
@@ -304,7 +305,7 @@ const modelRows = computed(() => {
                                 </td>
                                 <td>
                                     <div class="plan-model-line">
-                                        <span class="account-name plan-model" :title="row.model">{{ row.model }}</span>
+                                        <ModelName :provider="row.provider" :model="row.model" />
                                         <span
                                             v-if="row.catalogState !== 'ok'"
                                             class="state-badge"
@@ -341,7 +342,7 @@ const modelRows = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">跨渠道取用顺序：尝试顺序（小规格先试，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中平局 → 选账号</span>
-                <span class="footer-note">只读说明页 · 分数去「模型智能评分」页改，其他数字去「运行参数」页</span>
+                <span class="footer-note">只读说明页 · 分数去「权威参考分」页改，其他数字去「运行参数」页</span>
             </div>
         </section>
     </div>
