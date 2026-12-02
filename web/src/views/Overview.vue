@@ -2,19 +2,24 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import LedgerCard from '../components/LedgerCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchState, forceRefresh } from '../api.js';
+import { emptyState, fetchOverviewBrief, fetchState, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 
 /**
- * 总览页：健康度环形图 + 关键数 + 渠道卡片（logo + 分段条）+ 最近变化。
- * 本页独立刷新：每 30 秒自动拉一次，也可手动点刷新。
+ * 总览页（一屏版）：健康度 + 今日领取 + 消耗小账并排，四张关键数一行，渠道卡铺满剩余高度。
+ * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
+ * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
  */
 const REFRESH_MS = 30000;
 
 const state = ref(emptyState());
+/** 今日读数：{ checkin, usage, ledger }；没读到为 null，页面写「—」 */
+const brief = ref(null);
+const briefError = ref('');
 const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -26,16 +31,29 @@ async function load(force = false) {
         if (force) {
             await forceRefresh();
         }
-        const data = await fetchState();
-        state.value = data;
-        updatedAt.value = Date.now();
-        if (data.gateway.ok) {
-            errorText.value = '';
+        // 状态与今日读数各拉各的：一个失败不拖垮另一个
+        const [stateResult, briefResult] = await Promise.allSettled([
+            fetchState(),
+            fetchOverviewBrief()
+        ]);
+        if (stateResult.status === 'fulfilled') {
+            const data = stateResult.value;
+            state.value = data;
+            updatedAt.value = Date.now();
+            if (data.gateway.ok) {
+                errorText.value = '';
+            } else {
+                errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
+            }
         } else {
-            errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
+            errorText.value = `接口请求失败：${stateResult.reason?.message ?? stateResult.reason}`;
         }
-    } catch (error) {
-        errorText.value = `接口请求失败：${error.message}`;
+        if (briefResult.status === 'fulfilled') {
+            brief.value = briefResult.value;
+            briefError.value = '';
+        } else {
+            briefError.value = `今日读数没读到：${briefResult.reason?.message ?? briefResult.reason}`;
+        }
     } finally {
         loading.value = false;
     }
@@ -55,6 +73,66 @@ onBeforeUnmount(() => {
 });
 
 const summary = computed(() => state.value.summary);
+
+/** 今日签到：{ today:{accounts,ok,pending,failed}, providers:[…] }；网关库读不到为 null */
+const checkin = computed(() => brief.value?.checkin ?? null);
+
+/** 今日用量：{ today:{requests,costCny,…}, providers:[…] }；网关库读不到为 null */
+const usage = computed(() => brief.value?.usage ?? null);
+
+/** 渠道 id → 显示名（签到 chip 与渠道卡用同一份名字） */
+const providerLabels = computed(() => {
+    const map = new Map();
+    for (const channel of state.value.channels) {
+        map.set(channel.id, channel.label || channel.id);
+    }
+    return map;
+});
+
+/** 签到额度数字：整数原样，小数留一位 */
+function fmtClaimNumber(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        return '—';
+    }
+    return Number.isInteger(number) ? String(number) : number.toFixed(1);
+}
+
+/** 今日领取 chip：只列回执里带额度的渠道（最多 4 个），其余靠悬浮看明细 */
+const claimChips = computed(() => {
+    const list = checkin.value?.providers ?? [];
+    return list
+        .filter(item => Array.isArray(item.amounts) && item.amounts.length > 0)
+        .slice(0, 4)
+        .map(item => {
+            const label = providerLabels.value.get(item.provider) || item.provider;
+            const amounts = item.amounts.map(amount => `${fmtClaimNumber(amount.amount)} ${amount.unit}`).join(' / ');
+            return {
+                provider: item.provider,
+                label,
+                text: amounts,
+                title: `${label}：今日签到成功 ${item.ok} / ${item.accounts} 号 · 回执额度 ${amounts}`
+            };
+        });
+});
+
+/** 今日领取整卡悬停：逐渠道明细 + 口径说明（额度不跨渠道相加） */
+const claimTip = computed(() => {
+    const data = checkin.value;
+    if (!data) {
+        return '签到记录这次没读到（网关库不可用），显示「—」不是 0。';
+    }
+    const lines = (data.providers ?? []).map(item => {
+        const label = providerLabels.value.get(item.provider) || item.provider;
+        const amounts = item.amounts.length
+            ? item.amounts.map(amount => `${fmtClaimNumber(amount.amount)} ${amount.unit}`).join('、')
+            : '回执未带额度，只计号数';
+        return `${label}：成功 ${item.ok} / ${item.accounts} 号（${amounts}）`;
+    });
+    return `今日签到成功 ${data.today.ok} 号（网关签到 + 路由补签都算；同号重试只按最后一条计）。\n`
+        + (lines.length ? lines.join('\n') : '今天还没有签到记录。')
+        + '\n额度取自签到回执原文，各渠道单位不同（积分 / 魔粒 / 额度），不相加、不换算。';
+});
 
 /** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */
 const capabilityWarnings = computed(() => state.value.capabilityWarnings ?? []);
@@ -186,13 +264,19 @@ const channelCards = computed(() => state.value.channels.map(channel => {
         balanceTotal: { text: '—', muted: true, title: view.title }
     };
 }));
+
+/** 最近变化：一行横条最多挂 3 条，完整清单在悬停里 */
+const changePreview = computed(() => state.value.recentChanges.slice(0, 3));
+const changeTitle = computed(() => state.value.recentChanges
+    .map(item => `${fmtClock(item.ts)} ${item.text}`)
+    .join('\n'));
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page overview-fit">
         <section class="acct-panel">
             <div class="acct-toolbar">
-                <span class="acct-toolbar-note">账号健康度、渠道分布与最近变化</span>
+                <span class="acct-toolbar-note">账号健康度、今日领取与消耗、渠道分布</span>
                 <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                 <div class="acct-toolbar-actions">
                     <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
@@ -200,6 +284,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                 </div>
             </div>
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
+            <div v-if="briefError" class="banner error acct-banner">{{ briefError }}</div>
             <div v-if="capabilityWarnings.length > 0" class="plan-notice danger">
                 有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
                 带工具的请求会被网关直接跳过。去「模型清单明细」对应渠道里补上工具调用能力就能恢复。
@@ -252,17 +337,59 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                             </div>
                         </div>
                     </div>
-                    <div class="stat-grid compact">
-                        <div v-for="card in statCards" :key="card.key" class="stat-card">
-                            <div class="stat-top">
-                                <span class="stat-icon" :class="`tone-${card.tone}`">
-                                    <Icon :name="card.icon" />
-                                </span>
-                                <span class="stat-label">{{ card.label }}</span>
-                            </div>
-                            <div class="stat-value">{{ card.value }}</div>
-                            <div class="stat-hint">{{ card.hint }}</div>
+
+                    <div class="today-card" :title="claimTip">
+                        <div class="today-head">
+                            <span class="today-name">今日领取</span>
+                            <span class="today-sub">网关签到 · 路由补签</span>
                         </div>
+                        <div class="today-hero">
+                            <b v-if="checkin">{{ checkin.today.ok }}<i>号已签</i></b>
+                            <b v-else class="is-na">—</b>
+                            <em v-if="checkin">今日有记录 {{ checkin.today.accounts }} 号</em>
+                            <em v-else>网关库没读到</em>
+                        </div>
+                        <div class="today-chips">
+                            <span
+                                v-for="chip in claimChips"
+                                :key="chip.provider"
+                                class="today-chip"
+                                :title="chip.title"
+                            >
+                                {{ chip.label }}<b>{{ chip.text }}</b>
+                            </span>
+                            <span v-if="checkin && claimChips.length === 0" class="today-muted">
+                                回执未带额度，只计号数
+                            </span>
+                        </div>
+                        <div class="today-foot">
+                            <template v-if="checkin">
+                                <span v-if="checkin.today.pending">待确认 {{ checkin.today.pending }}</span>
+                                <span v-if="checkin.today.failed">失败 {{ checkin.today.failed }}</span>
+                                <span v-if="!checkin.today.pending && !checkin.today.failed">今日无待处理</span>
+                            </template>
+                            <span class="today-note">额度取自回执原文 · 各单位不同</span>
+                        </div>
+                    </div>
+
+                    <LedgerCard
+                        :ledger="brief?.ledger?.data ?? null"
+                        :fallback-today="usage?.today ?? null"
+                        :stale="brief?.ledger?.stale === true"
+                        :error="brief?.ledger?.ok === false ? brief.ledger.error : ''"
+                    />
+                </div>
+
+                <div class="stat-grid overview-stats">
+                    <div v-for="card in statCards" :key="card.key" class="stat-card">
+                        <div class="stat-top">
+                            <span class="stat-icon" :class="`tone-${card.tone}`">
+                                <Icon :name="card.icon" />
+                            </span>
+                            <span class="stat-label">{{ card.label }}</span>
+                        </div>
+                        <div class="stat-value">{{ card.value }}</div>
+                        <div class="stat-hint">{{ card.hint }}</div>
                     </div>
                 </div>
 
@@ -305,6 +432,14 @@ const channelCards = computed(() => state.value.channels.map(channel => {
                             <span v-if="channel.counts.disabled" class="chip status muted"><i class="chip-dot"></i>停用 {{ channel.counts.disabled }}</span>
                         </div>
                     </div>
+                </div>
+
+                <div v-if="state.recentChanges.length > 0" class="change-strip" :title="changeTitle">
+                    <b>最近变化</b>
+                    <span v-for="(item, index) in changePreview" :key="index" class="change-item">
+                        <span class="change-time">{{ fmtClock(item.ts) }}</span>
+                        {{ item.text }}
+                    </span>
                 </div>
             </div>
         </section>

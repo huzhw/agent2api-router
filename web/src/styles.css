@@ -1390,6 +1390,293 @@ tr:last-child td {
     padding: 12px;
 }
 
+/* ── 总览一屏版：锁视口高度，内容按 1fr 分配，不出页面滚动条 ─────────
+   只在总览激活时生效（App.vue 给 main 加 main-fit）；其他页面保持自然滚动。 */
+.main.main-fit {
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 12px;
+}
+
+.overview-fit {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.overview-fit .acct-panel {
+    flex: 1;
+    min-height: 0;
+}
+
+.overview-fit .ov-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow: hidden;
+}
+
+/* 顶部三卡：健康度 / 今日领取 / 消耗小账 */
+.overview-fit .hero-grid {
+    grid-template-columns: 1.05fr 0.95fr 1.3fr;
+    flex-shrink: 0;
+}
+
+/* 四张关键数一行，不再占 2×2 两行 */
+.overview-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    flex-shrink: 0;
+}
+
+.overview-stats .stat-card {
+    padding: 7px 10px;
+}
+
+.overview-fit .section-title {
+    margin: 3px 0 5px;
+    flex-shrink: 0;
+}
+
+/* 渠道区吃剩余高度：卡密一点，20 个渠道 3 行内放下 */
+.overview-fit .channel-grid {
+    flex: 1;
+    min-height: 0;
+    align-content: start;
+    grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+    overflow: hidden;
+}
+
+.overview-fit .channel-card {
+    padding: 8px 10px;
+    gap: 6px;
+}
+
+/* 最近变化：一行横条，最多挂 3 条，完整清单在悬停里 */
+.change-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 2px 4px;
+}
+
+.change-strip b {
+    flex-shrink: 0;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.change-strip .change-item {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.change-strip .change-time {
+    margin-right: 4px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 今日领取卡 ────────────────────────────────────────── */
+.today-card {
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 11px;
+    background: linear-gradient(160deg, #f6fbf7 0%, #ffffff 70%);
+    border: 1px solid #dcefe2;
+    border-left: 3px solid #86d3a4;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.today-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.today-name {
+    flex-shrink: 0;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
+}
+
+.today-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.today-hero {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.today-hero b {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: #15803d;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.today-hero b i {
+    margin-left: 3px;
+    font-style: normal;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+/* 空值（网关库没读到）：一个破折号，不冒充 0 */
+.today-hero b.is-na {
+    color: var(--muted);
+    font-weight: 400;
+}
+
+.today-hero em {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-style: normal;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.today-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-height: 18px;
+    max-height: 36px;
+    overflow: hidden;
+}
+
+.today-chip {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: #15803d;
+    background: var(--ok-soft);
+    border-radius: 999px;
+    padding: 1px 8px;
+}
+
+.today-chip b {
+    margin-left: 4px;
+    font-weight: 600;
+}
+
+.today-muted {
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.today-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.today-note {
+    margin-left: auto;
+    flex-shrink: 0;
+    color: #94a3b8;
+}
+
+/* 短屏（≤820px 高）：先砍最近变化，再缩环形图与卡片，保证总览不出滚动条 */
+@media (max-height: 820px) {
+    .overview-fit .change-strip {
+        display: none;
+    }
+
+    .overview-fit .donut-wrap,
+    .overview-fit .donut {
+        width: 96px;
+        height: 96px;
+        flex-basis: 96px;
+    }
+
+    .overview-fit .hero-card {
+        padding: 8px 12px;
+        gap: 14px;
+    }
+
+    .overview-fit .channel-grid {
+        gap: 5px;
+    }
+
+    .overview-fit .channel-card {
+        padding: 6px 9px;
+    }
+}
+
+/* 窄屏 + 矮屏（如 1366×768）：20 张渠道卡确实塞不进一屏，退回自然滚动，避免内容被裁掉 */
+@media (max-width: 1460px) and (max-height: 820px) {
+    .main.main-fit {
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+    }
+
+    .overview-fit .ov-body,
+    .overview-fit .channel-grid {
+        overflow: visible;
+    }
+}
+
+/* 窄屏（≤1100px）：三卡与四关键数放不下一行，允许页面自然滚动，避免内容被裁掉 */
+@media (max-width: 1100px) {
+    .main.main-fit {
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+    }
+
+    .overview-fit .ov-body,
+    .overview-fit .channel-grid {
+        overflow: visible;
+    }
+
+    .overview-fit .hero-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .overview-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
 /* 分组卡片：保留圆角与阴影，四周留白 + 卡片之间留间隔，不再拼成连续表格 */
 .acct-scroll .channel-section {
     margin: 0 12px 10px;

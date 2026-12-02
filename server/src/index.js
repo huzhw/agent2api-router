@@ -8,6 +8,8 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
+import { createOverviewBrief } from './overviewBrief.js';
+import { createLedgerProxy } from './ledgerProxy.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -106,6 +108,9 @@ const checkinMakeup = createCheckinMakeup({
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
 const aihotLeaderboard = createAihotLeaderboard({ logLine });
+// 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口
+const overviewBrief = createOverviewBrief({ config });
+const ledgerProxy = createLedgerProxy({ config });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
@@ -249,6 +254,27 @@ app.get('/api/router/state', async () => ({
     tasks: [...registry.state.tasks, aihotTaskRow()],
     recentChanges: registry.state.recentChanges
 }));
+
+/**
+ * 总览页「今日领取 / 今日消耗」：
+ * - checkin：网关 checkin_records 今天按号去重（主轮 + 补签都算），回执带金额的按渠道原单位汇总；
+ * - usage：网关 requests 今天按渠道聚合（与面板同一判据：在途 / 测试行不算）；
+ * - ledger：日报管家「消耗小账」只读代理（60 秒缓存；面板不在线回旧读数或 null）。
+ * 汇率优先用面板返回的（保证渠道合计与消耗小账卡的今日数对得上），面板不可用退网关缓存，再退 7.1。
+ */
+app.get('/api/router/overview-brief', async () => {
+    const ledger = await ledgerProxy.get();
+    const panelRate = ledger.ok ? Number(ledger.data?.rate) : NaN;
+    const rate = Number.isFinite(panelRate) && panelRate > 0
+        ? panelRate
+        : (overviewBrief.gatewayRate() ?? 7.1);
+    const brief = overviewBrief.snapshot(rate);
+    return {
+        ...brief,
+        usage: brief.usage ? { ...brief.usage, rate } : null,
+        ledger
+    };
+});
 
 /**
  * 提供商图标（base64 data URL，约 700KB）：低频拉取、单独下发，

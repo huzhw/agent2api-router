@@ -40,6 +40,10 @@ npm run build   # 产物进 web/dist，由后端托管
 - 运行日志：请求流水 / 换号记录 / 同步日志 / 每日补签日志
 - 设置页二级导航（主侧栏只挂「设置」入口）：运行参数 / 规格档位 / 路由规则 / 换号规则 / 渠道客户端 / 服务设置
 - 另有「模型池成员」页（`#/pools`，开发用只读，不挂任何菜单）
+- 总览页顶部三卡 = 账号健康度 / 今日领取 / 消耗小账，整页按一屏设计（`main-fit` 锁视口高度，20 个渠道 3 行放下；
+  窄屏 + 矮屏 ≤1460×820 时退回自然滚动，避免内容被裁）。今日领取读网关 `checkin_records`（网关签到 + 路由补签，
+  按号去重；回执带额度才按渠道原单位显示），今日消耗读网关 `requests`；消耗小账的累计与模型分布走日报管家只读接口
+  `GET /api/agent2api/usage-ledger`（60 秒缓存，面板不可用时回 10 分钟内旧读数或「—」，不写面板库）。
 
 ## 与网关的分工
 
@@ -140,6 +144,8 @@ Router 对网关只写三类：`a2a-acct-*` 单账号通道（建 / 改 / 清多
   不受影响。把管理台挂到反向代理域名后面时，把该域名加进 `auth.hosts`（数组）
 - `gateway.baseUrl`：Agent2API 网关地址（默认 http://127.0.0.1:18795）
 - `gateway.apiKeyFile`：凭据文件（默认 `~/.dsh/.credentials.yaml`）
+- `panel.baseUrl`：日报管家面板只读地址（默认 http://127.0.0.1:18787，总览消耗小账取它的
+  `/api/agent2api/usage-ledger`；`timeoutMs` / `ledgerCacheSec` / `staleMaxSec` 同段可调）
 - `db`：MySQL 连接（host / port / user / password / database），默认与日报管家同库 `daily_panel`
 - `sync`：同步频率与请求超时
 

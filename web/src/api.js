@@ -63,6 +63,14 @@ export async function fetchState() {
 }
 
 /**
+ * 总览页今日读数：今日签到领取（网关库只读）+ 今日消耗（按渠道）+ 面板消耗小账。
+ * 后端对面板读数有 60 秒缓存，页面按自己的刷新节奏调即可。
+ */
+export async function fetchOverviewBrief() {
+    return requestJson('/api/router/overview-brief');
+}
+
+/**
  * 页面初始空状态：字段与后端返回保持一致，避免模板到处判空。
  */
 export function emptyState() {

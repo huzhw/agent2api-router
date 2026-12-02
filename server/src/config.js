@@ -39,6 +39,18 @@ export const DEFAULTS = {
         dbFile: '~/.agent2api/agent2api.db'
     },
     /**
+     * 日报管家面板（只读协作）：总览页的「消耗小账」直接读它的只读接口，
+     * Router 不建第二本账、也不写它的 MySQL 表。面板不在线时页面显示旧读数或「—」。
+     */
+    panel: {
+        baseUrl: 'http://127.0.0.1:18787',
+        timeoutMs: 4000,
+        /** 小账成功读数缓存秒数（总览 30 秒轮询一次，不必每轮打面板） */
+        ledgerCacheSec: 60,
+        /** 面板不在线时旧读数最多继续用多久（秒） */
+        staleMaxSec: 600
+    },
+    /**
      * 对外鉴权（默认关）：enabled=true 且 token 非空时，/v1/* 全部接口与 /api/router/* 的写接口
      * 要求 Authorization: Bearer <token>；/healthz、静态页面与 GET 读接口放行。
      * enabled 但 token 为空视为未启用（启动记一条告警），配置笔误不锁死本机访问。
