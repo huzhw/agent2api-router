@@ -10,6 +10,7 @@ import { createCheckinMakeup } from './checkinMakeup.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
+import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedgerProxy } from './ledgerProxy.js';
 import { createChannelState } from './channelState.js';
@@ -114,6 +115,8 @@ const aihotLeaderboard = createAihotLeaderboard({ logLine });
 const iterLog = createIterLog({ routingStore, logLine });
 // 上游更新检测：给各自 clone 部署的实例提示「上游有新代码」，与本地版本提示分开
 const updateCheck = createUpdateCheck({ config, logLine });
+// 网关版本：只读网关自己的软件更新结果（GET /api/update/status），有新版本时顶栏提示
+const gatewayUpdate = createGatewayUpdate({ config, logLine });
 // 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口
 const overviewBrief = createOverviewBrief({ config });
 const ledgerProxy = createLedgerProxy({ config });
@@ -136,6 +139,7 @@ iterLog.init()
         iterLog.start();
     });
 updateCheck.start();
+gatewayUpdate.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -290,7 +294,7 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
-    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow()],
+    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow(), updateCheck.task(), gatewayUpdate.task()],
     recentChanges: registry.state.recentChanges
 }));
 
@@ -1235,6 +1239,11 @@ app.delete('/api/router/iterlog/:id', async request => iterLog.remove(request.pa
  * 上游更新检测（只读）：其他 clone 部署的实例据此知道该拉代码了。
  */
 app.get('/api/router/update-check', async () => updateCheck.status());
+
+/**
+ * 网关版本（只读）：当前版本 / 最新版本 / 是否有更新 / 网关上次检查时间 / 下载页。
+ */
+app.get('/api/router/gateway-update', async () => gatewayUpdate.status());
 
 /**
  * 请求流水尾部（内存环形 + data/requests-YYYYMMDD.jsonl）。

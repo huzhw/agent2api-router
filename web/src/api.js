@@ -358,3 +358,11 @@ export async function deleteIterLog(id) {
 export async function fetchUpdateCheck() {
     return requestJson('/api/router/update-check');
 }
+
+/**
+ * 网关版本：当前版本 / 最新版本 / 是否有更新 / 网关上次检查时间 / 下载页。
+ * 数据来自网关自己的 GET /api/update/status，后端只读缓存。
+ */
+export async function fetchGatewayUpdate() {
+    return requestJson('/api/router/gateway-update');
+}

@@ -36,7 +36,7 @@ import MakeupLogs from './views/MakeupLogs.vue';
 import Changes from './views/Changes.vue';
 import IterLog from './views/IterLog.vue';
 import Settings from './views/Settings.vue';
-import { fetchConfig, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
+import { fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
 import { fmtClock } from './format.js';
 import { maskForced, maskOn, toggleMask } from './mask.js';
 
@@ -261,8 +261,18 @@ const iterVersion = ref('');
 const pageVersion = ref('');
 // 上游检测：其他 clone 部署的实例据此知道该 git pull 了（自己会刷页面，基本看不到这枚提示）
 const upstream = ref({ enabled: false, behind: false, upstreamHash: '', checkedAt: 0, lastError: '' });
+// 网关版本：读网关自己的软件更新结果；有新版本时顶栏提示，点击去下载页
+const gatewayUpdate = ref({
+    ok: false,
+    hasUpdate: false,
+    currentVersion: '',
+    latestVersion: '',
+    pageUrl: '',
+    checkedAt: 0
+});
 let versionTimer = null;
 let upstreamTimer = null;
+let gatewayUpdateTimer = null;
 
 /**
  * 外壳状态：网关可达性 + 配置来源。
@@ -313,6 +323,15 @@ async function loadUpstream() {
     }
 }
 
+/** 网关版本：后端读的是网关缓存结果，页面 5 分钟拉一次，失败保持上次值。 */
+async function loadGatewayUpdate() {
+    try {
+        gatewayUpdate.value = await fetchGatewayUpdate();
+    } catch {
+        // 读不到就保持上次结果，不打扰页面
+    }
+}
+
 /** 页面加载后服务端叠过版本：前端资源可能还是旧的，提示刷新。 */
 const newVersion = computed(() => Boolean(pageVersion.value)
     && Boolean(iterVersion.value)
@@ -327,9 +346,11 @@ onMounted(() => {
     loadShell();
     loadVersion();
     loadUpstream();
+    loadGatewayUpdate();
     timer = setInterval(loadShell, 30000);
     versionTimer = setInterval(loadVersion, 60000);
     upstreamTimer = setInterval(loadUpstream, 30 * 60 * 1000);
+    gatewayUpdateTimer = setInterval(loadGatewayUpdate, 5 * 60 * 1000);
     window.addEventListener('hashchange', onHashChange);
 });
 
@@ -342,6 +363,9 @@ onBeforeUnmount(() => {
     }
     if (upstreamTimer) {
         clearInterval(upstreamTimer);
+    }
+    if (gatewayUpdateTimer) {
+        clearInterval(gatewayUpdateTimer);
     }
     window.removeEventListener('hashchange', onHashChange);
 });
@@ -483,6 +507,18 @@ const maskToggleTip = computed(() => {
                             <span class="dot"></span>
                             <span>上游有新代码 · 拉取后重启</span>
                         </button>
+                        <!-- 网关有新版本：数据来自网关自己的更新检查，点击去下载页 -->
+                        <a
+                            v-if="gatewayUpdate.hasUpdate"
+                            class="update-chip warn"
+                            :href="gatewayUpdate.pageUrl || '#'"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            :title="`网关有新版本 ${gatewayUpdate.latestVersion}（当前 ${gatewayUpdate.currentVersion}）· 点击打开发布页`"
+                        >
+                            <span class="dot"></span>
+                            <span>网关有新版本 {{ gatewayUpdate.latestVersion }}</span>
+                        </a>
                         <button
                             class="mask-toggle"
                             :class="{ on: maskOn }"

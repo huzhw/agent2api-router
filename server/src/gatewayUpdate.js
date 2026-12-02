@@ -1,0 +1,141 @@
+import { readGatewayKey } from './config.js';
+import { createGatewayClient } from './gatewayClient.js';
+
+/**
+ * 网关版本检测：只读 Agent2API 自己的更新检查结果。
+ *
+ * 网关的「软件更新」面板读的是 GET /api/update/status：
+ * currentVersion / latestVersion / hasUpdate / checkedAt / nextCheckAt / lastError / pageUrl。
+ * Router 直接读这份缓存结果，不调 /api/update/check（那会主动出网查 GitHub、占用限额），
+ * 网关自己会按 nextCheckAt 的节奏去检查。
+ *
+ * 目的：管理台顶栏能提示「网关有新版本」，不用打开网关面板才知道。
+ */
+
+/** 读取间隔：30 分钟一次，跟网关自己的检查节奏错开也无妨（读的是缓存） */
+const CHECK_INTERVAL_MS = 30 * 60 * 1000;
+/** 首次读取延迟：网关刚启动时更新状态可能还没准备好，等 30 秒 */
+const FIRST_DELAY_MS = 30 * 1000;
+
+/**
+ * 创建网关版本检测器。
+ *
+ * @param {object} options
+ * @param {object} options.config 运行时配置（网关地址、凭据文件、同步超时）
+ * @param {(scope: string, message: string) => void} [options.logLine] 日志函数
+ */
+export function createGatewayUpdate({ config, logLine = () => {} }) {
+    const client = createGatewayClient(config);
+
+    /** 最近一次读取结果：只在内存，不落库；失败时保留上次成功读数 */
+    let state = {
+        ok: false,
+        currentVersion: '',
+        latestVersion: '',
+        hasUpdate: false,
+        checkedAt: 0,
+        nextCheckAt: 0,
+        lastError: '',
+        pageUrl: '',
+        fetchedAt: 0
+    };
+    let timer = null;
+    let startedAt = 0;
+
+    /**
+     * 读一次网关更新状态。
+     * 网关离线 / Key 失效只记错误，保留上次成功读数，不弹全局提示、不影响代理。
+     */
+    async function check() {
+        try {
+            client.setKey(readGatewayKey(config));
+            const data = await client.updateStatus();
+            state = {
+                ok: true,
+                currentVersion: String(data?.currentVersion ?? ''),
+                latestVersion: String(data?.latestVersion ?? ''),
+                hasUpdate: data?.hasUpdate === true,
+                checkedAt: Number(data?.checkedAt ?? 0),
+                nextCheckAt: Number(data?.nextCheckAt ?? 0),
+                lastError: data?.lastError ? String(data.lastError) : '',
+                pageUrl: String(data?.pageUrl ?? ''),
+                fetchedAt: Date.now()
+            };
+        } catch (error) {
+            state = {
+                ...state,
+                ok: false,
+                lastError: String(error?.message ?? error),
+                fetchedAt: Date.now()
+            };
+            logLine('gateway-update', `读取网关版本失败：${state.lastError}`);
+        }
+        return state;
+    }
+
+    /** 启动：30 秒后读一次，之后每 30 分钟一次。 */
+    function start() {
+        if (timer) {
+            return;
+        }
+        startedAt = Date.now();
+        const firstDelay = setTimeout(() => {
+            check().catch(() => {});
+        }, FIRST_DELAY_MS);
+        firstDelay.unref?.();
+        timer = setInterval(() => {
+            check().catch(() => {});
+        }, CHECK_INTERVAL_MS);
+        timer.unref?.();
+    }
+
+    /** 停止定时器（测试 / 优雅关闭用）。 */
+    function stop() {
+        if (timer) {
+            clearInterval(timer);
+            timer = null;
+        }
+    }
+
+    /** 接口 / 顶栏用状态。 */
+    function status() {
+        return { ...state };
+    }
+
+    /** 「自动同步」页的任务行数据。 */
+    function task() {
+        let lastDetail = '尚未读取';
+        if (state.ok) {
+            if (state.hasUpdate) {
+                lastDetail = `有新版本 ${state.latestVersion}（当前 ${state.currentVersion}）`;
+            } else if (state.currentVersion) {
+                lastDetail = `已是最新 ${state.currentVersion}`;
+            }
+        } else if (state.lastError) {
+            lastDetail = state.lastError;
+        }
+
+        let nextAt = 0;
+        if (state.fetchedAt) {
+            nextAt = state.fetchedAt + CHECK_INTERVAL_MS;
+        } else if (startedAt) {
+            nextAt = startedAt + FIRST_DELAY_MS;
+        }
+
+        return {
+            label: '网关版本',
+            desc: '读取网关自己的软件更新结果',
+            descDetail: '每 30 分钟读一次 GET /api/update/status（只读网关缓存，不主动出网）；有新版本时顶栏提示',
+            source: '网关 /api/update/status',
+            intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000),
+            lastAt: state.fetchedAt,
+            lastMs: null,
+            lastOk: state.ok,
+            lastDetail,
+            nextAt,
+            runs: []
+        };
+    }
+
+    return { start, stop, check, status, task };
+}

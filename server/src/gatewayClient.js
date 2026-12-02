@@ -12,14 +12,15 @@ export function createGatewayClient(config) {
 
     /**
      * 发 GET 并解析 JSON；非 2xx 抛错（带状态码与响应片段，便于页面展示）。
+     * timeoutMs 不传时用全局同步超时；版本检测这类轻接口可以给更短的超时。
      */
-    async function getJson(pathname) {
+    async function getJson(pathname, timeoutMs = config.sync.requestTimeoutMs) {
         const response = await fetch(`${baseUrl}${pathname}`, {
             method: 'GET',
             headers: {
                 'Authorization': `Bearer ${apiKey}`
             },
-            signal: AbortSignal.timeout(config.sync.requestTimeoutMs)
+            signal: AbortSignal.timeout(timeoutMs)
         });
         if (!response.ok) {
             const body = await response.text().catch(() => '');
@@ -95,6 +96,18 @@ export function createGatewayClient(config) {
             } catch {
                 return null;
             }
+        },
+        /**
+         * 网关软件更新状态（GET /api/update/status）：读网关自己上次检查的结果，
+         * 不触发外网检查（那会占用 GitHub 限额）。返回 data 段：
+         * currentVersion / latestVersion / hasUpdate / checkedAt / nextCheckAt / lastError / pageUrl。
+         */
+        async updateStatus(timeoutMs = 5000) {
+            const payload = await getJson('/api/update/status', timeoutMs);
+            if (payload && payload.data && typeof payload.data === 'object') {
+                return payload.data;
+            }
+            return payload ?? {};
         },
         /** 拉全量账号（page_size 上限 200，本机 66 个号一次拉完）；同时带回官方排序与余额快照。 */
         async accounts() {

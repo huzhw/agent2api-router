@@ -126,6 +126,7 @@ nssm start agent2api-router
 - 每次提交后，每天 12:00（北京时间）自动把基线之后的 git 新提交合并成一条迭代版本（v1.x）；也可在「更新日志」页点「立即收录」。
 - 迭代记录落 MySQL `router_iter_log`，基线文件 `server/data/.iterSyncHead` 不进 git；首次运行只记基线、不回溯历史。
 - 顶栏两种提示分开：页面加载后服务端叠了新版本 → 「有新版本 · 刷新」；上游仓库有新代码 → 「上游有新代码 · 拉取后重启」。
+- 网关版本：每 30 分钟读一次网关 `GET /api/update/status`（只读网关缓存，不主动出网）；有新版时顶栏提示「网关有新版本」，点击去发布页。
 - 更新步骤：`git pull` → `cd web && npm install && npm run build` → 重启 Router。
 
 ## 接口
@@ -146,6 +147,7 @@ nssm start agent2api-router
 - `GET /api/router/makeup/status` / `POST /api/router/makeup/run`：补签状态与手动补签
 - `GET /api/router/iterlog` / `version` / `POST sync` / `DELETE :id`：更新日志、当前版本、手动收录、删除记录
 - `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
+- `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
 
 完整清单见 `server/src/index.js`。
 

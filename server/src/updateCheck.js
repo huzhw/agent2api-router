@@ -63,6 +63,8 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
         lastError: ''
     };
     let timer = null;
+    /** 启动时刻：首次检查还没跑时，任务行用它算下次时刻 */
+    let startedAt = 0;
 
     /** 跑一条 git 只读命令，返回 trim 后的 stdout。 */
     async function runGit(args) {
@@ -122,12 +124,14 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
                 checkedAt: Date.now(),
                 lastError: ''
             };
+            logLine('update', `上游检测：本地 ${localHash.slice(0, 7)} / 上游 ${upstreamHash.slice(0, 7)} · ${behind ? '有新代码待拉取' : '已是最新'}`);
         } catch (error) {
             state = {
                 ...state,
                 checkedAt: Date.now(),
                 lastError: String(error?.message ?? error)
             };
+            logLine('update', `上游检测失败：${state.lastError}`);
         }
         return state;
     }
@@ -141,6 +145,8 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
             logLine('update', '未找到 git.exe（config.json 的 git.path 可指定），上游更新检测已禁用');
             return;
         }
+        logLine('update', `上游检测已启动（${gitPath}），首次 5 分钟后检查`);
+        startedAt = Date.now();
         const firstDelay = setTimeout(() => {
             check().catch(() => {});
         }, FIRST_DELAY_MS);
@@ -164,5 +170,40 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
         return { ...state, intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000) };
     }
 
-    return { start, stop, check, status };
+    /** 「自动同步」页的任务行数据。 */
+    function task() {
+        let lastDetail = '尚未检查';
+        if (!state.enabled) {
+            lastDetail = '未找到 git.exe，检测已禁用';
+        } else if (state.lastError) {
+            lastDetail = state.lastError;
+        } else if (state.checkedAt) {
+            lastDetail = state.behind ? '上游有新代码待拉取' : '已是最新';
+        }
+
+        let nextAt = 0;
+        if (startedAt) {
+            if (state.checkedAt) {
+                nextAt = state.checkedAt + CHECK_INTERVAL_MS;
+            } else {
+                nextAt = startedAt + FIRST_DELAY_MS;
+            }
+        }
+
+        return {
+            label: '上游更新检测',
+            desc: '检查 GitHub 上游仓库是否有新代码',
+            descDetail: `每 6 小时对比本地 HEAD 与 ${remote}/${branch}；上游领先时顶栏提示拉取代码（git pull → 构建 → 重启）`,
+            source: `${remote}/${branch}`,
+            intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000),
+            lastAt: state.checkedAt,
+            lastMs: null,
+            lastOk: state.checkedAt ? !state.lastError : null,
+            lastDetail,
+            nextAt,
+            runs: []
+        };
+    }
+
+    return { start, stop, check, status, task };
 }
