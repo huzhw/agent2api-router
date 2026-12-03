@@ -60,12 +60,17 @@ function clampPage() {
 
 /**
  * 明细行状态：短胶囊只写结论，细节（官方原话）放消息列，长文案不再挤爆胶囊。
+ * 判成永久失败 / 要求人工重试的号，胶囊直接写「不再重试」—— 光看「失败」会让人
+ * 以为它还会自动再试，实际今天已经停手了。
  */
 function rowMeta(item) {
     if (item.status === 'done') {
         return { cls: 'ok', label: '已签' };
     }
     if (item.status === 'failed') {
+        if (item.retryPolicy === 'permanent' || item.retryPolicy === 'manualOnly') {
+            return { cls: 'danger', label: '不再重试' };
+        }
         return { cls: 'danger', label: '失败' };
     }
     if (item.status === 'running') {

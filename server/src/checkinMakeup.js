@@ -40,6 +40,75 @@ import { DATA_DIR } from './config.js';
 
 /** 调度 tick：每分钟看一次到没到点 */
 const TICK_MS = 60 * 1000;
+
+/**
+ * 失败回执分级：决定这个号今天还要不要再打上游。
+ *
+ * 上游的拒绝分三种，混在一起按「重试 N 次」处理只会白打上游、还容易招风控
+ * （2026-12-03 实测：lobsterai 一天被同一个资格问题打了 17 次，trae 回了 10 次
+ * 「请稍后手动重试」还在自动重试）：
+ *
+ * - `permanent`：账号资格 / 未授权 —— 今天再打多少次都是同一个结果，直接停手；
+ * - `manualOnly`：上游明确要求「稍后手动重试」/ 限流 —— 自动轮不再打，留给人工判断；
+ * - `verify`：回执说「没看到入账」—— 多半已经签上、只是核对不到，按已签处理不重打；
+ * - `retry`：其余（网络抖动、超时、插件暂不可用）才算真能重试。
+ *
+ * 判据只认明确文案，不猜；没命中一律照旧重试，避免把临时故障误判成永久失败。
+ *
+ * @param {string} message 上游回执 / 异常文案
+ * @returns {{policy: 'permanent'|'manualOnly'|'verify'|'retry', label: string}}
+ */
+export function classifyCheckinFailure(message) {
+    const text = String(message ?? '');
+    if (/未授权|检查账号资格|无权限|not\s*authorized|unauthorized/i.test(text)) {
+        return { policy: 'permanent', label: '账号资格问题，今天不再重试' };
+    }
+    if (/请稍后手动重试|暂时拒绝|操作频繁|请求过于频繁|too\s*many\s*requests|rate\s*limit/i.test(text)) {
+        return { policy: 'manualOnly', label: '上游要求人工重试，自动轮不再打' };
+    }
+    if (/未见积分入账|尚未确认领取|未能核对|未确认到账/.test(text)) {
+        return { policy: 'verify', label: '未见入账，按已签处理不重打' };
+    }
+    return { policy: 'retry', label: '' };
+}
+
+/**
+ * 这个号本轮还要不要进队。
+ *
+ * 三条停手理由，任一命中就不再打上游：
+ * 1. 今天已经签上了（done）；
+ * 2. 上次回执判为永久失败 / 要求人工重试（retryPolicy 为 permanent / manualOnly）；
+ * 3. 自动轮且当天重试次数已用满（attempts 跨轮累计，不随轮清零）。
+ *
+ * 手动轮是人工意图：只跳过已签上的号，其余都再试一次 —— 用户点按钮就是想让它们再跑一遍。
+ *
+ * @param {object|undefined} prior 该账号今天已有的记录（可能来自别的轮次）
+ * @param {object} options
+ * @param {string} options.trigger boot / makeup / manual
+ * @param {number} options.maxAttempts 每个号当天最多重试几次（不含第一次）
+ * @returns {boolean}
+ */
+export function shouldRetryAccount(prior, { trigger, maxAttempts } = {}) {
+    if (!prior) {
+        return true;
+    }
+    if (prior.status === 'done') {
+        return false;
+    }
+    if (trigger === 'manual') {
+        return true;
+    }
+    if (prior.retryPolicy === 'permanent' || prior.retryPolicy === 'manualOnly') {
+        return false;
+    }
+    const used = Number(prior.attempts ?? 0);
+    const limit = Number(maxAttempts ?? 0);
+    if (Number.isFinite(used) && Number.isFinite(limit) && used >= limit) {
+        return false;
+    }
+    return true;
+}
+
 /** 进度文件（当天一份，跨天重置） */
 const STATE_FILE = path.join(DATA_DIR, 'checkin-makeup.json');
 /** 北京时区偏移（毫秒） */
@@ -333,6 +402,43 @@ export function earliestMainRoundStart(entries, includeDisabled = false) {
 }
 
 /**
+ * 用网关真值给今天的进度对账：网关说「今天已签」的号，本服务不该还挂着待补。
+ *
+ * 为什么必须有这一步：手动轮被服务重启打断后没人续跑（tick 只拉主轮与复检轮），
+ * 它排下但没跑成的号会永远停在 waiting；而这些号往往早被别的轮次签上了，
+ * 于是页面「待补」数比网关的「未签」数多出一截（2026-12-03 实测待补 6 / 网关缺 2）。
+ * 进度是给人看的，必须跟网关同一个真值。
+ *
+ * 只改状态不改别的：原失败原因留在 message 里，方便复核「网关说签上了但当时报错」。
+ * 纯函数（不改入参以外的东西、不打日志），调用方负责落盘与写日志。
+ *
+ * @param {Array<object>} items 当天进度记录（原地修改）
+ * @param {Set<string>} signedIds 网关认定的今日已签账号 id
+ * @returns {Array<{id:string,name:string,provider:string,from:string}>} 被修正的记录（空 = 无需对账）
+ */
+export function reconcileSignedItems(items, signedIds) {
+    const fixed = [];
+    if (!(signedIds instanceof Set) || signedIds.size === 0 || !Array.isArray(items)) {
+        return fixed;
+    }
+    for (const item of items) {
+        if (!item?.id || item.status === 'done') {
+            continue;
+        }
+        if (!signedIds.has(String(item.id))) {
+            continue;
+        }
+        const from = item.status ?? 'waiting';
+        item.status = 'done';
+        item.retryPolicy = '';
+        const note = '网关已显示今日已签';
+        item.message = item.message ? `${item.message}（${note}）` : note;
+        fixed.push({ id: String(item.id), name: item.name ?? '', provider: item.provider ?? '', from });
+    }
+    return fixed;
+}
+
+/**
  * 创建每日签到任务。
  *
  * @param {object} options
@@ -622,6 +728,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
                     at: Number(item.at ?? 0),
                     status: item.status ?? 'waiting',
                     attempts: Number(item.attempts ?? 0),
+                    /** 失败分级：permanent / manualOnly / verify / retry；空 = 没失败过 */
+                    retryPolicy: item.retryPolicy ?? '',
                     round: item.round ?? '',
                     message: item.message ?? ''
                 }))
@@ -629,10 +737,17 @@ export function createCheckinMakeup({ config, client, logLine }) {
         };
     }
 
-    /** 从签到中心取今天还没签的账号，同时带回网关当前认定的账号总数。 */
+    /**
+     * 从签到中心取今天还没签的账号，同时带回网关当前认定的账号总数与已签集合。
+     *
+     * `signedIds` 是网关说「今天已经签上」的账号 id：既用来决定签谁（下面的 accounts），
+     * 也用来给本服务的进度对账（见 reconcileWithGateway）—— 两处必须同一份口径，
+     * 否则会出现「网关显示 51/53，页面却还挂着 6 个待补」这种自相矛盾。
+     */
     async function fetchUnsignedAccounts() {
         const center = await client.checkinCenter();
         const accounts = [];
+        const signedIds = new Set();
         const clock = beijingClock();
         let total = 0;
         for (const group of center.providers ?? []) {
@@ -645,7 +760,11 @@ export function createCheckinMakeup({ config, client, logLine }) {
             const providerMinutes = providerStartTimes.get(provider);
             const providerStart = providerMinutes === undefined ? null : beijingTimeMs(clock.date, formatMinutes(providerMinutes));
             for (const account of rows) {
-                if (!account?.id || account.checkedInToday === true) {
+                if (!account?.id) {
+                    continue;
+                }
+                if (account.checkedInToday === true) {
+                    signedIds.add(String(account.id));
                     continue;
                 }
                 // 最早可签 = max(渠道生效时刻, 滚动窗口 until)；没有就退 0
@@ -662,7 +781,27 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 });
             }
         }
-        return { accounts, total };
+        return { accounts, total, signedIds };
+    }
+
+    /**
+     * 用网关真值给今天的进度对账：网关说「今天已签」的号，本服务不该还挂着待补。
+     *
+     * 判据与改法都在 reconcileSignedItems（纯函数，单测覆盖），这里只负责落盘与写日志。
+     *
+     * @param {Set<string>} signedIds 网关认定的今日已签账号 id
+     * @returns {number} 本次对账修正的记录条数
+     */
+    function reconcileWithGateway(signedIds) {
+        const fixed = reconcileSignedItems(state.items, signedIds);
+        if (fixed.length === 0) {
+            return 0;
+        }
+        for (const row of fixed) {
+            logLine('makeup', `进度对账：${row.name || row.id}（${row.provider}）网关已签，记录由 ${row.from} 改为已签`);
+        }
+        persist();
+        return fixed.length;
     }
 
     /** 同渠道下一号的最早时刻：与该渠道最近一个未完成号的时刻至少隔开同渠道最小间隔。 */
@@ -743,7 +882,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
         // 手动轮 / 重启续跑也要现读渠道最早可签时刻，不能只依赖 tick 的那一次刷新
         await refreshMainRound(true);
-        const { accounts, total } = await fetchUnsignedAccounts();
+        const { accounts, total, signedIds } = await fetchUnsignedAccounts();
         gatewayAccountTotal = total;
         // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
         // 不这么判的话，08:00 刚起来会被当成「今天都已签到」直接把这一轮标成跑完。
@@ -753,17 +892,26 @@ export function createCheckinMakeup({ config, client, logLine }) {
             logLine('makeup', `网关还没加载出账号，本轮跳过（${trigger}），稍后重试`);
             return;
         }
+        // 先用网关真值对账：上一轮（可能被重启打断）排下但网关已签上的号，
+        // 这里一次性收成「已签」，页面待补数才与网关一致。
+        reconcileWithGateway(signedIds);
 
         // 本轮自己的号：主轮和复检轮各管各的，不互相吞并
         const roundIds = new Set(Array.isArray(state.rounds[trigger].itemIds) ? state.rounds[trigger].itemIds : []);
+        // 今天的逐号记录按 id 取（不分轮）：重试次数与失败分级要跨轮继承。
+        // 只按本轮取的话，手动轮失败 3 次后主轮又从 0 开始，同一个号一天能被自动打
+        // 最多 3 轮 × N 次 —— 上游风控抓的就是这个。
         const previous = new Map();
         for (const item of state.items) {
-            if (item?.id && item.round === trigger) {
+            if (item?.id) {
                 previous.set(item.id, item);
             }
         }
-        // 已签上的号不再进队列；之前失败/没轮到的保留重试次数
-        const remaining = accounts.filter(account => previous.get(account.id)?.status !== 'done');
+        // 已签上的号不再进队列；永久失败 / 要求人工重试 / 当天次数用满的也不再自动打
+        const remaining = accounts.filter(account => shouldRetryAccount(previous.get(account.id), {
+            trigger,
+            maxAttempts: current.maxAttempts
+        }));
         // 各渠道今天已经「发生过」的最后时刻：作为同渠道间隔的起点。
         // 不带这个的话，服务重启后主轮重排会从 now 重新起算，刚签过的渠道 1 分钟后又被排上，
         // 同渠道连打正是上游风控抓的模式（今天 12:00 前后实测出现 1 分钟间隔）。
@@ -803,7 +951,10 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 provider: entry.provider,
                 at: entry.at,
                 status: 'waiting',
+                // 当天累计（跨轮继承）：换了轮次也不清零，避免同一个号一天被反复打
                 attempts: Number(old?.attempts ?? 0),
+                // 上一轮的失败分级一并带过来：永久失败 / 要求人工的号不该因为换轮就复活
+                retryPolicy: old?.retryPolicy ?? '',
                 round: trigger,
                 message: ''
             });
@@ -868,11 +1019,21 @@ export function createCheckinMakeup({ config, client, logLine }) {
             const outcome = await checkOne(item);
             if (outcome.ok) {
                 item.status = 'done';
+                item.retryPolicy = '';
                 item.message = outcome.message;
                 logLine('makeup', `${label}成功：${item.name || item.id}（${item.provider}）${outcome.message ? ` · ${outcome.message}` : ''}`);
             } else {
+                // 先分级再看要不要重试：资格问题 / 上游要求人工的号，再打多少次都是同一个
+                // 结果，只会白烧上游的耐心（2026-12-03 实测 lobsterai 被同一个问题打了 17 次）
+                const verdict = classifyCheckinFailure(outcome.message);
+                item.retryPolicy = verdict.policy;
                 const retries = Number(item.attempts ?? 0);
-                if (retries < current.maxAttempts) {
+                if (verdict.policy === 'permanent' || verdict.policy === 'manualOnly' || verdict.policy === 'verify') {
+                    // verify：多半已经签上了、只是核对不到，按已签收尾，别重打
+                    item.status = verdict.policy === 'verify' ? 'done' : 'failed';
+                    item.message = verdict.label ? `${outcome.message}（${verdict.label}）` : outcome.message;
+                    logLine('makeup', `${label}${verdict.policy === 'verify' ? '按已签收尾' : '停止重试'}：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                } else if (retries < current.maxAttempts) {
                     item.attempts = retries + 1;
                     item.status = 'waiting';
                     item.message = outcome.message;
@@ -888,7 +1049,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 } else {
                     item.status = 'failed';
                     item.message = outcome.message;
-                    logLine('makeup', `${label}失败（已到重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    logLine('makeup', `${label}失败（已到当天重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                 }
             }
             persist();

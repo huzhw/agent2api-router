@@ -8,6 +8,9 @@ import {
     latestMainRoundEnd,
     makeupStartTime,
     earliestMainRoundStart,
+    classifyCheckinFailure,
+    shouldRetryAccount,
+    reconcileSignedItems,
     START_OFFSET_MIN
 } from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
@@ -359,4 +362,118 @@ test('网关窗口参考：includeDisabled=true 时已停用条目也算（Route
     assert.equal(latestMainRoundEnd(entries, true), '16:10', '全接管后停用条目仍作参考');
     assert.equal(earliestMainRoundStart(entries), null);
     assert.equal(earliestMainRoundStart(entries, true), '10:01');
+});
+
+// ── 失败分级与重试预算 ──────────────────────────────────────
+// 背景：2026-12-03 实测 lobsterai 被同一个「未授权」问题打了 17 次、trae 回了 10 次
+// 「请稍后手动重试」仍在自动重试。资格类问题再打多少次都是同一个结果，只会白烧上游。
+
+test('失败分级：账号资格 / 未授权判为永久失败', () => {
+    for (const message of [
+        'LobsterAI 未授权该模型或操作，请检查账号资格',
+        'Unauthorized',
+        'not authorized'
+    ]) {
+        assert.equal(classifyCheckinFailure(message).policy, 'permanent', message);
+    }
+});
+
+test('失败分级：上游要求人工重试 / 限流判为 manualOnly', () => {
+    for (const message of [
+        'Trae 暂时拒绝本次请求，请稍后手动重试',
+        '操作频繁，请稍后再试',
+        'Too Many Requests',
+        'rate limit exceeded'
+    ]) {
+        assert.equal(classifyCheckinFailure(message).policy, 'manualOnly', message);
+    }
+});
+
+test('失败分级：「未见入账」判为 verify（按已签收尾，不重打）', () => {
+    for (const message of [
+        '今日未见积分入账，尚未确认领取',
+        '未能核对今日入账',
+        '未确认到账'
+    ]) {
+        assert.equal(classifyCheckinFailure(message).policy, 'verify', message);
+    }
+});
+
+test('失败分级：网络抖动等其余文案照旧重试', () => {
+    for (const message of ['ETIMEDOUT', 'socket hang up', '插件正在安装或更新']) {
+        assert.equal(classifyCheckinFailure(message).policy, 'retry', message);
+    }
+});
+
+test('重试预算：已签上的号任何轮次都不再进队', () => {
+    assert.equal(shouldRetryAccount({ status: 'done' }, { trigger: 'boot', maxAttempts: 3 }), false);
+    assert.equal(shouldRetryAccount({ status: 'done' }, { trigger: 'manual', maxAttempts: 3 }), false);
+});
+
+test('重试预算：永久失败 / 要求人工的号，自动轮不再打', () => {
+    for (const retryPolicy of ['permanent', 'manualOnly']) {
+        const prior = { status: 'failed', attempts: 1, retryPolicy };
+        assert.equal(shouldRetryAccount(prior, { trigger: 'boot', maxAttempts: 3 }), false, retryPolicy);
+        assert.equal(shouldRetryAccount(prior, { trigger: 'makeup', maxAttempts: 3 }), false, retryPolicy);
+    }
+});
+
+test('重试预算：手动轮是人工意图，除已签外都再跑一遍', () => {
+    const permanent = { status: 'failed', attempts: 3, retryPolicy: 'permanent' };
+    assert.equal(shouldRetryAccount(permanent, { trigger: 'manual', maxAttempts: 3 }), true);
+});
+
+test('重试预算：当天次数跨轮累计，用满后自动轮不再打', () => {
+    const usedUp = { status: 'failed', attempts: 3, retryPolicy: 'retry' };
+    assert.equal(shouldRetryAccount(usedUp, { trigger: 'boot', maxAttempts: 3 }), false);
+    const stillHasRoom = { status: 'waiting', attempts: 2, retryPolicy: 'retry' };
+    assert.equal(shouldRetryAccount(stillHasRoom, { trigger: 'boot', maxAttempts: 3 }), true);
+});
+
+test('重试预算：今天没有记录的号一律进队', () => {
+    assert.equal(shouldRetryAccount(undefined, { trigger: 'boot', maxAttempts: 3 }), true);
+});
+
+// ── 进度对账（网关真值） ─────────────────────────────────────
+// 背景：2026-12-03 页面显示待补 6、网关实际只缺 2 —— 手动轮被重启打断后排下的
+// 号没人续跑，而它们早被别的轮次签上了。进度必须跟网关同一个真值。
+
+test('对账：网关说已签的 waiting 记录改成已签，并保留原说明', () => {
+    const items = [
+        { id: 'a1', name: 'A1', provider: 'trae', status: 'waiting', message: '' },
+        { id: 'a2', name: 'A2', provider: 'trae', status: 'failed', message: '今日未见积分入账' }
+    ];
+    const fixed = reconcileSignedItems(items, new Set(['a1', 'a2']));
+    assert.equal(fixed.length, 2);
+    assert.equal(items[0].status, 'done');
+    assert.equal(items[0].message, '网关已显示今日已签');
+    assert.equal(items[1].status, 'done');
+    assert.ok(items[1].message.includes('今日未见积分入账'), '原失败原因要留着，方便复核');
+    assert.ok(items[1].message.includes('网关已显示今日已签'));
+});
+
+test('对账：网关没签的号、已经 done 的号都不动', () => {
+    const items = [
+        { id: 'a1', provider: 'trae', status: 'waiting', message: '' },
+        { id: 'a2', provider: 'trae', status: 'done', message: '签到成功' }
+    ];
+    const fixed = reconcileSignedItems(items, new Set(['a2']));
+    assert.equal(fixed.length, 0, 'done 的号不需要再改');
+    assert.equal(items[0].status, 'waiting', '网关没签的号保持原状');
+    assert.equal(items[1].message, '签到成功', '已签记录的消息不被覆盖');
+});
+
+test('对账：空集合 / 非法入参安全返回，不清空任何记录', () => {
+    const items = [{ id: 'a1', provider: 'trae', status: 'waiting', message: '' }];
+    assert.equal(reconcileSignedItems(items, new Set()).length, 0);
+    assert.equal(reconcileSignedItems(items, null).length, 0);
+    assert.equal(reconcileSignedItems(null, new Set(['a1'])).length, 0);
+    assert.equal(items[0].status, 'waiting');
+});
+
+test('对账：对账后永久失败标记被清掉（已签就不该再拦着重试）', () => {
+    const items = [{ id: 'a1', provider: 'lobsterai', status: 'failed', retryPolicy: 'permanent', message: '未授权' }];
+    reconcileSignedItems(items, new Set(['a1']));
+    assert.equal(items[0].retryPolicy, '');
+    assert.equal(items[0].status, 'done');
 });

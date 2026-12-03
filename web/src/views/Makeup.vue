@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
                 <div class="makeup-field">
                     <label>重试次数</label>
                     <NInputNumber v-model:value="form.maxAttempts" :min="0" :max="5" :step="1" size="small" />
-                    <p class="makeup-convert">0 = 不重试</p>
+                    <p class="makeup-convert">0 = 不重试；按账号当天累计，换轮次不清零</p>
                 </div>
                 <div class="makeup-field">
                     <label>重试等待</label>
@@ -421,7 +421,7 @@ onBeforeUnmount(() => {
                     <span>启用主轮</span>
                 </label>
                 <span class="makeup-foot-note">
-                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；逐号明细去「每日签到日志」页看
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题与「请稍后手动重试」当天不再自动打，逐号明细去「每日签到日志」页看
                 </span>
             </div>
         </section>
