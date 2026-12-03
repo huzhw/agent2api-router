@@ -1282,7 +1282,7 @@ app.put('/api/router/makeup/config', async (request, reply) => {
         Object.assign(config.routing, saved.routing);
         configSource = 'mysql';
         const makeup = saved.routing.checkinMakeup;
-        logLine('config', `补签配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · ${makeup.time} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
+        logLine('config', `补签配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · 早间预热 ${makeup.boot?.enabled ? `${makeup.boot.startTime} 起` : '关'} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
         return {
             ok: true,
             routing: config.routing,

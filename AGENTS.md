@@ -68,12 +68,19 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   里今天未签的号，执行走 `POST /api/accounts/checkin {id}` 单号接口，一次一个号、串行；
 - 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
   也守住）；跨渠道 0–10 秒背靠背；排过当天 23:30 的号留给次日；失败重试 2 次，
-  时刻取 max(重试等待, 同渠道间隔)；
-- 开始时刻不写死：每次现读网关签到条目，取启用条目最晚的 `timeEnd` **+ 30 分钟**自动算
-  （网关窗口 `10:01–16:10` → 16:40 开跑；网关改窗口这里自动跟上）；一次都没读到网关窗口
-  就不自动跑（页面显示「等待网关时间」），手动「立即补签」不受影响；
-- 管理台「每日补签」页可改参数（同渠道按分钟输入）、手动立即补签；开始时刻只读展示；
-- 当天进度落 `server/data/checkin-makeup.json`，重启按网关名单续跑（已签上的不再打）。
+  时刻取 max(重试等待, 同渠道间隔)；**两轮共用这一档间隔参数**；
+- **两轮自动触发**：
+  1. 早间预热轮（`boot`）：每天 `boot.startTime`（默认 08:00）起跑，跑到
+     「网关主轮开始时刻 − `boot.leadMinutes`」（默认 20 分钟；网关 `10:01` 起 → 截止 09:41）。
+     截止时刻每次现读网关签到条目算、不写死；进程在窗口内起来就立刻接上，晚于截止
+     起来整轮不跑。到截止点立即停，没轮到的号原样留给网关主轮（网关只签未签的）。
+  2. 晚间补签轮：每次现读网关签到条目，取启用条目最晚的 `timeEnd` **+ 30 分钟**自动算
+     （网关窗口 `10:01–16:10` → 16:40 开跑；网关改窗口这里自动跟上）。
+  两轮都读不到网关窗口就不自动跑（页面显示「等待网关时间」），手动「立即补签」不受影响；
+- 网关一个账号都没返回时视为「还没加载完」，整轮不记账、下一分钟重试（防止刚开机误判成已签完）；
+- 管理台「每日补签」页可改参数（同渠道按分钟输入）、开关早间预热轮、手动立即补签；
+  两轮时刻均只读展示；
+- 当天进度落 `server/data/checkin-makeup.json`（两轮分账 `rounds`），重启按网关名单续跑（已签上的不再打）。
 
 ## 二、日报管家与 Agent2API 的关系
 
@@ -84,8 +91,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
 - **同库不同表**：Router 只写 `router_*` 五张表；面板只写 `agent2api_usage_daily` / `agent2api_state` 等自己的表；互不写对方的表。
 - **一个账号一个管家**：令牌刷新归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷。
-  签到主轮归网关；**补签轮归 Router**（网关批量补签会同秒连打触发风控，已把网关签到条目的
-  `retryTime` 置空，改由 Router 在主轮结束后 30 分钟逐号错峰补，见 1.4）。
+  签到主轮归网关；**早间预热轮与晚间补签轮归 Router**（网关批量补签会同秒连打触发风控，
+  已把网关签到条目的 `retryTime` 置空；Router 在网关主轮前 20 分钟截止的窗口里先签一批，
+  主轮结束后 30 分钟再逐号补，见 1.4）。
 - **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；网关库的 `acct-*` 明细照常记录，面板统计按「渠道 × 上游模型」聚合。
 
 ## 三、工具与开发
@@ -114,7 +122,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
-- `server/src/checkinMakeup.js`：每日补签（名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
+- `server/src/checkinMakeup.js`：每日签到两轮（早间预热 / 晚间补签：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
@@ -130,7 +138,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求） |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
-| 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天一轮的名单与逐号结果；跨天重置；重启按网关名单续跑 |
+| 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
 | 迭代记录 | MySQL `router_iter_log` + `server/data/.iterSyncHead` | iterLog | 每天 12:00 自动收录 git 新提交，v1.x 递增；首次只记基线不回溯；基线丢失只重置不重收 |
 | 服务日志 | `server/data/router.log`、`router-stdout.log`、`router-stderr.log` | NSSM 与进程 | 排查先看这里 |
 | 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水；**绝不写** |
