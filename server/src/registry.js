@@ -2,7 +2,7 @@ import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
-import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
+import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, isDeadCatalogState, memberCatalogState, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 
@@ -146,11 +146,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             conflicts: 0
         },
         recentChanges: [],
-        /** 死成员缺席计数（跟着目录同步推进，目录 3 小时一次；内存态，重启清零最多晚几小时摘） */
+        /** 死成员缺席计数（查无 / 已停用都算；跟着目录同步推进，目录 3 小时一次；内存态，重启清零最多晚几小时摘） */
         deadMemberCounts: {},
         /** 上次推进缺席计数时的目录版本（lastSyncAt），防止同一份目录被池组同步反复计数 */
         deadMemberCountedAt: 0,
-        /** 已从渠道模型清单消失、正在倒计时的池成员（总览告警用） */
+        /** 已从渠道模型清单消失或已停用、正在倒计时的池成员（总览告警用） */
         poolDeadMembers: [],
         /** 账号缺口的连续缺席计数（连续两轮相同才自动补挂） */
         rebindCounts: {},
@@ -1406,8 +1406,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             groupPlan = plan;
             // 池成员账号挂少告警：拿完整 members 与账号表的唯一时机就在这里，算好缓存进 state
             state.poolAccountWarnings = scanPoolAccountWarnings(pools);
-            // 死成员扫描：只有「成功拉到目录且明确查无」才计缺席；连续 threshold 次 → 异步自动摘除
+            // 死成员扫描：目录里「查无此模型」或「查到了但已停用」都算缺席；连续 threshold 次 → 异步自动摘除
             //（本函数保持只读纪律，写网关的摘除动作丢给异步任务；remove 自带清掉该模型的单号组）。
+            // 两种死法都要摘：查无 = 渠道改名 / 下架；已停用 = 网关侧模型开关被关掉，调度同样选不中它，
+            // 留着只是白占一个号与一条单号通道（2026-12-03 架构师确认：已停用也走自动摘除）。
             // 计数跟着目录走而不是跟着池组同步走：目录 3 小时才变一次，池组同步 30 秒一次，
             // 同一份目录数多次会把宽限期缩成 1 分钟，防抖就没了。
             const deadThreshold = Math.max(1, Math.floor(Number(config.routing?.poolDeadMemberThreshold ?? 2)) || 2);
@@ -1421,10 +1423,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 for (const pool of pools) {
                     for (const member of pool.members ?? []) {
                         const key = `${pool.id}|${member.provider}|${member.model}`;
-                        if (isMemberMissingInCatalog(member.provider, member.model)) {
+                        const memberState = memberCatalogState(member.provider, member.model, state.modelCatalog?.providers);
+                        if (isDeadCatalogState(memberState)) {
                             deadCounts[key] = (deadCounts[key] ?? 0) + 1;
                             if (deadCounts[key] >= deadThreshold && !deadSweepBusy) {
-                                deadNow.push({ poolId: pool.id, provider: member.provider, model: member.model });
+                                deadNow.push({ poolId: pool.id, provider: member.provider, model: member.model, reason: memberState });
                             }
                         } else {
                             delete deadCounts[key];
@@ -1454,7 +1457,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     provider: member.provider,
                     model: member.model,
                     count: deadCounts[`${pool.id}|${member.provider}|${member.model}`],
-                    threshold: deadThreshold
+                    threshold: deadThreshold,
+                    // 死因：missing = 目录查无此模型；disabled = 目录里有但已停用
+                    reason: memberCatalogState(member.provider, member.model, state.modelCatalog?.providers)
                 })));
             if (deadNow.length > 0) {
                 deadSweepBusy = true;
@@ -1463,7 +1468,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     for (const item of deadNow) {
                         try {
                             await updatePoolModel({ ...item, action: 'remove' });
-                            pushChange(`死成员自动摘除：${item.provider}/${item.model}（连续 ${deadThreshold} 次不在模型清单，通道已清）`);
+                            pushChange(`死成员自动摘除：${item.provider}/${item.model}（连续 ${deadThreshold} 次${item.reason === 'disabled' ? '已停用' : '不在模型清单'}，通道已清）`);
                         } catch (error) {
                             logLine('groups', `死成员自动摘除失败 ${item.provider}/${item.model}：${error.message}，下轮重试`);
                         }
@@ -1735,24 +1740,6 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     /** 账号缺口补挂的重入锁：补挂内部重入池组同步，防止连锁触发。 */
     let rebindBusy = false;
-
-    /**
-     * 池成员是否已从渠道模型清单消失：渠道整个不在目录、或模型 id 不在该渠道清单里都算。
-     * 「目录里明确停用（enabled:false）」不算——那是渠道显式动作，可能重新启用。
-     * 目录还没同步成功（providers 为空）时返回 false：数据不足不判缺失，防止误摘。
-     */
-    function isMemberMissingInCatalog(provider, model) {
-        const providers = state.modelCatalog?.providers;
-        if (!Array.isArray(providers) || providers.length === 0) {
-            return false;
-        }
-        const channel = providers.find(item => String(item.id ?? '') === String(provider));
-        if (!channel) {
-            return true;
-        }
-        return !Array.isArray(channel.models)
-            || !channel.models.some(item => String(item.id ?? '') === String(model));
-    }
 
     /**
      * 账号是否可参与取用：只有「正常」档（未停用 / 未要重登 / 未过期 / 未受限）。

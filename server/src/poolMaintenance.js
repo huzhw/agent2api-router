@@ -82,6 +82,45 @@ export function isAccountPersistent(account, now = Date.now()) {
 }
 
 /**
+ * 池成员在渠道目录里的状态：
+ *   - 'ok'：目录里有这个模型且启用中；
+ *   - 'disabled'：目录里有但已停用（号白挂，调度选不中这个成员）；
+ *   - 'missing'：目录里查无此模型（渠道改名 / 下架）；
+ *   - 'unknown'：目录还没同步出来（清单为空），调用方整轮不计数。
+ *
+ * 比对口径与死成员扫描的旧口径一致：渠道 id、模型 id 都按字符串全等比。
+ * 目录里的 enabled 是归一化后的布尔值（网关侧模型开关），false = 已停用。
+ *
+ * @param {string} provider  渠道 id
+ * @param {string} model     模型 id（网关目录里的原始 id）
+ * @param {Array}  providers 模型目录（state.modelCatalog.providers）
+ */
+export function memberCatalogState(provider, model, providers = []) {
+    if (!Array.isArray(providers) || providers.length === 0) {
+        return 'unknown';
+    }
+    const channel = providers.find(item => String(item?.id ?? '') === String(provider));
+    if (!channel || !Array.isArray(channel.models)) {
+        return 'missing';
+    }
+    const found = channel.models.find(item => String(item?.id ?? '') === String(model));
+    if (!found) {
+        return 'missing';
+    }
+    return found.enabled === false ? 'disabled' : 'ok';
+}
+
+/**
+ * 这个目录状态算不算「死成员」：查无（missing）或已停用（disabled）都算。
+ * 两种都会让调度选不中该成员，留池里等于白占一个号与一条单号通道。
+ *
+ * @param {string} state memberCatalogState 的返回值
+ */
+export function isDeadCatalogState(state) {
+    return state === 'missing' || state === 'disabled';
+}
+
+/**
  * 解析「模型名单」（自动加的排除名单 / 启停清理的保留名单共用）：
  * 条目是归一化模型 id（任一渠道都算）或 `provider|model`（限定渠道）。
  */

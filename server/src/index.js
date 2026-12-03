@@ -352,7 +352,7 @@ app.get('/api/router/state', async () => ({
     capabilityWarnings: registry.capabilityWarnings(),
     /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
     poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
-    /** 已从渠道模型清单消失、正在倒计时的死成员（连续缺席到阈值自动摘除） */
+    /** 已从渠道模型清单消失或已停用、正在倒计时的死成员（连续缺席到阈值自动摘除） */
     poolDeadMembers: registry.state.poolDeadMembers ?? [],
     /** 自动补挂最近一次失败（成功清空；总览告警用） */
     rebindFailures: registry.state.rebindFailures ?? [],
@@ -856,7 +856,7 @@ app.get('/api/router/status', async () => {
         capabilityWarnings: registry.capabilityWarnings(),
         /** 池成员账号挂少（挂号数 < 渠道合格账号数）：账号清单加模型时冻结，总览提示去补挂 */
         poolAccountWarnings: registry.state.poolAccountWarnings ?? [],
-        /** 已从渠道模型清单消失、正在倒计时的死成员（连续缺席到阈值自动摘除） */
+        /** 已从渠道模型清单消失或已停用、正在倒计时的死成员（连续缺席到阈值自动摘除） */
         poolDeadMembers: registry.state.poolDeadMembers ?? [],
         /** 自动补挂最近一次失败（成功清空；总览告警用） */
         rebindFailures: registry.state.rebindFailures ?? [],

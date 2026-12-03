@@ -7,7 +7,9 @@ import {
     customModelReasoningUpdates,
     hasFullSpecs,
     isAccountPersistent,
+    isDeadCatalogState,
     isTooExpensive,
+    memberCatalogState,
     pickAutoAddCandidates,
     pickJunkModels,
     pickReasoningUpdates,
@@ -19,7 +21,8 @@ import {
  *   - 自动加模型只认「启用、非图片、渠道有持久可用账号、不在池里、规格齐全、价格不超上限」；
  *   - 杂模型清理：启用、不在池、规格缺一项或价格超上限的才禁用；
  *   - 推理等级：启用中的映射设成该模型登记的最高档，没登记等级的不设置；
- *   - 失效归类清理只删「渠道|模型」指向目录里不存在的条目，通配条要所有渠道都没有才删。
+ *   - 失效归类清理只删「渠道|模型」指向目录里不存在的条目，通配条要所有渠道都没有才删；
+ *   - 池成员目录状态：ok / disabled（已停用）/ missing（查无），查无与已停用都算死成员。
  */
 
 const NOW = 1796200000000;
@@ -393,4 +396,36 @@ test('自定义渠道等级：写回体只改 reasoning，开关 / protocol / ca
 test('自定义渠道等级：要改的 id 不在当前清单 → 抛错拒绝写', () => {
     const provider = customProviderOf('custom-x', [customModelOf('m1', { reasoningLevels: ['low', 'max'] })]);
     assert.throws(() => customModelReasoningPayload(provider, [{ id: 'm-gone', reasoning: 'max' }]), /不在当前清单/);
+});
+
+test('池成员目录状态：目录里有且启用 → ok，目录里有但停用 → disabled', () => {
+    const providers = [
+        { id: 'codar', models: [{ id: 'kimi-k3.1-pro', enabled: true }, { id: 'claude-haiku-5-5', enabled: false }] }
+    ];
+    assert.equal(memberCatalogState('codar', 'kimi-k3.1-pro', providers), 'ok');
+    assert.equal(memberCatalogState('codar', 'claude-haiku-5-5', providers), 'disabled');
+});
+
+test('池成员目录状态：渠道不在目录 / 模型不在该渠道清单 / 渠道没有模型清单 → missing', () => {
+    const providers = [{ id: 'codar', models: [{ id: 'kimi-k3.1-pro', enabled: true }] }, { id: 'empty', models: null }];
+    assert.equal(memberCatalogState('trae', 'kimi-k3.1-pro', providers), 'missing');
+    assert.equal(memberCatalogState('codar', 'glm-5.3-flash', providers), 'missing');
+    assert.equal(memberCatalogState('empty', 'glm-5.3-flash', providers), 'missing');
+});
+
+test('池成员目录状态：目录为空 → unknown（数据不足不判死，防止误摘池成员）', () => {
+    assert.equal(memberCatalogState('codar', 'kimi-k3.1-pro', []), 'unknown');
+    assert.equal(memberCatalogState('codar', 'kimi-k3.1-pro'), 'unknown');
+});
+
+test('池成员目录状态：模型 id 按全等比，大小写不同即算查无', () => {
+    const providers = [{ id: 'codar', models: [{ id: 'kimi-k3.1-pro', enabled: true }] }];
+    assert.equal(memberCatalogState('codar', 'Kimi-K3.1-Pro', providers), 'missing');
+});
+
+test('死成员判定：查无与已停用都算死，正常与目录未就绪不算', () => {
+    assert.equal(isDeadCatalogState('missing'), true);
+    assert.equal(isDeadCatalogState('disabled'), true);
+    assert.equal(isDeadCatalogState('ok'), false);
+    assert.equal(isDeadCatalogState('unknown'), false);
 });

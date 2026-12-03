@@ -537,13 +537,18 @@ const capabilityWarningPreview = computed(() => {
 /** 自动补挂失败：缺口本会自动补齐，只有写网关失败才在这里亮出来 */
 const rebindFailures = computed(() => state.value.rebindFailures ?? []);
 
-/** 死成员：已从渠道模型清单消失、正在倒计时的池成员 */
+/** 死成员：已从渠道模型清单消失或已被停用、正在倒计时的池成员 */
 const poolDeadMembers = computed(() => state.value.poolDeadMembers ?? []);
+
+/** 死因文案：目录里查无此模型 / 目录里有但已停用 */
+function deadReasonText(item) {
+    return item.reason === 'disabled' ? '已停用' : '目录无此模型';
+}
 
 /** 倒计时预览：渠道/模型 缺 1/2 次，最多 3 条其余归「等」 */
 const poolDeadMembersPreview = computed(() => {
     const items = poolDeadMembers.value;
-    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model} 已缺 ${item.count}/${item.threshold} 次`).join('、');
+    const head = items.slice(0, 3).map(item => `${item.provider}/${item.model} ${deadReasonText(item)} ${item.count}/${item.threshold} 次`).join('、');
     if (items.length > 3) {
         return `${head} 等`;
     }
@@ -819,8 +824,8 @@ const changeTitle = computed(() => state.value.recentChanges
                 每轮账号同步会自动重试；持续失败去「能力档位」把该模型移出再重新添加。
             </div>
             <div v-if="poolDeadMembers.length > 0" class="plan-notice danger">
-                有 {{ poolDeadMembers.length }} 个池成员已从渠道模型清单消失（{{ poolDeadMembersPreview }}），
-                连续缺席到阈值会自动移出并清掉它的单号通道；在「能力档位」重新加回该模型即取消倒计时。
+                有 {{ poolDeadMembers.length }} 个池成员已从渠道模型清单消失或已被停用（{{ poolDeadMembersPreview }}），
+                连续缺席到阈值会自动移出并清掉它的单号通道；已停用的把模型重新启用、查无的在「能力档位」重新加回，即取消倒计时。
             </div>
 
             <div class="ov-body">
