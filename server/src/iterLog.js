@@ -163,7 +163,7 @@ export function createIterLog({ routingStore, logLine = () => {} }) {
     let timer = null;
     /** 当天已自动收录的日期（北京时间），防一天跑多次 */
     let lastRunDate = '';
-    /** 最近一次收录结果，给「自动同步」页看 */
+    /** 最近一次收录结果，给「定时任务」页看 */
     let lastAt = 0;
     let lastOk = null;
     let lastError = '';
@@ -393,7 +393,7 @@ export function createIterLog({ routingStore, logLine = () => {} }) {
         return latestVersion;
     }
 
-    /** 「自动同步」页的任务行数据。 */
+    /** 「定时任务」页的任务行数据。 */
     function status() {
         return {
             version: latestVersion,

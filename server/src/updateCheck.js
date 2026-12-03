@@ -170,7 +170,7 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
         return { ...state, intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000) };
     }
 
-    /** 「自动同步」页的任务行数据。 */
+    /** 「定时任务」页的任务行数据。 */
     function task() {
         let lastDetail = '尚未检查';
         if (!state.enabled) {

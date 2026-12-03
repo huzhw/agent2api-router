@@ -102,7 +102,7 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
         return { ...state };
     }
 
-    /** 「自动同步」页的任务行数据。 */
+    /** 「定时任务」页的任务行数据。 */
     function task() {
         let lastDetail = '尚未读取';
         if (state.ok) {

@@ -6,7 +6,7 @@ import { fmtClock } from '../format.js';
 import SimplePager from '../components/SimplePager.vue';
 
 /**
- * 同步日志页（只读）：后台任务失败记录。
+ * 定时任务日志页（只读）：后台定时任务失败记录。
  * 数据落 MySQL 的 router_task_fail 表，跨重启可查；一次取最近 500 条，本地搜索 + 分页。
  * 每 30 秒自动刷新；刷新后页码自动夹回有效范围。
  */

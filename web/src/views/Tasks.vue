@@ -5,8 +5,8 @@ import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
 import SimplePager from '../components/SimplePager.vue';
 
 /**
- * 自动同步页（只读）：后台各同步任务跑得怎么样。
- * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「同步日志」页。
+ * 定时任务页（只读）：后台各定时任务跑得怎么样。
+ * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「定时任务日志」页。
  */
 const REFRESH_MS = 30000;
 const PAGE_SIZE = 20;
@@ -98,7 +98,7 @@ function fmtInterval(sec) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    每个任务按各自的间隔自动跑；失败记录去「同步日志」页看
+                    每个任务按各自的间隔自动跑；失败记录去「定时任务日志」页看
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -177,7 +177,7 @@ function fmtInterval(sec) {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 30 秒自动刷新</span>
-                <span class="footer-note">失败原话去「同步日志」页看</span>
+                <span class="footer-note">失败原话去「定时任务日志」页看</span>
             </div>
         </section>
     </div>

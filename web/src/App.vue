@@ -57,7 +57,7 @@ const themeOverrides = {
 
 /**
  * 菜单四组照业务域分：模型总览（台账与模型配置）、运行监控（实时状态与锁）、
- * 系统维护（补签 · 自动同步 · 设置）、运行日志（请求 / 换号 / 同步 / 补签 / 变更）。
+ * 系统维护（补签 · 定时任务 · 设置）、运行日志（请求 / 换号 / 定时任务日志 / 补签 / 变更）。
  * 模型组只挂一个「模型配置中心」入口：点进去后由页面内二级导航（MODEL_STD_TABS）在
  * 能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 规格档位 / 权重来源 / AIHOT模型排行榜 / 模型网关通道之间切换，形态与「设置」页一致。
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
@@ -86,7 +86,7 @@ const NAV_GROUPS = [
         title: '系统维护',
         items: [
             { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-            { id: 'tasks', label: '自动同步', icon: 'clock', hint: '后台各同步任务跑没跑、跑到哪一步' },
+            { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各定时任务跑没跑、跑到哪一步' },
             { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统' }
         ]
     },
@@ -94,7 +94,7 @@ const NAV_GROUPS = [
         title: '运行日志',
         items: [
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
-            { id: 'tasklogs', label: '同步日志', icon: 'list', hint: '任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
+            { id: 'tasklogs', label: '定时任务日志', icon: 'list', hint: '定时任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
             { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
             { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' },
             { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
@@ -225,8 +225,8 @@ const VIEW_META = {
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
-    tasks: { title: '自动同步', subtitle: '后台各同步任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
-    tasklogs: { title: '同步日志', subtitle: '任务失败记录 · 落库跨重启可查 · 新的在前' },
+    tasks: { title: '定时任务', subtitle: '后台各定时任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
+    tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
     makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
