@@ -7,6 +7,7 @@ import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
+import { createGatewayCheckinSwitch } from './gatewayCheckinSwitch.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
@@ -111,6 +112,8 @@ const checkinMakeup = createCheckinMakeup({
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
 const aihotLeaderboard = createAihotLeaderboard({ logLine });
+// 网关补签开关：只读网关签到条目的 retryTime（补签轮开在网关侧会同秒连打触发风控）
+const gatewayCheckinSwitch = createGatewayCheckinSwitch({ config, logLine });
 // 更新日志（迭代版本）：每天 12:00 把 git 新提交叠成一条版本记录；页面可手动收录
 const iterLog = createIterLog({ routingStore, logLine });
 // 上游更新检测：给各自 clone 部署的实例提示「上游有新代码」，与本地版本提示分开
@@ -1177,6 +1180,13 @@ app.get('/api/router/task-fails', async (request) => ({
  * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  */
 app.get('/api/router/makeup/status', async () => checkinMakeup.status());
+
+/**
+ * 网关补签开关读数（签到条目的 retryTime）：网关侧补签轮开着就会同秒连打触发风控。
+ * **只读展示** —— Router 不代改网关签到条目，发现开着由人去网关签到中心关。
+ * 30 秒缓存；?force=1 跳缓存（手动刷新用）。网关不通时回上次读数并带 error。
+ */
+app.get('/api/router/makeup/gateway', async (request) => gatewayCheckinSwitch.status(request.query?.force === '1'));
 
 /**
  * 签到中心每渠道进度（总览渠道卡右下角「已签 x / y」）：

@@ -135,6 +135,23 @@ export function createGatewayClient(config) {
             };
         },
         /**
+         * 定时签到条目（GET /api/checkin-schedules）。
+         * 顶层 enabled 是总开关，schedules[] 是逐条条目（含 time / timeEnd / providers /
+         * retryTime / retryGapMinutes / retryLimit）；providerOptions 是当前能勾的提供商。
+         * 补签轮是否开着只看条目上的 retryTime：空串 = 关（网关 times.rs 的判定）。
+         */
+        async checkinSchedules() {
+            const payload = await getJson('/api/checkin-schedules');
+            const data = payload?.data ?? {};
+            return {
+                enabled: data.enabled === true,
+                running: data.running === true,
+                defaultRetryTime: String(data.defaultRetryTime ?? ''),
+                schedules: Array.isArray(data.schedules) ? data.schedules : [],
+                providerOptions: Array.isArray(data.providerOptions) ? data.providerOptions : []
+            };
+        },
+        /**
          * 单账号签到（POST /api/accounts/checkin {id}）。
          * 一次只签一个号，补签逐号错峰走这条，绝不走批量路径（批量会让同渠道连打）。
          */
