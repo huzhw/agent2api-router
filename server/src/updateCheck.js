@@ -195,6 +195,8 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
             desc: '检查 GitHub 上游仓库是否有新代码',
             descDetail: `每 6 小时对比本地 HEAD 与 ${remote}/${branch}；上游领先时顶栏提示拉取代码（git pull → 构建 → 重启）`,
             source: `${remote}/${branch}`,
+            /** 任务类型：只跑 git ls-remote 比对，不碰网关 */
+            kind: '外部检测',
             intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000),
             lastAt: state.checkedAt,
             lastMs: null,

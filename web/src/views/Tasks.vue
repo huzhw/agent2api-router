@@ -55,6 +55,23 @@ onBeforeUnmount(() => {
     }
 });
 
+/**
+ * 任务类型对应的 chip 配色：
+ * 数据同步=蓝（只读拉数据）、自动维护=黄（会写网关，醒目）、外部检测=灰（网关之外的源）、记录=绿（写本地台账）。
+ */
+function kindChipClass(kind) {
+    if (kind === '自动维护') {
+        return 'warn';
+    }
+    if (kind === '外部检测') {
+        return 'muted';
+    }
+    if (kind === '记录') {
+        return 'ok';
+    }
+    return 'info';
+}
+
 /** 间隔人话：不足 1 分钟显示秒，其余按分 / 小时组合。 */
 function fmtInterval(sec) {
     const value = Number(sec);
@@ -106,7 +123,9 @@ function fmtInterval(sec) {
                 </div>
                 <table class="plan-table settings-task-table">
                     <colgroup>
+                        <col class="t-no" />
                         <col class="t-name" />
+                        <col class="t-kind" />
                         <col class="t-desc" />
                         <col class="t-source" />
                         <col class="t-interval" />
@@ -117,7 +136,9 @@ function fmtInterval(sec) {
                     </colgroup>
                     <thead>
                         <tr>
+                            <th>序号</th>
                             <th>任务</th>
+                            <th>任务类型</th>
                             <th>描述</th>
                             <th>来源</th>
                             <th>间隔</th>
@@ -128,8 +149,12 @@ function fmtInterval(sec) {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="task in pagedTasks" :key="task.label">
+                        <tr v-for="(task, index) in pagedTasks" :key="task.label">
+                            <td class="task-no">{{ (page - 1) * PAGE_SIZE + index + 1 }}</td>
                             <td>{{ task.label }}</td>
+                            <td>
+                                <span class="chip" :class="kindChipClass(task.kind)">{{ task.kind || '—' }}</span>
+                            </td>
                             <td class="task-desc" :title="task.descDetail || task.desc">{{ task.descDetail || task.desc || '—' }}</td>
                             <td class="task-source" :title="task.source">{{ task.source || '—' }}</td>
                             <td>{{ fmtInterval(task.intervalSec) }}</td>
@@ -143,7 +168,7 @@ function fmtInterval(sec) {
                             <td>{{ task.nextAt ? fmtClock(task.nextAt) : '—' }}</td>
                         </tr>
                         <tr v-if="tasks.length === 0">
-                            <td colspan="8" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
+                            <td colspan="10" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
                         </tr>
                     </tbody>
                 </table>

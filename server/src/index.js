@@ -239,6 +239,8 @@ function aihotTaskRow() {
         desc: '模型榜单（综合 + 编程 / 科研 / 办公 / 知识评分）',
         descDetail: '抓 aihot.news 综合榜与 4 个分类榜的 Markdown，按模型名合并后落快照；只读参考，不参与调度',
         source: 'aihot.news 榜单 Markdown',
+        /** 任务类型：抓网关之外的第三方站点，不碰网关 */
+        kind: '外部检测',
         intervalSec: 24 * 60 * 60,
         lastAt: status.fetchedAt || status.lastAttemptAt || 0,
         lastMs: null,
@@ -259,6 +261,8 @@ function iterTaskRow() {
         desc: 'git 提交自动叠迭代版本',
         descDetail: '每天 12:00（北京时间）读 .git/logs/HEAD，把基线之后的新提交合并成一条版本记录；也可在「更新日志」页手动收录',
         source: '.git/logs/HEAD',
+        /** 任务类型：读本地 git 日志叠版本记录，不碰网关 */
+        kind: '记录',
         intervalSec: 24 * 60 * 60,
         lastAt: status.lastAt,
         lastMs: null,

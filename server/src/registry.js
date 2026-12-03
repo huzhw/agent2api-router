@@ -1998,7 +1998,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         let book = taskBook.get(label);
         if (!book) {
             // 正常不会走到：start() 已按清单占位；这里兜底防漏
-            book = { desc: '', descDetail: '', source: '', intervalSec, lastFailReason: '', runs: [] };
+            book = { desc: '', descDetail: '', source: '', kind: '', intervalSec, lastFailReason: '', runs: [] };
             taskBook.set(label, book);
         }
         book.intervalSec = intervalSec;
@@ -2036,6 +2036,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 desc: book.desc ?? '',
                 descDetail: book.descDetail ?? '',
                 source: book.source ?? '',
+                /** 任务类型：数据同步 / 自动维护 / 外部检测 / 记录（页面「任务类型」列直接显示） */
+                kind: book.kind ?? '',
                 intervalSec: book.intervalSec,
                 lastAt: last ? last.at : 0,
                 lastMs: last ? last.ms : null,
@@ -2289,63 +2291,76 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     async function start() {
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
-        // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明]。
+        // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明, 任务类型]。
+        // 任务类型：数据同步（只读拉网关）/ 自动维护（会写网关）/ 外部检测（网关之外的源）/ 记录（写本地台账）。
         const plan = [
             ['渠道排序', 'callCountsIntervalSec', syncCallCounts, true,
                 '每渠道总调用次数，定渠道排先后',
                 '日报管家 + Agent2API',
-                '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据直接读 Agent2API 自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源'],
+                '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据直接读 Agent2API 自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源',
+                '数据同步'],
             ['账号', 'accountsIntervalSec', syncAccounts, true,
                 '重拉账号状态；账号明细页用',
                 'Agent2API 账号接口',
-                '回 Agent2API 重拉全部账号状态（启用 / 限流 / 要重登 / 到期）与渠道官方顺序；账号明细页每行、总览健康度吃它'],
+                '回 Agent2API 重拉全部账号状态（启用 / 限流 / 要重登 / 到期）与渠道官方顺序；账号明细页每行、总览健康度吃它',
+                '数据同步'],
             ['模型目录', 'modelsIntervalSec', syncModels, true,
                 '重拉模型清单与计价；模型目录页用',
                 'Agent2API 模型目录接口',
-                '重拉各渠道的模型清单（上下文 / 输出上限 / 能力位 / 计价）；模型目录页整页、路由组对账的规格计算吃它'],
+                '重拉各渠道的模型清单（上下文 / 输出上限 / 能力位 / 计价）；模型目录页整页、路由组对账的规格计算吃它',
+                '数据同步'],
             ['插件目录', 'pluginsIntervalSec', syncPlugins, true,
                 '渠道全名与能力声明；渠道名用它',
                 'Agent2API 插件接口',
-                '重拉渠道插件清单：渠道显示全名与各家能力声明（会不会签到、能不能查余额）；渠道名显示与签到判断用它'],
+                '重拉渠道插件清单：渠道显示全名与各家能力声明（会不会签到、能不能查余额）；渠道名显示与签到判断用它',
+                '数据同步'],
             ['路由组', 'groupsIntervalSec', syncRoutingGroups, true,
                 '对账单号组与池组；通道对账页用',
                 'Agent2API 路由组接口',
-                '对账 Agent2API 里的单号组与池组名单：该建的建、该改的改、多了的标出来；通道对账页与模型池成员页直接展示'],
+                '对账 Agent2API 里的单号组与池组名单：该建的建、该改的改、多了的标出来；通道对账页与模型池成员页直接展示',
+                '自动维护'],
             ['池自动维护', 'poolAutoIntervalSec', autoMaintainPools, true,
                 '自动加新模型、清失效归类',
                 'Agent2API 模型目录 + 路由组',
-                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全且支持思考、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万；排除名单 sync.poolAutoExclude）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」'],
+                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全且支持思考、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万；排除名单 sync.poolAutoExclude）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」',
+                '自动维护'],
             ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
                 '启用中的映射设成各自最高推理等级',
                 'Agent2API 模型管理接口',
-                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最后一档（最高档）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。动作写「变更记录」'],
+                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最后一档（最高档）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。动作写「变更记录」',
+                '自动维护'],
             ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
                 '禁用网关里认不出的杂模型',
                 'Agent2API 模型管理接口',
-                '已启用、且「规格缺一项 / 没有思考能力」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用：用不了的（缺规格 / 无思考）先移出池再禁，贵的只禁池外；保留名单（sync.modelPruneKeep）只挡「太贵」。动作写「变更记录」'],
+                '已启用、且「规格缺一项 / 没有思考能力」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用：用不了的（缺规格 / 无思考）先移出池再禁，贵的只禁池外；保留名单（sync.modelPruneKeep）只挡「太贵」。动作写「变更记录」',
+                '自动维护'],
             ['渠道图标', 'iconsIntervalSec', syncIcons, false,
                 '渠道 logo 头像缓存；全站头像用它',
                 'Agent2API 账号索引接口',
-                '拉各渠道 logo 的图标缓存（半小时一次够了）；所有页面渠道名旁边的小头像用它'],
+                '拉各渠道 logo 的图标缓存（半小时一次够了）；所有页面渠道名旁边的小头像用它',
+                '数据同步'],
             ['余额快照', 'usageIntervalSec', syncUsage, false,
                 '余额读数；账号明细余额列用',
                 'Agent2API 余额快照接口',
-                '读 Agent2API 自己记好的余额快照（不触发上游真查），折成每号的可用读数；账号明细页的余额列用它'],
+                '读 Agent2API 自己记好的余额快照（不触发上游真查），折成每号的可用读数；账号明细页的余额列用它',
+                '数据同步'],
             ['连接数', 'connectionsIntervalSec', syncConnections, false,
                 '账号当前连接数；账号明细页用',
                 'Agent2API 连接数接口',
-                '回 Agent2API 查每个账号此刻有几条连接在跑；账号明细页的连接数列用它'],
+                '回 Agent2API 查每个账号此刻有几条连接在跑；账号明细页的连接数列用它',
+                '数据同步'],
             ['对外模型', 'publicModelsIntervalSec', syncPublicModels, false,
                 '对外 /v1/models 的模型清单',
                 'Agent2API /v1/models 接口',
-                '重算对外下发的模型清单（只留模型池条目）；客户端拉 /v1/models 得到的就是它']
+                '重算对外下发的模型清单（只留模型池条目）；客户端拉 /v1/models 得到的就是它',
+                '数据同步']
         ];
         // 台账先占位：页面行序固定为这份清单的顺序，不随谁先跑完翻动；
         // 探测期间页面也能看到任务清单（状态是「尚未运行」）
         const tasks = [];
-        for (const [label, key, run, awaitFirst, desc, source, descDetail] of plan) {
+        for (const [label, key, run, awaitFirst, desc, source, descDetail, kind] of plan) {
             const intervalSec = Number(config.sync[key]) || 1800;
-            taskBook.set(label, { desc, descDetail, source, intervalSec, lastFailReason: '', runs: [] });
+            taskBook.set(label, { desc, descDetail, source, kind, intervalSec, lastFailReason: '', runs: [] });
             tasks.push({ label, intervalSec, run, awaitFirst });
         }
         publishTasks();

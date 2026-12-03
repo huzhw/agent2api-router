@@ -127,6 +127,8 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
             desc: '读取网关自己的软件更新结果',
             descDetail: '每 30 分钟读一次 GET /api/update/status（只读网关缓存，不主动出网）；有新版本时顶栏提示',
             source: '网关 /api/update/status',
+            /** 任务类型：只读网关自己的更新缓存，不改网关任何状态 */
+            kind: '外部检测',
             intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000),
             lastAt: state.fetchedAt,
             lastMs: null,
