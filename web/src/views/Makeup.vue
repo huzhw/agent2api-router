@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
             <div class="makeup-hero-head">
                 <div>
                     <div class="makeup-hero-kicker">今日时间轴</div>
-                    <div class="makeup-hero-title">三段接力，互不重复签</div>
+                    <div class="makeup-hero-title">Router 全包签到，网关自动任务已停</div>
                 </div>
                 <div class="makeup-hero-switch">
                     <div>

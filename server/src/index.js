@@ -1188,7 +1188,7 @@ app.get('/api/router/task-fails', async (request) => ({
 }));
 
 /**
- * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
+ * 每日签到状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  * 开始时刻由网关主轮窗口现算（最晚结束 + 30 分钟），接口一并下发 startTime / mainRoundEnd。
  * 同时带上 db.revision：补签页保存走同一套乐观锁，页面必须拿得到版本号，
  * 否则首次保存会因 revision=null 跳过版本比对（全量覆盖别人的修改且无 409）。
@@ -1264,19 +1264,19 @@ app.get('/api/router/checkin-center', async (request) => readCheckinCenter(reque
 app.get('/api/router/aihot-leaderboard', async () => aihotLeaderboard.status());
 
 /**
- * 手动立即补签：不看时刻与开关，点一次跑一轮（今天已签的号自动跳过）。
+ * 手动立即签到：不看时刻与开关，点一次跑一轮（今天已签的号自动跳过）。
  */
 app.post('/api/router/makeup/run', async (request, reply) => {
     const result = checkinMakeup.runNow();
     if (!result.started) {
-        reply.code(409).send({ error: '补签已经在跑，请等本轮结束' });
+        reply.code(409).send({ error: '签到已经在跑，请等本轮结束' });
         return;
     }
     return { ok: true };
 });
 
 /**
- * 保存补签配置（整块 checkinMakeup）：走 routingStore 全量重写 + 版本锁，
+ * 保存签到配置（整块 checkinMakeup）：走 routingStore 全量重写 + 版本锁，
  * 与运行参数页同一套保存路径；保存后立即生效（调度器每次现读）。
  */
 app.put('/api/router/makeup/config', async (request, reply) => {
@@ -1293,7 +1293,7 @@ app.put('/api/router/makeup/config', async (request, reply) => {
         Object.assign(config.routing, saved.routing);
         configSource = 'mysql';
         const makeup = saved.routing.checkinMakeup;
-        logLine('config', `补签配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · 早间预热 ${makeup.boot?.enabled ? `${makeup.boot.startTime} 起` : '关'} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
+        logLine('config', `签到配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · 早间预热 ${makeup.boot?.enabled ? `${makeup.boot.startTime} 起` : '关'} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
         return {
             ok: true,
             routing: config.routing,
