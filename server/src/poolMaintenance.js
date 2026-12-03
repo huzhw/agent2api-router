@@ -453,7 +453,7 @@ export function customModelEntriesOf(provider) {
 }
 
 /**
- * 构造自定义渠道「禁用一批模型」的整表回写体。
+ * 构造自定义渠道整表回写体（启停 / 映射等级共用，保护逻辑只此一份）。
  *
  * 网关 validate_model_entries / validate_mapping_entries 落库只认五个键
  * （models：id / enabled / reasoning / protocol / capabilities；mappings：
@@ -463,17 +463,9 @@ export function customModelEntriesOf(provider) {
  *
  * 防漏设计：protocol / capabilities 原文有就抄回 payload（「抄回即防漏」，
  * 不存在「抄漏了还能继续写」的路径）；mappings 整表带回；缺 alias / target
- * 的坏映射、名单里 id 不在当前清单（快照过期）、待禁条数超出上限，都抛错
- * 拒绝写 —— 宁可不写不写错。
- *
- * @param {object} provider     GET /api/custom-providers 读到的**当前**整条记录（现读，不用缓存）
- * @param {Array}  disableIds   本轮要禁用的模型 id（精确匹配，忽略大小写）
- * @param {object} [options]
- * @param {number} [options.max] 本轮最多禁用几条（超出抛错，由调用方分批）
- * @returns {{ providerId: string, models: Array, mappings: Array, disabled: string[] }}
- *          disabled = 实际翻成 false 的 id（回读核对用）
+ * 的坏映射、要改的 id 不在当前清单（快照过期），都抛错拒绝写 —— 宁可不写不写错。
  */
-export function customModelPrunePayload(provider, disableIds = [], { max = 50 } = {}) {
+function customModelsPayload(provider, { disableIds = [], reasoningById = new Map() } = {}) {
     const providerId = String(provider?.id ?? '');
     if (!providerId) {
         throw new Error('自定义渠道记录缺少 id，拒绝回写');
@@ -481,8 +473,9 @@ export function customModelPrunePayload(provider, disableIds = [], { max = 50 } 
     const rawModels = Array.isArray(provider?.models) ? provider.models : [];
     const rawMappings = Array.isArray(provider?.mappings) ? provider.mappings : [];
     const disableSet = new Set((disableIds ?? []).map(id => String(id ?? '').trim().toLowerCase()).filter(Boolean));
-    const limit = Math.max(0, Math.floor(Number(max) || 0));
+    const reasoningMap = new Map(reasoningById ?? []);
     const disabled = [];
+    const reasoningUpdated = [];
     const models = [];
     for (const raw of rawModels) {
         const id = String(raw?.id ?? '').trim();
@@ -492,16 +485,23 @@ export function customModelPrunePayload(provider, disableIds = [], { max = 50 } 
         }
         const key = id.toLowerCase();
         const hit = disableSet.has(key);
-        const enabled = hit ? false : raw?.enabled !== false;
         if (hit) {
             disabled.push(id);
             disableSet.delete(key);
         }
+        const hasReasoning = reasoningMap.has(key);
+        // reasoning 是必填字段（网关拿空串占位）：没改就原样带回
+        const reasoning = hasReasoning
+            ? String(reasoningMap.get(key) ?? '')
+            : (typeof raw?.reasoning === 'string' ? raw.reasoning : '');
+        if (hasReasoning) {
+            reasoningUpdated.push({ id, reasoning });
+            reasoningMap.delete(key);
+        }
         const entry = {
             id,
-            enabled,
-            // reasoning 是必填字段（网关拿空串占位），原样带回
-            reasoning: typeof raw?.reasoning === 'string' ? raw.reasoning : ''
+            enabled: hit ? false : raw?.enabled !== false,
+            reasoning
         };
         // protocol / capabilities 是可选键：原文有就抄回（防空漏的关键路径）。
         // 漏了会被整体替换清掉：protocol 打回 chat_completions、用户覆盖清空。
@@ -517,14 +517,12 @@ export function customModelPrunePayload(provider, disableIds = [], { max = 50 } 
         }
         models.push(entry);
     }
-    // 名单里有、清单里没有的 id：说明拿的是过期快照，拒绝写
-    if (disableSet.size > 0) {
-        throw new Error(`要禁用的模型不在当前清单里（快照过期？）：${[...disableSet].join('、')}`);
+    // 要改的 id 在清单里找不到：说明拿的是过期快照，拒绝写
+    const missing = [...disableSet, ...reasoningMap.keys()];
+    if (missing.length > 0) {
+        throw new Error(`要改的模型不在当前清单里（快照过期？）：${missing.join('、')}`);
     }
-    if (limit > 0 && disabled.length > limit) {
-        throw new Error(`本轮待禁 ${disabled.length} 条超出上限 ${limit}，应由调用方分批`);
-    }
-    // 防漏校验②：mappings 必须整表带回（结构同网关映射表，落库只认四个键）
+    // mappings 必须整表带回（结构同网关映射表，落库只认四个键）
     const mappings = rawMappings.map(raw => {
         const alias = String(raw?.alias ?? '').trim();
         const target = String(raw?.target ?? '').trim();
@@ -538,5 +536,108 @@ export function customModelPrunePayload(provider, disableIds = [], { max = 50 } 
             reasoning: typeof raw?.reasoning === 'string' ? raw.reasoning : ''
         };
     });
-    return { providerId, models, mappings, disabled };
+    return { providerId, models, mappings, disabled, reasoningUpdated };
+}
+
+/**
+ * 构造自定义渠道「禁用一批模型」的整表回写体。
+ *
+ * @param {object} provider     GET /api/custom-providers 读到的**当前**整条记录（现读，不用缓存）
+ * @param {Array}  disableIds   本轮要禁用的模型 id（精确匹配，忽略大小写）
+ * @param {object} [options]
+ * @param {number} [options.max] 本轮最多禁用几条（超出抛错，由调用方分批）
+ * @returns {{ providerId: string, models: Array, mappings: Array, disabled: string[] }}
+ *          disabled = 实际翻成 false 的 id（回读核对用）
+ */
+export function customModelPrunePayload(provider, disableIds = [], { max = 50 } = {}) {
+    const payload = customModelsPayload(provider, { disableIds });
+    const limit = Math.max(0, Math.floor(Number(max) || 0));
+    if (limit > 0 && payload.disabled.length > limit) {
+        throw new Error(`本轮待禁 ${payload.disabled.length} 条超出上限 ${limit}，应由调用方分批`);
+    }
+    return payload;
+}
+
+/**
+ * 挑出自定义渠道里「该设最高思考等级」的模型。
+ *
+ * 自定义渠道的模型行本身就是默认绑定（网关 UI：开关 = models[].enabled、
+ * 等级 = models[].reasoning），所以设置粒度是「模型」，不是「映射」。
+ *
+ * 口径与内置渠道的 pickReasoningUpdates 一致：
+ *   - 只处理启用中的模型；
+ *   - 等级从**全局等级表**按名次取最高（模型自己数组顺序不可靠）；
+ *   - 模型没登记档位 / 登记档位都不在全局表 → 不设置；
+ *   - 已经是最高档 → 不重复写。
+ *
+ * @param {object} input
+ * @param {Array}  input.providers 自定义渠道记录（GET /api/custom-providers 的 data.providers）
+ * @param {Array}  input.levels    全局推理等级表（modelManage().reasoningLevels，低 → 高）
+ * @returns {Array<{provider: string, id: string, reasoning: string}>}
+ */
+export function customModelReasoningUpdates({ providers = [], levels = [] } = {}) {
+    const rankOf = new Map();
+    (levels ?? []).forEach((level, index) => {
+        if (typeof level === 'string' && level) {
+            rankOf.set(level, index);
+        }
+    });
+    const updates = [];
+    for (const provider of providers ?? []) {
+        const providerId = String(provider?.id ?? '');
+        if (!providerId) {
+            continue;
+        }
+        for (const model of Array.isArray(provider?.models) ? provider.models : []) {
+            if (model?.enabled === false) {
+                continue;
+            }
+            const id = String(model?.id ?? '').trim();
+            if (!id) {
+                continue;
+            }
+            const candidates = Array.isArray(model.reasoningLevels) ? model.reasoningLevels.filter(Boolean) : [];
+            let maxLevel = null;
+            let maxRank = -1;
+            for (const level of candidates) {
+                const rank = rankOf.get(level);
+                if (rank === undefined || rank < 0) {
+                    continue;
+                }
+                if (rank > maxRank) {
+                    maxRank = rank;
+                    maxLevel = level;
+                }
+            }
+            if (maxLevel === null) {
+                continue;
+            }
+            if (String(model.reasoning ?? '') === maxLevel) {
+                continue;
+            }
+            updates.push({ provider: providerId, id, reasoning: maxLevel });
+        }
+    }
+    return updates;
+}
+
+/**
+ * 构造自定义渠道「给一批模型设思考等级」的整表回写体。
+ *
+ * @param {object} provider   GET /api/custom-providers 读到的**当前**整条记录（现读）
+ * @param {Array}  updates    [{ id, reasoning }]（customModelReasoningUpdates 的输出）
+ * @returns {{ providerId: string, models: Array, mappings: Array,
+ *            reasoningUpdated: Array<{id: string, reasoning: string}> }}
+ */
+export function customModelReasoningPayload(provider, updates = []) {
+    const reasoningById = new Map();
+    for (const item of updates ?? []) {
+        const id = String(item?.id ?? '').trim();
+        const reasoning = String(item?.reasoning ?? '').trim();
+        if (!id || !reasoning) {
+            continue;
+        }
+        reasoningById.set(id.toLowerCase(), reasoning);
+    }
+    return customModelsPayload(provider, { reasoningById });
 }

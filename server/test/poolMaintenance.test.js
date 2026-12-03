@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
     customModelEntriesOf,
     customModelPrunePayload,
+    customModelReasoningPayload,
+    customModelReasoningUpdates,
     hasFullSpecs,
     isAccountPersistent,
     isTooExpensive,
@@ -343,4 +345,52 @@ test('自定义渠道回写体：超出每轮上限 → 抛错由调用方分批
 
 test('自定义渠道回写体：缺提供商 id → 抛错拒绝写', () => {
     assert.throws(() => customModelPrunePayload(customProviderOf('', [customModelOf('m1')]), ['m1']), /缺少 id/);
+});
+
+/* ═══ 自定义渠道的映射等级（纯函数）═══ */
+
+const GLOBAL_LEVELS = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+test('自定义渠道等级：按全局表名次取最高档，模型数组顺序不可靠', () => {
+    const providers = [
+        customProviderOf('custom-x', [
+            // 数组最后一档是 off，真正的最高档是 max
+            customModelOf('m-odd-order', { reasoningLevels: ['high', 'low', 'max', 'off'] }),
+            customModelOf('m-xhigh', { reasoningLevels: ['none', 'low', 'medium', 'high', 'xhigh'] }),
+            // 表外自定义值不参与，取表内最高的 high
+            customModelOf('m-outside', { reasoningLevels: ['high', 'ultra'] }),
+            // 没登记等级 → 不设置
+            customModelOf('m-none', { reasoningLevels: [] }),
+            // 已停用 → 不处理
+            customModelOf('m-off', { enabled: false, reasoningLevels: ['low', 'max'] }),
+            // 已经是最高档 → 不重复写
+            customModelOf('m-done', { reasoningLevels: ['low', 'max'], reasoning: 'max' })
+        ])
+    ];
+    const updates = customModelReasoningUpdates({ providers, levels: GLOBAL_LEVELS });
+    assert.deepEqual(updates, [
+        { provider: 'custom-x', id: 'm-odd-order', reasoning: 'max' },
+        { provider: 'custom-x', id: 'm-xhigh', reasoning: 'xhigh' },
+        { provider: 'custom-x', id: 'm-outside', reasoning: 'high' }
+    ]);
+});
+
+test('自定义渠道等级：写回体只改 reasoning，开关 / protocol / capabilities / mappings 原样带回', () => {
+    const provider = customProviderOf('custom-x', [
+        customModelOf('m1', { protocol: 'responses', capabilities: { maxInputTokens: 128000 }, reasoningLevels: ['low', 'max'] }),
+        customModelOf('m2', { enabled: false, reasoning: 'low' })
+    ], { mappings: [{ alias: 'a', target: 'm2', enabled: true, reasoning: 'high' }] });
+    const payload = customModelReasoningPayload(provider, [{ id: 'm1', reasoning: 'max' }]);
+    assert.deepEqual(payload.models, [
+        { id: 'm1', enabled: true, reasoning: 'max', protocol: 'responses', capabilities: { maxInputTokens: 128000 } },
+        { id: 'm2', enabled: false, reasoning: 'low' }
+    ]);
+    assert.deepEqual(payload.mappings, [{ alias: 'a', target: 'm2', enabled: true, reasoning: 'high' }]);
+    assert.deepEqual(payload.reasoningUpdated, [{ id: 'm1', reasoning: 'max' }]);
+    assert.deepEqual(payload.disabled, [], '等级写回不碰开关');
+});
+
+test('自定义渠道等级：要改的 id 不在当前清单 → 抛错拒绝写', () => {
+    const provider = customProviderOf('custom-x', [customModelOf('m1', { reasoningLevels: ['low', 'max'] })]);
+    assert.throws(() => customModelReasoningPayload(provider, [{ id: 'm-gone', reasoning: 'max' }]), /不在当前清单/);
 });

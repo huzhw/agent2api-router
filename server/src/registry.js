@@ -2,7 +2,7 @@ import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
-import { customModelEntriesOf, customModelPrunePayload, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
+import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 
@@ -2375,6 +2375,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     /**
      * 模型映射推理等级（定时任务）：启用中的映射统一设成该模型登记的最高档。
      * 模型没有登记 reasoningLevels 的不设置（不写自定义值）。
+     *
+     * 自定义渠道（custom-*）单独一段：它们的模型不在 /api/models/manage 里、
+     * 映射等级接口也认不出 custom-*。自定义家「模型行」本身就是默认绑定
+     * （网关 UI：开关 = models[].enabled、等级 = models[].reasoning），所以
+     * 等级设在 models[].reasoning 上，走整表保存（同启停清理那条路）。
      */
     async function syncModelReasoning() {
         if (config.sync?.modelReasoningAuto === false) {
@@ -2399,6 +2404,53 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (changed > 0) {
             pushChange(`模型映射等级：${changed} 条设为最高档`);
             logLine('models', `模型映射等级：${changed} 条设为最高档`);
+        }
+        // ② 自定义渠道：现读记录（不拿缓存回写，防止把界面上刚改的等级盖回旧值），
+        //    复用同一张全局等级表挑最高档，一家一次整表写，写完回读核对。
+        let customProviders = [];
+        try {
+            const data = await client.customProviders();
+            customProviders = Array.isArray(data) ? data : [];
+        } catch (error) {
+            logLine('models', `自定义渠道清单读取失败，本轮跳过自定义渠道映射等级：${error.message}`);
+            return;
+        }
+        const customUpdates = customModelReasoningUpdates({ providers: customProviders, levels: view.reasoningLevels });
+        if (customUpdates.length === 0) {
+            return;
+        }
+        const byProvider = new Map();
+        for (const item of customUpdates) {
+            const list = byProvider.get(item.provider) ?? [];
+            list.push(item);
+            byProvider.set(item.provider, list);
+        }
+        for (const [providerId, list] of byProvider) {
+            const provider = customProviders.find(item => String(item?.id ?? '') === providerId);
+            if (!provider) {
+                continue;
+            }
+            try {
+                const payload = customModelReasoningPayload(provider, list);
+                if (payload.reasoningUpdated.length === 0) {
+                    continue;
+                }
+                await client.saveCustomModels(payload);
+                // 写后回读核对：等级必须落到读回的值里，否则视为本轮失败
+                const fresh = await client.customProviders();
+                const freshProvider = (Array.isArray(fresh) ? fresh : []).find(item => item?.id === providerId);
+                const reasoningOf = new Map((Array.isArray(freshProvider?.models) ? freshProvider.models : [])
+                    .map(model => [String(model?.id ?? '').toLowerCase(), String(model?.reasoning ?? '')]));
+                const unverified = payload.reasoningUpdated
+                    .filter(item => reasoningOf.get(item.id.toLowerCase()) !== item.reasoning);
+                if (unverified.length > 0) {
+                    throw new Error(`回读核对失败，等级未生效：${unverified.map(item => item.id).join('、')}`);
+                }
+                pushChange(`模型映射等级：${providerId} ${payload.reasoningUpdated.length} 条设为最高档`);
+                logLine('models', `自定义渠道 ${providerId} 映射等级：${payload.reasoningUpdated.length} 条设为最高档`);
+            } catch (error) {
+                logLine('models', `自定义渠道 ${providerId} 映射等级失败：${error.message}`);
+            }
         }
     }
 
@@ -2549,8 +2601,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 '自动维护'],
             ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
                 '启用中的映射设成各自最高推理等级',
-                'Agent2API 模型管理接口',
-                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最后一档（最高档）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。动作写「变更记录」',
+                'Agent2API 模型管理接口 + 自定义渠道接口',
+                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最高档（按全局等级表名次，不看数组顺序）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。内置渠道逐条改映射；自定义渠道（custom-*）的模型行本身就是默认绑定，等级写在 models[].reasoning，同样按全局等级表取最高档，只能整表保存（现读、写后回读核对）。动作写「变更记录」',
                 '自动维护'],
             ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
                 '禁用网关里认不出的杂模型',
