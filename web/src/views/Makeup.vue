@@ -1,14 +1,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
-import { fetchMakeupStatus, runMakeupNow, saveMakeupConfig } from '../api.js';
+import {
+    fetchMakeupStatus,
+    runMakeupNow,
+    saveMakeupConfig,
+    fetchGatewayCheckinSwitch
+} from '../api.js';
 import { fmtClock, fmtFullTime, fmtSecondsHuman } from '../format.js';
 
 /**
- * 每日补签页：网关自己的补签轮已关（会同一秒集中打上游触发风控），
- * 改由 Router 每天定时逐号补 —— 同渠道两个号之间强制隔开半小时以上（风控的关键），
+ * 每日补签页：网关自己的补签轮必须关着（会同一秒集中打上游触发风控），
+ * 补签改由 Router 每天定时逐号做 —— 同渠道两个号之间强制隔开半小时以上（风控的关键），
  * 跨渠道背靠背打没关系（各上游互相看不见对方的请求）。
- * 页面管三件事：开关与参数、今天补签进度、手动立即补签。
+ * 页面管四件事：网关补签开关（只读展示）、本服务开关与参数、今天补签进度、手动立即补签。
  * 同渠道间隔按分钟输入（存库仍是秒），所有间隔输入框旁实时换算成人话。
  */
 const REFRESH_MS = 10000;
@@ -21,6 +26,8 @@ const savedAt = ref(0);
 const status = ref(null);
 const form = ref(null);
 const revision = ref(null);
+/** 网关补签开关读数：{ ok, error, entries[] }；没读到为 null */
+const gateway = ref(null);
 let timer = null;
 
 /** 表单默认形状（接口还没回来时也不报错）；秒为存储口径，分钟输入只是界面换算。 */
@@ -75,6 +82,20 @@ async function pull() {
     } finally {
         loading.value = false;
     }
+    // 网关补签开关单独拉：它挂了不该把本服务状态一起拖成错误
+    await pullGateway(false);
+}
+
+/**
+ * 拉网关补签开关读数（只读）。force=true 跳过后端 30 秒缓存（手动刷新用）。
+ * 读失败只记在 gateway.error 上，页面显示「网关不可达」，不影响别的卡片。
+ */
+async function pullGateway(force) {
+    try {
+        gateway.value = await fetchGatewayCheckinSwitch(force);
+    } catch (e) {
+        gateway.value = { ok: false, error: e.message || String(e), entries: [] };
+    }
 }
 
 async function save() {
@@ -123,6 +144,34 @@ const today = computed(() => status.value?.today ?? null);
 const counts = computed(() => today.value?.counts ?? { total: 0, done: 0, failed: 0, waiting: 0, pending: 0 });
 const running = computed(() => status.value?.running === true);
 
+/** 网关补签轮开着的条目数（> 0 = 网关会自己补，必须关掉） */
+const gatewayOpenCount = computed(() => {
+    const entries = gateway.value?.entries ?? [];
+    return entries.filter(entry => entry.retryOpen).length;
+});
+
+/** 网关补签开关的状态标记：颜色 + 一句话。 */
+const gatewayChip = computed(() => {
+    if (!gateway.value) {
+        return { cls: 'info', text: '读取中…', title: '正在读网关签到条目' };
+    }
+    if (!gateway.value.ok) {
+        return {
+            cls: 'warn',
+            text: '网关不可达',
+            title: `读不到网关签到条目：${gateway.value.error || '网关没起或 Key 不对'}`
+        };
+    }
+    if (gatewayOpenCount.value > 0) {
+        return {
+            cls: 'danger',
+            text: `开着 ${gatewayOpenCount.value} 条`,
+            title: '网关会自己补签，同秒连打会触发风控 —— 去网关签到中心把补签时刻清空'
+        };
+    }
+    return { cls: 'ok', text: '已关', title: '网关补签轮已关，补签由本服务逐号错峰做' };
+});
+
 onMounted(() => {
     pull();
     timer = setInterval(() => pull(), REFRESH_MS);
@@ -140,7 +189,7 @@ onBeforeUnmount(() => {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    网关的批量补签已关（同秒连打会触发风控）；这里每天到点逐号补，同渠道两个号之间强制错峰
+                    补签由本服务每天到点逐号做（同渠道强制错峰）；网关自己的补签轮必须关着，下面这张卡盯着它
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 10 秒自动刷新 · 更新于 {{ fmtClock(Date.now()) }}</span>
@@ -153,6 +202,39 @@ onBeforeUnmount(() => {
 
             <div v-if="error" class="plan-notice danger">{{ error }}</div>
             <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
+
+            <!-- 网关补签开关（签到条目的 retryTime） -->
+            <section class="channel-section">
+                <div class="channel-section-head">
+                    <div class="channel-head-left">
+                        <div class="plan-pool-badge">关</div>
+                        <div>
+                            <div class="channel-name">网关补签开关</div>
+                            <div class="channel-id">网关签到条目的 retryTime；有值 = 网关会自己补签，同秒连打触发风控</div>
+                        </div>
+                    </div>
+                    <div class="channel-counts">
+                        <span class="chip status" :class="gatewayChip.cls" :title="gatewayChip.title">
+                            <i class="chip-dot"></i>{{ gatewayChip.text }}
+                        </span>
+                    </div>
+                </div>
+                <div v-if="gateway?.ok" class="muted-text makeup-empty">
+                    <template v-if="gateway.entries.length === 0">网关没有签到条目</template>
+                    <template v-else>
+                        共 {{ gateway.entries.length }} 条：
+                        <span v-for="(entry, index) in gateway.entries" :key="entry.id">
+                            <template v-if="index > 0"> · </template>
+                            {{ entry.displayLabel || entry.time }}（主轮 {{ entry.time }}–{{ entry.timeEnd }}，{{ entry.providerCount }} 家）补签
+                            {{ entry.retryOpen ? entry.retryTime : '已关' }}
+                        </span>
+                    </template>
+                    <template v-if="gatewayOpenCount > 0">
+                        —— 开着就要去网关签到中心把「补签时刻」清空，Router 不代改
+                    </template>
+                </div>
+                <div v-else-if="gateway?.error" class="muted-text makeup-empty">读不到网关：{{ gateway.error }}</div>
+            </section>
 
             <!-- 参数卡片 -->
             <section class="channel-section">

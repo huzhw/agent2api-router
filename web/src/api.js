@@ -323,6 +323,20 @@ export async function saveMakeupConfig(checkinMakeup, revision) {
 }
 
 /**
+ * 网关补签开关读数（只读）：签到条目的 retryTime，有值 = 网关补签轮开着。
+ * 后端 30 秒缓存，手动刷新传 true 跳缓存。
+ *
+ * @param {boolean} force 是否跳过后端缓存
+ */
+export async function fetchGatewayCheckinSwitch(force = false) {
+    let url = '/api/router/makeup/gateway';
+    if (force) {
+        url += '?force=1';
+    }
+    return requestJson(url);
+}
+
+/**
  * 更新日志（迭代版本）：版本清单 + 当前版本号。
  * 后端库不可用时回 503，页面提示数据库不可用。
  */
