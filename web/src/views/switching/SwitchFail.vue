@@ -110,7 +110,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>400 / 404（未命中渠道规则）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中 loomy / tabbit 渠道规则的 4xx 按上表处理</td>
+                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit）的 4xx 按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-chan">
                             <td>route_empty 且能力未声明</td>
@@ -191,7 +191,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>

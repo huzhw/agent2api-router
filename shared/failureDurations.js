@@ -16,6 +16,8 @@ export const FIXED_FAILURE_SEC = {
     lobsteraiAccountFreeze: 4 * 3600,
     /** LobsterAI 风控码 40302：整条渠道退避 2 小时 */
     lobsteraiChannelFreeze: 2 * 3600,
+    /** LobsterAI 额度码 40301：该号冷却 30 分钟（签到 / 每日奖励补回积分前别再选它，渠道不退避） */
+    lobsteraiCreditLock: 1800,
     /** Loomy 上游 4xx：该号锁 4 小时 */
     loomyAccountLock: 4 * 3600,
     /** Loomy 上游 4xx：整条渠道退避 2 小时 */

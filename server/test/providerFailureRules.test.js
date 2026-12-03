@@ -24,9 +24,9 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：四条渠道规则齐全且 id 不重复', () => {
+test('规则表：五条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider);
-    assert.deepEqual(providers.sort(), ['lobsterai', 'loomy', 'tabbit', 'trae']);
+    assert.deepEqual(providers.sort(), ['lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -71,6 +71,30 @@ test('LobsterAI 40302：迁到规则表后行为不变（含 403 状态也优先
         assert.equal(decision.channelBackoffSec, 7200);
         assert.equal(decision.retryable, true);
     }
+});
+
+test('LobsterAI 40301 额度码：只冷却该号 30 分钟，不退避渠道，本单换渠道重试', () => {
+    const body = bodyOf({ code: 'lobsterai_upstream', message: 'LobsterAI 未接受本次请求，请检查模型和请求参数', upstream_code: 40301 });
+    const decision = classifyFailure({ status: 400, bodyText: body, routing, provider: 'lobsterai' });
+    assert.equal(decision.kind, 'quota');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 1800);
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.match(decision.reason, /40301/);
+
+    // 40301 与 40302 只差一位：规则按数组顺序先命中 40301 条，40302 仍走风控
+    const risk = classifyFailure({ status: 400, bodyText: bodyOf({ code: 'lobsterai_upstream', message: 'x', upstream_code: 40302 }), routing, provider: 'lobsterai' });
+    assert.equal(risk.kind, 'channelFreeze');
+
+    // 别的渠道带同码不触发（渠道门槛）
+    const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'badRequest');
+
+    // 同渠道其它 400（无 40301 码）仍按客户端错误透传
+    const plain = classifyFailure({ status: 400, bodyText: bodyOf({ code: 'lobsterai_upstream', message: 'bad param' }), routing, provider: 'lobsterai' });
+    assert.equal(plain.kind, 'badRequest');
+    assert.equal(plain.retryable, false);
 });
 
 test('tabbit 工具预算：换渠道 + 大请求记上下文上限', () => {

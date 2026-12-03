@@ -20,6 +20,13 @@ import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 /** LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒） */
 export const LOBSTERAI_RISK_CODE = 40302;
 
+/**
+ * LobsterAI 额度码：40301（HTTP 400 + upstream_code，账号对该模型无权益 / 积分耗尽）。
+ * 实测口径：跑爆积分后撞它，签到补分后同号即恢复（2026-12-01 / 12-03 两次），是额度不是风控；
+ * 语义参考社区实现 BargainProxy（hard_credit）。注意 40301 与风控码 40302 只差一位，别写混。
+ */
+export const LOBSTERAI_CREDIT_CODE = 40301;
+
 /** Loomy 上游 4xx：插件错误策略把 400 / 413 / 422 判为「请求参数不兼容」，要求换 provider */
 export const LOOMY_BAD_STATUSES = [400, 413, 422];
 
@@ -37,11 +44,32 @@ function asHours(seconds) {
 }
 
 /**
+ * 秒数转「N 分钟」：短时长的规则原因文案用。
+ */
+function asMinutes(seconds) {
+    return `${Math.round(Number(seconds) / 60)} 分钟`;
+}
+
+/**
  * 规则表：新增渠道怪癖往这里加一条，不再改 failurePolicy 的 if / else。
  * decision 字段与 failurePolicy.decision() 同构；learnContextCap=true 表示
  * 大请求失败时顺手记一条该条目的上下文上限（由 failurePolicy 统一计算）。
  */
 export const PROVIDER_FAILURE_RULES = [
+    {
+        id: 'lobsterai-credit-40301',
+        provider: 'lobsterai',
+        label: 'LobsterAI 额度码 40301',
+        match: { upstreamCodes: [LOBSTERAI_CREDIT_CODE] },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 只冷却该号：积分耗尽是号的问题，同渠道其它号余额正常，渠道退避会错杀
+            accountCooldownSec: FIXED_FAILURE_SEC.lobsteraiCreditLock,
+            channelBackoffSec: null,
+            reason: `LobsterAI 额度码 40301（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.lobsteraiCreditLock)}，本单换渠道重试）`
+        }
+    },
     {
         id: 'lobsterai-risk-40302',
         provider: 'lobsterai',

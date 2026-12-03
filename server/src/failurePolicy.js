@@ -28,7 +28,7 @@
  * - badRequest / notFound：客户端问题，不重试、不冷却、原样回给客户端；
  * - serverError / network / timeout：可重试，退避该渠道。
  *
- * 渠道专属规则（LobsterAI 40302、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）
+ * 渠道专属规则（LobsterAI 40301 额度 / 40302 风控、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）
  * 统一放在 providerFailureRules.js，先于通用分类匹配。
  */
 
@@ -405,7 +405,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({ kind: 'clientGone', retryable: false });
     }
 
-    // 渠道专属规则：先于通用分类匹配（LobsterAI 40302、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）。
+    // 渠道专属规则：先于通用分类匹配（LobsterAI 40301 额度 / 40302 风控、loomy 上游 4xx、tabbit 工具预算、trae 传输失败）。
     // 命中即返回，后续通用分支不再参与；规则表见 providerFailureRules.js。
     const providerRule = matchProviderRule({ provider, status, code, message, upstreamCode });
     if (providerRule) {

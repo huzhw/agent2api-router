@@ -23,6 +23,7 @@ import {
 } from './failurePolicy.js';
 import {
     LOBSTERAI_RISK_CODE,
+    LOBSTERAI_CREDIT_CODE,
     LOOMY_BAD_STATUSES,
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES
@@ -187,6 +188,16 @@ function buildPenaltyRules(routing) {
                 + `，同时冷却当前号 ${asDuration(slowAccountCooldownSec)}`,
             params: ['channelBackoffSec', 'slowFirstByteSec', 'slowChannelBackoffSec', 'slowAccountCooldownSec'],
             source: 'failurePolicy.js · serverError / network / timeout'
+        },
+        {
+            key: 'lobsterCredit',
+            label: 'LobsterAI 40301 额度冷却',
+            trigger: `LobsterAI 上游返回 ${LOBSTERAI_CREDIT_CODE}（账号无该模型权益 / 积分耗尽）`,
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道（同渠道其它号余额正常）',
+            current: `${asDuration(FIXED_FAILURE_SEC.lobsteraiCreditLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · lobsterai-credit-40301'
         },
         {
             key: 'lobsterRisk',

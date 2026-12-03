@@ -60,6 +60,12 @@ function goFailure() {
                     </thead>
                     <tbody>
                         <tr class="row-acct">
+                            <td>LobsterAI 额度码 40301（错误体 upstream_code）</td>
+                            <td>该号</td>
+                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiCreditLock * 1000) }}（固定值）</td>
+                            <td>账号对该模型无权益 / 积分耗尽（跑爆积分后撞它，签到补分后同号即恢复）；只歇该号、不退避渠道，本单换渠道重试；失败换号锁 {{ fmtDuration(eff.failLock * 1000) }} 秒内同渠道不换号，到期后自动改用同渠道其它号</td>
+                        </tr>
+                        <tr class="row-acct">
                             <td>LobsterAI 风控码 40302（错误体 upstream_code）</td>
                             <td>该号 + 整渠道</td>
                             <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }}</td>
