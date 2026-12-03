@@ -313,6 +313,21 @@ export function createIterLog({ routingStore, logLine = () => {} }) {
             const version = nextVersionFrom(versionRows.map(row => row.version));
             const items = fresh.map(entry => entry.subject).filter(Boolean).join('\n');
             const note = `自动收录 ${fresh.length} 提交（${head.slice(0, 7)}）`;
+            // 幂等兜底：库里已经有这个 head 的收录记录（上次 INSERT 成功但基线文件没写成），
+            // 说明这批提交已经叠过版本 —— 只补写基线，不再插第二条。
+            // 基线文件与 MySQL 不在一个事务里，靠 source_commit 唯一性来防重更可靠。
+            const [existing] = await pool.query(
+                'SELECT version FROM router_iter_log WHERE source_commit = ? LIMIT 1',
+                [head]
+            );
+            if (existing.length > 0) {
+                writeSyncHead(head);
+                latestVersion = await readLatestVersion();
+                lastAt = Date.now();
+                lastOk = true;
+                lastResult = `这批提交已收录过（${existing[0].version}），只补基线`;
+                return { ok: true, added: 0, version: existing[0].version, reason: 'already-recorded' };
+            }
             await pool.query(
                 `INSERT INTO router_iter_log (version, release_date, items, note, source_commit)
                  VALUES (?, ?, ?, ?, ?)`,

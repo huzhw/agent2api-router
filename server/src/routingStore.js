@@ -604,7 +604,13 @@ export function createRoutingStore(config) {
             updatedAt = new Date().toLocaleString('sv-SE').replace('T', ' ');
             return { routing, revision, updatedAt };
         } catch (error) {
-            await conn.rollback();
+            // rollback 自己也可能失败（连接已断）：吞掉它，别覆盖真正的原始错误，
+            // 否则页面看到「回滚失败」而不知道「为什么写不进去」。
+            try {
+                await conn.rollback();
+            } catch {
+                // 连接已坏，回滚失败可忽略：事务随连接释放一起丢弃
+            }
             if (error.code === 'REVISION_CONFLICT' || error.code === 'VALIDATION') {
                 throw error;
             }
