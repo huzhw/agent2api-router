@@ -155,6 +155,14 @@ export function createGatewayClient(config) {
             };
         },
         /**
+         * 保存定时签到条目（POST /api/checkin-schedules）。
+         * 网关 upsert 不是局部补丁：time / providers 必填，其他字段要给全，
+         * 调用方必须先读整条再改，禁止只传 enabled / retryTime。
+         */
+        async saveCheckinSchedule(payload) {
+            return postJson('/api/checkin-schedules', payload);
+        },
+        /**
          * 单账号签到（POST /api/accounts/checkin {id}）。
          * 一次只签一个号，补签逐号错峰走这条，绝不走批量路径（批量会让同渠道连打）。
          */

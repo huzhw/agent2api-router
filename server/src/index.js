@@ -117,7 +117,7 @@ const checkinMakeup = createCheckinMakeup({
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
 const aihotLeaderboard = createAihotLeaderboard({ logLine });
-// 网关补签开关：只读网关签到条目的 retryTime（补签轮开在网关侧会同秒连打触发风控）
+// 网关签到自动守卫：Router 全包签到，自动停掉网关主轮与补签轮，并每 5 分钟巡检
 const gatewayCheckinSwitch = createGatewayCheckinSwitch({ config, logLine });
 // 更新日志（迭代版本）：每天 12:00 把 git 新提交叠成一条版本记录；页面可手动收录
 const iterLog = createIterLog({ routingStore, logLine });
@@ -133,6 +133,8 @@ const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
 metrics.start();
 registry.start();
+// 先自动停掉网关自动签到，再启动 Router 自己的签到轮
+gatewayCheckinSwitch.start();
 checkinMakeup.start();
 aihotLeaderboard.start();
 // 更新日志：先建表 / 补起始记录，再开定时；库不可用也不阻塞启动，后续收录会自愈

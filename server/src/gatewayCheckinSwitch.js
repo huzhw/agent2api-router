@@ -2,43 +2,65 @@ import { readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 
 /**
- * 网关补签开关（签到条目的 retryTime）**只读**展示。
+ * 网关签到自动守卫。
  *
- * ── 为什么要看它 ──────────────────────────────────────────────
- * 网关的「定时补签」是一次性批处理：当天所有未签账号在同一个 tick 里逐个打完，
- * 同渠道多个号落在同一秒（2026-12-01 16:20:07 实测，Trae 直接回「本日签到已暂停
- * 自动重试」）。所以补签轮必须关着，由本服务的 checkinMakeup 逐号错峰补。
+ * 网关的定时主轮 / 补签轮会自己签：主轮对滚动窗口账号（LobsterAI）同秒连打，
+ * 补签轮更是把当天未签账号一批同秒打完，容易触发上游风控。签到改由 Router
+ * 全天错峰执行后，这里负责自动停掉网关的两类自动任务：
  *
- * 开关就是签到条目的 `retryTime`：空串 = 关（网关 core/auto_checkin/times.rs 的
- * `retry_time.is_empty()` 判定），有值 = 网关会在那个时刻自己补。
+ * - 主轮：条目 `enabled = false`；
+ * - 补签轮：条目 `retryTime = ''`。
  *
- * ── 只读，不改 ────────────────────────────────────────────────
- * 网关签到中心页面能改这个字段，改了 Router 收不到通知。这里只把当前值读出来
- * 显示给人看，发现开着就由人去网关关 —— Router 不代写签到条目。
- *
- * 红线：不写 agent2api.db、不写网关配置、不调网关的写接口。
+ * 安全边界：只读网关签到条目，只改上述两个字段；每次先读整条 → 构造完整 payload
+ * → POST 回写 → 再读核对。绝不写 agent2api.db，绝不改 time / timeEnd / providers 等字段。
  */
 
-/** 状态缓存时长：页面 10 秒轮询一次，没必要每次都打网关 */
+/** 页面状态缓存：30 秒内不重复读网关 */
 const CACHE_TTL_MS = 30 * 1000;
+/** 自动守卫周期：5 分钟检查一次，发现被重新打开就自动停掉 */
+const ENFORCE_INTERVAL_MS = 5 * 60 * 1000;
 
-/**
- * 补签轮开着吗：只看 retryTime 有没有值。
- *
- * @param {object} entry 网关返回的一条签到条目
- * @returns {boolean}
- */
+/** 补签轮开着吗：retryTime 有值就算开。 */
 export function retryRoundOpen(entry) {
     const retryTime = String(entry?.retryTime ?? '').trim();
     return retryTime !== '';
 }
 
+/** 条目是否需要停用（主轮还开着，或补签轮还有值）。 */
+export function needsDisable(entry) {
+    return entry?.enabled === true || retryRoundOpen(entry);
+}
+
 /**
- * 把网关返回的条目折成页面要的摘要（只给数量，不带 providers 明细）。
+ * 构造停用 payload：保留条目所有业务字段，只翻 enabled / retryTime 两个开关。
+ * 网关 upsert 不是局部补丁，time / providers 必填，所以必须整条回写。
  *
- * @param {object} entry
- * @returns {object}
+ * @param {object} entry GET /api/checkin-schedules 返回的原始条目
+ * @returns {object} 可直接 POST 的完整条目
  */
+export function disabledSchedulePayload(entry) {
+    const time = String(entry?.time ?? '').trim();
+    const providers = Array.isArray(entry?.providers) ? [...entry.providers] : [];
+    if (!time || providers.length === 0) {
+        throw new Error(`签到条目 ${entry?.id ?? '(未知)'} 缺少 time / providers，拒绝回写`);
+    }
+    return {
+        id: String(entry.id ?? ''),
+        label: String(entry.label ?? ''),
+        enabled: false,
+        time,
+        timeEnd: String(entry.timeEnd ?? ''),
+        providers,
+        providerTimes: entry.providerTimes && typeof entry.providerTimes === 'object'
+            ? { ...entry.providerTimes }
+            : {},
+        retryTime: '',
+        retryGapMinutes: Number.isFinite(Number(entry.retryGapMinutes)) ? Number(entry.retryGapMinutes) : 10,
+        retryLimit: Number.isFinite(Number(entry.retryLimit)) ? Number(entry.retryLimit) : 3
+    };
+}
+
+/** 把原始条目折成页面摘要。 */
 function entrySummary(entry) {
     return {
         id: String(entry?.id ?? ''),
@@ -54,24 +76,36 @@ function entrySummary(entry) {
 }
 
 /**
- * 创建网关补签开关读数器（只读）。
+ * 创建网关签到自动守卫。
  *
  * @param {object} options
  * @param {object} options.config     运行时配置（网关地址、凭据文件、同步超时）
- * @param {Function} [options.logLine] 日志函数 (scope, message)
- * @param {object} [options.client]   可注入的网关客户端（测试用）
+ * @param {Function} [options.logLine] 日志函数
+ * @param {object} [options.client]    可注入网关客户端（测试用）
  */
 export function createGatewayCheckinSwitch({ config, logLine = () => {}, client = null }) {
     const gateway = client ?? createGatewayClient(config);
 
-    /** 最近一次读数 */
-    let state = { ok: false, at: 0, error: '', masterEnabled: false, defaultRetryTime: '', entries: [] };
+    let state = {
+        ok: false,
+        at: 0,
+        error: '',
+        masterEnabled: false,
+        defaultRetryTime: '',
+        entries: [],
+        autoStop: {
+            enabled: true,
+            lastRunAt: 0,
+            lastError: '',
+            changed: 0,
+            verified: false
+        }
+    };
     let pending = null;
+    let enforcePending = null;
+    let timer = null;
 
-    /**
-     * 每次请求现读 Key（不落地）。
-     * 注入了自己的客户端（测试）时 config 里可能没有 gateway 段，此时跳过。
-     */
+    /** 每次请求现读 Key（不落地）；注入假客户端时跳过。 */
     function applyKey() {
         if (!config?.gateway?.apiKeyEnv) {
             return;
@@ -79,22 +113,88 @@ export function createGatewayCheckinSwitch({ config, logLine = () => {}, client 
         gateway.setKey(readGatewayKey(config));
     }
 
-    /** 打一次网关，取最新读数。 */
-    async function read() {
+    /** 读原始条目（不走缓存，守卫写后核对要用）。 */
+    async function readRaw() {
         applyKey();
-        const data = await gateway.checkinSchedules();
+        return gateway.checkinSchedules();
+    }
+
+    /** 读状态并折成页面摘要。 */
+    async function read() {
+        const data = await readRaw();
         return {
             masterEnabled: data.enabled === true,
             defaultRetryTime: data.defaultRetryTime,
-            entries: data.schedules.map(entrySummary)
+            entries: (Array.isArray(data.schedules) ? data.schedules : []).map(entrySummary)
         };
     }
 
     /**
-     * 读状态（带 30 秒缓存与并发合并）；网关不通时保留上次读数并带 error。
-     *
-     * @param {boolean} force 是否跳过缓存
+     * 自动停用一轮：读整条 → 只改 enabled / retryTime → 回写 → 再读核对。
+     * 幂等：已经停用的条目不写；网关不可达 / 写失败只记状态，不抛给服务。
      */
+    async function enforce() {
+        if (enforcePending) {
+            return enforcePending;
+        }
+        enforcePending = (async () => {
+            let changed = 0;
+            try {
+                const before = await readRaw();
+                const entries = Array.isArray(before.schedules) ? before.schedules : [];
+                for (const entry of entries) {
+                    if (!needsDisable(entry)) {
+                        continue;
+                    }
+                    const payload = disabledSchedulePayload(entry);
+                    await gateway.saveCheckinSchedule(payload);
+                    changed += 1;
+                    logLine('makeup', `已停用网关签到条目 ${entry.id ?? '(未知)'}（主轮关 / 补签关）`);
+                }
+                // 写后回读核对：任何一条没停掉都视为失败，下个周期再试
+                const after = await readRaw();
+                const verified = (Array.isArray(after.schedules) ? after.schedules : [])
+                    .every(entry => entry.enabled === false && !retryRoundOpen(entry));
+                if (!verified) {
+                    throw new Error('回读核对失败：网关仍有签到条目未停用');
+                }
+                const fresh = await read();
+                state = {
+                    ...state,
+                    ok: true,
+                    at: Date.now(),
+                    error: '',
+                    ...fresh,
+                    autoStop: {
+                        enabled: true,
+                        lastRunAt: Date.now(),
+                        lastError: '',
+                        changed,
+                        verified: true
+                    }
+                };
+            } catch (error) {
+                const message = String(error?.message ?? error);
+                state = {
+                    ...state,
+                    autoStop: {
+                        enabled: true,
+                        lastRunAt: Date.now(),
+                        lastError: message,
+                        changed,
+                        verified: false
+                    }
+                };
+                logLine('makeup', `自动停用网关签到失败：${message}`);
+            }
+            return state.autoStop;
+        })().finally(() => {
+            enforcePending = null;
+        });
+        return enforcePending;
+    }
+
+    /** 读状态（30 秒缓存 + 并发合并）；网关不通时保留上次读数并带 error。 */
     async function status(force = false) {
         if (!force && state.at > 0 && Date.now() - state.at < CACHE_TTL_MS) {
             return { ...state };
@@ -106,13 +206,32 @@ export function createGatewayCheckinSwitch({ config, logLine = () => {}, client 
         }
         try {
             const fresh = await pending;
-            state = { ok: true, at: Date.now(), error: '', ...fresh };
+            state = { ...state, ok: true, at: Date.now(), error: '', ...fresh };
         } catch (error) {
             state = { ...state, ok: false, error: String(error?.message ?? error) };
-            logLine('makeup', `读取网关补签开关失败：${state.error}`);
+            logLine('makeup', `读取网关签到条目失败：${state.error}`);
         }
         return { ...state };
     }
 
-    return { status };
+    /** 启动：立即停一次，之后每 5 分钟巡检。 */
+    function start() {
+        if (timer) {
+            return;
+        }
+        void enforce();
+        timer = setInterval(() => {
+            void enforce();
+        }, ENFORCE_INTERVAL_MS);
+        timer.unref();
+    }
+
+    function stop() {
+        if (timer) {
+            clearInterval(timer);
+            timer = null;
+        }
+    }
+
+    return { status, enforce, start, stop };
 }
