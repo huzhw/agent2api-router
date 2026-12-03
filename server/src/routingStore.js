@@ -182,15 +182,11 @@ export function normalizeCheckinMakeup(input) {
         ? Math.min(120, Math.max(1, Math.round(rawRetryGap)))
         : MAKEUP_DEFAULTS.retryGapMin;
 
-    // 早间预热轮：开关 + 起点（HH:MM）+ 提前量（分钟）。截止时刻现算，不在这里存。
+    // 签到主轮（沿用 boot 键）：开关 + 起点（HH:MM）。复检时刻现算，不在这里存。
     const bootSource = source.boot && typeof source.boot === 'object' && !Array.isArray(source.boot)
         ? source.boot
         : {};
     const bootStartText = String(bootSource.startTime ?? '').trim();
-    const rawLead = Number(bootSource.leadMinutes);
-    const bootLeadMinutes = Number.isFinite(rawLead)
-        ? Math.min(180, Math.max(5, Math.round(rawLead)))
-        : MAKEUP_DEFAULTS.boot.leadMinutes;
 
     return {
         enabled,
@@ -202,8 +198,7 @@ export function normalizeCheckinMakeup(input) {
         retryGapMin,
         boot: {
             enabled: typeof bootSource.enabled === 'boolean' ? bootSource.enabled : MAKEUP_DEFAULTS.boot.enabled,
-            startTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(bootStartText) ? bootStartText : MAKEUP_DEFAULTS.boot.startTime,
-            leadMinutes: bootLeadMinutes
+            startTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(bootStartText) ? bootStartText : MAKEUP_DEFAULTS.boot.startTime
         }
     };
 }

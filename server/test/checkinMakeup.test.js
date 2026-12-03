@@ -8,7 +8,6 @@ import {
     latestMainRoundEnd,
     makeupStartTime,
     earliestMainRoundStart,
-    bootDeadlineTime,
     START_OFFSET_MIN
 } from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
@@ -216,25 +215,12 @@ test('网关主轮开始：取启用条目里最早的 time，关掉的条目不
     assert.equal(earliestMainRoundStart([]), null);
     assert.equal(earliestMainRoundStart(null), null);
     assert.equal(earliestMainRoundStart([{ enabled: true, time: '乱写' }]), null);
+    // Router 全接管后条目停用，仍要能读到窗口参考
+    assert.equal(earliestMainRoundStart([{ enabled: false, time: '10:01' }], true), '10:01');
+    assert.equal(latestMainRoundEnd([{ enabled: false, timeEnd: '16:10' }], true), '16:10');
 });
 
-test('早间预热截止：网关主轮开始 − leadMinutes，跨零点回绕', () => {
-    // 当前网关 10:01 起 → 提前 20 分钟 = 09:41
-    assert.equal(bootDeadlineTime('10:01', 20), '09:41');
-    assert.equal(bootDeadlineTime('10:01'), '09:41');
-    assert.equal(bootDeadlineTime('08:00', 30), '07:30');
-    // 跨零点：00:10 − 20 分钟 = 23:50（前一天）
-    assert.equal(bootDeadlineTime('00:10', 20), '23:50');
-    assert.equal(bootDeadlineTime('', 20), null);
-    assert.equal(bootDeadlineTime(null), null);
-});
-
-test('早间预热截止跟随网关改窗口：网关改到 11:30 起，截止自动变 11:10', () => {
-    const entries = [{ enabled: true, time: '11:30' }];
-    assert.equal(bootDeadlineTime(earliestMainRoundStart(entries), 20), '11:10');
-});
-
-test('排计划：传 limitMs 时按它封顶（早间预热轮排到网关主轮前为止）', () => {
+test('排计划：传 limitMs 时按它封顶（调用方给更早的上限时）', () => {
     const accounts = [
         { id: 'a1', name: 'A1', provider: 'trae' },
         { id: 'a2', name: 'A2', provider: 'trae' },
@@ -258,22 +244,36 @@ test('排计划：传 limitMs 时按它封顶（早间预热轮排到网关主�
     }
 });
 
-test('配置校验：boot 块缺省 / 非法值回落默认，leadMinutes 夹进 5–180', () => {
+test('配置校验：boot 块缺省 / 非法值回落默认（主轮只有开关与起点）', () => {
     const defaults = normalizeCheckinMakeup(null);
-    assert.deepEqual(defaults.boot, { enabled: true, startTime: '08:00', leadMinutes: 20 });
+    assert.deepEqual(defaults.boot, { enabled: true, startTime: '08:00' });
 
-    // 非法起点回落默认；提前量越界夹紧
+    // 非法起点回落默认；多余旧字段（leadMinutes）被丢弃
     const bad = normalizeCheckinMakeup({ boot: { enabled: false, startTime: '25:99', leadMinutes: 999 } });
     assert.equal(bad.boot.enabled, false);
     assert.equal(bad.boot.startTime, '08:00');
-    assert.equal(bad.boot.leadMinutes, 180);
-
-    const tiny = normalizeCheckinMakeup({ boot: { leadMinutes: 0 } });
-    assert.equal(tiny.boot.leadMinutes, 5);
+    assert.equal(bad.boot.leadMinutes, undefined);
 
     // 合法值原样保留
-    const good = normalizeCheckinMakeup({ boot: { enabled: true, startTime: '07:30', leadMinutes: 30 } });
-    assert.deepEqual(good.boot, { enabled: true, startTime: '07:30', leadMinutes: 30 });
+    const good = normalizeCheckinMakeup({ boot: { enabled: true, startTime: '07:30' } });
+    assert.deepEqual(good.boot, { enabled: true, startTime: '07:30' });
+});
+
+test('排计划：账号 notBefore 生效 —— 渠道窗口没到不提前签', () => {
+    const day = '2026-12-01';
+    const start = beijingTimeMs(day, '08:00');
+    const qoderFloor = beijingTimeMs(day, '10:01');
+    const accounts = [
+        { id: 'q1', name: 'Q1', provider: 'qoder', notBefore: qoderFloor },
+        { id: 'q2', name: 'Q2', provider: 'qoder', notBefore: qoderFloor },
+        { id: 't1', name: 'T1', provider: 'trae' }
+    ];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const plan = buildMakeupPlan(accounts, settings, start, deterministicRandom(), beijingTimeMs(day, '00:00'));
+    const qoder = plan.filter(item => item.provider === 'qoder');
+    assert.equal(qoder.length, 2);
+    assert.ok(qoder[0].at >= qoderFloor, 'qoder 第一个号不能早于 10:01');
+    assert.ok(qoder[1].at >= qoder[0].at + 1800 * 1000, 'qoder 同渠道间隔仍要守住');
 });
 
 test('排计划：全部被上限剪掉时 cappedCount > 0（调用方据此不把本轮标成已完成）', () => {
@@ -286,4 +286,26 @@ test('排计划：全部被上限剪掉时 cappedCount > 0（调用方据此不�
     const plan = buildMakeupPlan(accounts, settings, start, () => 0, dayStart, null);
     assert.equal(plan.length, 0, '全被 23:30 封顶剪掉');
     assert.equal(plan.cappedCount, 20, '剪光信息要带出来，run() 据此区分「已签完」和「被剪光」');
+});
+
+test('排计划：账号 notBefore（渠道生效时刻 / 滚动窗口 until）不早于该时刻', () => {
+    const accounts = [
+        { id: 'a1', provider: 'trae' },
+        { id: 'q1', provider: 'qoder', notBefore: Date.parse('2026-12-03T02:00:00Z') }
+    ];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const start = Date.parse('2026-12-03T00:30:00Z'); // 北京 08:30
+    const dayStart = Date.parse('2026-12-02T16:00:00Z');
+    const plan = buildMakeupPlan(accounts, settings, start, () => 0, dayStart, null);
+    const qoder = plan.find(item => item.id === 'q1');
+    assert.ok(qoder, 'notBefore 没超上限的号要排进去');
+    assert.ok(qoder.at >= Date.parse('2026-12-03T02:00:00Z'), '不得早于账号生效时刻');
+});
+
+test('网关窗口参考：includeDisabled=true 时已停用条目也算（Router 全接管后仍用它的窗口）', () => {
+    const entries = [{ enabled: false, time: '10:01', timeEnd: '16:10' }];
+    assert.equal(latestMainRoundEnd(entries), null, '默认只认启用条目');
+    assert.equal(latestMainRoundEnd(entries, true), '16:10', '全接管后停用条目仍作参考');
+    assert.equal(earliestMainRoundStart(entries), null);
+    assert.equal(earliestMainRoundStart(entries, true), '10:01');
 });
