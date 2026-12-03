@@ -861,6 +861,19 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     /**
      * 与上一次同步对比，生成一句人话变化摘要。
      */
+    /**
+     * 账号名脱敏（变更记录用）：名字原样保留，只把夹带的 11 位手机号就地遮成 175****2125。
+     * 与前端 mask.js 的 maskAccountName 同一口径 —— 变更记录是服务端拼好的整句文案，
+     * 前端拿到的是纯文本，脱敏开关管不到它，只能在这里做。
+     */
+    function maskPhoneInName(value) {
+        const text = String(value ?? '');
+        if (!text || text.includes('*')) {
+            return text;
+        }
+        return text.replace(/(?<!\d)1\d{10}(?!\d)/g, phone => `${phone.slice(0, 3)}****${phone.slice(7)}`);
+    }
+
     function describeDiff(accounts) {
         const nextIds = new Set(accounts.map(account => account.id));
         const added = accounts.filter(account => !knownIds.has(account.id));
@@ -871,7 +884,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             parts.push(`首次同步：${accounts.length} 个账号 / ${providers.size} 个渠道`);
         } else {
             if (added.length > 0) {
-                const preview = added.slice(0, 3).map(account => `${account.provider}/${account.name}`).join('、');
+                // 预览带账号名，名字里可能夹手机号：这里就遮掉，别等前端（前端只拿到纯文本）
+                const preview = added.slice(0, 3).map(account => `${account.provider}/${maskPhoneInName(account.name)}`).join('、');
                 parts.push(`新增 ${added.length} 个账号（${preview}${added.length > 3 ? '…' : ''}）`);
             }
             if (removed.length > 0) {
