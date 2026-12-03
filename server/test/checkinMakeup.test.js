@@ -7,6 +7,8 @@ import {
     buildMakeupPlan,
     latestMainRoundEnd,
     makeupStartTime,
+    earliestMainRoundStart,
+    bootDeadlineTime,
     START_OFFSET_MIN
 } from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
@@ -203,4 +205,73 @@ test('补签开始时刻：跟随网关窗口变化，不再写死 16:30', () =>
     assert.equal(makeupStartTime(latestMainRoundEnd(entries)), '18:30');
     const shifted = [{ enabled: true, timeEnd: '17:20' }];
     assert.equal(makeupStartTime(latestMainRoundEnd(shifted)), '17:50');
+});
+
+test('网关主轮开始：取启用条目里最早的 time，关掉的条目不算', () => {
+    assert.equal(earliestMainRoundStart([
+        { enabled: true, time: '10:01' },
+        { enabled: true, time: '08:30' },
+        { enabled: false, time: '06:00' }
+    ]), '08:30');
+    assert.equal(earliestMainRoundStart([]), null);
+    assert.equal(earliestMainRoundStart(null), null);
+    assert.equal(earliestMainRoundStart([{ enabled: true, time: '乱写' }]), null);
+});
+
+test('早间预热截止：网关主轮开始 − leadMinutes，跨零点回绕', () => {
+    // 当前网关 10:01 起 → 提前 20 分钟 = 09:41
+    assert.equal(bootDeadlineTime('10:01', 20), '09:41');
+    assert.equal(bootDeadlineTime('10:01'), '09:41');
+    assert.equal(bootDeadlineTime('08:00', 30), '07:30');
+    // 跨零点：00:10 − 20 分钟 = 23:50（前一天）
+    assert.equal(bootDeadlineTime('00:10', 20), '23:50');
+    assert.equal(bootDeadlineTime('', 20), null);
+    assert.equal(bootDeadlineTime(null), null);
+});
+
+test('早间预热截止跟随网关改窗口：网关改到 11:30 起，截止自动变 11:10', () => {
+    const entries = [{ enabled: true, time: '11:30' }];
+    assert.equal(bootDeadlineTime(earliestMainRoundStart(entries), 20), '11:10');
+});
+
+test('排计划：传 limitMs 时按它封顶（早间预热轮排到网关主轮前为止）', () => {
+    const accounts = [
+        { id: 'a1', name: 'A1', provider: 'trae' },
+        { id: 'a2', name: 'A2', provider: 'trae' },
+        { id: 'a3', name: 'A3', provider: 'trae' }
+    ];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const start = beijingTimeMs('2026-12-01', '08:00');
+    const deadline = beijingTimeMs('2026-12-01', '09:41');
+    const plan = buildMakeupPlan(accounts, settings, start, deterministicRandom(), beijingTimeMs('2026-12-01', '00:00'), deadline);
+    // 08:00 / 08:30 两个号排得下，第三个 09:00 之后仍会超 09:41 吗？08:00+1800+1800=09:00 ≤ 09:41，三个都能排
+    assert.equal(plan.length, 3);
+    for (const item of plan) {
+        assert.ok(item.at <= deadline, `排期 ${new Date(item.at).toISOString()} 不应超过截止点`);
+    }
+    // 把截止压到 08:45：第三个号（09:00）必须被砍掉
+    const tightDeadline = beijingTimeMs('2026-12-01', '08:45');
+    const tightPlan = buildMakeupPlan(accounts, settings, start, deterministicRandom(), beijingTimeMs('2026-12-01', '00:00'), tightDeadline);
+    assert.equal(tightPlan.length, 2);
+    for (const item of tightPlan) {
+        assert.ok(item.at <= tightDeadline);
+    }
+});
+
+test('配置校验：boot 块缺省 / 非法值回落默认，leadMinutes 夹进 5–180', () => {
+    const defaults = normalizeCheckinMakeup(null);
+    assert.deepEqual(defaults.boot, { enabled: true, startTime: '08:00', leadMinutes: 20 });
+
+    // 非法起点回落默认；提前量越界夹紧
+    const bad = normalizeCheckinMakeup({ boot: { enabled: false, startTime: '25:99', leadMinutes: 999 } });
+    assert.equal(bad.boot.enabled, false);
+    assert.equal(bad.boot.startTime, '08:00');
+    assert.equal(bad.boot.leadMinutes, 180);
+
+    const tiny = normalizeCheckinMakeup({ boot: { leadMinutes: 0 } });
+    assert.equal(tiny.boot.leadMinutes, 5);
+
+    // 合法值原样保留
+    const good = normalizeCheckinMakeup({ boot: { enabled: true, startTime: '07:30', leadMinutes: 30 } });
+    assert.deepEqual(good.boot, { enabled: true, startTime: '07:30', leadMinutes: 30 });
 });
