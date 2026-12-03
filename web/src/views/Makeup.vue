@@ -39,7 +39,13 @@ function emptyForm() {
         sameChannelGapMinSec: 1800,
         sameChannelGapMaxSec: 3600,
         maxAttempts: 2,
-        retryGapMin: 10
+        retryGapMin: 10,
+        /** 早间预热轮：起点 / 提前量（截止时刻由后端按网关主轮时刻现算，不写死） */
+        boot: {
+            enabled: true,
+            startTime: '08:00',
+            leadMinutes: 20
+        }
     };
 }
 
@@ -59,9 +65,14 @@ function minToSec(minutes, fallbackSeconds) {
     return Number.isFinite(value) && value > 0 ? Math.round(value * 60) : fallbackSeconds;
 }
 
-/** 把接口返回的配置灌进表单（装载共用）。 */
+/** 把接口返回的配置灌进表单（装载共用）。boot 块深合并，老库没有它也不丢默认。 */
 function applyConfig(config) {
-    form.value = { ...emptyForm(), ...(config ?? {}) };
+    const base = emptyForm();
+    form.value = {
+        ...base,
+        ...(config ?? {}),
+        boot: { ...base.boot, ...(config?.boot ?? {}) }
+    };
     sameChannelGapMin.value = secToMin(form.value.sameChannelGapMinSec);
     sameChannelGapMax.value = secToMin(form.value.sameChannelGapMaxSec);
 }
@@ -108,6 +119,8 @@ async function save() {
         // 分钟视图换回秒：空值回落当前值（再由后端校验兜底）
         const payload = await saveMakeupConfig({
             ...form.value,
+            // boot 块深拷贝（表单里是响应式对象，直接展开会把引用一起带上去）
+            boot: { ...form.value.boot },
             sameChannelGapMinSec: minToSec(sameChannelGapMin.value, form.value.sameChannelGapMinSec),
             sameChannelGapMaxSec: minToSec(sameChannelGapMax.value, form.value.sameChannelGapMaxSec)
         }, revision.value);
@@ -142,6 +155,33 @@ async function runNow() {
 const today = computed(() => status.value?.today ?? null);
 const counts = computed(() => today.value?.counts ?? { total: 0, done: 0, failed: 0, waiting: 0, pending: 0 });
 const running = computed(() => status.value?.running === true);
+
+/** 早间预热轮视图：起点 / 截止都由后端算好下发（截止 = 网关主轮时刻 − 提前量） */
+const bootInfo = computed(() => status.value?.boot ?? null);
+const bootDeadline = computed(() => bootInfo.value?.deadline ?? null);
+const bootWindowText = computed(() => {
+    const info = bootInfo.value;
+    if (!info) {
+        return '—';
+    }
+    if (!bootDeadline.value) {
+        return `等待网关签到时间（起点 ${info.startTime}）`;
+    }
+    return `${info.startTime} – ${bootDeadline.value}（网关主轮 ${status.value?.mainRoundStart ?? '—'} 前 ${info.leadMinutes} 分钟）`;
+});
+const bootChip = computed(() => {
+    const info = bootInfo.value;
+    if (!info?.enabled) {
+        return { cls: 'info', text: '已关', title: '早间预热轮关着，只在晚间补签轮逐号补' };
+    }
+    if (!bootDeadline.value) {
+        return { cls: 'warn', text: '等网关时间', title: '读不到网关主轮的签到开始时刻，预热轮不自动跑' };
+    }
+    if (info.finished) {
+        return { cls: 'ok', text: '今天已跑完', title: '今天的早间预热轮已完成，没轮到的号留给网关主轮' };
+    }
+    return { cls: 'info', text: info.started ? '窗口内执行中' : '待执行', title: `每天 ${info.startTime} 起跑到 ${bootDeadline.value}，剩下的交给网关主轮` };
+});
 
 /** 网关补签轮开着的条目数（> 0 = 网关会自己补，必须关掉） */
 const gatewayOpenCount = computed(() => {
@@ -254,12 +294,12 @@ onBeforeUnmount(() => {
                     <div class="makeup-field makeup-field-wide">
                         <label>
                             <NSwitch v-model:value="form.enabled" />
-                            <span>每天自动补签</span>
+                            <span>每天自动签到</span>
                         </label>
-                        <p class="makeup-hint">关掉后只保留手动「立即补签」</p>
+                        <p class="makeup-hint">关掉后只保留手动「立即补签」；早间预热轮与晚间补签轮都受它管</p>
                     </div>
                     <div class="makeup-field">
-                        <label>开始时刻</label>
+                        <label>晚间补签时刻</label>
                         <div class="makeup-time">{{ status?.startTime || '等待网关时间' }}</div>
                         <p class="makeup-hint">
                             自动算：网关主轮 {{ status?.mainRoundEnd || '—' }} 结束 + 30 分钟；网关改签到窗口，这里跟着变
@@ -282,7 +322,7 @@ onBeforeUnmount(() => {
                             <NInputNumber v-model:value="sameChannelGapMin" :min="1" :max="720" :step="5" size="small" />
                             <NInputNumber v-model:value="sameChannelGapMax" :min="1" :max="720" :step="5" size="small" />
                         </div>
-                        <p class="makeup-hint">同一渠道的两个号之间至少隔这么久 —— 防风控的关键，半小时起步</p>
+                        <p class="makeup-hint">同一渠道的两个号之间至少隔这么久 —— 防风控的关键，半小时起步；两轮共用这一档</p>
                         <p class="makeup-convert">
                             {{ fmtSecondsHuman((sameChannelGapMin ?? 0) * 60) || '—' }} ~ {{ fmtSecondsHuman((sameChannelGapMax ?? 0) * 60) || '—' }}
                         </p>
@@ -300,17 +340,59 @@ onBeforeUnmount(() => {
                 </div>
             </section>
 
+            <!-- 早间预热轮：起点起跑，到网关主轮前 N 分钟停，剩下的交给网关自己签 -->
+            <section class="channel-section">
+                <div class="channel-section-head">
+                    <div class="channel-head-left">
+                        <div class="plan-pool-badge">早</div>
+                        <div>
+                            <div class="channel-name">早间预热轮</div>
+                            <div class="channel-id">
+                                每天先签一批，到网关主轮前就停，剩下的原样交给网关 —— 截止时刻按网关签到时间自动算，不写死
+                            </div>
+                        </div>
+                    </div>
+                    <div class="channel-counts">
+                        <span class="chip status" :class="bootChip.cls" :title="bootChip.title">
+                            <i class="chip-dot"></i>{{ bootChip.text }}
+                        </span>
+                    </div>
+                </div>
+                <div v-if="form" class="makeup-form">
+                    <div class="makeup-field makeup-field-wide">
+                        <label>
+                            <NSwitch v-model:value="form.boot.enabled" />
+                            <span>启用早间预热轮</span>
+                        </label>
+                        <p class="makeup-hint">进程在窗口内起来就立刻接上；晚于截止点起来就整轮不跑，交给网关主轮</p>
+                    </div>
+                    <div class="makeup-field">
+                        <label>窗口起点</label>
+                        <input v-model="form.boot.startTime" class="makeup-input" placeholder="08:00" />
+                        <p class="makeup-hint">北京时间 HH:MM；到点就开始逐号签</p>
+                    </div>
+                    <div class="makeup-field">
+                        <label>提前量（分钟）</label>
+                        <NInputNumber v-model:value="form.boot.leadMinutes" :min="5" :max="180" :step="5" size="small" />
+                        <p class="makeup-hint">截止 = 网关主轮开始时刻 − 这个值；留够余量，别和主轮撞上</p>
+                    </div>
+                    <div class="makeup-field makeup-field-wide">
+                        <p class="makeup-convert">当前窗口：{{ bootWindowText }}</p>
+                        <p class="makeup-hint">排不下的号不硬塞，直接留给网关主轮（网关只签未签的，不会重复领）</p>
+                    </div>
+                </div>
+            </section>
+
             <!-- 今日进度 -->
             <section class="channel-section">
                 <div class="channel-section-head">
                     <div class="channel-head-left">
                         <div class="plan-pool-badge">今</div>
                         <div>
-                            <div class="channel-name">今天的补签</div>
+                            <div class="channel-name">今天的签到</div>
                             <div class="channel-id">
                                 <template v-if="today && today.date">
                                     {{ today.date }}
-                                    <template v-if="today.trigger"> · 触发：{{ today.trigger === 'schedule' ? '定时' : '手动' }}</template>
                                     <template v-if="today.startedAt"> · 开始 {{ fmtFullTime(today.startedAt) }}</template>
                                     <template v-if="today.finishedAt"> · 完成 {{ fmtFullTime(today.finishedAt) }}</template>
                                     <template v-if="today.stopped"> · 中途停用</template>
@@ -328,6 +410,8 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
                 <div class="muted-text makeup-empty">
+                    早间预热 {{ today?.roundCounts?.boot?.done ?? 0 }}/{{ today?.roundCounts?.boot?.total ?? 0 }} ·
+                    晚间补签 {{ today?.roundCounts?.makeup?.done ?? 0 }}/{{ today?.roundCounts?.makeup?.total ?? 0 }} ·
                     逐号明细（每号计划时刻 / 状态 / 已试）去「每日补签日志」页看
                 </div>
             </section>
