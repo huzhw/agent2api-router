@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
@@ -141,6 +141,63 @@ onBeforeUnmount(() => {
 });
 
 const summary = computed(() => state.value.summary);
+
+/**
+ * 版本读数：由 App.vue 通过 provide('shellVersions') 下发（与顶栏同一次轮询）。
+ * 单独挂载本页（没有外壳）时拿不到，退成空值，胶囊按「版本未知」显示。
+ */
+const shellVersions = inject('shellVersions', null);
+
+/** 路由版本胶囊：点一下跳「更新日志」页（走地址栏 hash，外壳的 hashchange 会切页） */
+const routeVersionChip = computed(() => {
+    const version = String(shellVersions?.iterVersion?.value ?? '').trim();
+    if (!version) {
+        return { text: '路由版本未知', tone: 'muted', title: '还没读到路由版本，稍后自动重试' };
+    }
+    return {
+        text: `路由 ${version}`,
+        tone: 'plain',
+        title: `当前路由版本 ${version} · 点击打开更新日志`
+    };
+});
+
+/**
+ * 网关版本胶囊：读网关自己的软件更新缓存结果（后端每 30 分钟读一次）。
+ * 三态：有新版本（warn，可点去下载页）/ 已是最新（ok）/ 读不到（muted）。
+ */
+const gatewayVersionChip = computed(() => {
+    const info = shellVersions?.gatewayUpdate?.value ?? null;
+    if (!info) {
+        return { text: '网关版本未知', tone: 'muted', title: '尚未读到网关版本', href: '' };
+    }
+    if (!info.ok) {
+        return {
+            text: '网关版本未知',
+            tone: 'muted',
+            title: `读取网关版本失败：${info.lastError || '未知原因'}（网关离线或 Key 失效时不影响转发）`,
+            href: ''
+        };
+    }
+    if (info.hasUpdate) {
+        return {
+            text: `网关 ${info.currentVersion} → ${info.latestVersion} · 去升级`,
+            tone: 'warn',
+            title: `网关有新版本 ${info.latestVersion}（当前 ${info.currentVersion}）· 点击打开发布页`,
+            href: info.pageUrl || ''
+        };
+    }
+    return {
+        text: `网关 ${info.currentVersion} · 已是最新`,
+        tone: 'ok',
+        title: `网关当前 ${info.currentVersion}，已是最新版本`,
+        href: ''
+    };
+});
+
+/** 点路由版本胶囊：切到「更新日志」页（地址栏 hash 由外壳的 watch 接管） */
+function openIterLog() {
+    window.location.hash = '#iterlog';
+}
 
 /** 今日签到：{ today:{accounts,ok,pending,failed}, providers:[…] }；网关库读不到为 null */
 const checkin = computed(() => brief.value?.checkin ?? null);
@@ -927,7 +984,42 @@ const changeTitle = computed(() => state.value.recentChanges
                     <CacheRateCard :rates="brief?.cacheRates ?? null" />
                 </div>
 
-                <div class="section-title">渠道概览</div>
+                <!-- 渠道概览标题行：右侧挂路由版本与网关版本两枚胶囊（数据来自外壳的同一次轮询） -->
+                <div class="section-head">
+                    <div class="section-title">渠道概览</div>
+                    <div class="section-versions">
+                        <button
+                            class="version-chip"
+                            :class="`tone-${routeVersionChip.tone}`"
+                            :title="routeVersionChip.title"
+                            @click="openIterLog"
+                        >
+                            <i class="version-dot"></i>
+                            <span>{{ routeVersionChip.text }}</span>
+                        </button>
+                        <a
+                            v-if="gatewayVersionChip.href"
+                            class="version-chip"
+                            :class="`tone-${gatewayVersionChip.tone}`"
+                            :href="gatewayVersionChip.href"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            :title="gatewayVersionChip.title"
+                        >
+                            <i class="version-dot"></i>
+                            <span>{{ gatewayVersionChip.text }}</span>
+                        </a>
+                        <span
+                            v-else
+                            class="version-chip"
+                            :class="`tone-${gatewayVersionChip.tone}`"
+                            :title="gatewayVersionChip.title"
+                        >
+                            <i class="version-dot"></i>
+                            <span>{{ gatewayVersionChip.text }}</span>
+                        </span>
+                    </div>
+                </div>
                 <div class="channel-grid">
                     <div
                         v-for="channel in channelCards"

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
@@ -85,7 +85,7 @@ const NAV_GROUPS = [
     {
         title: '系统维护',
         items: [
-            { id: 'makeup', label: '每日补签', icon: 'calendar', hint: '网关批量补签已关；这里到点逐号补，同渠道强制错峰防风控' },
+            { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
             { id: 'tasks', label: '自动同步', icon: 'clock', hint: '后台各同步任务跑没跑、跑到哪一步' },
             { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统' }
         ]
@@ -95,7 +95,7 @@ const NAV_GROUPS = [
         items: [
             { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
             { id: 'tasklogs', label: '同步日志', icon: 'list', hint: '任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
-            { id: 'makeuplogs', label: '每日补签日志', icon: 'list', hint: '今天一轮补签的逐号明细：计划时刻 / 状态 / 已试' },
+            { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
             { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' },
             { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
         ]
@@ -227,8 +227,8 @@ const VIEW_META = {
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '自动同步', subtitle: '后台各同步任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
     tasklogs: { title: '同步日志', subtitle: '任务失败记录 · 落库跨重启可查 · 新的在前' },
-    makeup: { title: '每日补签', subtitle: '到点逐号补今天没签上的账号 · 同渠道强制错峰防风控' },
-    makeuplogs: { title: '每日补签日志', subtitle: '今天一轮补签的逐号明细 · 计划时刻 / 状态 / 已试次数' },
+    makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
+    makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '每次提交自动叠迭代版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
@@ -273,6 +273,13 @@ const gatewayUpdate = ref({
 let versionTimer = null;
 let upstreamTimer = null;
 let gatewayUpdateTimer = null;
+
+/**
+ * 版本读数下发给子页面：总览页「渠道概览」标题行要显示路由版本与网关版本，
+ * 与顶栏 / 侧栏共用同一次轮询，不额外打接口。
+ * key 用 Symbol 描述字符串，子页面 inject 同名即可。
+ */
+provide('shellVersions', { iterVersion, gatewayUpdate });
 
 /**
  * 外壳状态：网关可达性 + 配置来源。
@@ -475,10 +482,6 @@ const maskToggleTip = computed(() => {
                         </template>
                     </template>
                 </nav>
-                <div class="sidebar-foot">
-                    <div>网关 {{ gateway.baseUrl || '地址未配置' }}</div>
-                    <div>{{ iterVersion || 'v-' }} · 迭代记录</div>
-                </div>
             </aside>
             <main class="main" :class="{ 'main-fit': activeView === 'overview', 'main-tall': activeView === 'tasks' }">
                 <header class="topbar">
@@ -507,9 +510,10 @@ const maskToggleTip = computed(() => {
                             <span class="dot"></span>
                             <span>上游有新代码 · 拉取后重启</span>
                         </button>
-                        <!-- 网关有新版本：数据来自网关自己的更新检查，点击去下载页 -->
+                        <!-- 网关有新版本：总览页已由「渠道概览」标题行的版本胶囊常显（含升级入口），
+                             这里只给其他页面兜底，避免同一屏出现两枚橙色告警 -->
                         <a
-                            v-if="gatewayUpdate.hasUpdate"
+                            v-if="gatewayUpdate.hasUpdate && activeView !== 'overview'"
                             class="update-chip warn"
                             :href="gatewayUpdate.pageUrl || '#'"
                             target="_blank"

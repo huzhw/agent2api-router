@@ -10,13 +10,13 @@ import {
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 
 /**
- * 每日签到页：按一天里的时间顺序分三段 ——
- *   ① 路由预热签到（08:00 起，到网关主轮前 20 分钟停）
- *   ② 网关签到（网关主轮自己签，本页只读）
- *   ③ 路由补签（网关主轮结束后 30 分钟起，逐号补漏）
+ * 每日签到页：Router 全包签到，按时间顺序分三段 ——
+ *   ① 路由签到主轮（08:00 起全天错峰，23:30 封顶）
+ *   ② 网关定时签到（已由 Router 自动停用，本页只读展示原窗口）
+ *   ③ 路由复检（网关原主轮结束后 30 分钟起，捡漏）
  *
- * 页面结构：顶部时间轴（一眼看清今天三段怎么接力）→ 三段纵向流程卡（带序号轴，
- * 各自参数就地改）→ 共用错峰参数（①③ 共用）→ 今日进度。
+ * 页面结构：顶部时间轴 → 三段纵向流程卡（带序号轴）→ 共用错峰参数 → 今日进度。
+ * 网关主轮 / 补签轮由后端每 5 分钟自动巡检停用；页面只读展示停用结果。
  * 同渠道间隔按分钟输入（存库仍是秒），输入框旁实时换算成人话。
  */
 const REFRESH_MS = 10000;
@@ -29,7 +29,7 @@ const savedAt = ref(0);
 const status = ref(null);
 const form = ref(null);
 const revision = ref(null);
-/** 网关补签开关读数：{ ok, error, entries[] }；没读到为 null */
+/** 网关签到条目读数：{ ok, error, entries[], autoStop }；没读到为 null */
 const gateway = ref(null);
 let timer = null;
 
@@ -43,11 +43,10 @@ function emptyForm() {
         sameChannelGapMaxSec: 3600,
         maxAttempts: 2,
         retryGapMin: 10,
-        /** 早间预热轮：起点 / 提前量（截止时刻由后端按网关主轮时刻现算，不写死） */
+        /** 签到主轮：起点可配，终点固定 23:30（后端下发 endTime） */
         boot: {
             enabled: true,
-            startTime: '08:00',
-            leadMinutes: 20
+            startTime: '08:00'
         }
     };
 }
@@ -161,74 +160,61 @@ const today = computed(() => status.value?.today ?? null);
 const counts = computed(() => today.value?.counts ?? { total: 0, done: 0, failed: 0, waiting: 0, pending: 0 });
 const running = computed(() => status.value?.running === true);
 
-/** ① 路由预热签到：起点 / 截止都由后端算好下发（截止 = 网关主轮时刻 − 提前量） */
+/** ① 路由签到主轮：起点可配，全天跑到 23:30 封顶（后端下发 endTime） */
 const bootInfo = computed(() => status.value?.boot ?? null);
-const bootDeadline = computed(() => bootInfo.value?.deadline ?? null);
+const bootEndTime = computed(() => bootInfo.value?.endTime ?? '23:30');
 const bootWindowText = computed(() => {
     const info = bootInfo.value;
     if (!info) {
         return '—';
     }
-    if (!bootDeadline.value) {
-        return `等待网关签到时间（起点 ${info.startTime}）`;
-    }
-    return `${info.startTime} – ${bootDeadline.value}`;
+    return `${info.startTime} – ${bootEndTime.value}`;
 });
 const bootChip = computed(() => {
     const info = bootInfo.value;
     if (!info?.enabled) {
-        return { cls: 'muted', text: '已关', title: '早间预热轮关着，只在晚间补签轮逐号补' };
-    }
-    if (!bootDeadline.value) {
-        return { cls: 'warn', text: '等网关时间', title: '读不到网关主轮的签到开始时刻，预热轮不自动跑' };
+        return { cls: 'muted', text: '已关', title: '签到主轮关着，只剩复检轮捡漏' };
     }
     if (info.finished) {
-        return { cls: 'ok', text: '今天已跑完', title: '今天的早间预热轮已完成，没轮到的号留给网关主轮' };
+        return { cls: 'ok', text: '今天已跑完', title: '今天的签到主轮已完成' };
     }
-    return { cls: 'info', text: info.started ? '窗口内执行中' : '待执行', title: `每天 ${info.startTime} 起跑到 ${bootDeadline.value}，剩下的交给网关主轮` };
+    if (info.started) {
+        return { cls: 'info', text: '执行中', title: `每天 ${info.startTime} 起全天错峰签到，${bootEndTime.value} 封顶` };
+    }
+    return { cls: 'info', text: '待执行', title: `每天 ${info.startTime} 起全天错峰签到，${bootEndTime.value} 封顶` };
 });
 
-/** ③ 路由补签状态 */
+/** ③ 复检轮：网关主轮窗口结束后 30 分钟起，只捡主轮没签上的 */
 const makeupChip = computed(() => {
     if (!status.value?.startTime) {
-        return { cls: 'warn', text: '等网关时间', title: '读不到网关签到窗口，晚间补签不自动跑' };
+        return { cls: 'warn', text: '等网关时间', title: '读不到网关签到窗口，复检轮不自动跑' };
     }
     const book = today.value?.roundCounts?.makeup;
     if (book && book.total > 0 && book.pending === 0 && book.failed === 0) {
-        return { cls: 'ok', text: '今天已完成', title: '晚间补签轮今天已完成' };
+        return { cls: 'ok', text: '今天已完成', title: '复检轮今天已完成' };
     }
-    return { cls: 'info', text: '待执行', title: `每天 ${status.value.startTime} 起逐号补` };
+    return { cls: 'info', text: '待执行', title: `每天 ${status.value.startTime} 起捡漏，逐号错峰` };
 });
 
-/** ② 网关定时签到窗口的状态标记：只看主轮窗口读没读到 */
+/** ② 网关主轮：Router 已自动停用（enabled=false），这里只展示它的窗口供参考 */
 const gatewayWindowChip = computed(() => {
     if (!status.value?.mainRoundStart || !status.value?.mainRoundEnd) {
         return { cls: 'warn', text: '等网关时间', title: '读不到网关签到条目，主轮窗口未知' };
     }
-    const now = Date.now();
-    const base = new Date();
-    const pad = value => String(value).padStart(2, '0');
-    const today = `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
-    const toMs = text => {
-        const [h, m] = String(text).split(':').map(Number);
-        return new Date(`${today}T00:00:00+08:00`).getTime() + (h * 60 + m) * 60000;
-    };
-    if (now < toMs(status.value.mainRoundStart)) {
-        return { cls: 'info', text: '未开始', title: '网关主轮还没到点' };
+    const stopped = (gateway.value?.entries ?? []).every(entry => entry.enabled === false);
+    if (stopped) {
+        return { cls: 'ok', text: '已停用', title: '网关主轮已由 Router 自动停用，签到全部由 Router 错峰执行' };
     }
-    if (now <= toMs(status.value.mainRoundEnd)) {
-        return { cls: 'ok', text: '主轮窗口内', title: '网关正在按随机时刻签号' };
-    }
-    return { cls: 'muted', text: '今天已结束', title: '网关主轮窗口已过' };
+    return { cls: 'warn', text: '仍开着', title: '网关主轮还在跑，5 分钟内会自动停用；也可去网关签到中心手动关' };
 });
 
-/** 网关补签轮开着的条目数（> 0 = 网关会自己补，必须关掉） */
+/** 网关仍开着的自动任务数（主轮启用 或 补签轮有值） */
 const gatewayOpenCount = computed(() => {
     const entries = gateway.value?.entries ?? [];
-    return entries.filter(entry => entry.retryOpen).length;
+    return entries.filter(entry => entry.enabled !== false || entry.retryOpen).length;
 });
 
-/** 网关侧状态标记：颜色 + 一句话。 */
+/** 网关自动停用状态：颜色 + 一句话。 */
 const gatewayChip = computed(() => {
     if (!gateway.value) {
         return { cls: 'info', text: '读取中…', title: '正在读网关签到条目' };
@@ -240,14 +226,22 @@ const gatewayChip = computed(() => {
             title: `读不到网关签到条目：${gateway.value.error || '网关没起或 Key 不对'}`
         };
     }
-    if (gatewayOpenCount.value > 0) {
+    const autoStop = gateway.value.autoStop ?? {};
+    if (autoStop.lastError) {
         return {
             cls: 'danger',
-            text: `补签轮开着 ${gatewayOpenCount.value} 条`,
-            title: '网关会自己补签，同秒连打会触发风控 —— 去网关签到中心把补签时刻清空'
+            text: '自动停用失败',
+            title: `自动停用网关签到失败：${autoStop.lastError}；Router 会每 5 分钟重试`
         };
     }
-    return { cls: 'ok', text: '补签轮已关', title: '网关只跑主轮，补签由本服务逐号错峰做' };
+    if (gatewayOpenCount.value > 0) {
+        return {
+            cls: 'warn',
+            text: `还有 ${gatewayOpenCount.value} 条开着`,
+            title: '网关主轮 / 补签轮还开着，Router 会在 5 分钟内自动停用'
+        };
+    }
+    return { cls: 'ok', text: '已自动停用', title: '网关主轮与补签轮均已停用，签到全部由 Router 错峰执行' };
 });
 
 /** 网关主轮窗口文本 */
@@ -262,9 +256,9 @@ const gatewayWindowText = computed(() => {
 const flowSteps = computed(() => [
     {
         no: '①',
-        name: '路由预热签到',
+        name: '路由签到主轮',
         window: bootInfo.value?.enabled ? bootWindowText.value : '已关',
-        note: '抢在网关前先签一批',
+        note: '全天错峰签，23:30 封顶',
         cls: `is-${bootChip.value.cls}`,
         title: bootChip.value.title
     },
@@ -272,15 +266,15 @@ const flowSteps = computed(() => [
         no: '②',
         name: '网关定时签到',
         window: gatewayWindowText.value,
-        note: '网关自己跑主轮',
+        note: '已由 Router 自动停用',
         cls: `is-${gatewayChip.value.cls}`,
         title: gatewayChip.value.title
     },
     {
         no: '③',
-        name: '路由补签',
+        name: '路由复检',
         window: status.value?.startTime ? `${status.value.startTime} 起` : '等网关时间',
-        note: '补漏，失败自动重试',
+        note: '捡漏，失败自动重试',
         cls: `is-${makeupChip.value.cls}`,
         title: makeupChip.value.title
     }
@@ -302,7 +296,7 @@ onBeforeUnmount(() => {
     <div class="account-page makeup-page">
         <div class="acct-toolbar makeup-toolbar">
             <span class="muted-text acct-toolbar-note">
-                一天三段接力：① Router 抢签 → ② 网关主轮 → ③ Router 补漏；同渠道强制错峰
+                Router 全包签到：主轮全天错峰 → 复检捡漏；网关主轮与补签轮由 Router 自动停用
             </span>
             <div class="acct-toolbar-actions">
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(Date.now()) }}</span>
@@ -330,7 +324,7 @@ onBeforeUnmount(() => {
                 <div class="makeup-hero-switch">
                     <div>
                         <div class="makeup-hero-switch-label">Router 自动签到</div>
-                        <div class="makeup-hero-switch-sub">管住 ① 预热与 ③ 补签；关掉只留手动</div>
+                        <div class="makeup-hero-switch-sub">管住 ① 主轮与 ③ 复检；关掉只留手动</div>
                     </div>
                     <NSwitch v-if="form" v-model:value="form.enabled" :disabled="saving" />
                 </div>
@@ -352,7 +346,7 @@ onBeforeUnmount(() => {
 
         <!-- 三段流程卡：左侧序号轴串起来，每段只放自己的参数 -->
         <div class="makeup-stages">
-            <!-- ① 路由预热签到 -->
+            <!-- ① 路由签到主轮 -->
             <section class="makeup-stage" data-tone="accent">
                 <div class="makeup-axis">
                     <span class="makeup-axis-no">①</span>
@@ -361,8 +355,8 @@ onBeforeUnmount(() => {
                 <div class="makeup-stage-body">
                     <header class="makeup-stage-head">
                         <div>
-                            <div class="makeup-stage-title">路由预热签到</div>
-                            <div class="makeup-stage-sub">每天先签一批，到网关主轮前就停 —— 截止时刻按网关签到时间自动算，不写死</div>
+                            <div class="makeup-stage-title">路由签到主轮</div>
+                            <div class="makeup-stage-sub">从起点起全天错峰签到，23:30 封顶 —— 网关的自动签到已由 Router 停掉，签到全归这里</div>
                         </div>
                         <span class="chip status" :class="bootChip.cls" :title="bootChip.title">
                             <i class="chip-dot"></i>{{ bootChip.text }}
@@ -374,19 +368,15 @@ onBeforeUnmount(() => {
                             <span>启用本段</span>
                         </div>
                         <div class="makeup-field">
-                            <label>窗口起点</label>
+                            <label>每天起点</label>
                             <input v-model="form.boot.startTime" class="makeup-input" placeholder="08:00" />
                         </div>
-                        <div class="makeup-field">
-                            <label>提前量（分钟）</label>
-                            <NInputNumber v-model:value="form.boot.leadMinutes" :min="5" :max="180" :step="5" size="small" />
-                        </div>
                         <div class="makeup-field makeup-field-readonly">
-                            <label>当前窗口</label>
+                            <label>执行窗口</label>
                             <span class="makeup-readonly">{{ bootWindowText }}</span>
                         </div>
                         <p class="makeup-line-hint">
-                            截止 = 网关主轮开始时刻 − 提前量；排不下的号不硬塞，直接留给网关主轮（网关只签未签的，不会重复领）
+                            同渠道两个号按错峰间隔排队，全天排到 23:30；排不下的号留给次日。每个号只在渠道生效时刻之后才签
                         </p>
                     </div>
                 </div>
@@ -402,7 +392,7 @@ onBeforeUnmount(() => {
                     <header class="makeup-stage-head">
                         <div>
                             <div class="makeup-stage-title">网关定时签到 <span class="makeup-readonly-tag">只读</span></div>
-                            <div class="makeup-stage-sub">主轮由网关按条目区间给每个号随机排时刻，自己签；本页只读不改</div>
+                            <div class="makeup-stage-sub">Router 已自动停掉网关的签到条目（主轮 + 补签轮），这里只展示原窗口作参考</div>
                         </div>
                         <span class="chip status" :class="gatewayWindowChip.cls" :title="gatewayWindowChip.title">
                             <i class="chip-dot"></i>{{ gatewayWindowChip.text }}
@@ -410,15 +400,15 @@ onBeforeUnmount(() => {
                     </header>
                     <div class="makeup-fields">
                         <div class="makeup-field makeup-field-readonly">
-                            <label>主轮窗口</label>
+                            <label>原主轮窗口</label>
                             <span class="makeup-readonly">{{ gatewayWindowText }}</span>
                         </div>
-                        <p class="makeup-line-hint">网关主轮只签今天未签的号，Router 预热轮签过的它会自动跳过</p>
+                        <p class="makeup-line-hint">条目已停用（enabled=false、retryTime 置空）；Router 每 5 分钟巡检，发现被重新打开会自动再停</p>
                     </div>
                 </div>
             </section>
 
-            <!-- ③ 路由补签（含网关补签轮守卫） -->
+            <!-- ③ 路由复检（含网关签到守卫） -->
             <section class="makeup-stage" data-tone="accent">
                 <div class="makeup-axis">
                     <span class="makeup-axis-no">③</span>
@@ -427,8 +417,8 @@ onBeforeUnmount(() => {
                 <div class="makeup-stage-body">
                     <header class="makeup-stage-head">
                         <div>
-                            <div class="makeup-stage-title">路由补签</div>
-                            <div class="makeup-stage-sub">网关主轮结束后逐号补漏；同渠道强制错峰，失败自动重试</div>
+                            <div class="makeup-stage-title">路由复检</div>
+                            <div class="makeup-stage-sub">网关主轮窗口结束后 30 分钟起，只捡当天还没签上的号；失败自动重试</div>
                         </div>
                         <span class="chip status" :class="makeupChip.cls" :title="makeupChip.title">
                             <i class="chip-dot"></i>{{ makeupChip.text }}
@@ -448,7 +438,7 @@ onBeforeUnmount(() => {
                             <NInputNumber v-model:value="form.retryGapMin" :min="1" :max="120" :step="5" size="small" />
                         </div>
                         <p class="makeup-line-hint">
-                            开始时刻 = 网关主轮 {{ status?.mainRoundEnd || '—' }} 结束 + 30 分钟；重试等待实际会再对齐同渠道间隔，取两者较晚
+                            开始时刻 = 网关原主轮 {{ status?.mainRoundEnd || '—' }} 结束 + 30 分钟；重试等待实际会再对齐同渠道间隔，取两者较晚
                         </p>
                     </div>
                 </div>
@@ -463,8 +453,8 @@ onBeforeUnmount(() => {
                 <div class="makeup-stage-body">
                     <header class="makeup-stage-head">
                         <div>
-                            <div class="makeup-stage-title">网关补签轮 <span class="makeup-readonly-tag">只读守卫</span></div>
-                            <div class="makeup-stage-sub">网关自带的批量补签必须关着 —— 它会把当天未签账号同秒逐个打上游，触发风控</div>
+                            <div class="makeup-stage-title">网关自动签到守卫 <span class="makeup-readonly-tag">自动停用</span></div>
+                            <div class="makeup-stage-sub">Router 自动停用网关的主轮与补签轮，并每 5 分钟巡检；发现被重新打开会再次停用</div>
                         </div>
                         <span class="chip status" :class="gatewayChip.cls" :title="gatewayChip.title">
                             <i class="chip-dot"></i>{{ gatewayChip.text }}
@@ -480,15 +470,15 @@ onBeforeUnmount(() => {
                                 <template v-else>
                                     <template v-for="(entry, index) in gateway.entries" :key="entry.id">
                                         <template v-if="index > 0"> · </template>
-                                        {{ entry.displayLabel || entry.time }}（{{ entry.providerCount }} 家）{{ entry.retryOpen ? `补签 ${entry.retryTime}` : '已关' }}
+                                        {{ entry.displayLabel || entry.time }}（{{ entry.providerCount }} 家）{{ entry.enabled === false && !entry.retryOpen ? '已停用' : (entry.retryOpen ? `补签 ${entry.retryTime}` : '补签已关') }}
                                     </template>
                                 </template>
                             </span>
                         </div>
                         <p v-if="gatewayOpenCount > 0" class="makeup-line-hint danger-text">
-                            补签轮开着就要去网关签到中心把「补签时刻」清空，Router 不代改
+                            网关签到条目还没停用（5 分钟内自动再停一次）；也可去网关签到中心手动关
                         </p>
-                        <p v-else class="makeup-line-hint">补签轮已关 = 网关不自己补，补漏全部由 ③ 路由补签逐号做</p>
+                        <p v-else class="makeup-line-hint">网关签到条目已全部停用 = 网关不自己签，签到全部由 ① 路由主轮 + ③ 复检执行</p>
                     </div>
                 </div>
             </section>
@@ -500,7 +490,7 @@ onBeforeUnmount(() => {
                 <span class="makeup-shared-badge">共用</span>
                 <div>
                     <div class="makeup-stage-title">错峰参数</div>
-                    <div class="makeup-stage-sub">① 预热与 ③ 补签共用；同渠道间隔是防风控的关键，半小时起步</div>
+                    <div class="makeup-stage-sub">① 主轮与 ③ 复检共用；同渠道间隔是防风控的关键，半小时起步</div>
                 </div>
             </div>
             <div v-if="form" class="makeup-fields">
@@ -545,7 +535,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
             <div class="makeup-progress-note">
-                ① 预热 {{ today?.roundCounts?.boot?.done ?? 0 }}/{{ today?.roundCounts?.boot?.total ?? 0 }} ·
+                ① 主轮 {{ today?.roundCounts?.boot?.done ?? 0 }}/{{ today?.roundCounts?.boot?.total ?? 0 }} ·
                 ③ 补签 {{ today?.roundCounts?.makeup?.done ?? 0 }}/{{ today?.roundCounts?.makeup?.total ?? 0 }} ·
                 逐号明细去「每日补签日志」页看
             </div>

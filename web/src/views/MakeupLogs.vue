@@ -8,9 +8,9 @@ import { fmtClock, fmtFullTime } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
- * 每日补签日志页（只读）：今天一轮补签的逐号明细。
+ * 每日签到日志页（只读）：今天 Router 签到的逐号明细。
  * 数据来自网关名单 + 本服务当天进度；每 10 秒自动刷新，本地搜索 + 分页。
- * 开关 / 参数 / 立即补签在「每日补签」页，这里只管看结果。
+ * 开关 / 参数 / 立即补签在「每日签到」页，这里只管看结果。
  */
 const REFRESH_MS = 10000;
 const PAGE_SIZE = 20;
@@ -107,7 +107,7 @@ watch(keyword, () => {
                     />
                 </div>
                 <span class="muted-text acct-toolbar-note">
-                    今天一轮补签的逐号明细 · 开关与参数去「每日补签」页改
+                    今天 Router 签到的逐号明细 · 开关与参数去「每日签到」页改
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 10 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -122,7 +122,7 @@ watch(keyword, () => {
                     <div class="channel-head-left">
                         <div class="plan-pool-badge">今</div>
                         <div>
-                            <div class="channel-name">今天的补签明细</div>
+                            <div class="channel-name">今天的签到明细</div>
                             <div class="channel-id">
                                 <template v-if="today && today.date">
                                     {{ today.date }}
@@ -178,7 +178,7 @@ watch(keyword, () => {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 10 秒自动刷新</span>
-                <span class="footer-note">开关 / 参数 / 立即补签去「每日补签」页</span>
+                <span class="footer-note">开关 / 参数 / 立即补签去「每日签到」页</span>
             </div>
         </section>
     </div>
