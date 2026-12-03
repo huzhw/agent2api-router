@@ -516,9 +516,17 @@ export function createRoutingStore(config) {
         }
         routing.modelTiers = modelTiers;
 
+        // 出库前整份过一遍归一化：库里是手工改过的（比如把 maxInFlightPerChannel 写成 0
+        // —— 0 不是「不限制」，是「一个都接不了」），归一化会把非法值收回默认，
+        // 与 save() 写库前的校验同一口径，运行时拿到的形状永远稳定。
+        const normalized = normalizeRouting(routing);
+        // tiers / modelTiers 从各自的表拼出来，已在上面的表结构校验范围内，归一化后原样保留
+        normalized.tiers = normalizeTiers(normalized.tiers);
+        normalized.modelTiers = normalizeModelTiers(normalized.modelTiers, normalized.tiers.length);
+
         return {
-            routing,
-            revision: metaRows.length > 0 ? Number(metaRows[0].revision) : 0,
+            routing: normalized,
+            revision: metaRows.length > 0 ? Math.max(0, Math.round(Number(metaRows[0].revision) || 0)) : 0,
             updatedAt: metaRows.length > 0 ? metaRows[0].updated_at : ''
         };
     }
