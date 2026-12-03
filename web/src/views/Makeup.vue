@@ -149,10 +149,10 @@ async function runNow() {
     notice.value = '';
     try {
         await runMakeupNow();
-        notice.value = '已开始，本轮按间隔逐号补';
+        notice.value = '已开始，本轮按间隔逐号签';
         await pull();
     } catch (e) {
-        error.value = e.status === 409 ? '补签已经在跑，等本轮结束' : (e.message || String(e));
+        error.value = e.status === 409 ? '签到已经在跑，等本轮结束' : (e.message || String(e));
     }
 }
 
@@ -302,7 +302,7 @@ onBeforeUnmount(() => {
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(Date.now()) }}</span>
                 <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 <button class="btn small" :disabled="running" @click="runNow">
-                    {{ running ? '补签进行中…' : '立即补签' }}
+                    {{ running ? '签到进行中…' : '立即签到' }}
                 </button>
                 <button class="btn small primary" :disabled="saving" @click="save">
                     {{ saving ? '保存中…' : '保存' }}
