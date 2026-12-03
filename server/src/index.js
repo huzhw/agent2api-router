@@ -249,6 +249,8 @@ function aihotTaskRow() {
         lastOk: status.lastAttemptAt === 0 ? null : !status.lastError,
         lastDetail: status.lastError || '',
         nextAt: status.nextAt,
+        /** 正在跑（页面「立即跑」按钮置灰用） */
+        running: status.running === true,
         runs: []
     };
 }
@@ -271,9 +273,56 @@ function iterTaskRow() {
         lastOk: status.lastOk,
         lastDetail: status.lastResult || status.lastError,
         nextAt: status.nextAt,
+        /** 正在跑（页面「立即跑」按钮置灰用） */
+        running: status.running === true,
         runs: []
     };
 }
+
+/**
+ * 手动触发一个定时任务：按任务名分发到各自的跑法。
+ * registry 里的同步 / 维护任务走 registry.runTaskNow（与自动跑同一条记账路径）；
+ * 四个独立模块各有自己的 runNow / sync。
+ * 只回「有没有启动」，成败看台账 —— 池自动维护这类要跑几十秒，同步等回包会让页面超时。
+ */
+const MANUAL_TASK_RUNNERS = {
+    'AIHOT 榜单': () => aihotLeaderboard.runNow(),
+    '更新日志': async () => {
+        const result = await iterLog.sync();
+        if (result?.reason === 'running') {
+            return { ok: false, reason: 'running' };
+        }
+        return { ok: result?.ok === true, reason: 'done' };
+    },
+    '上游更新检测': () => updateCheck.runNow(),
+    '网关版本': () => gatewayUpdate.runNow()
+};
+
+app.post('/api/router/tasks/run', async (request, reply) => {
+    const label = String(request.body?.label ?? '').trim();
+    if (!label) {
+        reply.code(400).send({ error: '缺少任务名 label' });
+        return;
+    }
+    const standalone = MANUAL_TASK_RUNNERS[label];
+    const result = standalone
+        ? await standalone()
+        : await registry.runTaskNow(label);
+    if (result.reason === 'unknown') {
+        reply.code(400).send({ error: `没有这个任务：${label}` });
+        return;
+    }
+    if (result.reason === 'running') {
+        reply.code(409).send({ error: '这个任务正在跑，等本轮结束' });
+        return;
+    }
+    if (result.reason === 'disabled') {
+        reply.code(409).send({ error: '这个任务已禁用（没找到 git.exe），跑不了' });
+        return;
+    }
+    logLine('tasks', `手动触发任务：${label}（${result.reason === 'started' ? '已启动' : result.ok ? '成功' : '失败'}）`);
+    return { ok: true, label, started: result.reason === 'started', lastOk: result.ok === true };
+});
 
 /**
  * 页面主数据：一次返回网关状态、同步信息、汇总、渠道与账号（含余额与连接数读数）。

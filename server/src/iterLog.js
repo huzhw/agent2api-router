@@ -401,6 +401,8 @@ export function createIterLog({ routingStore, logLine = () => {} }) {
             lastOk,
             lastError,
             lastResult,
+            /** 正在收录（页面「立即跑」按钮置灰用；定时与手动共用同一把锁） */
+            running: syncing,
             nextAt: nextRunAt()
         };
     }

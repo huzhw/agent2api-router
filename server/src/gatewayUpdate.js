@@ -40,13 +40,20 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
         fetchedAt: 0
     };
     let timer = null;
-    let startedAt = 0;
+    /** 下一轮真实触发时刻：排程链挂定时器时写入（手动读取不影响它） */
+    let scheduledAt = 0;
+    /** 正在读：手动与定时共用，撞上就跳过 */
+    let running = false;
 
     /**
      * 读一次网关更新状态。
      * 网关离线 / Key 失效只记错误，保留上次成功读数，不弹全局提示、不影响代理。
      */
     async function check() {
+        if (running) {
+            return state;
+        }
+        running = true;
         try {
             client.setKey(readGatewayKey(config));
             const data = await client.updateStatus();
@@ -69,37 +76,56 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
                 fetchedAt: Date.now()
             };
             logLine('gateway-update', `读取网关版本失败：${state.lastError}`);
+        } finally {
+            running = false;
         }
         return state;
     }
 
-    /** 启动：30 秒后读一次，之后每 30 分钟一次。 */
+    /**
+     * 手动立即读一次（页面「定时任务」页的「立即跑」）。
+     * 只回「有没有启动」不 await，成败看台账；正在读就回 running，不排队、不叠跑。
+     */
+    function runNow() {
+        if (running) {
+            return { ok: false, reason: 'running' };
+        }
+        check().catch(() => {});
+        return { ok: true, reason: 'started' };
+    }
+
+    /**
+     * 启动：30 秒后读一次，之后每 30 分钟一次。
+     * 用自排程链而不是 setInterval：真实触发时刻记进 scheduledAt，页面「下次预计」读它；
+     * 手动读取不会带偏这个时刻。
+     */
     function start() {
         if (timer) {
             return;
         }
-        startedAt = Date.now();
-        const firstDelay = setTimeout(() => {
-            check().catch(() => {});
-        }, FIRST_DELAY_MS);
-        firstDelay.unref?.();
-        timer = setInterval(() => {
-            check().catch(() => {});
-        }, CHECK_INTERVAL_MS);
-        timer.unref?.();
+        const arm = (delayMs) => {
+            scheduledAt = Date.now() + delayMs;
+            timer = setTimeout(() => {
+                check()
+                    .catch(() => {})
+                    .finally(() => arm(CHECK_INTERVAL_MS));
+            }, delayMs);
+            timer.unref?.();
+        };
+        arm(FIRST_DELAY_MS);
     }
 
     /** 停止定时器（测试 / 优雅关闭用）。 */
     function stop() {
         if (timer) {
-            clearInterval(timer);
+            clearTimeout(timer);
             timer = null;
         }
     }
 
     /** 接口 / 顶栏用状态。 */
     function status() {
-        return { ...state };
+        return { ...state, running };
     }
 
     /** 「定时任务」页的任务行数据。 */
@@ -115,13 +141,6 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
             lastDetail = state.lastError;
         }
 
-        let nextAt = 0;
-        if (state.fetchedAt) {
-            nextAt = state.fetchedAt + CHECK_INTERVAL_MS;
-        } else if (startedAt) {
-            nextAt = startedAt + FIRST_DELAY_MS;
-        }
-
         return {
             label: '网关版本',
             desc: '读取网关自己的软件更新结果',
@@ -134,10 +153,13 @@ export function createGatewayUpdate({ config, logLine = () => {} }) {
             lastMs: null,
             lastOk: state.ok,
             lastDetail,
-            nextAt,
+            /** 下次时刻读排程链挂的真实触发时刻：手动跑一次不会把「下次预计」带偏 */
+            nextAt: scheduledAt,
+            /** 正在跑（页面「立即跑」按钮置灰用） */
+            running,
             runs: []
         };
     }
 
-    return { start, stop, check, status, task };
+    return { start, stop, check, runNow, status, task };
 }

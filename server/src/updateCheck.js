@@ -63,8 +63,10 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
         lastError: ''
     };
     let timer = null;
-    /** 启动时刻：首次检查还没跑时，任务行用它算下次时刻 */
-    let startedAt = 0;
+    /** 下一轮真实触发时刻：排程链挂定时器时写入（手动触发不影响它） */
+    let scheduledAt = 0;
+    /** 正在检查：手动与定时共用，撞上就跳过（git 命令不叠着跑） */
+    let running = false;
 
     /** 跑一条 git 只读命令，返回 trim 后的 stdout。 */
     async function runGit(args) {
@@ -84,6 +86,10 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
         if (!gitPath) {
             return state;
         }
+        if (running) {
+            return state;
+        }
+        running = true;
         try {
             const localHash = await runGit(['rev-parse', 'HEAD']);
             const remoteLine = await runGit(['ls-remote', remote, `refs/heads/${branch}`]);
@@ -132,11 +138,33 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
                 lastError: String(error?.message ?? error)
             };
             logLine('update', `上游检测失败：${state.lastError}`);
+        } finally {
+            running = false;
         }
         return state;
     }
 
-    /** 启动：5 分钟后查一次，之后每 6 小时一次。 */
+    /**
+     * 手动立即检查一次（页面「定时任务」页的「立即跑」）。
+     * 只回「有没有启动」不 await：git ls-remote 打 GitHub 最慢 10 秒，页面不该为此等回包。
+     * 正在检查就回 running，不排队、不叠跑。
+     */
+    function runNow() {
+        if (!gitPath) {
+            return { ok: false, reason: 'disabled' };
+        }
+        if (running) {
+            return { ok: false, reason: 'running' };
+        }
+        check().catch(() => {});
+        return { ok: true, reason: 'started' };
+    }
+
+    /**
+     * 启动：5 分钟后查一次，之后每 6 小时一次。
+     * 用自排程链而不是 setInterval：真实触发时刻记进 scheduledAt，页面「下次预计」读它；
+     * 手动触发不会带偏这个时刻。
+     */
     function start() {
         if (timer) {
             return;
@@ -146,28 +174,29 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
             return;
         }
         logLine('update', `上游检测已启动（${gitPath}），首次 5 分钟后检查`);
-        startedAt = Date.now();
-        const firstDelay = setTimeout(() => {
-            check().catch(() => {});
-        }, FIRST_DELAY_MS);
-        firstDelay.unref?.();
-        timer = setInterval(() => {
-            check().catch(() => {});
-        }, CHECK_INTERVAL_MS);
-        timer.unref?.();
+        const arm = (delayMs) => {
+            scheduledAt = Date.now() + delayMs;
+            timer = setTimeout(() => {
+                check()
+                    .catch(() => {})
+                    .finally(() => arm(CHECK_INTERVAL_MS));
+            }, delayMs);
+            timer.unref?.();
+        };
+        arm(FIRST_DELAY_MS);
     }
 
     /** 停止定时器（测试 / 优雅关闭用）。 */
     function stop() {
         if (timer) {
-            clearInterval(timer);
+            clearTimeout(timer);
             timer = null;
         }
     }
 
     /** 接口展示用状态。 */
     function status() {
-        return { ...state, intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000) };
+        return { ...state, running, intervalSec: Math.floor(CHECK_INTERVAL_MS / 1000) };
     }
 
     /** 「定时任务」页的任务行数据。 */
@@ -179,15 +208,6 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
             lastDetail = state.lastError;
         } else if (state.checkedAt) {
             lastDetail = state.behind ? '上游有新代码待拉取' : '已是最新';
-        }
-
-        let nextAt = 0;
-        if (startedAt) {
-            if (state.checkedAt) {
-                nextAt = state.checkedAt + CHECK_INTERVAL_MS;
-            } else {
-                nextAt = startedAt + FIRST_DELAY_MS;
-            }
         }
 
         return {
@@ -202,10 +222,13 @@ export function createUpdateCheck({ config, logLine = () => {} }) {
             lastMs: null,
             lastOk: state.checkedAt ? !state.lastError : null,
             lastDetail,
-            nextAt,
+            /** 下次时刻读排程链挂的真实触发时刻：手动跑一次不会把「下次预计」带偏 */
+            nextAt: scheduledAt,
+            /** 正在跑（页面「立即跑」按钮置灰用） */
+            running,
             runs: []
         };
     }
 
-    return { start, stop, check, status, task };
+    return { start, stop, check, runNow, status, task };
 }

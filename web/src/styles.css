@@ -4840,6 +4840,8 @@ button.score-open:hover {
 .settings-task-table col.t-next { width: 110px; }
 .settings-task-table col.t-time { width: 160px; }
 .settings-task-table col.t-task { width: 110px; }
+/* 操作列：放「立即跑」按钮，宽度固定，不随描述列挤 */
+.settings-task-table col.t-act { width: 84px; }
 
 /* 描述列与来源列：单行放不下自动截断（悬停看全文），绝不换行撑高行 */
 .settings-task-table td.task-desc,

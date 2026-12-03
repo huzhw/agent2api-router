@@ -222,6 +222,8 @@ async function fetchAllBoards(logLine) {
 export function createAihotLeaderboard({ logLine }) {
     let snapshot = emptySnapshot();
     let timer = null;
+    /** 正在抓：手动与定时共用，撞上就跳过（同一份快照不叠着写） */
+    let running = false;
 
     /** 读本地快照（不存在或读坏都按空快照，等抓取）。 */
     function loadCache() {
@@ -257,6 +259,10 @@ export function createAihotLeaderboard({ logLine }) {
 
     /** 抓一次并更新快照；失败保留上次数据、记下错误。 */
     async function run(reason) {
+        if (running) {
+            return;
+        }
+        running = true;
         const clock = beijingClock();
         snapshot = { ...snapshot, lastAttemptAt: Date.now() };
         try {
@@ -279,7 +285,23 @@ export function createAihotLeaderboard({ logLine }) {
             snapshot = { ...snapshot, lastError: e.message || String(e) };
             saveCache();
             logLine(`[aihot] 榜单同步失败：${snapshot.lastError}（保留上次快照，触发 ${reason}）`);
+        } finally {
+            running = false;
         }
+    }
+
+    /**
+     * 手动立即抓一次（页面「定时任务」页的「立即跑」）。
+     * 只回「有没有启动」不 await：抓 5 个榜单可能要十几秒，页面不该为此等回包。
+     * 正在抓就回 running，不排队、不叠跑。
+     */
+    function runNow() {
+        if (running) {
+            return { ok: false, reason: 'running' };
+        }
+        // run() 在第一个 await 之前就置 running=true，这里返回后页面能立刻置灰
+        run('manual').catch(() => {});
+        return { ok: true, reason: 'started' };
     }
 
     /** 到点判断：每天 12:00 后跑一次，跨天重置。 */
@@ -324,9 +346,11 @@ export function createAihotLeaderboard({ logLine }) {
             total: snapshot.total,
             rows: snapshot.rows,
             lastError: snapshot.lastError,
+            /** 正在抓（页面「立即跑」按钮置灰用） */
+            running,
             nextAt: nextRunAt()
         };
     }
 
-    return { start, stop, status };
+    return { start, stop, status, runNow };
 }

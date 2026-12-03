@@ -148,6 +148,8 @@ nssm start agent2api-router
 - `GET /api/router/iterlog` / `version` / `POST sync` / `DELETE :id`：更新日志、当前版本、手动收录、删除记录
 - `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
+- `POST /api/router/tasks/run`：手动触发一个定时任务（body `{label}`，与「定时任务」页的行名一致）；
+  同一任务正在跑回 409，结果照常记进任务台账
 
 完整清单见 `server/src/index.js`。
 

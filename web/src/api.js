@@ -153,6 +153,20 @@ export async function forceRefresh() {
 }
 
 /**
+ * 手动触发一个定时任务（「定时任务」页每行的「立即跑」）。
+ * 后端在跑同一个任务时回 409，这里原样抛给页面提示。
+ *
+ * @param {string} label 任务名（与台账里的 label 一致）
+ */
+export async function runTaskNow(label) {
+    return requestJson('/api/router/tasks/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label })
+    });
+}
+
+/**
  * 模型清单（按渠道分组的模型清单，含启停状态）。
  */
 export async function fetchModels() {

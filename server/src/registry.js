@@ -77,9 +77,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     let callCountsByProvider = new Map();
     let lastCallsLoggedError = '';
 
-    /** 定时任务台账：任务名 → { intervalSec, lastFailReason, runs[] }，runs 最近 10 次 */
+    /** 定时任务台账：任务名 → { intervalSec, lastFailReason, nextAt, runs[] }，runs 最近 10 次 */
     const TASK_RUN_KEEP = 10;
     const taskBook = new Map();
+    /** 正在跑的任务名：手动与自动共用同一把锁，同一任务不叠跑（叠跑会重复建组 / 改组） */
+    const runningTasks = new Set();
+    /** 任务名 → { intervalSec, run }：手动触发时按名字找回跑法（start() 里登记） */
+    const taskRunners = new Map();
 
     /** 开机探测 Agent2API：探测间隔 3 秒；日志节流 60 秒（别刷屏） */
     const PROBE_INTERVAL_MS = 3000;
@@ -2075,9 +2079,19 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     /**
      * 定时任务包装：跑一次、记台账。
+     * 同一任务同一时刻只跑一份（手动与自动共用 runningTasks 这把锁）：撞上正在跑的直接跳过，
+     * 不记账 —— 记了会写出一条假结果，把真实那轮的成败盖掉。
      * sync 函数失败时返回错误原话（字符串），成功不返回值；抛错也按失败接住。
+     *
+     * @returns {Promise<{skipped: boolean, ok?: boolean}>} skipped=true 表示本轮被跳过
      */
     async function runTask(label, intervalSec, fn) {
+        if (runningTasks.has(label)) {
+            return { skipped: true };
+        }
+        runningTasks.add(label);
+        // 立刻推一次台账：页面 30 秒轮询能马上把该行「立即跑」按钮置灰
+        publishTasks();
         const started = Date.now();
         let failReason = '';
         try {
@@ -2087,8 +2101,29 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
         } catch (error) {
             failReason = error.message;
+        } finally {
+            runningTasks.delete(label);
         }
         recordTaskRun(label, intervalSec, started, Date.now() - started, failReason);
+        return { skipped: false, ok: failReason === '' };
+    }
+
+    /**
+     * 手动触发一个任务：按名字找回跑法，与自动跑走同一条记账路径。
+     * 不 await 任务本身：池自动维护要跑几十秒，同步等回包会让页面 30 秒超时；
+     * 这里只回「有没有启动」，成败看台账（页面轮询刷新）。
+     */
+    function runTaskNow(label) {
+        const entry = taskRunners.get(label);
+        if (!entry) {
+            return { ok: false, reason: 'unknown' };
+        }
+        if (runningTasks.has(label)) {
+            return { ok: false, reason: 'running' };
+        }
+        // runTask 的加锁是同步的（第一个 await 之前就 add），返回后立刻置灰
+        runTask(label, entry.intervalSec, entry.run).catch(() => {});
+        return { ok: true, reason: 'started' };
     }
 
     /** 记一次任务运行：内存台账最近 10 次；失败写 MySQL（同任务同错误连续失败只记一次）。 */
@@ -2141,9 +2176,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 lastMs: last ? last.ms : null,
                 lastOk: last ? last.ok : null,
                 lastDetail: last ? last.detail : '',
-                nextAt: last && Number(book.intervalSec) > 0
-                    ? last.at + Number(book.intervalSec) * 1000
-                    : 0,
+                /** 下次时刻由排程器挂定时器时写入：手动触发、失败退避都能如实反映，不用「上次 + 间隔」反推 */
+                nextAt: Number(book.nextAt) || 0,
+                /** 正在跑（手动或自动）：页面据此把「立即跑」按钮置灰 */
+                running: runningTasks.has(label),
                 runs: book.runs
             });
         }
@@ -2221,14 +2257,23 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      */
     function scheduleTask(label, intervalSec, run, firstRunDone) {
         let failStreak = 0;
-        const tick = async () => {
-            let ok = true;
-            try {
-                await runTask(label, intervalSec, run);
-                ok = lastRunOk(label);
-            } catch {
-                ok = false;
+        /** 挂下一轮定时器，并把真实触发时刻写进台账（页面「下次预计」读它）。 */
+        const arm = (delaySec) => {
+            const book = taskBook.get(label);
+            if (book) {
+                book.nextAt = Date.now() + delaySec * 1000;
+                publishTasks();
             }
+            setTimeout(tick, delaySec * 1000);
+        };
+        const tick = async () => {
+            const result = await runTask(label, intervalSec, run);
+            if (result.skipped) {
+                // 手动触发正在跑同一任务：本轮让路，间隔后照常再来，不计成败
+                arm(intervalSec);
+                return;
+            }
+            const ok = result.ok !== false;
             let delaySec = intervalSec;
             if (ok) {
                 failStreak = 0;
@@ -2236,7 +2281,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 failStreak += 1;
                 delaySec = retryDelaySec(failStreak, intervalSec);
             }
-            setTimeout(tick, delaySec * 1000);
+            arm(delaySec);
         };
         if (firstRunDone) {
             // 首轮已经跑完：按它的结果定下一轮间隔
@@ -2245,11 +2290,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 failStreak = 1;
                 firstDelaySec = retryDelaySec(failStreak, intervalSec);
             }
-            setTimeout(tick, firstDelaySec * 1000);
+            arm(firstDelaySec);
             return;
         }
         // 首轮交给链自己跑：跑完才知道该等多久
-        setTimeout(tick, 0);
+        arm(0);
     }
 
     /**
@@ -2465,8 +2510,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         const tasks = [];
         for (const [label, key, run, awaitFirst, desc, source, descDetail, kind] of plan) {
             const intervalSec = Number(config.sync[key]) || 1800;
-            taskBook.set(label, { desc, descDetail, source, kind, intervalSec, lastFailReason: '', runs: [] });
+            taskBook.set(label, { desc, descDetail, source, kind, intervalSec, lastFailReason: '', nextAt: 0, runs: [] });
             tasks.push({ label, intervalSec, run, awaitFirst });
+            // 手动触发按名字找回跑法（页面「立即跑」按钮走 runTaskNow）
+            taskRunners.set(label, { intervalSec, run });
         }
         publishTasks();
         // 开机探测：网关起来再跑首轮全量同步（开机顺序不定，本服务常比网关先起）
@@ -2499,5 +2546,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
 }

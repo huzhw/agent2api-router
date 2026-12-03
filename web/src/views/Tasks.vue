@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { fetchState } from '../api.js';
+import { fetchState, runTaskNow } from '../api.js';
 import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
 import SimplePager from '../components/SimplePager.vue';
 
 /**
- * 定时任务页（只读）：后台各定时任务跑得怎么样。
+ * 定时任务页：后台各定时任务跑得怎么样，也可以手动催一次。
  * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「定时任务日志」页。
  */
 const REFRESH_MS = 30000;
@@ -16,6 +16,9 @@ const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
+const notice = ref('');
+/** 正在提交手动触发的任务名：按钮置灰，防连点（后端也有一把锁，这里只是手感） */
+const pendingLabels = ref(new Set());
 let timer = null;
 
 /** 当前页的任务行。 */
@@ -41,6 +44,47 @@ async function pull() {
         error.value = e.message || String(e);
     } finally {
         loading.value = false;
+    }
+}
+
+/** 按钮是否置灰：后端说正在跑，或自己刚点过还没回包。 */
+function isBusy(task) {
+    return task.running === true || pendingLabels.value.has(task.label);
+}
+
+/**
+ * 手动触发一个任务：后端只回「有没有启动」，成败看台账（本页 30 秒轮询会刷出来）。
+ * 409 = 后端同一任务正在跑，直接给一句人话。
+ */
+async function trigger(task) {
+    if (isBusy(task)) {
+        return;
+    }
+    const next = new Set(pendingLabels.value);
+    next.add(task.label);
+    pendingLabels.value = next;
+    notice.value = '';
+    error.value = '';
+    try {
+        const result = await runTaskNow(task.label);
+        if (result?.started) {
+            notice.value = `「${task.label}」已启动，跑完看本行结果`;
+        } else if (result?.lastOk) {
+            notice.value = `「${task.label}」已跑完，成功`;
+        } else {
+            notice.value = `「${task.label}」已跑完，失败原因看本行结果`;
+        }
+        await pull();
+    } catch (e) {
+        if (e.status === 409) {
+            notice.value = `「${task.label}」正在跑，等本轮结束再点`;
+        } else {
+            error.value = e.message || String(e);
+        }
+    } finally {
+        const done = new Set(pendingLabels.value);
+        done.delete(task.label);
+        pendingLabels.value = done;
     }
 }
 
@@ -98,7 +142,7 @@ function fmtInterval(sec) {
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
-                    每个任务按各自的间隔自动跑；失败记录去「定时任务日志」页看
+                    每个任务按各自的间隔自动跑；想马上催一次点行尾「立即跑」。失败记录去「定时任务日志」页看
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -106,6 +150,7 @@ function fmtInterval(sec) {
                 </div>
             </div>
 
+            <div v-if="notice" class="plan-notice info">{{ notice }}</div>
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
 
             <section class="channel-section">
@@ -133,6 +178,7 @@ function fmtInterval(sec) {
                         <col class="t-ms" />
                         <col class="t-result" />
                         <col class="t-next" />
+                        <col class="t-act" />
                     </colgroup>
                     <thead>
                         <tr>
@@ -146,6 +192,7 @@ function fmtInterval(sec) {
                             <th>耗时</th>
                             <th>结果</th>
                             <th>下次预计</th>
+                            <th>操作</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -166,9 +213,17 @@ function fmtInterval(sec) {
                                 <span v-else class="chip status danger" :title="task.lastDetail"><i class="chip-dot"></i>失败</span>
                             </td>
                             <td>{{ task.nextAt ? fmtClock(task.nextAt) : '—' }}</td>
+                            <td>
+                                <button
+                                    class="btn small"
+                                    :disabled="isBusy(task)"
+                                    :title="task.running ? '这个任务正在跑' : '不等间隔，马上跑一轮（成败看本行结果）'"
+                                    @click="trigger(task)"
+                                >{{ isBusy(task) ? '跑着…' : '立即跑' }}</button>
+                            </td>
                         </tr>
                         <tr v-if="tasks.length === 0">
-                            <td colspan="10" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
+                            <td colspan="11" class="muted-text">任务还没跑过第一轮，等一会儿再来看</td>
                         </tr>
                     </tbody>
                 </table>
@@ -176,7 +231,7 @@ function fmtInterval(sec) {
             </section>
 
             <div class="acct-footer">
-                <span class="footer-note">只读 · 每 30 秒自动刷新</span>
+                <span class="footer-note">每 30 秒自动刷新 · 「立即跑」不等间隔，成败看本行结果</span>
                 <span class="footer-note">失败原话去「定时任务日志」页看</span>
             </div>
         </section>
