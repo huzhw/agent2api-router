@@ -44,7 +44,11 @@ test('今日签到：同一个号多行只按最后一条计（失败重试不�
         { row_id: 4, account_id: 'a5', provider: 'lobsterai', outcome: 'success', ok: 1, message: '今天已签到' }
     ];
     const summary = summarizeCheckin(rows);
-    assert.deepEqual(summary.today, { accounts: 5, ok: 3, pending: 1, failed: 1 });
+    assert.deepEqual(summary.today, {
+        accounts: 5, ok: 3, pending: 1, failed: 1,
+        // 这批数据没带 source：全部归接口签到，网关自动为 0
+        gatewayAuto: 0, manualApi: 3
+    });
     const lobster = summary.providers.find(item => item.provider === 'lobsterai');
     // a1 的 100 + a4 的 50；a5 回执没写数量，只计号数
     assert.deepEqual(lobster.amounts, [{ unit: '积分', amount: 150 }]);
@@ -53,6 +57,36 @@ test('今日签到：同一个号多行只按最后一条计（失败重试不�
     const raccoon = summary.providers.find(item => item.provider === 'raccoon');
     assert.deepEqual(raccoon.amounts, []);
     assert.equal(raccoon.pending, 1);
+});
+
+test('今日签到分账：按 source 真数，不靠总数减另一轮进度', () => {
+    // a1 / a2 是网关定时主轮签的（schedule），a3 是网关补签轮（makeup），
+    // a4 / a5 走单号接口（single / manual），a6 失败不计入成功
+    const rows = [
+        { row_id: 6, account_id: 'a1', provider: 'lobsterai', source: 'schedule', outcome: 'success', ok: 1, message: '' },
+        { row_id: 5, account_id: 'a2', provider: 'lobsterai', source: 'schedule', outcome: 'success', ok: 1, message: '' },
+        { row_id: 4, account_id: 'a3', provider: 'trae', source: 'makeup', outcome: 'success', ok: 1, message: '' },
+        { row_id: 3, account_id: 'a4', provider: 'trae', source: 'single', outcome: 'success', ok: 1, message: '' },
+        { row_id: 2, account_id: 'a5', provider: 'raccoon', source: 'manual', outcome: 'success', ok: 1, message: '' },
+        { row_id: 1, account_id: 'a6', provider: 'raccoon', source: 'single', outcome: 'failed', ok: 0, message: '超时' }
+    ];
+    const summary = summarizeCheckin(rows);
+    assert.equal(summary.today.ok, 5);
+    assert.equal(summary.today.gatewayAuto, 3);
+    assert.equal(summary.today.manualApi, 2);
+    // 两个数相加必须恒等于成功数，页面拆分的总数才对得上
+    assert.equal(summary.today.gatewayAuto + summary.today.manualApi, summary.today.ok);
+});
+
+test('今日签到分账：未知 source 归接口签到，不误算成网关自动', () => {
+    // 网关将来新增来源时，白名单没收录的要落到接口签到一侧（宁可少算网关，不能把 Router 的活记给网关）
+    const rows = [
+        { row_id: 2, account_id: 'a1', provider: 'trae', source: 'retry', outcome: 'success', ok: 1, message: '' },
+        { row_id: 1, account_id: 'a2', provider: 'trae', source: 'schedule', outcome: 'success', ok: 1, message: '' }
+    ];
+    const summary = summarizeCheckin(rows);
+    assert.equal(summary.today.gatewayAuto, 1);
+    assert.equal(summary.today.manualApi, 1);
 });
 
 test('签到中心：按渠道折成已签 / 应签，无签到链路的渠道不进列表', () => {

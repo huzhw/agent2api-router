@@ -20,15 +20,14 @@ import { maskAccount, maskAccountName } from '../mask.js';
 const REFRESH_MS = 30000;
 
 /**
- * 网关签到主轮窗口（北京时间）：网关固定口径，Router 没有接口能读到，只能写常量。
- * 依据 README「每日补签」一节；网关若改窗口，这里跟着改。
+ * 网关原签到窗口（北京时间）：只作参考展示。
+ * Router 已停掉网关的定时签到，这个窗口现在只剩一个用途 —— 推导复检起点（窗口结束 + 30 分钟）。
+ * 读不到后端下发的值时不编默认窗口，直接说「等待网关时间」。
  */
-// 网关主轮窗口兜底值：正常以后端下发的 mainRoundStart/mainRoundEnd 为准（网关改窗口前端跟着变）
-const CHECKIN_MAIN_ROUND_FALLBACK = '10:01–16:10';
 const mainRoundText = computed(() => {
     const start = makeup.value?.mainRoundStart;
     const end = makeup.value?.mainRoundEnd;
-    return start && end ? `${start}–${end}` : CHECKIN_MAIN_ROUND_FALLBACK;
+    return start && end ? `${start}–${end}` : '等待网关时间';
 });
 
 const state = ref(emptyState());
@@ -375,7 +374,7 @@ function checkinOf(provider) {
     return {
         text: `已签 ${item.done}/${item.total}`,
         tone,
-        title: `今日签到 ${item.done} / ${item.total} 个号（签到中心口径，含网关签到与路由补签${stale}）`
+        title: `今日签到 ${item.done} / ${item.total} 个号（签到中心口径，含接口签到与网关自动签到${stale}）`
     };
 }
 
@@ -458,36 +457,45 @@ const claimTip = computed(() => {
 });
 
 /**
- * 签到时刻行：网关签到主轮窗口（网关固定口径）+ 路由补签起点（后端按网关窗口现算，实时读）。
- * 路由补签读不到写「—」；补签关闭写「已关」，不误导成今天还会跑。
+ * 签到时刻行：写 Router 自己的两轮时刻 —— 签到的执行者只有 Router。
+ * 网关原窗口已停用，只降级进悬浮提示一句，不再占主行位置（否则看起来像网关还在排班）。
+ * 主轮 / 复检时刻都以后端下发为准；读不到写「—」，自动签到关着写「已关」。
  */
 const checkinSchedule = computed(() => {
     const config = makeup.value?.config ?? null;
     if (!config) {
         return {
-            text: `网关签到 ${mainRoundText.value} · 路由补签 —`,
-            tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\n路由补签状态这次没读到；路由补签由 Router 逐号错峰执行。`
+            text: 'Router 签到 —',
+            tip: '签到状态这次没读到；签到的执行者只有 Router（主轮 + 复检）。'
         };
     }
     if (config.enabled !== true) {
         return {
-            text: `网关签到 ${mainRoundText.value} · 路由补签已关`,
-            tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
+            text: 'Router 自动签到已关',
+            tip: 'Router 的自动签到（主轮 + 复检）关着，只剩手动「立即签到」；去「每日签到」页可开。'
         };
     }
-    const startText = makeup.value?.startTime || '—';
+    const bootStart = makeup.value?.boot?.startTime || '—';
+    const makeupStart = makeup.value?.startTime || '—';
+    const bootEnd = makeup.value?.boot?.endTime || '23:30';
     return {
-        text: `网关签到 ${mainRoundText.value} · 路由补签 ${startText} 起`,
-        tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\n`
-            + `Router 每天 ${startText} 起逐号错峰补签（网关主轮结束后 30 分钟自动算，同渠道两个号强制隔开）。`
+        text: `主轮 ${bootStart} 起 · 复检 ${makeupStart} 起`,
+        tip: `签到的执行者只有 Router：\n`
+            + `主轮每天 ${bootStart} 起排期，最晚排到 ${bootEnd}；复检在网关原窗口结束后 30 分钟起（${makeupStart} 起）捡漏。\n`
+            + `网关原窗口 ${mainRoundText.value} 已停用，只作参考。`
     };
 });
 
 /**
- * 今日已签拆分：网关签到 / 路由补签。
- * 总数取网关签到记录（按号去重）；路由补签数取 Router 当天补签进度里 status=done 的号，
- * 日期对不上按 0（今天补签还没开始）。路由补签数不超过总数，拆分与总数始终对得上。
- * 补签状态没读到时只写「—」，不拿 0 冒充。
+ * 今日已签拆分：Router 签到 / 网关自动签到。
+ *
+ * 分账按签到记录自带的 source 字段真数，不再用「总数 − 另一轮进度」反推：
+ * 反推在一轮进度跨天（进度文件只剩今天、昨天的活还在总数里）时会把 Router 干的活全记到网关头上。
+ * - gatewayAuto：source = schedule / makeup，网关自己的定时主轮与补签轮（已由 Router 停用）；
+ * - manualApi：走单号签到接口签上的，含 Router 主轮 / 复检 / 手动，也含人在网关界面手点
+ *   （网关对这两者都写「手动签到」，库里分不开，所以不写成「Router 签到」而是「接口签到」）。
+ *
+ * 网关自动签为 0 时只写一个数，不显示「网关自动 0」这种废话。
  */
 const checkinSplit = computed(() => {
     const data = checkin.value;
@@ -495,25 +503,22 @@ const checkinSplit = computed(() => {
         return { text: '', tip: '' };
     }
     const totalOk = Number(data.today.ok) || 0;
-    const status = makeup.value?.today ?? null;
-    if (!status) {
+    const gatewayAuto = Number(data.today.gatewayAuto) || 0;
+    const manualApi = Math.max(0, Number(data.today.manualApi) || 0);
+    const baseTip = `今日成功 ${totalOk} 号（同号只按最后一次计）。\n`
+        + '接口签到 = 走网关单号签到接口签上的：Router 主轮 / 复检 / 手动，也含人在网关界面手点（网关对两者都记「手动签到」，库里分不开）。';
+    if (gatewayAuto === 0) {
         return {
-            text: `网关签到 ${totalOk} · 路由补签 —`,
-            tip: `今日成功 ${totalOk} 号；补签状态这次没读到，路由补签数显示「—」。`
+            text: `接口签到 ${manualApi}`,
+            tip: baseTip + '\n今天网关的自动签到一条都没跑（已被 Router 停用）。'
         };
     }
-    const sameDay = String(status.date ?? '') === String(brief.value?.date ?? '');
-    const done = sameDay
-        ? (status.items ?? []).filter(item => item.status === 'done').length
-        : 0;
-    const makeupOk = Math.min(totalOk, done);
-    const gatewayOk = totalOk - makeupOk;
-    let tip = `今日成功 ${totalOk} 号（网关签到 ${gatewayOk} 号 · 路由补签 ${makeupOk} 号；同号只按最后一次计）。`;
-    if (!sameDay) {
-        tip += '\n路由补签今天还没开始，按 0 计；到点后这里会实时更新。';
-    }
-    tip += '\n路由补签数取 Router 当天补签进度，只算已完成（done）的号。';
-    return { text: `网关签到 ${gatewayOk} · 路由补签 ${makeupOk}`, tip };
+    return {
+        text: `接口签到 ${manualApi} · 网关自动 ${gatewayAuto}`,
+        tip: baseTip
+            + `\n网关自动 ${gatewayAuto} 号是网关自己定时签的（source = schedule / makeup），`
+            + '只可能发生在 Router 停用它之前。'
+    };
 });
 
 /** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */

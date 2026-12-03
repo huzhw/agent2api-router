@@ -71,14 +71,30 @@ export function parseClaimAmount(message) {
 }
 
 /**
+ * 网关自己跑的自动签到来源（`checkin_records.source`）。
+ *
+ * 只认白名单：`schedule` 是网关定时主轮，`makeup` 是网关自己的补签轮。
+ * 其余（`single` / `manual`）都是走单号签到接口的调用，由 Router 发起或人在网关界面手点，
+ * 两者网关都写 `reason='手动签到'`，库里分不开，所以统一算「接口签到」。
+ *
+ * 网关将来新增来源时**必须同步这里**，否则新来源会被错算成接口签到。
+ */
+const GATEWAY_AUTO_SOURCES = new Set(['schedule', 'makeup']);
+
+/**
  * 把签到记录折成「今天领了多少」。
  *
  * 去重口径：同一个号今天可能有多行（失败重试、补签再打），只看 row_id 最大的那行
  * —— 那才是它今天的最终状态，避免把重试次数算成领取次数。
  *
+ * 分账口径：`gatewayAuto` 按来源直接数（source 是网关自己写的，不用猜）；
+ * `manualApi` = 成功数 − gatewayAuto，即走单号接口签上的那些。
+ * 两个数相加恒等于 ok，不靠「总数减另一轮进度」反推（那样一轮进度跨天就会全记到网关头上）。
+ *
  * @param {Array<{row_id:number, account_id:string, account_name:string, provider:string,
- *   outcome:string, ok:number|boolean, message:string}>} rows 已按 row_id 倒序排好的记录
- * @returns {{today:{accounts:number, ok:number, pending:number, failed:number},
+ *   source:string, outcome:string, ok:number|boolean, message:string}>} rows 已按 row_id 倒序排好的记录
+ * @returns {{today:{accounts:number, ok:number, pending:number, failed:number,
+ *   gatewayAuto:number, manualApi:number},
  *   providers:Array<{provider:string, accounts:number, ok:number, pending:number,
  *   failed:number, amounts:Array<{unit:string, amount:number}>}>}}
  */
@@ -97,7 +113,7 @@ export function summarizeCheckin(rows) {
     }
 
     const providers = new Map();
-    const today = { accounts: 0, ok: 0, pending: 0, failed: 0 };
+    const today = { accounts: 0, ok: 0, pending: 0, failed: 0, gatewayAuto: 0, manualApi: 0 };
     for (const row of byAccount.values()) {
         const provider = String(row.provider ?? '');
         if (!provider) {
@@ -117,6 +133,10 @@ export function summarizeCheckin(rows) {
         if (Number(row.ok) === 1) {
             bucket.ok += 1;
             today.ok += 1;
+            // 按来源真分账：网关自己签的算 gatewayAuto，其余算接口签到
+            if (GATEWAY_AUTO_SOURCES.has(String(row.source ?? ''))) {
+                today.gatewayAuto += 1;
+            }
             const claim = parseClaimAmount(row.message);
             if (claim) {
                 const current = bucket.amounts.get(claim.unit) || 0;
@@ -131,6 +151,8 @@ export function summarizeCheckin(rows) {
         }
         providers.set(provider, bucket);
     }
+    // 接口签到 = 成功总数 − 网关自动，两个数相加恒等于 ok
+    today.manualApi = today.ok - today.gatewayAuto;
 
     const providerList = [...providers.values()]
         .map(item => ({
@@ -541,9 +563,11 @@ export function createOverviewBrief({ config }) {
      */
     function snapshot(rate) {
         const clock = beijingClock();
-        // 签到记录用网关自己的 date 字段（它按本地日写），与补签名单同一口径
+        // 签到记录用网关自己的 date 字段（它按本地日写），与补签名单同一口径。
+        // source 必读：网关自动签到（schedule / makeup）与走接口签的（single / manual）要分开算，
+        // 不读 source 就只能靠减法反推，一轮进度跨天就会把活全记到网关头上。
         const checkinRows = read(handle => handle.prepare(
-            `SELECT row_id, account_id, account_name, provider, outcome, ok, message
+            `SELECT row_id, account_id, account_name, provider, source, outcome, ok, message
                FROM checkin_records
               WHERE date = ?
               ORDER BY row_id DESC`
