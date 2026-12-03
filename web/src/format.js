@@ -24,8 +24,12 @@ function trimZero(text) {
  * 到期值统一归一到毫秒：网关大多给 13 位毫秒，个别家（Trae）给 10 位秒。
  * 无效或非正数一律归 0，调用方按「没有到期时间」处理。
  * 实现在 shared/timeUnits.js：后端归一化账号时用的是同一份，两侧口径不会漂。
+ * 注意必须 import 进来再 export —— 单纯 `export ... from` 只做再导出，
+ * 不在本模块作用域里建绑定，下面 fmtClock / fmtTime 调用会 ReferenceError（整页白屏）。
  */
-export { toEpochMs as toMillis } from '../../shared/timeUnits.js';
+import { toEpochMs as toMillis } from '../../shared/timeUnits.js';
+
+export { toMillis };
 
 /**
  * 时间戳 → { year, date: '12-01', time: '09:18:03' }。
