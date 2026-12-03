@@ -141,6 +141,57 @@ test('排计划：全部同渠道时每个间隔都守同渠道区间', () => {
     assert.equal(plan[2].at - plan[1].at, 240 * 1000);
 });
 
+test('排计划：重启续跑带上各渠道已排时刻，同渠道不连打', () => {
+    // 场景还原：服务 11:44 签过 codearts，12:00 重启后主轮重排，
+    // 若不带 seed，codearts 会从 now 重新起算被 1 分钟后再打一次（上游风控抓的就是这个）。
+    const accounts = [
+        { id: 'c2', name: 'C2', provider: 'codearts' },
+        { id: 'c3', name: 'C3', provider: 'codearts' },
+        { id: 't2', name: 'T2', provider: 'trae' }
+    ];
+    const settings = {
+        gapSecMin: 0,
+        gapSecMax: 0,
+        sameChannelGapMinSec: 1800,
+        sameChannelGapMaxSec: 1800
+    };
+    const start = beijingTimeMs('2026-12-01', '12:00');
+    // codearts 11:44:48 刚签过、trae 11:59:44 刚签过
+    const seed = new Map([
+        ['codearts', beijingTimeMs('2026-12-01', '11:44')],
+        ['trae', beijingTimeMs('2026-12-01', '11:59')]
+    ]);
+    const plan = buildMakeupPlan(
+        accounts, settings, start, deterministicRandom(),
+        beijingTimeMs('2026-12-01', '00:00'), null, seed
+    );
+    assert.equal(plan.length, 3);
+    // 每个号都必须等够「同渠道上次 + 30 分钟」，不能从 12:00 直接排
+    const codearts = plan.filter(item => item.provider === 'codearts');
+    assert.equal(codearts.length, 2);
+    const codeartsSeed = beijingTimeMs('2026-12-01', '11:44');
+    assert.ok(codearts[0].at - codeartsSeed >= 1800 * 1000, '第一个 codearts 没等够同渠道间隔');
+    assert.equal(codearts[1].at - codearts[0].at, 1800 * 1000);
+    const trae = plan.find(item => item.provider === 'trae');
+    assert.ok(trae.at - beijingTimeMs('2026-12-01', '11:59') >= 1800 * 1000, 'trae 没等够同渠道间隔');
+});
+
+test('排计划：seed 为空或非法时不报错，行为与不传一致', () => {
+    const accounts = [{ id: 'a1', name: 'A1', provider: 'trae' }];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const start = beijingTimeMs('2026-12-01', '16:30');
+    const base = buildMakeupPlan(accounts, settings, start, deterministicRandom());
+    // 空 Map、非法值、null 都不该影响排期
+    assert.deepEqual(
+        buildMakeupPlan(accounts, settings, start, deterministicRandom(), null, null, new Map()),
+        base
+    );
+    assert.deepEqual(
+        buildMakeupPlan(accounts, settings, start, deterministicRandom(), null, null, new Map([['trae', 0], ['', 123]])),
+        base
+    );
+});
+
 test('排计划：空名单与缺字段账号安全跳过', () => {
     assert.deepEqual(buildMakeupPlan([], { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 }, 0), []);
     const plan = buildMakeupPlan([{ id: '', provider: 'trae' }, { id: 'ok1', provider: 'trae' }], { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 }, 0);

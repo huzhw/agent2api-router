@@ -161,9 +161,12 @@ const DAY_LIMIT_MINUTES = 23 * 60 + 30;
  * @param {Function} random 随机源（测试注入；默认 Math.random）
  * @param {number} [dayStartMs] 当天零点（毫秒）；用于套 23:30 封顶。不传按 startMs 所在自然日（UTC）近似。
  * @param {number} [limitMs] 排期上限（毫秒）；传了就优先于 23:30 封顶
+ * @param {Map<string, number>} [seedLastAt] 各渠道今天已经排过的最后时刻（毫秒）。
+ *   服务重启后主轮会重排，若不带这个，同渠道上一个号刚签过 1 分钟又会被排上 —— 正是上游风控抓的连打。
+ *   传了就以它为同渠道间隔的起点；不传按本轮内部从零算。
  * @returns {Array<{id:string,name:string,provider:string,at:number}>}
  */
-export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null) {
+export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null, seedLastAt = null) {
     const groups = new Map();
     for (const account of Array.isArray(accounts) ? accounts : []) {
         const provider = String(account?.provider ?? '');
@@ -213,7 +216,17 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
     const plan = [];
     let previousAt = anchor;
     let cappedCount = 0;
+    // 同渠道起点：带上调用方给的「今天该渠道已经排过的最后时刻」，
+    // 这样服务重启重排时，刚签过的渠道不会被 1 分钟后再打一次（上游风控抓的就是这个）。
     const lastAtByProvider = new Map();
+    if (seedLastAt instanceof Map) {
+        for (const [provider, at] of seedLastAt) {
+            const value = Number(at);
+            if (provider && Number.isFinite(value) && value > 0) {
+                lastAtByProvider.set(String(provider), value);
+            }
+        }
+    }
     for (const account of ordered) {
         const sameProviderAt = lastAtByProvider.get(account.provider);
         // 同渠道下限：上次 + 随机同渠道间隔；没排过同渠道的号没有下限
@@ -751,6 +764,26 @@ export function createCheckinMakeup({ config, client, logLine }) {
         }
         // 已签上的号不再进队列；之前失败/没轮到的保留重试次数
         const remaining = accounts.filter(account => previous.get(account.id)?.status !== 'done');
+        // 各渠道今天已经「发生过」的最后时刻：作为同渠道间隔的起点。
+        // 不带这个的话，服务重启后主轮重排会从 now 重新起算，刚签过的渠道 1 分钟后又被排上，
+        // 同渠道连打正是上游风控抓的模式（今天 12:00 前后实测出现 1 分钟间隔）。
+        // 只取时刻已到的记录：那些是真实发生过的签到 / 尝试；未来时刻的 waiting 会被本轮重排覆盖，
+        // 拿它当起点只会把排期无谓地往后推。
+        const seedLastAt = new Map();
+        const seedCutoff = Date.now();
+        for (const item of state.items) {
+            if (!item?.provider) {
+                continue;
+            }
+            const at = Number(item.at);
+            if (!Number.isFinite(at) || at <= 0 || at > seedCutoff) {
+                continue;
+            }
+            const last = seedLastAt.get(item.provider);
+            if (last === undefined || at > last) {
+                seedLastAt.set(item.provider, at);
+            }
+        }
         // 排期按「每渠道各自记上次时刻」，同渠道号多时一轮会拉长，这是刻意的
         const plan = buildMakeupPlan(
             remaining,
@@ -758,7 +791,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
             Date.now() + 5000,
             Math.random,
             beijingDayStartMs(),
-            deadlineMs
+            deadlineMs,
+            seedLastAt
         );
         for (const entry of plan) {
             const old = previous.get(entry.id);

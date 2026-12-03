@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
 import {
+    fetchCheckinCenter,
     fetchMakeupStatus,
     runMakeupNow,
     saveMakeupConfig,
@@ -12,15 +13,16 @@ import { fmtClock, fmtSecondsHuman } from '../format.js';
 /**
  * 每日签到页：一屏装完，不出滚动条。
  *
- * 签到的执行者只有 Router 自己，所以页面只回答三件事：
+ * 签到的执行者只有 Router 自己，所以页面回答四件事：
  *   ① 现在什么状态 —— 自动签到开没开、今天签了多少、当前哪一轮在跑；
  *   ② 怎么配 —— 主轮起点、复检起点（只读，由网关原窗口推）、错峰与重试；
- *   ③ 网关那边什么情况 —— 压成底部一条，点开才看条目。
+ *   ③ 签哪些渠道 —— 渠道清单（各渠道已签 / 应签），空着的地方用来交代清楚范围；
+ *   ④ 网关那边什么情况 —— 压成底部一条，点开才看条目。
  *
  * 刻意不放的东西：
  *   - 时间轴/甘特条：主轮与复检在界面上会被画成重叠，实际后端 running 单例锁保证两轮串行，
  *     图比真相更误导，去掉；
- *   - 进度明细表：逐号明细在「每日签到日志」页有完整表格，这里只留一行汇总数字。
+ *   - 进度明细表：逐号明细在「每日签到日志」页有完整表格，这里只留汇总与渠道清单。
  *
  * 同渠道间隔按分钟输入（存库仍是秒），输入框旁实时换算成人话。
  */
@@ -35,6 +37,8 @@ const notice = ref('');
 const status = ref(null);
 const form = ref(null);
 const revision = ref(null);
+/** 网关签到中心读数：{ ok, data: { todayDone, todayEligible, providers } }；没读到为 null */
+const center = ref(null);
 /** 网关签到条目读数：{ ok, error, entries[], autoStop }；没读到为 null */
 const gateway = ref(null);
 /** 网关明细是否展开 */
@@ -107,8 +111,21 @@ async function pull() {
     } finally {
         loading.value = false;
     }
-    // 网关读数单独拉：它挂了不该把本服务状态一起拖成错误
+    // 网关读数单独拉：它们挂了不该把本服务状态一起拖成错误
     await pullGateway(false);
+    await pullCenter();
+}
+
+/**
+ * 拉网关签到中心（只读）：渠道清单的「已签 / 应签」从这里来。
+ * 后端 60 秒缓存，页面 10 秒轮询不会把网关打满。
+ */
+async function pullCenter() {
+    try {
+        center.value = await fetchCheckinCenter(false);
+    } catch (e) {
+        center.value = { ok: false, error: e.message || String(e), data: null };
+    }
 }
 
 /**
@@ -203,6 +220,52 @@ const makeupStartHint = computed(() => {
         return '读不到网关窗口，复检不自动跑';
     }
     return `网关原窗口 ${end} 结束 + 30 分钟`;
+});
+
+/**
+ * 渠道清单：网关签到中心每渠道的「已签 / 应签」。
+ *
+ * 数据取自网关签到中心（只读），是它自己判定的「支持签到且今天应签」口径 ——
+ * 与 Router 的 checkin_records 不同，后者在还没签到的渠道上会是 0，拿它当分母会误报成「全部未签」。
+ * 按「未签完的排前面」排：一眼看出还差哪几家。
+ */
+const providerRows = computed(() => {
+    const providers = center.value?.data?.providers ?? [];
+    return providers
+        .map(item => ({
+            provider: String(item.provider ?? ''),
+            done: Math.max(0, Number(item.done) || 0),
+            total: Math.max(0, Number(item.total) || 0)
+        }))
+        .filter(item => item.provider && item.total > 0)
+        .sort((left, right) => {
+            // 没签完的排前面（剩余多的更靠前），全签完的按渠道名排
+            const leftRest = left.total - left.done;
+            const rightRest = right.total - right.done;
+            if (leftRest !== rightRest) {
+                return rightRest - leftRest;
+            }
+            return left.provider.localeCompare(right.provider);
+        });
+});
+
+/** 渠道数 / 应签号数 / 已签号数（网关签到中心口径） */
+const providerSummary = computed(() => {
+    const rows = providerRows.value;
+    const total = rows.reduce((sum, item) => sum + item.total, 0);
+    const done = rows.reduce((sum, item) => sum + item.done, 0);
+    return { providers: rows.length, total, done, rest: Math.max(0, total - done) };
+});
+
+/** 渠道清单读数没拿到时的说明 */
+const centerError = computed(() => {
+    if (!center.value) {
+        return '';
+    }
+    if (center.value.ok === false) {
+        return center.value.error || '网关没起或 Key 不对';
+    }
+    return '';
 });
 
 /** 网关仍开着的自动任务数（主轮启用 或 补签轮有值） */
@@ -360,6 +423,51 @@ onBeforeUnmount(() => {
                 <span class="makeup-foot-note">
                     同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；逐号明细去「每日签到日志」页看
                 </span>
+            </div>
+        </section>
+
+        <!-- 渠道清单：签哪些渠道、各差几个 -->
+        <section class="makeup-providers">
+            <div class="makeup-providers-head">
+                <div>
+                    <div class="makeup-providers-title">签到范围</div>
+                    <div class="makeup-providers-sub">
+                        <template v-if="providerRows.length > 0">
+                            {{ providerSummary.providers }} 个渠道 · 应签 {{ providerSummary.total }} 个号 ·
+                            已签 {{ providerSummary.done }}
+                            <template v-if="providerSummary.rest > 0"> · 还差 {{ providerSummary.rest }}</template>
+                        </template>
+                        <template v-else-if="centerError">渠道清单没读到：{{ centerError }}</template>
+                        <template v-else>正在读渠道清单…</template>
+                    </div>
+                </div>
+                <span class="makeup-providers-note">
+                    名单取网关签到中心判定的「支持签到且今天应签」；不计入的渠道没有签到链路
+                </span>
+            </div>
+            <div v-if="providerRows.length > 0" class="makeup-provider-list">
+                <span
+                    v-for="row in providerRows"
+                    :key="row.provider"
+                    class="makeup-provider-chip"
+                    :class="{ 'is-done': row.done >= row.total, 'is-todo': row.done < row.total }"
+                    :title="`${row.provider}：今天 ${row.done} / ${row.total} 个号已签`"
+                >
+                    {{ row.provider }}<b>{{ row.done }}/{{ row.total }}</b>
+                </span>
+            </div>
+        </section>
+
+        <!-- 防封机制：把「为什么不会乱签」写清楚 -->
+        <section class="makeup-guard">
+            <div class="makeup-guard-title">防风控机制</div>
+            <div class="makeup-guard-items">
+                <span><b>同渠道</b>两个号至少隔 {{ sameChannelGapMin ?? 30 }}~{{ sameChannelGapMax ?? 60 }} 分钟，按渠道各自记上次时刻</span>
+                <span><b>跨渠道</b>只隔 {{ form?.gapSecMin ?? 0 }}~{{ form?.gapSecMax ?? 10 }} 秒，不同上游互相看不见</span>
+                <span><b>串行</b>一次只签一个号，两轮不会同时跑</span>
+                <span><b>错峰</b>每轮先按渠道分组洗牌，再轮流穿插，避免同渠道连续</span>
+                <span><b>封顶</b>排不下的号留到次日，不在 {{ BOOT_END_TIME }} 之后硬签</span>
+                <span><b>重启不连打</b>服务重启重排时带上各渠道今天已排的时刻，刚签过的渠道不会被提前再打</span>
             </div>
         </section>
 
@@ -584,6 +692,112 @@ onBeforeUnmount(() => {
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-primary, #1f2937);
+}
+
+/* ── 渠道清单 ─────────────────────────────────────────── */
+.makeup-providers {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    padding: 12px 16px;
+}
+
+.makeup-providers-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.makeup-providers-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary, #1f2937);
+}
+
+.makeup-providers-sub {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--text-muted, #6b7280);
+    font-variant-numeric: tabular-nums;
+}
+
+.makeup-providers-note {
+    font-size: 11px;
+    color: var(--text-muted, #9ca3af);
+    max-width: 46%;
+    line-height: 1.5;
+}
+
+.makeup-provider-list {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+}
+
+.makeup-provider-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    border: 1px solid transparent;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 已签完：绿；还差：琥珀。两色之外不引入第三种强调色，避免看起来像报错 */
+.makeup-provider-chip.is-done {
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+    color: #047857;
+}
+
+.makeup-provider-chip.is-todo {
+    background: #fffbeb;
+    border-color: #fde68a;
+    color: #b45309;
+}
+
+.makeup-provider-chip b {
+    font-weight: 700;
+}
+
+/* ── 防风控机制 ───────────────────────────────────────── */
+.makeup-guard {
+    border: 1px solid #e2e8f5;
+    border-radius: 12px;
+    background: #fafbff;
+    padding: 12px 16px;
+}
+
+.makeup-guard-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #4f46e5;
+}
+
+.makeup-guard-items {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+}
+
+.makeup-guard-items > span {
+    font-size: 11.5px;
+    color: var(--text-muted, #6b7280);
+    line-height: 1.55;
+}
+
+.makeup-guard-items b {
+    color: var(--text-primary, #374151);
+    font-weight: 600;
+    margin-right: 4px;
 }
 
 /* ── 网关说明条 ───────────────────────────────────────── */
