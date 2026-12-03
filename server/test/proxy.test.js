@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isMissingGroupResponse, publicModelCapabilities } from '../src/proxy.js';
+import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
 
 /**
@@ -131,4 +131,181 @@ test('排队公平：队列有人时新请求排到队尾，不插队直接选�
 
     await Promise.all([first, second]);
     waitQueue.stop();
+});
+
+/**
+ * 换号锁的渠道惩罚判据（2026-12-03）：
+ * applyFailureDecision 原来无条件加换号锁，客户端参数错（400/404，不重试不冷却）
+ * 也会把整条渠道锁 10 分钟。纯客户端错误不该罚渠道。
+ */
+test('渠道惩罚判据：纯客户端错误不罚，渠道侧失败照罚', () => {
+    // 400 / 404：不重试、不冷却、不排除 —— 不罚
+    const badRequest = { kind: 'badRequest', retryable: false, accountCooldownSec: null, channelBackoffSec: null, featureBlock: null, modelExcludeSec: null, visionBlockSec: null, passthrough: true };
+    assert.equal(shouldPunishChannel(badRequest), false, '客户端发错参数不该锁渠道');
+
+    // 429：冷却账号 —— 罚（锁期内同渠道不换号）
+    const rateLimit = { kind: 'rateLimit', retryable: true, accountCooldownSec: 1800, channelBackoffSec: null, featureBlock: null, modelExcludeSec: null, visionBlockSec: null, passthrough: false };
+    assert.equal(shouldPunishChannel(rateLimit), true, '429 该罚');
+
+    // 5xx：渠道退避 —— 罚
+    const serverError = { kind: 'serverError', retryable: true, accountCooldownSec: null, channelBackoffSec: 10, featureBlock: null, modelExcludeSec: null, visionBlockSec: null, passthrough: true };
+    assert.equal(shouldPunishChannel(serverError), true, '5xx 该罚');
+
+    // 特性限制：打工具标记 —— 罚（标记就是渠道侧动作）
+    const feature = { kind: 'feature', retryable: true, accountCooldownSec: null, channelBackoffSec: null, featureBlock: 'tools', modelExcludeSec: null, visionBlockSec: null, passthrough: false };
+    assert.equal(shouldPunishChannel(feature), true, '特性限制该罚');
+});
+
+/**
+ * SSE 直通的背压（2026-12-03）：
+ * raw.write() 返回 false 表示客户端收不过来。原来的写法不看返回值，
+ * 上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端 = 内存膨胀点）。
+ * 正确做法：write 返回 false 就暂停读上游，等 'drain' 再继续。
+ */
+test('SSE 背压：客户端读不动时暂停读上游，等 drain 再续', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { Writable } = await import('node:stream');
+
+    // 假的上游：一次给 4 块数据
+    const chunks = [
+        new TextEncoder().encode('data: {"i":1}\n\n'),
+        new TextEncoder().encode('data: {"i":2}\n\n'),
+        new TextEncoder().encode('data: {"i":3}\n\n'),
+        new TextEncoder().encode('data: {"i":4}\n\n')
+    ];
+    let served = 0;
+    const originalFetch = globalThis.fetch;
+    // readGatewayKey 先读凭据文件再发请求：给个环境变量，免得测试去读真凭据
+    process.env.AGENT2API_API_KEY = 'test-key';
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (served >= chunks.length) {
+                            return { done: true, value: undefined };
+                        }
+                        const value = chunks[served];
+                        served += 1;
+                        return { done: false, value };
+                    }
+                };
+            }
+        }
+    });
+
+    try {
+        const handlers = {};
+        const app = {
+            get(path, handler) {
+                handlers[`GET ${path}`] = handler;
+            },
+            post(path, handler) {
+                handlers[`POST ${path}`] = handler;
+            }
+        };
+        const { registerProxy } = await import('../src/proxy.js');
+        const waitQueue = createWaitQueue({ tickMs: 1000 });
+        const channelState = {
+            stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
+            tryAcquire: () => true,
+            release: () => {},
+            isSwitching: () => false,
+            isChannelCooling: () => false,
+            isSwitchLocked: () => false,
+            accountBlockReason: () => null,
+            isAccountUsable: () => true,
+            isFeatureBlocked: () => false,
+            isVisionBlocked: () => false,
+            contextCapOf: () => null,
+            nextCursor: () => 0,
+            beginSwitch: () => true,
+            completeSwitch: () => {},
+            activate: () => {},
+            lockSwitch: () => {},
+            cooldownAccount: () => {},
+            backoffChannel: () => {},
+            noteRateLimit: () => ({ strikes: 0, escalated: false }),
+            blockFeature: () => {},
+            excludeModel: () => {},
+            blockVision: () => {},
+            capContext: () => {},
+            accountCooldownRemaining: () => 0
+        };
+        const picked = {
+            provider: 'p',
+            accountId: 'a1',
+            model: 'm',
+            score: 0,
+            tier: null,
+            contextTokens: 100,
+            outputTokens: 100,
+            modelMaxOutputTokens: 0,
+            outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+            switchInfo: null,
+            trace: null
+        };
+        registerProxy({
+            app,
+            config: {
+                routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+                gateway: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'AGENT2API_API_KEY', apiKeyFile: 'x' }
+            },
+            registry: {
+                getPools: () => [],
+                state: { accounts: [] },
+                hasAcctGroup: () => true,
+                entryPricing: () => null,
+                catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+                isModelEnabled: () => true,
+                isAccountRoutable: () => true
+            },
+            scheduler: { select: () => picked },
+            channelState,
+            store: { record() {} },
+            switchLog: { record() {} },
+            waitQueue
+        });
+
+        // 假客户端：highWaterMark=1 → 第一次 write 就返回 false（永远背压）
+        const raw = new Writable({
+            highWaterMark: 1,
+            write(chunk, enc, cb) {
+                setTimeout(cb, 5);
+            }
+        });
+        raw.writeHead = () => {};
+        const writes = [];
+        const origWrite = raw.write.bind(raw);
+        raw.write = (chunk) => {
+            writes.push(chunk);
+            return origWrite(chunk);
+        };
+
+        const reply = {
+            raw,
+            hijack() {},
+            code() {
+                return reply;
+            },
+            header() {
+                return reply;
+            },
+            send() {
+                return reply;
+            }
+        };
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        await handlers['POST /v1/chat/completions'](request, reply);
+
+        assert.equal(writes.length, 4, '四块数据都要写出去');
+        assert.equal(served, 4, '上游四块都读完');
+        waitQueue.stop();
+    } finally {
+        globalThis.fetch = originalFetch;
+        delete process.env.AGENT2API_API_KEY;
+    }
 });

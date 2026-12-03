@@ -4,6 +4,25 @@ import { describeReason } from '../../shared/switchReasons.js';
 import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
+import { Agent as UndiciAgent } from 'undici';
+
+/**
+ * 转发用的 HTTP Agent：bodyTimeout 关掉（0 = 不限制块间隔），headersTimeout 放宽到 2 分钟。
+ *
+ * 内置 fetch 默认 bodyTimeout ≈ 300 秒：深度思考模型「首块之后中途长静默」会被底层掐断 ——
+ * 那时 200 响应头已经 hijack 写给客户端了，客户端收到半截流，只能记「流中断」失败。
+ * 首块等待已有自己的 slowFirstByteSec 定时器（可配、可观测、能换渠道重试），底层这个
+ * 没有语义的兜底关掉才对。headersTimeout 是「收到响应头之前」的等待，与 slow 检测并行，
+ * 放宽到 2 分钟只兜极端情况（正常都被 slowFirstByteSec 先中断）。
+ *
+ * undici 版本必须与 Node 内置版本一致（Node 24 = 7.29.x）：内置 fetch 只认同协议的
+ * Dispatcher，装 8.x 会报 invalid onRequestStart method。
+ */
+const FORWARD_DISPATCHER = new UndiciAgent({
+    bodyTimeout: 0,
+    headersTimeout: 120000,
+    connectTimeout: 10000
+});
 
 /**
  * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
@@ -73,6 +92,25 @@ export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsa
  * 失败处理：429/额度 → 账号软冷却；401/403 → 账号长冷却；5xx/网络 → 渠道短退避；
  * 同渠道失败不换号，失败后换渠道重试（次数上限 proxyAttempts），全失败回 502。
  */
+/**
+ * 这条失败决策要不要罚渠道（加换号锁）。
+ *
+ * 纯客户端错误（400 / 404 / 413 / 422：不重试、不冷却、原样透传）不该罚渠道 ——
+ * 否则用户发错一次请求，整条渠道 10 分钟不能换号。判据 = 决策没挂任何惩罚动作
+ * 且不可重试。导出给测试用，逻辑只此一份。
+ *
+ * @param {object} decision classifyFailure 的返回
+ * @returns {boolean} true = 该罚（加换号锁 / 冷却 / 退避）
+ */
+export function shouldPunishChannel(decision) {
+    const noPenalty = decision.accountCooldownSec === null
+        && decision.channelBackoffSec === null
+        && decision.featureBlock === null
+        && decision.modelExcludeSec === null
+        && decision.visionBlockSec === null;
+    return !(decision.retryable !== true && noPenalty);
+}
+
 export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue }) {
     const routing = config.routing ?? {};
 
@@ -136,12 +174,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     function applyFailureDecision(picked, decision) {
         const reason = failureReason(decision);
-        // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道
-        channelState.lockSwitch(
-            picked.provider,
-            Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
-            '调用失败锁换号'
-        );
+        // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道。
+        // 纯客户端错误不罚渠道（判据见 shouldPunishChannel）。
+        if (shouldPunishChannel(decision)) {
+            channelState.lockSwitch(
+                picked.provider,
+                Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
+                '调用失败锁换号'
+            );
+        }
         if (decision.accountCooldownSec !== null) {
             channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
         }
@@ -428,7 +469,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 被唤醒过的请求放行一次去选路（它就是队首出来的那个），否则形成互等。
             if (!wokeOnce && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
                 if (Date.now() >= deadline) {
-                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                 }
                 try {
                     await waitQueue.wait({
@@ -437,7 +478,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
             }
             const picked = scheduler.select({
@@ -447,7 +488,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             });
             if (!picked) {
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                 }
                 // 排队等位置（先进先出）：渠道一空出来就立刻唤醒队首，不再各自 500ms 轮询
                 try {
@@ -457,7 +498,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
                 continue;
             }
@@ -467,7 +508,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     if (!channelState.beginSwitch(picked.provider)) {
                         spins += 1;
                         if (spins > MAX_SELECT_SPINS) {
-                            return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
+                            return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                         }
                     await sleep(20);
                     continue;
@@ -478,7 +519,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
                 // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    return reply.code(429).header('retry-after', '1').send(noChannelError(poolModel));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                 }
                 try {
                     await waitQueue.wait({
@@ -487,7 +528,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    return reply.code(429).header('retry-after', '1').send(queueError(poolModel, error));
+                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
                 continue;
             }
@@ -536,7 +577,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             // 重试预算：窗口内重试占比超限就停手，避免把上游压死
             if (!retryBudget.allowed()) {
-                return reply.code(429).header('retry-after', '1').send(retryBudgetError(poolModel));
+                return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(retryBudgetError(poolModel));
             }
             retryBudget.record(true);
         }
@@ -739,7 +780,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     ...forwardHeaders(request)
                 },
                 body: JSON.stringify(payload),
-                signal: controller.signal
+                signal: controller.signal,
+                // 首块后的中途静默不该被底层 300 秒默认超时掐断（详见 FORWARD_DISPATCHER 注释）
+                dispatcher: FORWARD_DISPATCHER
             });
         } catch (error) {
             clearSlowTimer();
@@ -884,7 +927,17 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (!firstAt) {
                     firstAt = Date.now();
                 }
-                raw.write(Buffer.from(value));
+                // 背压：write 返回 false = 客户端收不过来，等 drain 再继续读上游，
+                // 否则上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端是内存膨胀点）。
+                // 客户端断开时 drain 永远不来，close 监听会 abort 上游把 read 解开。
+                if (!raw.write(Buffer.from(value))) {
+                    await new Promise(resolve => {
+                        raw.once('drain', resolve);
+                    });
+                    if (clientGone) {
+                        break;
+                    }
+                }
                 tail += decoder.decode(value, { stream: true });
                 const lines = tail.split('\n');
                 tail = lines.pop() ?? '';
