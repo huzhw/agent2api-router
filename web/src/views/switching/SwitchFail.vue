@@ -83,6 +83,12 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）</td>
                         </tr>
                         <tr class="row-acct">
+                            <td>403 区域限制（这个模型在这个地区不给用）</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">{{ fmtDuration(eff.regionBlock * 1000) }}</td>
+                            <td>不锁号（同渠道换号出口地区一样，锁了也没用），只关这个渠道上的这个模型；本单换渠道重试，后续请求直接跳过它</td>
+                        </tr>
+                        <tr class="row-acct">
                             <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.acctCd }} 秒 ±20% 抖动</td>

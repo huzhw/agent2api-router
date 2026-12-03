@@ -217,6 +217,12 @@ export const DEFAULTS = {
          * 记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求直接绕过它。
          */
         contextCapSec: ROUTING_DURATION_DEFAULTS.contextCapSec,
+        /**
+         * 403 区域限制的条目排除时长（秒）：上游明说「这个模型在这个地区不给用」时，
+         * 把该「渠道 × 模型」条目排除这么久，本单换渠道重试。
+         * 同渠道换号出口地区一样，所以只关条目、不锁号。
+         */
+        regionBlockSec: ROUTING_DURATION_DEFAULTS.regionBlockSec,
         /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */
         retryBudgetRatio: 0.2,
         /** 重试预算的统计窗口（秒） */

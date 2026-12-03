@@ -38,6 +38,7 @@ const GROUPS = [
             { key: 'permanentBlockSec', label: '账号永久失效后隔离多少秒', hint: '上游说「没有有效套餐 / 凭证无效 / 封禁」时隔离这么久', min: 0, step: 600 },
             { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用；撞上的那单换渠道重试', min: 0, step: 60 },
             { key: 'routeEmptyRetrySec', label: '模型条目临时排除多少秒', hint: '组内没有可用成员时只关这个渠道上的这个模型，不连带整条渠道', min: 0, step: 10 },
+            { key: 'regionBlockSec', label: '区域限制的条目排除多少秒', hint: '上游明说「这个模型在这个地区不给用」时，只关这个渠道上的这个模型并换渠道重试；不锁号（同渠道换号出口地区一样）。默认 6 小时，可改短', min: 0, step: 600 },
             { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴', min: 0, step: 0.05, precision: 2 },
             { key: 'retryBudgetWindowSec', label: '重试预算统计窗口（秒）', hint: '按这个窗口统计请求数与重试数', min: 1, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }

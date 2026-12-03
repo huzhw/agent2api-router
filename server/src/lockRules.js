@@ -17,6 +17,8 @@ import {
     FEATURE_CODES,
     FEATURE_WORDS,
     BUSY_WORDS,
+    REGION_CODES,
+    REGION_WORDS,
     CAPABILITY_WORDS
 } from './failurePolicy.js';
 import {
@@ -78,6 +80,7 @@ function buildPenaltyRules(routing) {
     const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
     const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
     const routeEmptyRetrySec = num(routing.routeEmptyRetrySec, ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec);
+    const regionBlockSec = num(routing.regionBlockSec, ROUTING_DURATION_DEFAULTS.regionBlockSec);
     const channelBackoffSec = num(routing.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec);
     const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec);
     const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec);
@@ -151,6 +154,17 @@ function buildPenaltyRules(routing) {
                 + '；把升级次数配置为 0 即关闭本规则',
             params: ['rateLimitEscalateCount', 'rateLimitEscalateWindowSec', 'rateLimitEscalateBlockSec', 'rateLimitEscalateChannelBackoffSec'],
             source: 'channelState.js · noteRateLimit'
+        },
+        {
+            key: 'regionBlocked',
+            label: '条目排除（区域限制）',
+            trigger: `403 且错误码 ∈ {${words(REGION_CODES)}}，`
+                + `或文案含「${REGION_WORDS.join(' / ')}」`,
+            scope: '渠道 × 模型',
+            action: '不锁号（同渠道换号出口地区一样，锁了也没用），只排除该条目，本单换渠道重试',
+            current: `条目排除 ${asDuration(regionBlockSec)}`,
+            params: ['regionBlockSec'],
+            source: 'failurePolicy.js · regionBlocked'
         },
         {
             key: 'modelExclusion',

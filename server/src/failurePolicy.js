@@ -13,6 +13,8 @@
  * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
  *   网关自身 Key 失效（invalid_api_key / model_api_key_required / 无业务码）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
+ * - regionBlocked：403 且上游明说「这个模型在这个地区不给用」——不是号坏了，只排除该
+ *   「渠道 × 模型」条目，本单换渠道重试；
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号，
  *   本单换渠道重试；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
@@ -51,6 +53,25 @@ export const FEATURE_CODES = new Set(['client_not_supported']);
 
 /** 403 里属于「特性限制」的文案关键词 */
 export const FEATURE_WORDS = ['仅支持单轮', '不支持多轮', '不支持工具'];
+
+/**
+ * 403 里属于「区域限制」的错误码（OpenAI 官方码）。
+ */
+export const REGION_CODES = new Set(['unsupported_country_region_territory']);
+
+/**
+ * 403 里属于「区域限制」的文案关键词。
+ *
+ * 上游明说「这个模型在你这个地区不给用」——不是号废了，换号也没用（同渠道出口地区一样），
+ * 但换个渠道（出口地区不同）通常能接。按凭证失效处理会白锁整号一小时、这一单还直接失败。
+ * 只收明确带地区语义的说法，不收泛化的「model is not available」（那句可能只是账号没开通）。
+ */
+export const REGION_WORDS = [
+    'not available in your region',
+    'not available in your country',
+    'country, region, or territory',
+    'unsupported_country_region_territory'
+];
 
 /**
  * 网关自身鉴权失败的错误码：Router → 网关这把 Key 缺失 / 失效 / 该模型没选 Key。
@@ -478,6 +499,18 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
 
     if (status === 403) {
         const text = `${code} ${message}`;
+        // 区域限制：上游明说这个模型在这个地区不给用。不是号坏了（同渠道换号出口地区一样），
+        // 换渠道通常能接，所以不锁号、本单换渠道重试，并把这个「渠道 × 模型」条目排除一段时间，
+        // 后续请求不再反复撞同一堵墙。
+        if (REGION_CODES.has(code) || REGION_WORDS.some(word => text.toLowerCase().includes(word))) {
+            const regionSec = Number(routing.regionBlockSec ?? ROUTING_DURATION_DEFAULTS.regionBlockSec);
+            return decision({
+                kind: 'regionBlocked',
+                retryable: true,
+                modelExcludeSec: regionSec,
+                reason: `403 区域限制（该条目排除 ${Math.round(regionSec / 3600)} 小时，本单换渠道重试）`
+            });
+        }
         if (PERMANENT_CODES.has(code) || PERMANENT_WORDS.some(word => text.includes(word))) {
             return decision({
                 kind: 'permanent',

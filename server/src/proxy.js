@@ -144,6 +144,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '401/403 凭证被拒';
             case 'permanent':
                 return '403 永久失效（套餐/凭证/封禁）';
+            case 'regionBlocked':
+                return '403 区域限制（换渠道重试）';
             case 'feature':
                 return '403 特性限制（不支持工具，换渠道重试）';
             case 'upstreamBusy':

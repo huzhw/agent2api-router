@@ -66,6 +66,8 @@ export const ROUTING_DURATION_DEFAULTS = {
     visionBlockSec: 3600,
     /** 上下文上限有效期 */
     contextCapSec: 21600,
+    /** 403 区域限制（上游明说「这个地区不给用」）时把该「渠道 × 模型」条目排除多久 */
+    regionBlockSec: 21600,
     /** 重试预算的统计窗口 */
     retryBudgetWindowSec: 60,
     /** 实测指标半衰期：越新样本权重越大 */

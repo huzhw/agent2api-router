@@ -196,6 +196,43 @@ test('403 上游繁忙（系统繁忙 / 使用人数较多）：可重试 + 账�
     assert.ok(decision.accountCooldownSec >= 5, `冷却 ${decision.accountCooldownSec}`);
 });
 
+test('403 区域限制：不锁号（同渠道换号没用），只排除该条目，本单换渠道重试', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"403","message":"上游凭证被拒绝（HTTP 403）: This model is not available in your region.","provider_code":"403","type":"invalid_request_error"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'regionBlocked');
+    assert.equal(decision.retryable, true);
+    // 关键：不锁号，否则一个好号会被白关一小时
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+    assert.equal(decision.passthrough, false);
+    assert.ok(decision.modelExcludeSec > 0, `条目排除 ${decision.modelExcludeSec}`);
+});
+
+test('403 区域限制认官方错误码（unsupported_country_region_territory）', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"unsupported_country_region_territory","message":"Country, region, or territory not supported"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'regionBlocked');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.accountCooldownSec, null);
+});
+
+test('403 泛化「model is not available」（不带地区语义）仍按未识别 403 处理', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"403","message":"This model is not available for this account"}}',
+        routing
+    });
+    // 不猜：可能是账号没开通，不按区域限制处理
+    assert.equal(decision.kind, 'auth');
+    assert.equal(decision.retryable, false);
+});
+
 test('route_empty 能力未声明：不重试并标记能力缺失', () => {
     const decision = classifyFailure({
         status: 503,
