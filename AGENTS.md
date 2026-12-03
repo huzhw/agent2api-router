@@ -61,6 +61,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 上游按机器人行为处理（2026-12-01 实测 Trae 回「本日签到已暂停自动重试」）。因此：
 
 - 网关签到条目的 `retryTime` 置空（补签轮关闭），主轮 `10:01–16:10` 区间随机照跑；
+  这个开关网关界面可改回，Router 管不了 —— 「每日补签」页的「网关补签开关」卡读
+  `GET /api/router/makeup/gateway` 盯它（后端 30 秒缓存，只读展示）；开着时页面上报
+  红，去网关签到中心把「补签时刻」清空（Router 不代写网关签到条目）；
 - 补签由 Router 做（`server/src/checkinMakeup.js`）：名单取网关 `GET /api/checkin-center`
   里今天未签的号，执行走 `POST /api/accounts/checkin {id}` 单号接口，一次一个号、串行；
 - 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
@@ -169,6 +172,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
 3. **对网关只写这些类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出 / **补挂成员的账号清单**——2026-12-01 架构师确认放宽，组级 strategy / sticky 等其他字段不动）、多余单号组清理（`group: null`）、**模型启停**（`POST /api/models/state`）与**模型映射推理等级**（`POST /api/models/mappings`）——2026-12-02 架构师确认：前者只由「模型启停清理」任务禁用「已启用、不在池、规格缺一项或价格超上限」的模型，后者只由「模型映射等级」任务把启用中映射设成该模型登记的最高档。
    另加一类**签到调用**（只走网关 HTTP 接口，不写库）：补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰。
+   网关签到条目（`/api/checkin-schedules`）**只读不写**：Router 不代改 `retryTime`，补签轮开着由人去网关关。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
 5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
@@ -201,4 +205,4 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-02
+最后修改：2026-12-03
