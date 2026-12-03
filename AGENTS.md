@@ -55,31 +55,28 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | MySQL | 路由配置真源 + 面板台账 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
 | Redis | 惩罚状态持久化 | `127.0.0.1:6379`，前缀 `a2a:router:` | 6379 | 共享实例 |
 
-### 1.4 每日补签（Router 侧）
+### 1.4 每日签到（Router 全接管）
 
-网关的「定时补签」是一次性批处理：当天所有未签账号在同一 tick 里逐个打完，同渠道多个号落在同一秒，
-上游按机器人行为处理（2026-12-01 实测 Trae 回「本日签到已暂停自动重试」）。因此：
+网关自己的自动签到有两类，都会触发风控：主轮按条目窗口给每个号随机排时刻（滚动窗口账号会被同秒连打），
+补签轮更是把当天未签账号一批同秒打完（2026-12-01 实测 Trae 回「本日签到已暂停自动重试」）。
+因此签到改由 Router 全包，网关的两类自动任务由 Router 自动停掉：
 
-- 网关签到条目的 `retryTime` 置空（补签轮关闭），主轮 `10:01–16:10` 区间随机照跑；
-  这个开关网关界面可改回，Router 管不了 —— 「每日补签」页的「网关补签开关」卡读
-  `GET /api/router/makeup/gateway` 盯它（后端 30 秒缓存，只读展示）；开着时页面上报
-  红，去网关签到中心把「补签时刻」清空（Router 不代写网关签到条目）；
-- 补签由 Router 做（`server/src/checkinMakeup.js`）：名单取网关 `GET /api/checkin-center`
-  里今天未签的号，执行走 `POST /api/accounts/checkin {id}` 单号接口，一次一个号、串行；
+- **自动守卫**（`server/src/gatewayCheckinSwitch.js`）：每 5 分钟巡检网关签到条目，把
+  `enabled` 置 false（停主轮）、`retryTime` 置空（停补签轮）。写入口径是**整条回读 → 只翻这两个字段
+  → POST 回写 → 再读核对**（网关 upsert 是整条替换，`time` / `providers` 等业务字段必须原样带回）；
+  条目缺 `time` / `providers` 时拒绝回写。网关界面把开关改回来，5 分钟内会被再次停掉；
+- **签到主轮**（`checkinMakeup` 的 `boot` 段）：每天 `boot.startTime`（默认 08:00）起**全天错峰**签到，
+  23:30 封顶，排不下的号留给次日。每个号不得早于该渠道的生效时刻（网关条目 `providerRows.time`）
+  与滚动窗口 `dailyCheckin.until`；
+- **复检轮**（`makeup` 段）：网关原主轮窗口最晚 `timeEnd` **+ 30 分钟**起，只捡当天还没签上的号；
+- 名单取网关 `GET /api/checkin-center` 里今天未签的号，执行走 `POST /api/accounts/checkin {id}`
+  单号接口，一次一个号、串行；
 - 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
-  也守住）；跨渠道 0–10 秒背靠背；排过当天 23:30 的号留给次日；失败重试 2 次，
-  时刻取 max(重试等待, 同渠道间隔)；**两轮共用这一档间隔参数**；
-- **两轮自动触发**：
-  1. 早间预热轮（`boot`）：每天 `boot.startTime`（默认 08:00）起跑，跑到
-     「网关主轮开始时刻 − `boot.leadMinutes`」（默认 20 分钟；网关 `10:01` 起 → 截止 09:41）。
-     截止时刻每次现读网关签到条目算、不写死；进程在窗口内起来就立刻接上，晚于截止
-     起来整轮不跑。到截止点立即停，没轮到的号原样留给网关主轮（网关只签未签的）。
-  2. 晚间补签轮：每次现读网关签到条目，取启用条目最晚的 `timeEnd` **+ 30 分钟**自动算
-     （网关窗口 `10:01–16:10` → 16:40 开跑；网关改窗口这里自动跟上）。
-  两轮都读不到网关窗口就不自动跑（页面显示「等待网关时间」），手动「立即补签」不受影响；
-- 网关一个账号都没返回时视为「还没加载完」，整轮不记账、下一分钟重试（防止刚开机误判成已签完）；
-- 管理台「每日补签」页可改参数（同渠道按分钟输入）、开关早间预热轮、手动立即补签；
-  两轮时刻均只读展示；
+  也守住）；跨渠道 0–10 秒背靠背；失败重试 2 次，时刻取 max(重试等待, 同渠道间隔)；
+  **两轮共用这一档间隔参数**；
+- 网关窗口读不到时复检轮不自动跑（页面显示「等待网关时间」），手动「立即补签」不受影响；
+  网关一个账号都没返回时视为「还没加载完」，整轮不记账、下一分钟重试；
+- 管理台「每日签到」页可改参数（同渠道按分钟输入）、开关主轮、手动立即补签；
 - 当天进度落 `server/data/checkin-makeup.json`（两轮分账 `rounds`），重启按网关名单续跑（已签上的不再打）。
 
 ## 二、日报管家与 Agent2API 的关系
@@ -91,9 +88,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
 - **同库不同表**：Router 只写 `router_*` 五张表；面板只写 `agent2api_usage_daily` / `agent2api_state` 等自己的表；互不写对方的表。
 - **一个账号一个管家**：令牌刷新归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷。
-  签到主轮归网关；**早间预热轮与晚间补签轮归 Router**（网关批量补签会同秒连打触发风控，
-  已把网关签到条目的 `retryTime` 置空；Router 在网关主轮前 20 分钟截止的窗口里先签一批，
-  主轮结束后 30 分钟再逐号补，见 1.4）。
+  **签到全部归 Router**：网关的主轮与补签轮由 Router 自动停掉（`enabled=false` / `retryTime` 置空，
+  每 5 分钟巡检），Router 自己从 `boot.startTime` 起全天错峰签到到 23:30，另在网关原窗口结束后
+  30 分钟做一轮复检（见 1.4）。
 - **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；网关库的 `acct-*` 明细照常记录，面板统计按「渠道 × 上游模型」聚合。
 
 ## 三、工具与开发
@@ -122,7 +119,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
-- `server/src/checkinMakeup.js`：每日签到两轮（早间预热 / 晚间补签：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
+- `server/src/checkinMakeup.js`：每日签到两轮（主轮全天错峰 / 复检捡漏：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
@@ -182,8 +179,11 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 1. **不写网关库**：`~/.agent2api/agent2api.db`（含 `-wal` / `-shm`）只读；不存任何账号凭证。
 2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
 3. **对网关只写这些类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出 / **补挂成员的账号清单**——2026-12-01 架构师确认放宽，组级 strategy / sticky 等其他字段不动）、多余单号组清理（`group: null`）、**模型启停**（`POST /api/models/state`）与**模型映射推理等级**（`POST /api/models/mappings`）——2026-12-02 架构师确认：前者只由「模型启停清理」任务禁用「已启用、不在池、规格缺一项或价格超上限」的模型，后者只由「模型映射等级」任务把启用中映射设成该模型登记的最高档。
-   另加一类**签到调用**（只走网关 HTTP 接口，不写库）：补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰。
-   网关签到条目（`/api/checkin-schedules`）**只读不写**：Router 不代改 `retryTime`，补签轮开着由人去网关关。
+   另加两类网关写操作（都只走 HTTP 接口，不写库）：
+   ① **签到调用**——补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰；
+   ② **网关签到条目停用**——`POST /api/checkin-schedules` 整条回写，**只翻 `enabled` 与 `retryTime`
+   两个字段**（`time` / `timeEnd` / `providers` / `providerTimes` 等业务字段必须原样带回），
+   由「网关签到自动守卫」每 5 分钟巡检执行；缺 `time` / `providers` 的条目拒绝回写。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
 5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
@@ -204,7 +204,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **`router-stderr.log` 历史 `normalizeModelId` SyntaxError**：旧版本残留，不是现网问题。
 - **单号组上限 500**：当前 110 + 8 个池组，远低于上限；对账只增不删也要盯总量。
 - **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。
-- **网关批量补签会触发风控**：网关「定时补签」把当天未签账号同秒批量打上游（Trae 回「本日签到已暂停自动重试」）；已把网关签到条目 `retryTime` 置空，补签改由 Router 逐号错峰做（见 1.4）。→ `memory-ai/每日补签错峰改造-2026-12-01.md`
+- **网关自动签到会触发风控**：网关主轮对滚动窗口账号同秒连打、补签轮把当天未签账号一批同秒打完（Trae 回「本日签到已暂停自动重试」）；Router 每 5 分钟巡检并自动停掉两类自动任务（`enabled=false` / `retryTime` 置空），签到全部由 Router 全天错峰执行（见 1.4）。→ `memory-ai/每日补签错峰改造-2026-12-01.md`
 - **豆包工作上下文实限约 128K（目录标 300K）**：大请求上游回 710020202（`doubaowork_invalid_input`）；Router 按「渠道参数/上下文不兼容」换渠道重试，并记上下文上限（失败估算 × 0.8、6 小时），超限请求绕过该条目。→ `memory-ai/豆包上下文超限换渠道-2026-12-02.md`
 
 ## 八、文档与记忆
