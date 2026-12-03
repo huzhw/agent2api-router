@@ -61,6 +61,20 @@ function rowMeta(item) {
     return { cls: 'muted', text: `等待 ${fmtClock(item.at)}` };
 }
 
+/** 轮次 → 人话。后端只发 boot / makeup / manual，不再有 schedule。 */
+function triggerText(trigger) {
+    if (trigger === 'boot') {
+        return '主轮';
+    }
+    if (trigger === 'makeup') {
+        return '复检';
+    }
+    if (trigger === 'manual') {
+        return '手动';
+    }
+    return trigger || '—';
+}
+
 async function pull() {
     loading.value = true;
     error.value = '';
@@ -126,7 +140,7 @@ watch(keyword, () => {
                             <div class="channel-id">
                                 <template v-if="today && today.date">
                                     {{ today.date }}
-                                    <template v-if="today.trigger"> · 触发：{{ today.trigger === 'schedule' ? '定时' : '手动' }}</template>
+                                    <template v-if="today.trigger"> · 触发：{{ triggerText(today.trigger) }}</template>
                                     <template v-if="today.startedAt"> · 开始 {{ fmtFullTime(today.startedAt) }}</template>
                                     <template v-if="today.finishedAt"> · 完成 {{ fmtFullTime(today.finishedAt) }}</template>
                                     <template v-if="today.stopped"> · 中途停用</template>
@@ -148,6 +162,7 @@ watch(keyword, () => {
                         <tr>
                             <th>渠道</th>
                             <th>账号</th>
+                            <th>轮次</th>
                             <th>计划时刻</th>
                             <th>状态</th>
                             <th>已试</th>
@@ -162,6 +177,7 @@ watch(keyword, () => {
                                 </span>
                             </td>
                             <td>{{ item.name ? maskAccountName(item.name) : maskAccount(item.id) }}</td>
+                            <td>{{ triggerText(item.round) }}</td>
                             <td>{{ fmtFullTime(item.at) }}</td>
                             <td>
                                 <span class="chip status" :class="rowMeta(item).cls"><i class="chip-dot"></i>{{ rowMeta(item).text }}</span>
