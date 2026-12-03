@@ -23,14 +23,9 @@ function trimZero(text) {
 /**
  * 到期值统一归一到毫秒：网关大多给 13 位毫秒，个别家（Trae）给 10 位秒。
  * 无效或非正数一律归 0，调用方按「没有到期时间」处理。
+ * 实现在 shared/timeUnits.js：后端归一化账号时用的是同一份，两侧口径不会漂。
  */
-export function toMillis(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number) || number <= 0) {
-        return 0;
-    }
-    return number < 1e12 ? number * 1000 : number;
-}
+export { toEpochMs as toMillis } from '../../shared/timeUnits.js';
 
 /**
  * 时间戳 → { year, date: '12-01', time: '09:18:03' }。

@@ -4,6 +4,7 @@ import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 import { pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
+import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -167,6 +168,15 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         }
         const result = Number(value);
         return Number.isFinite(result) ? result : null;
+    }
+
+    /**
+     * 时间戳字段 → 毫秒（缺失 / 非法一律 0，表示「没有到期时间」）。
+     * 实现与前端共用在 shared/timeUnits.js：网关个别渠道给秒级时间戳（Trae 实见），
+     * 不收口会被当成 1970 年，前后端两侧都按同一口径归一。
+     */
+    function toEpochMs(value) {
+        return sharedToEpochMs(value);
     }
 
     /**
@@ -495,7 +505,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     function normalizeAccount(raw, usage, sorting) {
         const id = String(raw?.id ?? '');
         const provider = String(raw?.provider ?? '');
-        const expiresAt = numeric(raw?.expiresAt);
+        // 到期时间统一归一到毫秒：网关大多给 13 位毫秒，个别渠道给 10 位秒（Trae 实见）。
+        // 下游（选路门卫 / 收号 / 补挂 / 前端待办）全都按毫秒跟 Date.now() 比，
+        // 这里不收口的话，秒级时间戳会被判成「1970 年就过期」。
+        const expiresAt = toEpochMs(raw?.expiresAt);
         const coolingUntil = cooldownUntil(raw);
         const balance = balanceOf(id, usage, sorting);
         const permissions = raw?.pluginModelPermissions;
@@ -1927,6 +1940,91 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
+     * 批量加模型进池（自动维护用）：一次读池组、一次写回、一次对账。
+     *
+     * 逐个调 updatePoolModel 时，每个候选都要 1 次全量拉组 + 1 次写回 + 2 次全量对账
+     * （每轮最多 5 个候选 = 约 10 次往返）。这里把「同一池组的多个成员」合成一次写。
+     *
+     * @param {Array<{provider:string, model:string}>} items 要加的成员
+     * @param {string} [poolId] 目标池（缺省第一个池，与 updatePoolModel 一致）
+     * @returns {Promise<{added:string[], failed:Array<{provider:string,model:string,error:string}>}>}
+     */
+    async function addPoolModelsBatch(items, poolId = null) {
+        const result = { added: [], failed: [] };
+        if (!Array.isArray(items) || items.length === 0) {
+            return result;
+        }
+        client.setKey(readGatewayKey(config));
+        const groups = await client.routingGroups();
+        const pools = groups.groups.filter(isPoolGroup);
+        if (pools.length === 0) {
+            throw new Error('网关里没有池组');
+        }
+        const targetId = poolId ?? String(pools[0].group?.id ?? pools[0].id ?? '');
+        const target = pools.find(pool => String(pool.group?.id ?? pool.id ?? '') === targetId);
+        if (!target) {
+            throw new Error(`池组不存在：${targetId}`);
+        }
+        const group = JSON.parse(JSON.stringify(target.group ?? target));
+        if (!Array.isArray(group.members)) {
+            throw new Error('池组成员清单缺失（group.members 不是数组）');
+        }
+        const now = Date.now();
+        for (const item of items) {
+            const provider = String(item?.provider ?? '');
+            const model = String(item?.model ?? '');
+            if (!provider || !model) {
+                continue;
+            }
+            if (group.members.some(member => member.provider === provider && member.model === model)) {
+                continue;
+            }
+            // 收号口径与 updatePoolModel 一致：只看持久状态，不看临时冷却
+            const accounts = state.accounts
+                .filter(account => account.provider === provider
+                    && account.enabled !== false
+                    && account.hasCredentials !== false
+                    && account.needsRelogin !== true
+                    && !(account.expiresAt > 0 && account.expiresAt <= now))
+                .map(account => account.id);
+            if (accounts.length === 0) {
+                result.failed.push({ provider, model, error: `这家没有可用账号：${provider}` });
+                continue;
+            }
+            group.members.push({
+                id: `${provider}-${slug(model)}`.slice(0, 128),
+                provider,
+                model,
+                included: true,
+                accounts
+            });
+            result.added.push(`${provider}/${model}`);
+        }
+        if (result.added.length === 0) {
+            return result;
+        }
+        // 一次写回（冲突重取一次，与 updatePoolModel 同口径）
+        let revision = String(target.revision ?? '');
+        try {
+            await client.putGroup({ id: group.id, group, revision });
+        } catch {
+            const fresh = await client.routingGroups();
+            const freshTarget = fresh.groups.find(pool => String(pool.group?.id ?? pool.id ?? '') === group.id);
+            if (!freshTarget) {
+                throw new Error('写池组失败：组不见了');
+            }
+            await client.putGroup({ id: group.id, group, revision: String(freshTarget.revision ?? '') });
+        }
+        // 对账 + 补建单号组：一轮做完
+        await syncRoutingGroups();
+        const plan = getGroupPlan();
+        const apply = await applyGroupPlan({ plan, client, delayMs: config.routing?.groupApplyDelayMs ?? 60 });
+        await syncRoutingGroups();
+        logLine('groups', `批量加模型 ${result.added.length} 个（池 ${group.id}），补建单号组 ${apply.created} 个`);
+        return { ...result, created: apply.created, applyFailed: apply.failed };
+    }
+
+    /**
      * 池成员补挂账号：把成员的账号清单补齐为该渠道当前的合格全集（一次写网关，无服务窗口）。
      * 合格口径与「加模型」收号一致（启用 / 有凭证 / 不要重登 / 没过期）。红线放宽项：只改成员的
      * 账号清单，池组的 strategy / sticky 等其他字段一律不动（2026-12-01 架构师确认）。
@@ -2211,14 +2309,21 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10),
             exclude: Array.isArray(config.sync?.poolAutoExclude) ? config.sync.poolAutoExclude : []
         });
-        for (const item of candidates) {
-            try {
-                await updatePoolModel({ provider: item.provider, model: item.model, action: 'add' });
-                pushChange(`自动加模型：${item.provider}/${item.model}`);
-                logLine('groups', `自动加模型：${item.provider}/${item.model}`);
-            } catch (error) {
-                logLine('groups', `自动加模型失败 ${item.provider}/${item.model}：${error.message}`);
+        if (candidates.length === 0) {
+            return;
+        }
+        // 批量加：一次读组 + 一次写回 + 一轮对账，替代逐个候选各拉两遍全量组
+        try {
+            const batch = await addPoolModelsBatch(candidates);
+            for (const label of batch.added ?? []) {
+                pushChange(`自动加模型：${label}`);
+                logLine('groups', `自动加模型：${label}`);
             }
+            for (const item of batch.failed ?? []) {
+                logLine('groups', `自动加模型失败 ${item.provider}/${item.model}：${item.error}`);
+            }
+        } catch (error) {
+            logLine('groups', `批量加模型失败（本轮放弃）：${error.message}`);
         }
     }
 
@@ -2394,5 +2499,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
 }

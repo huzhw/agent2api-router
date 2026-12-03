@@ -7,7 +7,7 @@ import CacheRateCard from '../components/CacheRateCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
-import { fmtAmount, fmtClock, fmtInt } from '../format.js';
+import { fmtAmount, fmtClock, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
@@ -279,7 +279,9 @@ const attention = computed(() => {
             if (account.needsRelogin) {
                 reason = '要重登';
                 detail = account.needsReloginReason || '';
-            } else if (Number(account.expiresAt) > 0 && Number(account.expiresAt) <= now) {
+            } else if (Number(account.expiresAt) > 0 && toMillis(account.expiresAt) <= now) {
+                // 到期值统一归一到毫秒再比：个别渠道给 10 位秒（Trae），直接跟毫秒 now 比会把
+                // 2027 年到期判成「已过期」。与账号页同一口径（都走 toMillis）。
                 reason = '已过期';
             }
             if (!reason) {
