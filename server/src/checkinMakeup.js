@@ -54,6 +54,12 @@ const MAX_ITEMS = 500;
  */
 export const START_OFFSET_MIN = 30;
 
+/**
+ * 网关窗口读数的缓存时长：status() 由签到页与总览页各自轮询，
+ * 两页同时开着时每 10 秒各问一次，不加缓存每分钟要打网关 12 次。
+ */
+const MAIN_ROUND_CACHE_TTL_MS = 30 * 1000;
+
 /** 补零：2 位数字 */
 function pad2(value) {
     return String(value).padStart(2, '0');
@@ -349,6 +355,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
     let providerStartTimes = new Map();
     /** 最近一次网关账号总数（todayEligible）；用于「网关账号还没加载完」判定 */
     let gatewayAccountTotal = 0;
+    /** 网关窗口上次真读的时刻（毫秒）；0 = 还没读过 */
+    let mainRoundReadAt = 0;
 
     /** 当前生效配置（每次现读，页面保存后立即生效，不必重启）。 */
     function settings() {
@@ -356,11 +364,11 @@ export function createCheckinMakeup({ config, client, logLine }) {
     }
 
     /**
-     * 刷新网关窗口参考（每次 tick / status 现读）。
+     * 真读一次网关窗口（不走缓存）。
      * Router 全接管后网关条目已停用，但条目的 time / timeEnd / providerRows 仍作为
      * 「每家最早可签时刻」和「复检轮起点」的参考，所以这里 includeDisabled=true。
      */
-    async function refreshMainRound() {
+    async function readMainRound() {
         try {
             const data = await client.checkinSchedules();
             const entries = Array.isArray(data?.schedules) ? data.schedules : [];
@@ -404,6 +412,23 @@ export function createCheckinMakeup({ config, client, logLine }) {
             }
         }
         return { start: mainRoundStart, end: mainRoundEnd };
+    }
+
+    /**
+     * 刷新网关窗口参考（带缓存）。
+     * status() 被签到页与总览页各自轮询，不加缓存时两页同时开着每分钟会打网关 12 次。
+     * tick / 手动轮走 force=true 现读（到点判定不能吃旧窗口）。
+     *
+     * @param {boolean} [force] 跳过缓存
+     */
+    async function refreshMainRound(force = false) {
+        const fresh = Date.now() - mainRoundReadAt < MAIN_ROUND_CACHE_TTL_MS;
+        if (!force && mainRoundReadAt > 0 && fresh) {
+            return { start: mainRoundStart, end: mainRoundEnd };
+        }
+        const result = await readMainRound();
+        mainRoundReadAt = Date.now();
+        return result;
     }
 
     /** 复检开始时刻（HH:MM）：网关条目最晚结束 + 30 分钟；没读到窗口返回 null。 */
@@ -556,6 +581,12 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 finished: roundFinished('boot'),
                 started: roundStarted('boot')
             },
+            /** 复检轮：起点跟着网关窗口走，单独给一份状态，页面不用自己从 roundCounts 猜 */
+            makeup: {
+                startTime: startTime(),
+                finished: roundFinished('makeup'),
+                started: roundStarted('makeup')
+            },
             nextRunAt: nextRunAtMs(),
             lastError: state.lastError,
             today: {
@@ -698,7 +729,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
         persist();
 
         // 手动轮 / 重启续跑也要现读渠道最早可签时刻，不能只依赖 tick 的那一次刷新
-        await refreshMainRound();
+        await refreshMainRound(true);
         const { accounts, total } = await fetchUnsignedAccounts();
         gatewayAccountTotal = total;
         // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
@@ -873,7 +904,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
         if (!current.enabled || running) {
             return;
         }
-        await refreshMainRound();
+        await refreshMainRound(true);
         const clock = beijingClock();
         const now = Date.now();
 
