@@ -39,13 +39,37 @@ export function saveAuthToken(token) {
  * 成功返回解析好的 JSON；JSON 解析失败按空对象处理。
  * 已保存鉴权 token 时统一带 Authorization 头（读接口带了也无害）。
  */
+/**
+ * 默认请求超时（毫秒）。
+ * 裸 fetch 没有超时：后端半死（连接不断但不回包）时请求会一直挂着，
+ * 各页 loading 卡 true、按钮全禁用，直到浏览器自己放弃（可能几分钟）。
+ * 30 秒覆盖最慢的网关读数接口（后端对网关的超时是 15 秒，叠加一次回读仍够）。
+ */
+const DEFAULT_TIMEOUT_MS = 30000;
+
 async function requestJson(url, options = {}) {
     const token = readAuthToken();
     const headers = { ...options.headers };
     if (token) {
         headers.authorization = `Bearer ${token}`;
     }
-    const response = await fetch(url, { cache: 'no-store', ...options, headers });
+    // 调用方可传 timeoutMs 覆盖默认值；自己带了 signal 时以调用方为准
+    const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...rest } = options;
+    const timeoutSignal = AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
+    const signal = callerSignal ?? timeoutSignal;
+    let response;
+    try {
+        response = await fetch(url, { cache: 'no-store', ...rest, headers, signal });
+    } catch (e) {
+        // 超时统一翻成人话：TimeoutError / AbortError 不暴露给页面
+        if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+            const error = new Error(`请求超时（${Math.round(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 1000)} 秒没响应）`);
+            error.status = 0;
+            error.timeout = true;
+            throw error;
+        }
+        throw e;
+    }
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
         const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
@@ -289,14 +313,14 @@ export async function fetchProviderIcons() {
 }
 
 /**
- * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
+ * 每日签到状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  */
 export async function fetchMakeupStatus() {
     return requestJson('/api/router/makeup/status');
 }
 
 /**
- * 手动立即补签：后端在跑时回 409，这里原样抛给页面提示。
+ * 手动立即签到：后端在跑时回 409，这里原样抛给页面提示。
  */
 export async function runMakeupNow() {
     return requestJson('/api/router/makeup/run', {
@@ -307,7 +331,7 @@ export async function runMakeupNow() {
 }
 
 /**
- * 保存补签配置（整块 checkinMakeup）：与运行参数同一套保存路径，
+ * 保存签到配置（整块 checkinMakeup）：与运行参数同一套保存路径，
  * revision 对不上时后端返回 409。
  */
 export async function saveMakeupConfig(checkinMakeup, revision) {
