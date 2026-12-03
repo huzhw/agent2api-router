@@ -386,7 +386,7 @@ const claimTip = computed(() => {
 });
 
 /**
- * 签到时刻行：网关签到主轮窗口（网关固定口径）+ 路由补签起点（Router 配置，实时读）。
+ * 签到时刻行：网关签到主轮窗口（网关固定口径）+ 路由补签起点（后端按网关窗口现算，实时读）。
  * 路由补签读不到写「—」；补签关闭写「已关」，不误导成今天还会跑。
  */
 const checkinSchedule = computed(() => {
@@ -403,10 +403,11 @@ const checkinSchedule = computed(() => {
             tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
         };
     }
+    const startText = makeup.value?.startTime || '—';
     return {
-        text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 ${config.time} 起`,
+        text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 ${startText} 起`,
         tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n`
-            + `Router 每天 ${config.time} 起逐号错峰补签（同渠道两个号强制隔开）；时刻可在「每日补签」页改。`
+            + `Router 每天 ${startText} 起逐号错峰补签（网关主轮结束后 30 分钟自动算，同渠道两个号强制隔开）。`
     };
 });
 

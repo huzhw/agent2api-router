@@ -145,12 +145,14 @@ export function normalizeRouting(input) {
 }
 
 /**
- * 补签配置校验：时刻必须是 HH:MM；跨渠道间隔 0–600 秒、同渠道间隔 60–43200 秒（1 分钟–12 小时，
+ * 补签配置校验：跨渠道间隔 0–600 秒、同渠道间隔 60–43200 秒（1 分钟–12 小时，
  * 页面按分钟输入）；重试次数 0–5、重试间隔 1–120 分钟。非法值一律回落默认，保证调度器拿到的形状稳定。
+ *
+ * 开始时刻不在这里：它由网关签到窗口现算（主轮最晚结束 + 30 分钟），不落配置。
+ * 早间预热轮（boot）只存开关、起点与提前量；截止时刻同样现算不落配置。
  */
 export function normalizeCheckinMakeup(input) {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-    const timeText = String(source.time ?? '').trim();
     const enabled = typeof source.enabled === 'boolean' ? source.enabled : MAKEUP_DEFAULTS.enabled;
 
     /** 一对秒数区间：非法回落默认，两端夹进各自的允许范围，写反了就对调。 */
@@ -180,15 +182,29 @@ export function normalizeCheckinMakeup(input) {
         ? Math.min(120, Math.max(1, Math.round(rawRetryGap)))
         : MAKEUP_DEFAULTS.retryGapMin;
 
+    // 早间预热轮：开关 + 起点（HH:MM）+ 提前量（分钟）。截止时刻现算，不在这里存。
+    const bootSource = source.boot && typeof source.boot === 'object' && !Array.isArray(source.boot)
+        ? source.boot
+        : {};
+    const bootStartText = String(bootSource.startTime ?? '').trim();
+    const rawLead = Number(bootSource.leadMinutes);
+    const bootLeadMinutes = Number.isFinite(rawLead)
+        ? Math.min(180, Math.max(5, Math.round(rawLead)))
+        : MAKEUP_DEFAULTS.boot.leadMinutes;
+
     return {
         enabled,
-        time: /^([01]\d|2[0-3]):[0-5]\d$/.test(timeText) ? timeText : MAKEUP_DEFAULTS.time,
         gapSecMin: gap.min,
         gapSecMax: gap.max,
         sameChannelGapMinSec: sameChannel.min,
         sameChannelGapMaxSec: sameChannel.max,
         maxAttempts,
-        retryGapMin
+        retryGapMin,
+        boot: {
+            enabled: typeof bootSource.enabled === 'boolean' ? bootSource.enabled : MAKEUP_DEFAULTS.boot.enabled,
+            startTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(bootStartText) ? bootStartText : MAKEUP_DEFAULTS.boot.startTime,
+            leadMinutes: bootLeadMinutes
+        }
     };
 }
 

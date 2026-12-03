@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { beijingClock, parseHm, beijingTimeMs, buildMakeupPlan } from '../src/checkinMakeup.js';
+import {
+    beijingClock,
+    parseHm,
+    beijingTimeMs,
+    buildMakeupPlan,
+    latestMainRoundEnd,
+    makeupStartTime,
+    START_OFFSET_MIN
+} from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
 import { DEFAULTS } from '../src/config.js';
 
@@ -139,7 +147,7 @@ test('排计划：空名单与缺字段账号安全跳过', () => {
     assert.equal(plan[0].id, 'ok1');
 });
 
-test('补签配置校验：非法值回落默认，写反的区间对调', () => {
+test('补签配置校验：非法值回落默认，写反的区间对调（time 不再是配置项，忽略多余键）', () => {
     const normalized = normalizeCheckinMakeup({
         enabled: true,
         time: '25:99',
@@ -151,7 +159,7 @@ test('补签配置校验：非法值回落默认，写反的区间对调', () =>
         retryGapMin: 0
     });
     assert.equal(normalized.enabled, true);
-    assert.equal(normalized.time, DEFAULTS.routing.checkinMakeup.time);
+    assert.equal(normalized.time, undefined);
     assert.equal(normalized.gapSecMin, 0);
     assert.equal(normalized.gapSecMax, 300);
     assert.equal(normalized.sameChannelGapMinSec, 60);
@@ -163,4 +171,36 @@ test('补签配置校验：非法值回落默认，写反的区间对调', () =>
 test('补签配置校验：整体缺省回到默认形状', () => {
     const normalized = normalizeCheckinMakeup(null);
     assert.deepEqual(normalized, DEFAULTS.routing.checkinMakeup);
+});
+
+test('网关主轮结束：取启用条目里最晚的 timeEnd，关掉的条目不算', () => {
+    assert.equal(latestMainRoundEnd([
+        { enabled: true, timeEnd: '16:10' },
+        { enabled: true, timeEnd: '12:00' }
+    ]), '16:10');
+    // 关掉的条目到点也不跑，不该把补签起点往后推
+    assert.equal(latestMainRoundEnd([
+        { enabled: true, timeEnd: '11:00' },
+        { enabled: false, timeEnd: '23:00' }
+    ]), '11:00');
+    assert.equal(latestMainRoundEnd([]), null);
+    assert.equal(latestMainRoundEnd(null), null);
+    assert.equal(latestMainRoundEnd([{ enabled: true, timeEnd: '乱写' }]), null);
+});
+
+test('补签开始时刻：网关主轮结束 + 30 分钟，跨零点回绕', () => {
+    assert.equal(START_OFFSET_MIN, 30);
+    assert.equal(makeupStartTime('16:10'), '16:40');
+    assert.equal(makeupStartTime('10:01'), '10:31');
+    assert.equal(makeupStartTime('23:50'), '00:20');
+    assert.equal(makeupStartTime('23:30', 60), '00:30');
+    assert.equal(makeupStartTime(''), null);
+    assert.equal(makeupStartTime(null), null);
+});
+
+test('补签开始时刻：跟随网关窗口变化，不再写死 16:30', () => {
+    const entries = [{ enabled: true, timeEnd: '18:00' }];
+    assert.equal(makeupStartTime(latestMainRoundEnd(entries)), '18:30');
+    const shifted = [{ enabled: true, timeEnd: '17:20' }];
+    assert.equal(makeupStartTime(latestMainRoundEnd(shifted)), '17:50');
 });

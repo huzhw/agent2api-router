@@ -139,6 +139,7 @@ export function createGatewayClient(config) {
          * 顶层 enabled 是总开关，schedules[] 是逐条条目（含 time / timeEnd / providers /
          * retryTime / retryGapMinutes / retryLimit）；providerOptions 是当前能勾的提供商。
          * 补签轮是否开着只看条目上的 retryTime：空串 = 关（网关 times.rs 的判定）。
+         * 顶层 time 是默认条目的主轮起点（兼容视图），补签 / 预热轮的截止时刻靠它推导。
          */
         async checkinSchedules() {
             const payload = await getJson('/api/checkin-schedules');
@@ -146,6 +147,8 @@ export function createGatewayClient(config) {
             return {
                 enabled: data.enabled === true,
                 running: data.running === true,
+                /** 默认条目的主轮起点（HH:MM；兼容视图，没读到为空串） */
+                time: String(data.time ?? ''),
                 defaultRetryTime: String(data.defaultRetryTime ?? ''),
                 schedules: Array.isArray(data.schedules) ? data.schedules : [],
                 providerOptions: Array.isArray(data.providerOptions) ? data.providerOptions : []

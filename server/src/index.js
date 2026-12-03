@@ -106,6 +106,11 @@ const checkinMakeup = createCheckinMakeup({
         async checkinAccount(id, timeoutMs) {
             makeupClient.setKey(readGatewayKey(config));
             return makeupClient.checkinAccount(id, timeoutMs);
+        },
+        /** 读签到条目窗口（补签开始时刻 = 主轮最晚结束 + 30 分钟，跟随网关自动算） */
+        async checkinSchedules() {
+            makeupClient.setKey(readGatewayKey(config));
+            return makeupClient.checkinSchedules();
         }
     },
     logLine
@@ -1178,6 +1183,7 @@ app.get('/api/router/task-fails', async (request) => ({
 
 /**
  * 每日补签状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
+ * 开始时刻由网关主轮窗口现算（最晚结束 + 30 分钟），接口一并下发 startTime / mainRoundEnd。
  */
 app.get('/api/router/makeup/status', async () => checkinMakeup.status());
 

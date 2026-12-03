@@ -34,7 +34,6 @@ let timer = null;
 function emptyForm() {
     return {
         enabled: false,
-        time: '16:30',
         gapSecMin: 0,
         gapSecMax: 10,
         sameChannelGapMinSec: 1800,
@@ -261,8 +260,10 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="makeup-field">
                         <label>开始时刻</label>
-                        <input v-model="form.time" class="makeup-input" placeholder="16:30" />
-                        <p class="makeup-hint">北京时间 HH:MM；网关主轮 16:10 结束，别早于它</p>
+                        <div class="makeup-time">{{ status?.startTime || '等待网关时间' }}</div>
+                        <p class="makeup-hint">
+                            自动算：网关主轮 {{ status?.mainRoundEnd || '—' }} 结束 + 30 分钟；网关改签到窗口，这里跟着变
+                        </p>
                     </div>
                     <div class="makeup-field">
                         <label>跨渠道间隔（秒）</label>
@@ -381,6 +382,17 @@ onBeforeUnmount(() => {
     border: 1px solid var(--border-color, #d1d5db);
     border-radius: 6px;
     font-size: 13px;
+}
+
+/* 自动推导的开始时刻：只读展示，样式跟输入框区分开（不是可编辑控件） */
+.makeup-time {
+    display: inline-block;
+    padding: 5px 10px;
+    border-radius: 6px;
+    background: var(--fill-muted, #f3f4f6);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary, #1f2937);
 }
 
 .makeup-range {

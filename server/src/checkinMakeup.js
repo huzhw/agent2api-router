@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from './config.js';
 
 /**
- * 每日补签（网关补签轮关闭后的替代实现）。
+ * 每日补签 + 早间预热轮（网关补签轮关闭后的替代实现）。
  *
  * ── 为什么不用网关的补签轮 ──────────────────────────────────────
  * 网关的「定时补签」是**一次性批处理**：把当天所有未签账号在同一个 tick 里逐个
@@ -18,12 +18,24 @@ import { DATA_DIR } from './config.js';
  *   sameChannelGapMaxSec 秒（两个同渠道的号之间一定等够这个数）；
  * - 执行：逐个 POST /api/accounts/checkin {id}，一次一个号、串行，绝不走批量；
  * - 失败：每个号最多再来 maxAttempts 次、间隔 retryGapMin 分钟；重排时同样遵守
- *   同渠道间隔；
- * - 触发：每天 time（北京时间）自动跑一次；页面可手动「立即补签」；
+ *   同渠道间隔。
+ *
+ * ── 两轮自动触发 ────────────────────────────────────────────────
+ * 1. **早间预热轮（boot）**：每天 `boot.startTime`（默认 08:00）起跑，跑到
+ *    「网关主轮开始时刻 − boot.leadMinutes」（默认 20 分钟）为止；网关主轮时刻
+ *    每次现读签到条目，不写死。窗口内进程才起来也立刻接上；到截止点立即停，
+ *    没轮到的号原样留给网关主轮（网关只签未签的，不会重复领）。
+ * 2. **晚间补签轮（makeup）**：每天「网关主轮最晚结束 + START_OFFSET_MIN 分钟」，
+ *    兜两轮都没签上的号。
+ *
+ * 名单为 0 且网关账号总数也为 0 时视为「网关还没加载完账号」，整轮不记账、
+ * 下一分钟重试 —— 否则 08:00 刚开机会被误判成「今天已签完」。
+ *
  * - 进度：server/data/checkin-makeup.json，只留当天；重启后按网关名单续跑，
  *   已经签上的号不会再打（幂等）。
  *
- * 只读网关（checkin-center）、只调它的单号签到接口；不写网关库、不改网关源码。
+ * 只读网关（checkin-center / checkin-schedules）、只调它的单号签到接口；
+ * 不写网关库、不改网关源码。
  */
 
 /** 调度 tick：每分钟看一次到没到点 */
@@ -36,6 +48,11 @@ const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 const CHECKIN_TIMEOUT_MS = 60 * 1000;
 /** 进度文件里最多保留多少条账号行（页面展示用；正常一天几十条） */
 const MAX_ITEMS = 500;
+/**
+ * 补签开始时刻 = 网关主轮最晚结束时刻 + 这个偏移（分钟）。
+ * 网关主轮给各号留了随机窗口，收尾后 30 分钟开补，别跟主轮抢尾巴。
+ */
+export const START_OFFSET_MIN = 30;
 
 /** 补零：2 位数字 */
 function pad2(value) {
@@ -123,16 +140,18 @@ const DAY_LIMIT_MINUTES = 23 * 60 + 30;
  * 与它前面隔的是不是同渠道的号无关 —— 只看相邻号会让 trae1 → raccoon → trae2
  * 这种穿插顺序漏掉间隔。跨渠道间隔只约束相邻两号（不同上游互不可见，背靠背即可）。
  *
- * 算出来超过当天 23:30 的号不再排：宁可留给次日主轮，不排到深夜。
+ * 算出来超过上限的号不再排：宁可留给网关主轮，不排到上限之后。
+ * 上限两种：默认当天 23:30（补签轮）；早间预热轮传截止时刻（网关主轮前 N 分钟）。
  *
  * @param {Array<{id:string,name:string,provider:string}>} accounts 今天还没签的账号
  * @param {object} settings 补签配置（gapSecMin / gapSecMax / sameChannelGap*）
  * @param {number} startMs 第一个号的时刻（毫秒）
  * @param {Function} random 随机源（测试注入；默认 Math.random）
  * @param {number} [dayStartMs] 当天零点（毫秒）；用于套 23:30 封顶。不传按 startMs 所在自然日（UTC）近似。
+ * @param {number} [limitMs] 排期上限（毫秒）；传了就优先于 23:30 封顶（早间预热轮用）
  * @returns {Array<{id:string,name:string,provider:string,at:number}>}
  */
-export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null) {
+export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null) {
     const groups = new Map();
     for (const account of Array.isArray(accounts) ? accounts : []) {
         const provider = String(account?.provider ?? '');
@@ -175,7 +194,9 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
     const anchor = Number.isFinite(Number(startMs)) ? Number(startMs) : Date.now();
     const hasDayStart = dayStartMs !== null && dayStartMs !== undefined && Number.isFinite(Number(dayStartMs));
     const dayStart = hasDayStart ? Number(dayStartMs) : anchor - (anchor % 86400000);
-    const dayLimitMs = dayStart + DAY_LIMIT_MINUTES * 60 * 1000;
+    // 上限：调用方给了就按它（早间预热轮的网关主轮截止点），否则退回 23:30 封顶
+    const hasLimit = limitMs !== null && limitMs !== undefined && Number.isFinite(Number(limitMs));
+    const limitAt = hasLimit ? Number(limitMs) : dayStart + DAY_LIMIT_MINUTES * 60 * 1000;
 
     const plan = [];
     let previousAt = anchor;
@@ -193,8 +214,8 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
             const gapSec = randomBetween(settings.gapSecMin, settings.gapSecMax, random);
             at = Math.max(at, previousAt + gapSec * 1000);
         }
-        // 23:30 封顶：排不下的号留给次日主轮，不再往深夜堆
-        if (at > dayLimitMs) {
+        // 上限封顶：排不下的号留给网关主轮 / 次日主轮，不再往上限之后堆
+        if (at > limitAt) {
             break;
         }
         plan.push({ id: account.id, name: account.name ?? '', provider: account.provider, at });
@@ -205,11 +226,97 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
 }
 
 /**
+ * 网关主轮最晚结束时刻：所有启用条目 `timeEnd` 里最晚的那个（HH:MM）。
+ * 只认启用条目 —— 关掉的条目到点也不跑，不该把补签起点往后推。
+ * 没有可用条目返回 null（页面显示「等待网关时间」，不自动跑）。
+ *
+ * @param {Array<{enabled?:boolean,timeEnd?:string}>} entries 网关签到条目
+ * @returns {string|null} HH:MM
+ */
+export function latestMainRoundEnd(entries) {
+    let latest = null;
+    let latestMinutes = -1;
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || entry.enabled !== true) {
+            continue;
+        }
+        const minutes = parseHm(entry.timeEnd);
+        if (minutes === null || minutes <= latestMinutes) {
+            continue;
+        }
+        latestMinutes = minutes;
+        latest = String(entry.timeEnd);
+    }
+    return latest;
+}
+
+/**
+ * 补签开始时刻：网关主轮最晚结束时刻 + offsetMin 分钟。
+ * 跨过 24 点回绕到次日（如 23:50 + 30 分钟 → 00:20）。
+ *
+ * @param {string|null} mainRoundEnd HH:MM
+ * @param {number} [offsetMin] 偏移分钟，默认 START_OFFSET_MIN
+ * @returns {string|null} HH:MM；主轮结束时刻非法返回 null
+ */
+export function makeupStartTime(mainRoundEnd, offsetMin = START_OFFSET_MIN) {
+    const minutes = parseHm(mainRoundEnd);
+    if (minutes === null) {
+        return null;
+    }
+    const offset = Number.isFinite(Number(offsetMin)) ? Math.round(Number(offsetMin)) : START_OFFSET_MIN;
+    const total = ((minutes + offset) % 1440 + 1440) % 1440;
+    return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
+}
+
+/**
+ * 网关主轮开始时刻：所有启用条目 `time` 里最早的那个（HH:MM）。
+ * 早间预热轮的截止点按它推：截止 = 主轮开始 − leadMinutes。
+ * 没有启用条目返回 null（页面显示「等待网关时间」，预热轮不跑）。
+ *
+ * @param {Array<{enabled?:boolean,time?:string}>} entries 网关签到条目
+ * @returns {string|null} HH:MM
+ */
+export function earliestMainRoundStart(entries) {
+    let earliest = null;
+    let earliestMinutes = Infinity;
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry || entry.enabled !== true) {
+            continue;
+        }
+        const minutes = parseHm(entry.time);
+        if (minutes === null || minutes >= earliestMinutes) {
+            continue;
+        }
+        earliestMinutes = minutes;
+        earliest = String(entry.time);
+    }
+    return earliest;
+}
+
+/**
+ * 早间预热轮截止时刻：网关主轮开始时刻 − leadMinutes（默认 20 分钟，不写死）。
+ * 跨过 0 点回绕（如 00:10 − 20 分钟 → 23:50）。
+ *
+ * @param {string|null} mainRoundStart HH:MM
+ * @param {number} [leadMinutes] 提前量分钟数
+ * @returns {string|null} HH:MM；主轮开始时刻非法返回 null
+ */
+export function bootDeadlineTime(mainRoundStart, leadMinutes = 20) {
+    const minutes = parseHm(mainRoundStart);
+    if (minutes === null) {
+        return null;
+    }
+    const lead = Number.isFinite(Number(leadMinutes)) ? Math.round(Number(leadMinutes)) : 20;
+    const total = ((minutes - lead) % 1440 + 1440) % 1440;
+    return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
+}
+
+/**
  * 创建每日补签任务。
  *
  * @param {object} options
  * @param {object} options.config     运行时配置（读 config.routing.checkinMakeup）
- * @param {object} options.client     gatewayClient（checkinCenter / checkinAccount）
+ * @param {object} options.client     gatewayClient（checkinCenter / checkinAccount / checkinSchedules）
  * @param {Function} options.logLine  日志工具 (scope, message)
  */
 export function createCheckinMakeup({ config, client, logLine }) {
@@ -227,10 +334,37 @@ export function createCheckinMakeup({ config, client, logLine }) {
     let running = false;
     /** 到点检查定时器 */
     let timer = null;
+    /** 最近一次读到的网关主轮结束时刻（HH:MM）；网关暂时不通时沿用，不耽误到点 */
+    let mainRoundEnd = null;
 
     /** 当前生效配置（每次现读，页面保存后立即生效，不必重启）。 */
     function settings() {
         return config.routing.checkinMakeup;
+    }
+
+    /**
+     * 刷新网关主轮结束时刻（每次 tick / status 现读，网关改窗口这里自动跟上）。
+     * 读失败保留上次读数；一次都没读到过就是 null —— 此时不自动跑。
+     */
+    async function refreshMainRoundEnd() {
+        try {
+            const data = await client.checkinSchedules();
+            const latest = latestMainRoundEnd(data?.schedules);
+            if (latest !== null) {
+                mainRoundEnd = latest;
+            }
+        } catch (error) {
+            // 网关不通是常态（可能没起）：只记一次，沿用上次读数
+            if (mainRoundEnd === null) {
+                logLine('makeup', `读网关签到窗口失败（补签暂不自动跑）：${error.message}`);
+            }
+        }
+        return mainRoundEnd;
+    }
+
+    /** 补签开始时刻（HH:MM）：网关主轮最晚结束 + 30 分钟；没读到网关窗口返回 null。 */
+    function startTime() {
+        return makeupStartTime(mainRoundEnd, START_OFFSET_MIN);
     }
 
     /** 落盘：只留当天进度；写失败只记日志，不影响补签。 */
@@ -293,9 +427,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
     /** 下一次自动执行时刻（毫秒）：今天还没跑 → 今天时刻；跑完 / 时刻已过 → 明天。 */
     function nextRunAtMs(nowMs = Date.now()) {
-        const current = settings();
         const clock = beijingClock(nowMs);
-        const todayTarget = beijingTimeMs(clock.date, current.time);
+        const todayTarget = beijingTimeMs(clock.date, startTime());
         if (todayTarget === null) {
             return 0;
         }
@@ -308,11 +441,19 @@ export function createCheckinMakeup({ config, client, logLine }) {
         return nowMs;
     }
 
-    /** 今日状态快照（页面轮询用）。 */
-    function status() {
+    /**
+     * 今日状态快照（页面轮询用）。
+     * 现读一次网关窗口，把推导出的开始时刻一起下发 —— 页面不自己算，也不写死 16:30。
+     */
+    async function status() {
+        await refreshMainRoundEnd();
         return {
             config: settings(),
             running,
+            /** 网关主轮最晚结束时刻（HH:MM）；null = 没读到 */
+            mainRoundEnd,
+            /** 补签开始时刻（主轮结束 + 30 分钟）；null = 没读到网关窗口，不自动跑 */
+            startTime: startTime(),
             nextRunAt: nextRunAtMs(),
             lastError: state.lastError,
             today: {
@@ -532,14 +673,19 @@ export function createCheckinMakeup({ config, client, logLine }) {
         return { started: true };
     }
 
-    /** 每分钟检查一次：到点、今天没跑过、没有在跑 → 开跑。 */
-    function tick() {
+    /**
+     * 每分钟检查一次：到点、今天没跑过、没有在跑 → 开跑。
+     * 开始时刻跟随网关主轮窗口（主轮最晚结束 + 30 分钟），每次现读；
+     * 网关窗口一次都没读到过就不自动跑（手动不受影响）。
+     */
+    async function tick() {
         const current = settings();
         if (!current.enabled || running) {
             return;
         }
+        await refreshMainRoundEnd();
         const clock = beijingClock();
-        const target = beijingTimeMs(clock.date, current.time);
+        const target = beijingTimeMs(clock.date, startTime());
         if (target === null || Date.now() < target) {
             return;
         }
@@ -557,10 +703,12 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
     function start() {
         loadState();
-        timer = setInterval(tick, TICK_MS);
+        timer = setInterval(() => {
+            tick().catch(error => logLine('makeup', `补签到点检查出错：${error.message}`));
+        }, TICK_MS);
         timer.unref();
-        // 启动补看一次：服务在 16:30 之后拉起也能接上当天补签
-        tick();
+        // 启动补看一次：服务在到点之后拉起也能接上当天补签
+        tick().catch(error => logLine('makeup', `补签到点检查出错：${error.message}`));
     }
 
     function stop() {
