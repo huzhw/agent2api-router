@@ -275,3 +275,15 @@ test('配置校验：boot 块缺省 / 非法值回落默认，leadMinutes 夹进
     const good = normalizeCheckinMakeup({ boot: { enabled: true, startTime: '07:30', leadMinutes: 30 } });
     assert.deepEqual(good.boot, { enabled: true, startTime: '07:30', leadMinutes: 30 });
 });
+
+test('排计划：全部被上限剪掉时 cappedCount > 0（调用方据此不把本轮标成已完成）', () => {
+    // 20 个同渠道号、同渠道间隔固定 30 分钟，23:35 才开始排 → 一个都排不进
+    const accounts = Array.from({ length: 20 }, (_, i) => ({ id: `a${i}`, provider: 'trae' }));
+    const settings = { gapSecMin: 0, gapSecMax: 10, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    // 北京 2026-12-03 23:35 = UTC 15:35；当天北京零点 = UTC 前一日 16:00
+    const dayStart = Date.parse('2026-12-02T16:00:00Z');
+    const start = Date.parse('2026-12-03T15:35:00Z');
+    const plan = buildMakeupPlan(accounts, settings, start, () => 0, dayStart, null);
+    assert.equal(plan.length, 0, '全被 23:30 封顶剪掉');
+    assert.equal(plan.cappedCount, 20, '剪光信息要带出来，run() 据此区分「已签完」和「被剪光」');
+});

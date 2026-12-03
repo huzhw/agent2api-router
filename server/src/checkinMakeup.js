@@ -200,6 +200,7 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
 
     const plan = [];
     let previousAt = anchor;
+    let cappedCount = 0;
     const lastAtByProvider = new Map();
     for (const account of ordered) {
         const sameProviderAt = lastAtByProvider.get(account.provider);
@@ -216,12 +217,18 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
         }
         // 上限封顶：排不下的号留给网关主轮 / 次日主轮，不再往上限之后堆
         if (at > limitAt) {
+            cappedCount = ordered.length - plan.length;
             break;
         }
         plan.push({ id: account.id, name: account.name ?? '', provider: account.provider, at });
         lastAtByProvider.set(account.provider, at);
         previousAt = at;
     }
+    // cappedCount > 0 = 有号被上限剪掉（调用方要区分「全签完」和「被剪光」——
+    // 剪光时不该把这一轮标成已完成，否则当天剩下的号就此没人补了）。
+    // 不可枚举挂属性：数组仍是纯数组（deepEqual / JSON 序列化都不受影响），
+    // 调用方用 plan.cappedCount 读。
+    Object.defineProperty(plan, 'cappedCount', { value: cappedCount, enumerable: false });
     return plan;
 }
 
@@ -725,10 +732,16 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
         const label = trigger === 'boot' ? '早间预热' : '补签';
         if (plan.length === 0) {
-            logLine('makeup', `${label}轮无需执行（今天都已签到）· ${trigger}`);
-            state.rounds[trigger].finishedAt = Date.now();
-            if (!state.finishedAt) {
-                state.finishedAt = Date.now();
+            // 「名单空」和「被上限剪光」是两回事：剪光时（cappedCount > 0）这一轮不能标完成 ——
+            // 否则当天剩下的号就此没人补。服务 23:30 之后才起来（宕机一下午）就是这种情况。
+            if (plan.cappedCount > 0) {
+                logLine('makeup', `${label}轮整轮被上限剪掉：${plan.cappedCount} 个号都排不进今天（时刻已过上限），本轮不记账，明早预热轮 / 网关主轮接手 · ${trigger}`);
+            } else {
+                logLine('makeup', `${label}轮无需执行（今天都已签到）· ${trigger}`);
+                state.rounds[trigger].finishedAt = Date.now();
+                if (!state.finishedAt) {
+                    state.finishedAt = Date.now();
+                }
             }
             persist();
             return;
