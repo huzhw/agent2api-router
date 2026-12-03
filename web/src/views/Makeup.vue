@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
 import {
-    fetchCheckinCenter,
     fetchMakeupStatus,
     runMakeupNow,
     saveMakeupConfig,
@@ -11,21 +10,21 @@ import {
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 
 /**
- * 每日签到页：签到全部由 Router 自己执行，网关的自动签到已被停用。
+ * 每日签到页：一屏装完，不出滚动条。
  *
- * 页面按「谁在签」组织，而不是按时间先后排接力：
- *   - 一条 24 小时时间尺画清三段的时间关系（主轮 / 网关原窗口参考 / 复检），
- *     主轮与复检在尾段是重叠的，不画箭头；
- *   - 两张卡管可改的东西：① 主轮开关与起点、③ 复检只读时刻；
- *   - 一张「共用参数」卡管两轮共用的间隔与重试；
- *   - 网关降级成一条窄说明条（它已不在链路里），点开才看条目明细；
- *   - 今日进度同时给两个口径：Router 经手多少、网关侧今天签了多少。
+ * 签到的执行者只有 Router 自己，所以页面只回答三件事：
+ *   ① 现在什么状态 —— 自动签到开没开、今天签了多少、当前哪一轮在跑；
+ *   ② 怎么配 —— 主轮起点、复检起点（只读，由网关原窗口推）、错峰与重试；
+ *   ③ 网关那边什么情况 —— 压成底部一条，点开才看条目。
+ *
+ * 刻意不放的东西：
+ *   - 时间轴/甘特条：主轮与复检在界面上会被画成重叠，实际后端 running 单例锁保证两轮串行，
+ *     图比真相更误导，去掉；
+ *   - 进度明细表：逐号明细在「每日签到日志」页有完整表格，这里只留一行汇总数字。
  *
  * 同渠道间隔按分钟输入（存库仍是秒），输入框旁实时换算成人话。
  */
 const REFRESH_MS = 10000;
-/** 一天分钟数：时间尺按它换算百分比 */
-const DAY_MINUTES = 24 * 60;
 /** 主轮排期封顶时刻（后端 checkinMakeup 的 DAY_LIMIT_MINUTES 同值） */
 const BOOT_END_TIME = '23:30';
 
@@ -38,11 +37,9 @@ const form = ref(null);
 const revision = ref(null);
 /** 网关签到条目读数：{ ok, error, entries[], autoStop }；没读到为 null */
 const gateway = ref(null);
-/** 网关签到中心读数：{ data: { todayDone, todayEligible, providers } }；没读到为 null */
-const center = ref(null);
 /** 网关明细是否展开 */
 const gatewayDetailOpen = ref(false);
-/** 页面自己的时钟：时间尺上的「现在」竖线用，每次拉数据顺带更新 */
+/** 页面时钟：只用于「每 10 秒刷新」的时间戳 */
 const nowMs = ref(Date.now());
 let timer = null;
 
@@ -110,32 +107,19 @@ async function pull() {
     } finally {
         loading.value = false;
     }
-    // 网关的两份读数单独拉：它们挂了不该把本服务状态一起拖成错误
+    // 网关读数单独拉：它挂了不该把本服务状态一起拖成错误
     await pullGateway(false);
-    await pullCenter();
 }
 
 /**
  * 拉网关签到条目（只读）。force=true 跳过后端 30 秒缓存（手动刷新用）。
- * 读失败只记在 gateway.error 上，页面显示「网关不可达」，不影响别的卡片。
+ * 读失败只记在 gateway.error 上，页面显示「网关不可达」，不影响别的部分。
  */
 async function pullGateway(force) {
     try {
         gateway.value = await fetchGatewayCheckinSwitch(force);
     } catch (e) {
         gateway.value = { ok: false, error: e.message || String(e), entries: [] };
-    }
-}
-
-/**
- * 拉网关签到中心（只读）：拿「网关侧今天签了多少 / 应签多少」，
- * 与 Router 自己经手的条数并排显示，两个口径各自说清来源。
- */
-async function pullCenter() {
-    try {
-        center.value = await fetchCheckinCenter(false);
-    } catch (e) {
-        center.value = { ok: false, error: e.message || String(e), data: null };
     }
 }
 
@@ -186,114 +170,39 @@ const today = computed(() => status.value?.today ?? null);
 const counts = computed(() => today.value?.counts ?? { total: 0, done: 0, failed: 0, waiting: 0, pending: 0 });
 const running = computed(() => status.value?.running === true);
 
-/* ── 时间尺 ────────────────────────────────────────────── */
-
-/** `HH:MM` → 当天分钟数；非法返回 null。 */
-function hmToMinutes(text) {
-    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(text ?? '').trim());
-    if (!match) {
-        return null;
+/** 当前在跑哪一轮；没在跑返回空串 */
+const runningRound = computed(() => {
+    if (!running.value) {
+        return '';
     }
-    return Number(match[1]) * 60 + Number(match[2]);
-}
-
-/** 北京时间此刻的当天分钟数（与后端同口径，不依赖浏览器时区）。 */
-function beijingMinutes(ms) {
-    const shifted = new Date(Number(ms) + 8 * 60 * 60 * 1000);
-    return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
-}
-
-/** 分钟数 → 百分比位置。 */
-function pct(minutes) {
-    return Math.min(100, Math.max(0, (minutes / DAY_MINUTES) * 100));
-}
-
-/** ① 主轮：起点 → 23:30 */
-const bootInfo = computed(() => status.value?.boot ?? null);
-const bootBar = computed(() => {
-    const start = hmToMinutes(bootInfo.value?.startTime);
-    const end = hmToMinutes(BOOT_END_TIME);
-    if (start === null || end === null || end <= start) {
-        return null;
+    const trigger = today.value?.trigger;
+    if (trigger === 'boot') {
+        return '主轮';
     }
-    return { left: pct(start), width: pct(end) - pct(start) };
+    if (trigger === 'makeup') {
+        return '复检';
+    }
+    if (trigger === 'manual') {
+        return '手动';
+    }
+    return '签到';
 });
 
-/** ② 网关原窗口：只作参考，已停用 */
-const gatewayBar = computed(() => {
-    const start = hmToMinutes(status.value?.mainRoundStart);
-    const end = hmToMinutes(status.value?.mainRoundEnd);
-    if (start === null || end === null || end <= start) {
-        return null;
-    }
-    return { left: pct(start), width: pct(end) - pct(start) };
+/** 复检起点（以后端下发为准，网关原窗口结束 + 30 分钟） */
+const makeupStartTime = computed(() => status.value?.startTime ?? null);
+const gatewayWindowText = computed(() => {
+    const start = status.value?.mainRoundStart;
+    const end = status.value?.mainRoundEnd;
+    return start && end ? `${start}–${end}` : '等待网关时间';
 });
 
-/**
- * ③ 复检：网关窗口结束后 30 分钟起，一直捡到 23:30。
- * 起点跨天（网关窗口收在 23:00 之后，如 23:10 + 30 → 23:40 仍在今天，23:50 + 30 → 次日 00:20）
- * 时画在右端并标「次日」，不假装今天就开始；起点已过 23:30 也按右端收窄画，不留负宽度。
- */
-const makeupBar = computed(() => {
-    const start = hmToMinutes(status.value?.startTime);
-    const gatewayEnd = hmToMinutes(status.value?.mainRoundEnd);
-    if (start === null) {
-        return null;
+/** 复检起点的推导说明：网关原窗口结束 + 30 分钟 */
+const makeupStartHint = computed(() => {
+    const end = status.value?.mainRoundEnd;
+    if (!end) {
+        return '读不到网关窗口，复检不自动跑';
     }
-    if (gatewayEnd !== null && start < gatewayEnd) {
-        return { left: 98, width: 2, wrapped: true, label: `次日 ${status.value.startTime}` };
-    }
-    const end = hmToMinutes(BOOT_END_TIME);
-    if (end === null || end <= start) {
-        return { left: 98, width: 2, wrapped: true, label: status.value.startTime };
-    }
-    return { left: pct(start), width: pct(end) - pct(start), wrapped: false, label: status.value.startTime };
-});
-
-/** 「现在」竖线位置 */
-const nowPct = computed(() => pct(beijingMinutes(nowMs.value)));
-
-/** 时间尺刻度 */
-const rulerTicks = [0, 6, 12, 18, 24].map(hour => ({ label: `${String(hour).padStart(2, '0')}:00`, left: pct(hour * 60) }));
-
-/* ── 状态徽章 ──────────────────────────────────────────── */
-
-/** ① 主轮：跑没跑、跑完没、开没开 */
-const bootChip = computed(() => {
-    const info = bootInfo.value;
-    if (!info?.enabled) {
-        return { cls: 'muted', text: '已关', title: '签到主轮关着，只剩复检轮捡漏' };
-    }
-    if (info.finished) {
-        return { cls: 'ok', text: '今天已跑完', title: '今天的签到主轮已完成，剩下的号交给复检轮' };
-    }
-    // 正在跑只看 running + 当前轮名：started 只表示今天开始过，中断后不能当成「执行中」；
-    // 也别在复检轮跑着的时候把主轮显示成「正在签」
-    if (running.value && today.value?.trigger === 'boot') {
-        return { cls: 'info', text: '正在签', title: '正在逐号错峰签到，进度见页面底部' };
-    }
-    if (info.started) {
-        return { cls: 'warn', text: '中断待续', title: '今天开始过但没跑完，下一分钟自动续跑剩下的号' };
-    }
-    return { cls: 'info', text: '待执行', title: `每天 ${info.startTime} 起排期，最晚排到 ${BOOT_END_TIME}` };
-});
-
-/** ③ 复检：开始时刻读不到就不自动跑 */
-const makeupChip = computed(() => {
-    if (!status.value?.startTime) {
-        return { cls: 'warn', text: '等网关时间', title: '读不到网关签到窗口，复检轮不自动跑' };
-    }
-    const info = status.value?.makeup;
-    if (info?.finished) {
-        return { cls: 'ok', text: '今天已跑完', title: '复检轮今天已完成' };
-    }
-    if (running.value && today.value?.trigger === 'makeup') {
-        return { cls: 'info', text: '正在签', title: '复检轮正在逐号捡漏' };
-    }
-    if (info?.started) {
-        return { cls: 'warn', text: '中断待续', title: '今天开始过但没跑完，下一分钟自动续跑' };
-    }
-    return { cls: 'info', text: '待执行', title: `每天 ${status.value.startTime} 起捡漏，逐号错峰` };
+    return `网关原窗口 ${end} 结束 + 30 分钟`;
 });
 
 /** 网关仍开着的自动任务数（主轮启用 或 补签轮有值） */
@@ -302,7 +211,7 @@ const gatewayOpenCount = computed(() => {
     return entries.filter(entry => entry.enabled !== false || entry.retryOpen).length;
 });
 
-/** 网关守卫状态：这条是页面上唯一讲「网关已停用」的地方 */
+/** 网关守卫状态：页面上唯一讲「网关已停用」的地方 */
 const gatewayChip = computed(() => {
     if (!gateway.value) {
         return { cls: 'info', text: '读取中…', title: '正在读网关签到条目' };
@@ -332,28 +241,6 @@ const gatewayChip = computed(() => {
     return { cls: 'ok', text: '已停用', title: '网关主轮与补签轮均已停用，签到全部由 Router 执行' };
 });
 
-/** 网关主轮窗口文本 */
-const gatewayWindowText = computed(() => {
-    if (!status.value?.mainRoundStart || !status.value?.mainRoundEnd) {
-        return '等待网关时间';
-    }
-    return `${status.value.mainRoundStart} – ${status.value.mainRoundEnd}`;
-});
-
-/* ── 今日进度：两个口径 ────────────────────────────────── */
-
-/** 网关侧：今天签了多少 / 应签多少（网关自己算的口径） */
-const gatewayToday = computed(() => {
-    const data = center.value?.data;
-    if (!data) {
-        return null;
-    }
-    return { done: Number(data.todayDone ?? 0), total: Number(data.todayEligible ?? 0) };
-});
-
-/** Router 经手的号里，还有多少没落定（待签 + 失败） */
-const routerUnsettled = computed(() => counts.value.pending + counts.value.failed);
-
 onMounted(() => {
     pull();
     timer = setInterval(() => pull(), REFRESH_MS);
@@ -367,16 +254,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page makeup-page">
+    <div class="makeup-page">
         <div class="acct-toolbar makeup-toolbar">
             <span class="muted-text acct-toolbar-note">
-                签到的执行者只有 Router 自己；网关的定时签到条目已停用，只留窗口作参考
+                签到由 Router 自己执行；网关的定时签到已停用
             </span>
             <div class="acct-toolbar-actions">
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
                 <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 <button class="btn small" :disabled="running" @click="runNow">
-                    {{ running ? '签到进行中…' : '立即签到' }}
+                    {{ running ? `${runningRound}进行中…` : '立即签到' }}
                 </button>
                 <button class="btn small primary" :disabled="saving" @click="save">
                     {{ saving ? '保存中…' : '保存' }}
@@ -387,204 +274,92 @@ onBeforeUnmount(() => {
         <div v-if="error" class="plan-notice danger">{{ error }}</div>
         <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
 
-        <!-- 时间尺：一条 24 小时的尺，三段叠在同一把尺上，谁跟谁重叠一眼可见 -->
-        <section class="makeup-hero">
-            <div class="makeup-hero-head">
-                <div>
-                    <div class="makeup-hero-kicker">今日时间轴</div>
-                    <div class="makeup-hero-title">主轮排期在前，复检在网关窗口之后捡漏</div>
-                </div>
-                <div class="makeup-hero-switch">
-                    <div>
-                        <div class="makeup-hero-switch-label">Router 自动签到</div>
-                        <div class="makeup-hero-switch-sub">管住主轮与复检；关掉只留手动</div>
-                    </div>
-                    <NSwitch v-if="form" v-model:value="form.enabled" :disabled="saving" />
-                </div>
-            </div>
-
-            <div class="makeup-scale is-ruler">
-                <div class="makeup-scale-label"></div>
-                <div class="makeup-scale-track">
-                    <span
-                        v-for="tick in rulerTicks"
-                        :key="tick.label"
-                        class="makeup-scale-tick"
-                        :style="{ left: `${tick.left}%` }"
-                    >{{ tick.label }}</span>
-                </div>
-            </div>
-
-            <!-- ① 主轮 -->
-            <div class="makeup-scale">
-                <div class="makeup-scale-label">
-                    <span class="makeup-scale-no">①</span>路由主轮
-                </div>
-                <div class="makeup-scale-track">
-                    <div
-                        v-if="bootBar"
-                        class="makeup-bar is-boot"
-                        :style="{ left: `${bootBar.left}%`, width: `${bootBar.width}%` }"
-                        :title="`${bootInfo?.startTime} 起排期，最晚排到 ${BOOT_END_TIME}`"
-                    >
-                        <span class="makeup-bar-text">{{ bootInfo?.startTime }} → {{ BOOT_END_TIME }}</span>
-                    </div>
-                    <span v-else class="makeup-bar-empty">起点未设置</span>
-                </div>
-            </div>
-
-            <!-- ② 网关原窗口（已停用，只作参考） -->
-            <div class="makeup-scale">
-                <div class="makeup-scale-label">
-                    <span class="makeup-scale-no is-muted">②</span>网关原窗口
-                </div>
-                <div class="makeup-scale-track">
-                    <div
-                        v-if="gatewayBar"
-                        class="makeup-bar is-gateway"
-                        :style="{ left: `${gatewayBar.left}%`, width: `${gatewayBar.width}%` }"
-                        title="网关自己的定时签到窗口；条目已被 Router 停用，这里只作参考"
-                    >
-                        <span class="makeup-bar-text">{{ gatewayWindowText }}</span>
-                    </div>
-                    <span v-else class="makeup-bar-empty">等待网关时间</span>
-                </div>
-            </div>
-
-            <!-- ③ 复检 -->
-            <div class="makeup-scale">
-                <div class="makeup-scale-label">
-                    <span class="makeup-scale-no">③</span>路由复检
-                </div>
-                <div class="makeup-scale-track">
-                    <div
-                        v-if="makeupBar"
-                        class="makeup-bar is-makeup"
-                        :class="{ 'is-wrapped': makeupBar.wrapped }"
-                        :style="{ left: `${makeupBar.left}%`, width: `${makeupBar.width}%` }"
-                        :title="makeupBar.wrapped ? `网关窗口收在次日，${status.startTime} 起捡漏` : `${status.startTime} 起捡漏到 ${BOOT_END_TIME}`"
-                    >
-                        <span class="makeup-bar-text">{{ makeupBar.label }} → {{ BOOT_END_TIME }}</span>
-                    </div>
-                    <span v-else class="makeup-bar-empty">等待网关时间</span>
-                </div>
-            </div>
-
-            <!-- 现在 -->
-            <div class="makeup-scale">
-                <div class="makeup-scale-label">
-                    <span class="makeup-scale-no is-now">●</span>现在
-                </div>
-                <div class="makeup-scale-track">
-                    <span class="makeup-now-line" :style="{ left: `${nowPct}%` }"></span>
-                </div>
-            </div>
-
-            <div class="makeup-legend">
-                <span><i class="makeup-legend-swatch is-boot"></i>主轮排期</span>
-                <span><i class="makeup-legend-swatch is-gateway"></i>网关原窗口（已停用）</span>
-                <span><i class="makeup-legend-swatch is-makeup"></i>复检捡漏</span>
-                <span class="makeup-legend-note">主轮与复检在尾段重叠：主轮排不下的号，复检接着捡</span>
-            </div>
-        </section>
-
-        <div class="makeup-cards">
-            <!-- ① 路由签到主轮 -->
-            <section class="makeup-card">
-                <header class="makeup-card-head">
-                    <div>
-                        <div class="makeup-card-title"><span class="makeup-card-no">①</span>路由签到主轮</div>
-                        <div class="makeup-card-sub">
-                            每天从起点排一次期，同渠道两个号按错峰间隔排队，最晚排到 {{ BOOT_END_TIME }}；
-                            排不下的号留给复检轮与次日。每个号只在渠道生效时刻之后才签
-                        </div>
-                    </div>
-                    <span class="chip status" :class="bootChip.cls" :title="bootChip.title">
-                        <i class="chip-dot"></i>{{ bootChip.text }}
-                    </span>
-                </header>
-                <div v-if="form" class="makeup-fields">
-                    <div class="makeup-field makeup-field-check">
-                        <NSwitch v-model:value="form.boot.enabled" :disabled="saving" />
-                        <span>启用主轮</span>
-                    </div>
-                    <div class="makeup-field">
-                        <label>每天起点</label>
-                        <input v-model="form.boot.startTime" class="makeup-input" placeholder="08:00" />
-                    </div>
-                    <div class="makeup-field makeup-field-readonly">
-                        <label>排期上限</label>
-                        <span class="makeup-readonly">{{ BOOT_END_TIME }}</span>
-                    </div>
-                </div>
-            </section>
-
-            <!-- ③ 路由复检 -->
-            <section class="makeup-card">
-                <header class="makeup-card-head">
-                    <div>
-                        <div class="makeup-card-title"><span class="makeup-card-no">③</span>路由复检</div>
-                        <div class="makeup-card-sub">
-                            网关原窗口结束 30 分钟后起跑，只捡当天还没签上的号；重试按下方共用参数
-                        </div>
-                    </div>
-                    <span class="chip status" :class="makeupChip.cls" :title="makeupChip.title">
-                        <i class="chip-dot"></i>{{ makeupChip.text }}
-                    </span>
-                </header>
-                <div class="makeup-fields">
-                    <div class="makeup-field makeup-field-readonly">
-                        <label>开始时刻</label>
-                        <span class="makeup-readonly">{{ status?.startTime || '等待网关时间' }}</span>
-                    </div>
-                    <div class="makeup-field makeup-field-readonly">
-                        <label>推导方式</label>
-                        <span class="makeup-readonly">网关原窗口 {{ status?.mainRoundEnd || '—' }} 结束 + 30 分钟</span>
-                    </div>
-                </div>
-            </section>
-        </div>
-
-        <!-- 两轮共用参数 -->
         <section class="makeup-card">
-            <header class="makeup-card-head">
-                <div>
-                    <div class="makeup-card-title"><span class="makeup-badge">共用</span>错峰与重试</div>
-                    <div class="makeup-card-sub">主轮与复检都读这一份：同渠道间隔是防风控的关键，半小时起步</div>
+            <!-- 第一行：总开关 + 今日汇总 -->
+            <div class="makeup-row makeup-row-head">
+                <div class="makeup-switch">
+                    <NSwitch v-if="form" v-model:value="form.enabled" :disabled="saving" />
+                    <div>
+                        <div class="makeup-switch-label">Router 自动签到</div>
+                        <div class="makeup-switch-sub">
+                            <template v-if="running">正在跑{{ runningRound }} · {{ counts.done }}/{{ counts.total }}</template>
+                            <template v-else-if="form && !form.enabled">已关，只剩手动</template>
+                            <template v-else>主轮 + 复检，按错峰间隔逐号签</template>
+                        </div>
+                    </div>
                 </div>
-            </header>
-            <div v-if="form" class="makeup-fields">
+                <div class="makeup-today">
+                    <span class="chip status info"><i class="chip-dot"></i>经手 {{ counts.total }}</span>
+                    <span class="chip status ok"><i class="chip-dot"></i>签上 {{ counts.done }}</span>
+                    <span v-if="counts.pending" class="chip status warn"><i class="chip-dot"></i>待签 {{ counts.pending }}</span>
+                    <span v-if="counts.failed" class="chip status danger"><i class="chip-dot"></i>失败 {{ counts.failed }}</span>
+                </div>
+            </div>
+
+            <!-- 第二行：两轮的时刻 -->
+            <div class="makeup-row makeup-row-times">
+                <div class="makeup-time">
+                    <label>主轮起点</label>
+                    <div class="makeup-time-line">
+                        <input v-if="form" v-model="form.boot.startTime" class="makeup-input" placeholder="08:00" />
+                        <span class="makeup-time-note">起排期，最晚排到 {{ BOOT_END_TIME }}</span>
+                    </div>
+                </div>
+                <div class="makeup-time">
+                    <label>复检起点</label>
+                    <div class="makeup-time-line">
+                        <span class="makeup-readonly">{{ makeupStartTime || '等待网关时间' }}</span>
+                        <span class="makeup-time-note">{{ makeupStartHint }}</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 第三行：错峰与重试参数 -->
+            <div v-if="form" class="makeup-row makeup-row-params">
                 <div class="makeup-field">
-                    <label>同渠道间隔（分钟）</label>
+                    <label>同渠道间隔</label>
                     <div class="makeup-range">
                         <NInputNumber v-model:value="sameChannelGapMin" :min="1" :max="720" :step="5" size="small" />
                         <span class="makeup-range-sep">~</span>
                         <NInputNumber v-model:value="sameChannelGapMax" :min="1" :max="720" :step="5" size="small" />
+                        <span class="makeup-unit">分</span>
                     </div>
                     <p class="makeup-convert">{{ fmtSecondsHuman((sameChannelGapMin ?? 0) * 60) || '—' }} ~ {{ fmtSecondsHuman((sameChannelGapMax ?? 0) * 60) || '—' }}</p>
                 </div>
                 <div class="makeup-field">
-                    <label>跨渠道间隔（秒）</label>
+                    <label>跨渠道间隔</label>
                     <div class="makeup-range">
                         <NInputNumber v-model:value="form.gapSecMin" :min="0" :max="600" :step="5" size="small" />
                         <span class="makeup-range-sep">~</span>
                         <NInputNumber v-model:value="form.gapSecMax" :min="0" :max="600" :step="5" size="small" />
+                        <span class="makeup-unit">秒</span>
                     </div>
                     <p class="makeup-convert">{{ fmtSecondsHuman(form.gapSecMin) || '—' }} ~ {{ fmtSecondsHuman(form.gapSecMax) || '—' }}</p>
                 </div>
                 <div class="makeup-field">
-                    <label>每个号重试次数</label>
+                    <label>重试次数</label>
                     <NInputNumber v-model:value="form.maxAttempts" :min="0" :max="5" :step="1" size="small" />
-                    <p class="makeup-convert">0 = 失败不重试</p>
+                    <p class="makeup-convert">0 = 不重试</p>
                 </div>
                 <div class="makeup-field">
-                    <label>重试等待（分钟）</label>
-                    <NInputNumber v-model:value="form.retryGapMin" :min="1" :max="120" :step="5" size="small" />
-                    <p class="makeup-convert">实际取它和同渠道间隔里较晚的那个</p>
+                    <label>重试等待</label>
+                    <div class="makeup-range">
+                        <NInputNumber v-model:value="form.retryGapMin" :min="1" :max="120" :step="5" size="small" />
+                        <span class="makeup-unit">分</span>
+                    </div>
+                    <p class="makeup-convert">取它与同渠道间隔较晚者</p>
                 </div>
-                <p class="makeup-line-hint">
-                    同一渠道的两个号按「每渠道各自记上次时刻」排队；不同渠道互相看不见，背靠背即可
-                </p>
+            </div>
+
+            <!-- 第四行：主轮开关 -->
+            <div v-if="form" class="makeup-row makeup-row-boot">
+                <label class="makeup-inline">
+                    <NSwitch v-model:value="form.boot.enabled" :disabled="saving" size="small" />
+                    <span>启用主轮</span>
+                </label>
+                <span class="makeup-foot-note">
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；逐号明细去「每日签到日志」页看
+                </span>
             </div>
         </section>
 
@@ -595,10 +370,10 @@ onBeforeUnmount(() => {
                     <i class="chip-dot"></i>{{ gatewayChip.text }}
                 </span>
                 <span class="makeup-gateway-text">
-                    网关的定时签到已被 Router 停掉（主轮关、补签轮置空），每 5 分钟巡检一次，被重新打开会自动再停
+                    网关定时签到已被 Router 停掉（主轮关、补签轮置空），每 5 分钟巡检；原窗口 {{ gatewayWindowText }} 只作参考
                 </span>
                 <button class="makeup-link" type="button" @click="gatewayDetailOpen = !gatewayDetailOpen">
-                    {{ gatewayDetailOpen ? '收起条目' : '查看条目' }}
+                    {{ gatewayDetailOpen ? '收起' : '查看条目' }}
                 </button>
             </div>
             <div v-if="gatewayDetailOpen" class="makeup-gateway-detail">
@@ -616,61 +391,17 @@ onBeforeUnmount(() => {
                         </span>
                     </div>
                 </template>
-                <p class="makeup-gateway-hint">
-                    网关原窗口只被 Router 当参考读：用来算复检起点和每家最早可签时刻
-                </p>
             </div>
-        </section>
-
-        <!-- 今日进度：两个口径并列 -->
-        <section class="makeup-progress">
-            <div class="makeup-progress-head">
-                <div>
-                    <div class="makeup-card-title">今天的签到</div>
-                    <div class="makeup-card-sub">
-                        <template v-if="today && today.date">{{ today.date }}<template v-if="today.finishedAt"> · 完成 {{ fmtClock(today.finishedAt) }}</template></template>
-                        <template v-else>今天还没跑过</template>
-                    </div>
-                </div>
-                <div class="makeup-progress-chips">
-                    <span class="chip status info" title="Router 今天排进过计划的账号数（含手动轮）"><i class="chip-dot"></i>经手 {{ counts.total }}</span>
-                    <span class="chip status ok" title="其中已经签上的"><i class="chip-dot"></i>签上 {{ counts.done }}</span>
-                    <span class="chip status warn" title="还没轮到或等待重试"><i class="chip-dot"></i>待签 {{ counts.pending }}</span>
-                    <span class="chip status danger" title="重试用完仍失败"><i class="chip-dot"></i>失败 {{ counts.failed }}</span>
-                </div>
-            </div>
-            <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
-            <div class="makeup-progress-rows">
-                <div class="makeup-progress-row">
-                    <span class="makeup-progress-key">Router 口径</span>
-                    <span class="makeup-progress-val">
-                        经手 {{ counts.total }} · 签上 {{ counts.done }} · 未落定 {{ routerUnsettled }}
-                    </span>
-                    <span class="makeup-progress-note">主轮 {{ today?.roundCounts?.boot?.done ?? 0 }}/{{ today?.roundCounts?.boot?.total ?? 0 }} · 复检 {{ today?.roundCounts?.makeup?.done ?? 0 }}/{{ today?.roundCounts?.makeup?.total ?? 0 }} · 手动 {{ today?.roundCounts?.manual?.done ?? 0 }}/{{ today?.roundCounts?.manual?.total ?? 0 }}</span>
-                </div>
-                <div class="makeup-progress-row">
-                    <span class="makeup-progress-key">网关口径</span>
-                    <template v-if="gatewayToday">
-                        <span class="makeup-progress-val">已签 {{ gatewayToday.done }} / 应签 {{ gatewayToday.total }}</span>
-                        <span class="makeup-progress-note">网关签到中心自己的统计，含 Router 签到与网关此前签的</span>
-                    </template>
-                    <template v-else>
-                        <span class="makeup-progress-val">签到中心没读到</span>
-                        <span class="makeup-progress-note">{{ center?.error || '网关没起或 Key 不对' }}</span>
-                    </template>
-                </div>
-            </div>
-            <div class="makeup-progress-foot">逐号明细去「每日签到日志」页看</div>
         </section>
     </div>
 </template>
 
 <style scoped>
-/* ── 页头 ─────────────────────────────────────────────── */
+/* 整页按内容自然高度排，不锁视口、不出页面滚动条 */
 .makeup-page {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 
 .makeup-toolbar {
@@ -681,304 +412,96 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
 }
 
-/* ── 时间尺 ───────────────────────────────────────────── */
-.makeup-hero {
-    padding: 16px 18px 14px;
-    border-radius: 14px;
-    border: 1px solid #dfe4f5;
-    background: linear-gradient(135deg, #f7f8ff 0%, #fdfdff 55%, #f4f7ff 100%);
-    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-}
-
-.makeup-hero-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
-}
-
-.makeup-hero-kicker {
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    color: #6d76a8;
-    font-weight: 600;
-}
-
-.makeup-hero-title {
-    margin-top: 3px;
-    font-size: 15px;
-    font-weight: 700;
-    color: #232a4d;
-}
-
-.makeup-hero-switch {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.75);
-    border: 1px solid #e2e6f7;
-}
-
-.makeup-hero-switch-label {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #232a4d;
-}
-
-.makeup-hero-switch-sub {
-    font-size: 11px;
-    color: #7c84ad;
-    margin-top: 2px;
-}
-
-/* 一行 = 左侧标签 + 右侧轨道；所有行共用同一套列宽，刻度才对得上 */
-.makeup-scale {
-    display: grid;
-    grid-template-columns: 96px 1fr;
-    align-items: center;
-    gap: 10px;
-    margin-top: 6px;
-}
-
-.makeup-scale-label {
-    font-size: 11.5px;
-    color: #5b648f;
-    white-space: nowrap;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.makeup-scale-no {
-    font-size: 11px;
-    font-weight: 700;
-    color: #4f46e5;
-}
-
-.makeup-scale-no.is-muted {
-    color: #94a3b8;
-}
-
-.makeup-scale-no.is-now {
-    color: #dc2626;
-    font-size: 9px;
-}
-
-.makeup-scale-track {
-    position: relative;
-    height: 22px;
-    border-radius: 6px;
-    background: #eef1fb;
-    border: 1px solid #e4e8f7;
-}
-
-/* 刻度行：轨道留空，只放刻度文字，给下面几行做参照 */
-.makeup-scale.is-ruler {
-    margin-top: 14px;
-}
-
-.makeup-scale.is-ruler .makeup-scale-track {
-    background: none;
-    border: none;
-    height: 14px;
-}
-
-.makeup-scale-tick {
-    position: absolute;
-    top: 0;
-    transform: translateX(-50%);
-    font-size: 10px;
-    color: #98a0c4;
-    font-variant-numeric: tabular-nums;
-}
-
-.makeup-scale-tick:first-child {
-    transform: translateX(0);
-}
-
-/* 最后一格（24:00）贴右端对齐，否则文字会溢出轨道被裁掉 */
-.makeup-scale-tick:last-child {
-    transform: translateX(-100%);
-}
-
-.makeup-bar {
-    position: absolute;
-    top: 2px;
-    bottom: 2px;
-    border-radius: 4px;
-    display: flex;
-    align-items: center;
-    padding: 0 6px;
-    overflow: hidden;
-    min-width: 3px;
-}
-
-.makeup-bar-text {
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.makeup-bar.is-boot {
-    background: linear-gradient(90deg, #6366f1, #818cf8);
-    color: #fff;
-}
-
-.makeup-bar.is-gateway {
-    background: repeating-linear-gradient(45deg, #e2e8f0 0 5px, #eef2f7 5px 10px);
-    border: 1px dashed #b6c0d4;
-    color: #64748b;
-}
-
-.makeup-bar.is-makeup {
-    background: repeating-linear-gradient(135deg, #c7d2fe 0 5px, #dbe3ff 5px 10px);
-    border: 1px solid #a5b4fc;
-    color: #3730a3;
-}
-
-.makeup-bar.is-wrapped {
-    border-radius: 4px;
-}
-
-.makeup-bar-empty {
-    position: absolute;
-    left: 8px;
-    top: 3px;
-    font-size: 10.5px;
-    color: #9aa3c7;
-}
-
-.makeup-now-line {
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    width: 2px;
-    margin-left: -1px;
-    border-radius: 1px;
-    background: #dc2626;
-    box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.15);
-}
-
-.makeup-legend {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    margin-top: 12px;
-    padding-top: 10px;
-    border-top: 1px dashed #e0e5f5;
-    font-size: 11px;
-    color: #6b7396;
-}
-
-.makeup-legend > span {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.makeup-legend-swatch {
-    width: 14px;
-    height: 8px;
-    border-radius: 2px;
-    display: inline-block;
-}
-
-.makeup-legend-swatch.is-boot {
-    background: linear-gradient(90deg, #6366f1, #818cf8);
-}
-
-.makeup-legend-swatch.is-gateway {
-    background: repeating-linear-gradient(45deg, #e2e8f0 0 4px, #eef2f7 4px 8px);
-    border: 1px dashed #b6c0d4;
-}
-
-.makeup-legend-swatch.is-makeup {
-    background: repeating-linear-gradient(135deg, #c7d2fe 0 4px, #dbe3ff 4px 8px);
-    border: 1px solid #a5b4fc;
-}
-
-.makeup-legend-note {
-    color: #98a0c4;
-}
-
-/* ── 卡片 ─────────────────────────────────────────────── */
-.makeup-cards {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-}
-
-@media (max-width: 1100px) {
-    .makeup-cards {
-        grid-template-columns: 1fr;
-    }
-}
-
+/* ── 主卡 ─────────────────────────────────────────────── */
 .makeup-card {
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--panel);
     box-shadow: var(--shadow);
-    overflow: hidden;
 }
 
-.makeup-card-head {
+.makeup-row {
+    padding: 12px 16px;
+}
+
+/* 行之间用虚线分隔，比卡片再套卡片更省高度 */
+.makeup-row + .makeup-row {
+    border-top: 1px dashed #e5e9f5;
+}
+
+.makeup-row-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px 8px;
+    gap: 16px;
+    flex-wrap: wrap;
 }
 
-.makeup-card-title {
+.makeup-switch {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.makeup-switch-label {
     font-size: 13.5px;
     font-weight: 700;
     color: var(--text-primary, #1f2937);
-    display: flex;
-    align-items: center;
-    gap: 7px;
 }
 
-.makeup-card-no {
-    font-size: 12px;
-    font-weight: 800;
-    color: #4f46e5;
-}
-
-.makeup-badge {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #4f46e5;
-    background: #eef0ff;
-    border-radius: 99px;
-    padding: 2px 9px;
-}
-
-.makeup-card-sub {
-    margin-top: 3px;
+.makeup-switch-sub {
+    margin-top: 2px;
     font-size: 11.5px;
     color: var(--text-muted, #6b7280);
-    line-height: 1.5;
 }
 
-/* 字段行：紧凑定宽，不拉满整行 */
-.makeup-fields {
+.makeup-today {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 第二行：两个时刻并排 */
+.makeup-row-times {
+    display: flex;
+    align-items: flex-start;
+    gap: 32px;
+    flex-wrap: wrap;
+}
+
+.makeup-time {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.makeup-time label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted, #6b7280);
+}
+
+.makeup-time-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.makeup-time-note {
+    font-size: 11px;
+    color: var(--text-muted, #9ca3af);
+}
+
+/* 第三行：参数横排 */
+.makeup-row-params {
     display: flex;
     align-items: flex-end;
+    gap: 14px 24px;
     flex-wrap: wrap;
-    gap: 14px 22px;
-    padding: 4px 16px 14px;
 }
 
 .makeup-field {
-    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 5px;
@@ -991,17 +514,66 @@ onBeforeUnmount(() => {
 }
 
 .makeup-field :deep(.n-input-number) {
-    width: 130px;
+    width: 96px;
 }
 
-.makeup-field-check {
-    flex-direction: row;
+.makeup-range {
+    display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
+}
+
+.makeup-range :deep(.n-input-number) {
+    width: 82px;
+}
+
+.makeup-range-sep {
+    color: var(--text-muted, #9ca3af);
+    font-size: 12px;
+}
+
+.makeup-unit {
+    font-size: 11.5px;
+    color: var(--text-muted, #6b7280);
+}
+
+.makeup-convert {
+    margin: 0;
+    font-size: 11px;
+    color: var(--primary-color, #4f46e5);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 第四行：主轮开关 + 一句说明 */
+.makeup-row-boot {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.makeup-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-primary, #1f2937);
-    padding-bottom: 4px;
+}
+
+.makeup-foot-note {
+    font-size: 11px;
+    color: var(--text-muted, #9ca3af);
+    line-height: 1.5;
+}
+
+.makeup-input {
+    width: 92px;
+    padding: 4px 9px;
+    border: 1px solid var(--border-color, #d1d5db);
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
 }
 
 .makeup-readonly {
@@ -1012,45 +584,6 @@ onBeforeUnmount(() => {
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-primary, #1f2937);
-}
-
-.makeup-line-hint {
-    flex-basis: 100%;
-    margin: 0;
-    font-size: 11.5px;
-    color: var(--text-muted, #9ca3af);
-    line-height: 1.5;
-}
-
-.makeup-input {
-    width: 110px;
-    padding: 4px 9px;
-    border: 1px solid var(--border-color, #d1d5db);
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-variant-numeric: tabular-nums;
-}
-
-.makeup-range {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.makeup-range :deep(.n-input-number) {
-    width: 100px;
-}
-
-.makeup-range-sep {
-    color: var(--text-muted, #9ca3af);
-    font-size: 12px;
-}
-
-.makeup-convert {
-    margin: 0;
-    font-size: 11px;
-    color: var(--primary-color, #4f46e5);
-    font-variant-numeric: tabular-nums;
 }
 
 /* ── 网关说明条 ───────────────────────────────────────── */
@@ -1121,73 +654,5 @@ onBeforeUnmount(() => {
 .makeup-gateway-entry-state {
     color: #64748b;
     font-size: 11.5px;
-}
-
-.makeup-gateway-hint {
-    margin: 0;
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-}
-
-/* ── 今日进度 ─────────────────────────────────────────── */
-.makeup-progress {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--panel);
-    box-shadow: var(--shadow);
-    padding: 12px 16px 14px;
-}
-
-.makeup-progress-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-}
-
-.makeup-progress-chips {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
-.makeup-progress-rows {
-    margin-top: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.makeup-progress-row {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    flex-wrap: wrap;
-    font-size: 12px;
-}
-
-.makeup-progress-key {
-    flex: 0 0 76px;
-    font-size: 11px;
-    font-weight: 700;
-    color: #6d76a8;
-}
-
-.makeup-progress-val {
-    font-weight: 600;
-    color: var(--text-primary, #1f2937);
-    font-variant-numeric: tabular-nums;
-}
-
-.makeup-progress-note {
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-}
-
-.makeup-progress-foot {
-    margin-top: 10px;
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
 }
 </style>
