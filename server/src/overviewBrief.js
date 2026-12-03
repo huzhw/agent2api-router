@@ -492,8 +492,11 @@ export function summarizeDailyReport(rows, rate, aliases = {}, accountProviders 
  *
  * @param {object} options
  * @param {object} options.config 运行时配置（读 gateway.dbFile）
+ * @param {object} [options.pool] 面板台账所在的 MySQL 连接池（routingStore.pool，同库不同表）；
+ *   只用来读 agent2api_usage_daily 的「近 7 天缓存 token 合计」—— 网关明细表按它自己的保留期
+ *   滚动（2026-12-03 起 3 天），7 天窗口在那边已经凑不齐，得从面板的永久日汇总里取。只读，绝不写。
  */
-export function createOverviewBrief({ config }) {
+export function createOverviewBrief({ config, pool = null }) {
     const dbFile = expandHome(config.gateway.dbFile);
     let db = null;
     let lastLoggedError = '';
@@ -561,7 +564,7 @@ export function createOverviewBrief({ config }) {
      * @param {number} rate 美元兑人民币汇率（优先用面板返回的；调用方决定）
      * @returns {{at:number, date:string, checkin:object|null, usage:object|null}}
      */
-    function snapshot(rate) {
+    function snapshot(rate, cache7d = null) {
         const clock = beijingClock();
         // 签到记录用网关自己的 date 字段（它按本地日写），与补签名单同一口径。
         // source 必读：网关自动签到（schedule / makeup）与走接口签的（single / manual）要分开算，
@@ -586,7 +589,9 @@ export function createOverviewBrief({ config }) {
               WHERE ts >= ? AND ts < ? AND ${PROD_COND}
               GROUP BY provider`
         ).all(dayStart, dayEnd));
-        // 缓存命中率：四个窗口一条 SQL 扫近 7 天（每个窗口按 CASE 分桶，避免四次查库）
+        // 缓存命中率：短窗（10 分钟 / 1 小时 / 24 小时）一条 SQL 扫网关明细表，每个窗口按 CASE 分桶，避免多次查库。
+        // 「近 7 天」窗口不在这里算：网关明细表按它自己的保留期滚动（2026-12-03 起 3 天），7 天在那边凑不齐 ——
+        // 那两个窗口走面板的永久日汇总（cache7d()），口径差异见那里的注释。
         const now = Date.now();
         const cacheRows = read(handle => handle.prepare(
             `SELECT
@@ -594,17 +599,14 @@ export function createOverviewBrief({ config }) {
                     SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c10,
                     SUM(CASE WHEN ts >= ? THEN prompt_tokens ELSE 0 END) p1h,
                     SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c1h,
-                    SUM(CASE WHEN ts >= ? THEN prompt_tokens ELSE 0 END) p24h,
-                    SUM(CASE WHEN ts >= ? THEN cache_read_tokens ELSE 0 END) c24h,
-                    SUM(prompt_tokens) p7d,
-                    SUM(cache_read_tokens) c7d
+                    SUM(prompt_tokens) p24h,
+                    SUM(cache_read_tokens) c24h
                FROM requests
               WHERE ts >= ? AND ${PROD_COND}`
         ).get(
             now - 10 * 60 * 1000, now - 10 * 60 * 1000,
             now - 60 * 60 * 1000, now - 60 * 60 * 1000,
-            now - 24 * 60 * 60 * 1000, now - 24 * 60 * 60 * 1000,
-            now - 7 * 24 * 60 * 60 * 1000
+            now - 24 * 60 * 60 * 1000
         ));
         // 报表卡：网关按天落好的 提供者 / 账号 / 模型统计（长期保留，账期 = 全部有账以来）
         const reportRows = read(handle => handle.prepare(
@@ -624,12 +626,60 @@ export function createOverviewBrief({ config }) {
             date: clock.date,
             checkin: checkinRows ? summarizeCheckin(checkinRows) : null,
             usage: usageRows ? summarizeUsage(usageRows, rate) : null,
-            cacheRates: summarizeCacheRates(cacheRows),
+            // 近 7 天窗口用面板日汇总的数（cache7d）；拿不到就不给这个窗口（页面写「—」），
+            // 绝不拿网关明细里仅剩的 3 天冒充 7 天。
+            cacheRates: summarizeCacheRates(cacheRows
+                ? { ...cacheRows, ...(cache7d ?? {}) }
+                : (cache7d ?? null)),
             report: reportRows
                 ? summarizeDailyReport(reportRows, rate, config.routing?.modelAliases ?? {}, accountProviders)
                 : null
         };
     }
 
-    return { snapshot, gatewayRate };
+    /**
+     * 近 7 个自然日的缓存 token 合计 —— 从日报管家面板的永久日汇总表读。
+     *
+     * 为什么不用网关明细表：网关的 requests 按它自己的保留期滚动（2026-12-03 起 3 天），
+     * 「近 7 天」在那边只剩 3 天，标着 7 天却只算 3 天 —— 数字看着差不多，口径是错的。
+     * 面板的 agent2api_usage_daily 永久保留，7 天必在 day 行里（口径：当月 + 上月都留 day 行）。
+     *
+     * 口径差异（跟原来的网关明细口径比）：
+     *   ① 自然日（今天往前 6 天起）而不是滚动 7×24 小时；
+     *   ② 今天那行是面板每小时同步的快照，最多滞后 1 小时。
+     *   其余一致：面板日汇总同样是生产口径（在途行 status=0 与测试行 is_test=1 都不计）。
+     *
+     * 读不到（面板库没起 / 没给 pool）返回 null：调用方把「近 7 天」写「—」，
+     * 不退回网关明细那 3 天（那正是要修的毛病）。只读面板表，绝不写（同库不同表）。
+     */
+    async function cache7d() {
+        if (!pool) {
+            return null;
+        }
+        try {
+            // 本机自然日：近 7 天 = 今天往前 6 天起（与面板 dayjs().startOf('day') 同一台机器同一时区）
+            const now = new Date();
+            const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+            const from = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+            const [rows] = await pool.query(
+                `SELECT COALESCE(SUM(prompt_tokens), 0) p7d, COALESCE(SUM(cached_tokens), 0) c7d
+                   FROM agent2api_usage_daily
+                  WHERE period = 'day' AND stat_date >= ?`,
+                [from]
+            );
+            const row = rows?.[0];
+            if (!row) {
+                return null;
+            }
+            return { p7d: Number(row.p7d) || 0, c7d: Number(row.c7d) || 0 };
+        } catch (error) {
+            if (error.message !== lastLoggedError) {
+                lastLoggedError = error.message;
+                logLine('overview', `面板日汇总读不到，近 7 天缓存命中率写「—」：${error.message}`);
+            }
+            return null;
+        }
+    }
+
+    return { snapshot, cache7d, gatewayRate };
 }

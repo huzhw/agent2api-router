@@ -125,8 +125,10 @@ const iterLog = createIterLog({ routingStore, logLine });
 const updateCheck = createUpdateCheck({ config, logLine });
 // 网关版本：只读网关自己的软件更新结果（GET /api/update/status），有新版本时顶栏提示
 const gatewayUpdate = createGatewayUpdate({ config, logLine });
-// 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口
-const overviewBrief = createOverviewBrief({ config });
+// 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口。
+// pool 传进去只为读面板的「近 7 天缓存 token 合计」——网关明细按它自己的保留期滚动
+// （2026-12-03 起 3 天），7 天窗口在网关那边已经凑不齐，那两个数改从面板永久日汇总取。
+const overviewBrief = createOverviewBrief({ config, pool: routingStore.pool });
 const ledgerProxy = createLedgerProxy({ config });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
@@ -385,7 +387,9 @@ async function readOverviewBrief(force = false) {
             const rate = Number.isFinite(panelRate) && panelRate > 0
                 ? panelRate
                 : (overviewBrief.gatewayRate() ?? 7.1);
-            const brief = overviewBrief.snapshot(rate);
+            // 近 7 天缓存 token 从面板日汇总取（网关明细只剩 3 天）；读不到就让那个窗口写「—」
+            const cache7d = await overviewBrief.cache7d();
+            const brief = overviewBrief.snapshot(rate, cache7d);
             return {
                 ...brief,
                 usage: brief.usage ? { ...brief.usage, rate } : null,

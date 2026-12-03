@@ -34,6 +34,8 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 侧翼：日报管家面板（18787）不转发请求，只做「观测 + 配置写回 + 重启入口」。
 总览页「今日领取 / 今日消耗」里：领取读网关库 `checkin_records`（网关签到 + 路由补签），消耗读网关 `requests`；
 三张报表卡（Top 提供商 / Top 账号 / 模型用量）读网关 `request_daily`（全部有账以来，按 token 排名与占比）；
+缓存命中率卡（近 10 分钟 / 1 小时 / 24 小时）读网关 `requests` 明细表，**近 7 天窗口改读面板 `agent2api_usage_daily` 日汇总**
+（网关明细按它自己的保留期滚动，2026-12-03 起 3 天，7 天在那边凑不齐；只读面板表，不写）；
 消耗小账的累计经只读接口取面板 `GET /api/agent2api/usage-ledger`（60 秒缓存，不写面板表）。
 
 ### 1.2 一次请求的路径
