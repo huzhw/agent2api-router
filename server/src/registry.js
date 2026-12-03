@@ -29,6 +29,16 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     let enabledModelSet = new Map();
     let modelCatalogLoaded = false;
     let lastModelFingerprint = '';
+    /**
+     * 目录完整性：true = 本轮目录可信（主清单 + 自定义渠道都读到了）。
+     * 消费方（别名清理 / 死成员摘除）只在这个标记为 true 时才允许删东西 ——
+     * 自定义渠道接口瞬时失败会让整条渠道从目录消失，误删归类映射与池成员是不可逆的。
+     */
+    let modelCatalogComplete = false;
+    /** 上一次成功读到的自定义渠道清单：本轮读取失败时复用，别把整条渠道当已消失 */
+    let lastCustomProviders = [];
+    /** 自定义渠道接口连续失败轮数：连续多次失败视为该网关不支持此接口（退化为空清单） */
+    let customProviderFailStreak = 0;
     let providerOrderCache = new Map();
     /** 单号组就绪快照：最近一次网关同步到的 a2a-acct-* 组 id，调度器第 9 道门（组就绪）用 */
     let acctGroupIds = new Set();
@@ -524,7 +534,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             source: typeof raw?.source === 'string' ? raw.source : '',
             priority: numeric(raw?.priority),
             enabled: raw?.enabled !== false,
-            hasCredentials: raw?.hasCredentials === true,
+            // 凭证有无：网关不下发该字段时按「有」处理（与收号 / 补挂 / 合格数的
+            // hasCredentials !== false 同一口径）——判成 true vs false 两种口径打架，
+            // 网关哪天不传这个字段，所有号都会被收号判据拒掉。
+            hasCredentials: raw?.hasCredentials !== false,
             needsRelogin: raw?.needsRelogin === true,
             needsReloginReason: raw?.needsReloginReason ?? '',
             expiresAt,
@@ -1153,10 +1166,18 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             // 自定义渠道的模型不在 /api/models/manage 里，单独从 /api/custom-providers 取，
             // 并排到目录末尾（网关原生页把它们归在「自定义提供商」一组）
             let customProviders = [];
+            let customComplete = false;
             try {
                 customProviders = await client.customProviders();
-            } catch {
-                // 自定义渠道读失败只影响那一组，插件目录照常
+                customComplete = true;
+                customProviderFailStreak = 0;
+                lastCustomProviders = customProviders;
+            } catch (error) {
+                // 自定义渠道读失败：复用上一份成功清单，别把整条渠道当「已从目录消失」——
+                // 那会让别名清理删掉它的归类映射、死成员扫描把它的池成员摘掉（都写库，不可逆）。
+                customProviders = lastCustomProviders;
+                customProviderFailStreak += 1;
+                logLine('models', `自定义渠道清单读取失败（本轮沿用上次 ${customProviders.length} 家，连续 ${customProviderFailStreak} 次）：${error.message}`);
             }
             // 默认绑定思考等级：mappings 里 isDefault 且启用的那条，reasoning 就是
             // 网关 UI 显示的「默认档位」（转发时真正注入的等级）。
@@ -1206,10 +1227,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     byProvider.set(model.provider, []);
                 }
                 byProvider.get(model.provider).push(model);
+                // 每个渠道都要建集合（哪怕是空的）：
+                // 只在「有启用模型」时建，渠道被整体停用后查不到集合会被当成「没这渠道」→
+                // isModelEnabled 判成 true，停用渠道照常被选路。
+                if (!enabledSet.has(model.provider)) {
+                    enabledSet.set(model.provider, new Set());
+                }
                 if (model.enabled) {
-                    if (!enabledSet.has(model.provider)) {
-                        enabledSet.set(model.provider, new Set());
-                    }
                     enabledSet.get(model.provider).add(model.id.toLowerCase());
                 }
             }
@@ -1240,6 +1264,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 pricing: { currency: displayCurrency, fxRate: numericOrNull(pricingSettings?.fx?.rate) },
                 lastSyncAt: Date.now()
             };
+            // 目录完整性标记：
+            // - 本轮读到 → 完整；
+            // - 读取失败但沿用上次清单 → 不完整（保守：删除动作一律跳过本轮）；
+            // - 连续失败 ≥3 次且从来没有成功读到过 → 视为该网关没有此接口，退化为只有主清单。
+            // 为 false 时下游只读不删（别名清理 / 死成员摘除都看它）。
+            const neverSawCustom = lastCustomProviders.length === 0 && customProviderFailStreak >= 3;
+            modelCatalogComplete = customComplete || neverSawCustom;
             const fingerprint = JSON.stringify(providers.map(provider => [
                 provider.id,
                 provider.counts.total,
@@ -1353,7 +1384,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             const catalogIsNew = catalogAt > (state.deadMemberCountedAt ?? 0);
             const deadCounts = state.deadMemberCounts ?? {};
             const deadNow = [];
-            if (catalogIsNew) {
+            // 目录不完整（自定义渠道没读到且无上一份可复用）时整轮不计数：
+            // 缺渠道会让它的成员看起来「已从目录消失」，累计两轮就会误摘池成员。
+            if (catalogIsNew && modelCatalogComplete) {
                 for (const pool of pools) {
                     for (const member of pool.members ?? []) {
                         const key = `${pool.id}|${member.provider}|${member.model}`;
@@ -1547,8 +1580,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         }
         const enabled = enabledModelSet.get(provider);
         if (!enabled) {
+            // 目录里根本没有这个渠道（自定义渠道读取失败被沿用旧清单等场景）→
+            // 数据不足别拦，照常放行由选路其余门槛兜底。
             return true;
         }
+        // 空集合 = 目录明确说这渠道一个启用模型都没有（整体停用）→ 一律拒绝。
         return enabled.has(String(modelId).toLowerCase());
     }
 
@@ -2115,7 +2151,12 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (providers.length === 0) {
             return '模型目录还没同步，本轮跳过';
         }
-        // ① 失效归类清理：删掉指向已消失模型的映射（目录为空时 prune 原样返回）
+        // ① 失效归类清理：删掉指向已消失模型的映射（目录为空时 prune 原样返回）。
+        // 目录不完整（自定义渠道缺失）时跳过 —— 缺渠道会被误判成「模型已消失」，
+        // 删掉的归类映射会落库，不可逆。宁可晚一轮，不删错一条。
+        if (!modelCatalogComplete) {
+            return '模型目录不完整（自定义渠道读取失败），本轮只读不删，跳过清理';
+        }
         const aliasPrune = pruneStaleAliases({ aliases: config.routing?.modelAliases ?? {}, providers });
         if (aliasPrune.removed.length > 0 && routingStore) {
             const before = { ...(config.routing?.modelAliases ?? {}) };
@@ -2127,8 +2168,14 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 pushChange(`失效归类清理：${aliasPrune.removed.join('、')}`);
                 logLine('config', `失效归类清理 ${aliasPrune.removed.length} 条：${aliasPrune.removed.join('、')}`);
             } catch (error) {
-                // 撞上人工保存 / 库暂时不可用：还原内存，下轮重试
-                config.routing.modelAliases = before;
+                // 撞上人工保存 / 库暂时不可用：重读库里最新值再回滚只自己改过的那个键，
+                // 别拿旧快照覆盖并发保存期间别人写入的其它配置
+                const reloaded = await routingStore.tryReload?.();
+                if (reloaded) {
+                    Object.assign(config.routing, reloaded);
+                } else {
+                    config.routing.modelAliases = before;
+                }
                 logLine('config', `失效归类清理保存失败：${error.message}（下轮重试）`);
             }
         }

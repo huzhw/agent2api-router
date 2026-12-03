@@ -224,3 +224,13 @@ test('失效归类：目录为空时一条不动', () => {
     assert.deepEqual(result.removed, []);
     assert.deepEqual(result.aliases, aliases);
 });
+
+test('失效归类：渠道不在目录里时仍会删该渠道的精确条（由调用方的完整性闸门把关）', () => {
+    // pruneStaleAliases 是纯函数：它只认传入的目录。渠道缺失 → 精确条删。
+    // 防误删的责任在 registry：目录不完整时整轮不调它（modelCatalogComplete=false）。
+    // 这条测试固化这个契约，防止有人把闸门挪走后又忘了。
+    const providers = [providerOf('a', [{ id: 'm1' }])];
+    const aliases = { 'a|m1': 'm1', 'custom-x|m9': 'm9' };
+    const result = pruneStaleAliases({ aliases, providers });
+    assert.deepEqual(result.removed, ['custom-x|m9']);
+});

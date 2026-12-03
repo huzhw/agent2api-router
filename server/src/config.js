@@ -223,6 +223,11 @@ export const DEFAULTS = {
         retryBudgetWindowSec: ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec,
         /** 定时任务失败台账（router_task_fail）保留天数：启动时与每天各清一次；0 = 不清理 */
         taskFailKeepDays: 30,
+        /**
+         * 池死成员自动摘除阈值：模型在渠道目录里连续缺席多少轮（目录 3 小时同步一次）才摘池。
+         * 必须在 DEFAULTS 里：routingStore 的键白名单由它生成，不在这里的键保存时会被静默丢弃。
+         */
+        poolDeadMemberThreshold: 2,
         /** 等待队列深度上限：排队人数超过这个数直接拒绝，不无限堆积 */
         queueMaxDepthPerChannel: 20,
         /** 实测健康分开关：从网关请求流水算首字延迟与成功率，参与选路排序 */
