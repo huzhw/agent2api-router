@@ -248,10 +248,29 @@ export function createGatewayClient(config) {
         },
         /**
          * 模型启停（POST /api/models/state）：启停粒度是「提供商 × 模型 id」。
-         * 只用于「模型启停清理」任务禁用知识库认不出的杂模型。
+         * 只服务内置家；自定义家的启停走 saveCustomModels（网关对 `custom-*`
+         * 会回「未知的提供商」，见那条方法的说明）。
          */
         async setModelState({ provider, id, enabled }) {
             return postJson('/api/models/state', { provider, id, enabled: enabled === true });
+        },
+        /**
+         * 自定义渠道的模型清单整表保存（POST /api/custom-providers/models）。
+         *
+         * 自定义渠道没有逐条的启停接口：`POST /api/models/state` 对 `custom-*`
+         * 会回「未知的提供商」（网关只认内置家 + 订阅 + 脚本插件）。它们的
+         * `models[].enabled` 存在提供商记录里，唯一的写入口就是这条整表替换。
+         *
+         * 调用方必须把 models / mappings **整表原样**交回：网关是整体替换语义，
+         * 漏一个字段就等于把它清掉（防空漏见
+         * poolMaintenance.customModelPrunePayload 的校验）。
+         */
+        async saveCustomModels({ providerId, models, mappings }) {
+            return postJson('/api/custom-providers/models', {
+                providerId: String(providerId ?? ''),
+                models: Array.isArray(models) ? models : [],
+                mappings: Array.isArray(mappings) ? mappings : []
+            });
         },
         /**
          * 改已有映射的推理等级（POST /api/models/mappings）：按 (alias, target, provider)

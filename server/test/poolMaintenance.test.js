@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    customModelEntriesOf,
+    customModelPrunePayload,
     hasFullSpecs,
     isAccountPersistent,
     isTooExpensive,
@@ -233,4 +235,112 @@ test('失效归类：渠道不在目录里时仍会删该渠道的精确条（�
     const aliases = { 'a|m1': 'm1', 'custom-x|m9': 'm9' };
     const result = pruneStaleAliases({ aliases, providers });
     assert.deepEqual(result.removed, ['custom-x|m9']);
+});
+
+/* ═══ 自定义渠道的模型启停清理（纯函数）═══ */
+
+/** GET /api/custom-providers 里的一条原始模型记录（enrich 后形状） */
+function customModelOf(id, extra = {}) {
+    return {
+        id,
+        enabled: true,
+        reasoning: '',
+        ...extra
+    };
+}
+
+/** GET /api/custom-providers 里的一条提供商记录 */
+function customProviderOf(id, models, extra = {}) {
+    return { id, name: id, enabled: true, models, mappings: [], ...extra };
+}
+
+test('自定义渠道折算：能力取 effectiveCapabilities、价格取 pricing.base，形状与 manage 清单对齐', () => {
+    const provider = customProviderOf('custom-x', [
+        customModelOf('glm-5.4', {
+            effectiveCapabilities: { maxInputTokens: 1000000, maxOutputTokens: 131072, supportsReasoning: true, supportsImages: true },
+            pricing: { base: { input: 1.4, output: 4.4, currency: 'usd' }, effective: { input: 9, output: 29 } }
+        }),
+        // 缺规格（未声明能力）的启用模型
+        customModelOf('broken', { effectiveCapabilities: { maxInputTokens: null, maxOutputTokens: null } }),
+        // 已停用：折算时保留 enabled=false，通用挑选规则会跳过它
+        customModelOf('off', { enabled: false, effectiveCapabilities: { maxInputTokens: null, maxOutputTokens: null } })
+    ]);
+    const entries = customModelEntriesOf(provider);
+    assert.deepEqual(entries, [
+        {
+            provider: 'custom-x',
+            id: 'glm-5.4',
+            enabled: true,
+            capabilities: { maxInputTokens: 1000000, maxOutputTokens: 131072, supportsReasoning: true },
+            pricing: { base: { input: 1.4, output: 4.4 } }
+        },
+        {
+            provider: 'custom-x',
+            id: 'broken',
+            enabled: true,
+            capabilities: { maxInputTokens: null, maxOutputTokens: null, supportsReasoning: false },
+            pricing: { base: null }
+        },
+        {
+            provider: 'custom-x',
+            id: 'off',
+            enabled: false,
+            capabilities: { maxInputTokens: null, maxOutputTokens: null, supportsReasoning: false },
+            pricing: { base: null }
+        }
+    ]);
+    // 折出的条目能直接喂给通用挑选规则：broken 缺规格被挑出，已停用的 off 跳过
+    const junk = pickJunkModels({ models: entries, pools: [], maxPricePerM: 10 });
+    assert.deepEqual(junk, [{ provider: 'custom-x', id: 'broken', removeFromPool: false, reason: '缺规格且无思考能力' }]);
+});
+
+test('自定义渠道回写体：只落网关认的键，protocol / capabilities 原样带回，命中的翻 false', () => {
+    const provider = customProviderOf('custom-x', [
+        customModelOf('m-responses', { protocol: 'responses', reasoning: 'high' }),
+        customModelOf('m-caps', { capabilities: { maxInputTokens: 128000 } }),
+        customModelOf('m-plain'),
+        customModelOf('m-off', { enabled: false })
+    ], { mappings: [{ alias: 'alias-a', target: 'm-plain', enabled: true, reasoning: 'low' }] });
+    const payload = customModelPrunePayload(provider, ['M-PLAIN', 'm-off'], { max: 50 });
+    assert.deepEqual(payload.disabled.sort(), ['m-off', 'm-plain']);
+    assert.deepEqual(payload.models, [
+        { id: 'm-responses', enabled: true, reasoning: 'high', protocol: 'responses' },
+        { id: 'm-caps', enabled: true, reasoning: '', capabilities: { maxInputTokens: 128000 } },
+        { id: 'm-plain', enabled: false, reasoning: '' },
+        { id: 'm-off', enabled: false, reasoning: '' }
+    ], '命中项翻 false，其余原样；protocol / capabilities 只在原文有才带回');
+    assert.deepEqual(payload.mappings, [
+        { alias: 'alias-a', target: 'm-plain', enabled: true, reasoning: 'low' }
+    ], 'mappings 整表带回');
+});
+
+test('自定义渠道回写体：protocol 带回由「原样保存」断言保证，非字符串值按缺省丢弃', () => {
+    // 防漏的实现方式是「原文有就抄回 payload」（上面的断言已固化），
+    // 不存在「抄漏还能继续写」的路径。这里固化另一个契约：非字符串 protocol
+    // 是网关侧的坏值，折算时按缺省丢弃（不落键），不做二次校验。
+    const broken = customProviderOf('custom-x', [
+        customModelOf('m1', { protocol: 123 })
+    ]);
+    const payload = customModelPrunePayload(broken, ['m1']);
+    assert.equal(payload.models[0].protocol, undefined, '非字符串 protocol 不落键');
+    assert.equal(payload.disabled.length, 1);
+});
+
+test('自定义渠道回写体：要禁的 id 不在当前清单（快照过期）→ 抛错拒绝写', () => {
+    const provider = customProviderOf('custom-x', [customModelOf('m1')]);
+    assert.throws(() => customModelPrunePayload(provider, ['m-gone']), /不在当前清单/);
+});
+
+test('自定义渠道回写体：超出每轮上限 → 抛错由调用方分批', () => {
+    const provider = customProviderOf('custom-x', [
+        customModelOf('m1', { capabilities: {} }),
+        customModelOf('m2'),
+        customModelOf('m3')
+    ]);
+    // 三个模型都缺规格（无 effectiveCapabilities 时折出全 null）→ 都该禁
+    assert.throws(() => customModelPrunePayload(provider, ['m1', 'm2', 'm3'], { max: 2 }), /超出上限/);
+});
+
+test('自定义渠道回写体：缺提供商 id → 抛错拒绝写', () => {
+    assert.throws(() => customModelPrunePayload(customProviderOf('', [customModelOf('m1')]), ['m1']), /缺少 id/);
 });

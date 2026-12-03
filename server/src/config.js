@@ -121,6 +121,8 @@ export const DEFAULTS = {
         modelPruneAuto: true,
         /** 人工保留名单：只挡「价格超上限」误杀；缺规格 / 无思考能力的挡不住（写模型 id 或 provider|model） */
         modelPruneKeep: ['qwen4-max'],
+        /** 自定义渠道每轮启停清理最多禁几条：自定义家没有逐条启停接口，禁用走整表保存（POST /api/custom-providers/models），分批控制单次写入量；0 = 不清自定义渠道 */
+        modelPruneCustomMaxPerRun: 50,
         requestTimeoutMs: 15000
     },
     routing: {

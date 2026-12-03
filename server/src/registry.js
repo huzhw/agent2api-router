@@ -2,7 +2,7 @@ import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
-import { pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
+import { customModelEntriesOf, customModelPrunePayload, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 
@@ -2405,18 +2405,24 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     /**
      * 模型启停清理（定时任务）：禁用网关里知识库认不出、又不在池里的杂模型。
      * 池里的模型一律不动（禁用会让单号组悬空）。
+     *
+     * 自定义渠道（custom-*）单独一段：它们的模型不在 /api/models/manage 里、
+     * 也没有逐条启停接口，启停走整表保存（见 customModelPrunePayload）。
      */
     async function syncModelPrune() {
         if (config.sync?.modelPruneAuto === false) {
             return;
         }
         client.setKey(readGatewayKey(config));
+        const maxPricePerM = Number(config.sync?.modelMaxPricePerM ?? 10);
+        const keep = Array.isArray(config.sync?.modelPruneKeep) ? config.sync.modelPruneKeep : [];
+        // ① 内置渠道：清单来自 /api/models/manage，逐条 setModelState
         const view = await client.modelManage();
         const junk = pickJunkModels({
             models: view.models,
             pools: getPools(),
-            maxPricePerM: Number(config.sync?.modelMaxPricePerM ?? 10),
-            keep: Array.isArray(config.sync?.modelPruneKeep) ? config.sync.modelPruneKeep : []
+            maxPricePerM,
+            keep
         });
         for (const item of junk) {
             // 缺规格的如果还在池里：先移出池（连带清单号组），再禁用
@@ -2435,6 +2441,73 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 logLine('models', `禁用不可用模型：${item.provider}/${item.id}（${item.reason}）`);
             } catch (error) {
                 logLine('models', `禁用不可用模型失败 ${item.provider}/${item.id}：${error.message}`);
+            }
+        }
+        // ② 自定义渠道：现读记录（不用同步缓存，防止用过期快照回写把已删模型写回去），
+        //    复用同一套挑选规则，命中项翻 enabled=false 后整表保存。
+        //    任一家读失败只跳过该家（沿用目录同步的保守口径），不影响内置渠道那一半。
+        const maxPerRun = Math.max(0, Math.floor(Number(config.sync?.modelPruneCustomMaxPerRun ?? 50) || 0));
+        if (maxPerRun === 0) {
+            return;
+        }
+        let customProviders = [];
+        try {
+            const data = await client.customProviders();
+            customProviders = Array.isArray(data) ? data : [];
+        } catch (error) {
+            logLine('models', `自定义渠道清单读取失败，本轮跳过自定义渠道清理：${error.message}`);
+            return;
+        }
+        for (const provider of customProviders) {
+            const providerId = String(provider?.id ?? '');
+            if (!providerId) {
+                continue;
+            }
+            try {
+                const entries = customModelEntriesOf(provider);
+                const junkCustom = pickJunkModels({
+                    models: entries,
+                    pools: getPools(),
+                    maxPricePerM,
+                    keep
+                });
+                if (junkCustom.length === 0) {
+                    continue;
+                }
+                // 本轮只禁前 maxPerRun 条；池成员不进 disableIds（池里的一律不动）
+                const disableIds = junkCustom
+                    .filter(item => !item.removeFromPool)
+                    .slice(0, maxPerRun)
+                    .map(item => item.id);
+                if (disableIds.length === 0) {
+                    continue;
+                }
+                const payload = customModelPrunePayload(provider, disableIds, { max: maxPerRun });
+                if (payload.disabled.length === 0) {
+                    continue;
+                }
+                await client.saveCustomModels(payload);
+                // 写后回读核对：命中的 id 必须都已翻成 false，否则视为本轮失败
+                const fresh = await client.customProviders();
+                const freshProvider = (Array.isArray(fresh) ? fresh : []).find(item => item?.id === providerId);
+                const stillOn = new Set((Array.isArray(freshProvider?.models) ? freshProvider.models : [])
+                    .filter(model => model?.enabled !== false)
+                    .map(model => String(model?.id ?? '').toLowerCase()));
+                const unverified = payload.disabled.filter(id => stillOn.has(id.toLowerCase()));
+                if (unverified.length > 0) {
+                    throw new Error(`回读核对失败，仍未禁用：${unverified.join('、')}`);
+                }
+                for (const id of payload.disabled) {
+                    const reason = junkCustom.find(item => item.id === id)?.reason ?? '不可用';
+                    pushChange(`禁用不可用模型：${providerId}/${id}（${reason}）`);
+                    logLine('models', `禁用不可用模型：${providerId}/${id}（${reason}）`);
+                }
+                const remain = junkCustom.filter(item => !item.removeFromPool).length - payload.disabled.length;
+                if (remain > 0) {
+                    logLine('models', `自定义渠道 ${providerId} 还有 ${remain} 条待禁，下轮继续`);
+                }
+            } catch (error) {
+                logLine('models', `自定义渠道 ${providerId} 启停清理失败：${error.message}`);
             }
         }
     }
@@ -2481,8 +2554,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 '自动维护'],
             ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
                 '禁用网关里认不出的杂模型',
-                'Agent2API 模型管理接口',
-                '已启用、且「规格缺一项 / 没有思考能力」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用：用不了的（缺规格 / 无思考）先移出池再禁，贵的只禁池外；保留名单（sync.modelPruneKeep）只挡「太贵」。动作写「变更记录」',
+                'Agent2API 模型管理接口 + 自定义渠道接口',
+                '已启用、且「规格缺一项 / 没有思考能力」或「输入/输出每百万超价格上限（sync.modelMaxPricePerM，默认 10 元）」的模型自动禁用：用不了的（缺规格 / 无思考）先移出池再禁，贵的只禁池外；保留名单（sync.modelPruneKeep）只挡「太贵」。内置渠道逐条启停；自定义渠道（custom-*）没有逐条启停接口，走整表保存（每轮每家上限 sync.modelPruneCustomMaxPerRun，默认 50，0 = 不清自定义渠道），写前现读、写后回读核对。动作写「变更记录」',
                 '自动维护'],
             ['渠道图标', 'iconsIntervalSec', syncIcons, false,
                 '渠道 logo 头像缓存；全站头像用它',

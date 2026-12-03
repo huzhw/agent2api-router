@@ -3,6 +3,10 @@
  *   - pickAutoAddCandidates：挑本轮可自动加入模型池的「渠道 × 模型」；
  *   - pruneStaleAliases：清掉归类映射里指向已消失模型的条目。
  *
+ * 另含「模型启停清理」用的两个纯函数（自定义渠道那一半）：
+ *   - customModelEntriesOf：把自定义渠道记录折成 pickJunkModels 认的清单形状；
+ *   - customModelPrunePayload：构造整表回写体（自定义渠道唯一的启停写入口）。
+ *
  * 只做判断，不碰网关 / 配置；写动作留给 registry（更新池组、保存归类）。
  * 口径与「能力档位 → 加模型」弹窗一致：只认启用、非图片模型，渠道要有持久可用账号
  * （临时冷却不算失效，冷却中的号恢复后仍可用）。
@@ -392,4 +396,147 @@ export function pickReasoningUpdates({ models = [], mappings = [], levels = [] }
         });
     }
     return updates;
+}
+
+/* ═══ 自定义渠道的模型启停（「模型启停清理」任务的自定义那一半）═══
+ *
+ * 自定义渠道（id 形如 custom-*）的模型不在 /api/models/manage 里，启停也没有
+ * 逐条接口：POST /api/models/state 对 custom-* 直接回 400「未知的提供商」。
+ * 它们的 models[].enabled 存在提供商记录里，唯一写入口是整表保存
+ * POST /api/custom-providers/models —— 整体替换语义，漏一个字段就等于清掉它。
+ *
+ * 这里放两件纯事：
+ *   ① customModelEntriesOf：把网关 GET /api/custom-providers 的记录折成
+ *      pickJunkModels 认的输入形状（复用同一套挑选规则，不另写判断）；
+ *   ② customModelPrunePayload：把「读到的整条记录 + 要禁的模型 id」折成
+ *      可回写的整表 payload，只保留网关落库的键，防漏字段。
+ */
+
+/**
+ * 自定义渠道记录 → pickJunkModels 的输入清单。
+ *
+ * 网关下发条目的能力在 effectiveCapabilities（六键齐全、null = 未声明）、
+ * 价格在 pricing.base（pricing.effective 是叠加倍率后的展示价，不参与判定）。
+ * 折出来的形状与 /api/models/manage 的条目对齐：
+ *   { provider, id, enabled, capabilities: {maxInputTokens, maxOutputTokens, supportsReasoning},
+ *     pricing: { base: { input, output } } }
+ *
+ * @param {object} provider GET /api/custom-providers 里的单条记录（data.providers[]）
+ * @returns {Array} 与 modelManage().models 同形的清单
+ */
+export function customModelEntriesOf(provider) {
+    const providerId = String(provider?.id ?? '');
+    const entries = [];
+    if (!providerId) {
+        return entries;
+    }
+    for (const model of Array.isArray(provider?.models) ? provider.models : []) {
+        const id = String(model?.id ?? '').trim();
+        if (!id) {
+            continue;
+        }
+        const caps = model?.effectiveCapabilities ?? {};
+        const base = model?.pricing?.base ?? null;
+        entries.push({
+            provider: providerId,
+            id,
+            enabled: model?.enabled !== false,
+            capabilities: {
+                maxInputTokens: caps.maxInputTokens ?? null,
+                maxOutputTokens: caps.maxOutputTokens ?? null,
+                supportsReasoning: caps.supportsReasoning === true
+            },
+            pricing: { base: base && typeof base === 'object' ? { input: base.input ?? null, output: base.output ?? null } : null }
+        });
+    }
+    return entries;
+}
+
+/**
+ * 构造自定义渠道「禁用一批模型」的整表回写体。
+ *
+ * 网关 validate_model_entries / validate_mapping_entries 落库只认五个键
+ * （models：id / enabled / reasoning / protocol / capabilities；mappings：
+ * alias / target / enabled / reasoning），其余（effectiveCapabilities /
+ * pricing / capSources / capOverrides / reasoningLevels 等）都是服务端
+ * enrich 出来的派生字段，回写本来就不该带 —— 带了也会被丢弃。
+ *
+ * 防漏设计：protocol / capabilities 原文有就抄回 payload（「抄回即防漏」，
+ * 不存在「抄漏了还能继续写」的路径）；mappings 整表带回；缺 alias / target
+ * 的坏映射、名单里 id 不在当前清单（快照过期）、待禁条数超出上限，都抛错
+ * 拒绝写 —— 宁可不写不写错。
+ *
+ * @param {object} provider     GET /api/custom-providers 读到的**当前**整条记录（现读，不用缓存）
+ * @param {Array}  disableIds   本轮要禁用的模型 id（精确匹配，忽略大小写）
+ * @param {object} [options]
+ * @param {number} [options.max] 本轮最多禁用几条（超出抛错，由调用方分批）
+ * @returns {{ providerId: string, models: Array, mappings: Array, disabled: string[] }}
+ *          disabled = 实际翻成 false 的 id（回读核对用）
+ */
+export function customModelPrunePayload(provider, disableIds = [], { max = 50 } = {}) {
+    const providerId = String(provider?.id ?? '');
+    if (!providerId) {
+        throw new Error('自定义渠道记录缺少 id，拒绝回写');
+    }
+    const rawModels = Array.isArray(provider?.models) ? provider.models : [];
+    const rawMappings = Array.isArray(provider?.mappings) ? provider.mappings : [];
+    const disableSet = new Set((disableIds ?? []).map(id => String(id ?? '').trim().toLowerCase()).filter(Boolean));
+    const limit = Math.max(0, Math.floor(Number(max) || 0));
+    const disabled = [];
+    const models = [];
+    for (const raw of rawModels) {
+        const id = String(raw?.id ?? '').trim();
+        if (!id) {
+            // 网关读侧会跳过空 id 条目，这里原样丢弃即可（不落键）
+            continue;
+        }
+        const key = id.toLowerCase();
+        const hit = disableSet.has(key);
+        const enabled = hit ? false : raw?.enabled !== false;
+        if (hit) {
+            disabled.push(id);
+            disableSet.delete(key);
+        }
+        const entry = {
+            id,
+            enabled,
+            // reasoning 是必填字段（网关拿空串占位），原样带回
+            reasoning: typeof raw?.reasoning === 'string' ? raw.reasoning : ''
+        };
+        // protocol / capabilities 是可选键：原文有就抄回（防空漏的关键路径）。
+        // 漏了会被整体替换清掉：protocol 打回 chat_completions、用户覆盖清空。
+        // 非字符串 protocol / 非 plain object 的 capabilities 是网关侧坏值，
+        // 读侧本来就不落键，这里同样省略。
+        const rawProtocol = typeof raw?.protocol === 'string' ? raw.protocol.trim() : '';
+        if (rawProtocol) {
+            entry.protocol = rawProtocol;
+        }
+        const rawCaps = raw?.capabilities;
+        if (rawCaps && typeof rawCaps === 'object' && !Array.isArray(rawCaps) && Object.keys(rawCaps).length > 0) {
+            entry.capabilities = { ...rawCaps };
+        }
+        models.push(entry);
+    }
+    // 名单里有、清单里没有的 id：说明拿的是过期快照，拒绝写
+    if (disableSet.size > 0) {
+        throw new Error(`要禁用的模型不在当前清单里（快照过期？）：${[...disableSet].join('、')}`);
+    }
+    if (limit > 0 && disabled.length > limit) {
+        throw new Error(`本轮待禁 ${disabled.length} 条超出上限 ${limit}，应由调用方分批`);
+    }
+    // 防漏校验②：mappings 必须整表带回（结构同网关映射表，落库只认四个键）
+    const mappings = rawMappings.map(raw => {
+        const alias = String(raw?.alias ?? '').trim();
+        const target = String(raw?.target ?? '').trim();
+        if (!alias || !target) {
+            throw new Error(`自定义渠道 ${providerId} 有缺 alias / target 的映射，拒绝回写`);
+        }
+        return {
+            alias,
+            target,
+            enabled: raw?.enabled !== false,
+            reasoning: typeof raw?.reasoning === 'string' ? raw.reasoning : ''
+        };
+    });
+    return { providerId, models, mappings, disabled };
 }
