@@ -587,7 +587,7 @@ async function doClean() {
                     </div>
                     <div class="acct-detail-row">
                         <dt>账号</dt>
-                        <dd>{{ detail.account }}</dd>
+                        <dd class="plan-mono" :title="maskAccount(detail.account)">{{ maskAccount(detail.account) }}</dd>
                     </div>
                     <div class="acct-detail-row">
                         <dt>涉及池</dt>
