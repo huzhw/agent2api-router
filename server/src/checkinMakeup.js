@@ -320,7 +320,10 @@ export function bootDeadlineTime(mainRoundStart, leadMinutes = 20) {
  * @param {Function} options.logLine  日志工具 (scope, message)
  */
 export function createCheckinMakeup({ config, client, logLine }) {
-    /** 当天进度：{ date, trigger, startedAt, finishedAt, stopped, items[], lastError } */
+    /**
+     * 当天进度：`rounds` 里按轮（boot / makeup）各记一份，互不吞并；
+     * `date` / `items[]` 是页面展示用的合并视图（两轮的号合在一张表里）。
+     */
     let state = {
         date: '',
         trigger: '',
@@ -328,7 +331,9 @@ export function createCheckinMakeup({ config, client, logLine }) {
         finishedAt: null,
         stopped: false,
         items: [],
-        lastError: ''
+        lastError: '',
+        /** 逐轮记账：{ boot: {trigger,startedAt,finishedAt,stopped,itemIds[]}, makeup: {...} } */
+        rounds: {}
     };
     /** 是否有一轮在跑（防重入） */
     let running = false;
@@ -336,6 +341,10 @@ export function createCheckinMakeup({ config, client, logLine }) {
     let timer = null;
     /** 最近一次读到的网关主轮结束时刻（HH:MM）；网关暂时不通时沿用，不耽误到点 */
     let mainRoundEnd = null;
+    /** 最近一次读到的网关主轮开始时刻（HH:MM）；早间预热轮截止点按它算 */
+    let mainRoundStart = null;
+    /** 最近一次网关账号总数（todayEligible）；用于「网关账号还没加载完」判定 */
+    let gatewayAccountTotal = 0;
 
     /** 当前生效配置（每次现读，页面保存后立即生效，不必重启）。 */
     function settings() {
@@ -343,28 +352,57 @@ export function createCheckinMakeup({ config, client, logLine }) {
     }
 
     /**
-     * 刷新网关主轮结束时刻（每次 tick / status 现读，网关改窗口这里自动跟上）。
+     * 刷新网关主轮窗口（每次 tick / status 现读，网关改窗口这里自动跟上）。
      * 读失败保留上次读数；一次都没读到过就是 null —— 此时不自动跑。
      */
-    async function refreshMainRoundEnd() {
+    async function refreshMainRound() {
         try {
             const data = await client.checkinSchedules();
+            const start = earliestMainRoundStart(data?.schedules);
+            // 顶层 time 是兼容视图；条目里读不到时用它兜底（单条目部署常见）
+            if (start !== null) {
+                mainRoundStart = start;
+            } else if (parseHm(data?.time) !== null) {
+                mainRoundStart = String(data.time);
+            }
             const latest = latestMainRoundEnd(data?.schedules);
             if (latest !== null) {
                 mainRoundEnd = latest;
             }
         } catch (error) {
             // 网关不通是常态（可能没起）：只记一次，沿用上次读数
-            if (mainRoundEnd === null) {
-                logLine('makeup', `读网关签到窗口失败（补签暂不自动跑）：${error.message}`);
+            if (mainRoundEnd === null || mainRoundStart === null) {
+                logLine('makeup', `读网关签到窗口失败（自动轮暂不跑）：${error.message}`);
             }
         }
-        return mainRoundEnd;
+        return { start: mainRoundStart, end: mainRoundEnd };
     }
 
     /** 补签开始时刻（HH:MM）：网关主轮最晚结束 + 30 分钟；没读到网关窗口返回 null。 */
     function startTime() {
         return makeupStartTime(mainRoundEnd, START_OFFSET_MIN);
+    }
+
+    /** 早间预热轮截止时刻（HH:MM）：网关主轮开始 − leadMinutes；没读到网关窗口返回 null。 */
+    function bootDeadline() {
+        const current = settings();
+        return bootDeadlineTime(mainRoundStart, current.boot?.leadMinutes ?? 20);
+    }
+
+    /**
+     * 某轮今天跑完了吗。按轮分开记：早间轮跑完不影响晚间补签轮，反之亦然。
+     *
+     * @param {string} round boot / makeup
+     */
+    function roundFinished(round) {
+        const book = state.rounds?.[round];
+        return Boolean(book && book.finishedAt);
+    }
+
+    /** 某轮今天是否已开始过（中断续跑用）。 */
+    function roundStarted(round) {
+        const book = state.rounds?.[round];
+        return Boolean(book && book.startedAt);
     }
 
     /** 落盘：只留当天进度；写失败只记日志，不影响补签。 */
@@ -396,7 +434,10 @@ export function createCheckinMakeup({ config, client, logLine }) {
                     finishedAt: parsed.finishedAt === null || parsed.finishedAt === undefined ? null : Number(parsed.finishedAt),
                     stopped: parsed.stopped === true,
                     items: Array.isArray(parsed.items) ? parsed.items : [],
-                    lastError: String(parsed.lastError ?? '')
+                    lastError: String(parsed.lastError ?? ''),
+                    rounds: parsed.rounds && typeof parsed.rounds === 'object' && !Array.isArray(parsed.rounds)
+                        ? parsed.rounds
+                        : {}
                 };
             }
         } catch (error) {
@@ -404,10 +445,15 @@ export function createCheckinMakeup({ config, client, logLine }) {
         }
     }
 
-    /** 统计：待补 / 已补 / 失败 / 进行中。 */
-    function summarize() {
-        const counts = { total: state.items.length, done: 0, failed: 0, waiting: 0, running: 0 };
-        for (const item of state.items) {
+    /**
+     * 统计：待补 / 已补 / 失败 / 进行中。
+     *
+     * @param {string} [round] 只统计某一轮（boot / makeup / manual）；不传 = 全部合起来
+     */
+    function summarize(round = '') {
+        const rows = round ? state.items.filter(item => item?.round === round) : state.items;
+        const counts = { total: rows.length, done: 0, failed: 0, waiting: 0, running: 0 };
+        for (const item of rows) {
             if (!item) {
                 continue;
             }
@@ -425,28 +471,57 @@ export function createCheckinMakeup({ config, client, logLine }) {
         return counts;
     }
 
-    /** 下一次自动执行时刻（毫秒）：今天还没跑 → 今天时刻；跑完 / 时刻已过 → 明天。 */
+    /**
+     * 下一次自动执行时刻（毫秒）：两轮里最近的那个。
+     * 早间轮今天还没跑且窗口没关 → 今天起点；晚间轮同理。
+     */
     function nextRunAtMs(nowMs = Date.now()) {
         const clock = beijingClock(nowMs);
-        const todayTarget = beijingTimeMs(clock.date, startTime());
-        if (todayTarget === null) {
-            return 0;
+        const dayMs = 24 * 60 * 60 * 1000;
+        const candidates = [];
+        const current = settings();
+
+        // 早间预热轮：起点还没到 → 今天起点；窗口内没跑完 → 现在；跑完 / 截止已过 → 明天起点
+        if (current.boot?.enabled) {
+            const bootStart = beijingTimeMs(clock.date, current.boot.startTime);
+            const bootEnd = beijingTimeMs(clock.date, bootDeadline());
+            if (bootStart !== null) {
+                if (roundFinished('boot')) {
+                    candidates.push(bootStart + dayMs);
+                } else if (bootEnd !== null && nowMs >= bootEnd) {
+                    // 今天窗口已过且没跑（可能进程不在）→ 明天
+                    if (!roundStarted('boot')) {
+                        candidates.push(bootStart + dayMs);
+                    }
+                } else if (nowMs < bootStart) {
+                    candidates.push(bootStart);
+                } else {
+                    candidates.push(nowMs);
+                }
+            }
         }
-        if (state.date === clock.date && state.finishedAt) {
-            return todayTarget + 24 * 60 * 60 * 1000;
+
+        // 晚间补签轮
+        const makeupToday = beijingTimeMs(clock.date, startTime());
+        if (makeupToday !== null) {
+            if (roundFinished('makeup')) {
+                candidates.push(makeupToday + dayMs);
+            } else if (nowMs < makeupToday) {
+                candidates.push(makeupToday);
+            } else {
+                candidates.push(nowMs);
+            }
         }
-        if (nowMs < todayTarget) {
-            return todayTarget;
-        }
-        return nowMs;
+        return candidates.length > 0 ? Math.min(...candidates) : 0;
     }
 
     /**
      * 今日状态快照（页面轮询用）。
-     * 现读一次网关窗口，把推导出的开始时刻一起下发 —— 页面不自己算，也不写死 16:30。
+     * 现读一次网关窗口，把推导出的两轮时刻一起下发 —— 页面不自己算，也不写死。
      */
     async function status() {
-        await refreshMainRoundEnd();
+        await refreshMainRound();
+        const current = settings();
         return {
             config: settings(),
             running,
@@ -454,6 +529,17 @@ export function createCheckinMakeup({ config, client, logLine }) {
             mainRoundEnd,
             /** 补签开始时刻（主轮结束 + 30 分钟）；null = 没读到网关窗口，不自动跑 */
             startTime: startTime(),
+            /** 网关主轮最早开始时刻（HH:MM）；null = 没读到 */
+            mainRoundStart,
+            /** 早间预热轮：起点 / 截止 / 今天是否跑完 */
+            boot: {
+                enabled: current.boot?.enabled === true,
+                startTime: current.boot?.startTime ?? '08:00',
+                leadMinutes: current.boot?.leadMinutes ?? 20,
+                deadline: bootDeadline(),
+                finished: roundFinished('boot'),
+                started: roundStarted('boot')
+            },
             nextRunAt: nextRunAtMs(),
             lastError: state.lastError,
             today: {
@@ -463,6 +549,12 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 finishedAt: state.finishedAt,
                 stopped: state.stopped,
                 counts: summarize(),
+                /** 分轮计数：早间预热轮 / 晚间补签轮各一份，页面分开显示 */
+                roundCounts: {
+                    boot: summarize('boot'),
+                    makeup: summarize('makeup'),
+                    manual: summarize('manual')
+                },
                 items: state.items.map(item => ({
                     id: item.id,
                     name: item.name ?? '',
@@ -470,22 +562,26 @@ export function createCheckinMakeup({ config, client, logLine }) {
                     at: Number(item.at ?? 0),
                     status: item.status ?? 'waiting',
                     attempts: Number(item.attempts ?? 0),
+                    round: item.round ?? '',
                     message: item.message ?? ''
                 }))
             }
         };
     }
 
-    /** 从签到中心取今天还没签的账号。 */
+    /** 从签到中心取今天还没签的账号，同时带回网关当前认定的账号总数。 */
     async function fetchUnsignedAccounts() {
         const center = await client.checkinCenter();
         const accounts = [];
+        let total = 0;
         for (const group of center.providers ?? []) {
             const provider = String(group?.id ?? '');
             if (!provider) {
                 continue;
             }
-            for (const account of group.accounts ?? []) {
+            const rows = Array.isArray(group.accounts) ? group.accounts : [];
+            total += rows.length;
+            for (const account of rows) {
                 if (!account?.id || account.checkedInToday === true) {
                     continue;
                 }
@@ -496,7 +592,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 });
             }
         }
-        return accounts;
+        return { accounts, total };
     }
 
     /** 同渠道下一号的最早时刻：与该渠道最近一个未完成号的时刻至少隔开同渠道最小间隔。 */
@@ -547,38 +643,65 @@ export function createCheckinMakeup({ config, client, logLine }) {
     /**
      * 跑一轮：拉名单 → 排计划 → 逐号错峰签到（失败重排）。
      * 中途把开关关掉（自动轮）就停，剩下的保持 waiting，下次手动/明天再来。
+     *
+     * @param {string} trigger boot / makeup / manual
+     * @param {object} [options]
+     * @param {number|null} [options.deadlineMs] 排期与执行上限（早间预热轮的截止点）；
+     *        排不下的号不排，跑过截止点立即收尾，剩下的原样留给网关主轮。
+     * @param {boolean} [options.automatic] 是否自动轮（关开关要能中途停）
      */
-    async function run(trigger) {
+    async function run(trigger, { deadlineMs = null, automatic = false } = {}) {
         const current = settings();
         const clock = beijingClock();
-        const resuming = state.date === clock.date && state.finishedAt === null && state.items.length > 0;
-        if (!resuming) {
-            state = {
-                date: clock.date,
-                trigger,
-                startedAt: Date.now(),
-                finishedAt: null,
-                stopped: false,
-                items: [],
-                lastError: ''
-            };
-        } else {
-            state.trigger = trigger;
-            state.stopped = false;
-            state.lastError = '';
+        const dayChanged = state.date !== clock.date;
+        // 换天就整份重置（两轮的记账一起清）；同一天中断过则续跑
+        if (dayChanged) {
+            state = { date: clock.date, trigger, startedAt: Date.now(), finishedAt: null, stopped: false, items: [], lastError: '', rounds: {} };
+        }
+        const book = state.rounds[trigger] && typeof state.rounds[trigger] === 'object' ? state.rounds[trigger] : {};
+        // 本轮是续跑还是新开：本轮有过 startedAt 且没 finishedAt 就是续跑
+        const resuming = Boolean(book.startedAt) && !book.finishedAt;
+        state.rounds[trigger] = resuming
+            ? { ...book, stopped: false }
+            : { trigger, startedAt: Date.now(), finishedAt: null, stopped: false, itemIds: [] };
+        state.trigger = trigger;
+        state.stopped = false;
+        state.lastError = '';
+        if (!state.startedAt) {
+            state.startedAt = Date.now();
+        }
+        persist();
+
+        const { accounts, total } = await fetchUnsignedAccounts();
+        gatewayAccountTotal = total;
+        // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
+        // 不这么判的话，08:00 刚起来会被当成「今天都已签到」直接把这一轮标成跑完。
+        if (total === 0 && accounts.length === 0) {
+            delete state.rounds[trigger];
+            persist();
+            logLine('makeup', `网关还没加载出账号，本轮跳过（${trigger}），稍后重试`);
+            return;
         }
 
-        const accounts = await fetchUnsignedAccounts();
+        // 本轮自己的号：早间轮和晚间轮各管各的，不互相吞并
+        const roundIds = new Set(Array.isArray(state.rounds[trigger].itemIds) ? state.rounds[trigger].itemIds : []);
         const previous = new Map();
         for (const item of state.items) {
-            if (item?.id) {
+            if (item?.id && item.round === trigger) {
                 previous.set(item.id, item);
             }
         }
         // 已签上的号不再进队列；之前失败/没轮到的保留重试次数
         const remaining = accounts.filter(account => previous.get(account.id)?.status !== 'done');
-        // 排期按「每渠道各自记上次时刻」，23:30 封顶；同渠道号多时一轮会拉长，这是刻意的
-        const plan = buildMakeupPlan(remaining, current, Date.now() + 5000, Math.random, beijingDayStartMs());
+        // 排期按「每渠道各自记上次时刻」，同渠道号多时一轮会拉长，这是刻意的
+        const plan = buildMakeupPlan(
+            remaining,
+            current,
+            Date.now() + 5000,
+            Math.random,
+            beijingDayStartMs(),
+            deadlineMs
+        );
         for (const entry of plan) {
             const old = previous.get(entry.id);
             state.items = state.items.filter(item => item?.id !== entry.id);
@@ -589,36 +712,54 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 at: entry.at,
                 status: 'waiting',
                 attempts: Number(old?.attempts ?? 0),
+                round: trigger,
                 message: ''
             });
+            roundIds.add(entry.id);
         }
+        state.rounds[trigger].itemIds = [...roundIds];
         if (state.items.length > MAX_ITEMS) {
             state.items = state.items.slice(0, MAX_ITEMS);
         }
         persist();
 
+        const label = trigger === 'boot' ? '早间预热' : '补签';
         if (plan.length === 0) {
-            logLine('makeup', `补签轮无需执行（今天都已签到）· ${trigger}`);
-            state.finishedAt = Date.now();
+            logLine('makeup', `${label}轮无需执行（今天都已签到）· ${trigger}`);
+            state.rounds[trigger].finishedAt = Date.now();
+            if (!state.finishedAt) {
+                state.finishedAt = Date.now();
+            }
             persist();
             return;
         }
         const totalMinutes = Math.max(1, Math.round((plan[plan.length - 1].at - Date.now()) / 60000));
-        logLine('makeup', `补签开始（${trigger}）：${plan.length} 个号，预计 ${totalMinutes} 分钟跑完（同渠道间隔 ${current.sameChannelGapMinSec}–${current.sameChannelGapMaxSec} 秒）`);
+        logLine('makeup', `${label}开始（${trigger}）：${plan.length} 个号，预计 ${totalMinutes} 分钟跑完（同渠道间隔 ${current.sameChannelGapMinSec}–${current.sameChannelGapMaxSec} 秒）${deadlineMs ? `，截止 ${new Date(deadlineMs).toISOString()}` : ''}`);
 
         const queue = plan.map(entry => state.items.find(item => item.id === entry.id)).filter(Boolean);
+        let deadlineHit = false;
         while (queue.length > 0) {
             queue.sort((left, right) => Number(left.at) - Number(right.at));
             const item = queue[0];
-            const automatic = trigger === 'schedule';
+            // 到截止点：整轮立即收尾，剩下的号不动（留给网关主轮）
+            if (deadlineMs !== null && Date.now() >= deadlineMs) {
+                deadlineHit = true;
+                break;
+            }
             while (Date.now() < Number(item.at)) {
                 if (automatic && !settings().enabled) {
                     state.stopped = true;
                     break;
                 }
-                await sleep(Number(item.at) - Date.now());
+                // 睡到 min(该号时刻, 截止点)：别睡过头，到截止点要能立刻收尾
+                const target = deadlineMs !== null ? Math.min(Number(item.at), deadlineMs) : Number(item.at);
+                await sleep(target - Date.now());
+                if (deadlineMs !== null && Date.now() >= deadlineMs) {
+                    deadlineHit = true;
+                    break;
+                }
             }
-            if (state.stopped) {
+            if (state.stopped || deadlineHit) {
                 break;
             }
             queue.shift();
@@ -630,7 +771,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
             if (outcome.ok) {
                 item.status = 'done';
                 item.message = outcome.message;
-                logLine('makeup', `补签成功：${item.name || item.id}（${item.provider}）${outcome.message ? ` · ${outcome.message}` : ''}`);
+                logLine('makeup', `${label}成功：${item.name || item.id}（${item.provider}）${outcome.message ? ` · ${outcome.message}` : ''}`);
             } else {
                 const retries = Number(item.attempts ?? 0);
                 if (retries < current.maxAttempts) {
@@ -638,31 +779,48 @@ export function createCheckinMakeup({ config, client, logLine }) {
                     item.status = 'waiting';
                     item.message = outcome.message;
                     item.at = nextRetryAt(item.provider, Date.now());
-                    queue.push(item);
-                    logLine('makeup', `补签失败待重试（第 ${item.attempts} 次）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    // 重试时刻超过截止点就不再排队了
+                    if (deadlineMs !== null && Number(item.at) >= deadlineMs) {
+                        item.status = 'waiting';
+                        logLine('makeup', `${label}失败（重试点超过截止，留给网关主轮）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    } else {
+                        queue.push(item);
+                        logLine('makeup', `${label}失败待重试（第 ${item.attempts} 次）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    }
                 } else {
                     item.status = 'failed';
                     item.message = outcome.message;
-                    logLine('makeup', `补签失败（已到重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    logLine('makeup', `${label}失败（已到重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                 }
             }
             persist();
         }
         const counts = summarize();
-        state.finishedAt = state.stopped ? null : Date.now();
+        state.rounds[trigger].stopped = state.stopped === true;
+        // 到截止点算正常收尾（不是中断）：这一轮今天不再重跑，剩下的交给网关主轮
+        state.rounds[trigger].finishedAt = state.stopped ? null : Date.now();
+        if (!state.finishedAt || !state.stopped) {
+            state.finishedAt = state.stopped ? state.finishedAt : Date.now();
+        }
         persist();
-        logLine('makeup', `补签结束（${trigger}）：成功 ${counts.done} / 失败 ${counts.failed} / 共 ${counts.total}${state.stopped ? '（中途停用，剩余待补）' : ''}`);
+        const tail = deadlineHit
+            ? `（到截止点收尾，剩余 ${counts.pending} 个留给网关主轮）`
+            : (state.stopped ? '（中途停用，剩余待补）' : '');
+        logLine('makeup', `${label}结束（${trigger}）：成功 ${counts.done} / 失败 ${counts.failed} / 共 ${counts.total}${tail}`);
     }
 
-    /** 启动一轮（同步置 running 防重入，实际执行异步）。 */
-    function kick(trigger) {
+    /**
+     * 启动一轮（同步置 running 防重入，实际执行异步）。
+     * trigger 是轮名（boot / makeup / manual），options 原样透传给 run。
+     */
+    function kick(trigger, options = {}) {
         if (running) {
             return { started: false, reason: 'running' };
         }
         running = true;
-        run(trigger)
+        run(trigger, options)
             .catch(error => {
-                // 拉名单 / 执行出错：finishedAt 保持为空，下一分钟 tick 自动重试
+                // 拉名单 / 执行出错：本轮 finishedAt 保持为空，下一分钟 tick 自动重试
                 state.lastError = String(error?.message ?? error);
                 logLine('makeup', `补签执行出错：${state.lastError}`);
             })
@@ -674,29 +832,42 @@ export function createCheckinMakeup({ config, client, logLine }) {
     }
 
     /**
-     * 每分钟检查一次：到点、今天没跑过、没有在跑 → 开跑。
-     * 开始时刻跟随网关主轮窗口（主轮最晚结束 + 30 分钟），每次现读；
-     * 网关窗口一次都没读到过就不自动跑（手动不受影响）。
+     * 每分钟检查一次：早间预热轮与晚间补签轮各自判到点。
+     * 两轮的开始时刻都跟随网关主轮窗口现算；网关窗口一次都没读到过就不自动跑（手动不受影响）。
      */
     async function tick() {
         const current = settings();
         if (!current.enabled || running) {
             return;
         }
-        await refreshMainRoundEnd();
+        const { start: roundStart } = await refreshMainRound();
         const clock = beijingClock();
+        const now = Date.now();
+
+        // ── 早间预热轮：窗口 [boot.startTime, 网关主轮开始 − leadMinutes] ──
+        if (current.boot?.enabled && roundStart !== null) {
+            const windowStart = beijingTimeMs(clock.date, current.boot.startTime);
+            const windowEnd = beijingTimeMs(clock.date, bootDeadline());
+            if (windowStart !== null && windowEnd !== null && now >= windowStart && now < windowEnd
+                && !roundFinished('boot')) {
+                kick('boot', { deadlineMs: windowEnd, automatic: true });
+                return;
+            }
+        }
+
+        // ── 晚间补签轮：主轮最晚结束 + 30 分钟起，23:30 封顶排期 ──
         const target = beijingTimeMs(clock.date, startTime());
-        if (target === null || Date.now() < target) {
+        if (target === null || now < target) {
             return;
         }
         // 今天已经完整跑过就不再自动补；中断过的（finishedAt 为空）续跑
-        if (state.date === clock.date && state.finishedAt) {
+        if (roundFinished('makeup')) {
             return;
         }
-        kick('schedule');
+        kick('makeup', { automatic: true });
     }
 
-    /** 手动「立即补签」：不看时刻与开关，点一次跑一轮。 */
+    /** 手动「立即补签」：不看时刻与开关，点一次跑一轮（按晚间补签口径，无截止）。 */
     function runNow() {
         return kick('manual');
     }
