@@ -26,7 +26,14 @@ const updatedAt = ref(0);
 const loading = ref(false);
 let timer = null;
 
+let pullInFlight = false;
+
 async function pull() {
+    // 在飞去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
+    if (pullInFlight) {
+        return;
+    }
+    pullInFlight = true;
     loading.value = true;
     try {
         // 内存环形最多留 200 条：一次取全量，本地分页
@@ -38,8 +45,11 @@ async function pull() {
         // 失败保留上次数据
     } finally {
         loading.value = false;
+        // 无论成败都放行下一轮
+        pullInFlight = false;
     }
 }
+
 
 function isSuccess(request) {
     return request.status >= 200 && request.status < 300;

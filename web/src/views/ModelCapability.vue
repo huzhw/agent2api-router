@@ -325,6 +325,13 @@ function setScore(row, value) {
     if (!routing.value.modelCapability || typeof routing.value.modelCapability !== 'object') {
         routing.value.modelCapability = {};
     }
+    // 清空（n-input-number 清空给 null）与 0 分是两回事：
+    // Number(null) === 0，直接 Number 会把「清空」写成 0 分，模型被悄悄压到「其他组」。
+    // 这里先判空：null / undefined / 空串一律按删除处理。
+    if (value === null || value === undefined || value === '') {
+        delete routing.value.modelCapability[row.key];
+        return;
+    }
     const num = Number(value);
     if (Number.isFinite(num) && num >= 0 && num <= 100) {
         routing.value.modelCapability[row.key] = num;

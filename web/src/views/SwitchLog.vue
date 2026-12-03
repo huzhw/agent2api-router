@@ -36,7 +36,14 @@ const active = ref(null);
 const openGroups = ref(new Set());
 let timer = null;
 
+let pullInFlight = false;
+
 async function pull() {
+    // 在飞去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
+    if (pullInFlight) {
+        return;
+    }
+    pullInFlight = true;
     loading.value = true;
     try {
         const payload = await fetchSwitches(100);
@@ -46,8 +53,11 @@ async function pull() {
         // 失败保留上次数据
     } finally {
         loading.value = false;
+        // 无论成败都放行下一轮
+        pullInFlight = false;
     }
 }
+
 
 /** 打开某条记录的决策弹窗（顺手锁住背景滚动）。 */
 function openDecision(event) {

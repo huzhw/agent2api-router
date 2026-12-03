@@ -24,7 +24,14 @@ const nowTick = ref(Date.now());
 let timer = null;
 let tickTimer = null;
 
+let pullInFlight = false;
+
 async function pull() {
+    // 在飞去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
+    if (pullInFlight) {
+        return;
+    }
+    pullInFlight = true;
     loading.value = true;
     try {
         const status = await fetchStatus();
@@ -38,8 +45,11 @@ async function pull() {
         // 失败保留上次数据
     } finally {
         loading.value = false;
+        // 无论成败都放行下一轮
+        pullInFlight = false;
     }
 }
+
 
 onMounted(() => {
     pull();

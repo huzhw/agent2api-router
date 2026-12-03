@@ -23,7 +23,13 @@ const REFRESH_MS = 30000;
  * 网关签到主轮窗口（北京时间）：网关固定口径，Router 没有接口能读到，只能写常量。
  * 依据 README「每日补签」一节；网关若改窗口，这里跟着改。
  */
-const CHECKIN_MAIN_ROUND = '10:01–16:10';
+// 网关主轮窗口兜底值：正常以后端下发的 mainRoundStart/mainRoundEnd 为准（网关改窗口前端跟着变）
+const CHECKIN_MAIN_ROUND_FALLBACK = '10:01–16:10';
+const mainRoundText = computed(() => {
+    const start = makeup.value?.mainRoundStart;
+    const end = makeup.value?.mainRoundEnd;
+    return start && end ? `${start}–${end}` : CHECKIN_MAIN_ROUND_FALLBACK;
+});
 
 const state = ref(emptyState());
 /** 今日读数：{ checkin, usage, ledger }；没读到为 null，页面写「—」 */
@@ -45,7 +51,14 @@ async function load(force = false) {
     loading.value = true;
     try {
         if (force) {
-            await forceRefresh();
+            // 手动「同步」按钮：让网关把账号 / 模型 / 目录全量重拉一遍再读数。
+            // 失败不中止整次刷新 —— 后面五个数据接口照常拉，错误只在按钮旁提示，
+            // 原来的写法（await 无 catch）抛错会把整次刷新中止、界面无任何反馈。
+            try {
+                await forceRefresh();
+            } catch (e) {
+                errorText.value = `网关同步失败：${e.message || String(e)}`;
+            }
         }
         // 状态、今日读数、签到进度、补签状态、实时使用各拉各的：一个失败不拖垮另一个
         const [stateResult, briefResult, centerResult, makeupResult, liveResult] = await Promise.allSettled([
@@ -393,20 +406,20 @@ const checkinSchedule = computed(() => {
     const config = makeup.value?.config ?? null;
     if (!config) {
         return {
-            text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 —`,
-            tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n路由补签状态这次没读到；路由补签由 Router 逐号错峰执行。`
+            text: `网关签到 ${mainRoundText.value} · 路由补签 —`,
+            tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\n路由补签状态这次没读到；路由补签由 Router 逐号错峰执行。`
         };
     }
     if (config.enabled !== true) {
         return {
-            text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签已关`,
-            tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
+            text: `网关签到 ${mainRoundText.value} · 路由补签已关`,
+            tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\nRouter 定时补签已关，只剩手动「立即补签」；去「每日补签」页可开。`
         };
     }
     const startText = makeup.value?.startTime || '—';
     return {
-        text: `网关签到 ${CHECKIN_MAIN_ROUND} · 路由补签 ${startText} 起`,
-        tip: `网关签到主轮 ${CHECKIN_MAIN_ROUND}（北京时间）为网关固定窗口，区间内随机跑。\n`
+        text: `网关签到 ${mainRoundText.value} · 路由补签 ${startText} 起`,
+        tip: `网关签到主轮 ${mainRoundText.value}（北京时间）为网关固定窗口，区间内随机跑。\n`
             + `Router 每天 ${startText} 起逐号错峰补签（网关主轮结束后 30 分钟自动算，同渠道两个号强制隔开）。`
     };
 });

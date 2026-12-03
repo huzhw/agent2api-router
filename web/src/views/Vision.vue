@@ -293,6 +293,11 @@ async function save() {
             }
             limits[key] = Math.round(value);
         }
+        // 版本号没拿到（首次 fetchConfig 失败）就不保存：
+        // null 会跳过版本比对，整份覆盖别人的修改且无 409。宁可让用户先点「刷新配置」。
+        if (revision.value === null || revision.value === undefined) {
+            throw new Error('配置版本号还没读到，先点「刷新配置」再保存');
+        }
         const payload = await saveConfig({
             visionEnabledProviders: enabled,
             visionDisabledProviders: disabled,
