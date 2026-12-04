@@ -19,7 +19,10 @@ import { fmtClock, fmtAmount } from '../format.js';
  * 刻意不做的事：不在页面里直接算阈值（算法只有后端一份，页面只做预览与保存），
  * 也不在页面里拼 PATCH 请求（写网关只走任务的逐号串行通道）。
  */
-const REFRESH_MS = 10000;
+// 空闲时 60 秒刷一次就够了：状态全是内存快照，余额快照本身也是后台任务 15 秒拉一次；
+// 轮换进行中才需要跟紧（逐号结果一条条落），切 5 秒。
+const REFRESH_IDLE_MS = 60000;
+const REFRESH_RUNNING_MS = 5000;
 
 const loading = ref(false);
 const saving = ref(false);
@@ -35,9 +38,11 @@ const form = ref({ enabled: false, dailyAt: '04:10' });
 const providerEdits = ref({});
 /** 上次装载的快照（脏检查用） */
 const snapshot = ref('');
-/** 折叠状态：按 provider 记，独立于接口快照，10 秒轮询不会把用户折叠的卡弹开 */
+/** 折叠状态：按 provider 记，独立于接口快照，轮询不会把用户折叠的卡弹开 */
 const collapsed = ref(new Set());
 let timer = null;
+/** 页面已卸载：异步拉取回来不再排下一次 */
+let stopped = false;
 
 /** 表单快照：脏检查只比「实际会被保存的形状」（空行 = 不配，不参与比较）。 */
 function normalizedPayload() {
@@ -90,6 +95,19 @@ function ensureRows(payload) {
     }
 }
 
+/** 重排下一次刷新：先清掉旧定时，再按当前状态选间隔（轮换中 5 秒跟紧，空闲 60 秒）。 */
+function scheduleNext() {
+    if (timer) {
+        clearTimeout(timer);
+        timer = null;
+    }
+    if (stopped) {
+        return;
+    }
+    const runningNow = status.value?.running === true || rotating.value === true;
+    timer = setTimeout(pull, runningNow ? REFRESH_RUNNING_MS : REFRESH_IDLE_MS);
+}
+
 async function pull() {
     loading.value = true;
     error.value = '';
@@ -112,6 +130,8 @@ async function pull() {
         error.value = e.message || String(e);
     } finally {
         loading.value = false;
+        // 每次拉完（含手动刷新 / 保存 / 轮换后的那次）都按最新状态重排下一次
+        scheduleNext();
     }
 }
 
@@ -365,7 +385,7 @@ async function save() {
         snapshot.value = JSON.stringify(normalizedPayload());
         await pull();
         notice.value = saved.rotateStarted
-            ? '已保存，正在按新配置重写今天的阈值（页面每 10 秒刷新）'
+            ? '已保存，正在按新配置重写今天的阈值（轮换期间页面每 5 秒刷新）'
             : '已保存；保存后立即轮换没启动（开关关着或没有渠道）';
         if (saved.rotateStarted) {
             rotating.value = true;
@@ -396,19 +416,24 @@ async function rotate(force) {
     }
 }
 
+/** 刷新节奏说明：跟着实际间隔走，轮换中提示变密。 */
+const refreshNote = computed(() => {
+    const runningNow = status.value?.running === true || rotating.value === true;
+    return runningNow ? '轮换中 · 每 5 秒刷新' : '每 60 秒刷新';
+});
+
 /** 保存后重载时不要再覆盖表单（同一份配置，避免闪烁）。 */
 let applyingRemote = false;
 
 onMounted(() => {
+    stopped = false;
     pull();
-    timer = setInterval(() => {
-        pull();
-    }, REFRESH_MS);
 });
 
 onBeforeUnmount(() => {
+    stopped = true;
     if (timer) {
-        clearInterval(timer);
+        clearTimeout(timer);
         timer = null;
     }
 });
@@ -434,7 +459,7 @@ onBeforeUnmount(() => {
                     <span class="reserve-time-note">北京时间，避开签到与白天高峰</span>
                 </div>
                 <div class="reserve-actions">
-                    <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
+                    <span class="refresh-note">{{ refreshNote }} · {{ fmtClock(nowMs) }}</span>
                     <button class="btn small" @click="toggleAll">{{ allCollapsed ? '展开全部' : '折叠全部' }}</button>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                     <i class="reserve-action-sep"></i>
