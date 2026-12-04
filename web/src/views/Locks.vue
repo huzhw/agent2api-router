@@ -184,7 +184,7 @@ function remainingRatio(lock) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
@@ -230,56 +230,58 @@ function remainingRatio(lock) {
                     </div>
                 </div>
 
-                <div v-if="shownLocks.length === 0" class="locks-empty">
+                <div v-if="shownLocks.length === 0" class="locks-empty fit-empty">
                     当前没有任何锁，所有渠道全量在岗。
                 </div>
 
-                <table v-else class="plan-table locks-table">
-                    <colgroup>
-                        <col class="l-type" />
-                        <col class="l-channel" />
-                        <col class="l-subject" />
-                        <col class="l-cause" />
-                        <col class="l-remain" />
-                        <col class="l-until" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>锁类型</th>
-                            <th>渠道</th>
-                            <th>账号 / 模型</th>
-                            <th>原因</th>
-                            <th>剩余</th>
-                            <th>解锁时刻</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="(lock, index) in shownLocks" :key="`${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}-${index}`">
-                            <td>
-                                <span class="locks-badge" :class="`tone-${typeDef(lock.type).tone}`" :title="typeDef(lock.type).hint">
-                                    {{ typeDef(lock.type).label }}
-                                </span>
-                            </td>
-                            <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
-                            <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
-                            <td class="locks-cause">
-                                {{ lock.reason }}
-                                <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
-                                <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }}</span>
-                            </td>
-                            <td class="locks-remain">
-                                <template v-if="remainingRatio(lock) !== null">
-                                    <div class="locks-bar"><div class="locks-bar-fill" :style="{ width: `${Math.round(remainingRatio(lock) * 100)}%` }"></div></div>
-                                    <span>{{ countdownText(lock) }}</span>
-                                </template>
-                                <template v-else>
-                                    <span>{{ countdownText(lock) }}</span>
-                                </template>
-                            </td>
-                            <td class="mono">{{ lock.until ? fmtFullTime(lock.until) : '—' }}</td>
-                        </tr>
-                    </tbody>
-                </table>
+                <div v-else class="fit-scroll">
+                    <table class="plan-table locks-table">
+                        <colgroup>
+                            <col class="l-type" />
+                            <col class="l-channel" />
+                            <col class="l-subject" />
+                            <col class="l-cause" />
+                            <col class="l-remain" />
+                            <col class="l-until" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>锁类型</th>
+                                <th>渠道</th>
+                                <th>账号 / 模型</th>
+                                <th>原因</th>
+                                <th>剩余</th>
+                                <th>解锁时刻</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(lock, index) in shownLocks" :key="`${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}-${index}`">
+                                <td>
+                                    <span class="locks-badge" :class="`tone-${typeDef(lock.type).tone}`" :title="typeDef(lock.type).hint">
+                                        {{ typeDef(lock.type).label }}
+                                    </span>
+                                </td>
+                                <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
+                                <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
+                                <td class="locks-cause">
+                                    {{ lock.reason }}
+                                    <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
+                                    <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }}</span>
+                                </td>
+                                <td class="locks-remain">
+                                    <template v-if="remainingRatio(lock) !== null">
+                                        <div class="locks-bar"><div class="locks-bar-fill" :style="{ width: `${Math.round(remainingRatio(lock) * 100)}%` }"></div></div>
+                                        <span>{{ countdownText(lock) }}</span>
+                                    </template>
+                                    <template v-else>
+                                        <span>{{ countdownText(lock) }}</span>
+                                    </template>
+                                </td>
+                                <td class="mono">{{ lock.until ? fmtFullTime(lock.until) : '—' }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
             </section>
         </section>
 

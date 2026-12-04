@@ -73,7 +73,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -112,31 +112,35 @@ onBeforeUnmount(() => {
                         </span>
                     </div>
                 </div>
-                <table class="plan-table settings-task-table">
-                    <colgroup>
-                        <col class="t-time" />
-                        <col class="t-task" />
-                        <col class="t-reason" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>时刻</th>
-                            <th>任务</th>
-                            <th>失败原话</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="(fail, index) in paged" :key="index">
-                            <td>{{ fail.at || '—' }}</td>
-                            <td>{{ fail.task || '—' }}</td>
-                            <td class="task-detail" :title="fail.message">{{ fail.message || '—' }}</td>
-                        </tr>
-                        <tr v-if="paged.length === 0">
-                            <td colspan="3" class="muted-text">{{ fails.length === 0 ? '还没有失败记录' : '没有匹配的记录' }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-                <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filtered.length" unit="条" />
+                <div class="fit-scroll">
+                    <table class="plan-table settings-task-table">
+                        <colgroup>
+                            <col class="t-time" />
+                            <col class="t-task" />
+                            <col class="t-reason" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>时刻</th>
+                                <th>任务</th>
+                                <th>失败原话</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="(fail, index) in paged" :key="index">
+                                <td>{{ fail.at || '—' }}</td>
+                                <td>{{ fail.task || '—' }}</td>
+                                <td class="task-detail" :title="fail.message">{{ fail.message || '—' }}</td>
+                            </tr>
+                            <tr v-if="paged.length === 0">
+                                <td colspan="3" class="muted-text">{{ fails.length === 0 ? '还没有失败记录' : '没有匹配的记录' }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="fit-pager">
+                    <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filtered.length" unit="条" />
+                </div>
             </section>
 
             <div class="acct-footer">

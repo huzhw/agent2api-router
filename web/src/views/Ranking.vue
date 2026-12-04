@@ -346,7 +346,7 @@ function specTitle(row) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -398,7 +398,7 @@ function specTitle(row) {
                 </div>
             </template>
 
-            <div v-if="tab === 'detail' && filteredRows.length === 0" class="empty acct-empty">
+            <div v-if="tab === 'detail' && filteredRows.length === 0" class="empty acct-empty fit-empty">
                 <template v-if="rows.length === 0">
                     还没有读到池成员。等网关同步完成后这里会显示排序明细。
                 </template>
@@ -425,7 +425,7 @@ function specTitle(row) {
                             </span>
                         </div>
                     </div>
-                    <div class="rk-table-wrap">
+                    <div class="rk-table-wrap fit-scroll">
                         <table class="plan-table ranking-table">
                             <colgroup>
                                 <col class="rk-rank" />
@@ -529,7 +529,7 @@ function specTitle(row) {
                             <span class="chip status info"><i class="chip-dot"></i>{{ champions.length }} 个渠道</span>
                         </div>
                     </div>
-                    <div class="rk-table-wrap">
+                    <div class="rk-table-wrap fit-scroll">
                         <table class="plan-table ranking-table ranking-champ-table">
                             <colgroup>
                                 <col class="rk-rank" />

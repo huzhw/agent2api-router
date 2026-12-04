@@ -95,10 +95,29 @@ body {
     margin-top: 1px;
 }
 
+/* 侧栏导航：菜单变多 / 窗口变矮时在自己栏内滚动，不把整页撑出滚动条 */
 .nav {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+
+.nav::-webkit-scrollbar {
+    width: 6px;
+}
+
+.nav::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.35);
+    border-radius: 99px;
+}
+
+.nav::-webkit-scrollbar-track {
+    background: transparent;
 }
 
 .nav-section {
@@ -1837,26 +1856,125 @@ tr:last-child td {
     flex-direction: column;
 }
 
-/* ── 定时任务页：内容少时卡片撑到视口底部，避免下方露出大片页面背景 ──
-   只撑 min-height、不锁 overflow：任务变多超过一屏时照常整页滚动。 */
+/* ── 列表页通用「锁一屏」布局（App.vue 给 main 加 main-tall） ──────────
+   表头吸顶、表体卡片内滚动、分页常驻卡片底部；页面本身不出滚动条，
+   宽表窄屏时横条也只落在卡片内部，不跑到屏幕底边。
+   适用：定时任务 / 请求流水 / 换号监控 / 调度排名 / 锁与冷却 / 实时状态 /
+        变更记录 / 定时任务日志 / 每日签到日志。
+   窗口特别矮（< 700px）时退回整页滚动，避免表格被压成一条缝。 */
 .main.main-tall {
-    min-height: 100vh;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 12px;
+}
+
+.fit-page {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
 }
 
-.tasks-fill {
+.fit-page .acct-panel {
     flex: 1;
     min-height: 0;
 }
 
-.tasks-fill .acct-panel {
-    flex: 1;
+/* 工具栏 / 统计卡 / 筛选条 / 分区头 / 分页条 / 页脚 / 提示条：高度固定，不参与压缩 */
+.fit-page .acct-toolbar,
+.fit-page .stat-grid,
+.fit-page .locks-filter,
+.fit-page .channel-section-head,
+.fit-page .acct-footer,
+.fit-page .plan-notice {
+    flex-shrink: 0;
 }
 
-/* 中间分区吃掉剩余高度，页脚贴到卡片底边 */
-.tasks-fill .channel-section {
+/* 中间分区吃掉剩余高度：头部固定、表体滚动、分页条贴卡片底 */
+.fit-page .channel-section {
     flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 8px;
+}
+
+/* 中间那层 .acct-scroll 只是包裹，不参与布局，直接把滚动交给 .fit-scroll */
+.fit-page .acct-scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* 表体滚动窗口：纵向滚行、横向兜底（宽表窄屏时横条只出现在这里） */
+.fit-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #c8cede transparent;
+}
+
+.fit-scroll::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+}
+
+.fit-scroll::-webkit-scrollbar-thumb {
+    background: #c8cede;
+    border-radius: 99px;
+}
+
+.fit-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+/* 分页条常驻卡片底部：表体滚动时不动，与页脚用同一条分隔线 */
+.fit-page .fit-pager {
+    flex-shrink: 0;
+    padding: 2px 12px 8px;
+    border-top: 1px solid var(--line);
+    background: #fbfcff;
+}
+
+/* 空态：撑满剩余高度并居中，不缩成一条 */
+.fit-page .fit-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+/* 更新日志页：版本卡片列表整体滚，卡片间距照旧 */
+.fit-page .iter-list {
+    padding: 0 0 8px;
+}
+
+.fit-page .iter-list .channel-section {
+    margin: 10px 12px 0;
+    flex: none;
+}
+
+/* 矮窗口兜底：解除一屏锁定，回到整页滚动，表体给个上限高度照常能滚 */
+@media (max-height: 700px) {
+    .main.main-tall {
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+    }
+
+    .fit-scroll {
+        max-height: 56vh;
+    }
 }
 
 .overview-fit .acct-panel {
@@ -5016,6 +5134,49 @@ button.score-open:hover {
     max-width: none;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* ── 定时任务页表（Tasks.vue）：列宽收紧 + 表头吸顶 + 行悬停 ──────────
+   只作用于本页（多挂 tasks-table 类），公共 settings-task-table 规则留给日志页。 */
+.tasks-table {
+    /* 窄屏下限：再窄就交给 .fit-scroll 横向滚动，不硬挤崩列 */
+    min-width: 960px;
+}
+
+.tasks-table col.t-no { width: 40px; }
+.tasks-table col.t-name { width: 100px; }
+.tasks-table col.t-kind { width: 76px; }
+.tasks-table col.t-source { width: 150px; }
+.tasks-table col.t-interval { width: 80px; }
+.tasks-table col.t-last { width: 88px; }
+.tasks-table col.t-ms { width: 72px; }
+.tasks-table col.t-result { width: 80px; }
+.tasks-table col.t-next { width: 88px; }
+.tasks-table col.t-act { width: 72px; }
+
+/* 表头吸顶：表体上下滚动时列名常驻；底色沿用全局表头浅灰，底边用阴影补线（collapse 边框滚动后会丢） */
+.tasks-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #fafbfe;
+    box-shadow: inset 0 -1px 0 var(--line);
+}
+
+/* 行悬停高亮（与账号页「在用」行同款淡蓝），序号列弱化成灰 */
+.tasks-table tbody tr:hover td {
+    background: #f5f8ff;
+}
+
+.tasks-table td.task-no {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 空态行：跨满整行、留点高度，不贴着表头 */
+.tasks-table td.task-empty {
+    padding: 18px 8px;
+    text-align: center;
 }
 
 /* ── 渠道客户端参考页（ChannelClients.vue，只读） ───────────────────── */

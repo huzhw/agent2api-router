@@ -16,7 +16,7 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
  * 时间 / 耗时 / token 三类数字统一走 format.js：表格用紧凑写法，悬停给精确值。
  */
 const REFRESH_MS = 5000;
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 15;
 
 const requests = ref([]);
 const keyword = ref('');
@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -189,69 +189,73 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
-            <div v-if="filteredRequests.length === 0" class="empty acct-empty">
+            <div v-if="filteredRequests.length === 0" class="empty acct-empty fit-empty">
                 没有匹配的请求。等 DSH / ZCode 开始用这个入口，这里就会有记录。
             </div>
 
             <div v-else class="acct-scroll">
                 <section class="channel-section">
-                    <table class="plan-table plan-live-table">
-                        <colgroup>
-                            <col class="c-time" />
-                            <col class="c-provider" />
-                            <col class="c-model" />
-                            <col class="c-result" />
-                            <col class="c-ttft" />
-                            <col class="c-cost" />
-                            <col class="c-in" />
-                            <col class="c-out" />
-                            <col class="c-tokens" />
-                            <col class="c-memo" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th>时间</th>
-                                <th>渠道</th>
-                                <th>模型</th>
-                                <th>结果</th>
-                                <th title="上游吐出第一个字之前等了多久（首字延迟）">首字</th>
-                                <th title="整次请求从头到尾花了多久">耗时</th>
-                                <th title="这次请求送进去的 token（提示词）">输入</th>
-                                <th title="模型回复的 token">输出</th>
-                                <th title="输入 + 输出">Token</th>
-                                <th>备注</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="(request, index) in pagedRequests" :key="request.ts + '-' + index">
-                                <td class="num" :title="fmtFullTime(request.ts)">{{ fmtDateTime(request.ts) }}</td>
-                                <td>
-                                    <div class="plan-ch">
-                                        <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
-                                        <div :title="providerLabel(request.provider) + ' ' + request.upstreamModel">
-                                            <span class="account-name">{{ providerLabel(request.provider) }}</span>
-                                            <span class="account-sub">{{ request.upstreamModel }}</span>
+                    <div class="fit-scroll">
+                        <table class="plan-table plan-live-table">
+                            <colgroup>
+                                <col class="c-time" />
+                                <col class="c-provider" />
+                                <col class="c-model" />
+                                <col class="c-result" />
+                                <col class="c-ttft" />
+                                <col class="c-cost" />
+                                <col class="c-in" />
+                                <col class="c-out" />
+                                <col class="c-tokens" />
+                                <col class="c-memo" />
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>时间</th>
+                                    <th>渠道</th>
+                                    <th>模型</th>
+                                    <th>结果</th>
+                                    <th title="上游吐出第一个字之前等了多久（首字延迟）">首字</th>
+                                    <th title="整次请求从头到尾花了多久">耗时</th>
+                                    <th title="这次请求送进去的 token（提示词）">输入</th>
+                                    <th title="模型回复的 token">输出</th>
+                                    <th title="输入 + 输出">Token</th>
+                                    <th>备注</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(request, index) in pagedRequests" :key="request.ts + '-' + index">
+                                    <td class="num" :title="fmtFullTime(request.ts)">{{ fmtDateTime(request.ts) }}</td>
+                                    <td>
+                                        <div class="plan-ch">
+                                            <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
+                                            <div :title="providerLabel(request.provider) + ' ' + request.upstreamModel">
+                                                <span class="account-name">{{ providerLabel(request.provider) }}</span>
+                                                <span class="account-sub">{{ request.upstreamModel }}</span>
+                                            </div>
                                         </div>
-                                    </div>
-                                </td>
-                                <td><ModelName :provider="request.provider" :model="request.poolModel" /></td>
-                                <td>
-                                    <span class="chip status" :class="outcomeClass(request)">
-                                        <i class="chip-dot"></i>{{ outcome(request) }}
-                                    </span>
-                                </td>
-                                <td class="num" :title="fmtDurationTitle(request.firstResponseMs)">{{ fmtDuration(request.firstResponseMs) }}</td>
-                                <td class="num" :title="fmtDurationTitle(request.durationMs)">{{ fmtDuration(request.durationMs) }}</td>
-                                <td class="num" :title="fmtTokenExact(request.promptTokens)">{{ fmtTokenUsage(request.promptTokens) }}</td>
-                                <td class="num" :title="fmtTokenExact(request.completionTokens)">{{ fmtTokenUsage(request.completionTokens) }}</td>
-                                <td class="num" :title="fmtTokenExact(request.totalTokens)">{{ fmtTokenUsage(request.totalTokens) }}</td>
-                                <td :title="request.error || ''">
-                                    <span class="plan-clip">{{ request.error || '—' }}</span>
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filteredRequests.length" unit="条" />
+                                    </td>
+                                    <td><ModelName :provider="request.provider" :model="request.poolModel" /></td>
+                                    <td>
+                                        <span class="chip status" :class="outcomeClass(request)">
+                                            <i class="chip-dot"></i>{{ outcome(request) }}
+                                        </span>
+                                    </td>
+                                    <td class="num" :title="fmtDurationTitle(request.firstResponseMs)">{{ fmtDuration(request.firstResponseMs) }}</td>
+                                    <td class="num" :title="fmtDurationTitle(request.durationMs)">{{ fmtDuration(request.durationMs) }}</td>
+                                    <td class="num" :title="fmtTokenExact(request.promptTokens)">{{ fmtTokenUsage(request.promptTokens) }}</td>
+                                    <td class="num" :title="fmtTokenExact(request.completionTokens)">{{ fmtTokenUsage(request.completionTokens) }}</td>
+                                    <td class="num" :title="fmtTokenExact(request.totalTokens)">{{ fmtTokenUsage(request.totalTokens) }}</td>
+                                    <td :title="request.error || ''">
+                                        <span class="plan-clip">{{ request.error || '—' }}</span>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="fit-pager">
+                        <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filteredRequests.length" unit="条" />
+                    </div>
                 </section>
             </div>
 

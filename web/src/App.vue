@@ -162,6 +162,14 @@ const MODEL_STD_GROUPS = [
 /** 模型评估族 id 集合：判断当前页是否由「模型评估」页二级导航承载。 */
 const MODEL_STD_IDS = new Set(MODEL_STD_TABS.map((item) => item.id));
 
+/**
+ * 锁一屏的列表页：这些页用「表头吸顶 + 卡片内滚动 + 分页常驻卡片底」，
+ * 页面本身不出滚动条（样式见 styles.css 的 .main-tall / .fit-page / .fit-scroll）。
+ */
+const FIT_LIST_IDS = new Set([
+    'tasks', 'requests', 'switchlog', 'ranking', 'locks', 'live', 'changes', 'tasklogs', 'makeuplogs', 'iterlog'
+]);
+
 const VIEWS = {
     overview: Overview,
     live: Live,
@@ -487,7 +495,7 @@ const maskToggleTip = computed(() => {
                     </template>
                 </nav>
             </aside>
-            <main class="main" :class="{ 'main-fit': activeView === 'overview', 'main-tall': activeView === 'tasks' }">
+            <main class="main" :class="{ 'main-fit': activeView === 'overview', 'main-tall': FIT_LIST_IDS.has(activeView) }">
                 <header class="topbar">
                     <div>
                         <h1>{{ viewMeta.title }}</h1>

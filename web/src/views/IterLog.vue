@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
@@ -121,58 +121,60 @@ onBeforeUnmount(() => {
             <div v-if="error" class="plan-notice danger">{{ error }}</div>
             <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
 
-            <!-- 更新步骤：其他 clone 部署的实例看到上游提示后照这里做 -->
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">更</div>
-                        <div>
-                            <div class="channel-name">怎么更新到最新版</div>
-                            <div class="channel-id">上游有新代码时，按这三步拉取并重启</div>
-                        </div>
-                    </div>
-                </div>
-                <ol class="iter-steps">
-                    <li><code>git pull</code></li>
-                    <li><code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>（依赖有变化时先 install）</li>
-                    <li>重启 Router：管理台「重启」按钮，或 <code>nssm restart agent2api-router</code></li>
-                </ol>
-                <p class="iter-hint">只改后端代码时也要重启服务；前端构建后浏览器强刷一次，避免旧 index.html 缓存。</p>
-                <p class="iter-repos">
-                    <a href="https://github.com/aimod-cc/Agent2API" target="_blank" rel="noopener noreferrer">Agent2API 网关仓库</a>
-                    <span>·</span>
-                    <a href="https://github.com/huzhw/agent2api-router" target="_blank" rel="noopener noreferrer">Agent2API 路由仓库</a>
-                </p>
-            </section>
-
-            <!-- 版本列表：最新在前，首条标当前版本 -->
-            <section v-for="(item, index) in list" :key="item.id" class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge iter-ver-badge">{{ item.version }}</div>
-                        <div>
-                            <div class="channel-name">
-                                {{ item.release_date }}
-                                <span v-if="index === 0" class="chip status ok iter-current">当前版本</span>
-                            </div>
-                            <div class="channel-id">
-                                {{ item.note || '手动录入' }}
-                                <template v-if="item.source_commit"> · 来源 {{ item.source_commit.slice(0, 7) }}</template>
+            <!-- 版本列表：卡片内滚动；最新在前，首条标当前版本 -->
+            <div class="fit-scroll iter-list">
+                <!-- 更新步骤：其他 clone 部署的实例看到上游提示后照这里做 -->
+                <section class="channel-section">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <div class="plan-pool-badge">更</div>
+                            <div>
+                                <div class="channel-name">怎么更新到最新版</div>
+                                <div class="channel-id">上游有新代码时，按这三步拉取并重启</div>
                             </div>
                         </div>
                     </div>
-                    <div class="channel-counts">
-                        <span class="chip status info"><i class="chip-dot"></i>{{ item.itemList.length }} 条</span>
-                        <button class="btn small danger-text" @click="remove(item)">删除</button>
-                    </div>
-                </div>
-                <ul class="iter-items">
-                    <li v-for="(line, i) in item.itemList" :key="i">{{ line }}</li>
-                </ul>
-            </section>
+                    <ol class="iter-steps">
+                        <li><code>git pull</code></li>
+                        <li><code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>（依赖有变化时先 install）</li>
+                        <li>重启 Router：管理台「重启」按钮，或 <code>nssm restart agent2api-router</code></li>
+                    </ol>
+                    <p class="iter-hint">只改后端代码时也要重启服务；前端构建后浏览器强刷一次，避免旧 index.html 缓存。</p>
+                    <p class="iter-repos">
+                        <a href="https://github.com/aimod-cc/Agent2API" target="_blank" rel="noopener noreferrer">Agent2API 网关仓库</a>
+                        <span>·</span>
+                        <a href="https://github.com/huzhw/agent2api-router" target="_blank" rel="noopener noreferrer">Agent2API 路由仓库</a>
+                    </p>
+                </section>
 
-            <div v-if="!list.length && !loading" class="empty acct-empty">
-                还没有版本记录，点「立即收录」开始
+                <section v-for="(item, index) in list" :key="item.id" class="channel-section">
+                    <div class="channel-section-head">
+                        <div class="channel-head-left">
+                            <div class="plan-pool-badge iter-ver-badge">{{ item.version }}</div>
+                            <div>
+                                <div class="channel-name">
+                                    {{ item.release_date }}
+                                    <span v-if="index === 0" class="chip status ok iter-current">当前版本</span>
+                                </div>
+                                <div class="channel-id">
+                                    {{ item.note || '手动录入' }}
+                                    <template v-if="item.source_commit"> · 来源 {{ item.source_commit.slice(0, 7) }}</template>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="channel-counts">
+                            <span class="chip status info"><i class="chip-dot"></i>{{ item.itemList.length }} 条</span>
+                            <button class="btn small danger-text" @click="remove(item)">删除</button>
+                        </div>
+                    </div>
+                    <ul class="iter-items">
+                        <li v-for="(line, i) in item.itemList" :key="i">{{ line }}</li>
+                    </ul>
+                </section>
+
+                <div v-if="!list.length && !loading" class="empty acct-empty">
+                    还没有版本记录，点「立即收录」开始
+                </div>
             </div>
         </section>
     </div>

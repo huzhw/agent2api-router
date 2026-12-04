@@ -43,7 +43,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
@@ -70,8 +70,8 @@ onBeforeUnmount(() => {
                         <span class="chip status info"><i class="chip-dot"></i>{{ changes.length }} 条</span>
                     </div>
                 </div>
-                <div v-if="changes.length === 0" class="empty acct-empty">还没有变化记录，等同步跑起来再看</div>
-                <div v-else class="change-list">
+                <div v-if="changes.length === 0" class="empty acct-empty fit-empty">还没有变化记录，等同步跑起来再看</div>
+                <div v-else class="change-list fit-scroll">
                     <div v-for="(item, index) in changes" :key="index" class="change-item">
                         <span class="change-time" :title="fmtDateTime(item.ts)">{{ fmtClock(item.ts) }}</span>
                         <span>{{ item.text }}</span>

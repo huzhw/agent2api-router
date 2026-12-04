@@ -173,7 +173,7 @@ function coolingTitle(channel) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
@@ -208,7 +208,7 @@ function coolingTitle(channel) {
                 </div>
             </div>
 
-            <div v-if="busyChannels.length === 0" class="empty acct-empty">
+            <div v-if="busyChannels.length === 0" class="empty acct-empty fit-empty">
                 现在没有在飞的请求、换号锁或暂停中的号。等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。
             </div>
 
@@ -226,7 +226,8 @@ function coolingTitle(channel) {
                             <span class="chip status info"><i class="chip-dot"></i>{{ busyChannels.length }} 个渠道</span>
                         </div>
                     </div>
-                    <table class="plan-table plan-live-table">
+                    <div class="fit-scroll">
+                        <table class="plan-table plan-live-table">
                         <colgroup>
                             <col class="c-ch" />
                             <col class="c-acc" />
@@ -276,7 +277,8 @@ function coolingTitle(channel) {
                                 </td>
                             </tr>
                         </tbody>
-                    </table>
+                        </table>
+                    </div>
                 </section>
             </div>
 

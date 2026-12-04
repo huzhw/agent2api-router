@@ -17,7 +17,7 @@ import { maskAccount, maskAccountName } from '../mask.js';
  */
 const REFRESH_MS = 10000;
 /** 每页行数：12 行约 480px，加上工具栏与分区头正好一屏装下，分页条不会被顶出视口 */
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 15;
 
 const status = ref(null);
 const keyword = ref('');
@@ -136,7 +136,7 @@ watch(keyword, () => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -198,61 +198,65 @@ watch(keyword, () => {
                 </div>
 
                 <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
-                <table v-if="paged.length > 0" class="plan-table ml-table">
-                    <colgroup>
-                        <col class="c-provider" />
-                        <col class="c-account" />
-                        <col class="c-round" />
-                        <col class="c-time" />
-                        <col class="c-status" />
-                        <col class="c-note" />
-                        <col class="c-attempts" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>渠道</th>
-                            <th>账号</th>
-                            <th>轮次</th>
-                            <th>计划时刻</th>
-                            <th>状态</th>
-                            <th>说明</th>
-                            <th>已试</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="item in paged" :key="item.id" :class="{ 'row-waiting': item.status === 'waiting' }">
-                            <td>
-                                <span class="makeup-provider">
-                                    <ProviderLogo :provider="item.provider" :label="item.provider" :size="18" />
-                                    <span class="ml-ellipsis">{{ item.provider }}</span>
-                                </span>
-                            </td>
-                            <td>
-                                <span class="ml-ellipsis" :title="item.name || item.id">
-                                    {{ item.name ? maskAccountName(item.name) : maskAccount(item.id) }}
-                                </span>
-                            </td>
-                            <td>
-                                <span class="chip ml-round" :class="triggerCls(item.round)">{{ triggerText(item.round) }}</span>
-                            </td>
-                            <td class="ml-time" :title="fmtFullTime(item.at)">{{ fmtClock(item.at) }}</td>
-                            <td class="ml-state-cell">
-                                <span class="chip status ml-state" :class="rowMeta(item).cls">
-                                    <i class="chip-dot"></i>{{ rowMeta(item).label }}
-                                </span>
-                            </td>
-                            <td class="ml-note">
-                                <span v-if="item.message" class="ml-ellipsis" :title="item.message">{{ item.message }}</span>
-                                <span v-else class="ml-message-none">—</span>
-                            </td>
-                            <td class="ml-attempts" :class="{ hot: item.attempts > 0 }">{{ item.attempts }} 次</td>
-                        </tr>
-                    </tbody>
-                </table>
-                <div v-else class="muted-text makeup-empty">
+                <div v-if="paged.length > 0" class="fit-scroll">
+                    <table class="plan-table ml-table">
+                        <colgroup>
+                            <col class="c-provider" />
+                            <col class="c-account" />
+                            <col class="c-round" />
+                            <col class="c-time" />
+                            <col class="c-status" />
+                            <col class="c-note" />
+                            <col class="c-attempts" />
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th>渠道</th>
+                                <th>账号</th>
+                                <th>轮次</th>
+                                <th>计划时刻</th>
+                                <th>状态</th>
+                                <th>说明</th>
+                                <th>已试</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="item in paged" :key="item.id" :class="{ 'row-waiting': item.status === 'waiting' }">
+                                <td>
+                                    <span class="makeup-provider">
+                                        <ProviderLogo :provider="item.provider" :label="item.provider" :size="18" />
+                                        <span class="ml-ellipsis">{{ item.provider }}</span>
+                                    </span>
+                                </td>
+                                <td>
+                                    <span class="ml-ellipsis" :title="item.name || item.id">
+                                        {{ item.name ? maskAccountName(item.name) : maskAccount(item.id) }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <span class="chip ml-round" :class="triggerCls(item.round)">{{ triggerText(item.round) }}</span>
+                                </td>
+                                <td class="ml-time" :title="fmtFullTime(item.at)">{{ fmtClock(item.at) }}</td>
+                                <td class="ml-state-cell">
+                                    <span class="chip status ml-state" :class="rowMeta(item).cls">
+                                        <i class="chip-dot"></i>{{ rowMeta(item).label }}
+                                    </span>
+                                </td>
+                                <td class="ml-note">
+                                    <span v-if="item.message" class="ml-ellipsis" :title="item.message">{{ item.message }}</span>
+                                    <span v-else class="ml-message-none">—</span>
+                                </td>
+                                <td class="ml-attempts" :class="{ hot: item.attempts > 0 }">{{ item.attempts }} 次</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div v-else class="muted-text makeup-empty fit-empty">
                     {{ today?.items?.length > 0 ? '没有匹配的账号' : '今天没有待补名单（都签上了，或还没到开始时刻）' }}
                 </div>
-                <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filtered.length" unit="个账号" />
+                <div class="fit-pager">
+                    <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filtered.length" unit="个账号" />
+                </div>
             </section>
 
             <div class="acct-footer">

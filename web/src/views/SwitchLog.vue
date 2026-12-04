@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -427,73 +427,77 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
-            <div v-if="filtered.length === 0" class="empty acct-empty">
+            <div v-if="filtered.length === 0" class="empty acct-empty fit-empty">
                 没有换号记录。调度器一直用活跃号直连、或刚启动还没跑过请求，这里就是空的。
             </div>
 
             <div v-else class="acct-scroll">
-                <table class="plan-table sw-log-table">
-                    <colgroup>
-                        <col class="sw-c-time" />
-                        <col class="sw-c-provider" />
-                        <col class="sw-c-tier" />
-                        <col class="sw-c-swap" />
-                        <col class="sw-c-cause" />
-                        <col class="sw-c-reason" />
-                        <col class="sw-c-state" />
-                        <col class="sw-c-more" />
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            <th>时间</th>
-                            <th>渠道</th>
-                            <th title="本轮请求落在哪个规格档：第一行档位名，第二行上下文 / 输出">档位</th>
-                            <th>换自 → 换到</th>
-                            <th>触发源</th>
-                            <th>原因</th>
-                            <th>现场</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
-                            <td class="num" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
-                            <td>
-                                <div class="plan-ch">
-                                    <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
-                                    <div>
-                                        <span class="account-name">{{ providerLabel(event.provider) }}</span>
-                                        <span class="account-sub">{{ event.toModel || '—' }}</span>
-                                    </div>
-                                </div>
-                            </td>
-                            <td :title="tierTitle(event)">
-                                <span class="plan-mono">{{ tierText(event) }}</span>
-                                <span class="plan-mono-sub">{{ tierNumbers(event) }}</span>
-                            </td>
-                            <td>
-                                <span class="plan-mono" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
-                                <span class="plan-mono-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
-                                <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
-                            </td>
-                            <td>
-                                <span class="chip status" :class="causeClass(event.cause)">
-                                    <i class="chip-dot"></i>{{ causeText(event.cause) }}
-                                </span>
-                            </td>
-                            <td :title="reasonText(event)">
-                                <span class="plan-clip">{{ reasonText(event) }}</span>
-                            </td>
-                            <td>
-                                <span class="plan-mono">{{ failText(event) }}</span>
-                                <span class="plan-mono-sub">第 {{ event.attempt }} 次尝试</span>
-                            </td>
-                            <td class="num">
-                                <button class="btn small sw-log-toggle" @click="openDecision(event)">看决策</button>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
+                <section class="channel-section">
+                    <div class="fit-scroll">
+                        <table class="plan-table sw-log-table">
+                            <colgroup>
+                                <col class="sw-c-time" />
+                                <col class="sw-c-provider" />
+                                <col class="sw-c-tier" />
+                                <col class="sw-c-swap" />
+                                <col class="sw-c-cause" />
+                                <col class="sw-c-reason" />
+                                <col class="sw-c-state" />
+                                <col class="sw-c-more" />
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>时间</th>
+                                    <th>渠道</th>
+                                    <th title="本轮请求落在哪个规格档：第一行档位名，第二行上下文 / 输出">档位</th>
+                                    <th>换自 → 换到</th>
+                                    <th>触发源</th>
+                                    <th>原因</th>
+                                    <th>现场</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
+                                    <td class="num" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
+                                    <td>
+                                        <div class="plan-ch">
+                                            <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
+                                            <div>
+                                                <span class="account-name">{{ providerLabel(event.provider) }}</span>
+                                                <span class="account-sub">{{ event.toModel || '—' }}</span>
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td :title="tierTitle(event)">
+                                        <span class="plan-mono">{{ tierText(event) }}</span>
+                                        <span class="plan-mono-sub">{{ tierNumbers(event) }}</span>
+                                    </td>
+                                    <td>
+                                        <span class="plan-mono" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
+                                        <span class="plan-mono-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
+                                        <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
+                                    </td>
+                                    <td>
+                                        <span class="chip status" :class="causeClass(event.cause)">
+                                            <i class="chip-dot"></i>{{ causeText(event.cause) }}
+                                        </span>
+                                    </td>
+                                    <td :title="reasonText(event)">
+                                        <span class="plan-clip">{{ reasonText(event) }}</span>
+                                    </td>
+                                    <td>
+                                        <span class="plan-mono">{{ failText(event) }}</span>
+                                        <span class="plan-mono-sub">第 {{ event.attempt }} 次尝试</span>
+                                    </td>
+                                    <td class="num">
+                                        <button class="btn small sw-log-toggle" @click="openDecision(event)">看决策</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
             </div>
 
             <div class="acct-footer">
