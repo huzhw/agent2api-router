@@ -718,6 +718,39 @@ function topShareOf(list) {
 }
 
 /**
+ * 实时在飞按渠道索引：provider → /api/router/status 里的渠道状态。
+ * 与健康度卡右侧「实时使用」同源，跟着总览同一轮 30 秒刷新；读不到时是空表。
+ */
+const liveByChannel = computed(() => {
+    const map = new Map();
+    for (const channel of live.value?.channels ?? []) {
+        map.set(channel.provider, channel);
+    }
+    return map;
+});
+
+/**
+ * 渠道卡在飞标记：count = 该渠道此刻正在处理的请求数（0 表示没在出力）。
+ * 口径取 /api/router/status 的 channels[].inFlight，按总览 30 秒节奏采样 ——
+ * 短请求可能没赶上，请求结束后最多再亮一轮；悬停里把这一点写明，不让人当成逐秒准。
+ */
+function busyOf(provider) {
+    const item = liveByChannel.value.get(provider);
+    const count = Number(item?.inFlight) || 0;
+    if (count <= 0) {
+        return { on: false, count: 0, title: '' };
+    }
+    const account = item.activeAccountName ? maskAccountName(item.activeAccountName) : '';
+    const accountText = account ? `当前活跃号 ${account}` : '当前没有活跃号';
+    return {
+        on: true,
+        count,
+        title: `正在处理 ${count} 个请求 · ${accountText}。`
+            + '在飞数按总览 30 秒刷新采样，短请求可能没赶上；请求结束后最多再亮一轮。'
+    };
+}
+
+/**
  * 渠道卡片数据：渠道本体 + 右上角余额读数。
  * - 绝对值型：直接写合计数值（单位收进悬停）；
  * - 百分比型：N 个号的剩余比例加起来 ÷ N，写平均值；
@@ -735,6 +768,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             totalTokens: totalTokensOf(channel.id),
             checkin: checkinOf(channel.id),
             refresh: refreshOf(channel),
+            busy: busyOf(channel.id),
             balanceTotal: {
                 text: view.value,
                 muted: view.muted,
@@ -753,6 +787,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             totalTokens: totalTokensOf(channel.id),
             checkin: checkinOf(channel.id),
             refresh: refreshOf(channel),
+            busy: busyOf(channel.id),
             balanceTotal: {
                 text: hasAverage ? `${fmtAmount(average)}%` : '—',
                 muted: !hasAverage,
@@ -768,6 +803,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
         total: totalCallsOf(channel.id),
         totalTokens: totalTokensOf(channel.id),
         checkin: checkinOf(channel.id),
+        busy: busyOf(channel.id),
         balanceTotal: { text: '—', muted: true, title: view.title }
     };
 }));
@@ -1141,8 +1177,19 @@ const changeTitle = computed(() => state.value.recentChanges
                         v-for="channel in channelCards"
                         :key="channel.id"
                         class="channel-card"
+                        :class="{ 'is-busy': channel.busy.on }"
                         :style="providerTint(channel.id)"
                     >
+                        <!-- 在飞印章：独立绝对定位层，铺在内容下面，不挪任何读数（口径见 busyOf） -->
+                        <div
+                            v-if="channel.busy.on"
+                            class="channel-busy-badge"
+                            :title="channel.busy.title"
+                        >
+                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <path d="M13 2 4.5 13.5H10l-1 8.5L19.5 10H13l1-8Z" />
+                            </svg>
+                        </div>
                         <div class="channel-head">
                             <div class="channel-head-left">
                                 <ProviderLogo :provider="channel.id" :label="channel.label" :size="28" :radius="8" />

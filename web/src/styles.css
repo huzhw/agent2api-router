@@ -897,6 +897,9 @@ body {
     display: flex;
     flex-direction: column;
     gap: 7px;
+    /* 在飞高亮只换颜色与光晕，不改边框宽度，避免卡片尺寸跳动 */
+    position: relative;
+    transition: border-color 0.3s ease, background 0.3s ease, box-shadow 0.3s ease;
 }
 
 .channel-head {
@@ -976,6 +979,108 @@ body {
     display: flex;
     gap: 4px;
     flex-wrap: wrap;
+}
+
+/* ── 渠道卡「在飞」高亮 ─────────────────────────────────
+   该渠道此刻有请求在处理时（/api/router/status 的 inFlight > 0）：
+   整卡同色呼吸光晕 + 右上角一枚独立的大印章徽标（绝对定位、铺在内容下面）。
+   不新增占位、不改读数位置，卡片尺寸与文字排布一概不动。 */
+.channel-card.is-busy {
+    border-color: hsl(var(--ch-h), 62%, 70%);
+    border-left-color: hsl(var(--ch-h), 68%, 56%);
+    background: linear-gradient(160deg, hsl(var(--ch-h), 70%, 95.4%) 0%, #ffffff 70%);
+    animation: channel-busy-glow 2s ease-in-out infinite;
+}
+
+@keyframes channel-busy-glow {
+    0%,
+    100% {
+        box-shadow: 0 0 0 1px hsl(var(--ch-h), 62%, 80%), 0 4px 12px -8px hsl(var(--ch-h), 60%, 72%);
+    }
+
+    50% {
+        box-shadow: 0 0 0 1px hsl(var(--ch-h), 66%, 72%), 0 10px 20px -8px hsl(var(--ch-h), 64%, 64%);
+    }
+}
+
+/* 卡片内容抬到印章上面：余额读数照常压在徽标上，位置一点不动 */
+.channel-card > :not(.channel-busy-badge) {
+    position: relative;
+    z-index: 1;
+}
+
+/* 右上角大印章：浅色圆盘 + 粗描边，压在卡片右上角（圆角处允许轻微出血） */
+.channel-busy-badge {
+    position: absolute;
+    top: 0;
+    right: 4px;
+    z-index: 0;
+    width: 62px;
+    height: 62px;
+    border-radius: 50%;
+    border: 3px solid hsl(var(--ch-h), 58%, 68%);
+    background: radial-gradient(
+        circle at 36% 30%,
+        #ffffff 0%,
+        hsl(var(--ch-h), 70%, 94%) 62%,
+        hsl(var(--ch-h), 62%, 86%) 100%
+    );
+    box-shadow: 0 6px 16px -8px hsl(var(--ch-h), 62%, 58%);
+    animation: channel-busy-badge-pulse 2s ease-in-out infinite;
+}
+
+/* 闪电图标放印章左下角，避开右上角的余额数字 */
+.channel-busy-badge svg {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    width: 24px;
+    height: 24px;
+    color: hsl(var(--ch-h), 62%, 46%);
+    opacity: 0.85;
+}
+
+/* 外圈扩散环：让印章有「正在出力」的动感，环本身不占布局 */
+.channel-busy-badge::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    border: 1.5px solid hsl(var(--ch-h), 60%, 72%);
+    animation: channel-busy-ring 2s ease-out infinite;
+}
+
+@keyframes channel-busy-badge-pulse {
+    0%,
+    100% {
+        transform: scale(1);
+    }
+
+    50% {
+        transform: scale(1.05);
+    }
+}
+
+@keyframes channel-busy-ring {
+    0% {
+        opacity: 0.55;
+        transform: scale(0.94);
+    }
+
+    70%,
+    100% {
+        opacity: 0;
+        transform: scale(1.2);
+    }
+}
+
+/* 系统开启「减少动态效果」时只留静态高亮，不脉动 */
+@media (prefers-reduced-motion: reduce) {
+    .channel-card.is-busy,
+    .channel-busy-badge,
+    .channel-busy-badge::after {
+        animation: none;
+    }
 }
 
 /* 渠道卡账号读数：纯文字（替代胶囊），横向省地方；数字按状态着色，口径放悬停 */
