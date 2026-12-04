@@ -442,6 +442,11 @@ export function balanceAggregateView(balance, options = {}) {
     if (balance.unlimited > 0) {
         extra.push(`另有 ${balance.unlimited} 个账号不限`);
     }
+    // 单位不一时没并进合计的账号：逐单位写明，避免「只统计到一部分」被误读成全渠道余额
+    for (const skipped of Array.isArray(balance.skippedUnits) ? balance.skippedUnits : []) {
+        const skippedUnit = usageUnitLabel(skipped.unit);
+        extra.push(`另有 ${skipped.count} 个号按「${skippedUnit}」计，未并入`);
+    }
     if (balance.soonSum !== null) {
         extra.push(`即将过期 ${fmtNumber(balance.soonSum)} ${unit}`.trim());
     }

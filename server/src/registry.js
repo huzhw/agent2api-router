@@ -679,7 +679,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     /**
      * 分组余额合计：与网关原生同一口径，每个账号只取一份主读数。
      * 主读数顺序：totalLeft（workbuddy）→ available → 第一个绝对值窗口；
-     * 绝对值（单位不是 %）按同类单位求和，比例型（只有百分比）取组内最紧一条。
+     * 绝对值（单位不是 %）按同类单位分组求和：单位不一时取「覆盖账号数最多」的单位，
+     * 其余单位不混加、记进 skippedUnits 给悬停说明；比例型（只有百分比）取组内最紧一条。
      * 绝不把 100% 当成 100 积分相加。
      */
     function aggregateBalance(accounts) {
@@ -698,13 +699,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             soonSum: null,
             soonCount: 0,
             todaySum: null,
-            todayCount: 0
+            todayCount: 0,
+            /** 单位不一时没并进合计的其他单位：[{ unit, count }]，悬停说明用 */
+            skippedUnits: []
         };
-        let sum = 0;
+        // 绝对值先按单位分组攒，扫完再挑账号最多的单位；
+        // soon/today 到期汇总跟着单位走，选完单位只取选中组的读数
+        const byUnit = new Map();
         let percentSum = 0;
         let percentCount = 0;
-        let soonSum = 0;
-        let todaySum = 0;
+        let percentMin = null;
+        let firstMode = null;
         for (const account of accounts) {
             const usage = account.usage;
             if (!usage || usage.error) {
@@ -729,66 +734,82 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
             let mode = null;
             if (value !== null || ratio !== null) {
-                // 单位是 % 或拿不到绝对值 → 这一组按比例合计，不能求和。
+                // 单位是 % 或拿不到绝对值 → 这一号按比例计，不能求和。
                 mode = unit === '%' || value === null ? 'ratio' : 'additive';
             }
             if (mode === null) {
                 continue;
             }
-            // 比例型：按账号累计剩余百分比，卡片取平均值（各号加起来 ÷ 号数）。
+            if (firstMode === null) {
+                // 卡片口径（比例 vs 绝对值）仍由第一个有读数的账号决定，与原行为一致。
+                firstMode = mode;
+            }
+            // 比例型：按账号累计剩余百分比，卡片取平均值（各号加起来 ÷ 号数）；
+            // 最紧一条只在该渠道按比例出卡时用。
             if (mode === 'ratio') {
                 const accountPercent = ratio !== null
                     ? ratio
                     : Math.max(0, Math.min(100, value));
                 percentSum += accountPercent;
                 percentCount += 1;
-            }
-            if (result.mode === null) {
-                result.mode = mode;
-            }
-            // 绝对值与百分比、不同单位的余额不能混加。
-            if (result.mode !== mode) {
-                continue;
-            }
-            if (mode === 'additive' && result.unit && unit !== result.unit) {
-                continue;
-            }
-            if (!result.unit) {
-                result.unit = unit;
-            }
-            result.counted += 1;
-            if (mode === 'additive') {
-                sum += value;
-            } else {
-                // 比例型：窗口读数优先；没有窗口时把 available 当百分数（单位是 % 的渠道）。
-                const percentValue = ratio !== null
-                    ? ratio
-                    : value === null ? null : Math.max(0, Math.min(100, value));
-                if (percentValue !== null && (result.percent === null || percentValue < result.percent)) {
-                    result.percent = percentValue;
+                if (percentMin === null || accountPercent < percentMin) {
+                    percentMin = accountPercent;
                 }
+                continue;
             }
-            if (usage.soonExpiring && usage.soonExpiring.unit === result.unit && typeof usage.soonExpiring.sum === 'number') {
-                soonSum += usage.soonExpiring.sum;
-                result.soonCount += usage.soonExpiring.count;
+            let bucket = byUnit.get(unit);
+            if (!bucket) {
+                bucket = { count: 0, sum: 0, soonSum: 0, soonCount: 0, todaySum: 0, todayCount: 0 };
+                byUnit.set(unit, bucket);
             }
-            if (usage.todayExpiring && usage.todayExpiring.unit === result.unit && typeof usage.todayExpiring.sum === 'number') {
-                todaySum += usage.todayExpiring.sum;
-                result.todayCount += usage.todayExpiring.count;
+            bucket.count += 1;
+            bucket.sum += value;
+            if (usage.soonExpiring && usage.soonExpiring.unit === unit && typeof usage.soonExpiring.sum === 'number') {
+                bucket.soonSum += usage.soonExpiring.sum;
+                bucket.soonCount += usage.soonExpiring.count;
+            }
+            if (usage.todayExpiring && usage.todayExpiring.unit === unit && typeof usage.todayExpiring.sum === 'number') {
+                bucket.todaySum += usage.todayExpiring.sum;
+                bucket.todayCount += usage.todayExpiring.count;
             }
         }
-        if (result.mode === 'additive' && result.counted > 0) {
-            result.sum = Number(sum.toFixed(2));
+        if (firstMode === 'ratio') {
+            // 渠道按比例出卡：绝对值读数不并进合计，百分比口径照常输出；
+            // 单位照原行为记「%」，账号页余额格靠它显示单位。
+            result.mode = 'ratio';
+            result.unit = '%';
+            result.percent = percentMin;
+            result.percentAvg = percentCount > 0 ? Number((percentSum / percentCount).toFixed(2)) : null;
+            result.percentCount = percentCount;
+            result.counted = percentCount;
+            return result;
+        }
+        // 选单位：覆盖账号数最多；并列取账号清单里先出现的（Map 保序），
+        // 单一单位的渠道与原「先到先用」结果一致。
+        let winner = null;
+        for (const [unit, bucket] of byUnit) {
+            if (!winner || bucket.count > winner.bucket.count) {
+                winner = { unit, bucket };
+            }
+        }
+        if (winner) {
+            result.mode = 'additive';
+            result.unit = winner.unit;
+            result.counted = winner.bucket.count;
+            result.sum = Number(winner.bucket.sum.toFixed(2));
+            result.soonSum = winner.bucket.soonCount > 0 ? Number(winner.bucket.soonSum.toFixed(2)) : null;
+            result.soonCount = winner.bucket.soonCount;
+            result.todaySum = winner.bucket.todayCount > 0 ? Number(winner.bucket.todaySum.toFixed(2)) : null;
+            result.todayCount = winner.bucket.todayCount;
         }
         if (percentCount > 0) {
             result.percentAvg = Number((percentSum / percentCount).toFixed(2));
             result.percentCount = percentCount;
         }
-        if (result.soonCount > 0) {
-            result.soonSum = Number(soonSum.toFixed(2));
-        }
-        if (result.todayCount > 0) {
-            result.todaySum = Number(todaySum.toFixed(2));
+        for (const [unit, bucket] of byUnit) {
+            if (winner && unit !== winner.unit) {
+                result.skippedUnits.push({ unit, count: bucket.count });
+            }
         }
         return result;
     }
