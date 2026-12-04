@@ -276,10 +276,6 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 - [a2a-anthropic-shim](https://github.com/huzhw/a2a-anthropic-shim)：A2A协议桥（关联仓库，非skill，Anthropic→OpenAI 打通两池）
 - [dsh-guard-hooks](https://github.com/huzhw/dsh-guard-hooks)：DSH 守卫钩子（关联仓库，非skill，危险命令拦截/格式化/通知）
 - [dsh-auto-open-files](https://github.com/huzhw/dsh-auto-open-files)：DSH 插件（关联仓库，非skill，新会话自动开文件页签）
-- [service-manager](https://github.com/huzhw/service-manager)：本地服务管理面板（关联仓库，非skill，统一启停数据库与中间件）
-- [rainmeter-hw-monitor](https://github.com/huzhw/rainmeter-hw-monitor)：Rainmeter 硬件监控皮肤（关联仓库，非skill，9950X3D 双CCD）
-- [reasonix-idea-plugin](https://github.com/huzhw/reasonix-idea-plugin)：Reasonix IDEA 插件（关联仓库，非skill）
-- [workbuddy2api-hub](https://github.com/huzhw/workbuddy2api-hub)：WorkBuddy 反代网关（他人开源项目克隆，面板只做对接）
 
 ## License
 
