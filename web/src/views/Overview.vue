@@ -457,12 +457,20 @@ function totalTokensOf(provider) {
             title: '账本这次没带 token 字段 —— 显示「—」不是 0。'
         };
     }
-    const noUsage = tokens === 0 && (Number(hit?.requests) || 0) > 0
-        ? '；账本 token 合计为 0（该渠道上游没回 usage 时会是 0）'
-        : '';
+    // 0 token 一律写「—」：有调用的多半是上游没回 usage（豆包工作这类），没调用的就是还没有用量。
+    // 不写「0 tok」，免得跟「真 0」混淆。
+    if (tokens <= 0) {
+        const requests = Number(hit?.requests) || 0;
+        return {
+            text: '— tok',
+            title: requests > 0
+                ? `该渠道累计 ${fmtInt(requests)} 次调用，但账本 token 合计为 0 —— 上游没回 usage，不是漏算。`
+                : '该渠道还没有调用，没有 token 读数（显示「—」不是 0）。'
+        };
+    }
     return {
         text: `${fmtAmount(tokens)} tok`,
-        title: `累计 token ${fmtInt(tokens)}（消耗账本：已折叠的日/月账 + 今天活水）${noUsage}`
+        title: `累计 token ${fmtInt(tokens)}（消耗账本：已折叠的日/月账 + 今天活水）`
     };
 }
 
