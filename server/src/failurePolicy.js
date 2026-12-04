@@ -15,6 +15,9 @@
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
  * - regionBlocked：403 且上游明说「这个模型在这个地区不给用」——不是号坏了，只排除该
  *   「渠道 × 模型」条目，本单换渠道重试；
+ * - modelRestricted：403 且上游明说「这个号没这个模型的权限」（如豆包工作
+ *   doubaowork_model_restricted）——号没坏、只是没这个模型的权限，只排除该
+ *   「账号 × 模型」组合（同号其他模型照常），本单换渠道重试；
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号，
  *   本单换渠道重试；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
@@ -120,8 +123,37 @@ const VISION_PROVIDER_CODES = new Set(['doubaowork_image_upload_unconfirmed']);
  */
 export const INCOMPATIBLE_CODES = new Set(['doubaowork_invalid_input']);
 
-/** 兼容文案：上游明确说当前模型不接受这组参数（错误码之外的兜底） */
+/**
+ * 兼容文案：上游明确说当前模型不接受这组参数（错误码之外的兜底） */
 export const INCOMPATIBLE_WORDS = ['不适用于当前模型', '参数不兼容'];
+
+/**
+ * 403 里属于「号 × 模型权限受限」的错误码。
+ *
+ * 语义：这个号没这个模型的权限（没订阅 / 被官方限制），不是号坏了。
+ * 豆包工作 doubaowork_model_restricted 实测 403 + 「官方限制了当前模型的使用」，
+ * 命中后同号同模型再也回不来（当天两次 200 之间隔 3 秒就翻脸），但同号其他模型照常。
+ */
+export const MODEL_RESTRICTED_CODES = new Set(['doubaowork_model_restricted']);
+
+/**
+ * 「号 × 模型权限受限」的文案关键词（错误码之外的兜底）。
+ *
+ * 只收明确说「限制 / 权限 / 订阅」的，不收泛化的「模型不可用」（那句可能只是临时故障）。
+ */
+export const MODEL_RESTRICTED_WORDS = ['限制了当前模型的使用', '订阅与模型权限'];
+
+/**
+ * 这条错误是不是「号 × 模型权限受限」。
+ * 入参用解析后的 code / message，便于测试与复用。
+ */
+export function isModelRestricted({ code = '', message = '' } = {}) {
+    if (MODEL_RESTRICTED_CODES.has(code)) {
+        return true;
+    }
+    const text = `${code} ${message}`;
+    return MODEL_RESTRICTED_WORDS.some(word => text.includes(word));
+}
 
 /** 记上下文上限的最小请求规模与安全系数见 shared/failureDurations.js（前后端同一份）。 */
 
@@ -499,6 +531,17 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
 
     if (status === 403) {
         const text = `${code} ${message}`;
+        // 号 × 模型权限受限：这个号没这个模型的权限（没订阅 / 被官方限制），不是号坏了。
+        // 只排除该「账号 × 模型」组合，同号其他模型、同渠道其他号照常；本单换渠道重试。
+        if (isModelRestricted({ code, message })) {
+            const excludeSec = Number(routing.accountModelExcludeSec ?? ROUTING_DURATION_DEFAULTS.accountModelExcludeSec);
+            return decision({
+                kind: 'modelRestricted',
+                retryable: true,
+                accountModelExcludeSec: excludeSec,
+                reason: `403 号×模型权限受限（该号不用此模型 ${Math.round(excludeSec / 3600)} 小时，本单换渠道重试）`
+            });
+        }
         // 区域限制：上游明说这个模型在这个地区不给用。不是号坏了（同渠道换号出口地区一样），
         // 换渠道通常能接，所以不锁号、本单换渠道重试，并把这个「渠道 × 模型」条目排除一段时间，
         // 后续请求不再反复撞同一堵墙。
@@ -604,6 +647,7 @@ function decision(input) {
         featureBlock: input.featureBlock ?? null,
         featureBlockSec: input.featureBlockSec ?? 0,
         modelExcludeSec: input.modelExcludeSec ?? null,
+        accountModelExcludeSec: input.accountModelExcludeSec ?? null,
         visionBlockSec: input.visionBlockSec ?? null,
         visionScope: input.visionScope ?? null,
         contextCapTokens: input.contextCapTokens ?? null,

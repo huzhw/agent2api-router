@@ -103,11 +103,13 @@ export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsa
  * @returns {boolean} true = 该罚（加换号锁 / 冷却 / 退避）
  */
 export function shouldPunishChannel(decision) {
-    const noPenalty = decision.accountCooldownSec === null
-        && decision.channelBackoffSec === null
-        && decision.featureBlock === null
-        && decision.modelExcludeSec === null
-        && decision.visionBlockSec === null;
+    // 判空用 != null：既认 null 也认缺字段（测试或旧调用方可能只给部分字段）
+    const noPenalty = decision.accountCooldownSec == null
+        && decision.channelBackoffSec == null
+        && decision.featureBlock == null
+        && decision.modelExcludeSec == null
+        && decision.accountModelExcludeSec == null
+        && decision.visionBlockSec == null;
     return !(decision.retryable !== true && noPenalty);
 }
 
@@ -146,6 +148,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '403 永久失效（套餐/凭证/封禁）';
             case 'regionBlocked':
                 return '403 区域限制（换渠道重试）';
+            case 'modelRestricted':
+                return '403 号×模型权限受限（换渠道重试）';
             case 'feature':
                 return '403 特性限制（不支持工具，换渠道重试）';
             case 'upstreamBusy':
@@ -178,7 +182,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const reason = failureReason(decision);
         // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道。
         // 纯客户端错误不罚渠道（判据见 shouldPunishChannel）。
-        if (shouldPunishChannel(decision)) {
+        // 「号 × 模型权限受限」例外：它不是整条渠道的问题，同渠道换个号可能就能接
+        // （不同号订阅不同模型），先让本单在同渠道内换号，穷尽后再靠选路自然跨渠道；
+        // 排除状态只落在（账号 × 模型）上，不会反复撞同一个号。
+        if (shouldPunishChannel(decision) && decision.kind !== 'modelRestricted') {
             channelState.lockSwitch(
                 picked.provider,
                 Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
@@ -213,6 +220,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.modelExcludeSec !== null) {
             const seconds = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
             channelState.excludeModel(picked.provider, picked.model, seconds, reason);
+        }
+        // 号 × 模型排除：只挡这个号在这个模型上的服务，同号其他模型、同渠道其他号照常
+        if (decision.accountModelExcludeSec !== null) {
+            channelState.excludeAccountModel(
+                picked.provider,
+                picked.accountId,
+                picked.model,
+                decision.accountModelExcludeSec,
+                reason
+            );
         }
         // 图片能力屏蔽：只挡带图请求，不动账号 / 渠道（纯文本照常服务）。
         // 插件级失败按整条渠道记（'*'），上游明确说模型不支持图片的只记该条目。
@@ -830,7 +847,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     handled: false,
                     error: '单号组在网关侧缺失（404 model_not_found）',
                     status,
-                    decision: { kind: 'noGroup', retryable: true, accountCooldownSec: null, channelBackoffSec: null, featureBlock: null, featureBlockSec: 0, modelExcludeSec: null, capabilityUnknown: false, passthrough: false },
+                    decision: { kind: 'noGroup', retryable: true, accountCooldownSec: null, channelBackoffSec: null, featureBlock: null, featureBlockSec: 0, modelExcludeSec: null, accountModelExcludeSec: null, capabilityUnknown: false, passthrough: false },
                     bodyText: ''
                 };
             }

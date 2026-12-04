@@ -8,7 +8,7 @@ import Redis from 'ioredis';
  *
  * 持久化范围（架构师定的）：
  * - 账号冷却 cool / 渠道退避 chan / 429 升级计数 strike / 特性限制 feat / 模型条目排除 mexcl /
- *   图片能力屏蔽 novis / 上下文上限 ctxcap；
+ *   号×模型排除 amexcl / 图片能力屏蔽 novis / 上下文上限 ctxcap；
  * - 活跃号 act + 换号锁 slock 成对持久化（2026-12-01 起）：只存锁是空操作——重启后活跃号丢了，
  *   首个请求会「首次激活」当场发新锁盖掉恢复出来的旧锁；成对存、成对恢复锁才真跨重启；
  * - 在飞、轮换游标不持久化：在飞重启本来就该归零，游标丢一轮无碍。
@@ -29,6 +29,8 @@ export const KINDS = {
     FEATURE_BLOCK: 'feat',
     /** 模型条目排除：value = until ms */
     MODEL_EXCLUSION: 'mexcl',
+    /** 号 × 模型排除：value = until ms（这个号没这个模型的权限） */
+    ACCOUNT_MODEL_EXCLUSION: 'amexcl',
     /** 图片能力屏蔽：value = until ms（model 为 '*' 表示整条渠道） */
     VISION_BLOCK: 'novis',
     /** 上下文上限：value = { until, reason, tokens } */
@@ -377,6 +379,13 @@ export function createStatePersistence({ redis, logLine }) {
         },
         saveModelExclusion(provider, model, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.MODEL_EXCLUSION, [provider, model]), lockValue(untilMs, reason), (untilMs - now) / 1000);
+        },
+        saveAccountModelExclusion(provider, accountId, model, untilMs, now, reason = '') {
+            writeThrough(
+                buildKey(KINDS.ACCOUNT_MODEL_EXCLUSION, [provider, accountId, model]),
+                lockValue(untilMs, reason),
+                (untilMs - now) / 1000
+            );
         },
         saveVisionBlock(provider, model, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.VISION_BLOCK, [provider, model]), lockValue(untilMs, reason), (untilMs - now) / 1000);

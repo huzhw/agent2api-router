@@ -1073,7 +1073,7 @@ app.get('/api/router/metrics', async () => ({
 }));
 
 /**
- * 锁与冷却总表：把本侧九类锁 + 网关侧受限拉平成一张列表（锁与冷却页展示用）。
+ * 锁与冷却总表：把本侧十类锁 + 网关侧受限拉平成一张列表（锁与冷却页展示用）。
  * 纯只读聚合，不碰任何写状态；原因列按触发规则给「规则推断」，冷却本体不存原因。
  */
 app.get('/api/router/locks', async () => {
@@ -1141,6 +1141,19 @@ app.get('/api/router/locks', async () => {
             model: item.model,
             until: item.until,
             reason: item.reason || 'route_empty / 条目临时排除',
+            inferred: !item.reason,
+            at: item.at ?? 0
+        });
+    }
+    // ⑤ 号 × 模型排除：这个号没这个模型的权限（同号其他模型照常）
+    for (const item of restrictions.accountModels ?? []) {
+        locks.push({
+            type: 'accountModelExclusion',
+            provider: item.provider,
+            accountId: item.accountId,
+            model: item.model,
+            until: item.until,
+            reason: item.reason || '403 号×模型权限受限（同号其他模型照常）',
             inferred: !item.reason,
             at: item.at ?? 0
         });

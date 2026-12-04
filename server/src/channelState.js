@@ -7,8 +7,8 @@
  * - 换号优先去别的渠道，本渠道换号只在在飞清零时做；
  * - 账号冷却（429/额度）与渠道短退避（5xx）分开记。
  *
- * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除 / 图片能力屏蔽 /
- * 上下文上限七类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
+ * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除 / 号×模型排除 /
+ * 图片能力屏蔽 / 上下文上限八类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
  */
 import { DEFAULTS } from './config.js';
 
@@ -19,6 +19,13 @@ export function createChannelState(config, persistence = null) {
     const featureBlocks = new Map();
     /** 模型条目排除：`provider\u0000model` → 截止时刻。只挡这个渠道上的这个模型，不动同渠道其它模型。 */
     const modelExclusions = new Map();
+    /**
+     * 号 × 模型排除：`provider\u0000accountId\u0000model` → 截止时刻。
+     * 用于「这个号没这个模型的权限」（如豆包工作 doubaowork_model_restricted）：
+     * 号本身没坏，只是不给用这个模型 —— 同号其他模型照常、同渠道其他号照常。
+     * 与「渠道 × 模型」排除（modelExclusions）是两回事，别混。
+     */
+    const accountModelExclusions = new Map();
     /**
      * 图片能力屏蔽：`provider\u0000model` → 截止时刻；model 为 '*' 表示整条渠道。
      * 只挡带图请求（失败学习来的：插件上传失败 / 上游明确说不支持图片），
@@ -42,6 +49,8 @@ export function createChannelState(config, persistence = null) {
     const featureMeta = new Map();
     const modelMeta = new Map();
     const visionMeta = new Map();
+    /** 号 × 模型排除的原因（旁注）：`provider\u0000accountId\u0000model` → { reason, at } */
+    const accountModelMeta = new Map();
     /**
      * 429 升级计数：`provider\u0000accountId` → 窗口内的撞车时刻列表。
      * 一个号在窗口内反复 429（上游 TPM/RPM 限流，比如商汤），说明不是偶发抖动而是结构性不够用：
@@ -74,6 +83,11 @@ export function createChannelState(config, persistence = null) {
     /** 模型排除表的键（渠道 + 模型）。 */
     function modelExclusionKey(provider, model) {
         return `${provider}\u0000${model}`;
+    }
+
+    /** 号 × 模型排除表的键（渠道 + 账号 + 模型）。 */
+    function accountModelExclusionKey(provider, accountId, model) {
+        return `${provider}\u0000${accountId}\u0000${model}`;
     }
 
     /** 图片能力屏蔽表的键（渠道 + 模型；model 为 '*' 表示整条渠道）。 */
@@ -282,6 +296,30 @@ export function createChannelState(config, persistence = null) {
     /** 该「渠道 × 模型」条目是否还在排除期。 */
     function isModelExcluded(provider, model, now = Date.now()) {
         return (modelExclusions.get(modelExclusionKey(provider, model)) ?? 0) > now;
+    }
+
+    /**
+     * 排除某个「账号 × 模型」组合。
+     * 用于「这个号没这个模型的权限」：号没坏，只挡它在这个模型上的服务，
+     * 同号其他模型、同渠道其他号照常。
+     */
+    function excludeAccountModel(provider, accountId, model, seconds, reason = '', now = Date.now()) {
+        const key = accountModelExclusionKey(provider, accountId, model);
+        const until = now + Math.max(0, Number(seconds) || 0) * 1000;
+        if (until > (accountModelExclusions.get(key) ?? 0)) {
+            accountModelExclusions.set(key, until);
+            accountModelMeta.set(key, {
+                reason: typeof reason === 'string' ? reason : '',
+                at: now
+            });
+            // 写穿 Redis（fire-and-forget）：重启后这条排除不丢
+            persistence?.saveAccountModelExclusion(provider, accountId, model, until, now, reason);
+        }
+    }
+
+    /** 该「账号 × 模型」组合是否还在排除期。 */
+    function isAccountModelExcluded(provider, accountId, model, now = Date.now()) {
+        return (accountModelExclusions.get(accountModelExclusionKey(provider, accountId, model)) ?? 0) > now;
     }
 
     /**
@@ -514,6 +552,12 @@ export function createChannelState(config, persistence = null) {
                 modelMeta.delete(key);
             }
         }
+        for (const [key, until] of accountModelExclusions) {
+            if (until <= now) {
+                accountModelExclusions.delete(key);
+                accountModelMeta.delete(key);
+            }
+        }
         for (const [key, until] of visionBlocks) {
             if (until <= now) {
                 visionBlocks.delete(key);
@@ -585,6 +629,15 @@ export function createChannelState(config, persistence = null) {
                 models.push({ provider, model, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
             }
         }
+        // 号 × 模型排除（「这个号没这个模型的权限」）：provider + accountId + model 三元组
+        const accountModels = [];
+        for (const [key, until] of accountModelExclusions) {
+            if (until > now) {
+                const [provider, accountId, model] = key.split('\u0000');
+                const meta = accountModelMeta.get(key);
+                accountModels.push({ provider, accountId, model, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 });
+            }
+        }
         const vision = [];
         for (const [key, until] of visionBlocks) {
             if (until > now) {
@@ -607,7 +660,7 @@ export function createChannelState(config, persistence = null) {
                 });
             }
         }
-        return { features, models, vision, contextCaps: contextCapsList };
+        return { features, models, accountModels, vision, contextCaps: contextCapsList };
     }
 
     /**
@@ -730,6 +783,19 @@ export function createChannelState(config, persistence = null) {
                     modelMeta.set(key, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
+            } else if (kind === 'amexcl') {
+                // 号 × 模型排除：parts = [provider, accountId, model]，value = until ms 或 { until, reason }
+                const [provider, accountId, model] = parts;
+                const until = untilOf(value);
+                if (!provider || !accountId || !model || until <= now) {
+                    continue;
+                }
+                const key = accountModelExclusionKey(provider, accountId, model);
+                if (until > (accountModelExclusions.get(key) ?? 0)) {
+                    accountModelExclusions.set(key, until);
+                    accountModelMeta.set(key, { reason: reasonOf(value), at: 0 });
+                    restored += 1;
+                }
             } else if (kind === 'novis') {
                 // 图片能力屏蔽：parts = [provider, model]（model 可能是 '*'），value = until ms 或 { until, reason }
                 const [provider, model] = parts;
@@ -790,6 +856,8 @@ export function createChannelState(config, persistence = null) {
         isFeatureBlocked,
         excludeModel,
         isModelExcluded,
+        excludeAccountModel,
+        isAccountModelExcluded,
         blockVision,
         isVisionBlocked,
         capContext,

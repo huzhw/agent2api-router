@@ -233,6 +233,12 @@ export const DEFAULTS = {
          * 同渠道换号出口地区一样，所以只关条目、不锁号。
          */
         regionBlockSec: ROUTING_DURATION_DEFAULTS.regionBlockSec,
+        /**
+         * 403 「号 × 模型权限受限」时把该「账号 × 模型」组合排除多久（秒）。
+         * 只挡这个号在这个模型上的服务：同号其他模型、同渠道其他号照常；
+         * 本单换渠道重试，不原样回客户端。
+         */
+        accountModelExcludeSec: ROUTING_DURATION_DEFAULTS.accountModelExcludeSec,
         /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */
         retryBudgetRatio: 0.2,
         /** 重试预算的统计窗口（秒） */

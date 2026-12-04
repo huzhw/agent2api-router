@@ -32,7 +32,9 @@ import {
  * - 带图请求只走视觉可用条目（人工三态 > 目录声明；运行时失败始终优先）；
  *   纯文本请求不看视觉，无视觉渠道照常接活；
  * - 上下文上限：人工标注与运行时学习取更小的那个，请求估算超过上限时跳过该条目，小请求照常用；
- * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用。
+ * - 账号过 8 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流）+ 第 9 道门（单号组就绪）才算可用；
+ * - 另有两条收窄用的软门卫：带工具的请求跳过「不支持工具」的号（账号 × 工具），
+ *   所有请求跳过「这个号没这个模型权限」的组合（账号 × 模型，不牵连同号其他模型）。
  *
  * 排序键的实现（打分、尝试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
  */
@@ -400,6 +402,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     // 带工具的请求跳过被判过「不支持工具调用」的号（403 特性限制打上的标记）
                     if (needsTools && channelState.isFeatureBlocked(member.provider, accountId, 'tools', now)) {
                         blockedAccounts.push({ accountId, reason: 'featureBlocked' });
+                        continue;
+                    }
+                    // 这个号在这个模型上被判过「没权限」（如豆包工作 doubaowork_model_restricted）：
+                    // 只跳过该「号 × 模型」组合，同号其他模型照常（不是整号冷却）
+                    if (channelState.isAccountModelExcluded(member.provider, accountId, member.model, now)) {
+                        blockedAccounts.push({ accountId, reason: 'accountModelExcluded' });
                         continue;
                     }
                     if (!registry.isAccountRoutable(account)) {

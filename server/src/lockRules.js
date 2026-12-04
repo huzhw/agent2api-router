@@ -19,7 +19,9 @@ import {
     BUSY_WORDS,
     REGION_CODES,
     REGION_WORDS,
-    CAPABILITY_WORDS
+    CAPABILITY_WORDS,
+    MODEL_RESTRICTED_CODES,
+    MODEL_RESTRICTED_WORDS
 } from './failurePolicy.js';
 import {
     LOBSTERAI_RISK_CODE,
@@ -82,6 +84,7 @@ function buildPenaltyRules(routing) {
     const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
     const routeEmptyRetrySec = num(routing.routeEmptyRetrySec, ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec);
     const regionBlockSec = num(routing.regionBlockSec, ROUTING_DURATION_DEFAULTS.regionBlockSec);
+    const accountModelExcludeSec = num(routing.accountModelExcludeSec, ROUTING_DURATION_DEFAULTS.accountModelExcludeSec);
     const channelBackoffSec = num(routing.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec);
     const slowChannelBackoffSec = num(routing.slowChannelBackoffSec, ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec);
     const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec);
@@ -166,6 +169,18 @@ function buildPenaltyRules(routing) {
             current: `条目排除 ${asDuration(regionBlockSec)}`,
             params: ['regionBlockSec'],
             source: 'failurePolicy.js · regionBlocked'
+        },
+        {
+            key: 'modelRestricted',
+            label: '号 × 模型权限受限',
+            trigger: `403 且错误码 ∈ {${words(MODEL_RESTRICTED_CODES)}}，`
+                + `或文案含「${MODEL_RESTRICTED_WORDS.join(' / ')}」（如豆包工作）`,
+            scope: '账号 × 模型',
+            action: '不锁整号、不退避渠道：只让这个号在这个模型上歇着（同号其他模型、同渠道其他号照常）；'
+                + '本单先在同渠道换号，穷尽后选路自然换其他渠道，不原样回客户端',
+            current: `组合排除 ${asDuration(accountModelExcludeSec)}`,
+            params: ['accountModelExcludeSec'],
+            source: 'failurePolicy.js · modelRestricted'
         },
         {
             key: 'modelExclusion',
@@ -365,6 +380,16 @@ function buildGateRules(routing) {
             current: '有效期内生效',
             params: ['featureBlockSec'],
             source: 'scheduler.js · isFeatureBlocked'
+        },
+        {
+            key: 'accountModelExcluded',
+            label: BLOCK_REASONS.accountModelExcluded,
+            trigger: '该号在这个模型上被判过「没有权限」（见惩罚型锁 · 号 × 模型权限受限）',
+            scope: '账号 × 模型',
+            action: '只跳过这个号在这个模型上的服务，同号其他模型照常用',
+            current: '有效期内生效',
+            params: ['accountModelExcludeSec'],
+            source: 'scheduler.js · isAccountModelExcluded'
         },
         {
             key: 'tierTooLow',
