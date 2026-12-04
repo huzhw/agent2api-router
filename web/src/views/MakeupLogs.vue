@@ -60,15 +60,23 @@ function clampPage() {
 
 /**
  * 明细行状态：短胶囊只写结论，细节（官方原话）放消息列，长文案不再挤爆胶囊。
- * 判成永久失败 / 要求人工重试的号，胶囊直接写「不再重试」—— 光看「失败」会让人
- * 以为它还会自动再试，实际今天已经停手了。
+ * 判成永久失败的号胶囊写「不再重试」；要求人工重试（manualOnly）的 Trae 号由晚场
+ * 轮 19:00–22:00 限次补试（2026-12-04 加），胶囊写「待晚场」/「晚场中」—— 光看
+ * 「不再重试」会让人以为今天彻底没戏，实际晚场还会翻案；其余渠道的 manualOnly
+ * 才是真的当天停手。
  */
 function rowMeta(item) {
     if (item.status === 'done') {
         return { cls: 'ok', label: '已签' };
     }
     if (item.status === 'failed') {
-        if (item.retryPolicy === 'permanent' || item.retryPolicy === 'manualOnly') {
+        if (item.retryPolicy === 'manualOnly') {
+            if (item.provider === 'trae') {
+                return { cls: 'warn', label: '待晚场' };
+            }
+            return { cls: 'danger', label: '不再重试' };
+        }
+        if (item.retryPolicy === 'permanent') {
             return { cls: 'danger', label: '不再重试' };
         }
         return { cls: 'danger', label: '失败' };
@@ -76,10 +84,14 @@ function rowMeta(item) {
     if (item.status === 'running') {
         return { cls: 'info', label: '正在签' };
     }
+    // 晚场排下的 waiting 号（Trae 限次补试中）：琥珀「晚场中」，与普通等待区分
+    if (item.status === 'waiting' && item.round === 'evening') {
+        return { cls: 'warn', label: '晚场中' };
+    }
     return { cls: 'muted', label: '等待' };
 }
 
-/** 轮次 → 人话。后端只发 boot / makeup / manual，不再有 schedule。 */
+/** 轮次 → 人话。后端只发 boot / makeup / evening / manual，不再有 schedule。 */
 function triggerText(trigger) {
     if (trigger === 'boot') {
         return '主轮';
@@ -87,19 +99,25 @@ function triggerText(trigger) {
     if (trigger === 'makeup') {
         return '复检';
     }
+    if (trigger === 'evening') {
+        return '晚场';
+    }
     if (trigger === 'manual') {
         return '手动';
     }
     return trigger || '—';
 }
 
-/** 轮次配色：主轮蓝、复检琥珀、手动灰，扫一眼分得清谁排的。 */
+/** 轮次配色：主轮蓝、复检琥珀、晚场紫、手动灰，扫一眼分得清谁排的。 */
 function triggerCls(trigger) {
     if (trigger === 'boot') {
         return 'info';
     }
     if (trigger === 'makeup') {
         return 'warn';
+    }
+    if (trigger === 'evening') {
+        return 'evening';
     }
     return 'muted';
 }
@@ -358,6 +376,12 @@ watch(keyword, () => {
 .ml-round {
     font-size: 10.5px;
     padding: 0 6px;
+}
+
+/* 晚场轮：紫色，与主轮蓝 / 复检琥珀区分开 */
+.ml-round.evening {
+    background: #f3e8ff;
+    color: #7c3aed;
 }
 
 /* 进度条：三段按占比分配宽度，段与段之间留缝 */

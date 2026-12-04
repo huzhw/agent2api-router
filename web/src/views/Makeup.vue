@@ -199,6 +199,9 @@ const runningRound = computed(() => {
     if (trigger === 'makeup') {
         return '复检';
     }
+    if (trigger === 'evening') {
+        return '晚场';
+    }
     if (trigger === 'manual') {
         return '手动';
     }
@@ -221,6 +224,9 @@ const makeupStartHint = computed(() => {
     }
     return `网关原窗口 ${end} 结束 + 30 分钟`;
 });
+
+/** 晚场轮（后端下发：只补 Trae 的「暂时拒绝」号，时刻与次数都是后端常量） */
+const evening = computed(() => status.value?.evening ?? null);
 
 /**
  * 渠道清单：网关签到中心每渠道的「已签 / 应签」。
@@ -359,7 +365,7 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
-            <!-- 第二行：两轮的时刻 -->
+            <!-- 第二行：三个轮的时刻 -->
             <div class="makeup-row makeup-row-times">
                 <div class="makeup-time">
                     <label>主轮起点</label>
@@ -373,6 +379,15 @@ onBeforeUnmount(() => {
                     <div class="makeup-time-line">
                         <span class="makeup-readonly">{{ makeupStartTime || '等待网关时间' }}</span>
                         <span class="makeup-time-note">{{ makeupStartHint }}</span>
+                    </div>
+                </div>
+                <div class="makeup-time">
+                    <label>晚场（只补 Trae）</label>
+                    <div class="makeup-time-line">
+                        <span class="makeup-readonly">{{ evening ? `${evening.startTime}–${evening.endTime}` : '—' }}</span>
+                        <span class="makeup-time-note">
+                            {{ evening?.finished ? '今天已收工' : '「暂时拒绝」的号限次补试，最多 ' + (evening?.maxAttempts ?? 2) + ' 次' }}
+                        </span>
                     </div>
                 </div>
             </div>
@@ -421,7 +436,7 @@ onBeforeUnmount(() => {
                     <span>启用主轮</span>
                 </label>
                 <span class="makeup-foot-note">
-                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题与「请稍后手动重试」当天不再自动打，逐号明细去「每日签到日志」页看
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「每日签到日志」页看
                 </span>
             </div>
         </section>
@@ -467,6 +482,7 @@ onBeforeUnmount(() => {
                 <span><b>串行</b>一次只签一个号，两轮不会同时跑</span>
                 <span><b>错峰</b>每轮先按渠道分组洗牌，再轮流穿插，避免同渠道连续</span>
                 <span><b>封顶</b>排不下的号留到次日，不在 {{ BOOT_END_TIME }} 之后硬签</span>
+                <span><b>晚场</b>白天被 Trae「暂时拒绝」的号 19:00–22:00 限次补试（最多 {{ evening?.maxAttempts ?? 2 }} 次），22 点后绝不上游</span>
                 <span><b>重启不连打</b>服务重启重排时带上各渠道今天已排的时刻，刚签过的渠道不会被提前再打</span>
             </div>
         </section>

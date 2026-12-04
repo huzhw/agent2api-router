@@ -83,6 +83,12 @@ function goFailure() {
                             <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000) }}（固定值）</td>
                             <td>插件判定连接或服务异常；只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
                         </tr>
+                        <tr class="row-acct">
+                            <td>Trae 签到「暂时拒绝，请稍后手动重试」（每日签到链路，不是模型转发失败）</td>
+                            <td>不锁号 / 不锁渠道</td>
+                            <td class="num">当天主轮与复检不再打；晚场（19:00–22:00）限 2 次补试</td>
+                            <td>风控粘性拒绝：白天连打连拒、晚间放行（网关流水实证跨 0 点资格刷新，不是滚动 24h 窗口）；当晚翻不了案留次日主轮重新分级，账号本身不受影响</td>
+                        </tr>
                         <tr class="row-chan">
                             <td>Tabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）</td>
                             <td>该「渠道 × 模型」条目</td>

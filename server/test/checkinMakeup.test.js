@@ -12,7 +12,11 @@ import {
     classifyCheckinFailure,
     shouldRetryAccount,
     reconcileSignedItems,
-    START_OFFSET_MIN
+    START_OFFSET_MIN,
+    EVENING_PROVIDER,
+    EVENING_START,
+    EVENING_END,
+    EVENING_MAX_ATTEMPTS
 } from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
 import { DEFAULTS } from '../src/config.js';
@@ -486,6 +490,31 @@ test('重试预算：当天次数跨轮累计，用满后自动轮不再打', ()
 
 test('重试预算：今天没有记录的号一律进队', () => {
     assert.equal(shouldRetryAccount(undefined, { trigger: 'boot', maxAttempts: 3 }), true);
+});
+
+// ── 晚场轮（只补 Trae，2026-12-04 加） ───────────────────────
+// 背景：Trae 的「暂时拒绝，请稍后手动重试」是风控粘性拒绝——白天连打连拒、晚上
+// 某次放行（网关库 7 天流水：同号 4.5h~29.4h 都签成过，跨 0 点资格刷新）。
+// 被判 manualOnly 的号原来当天直接弃签；晚场 19:00–22:00 限次补试给它们翻案。
+
+test('晚场常量：渠道与时刻写死，改值必须连测试一起改', () => {
+    assert.equal(EVENING_PROVIDER, 'trae');
+    assert.equal(EVENING_START, '19:00');
+    assert.equal(EVENING_END, '22:00');
+    assert.equal(EVENING_MAX_ATTEMPTS, 2);
+});
+
+test('重试预算：manualOnly 的号只有晚场轮放行，其余自动轮照旧拦住', () => {
+    const prior = { status: 'failed', attempts: 1, retryPolicy: 'manualOnly' };
+    assert.equal(shouldRetryAccount(prior, { trigger: 'evening', maxAttempts: 2 }), true, '晚场就是给这批号翻案的');
+    assert.equal(shouldRetryAccount(prior, { trigger: 'boot', maxAttempts: 2 }), false);
+    assert.equal(shouldRetryAccount(prior, { trigger: 'makeup', maxAttempts: 2 }), false);
+    // 永久失败晚场也翻不了案：账号资格问题再打多少次都是同一个结果
+    const permanent = { status: 'failed', attempts: 1, retryPolicy: 'permanent' };
+    assert.equal(shouldRetryAccount(permanent, { trigger: 'evening', maxAttempts: 2 }), false);
+    // 已签上的号晚场也不打
+    const done = { status: 'done', retryPolicy: '' };
+    assert.equal(shouldRetryAccount(done, { trigger: 'evening', maxAttempts: 2 }), false);
 });
 
 // ── 进度对账（网关真值） ─────────────────────────────────────

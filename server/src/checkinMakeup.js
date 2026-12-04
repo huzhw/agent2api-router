@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from './config.js';
 
 /**
- * 每日签到（Router 全包）：主轮 + 复检轮。
+ * 每日签到（Router 全包）：主轮 + 复检轮 + 晚场轮（只补 Trae）。
  *
  * ── 为什么 Router 自己签 ────────────────────────────────────────
  * 网关主轮对滚动窗口账号（LobsterAI）用 `at = until.max(start)` 排期，同一家的
@@ -29,6 +29,12 @@ import { DATA_DIR } from './config.js';
  *    全天错峰，23:30 封顶；进程晚起也会接上当天的剩余量。
  * 2. **复检轮（makeup）**：每天「网关条目最晚 timeEnd + START_OFFSET_MIN 分钟」，
  *    只捡主轮没签上的号；主轮全签完时它空跑结束。
+ * 3. **晚场轮（evening）**：只管 Trae（渠道写死，2026-12-04 架构师确认）。Trae 的
+ *    「暂时拒绝，请稍后手动重试」是风控粘性拒绝——白天连打连拒、晚上某次放行
+ *    （网关库 7 天流水实证：同号 4.5h~29.4h 都签成过，跨 0 点资格刷新，不是滚动
+ *    24h 窗口）。被判 manualOnly 的号当天不再进主轮 / 复检轮，等于白白弃签；
+ *    晚场轮在 19:00–22:00 给这批号限次补试（默认 2 次、小时级错峰），再失败就
+ *    真停手等次日。
  *
  * 名单为 0 且网关账号总数也为 0 时视为「网关还没加载完账号」，整轮不记账、
  * 下一分钟重试 —— 否则刚开机会被误判成「今天已签完」。
@@ -77,16 +83,19 @@ export function classifyCheckinFailure(message) {
 /**
  * 这个号本轮还要不要进队。
  *
- * 三条停手理由，任一命中就不再打上游：
+ * 四条停手理由，任一命中就不再打上游：
  * 1. 今天已经签上了（done）；
- * 2. 上次回执判为永久失败 / 要求人工重试（retryPolicy 为 permanent / manualOnly）；
- * 3. 自动轮且当天重试次数已用满（attempts 跨轮累计，不随轮清零）。
+ * 2. 上次回执判为永久失败（retryPolicy 为 permanent）；
+ * 3. 自动轮且当天重试次数已用满（attempts 跨轮累计，不随轮清零）；
+ * 4. 上次回执判为 manualOnly —— 但晚场轮（trigger === 'evening'）例外：
+ *    晚场就是专门给 manualOnly 的号翻案的风控错峰补试（只补 Trae，见模块头），
+ *    其他轮一律跳过。
  *
  * 手动轮是人工意图：只跳过已签上的号，其余都再试一次 —— 用户点按钮就是想让它们再跑一遍。
  *
  * @param {object|undefined} prior 该账号今天已有的记录（可能来自别的轮次）
  * @param {object} options
- * @param {string} options.trigger boot / makeup / manual
+ * @param {string} options.trigger boot / makeup / evening / manual
  * @param {number} options.maxAttempts 每个号当天最多重试几次（不含第一次）
  * @returns {boolean}
  */
@@ -100,8 +109,12 @@ export function shouldRetryAccount(prior, { trigger, maxAttempts } = {}) {
     if (trigger === 'manual') {
         return true;
     }
-    if (prior.retryPolicy === 'permanent' || prior.retryPolicy === 'manualOnly') {
+    if (prior.retryPolicy === 'permanent') {
         return false;
+    }
+    if (prior.retryPolicy === 'manualOnly') {
+        // 晚场轮专给这批号翻案；其余轮不打（上游明确要求人工，自动重试只会白烧耐心）
+        return trigger === 'evening';
     }
     const used = Number(prior.attempts ?? 0);
     const limit = Number(maxAttempts ?? 0);
@@ -124,6 +137,18 @@ const MAX_ITEMS = 500;
  * 网关主轮给各号留了随机窗口，收尾后 30 分钟开补，别跟主轮抢尾巴。
  */
 export const START_OFFSET_MIN = 30;
+
+/**
+ * 晚场轮常量（只补 Trae，渠道写死不配置）：
+ * - 19:00 起跑、22:00 截止（北京时间），22 点后绝不上游；
+ * - 只捡当天被判 manualOnly 的 Trae 号（风控粘性拒绝，见模块头），每号最多补试
+ *   EVENING_MAX_ATTEMPTS 次（晚场自己的计数，不占主轮的 maxAttempts 预算）；
+ * - 时刻与次数都是常量：改这里要连着 server/test/checkinMakeup.test.js 一起改。
+ */
+export const EVENING_PROVIDER = 'trae';
+export const EVENING_START = '19:00';
+export const EVENING_END = '22:00';
+export const EVENING_MAX_ATTEMPTS = 2;
 
 /**
  * 网关窗口读数的缓存时长：status() 由签到页与总览页各自轮询，
@@ -689,8 +714,9 @@ export function createCheckinMakeup({ config, client, logLine }) {
     }
 
     /**
-     * 下一次自动执行时刻（毫秒）：主轮 / 复检轮里最近的那个。
-     * 主轮从 boot.startTime 起全天跑，23:30 封顶；复检轮仍按网关 timeEnd + 30 分钟。
+     * 下一次自动执行时刻（毫秒）：主轮 / 复检轮 / 晚场轮里最近的那个。
+     * 主轮从 boot.startTime 起全天跑，23:30 封顶；复检轮仍按网关 timeEnd + 30 分钟；
+     * 晚场轮 19:00–22:00 只补 Trae（常量，不配置）。
      */
     function nextRunAtMs(nowMs = Date.now()) {
         const clock = beijingClock(nowMs);
@@ -720,6 +746,22 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 candidates.push(makeupToday + dayMs);
             } else if (nowMs < makeupToday) {
                 candidates.push(makeupToday);
+            } else {
+                candidates.push(nowMs);
+            }
+        }
+
+        // 晚场轮：19:00 起跑；22:00 后今天不再跑（到点整轮收尾，没有跨天排队）
+        const eveningStart = beijingTimeMs(clock.date, EVENING_START);
+        const eveningEnd = beijingTimeMs(clock.date, EVENING_END);
+        if (eveningStart !== null && eveningEnd !== null) {
+            if (roundFinished('evening')) {
+                candidates.push(eveningStart + dayMs);
+            } else if (nowMs < eveningStart) {
+                candidates.push(eveningStart);
+            } else if (nowMs >= eveningEnd) {
+                // 过了 22:00：晚场今天不再开新轮（白天错过就等明天主轮）
+                candidates.push(eveningStart + dayMs);
             } else {
                 candidates.push(nowMs);
             }
@@ -757,6 +799,15 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 finished: roundFinished('makeup'),
                 started: roundStarted('makeup')
             },
+            /** 晚场轮：只补 Trae 的 manualOnly 号，时刻与次数都是常量 */
+            evening: {
+                provider: EVENING_PROVIDER,
+                startTime: EVENING_START,
+                endTime: EVENING_END,
+                maxAttempts: EVENING_MAX_ATTEMPTS,
+                finished: roundFinished('evening'),
+                started: roundStarted('evening')
+            },
             nextRunAt: nextRunAtMs(),
             lastError: state.lastError,
             today: {
@@ -766,10 +817,11 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 finishedAt: state.finishedAt,
                 stopped: state.stopped,
                 counts: summarize(),
-                /** 分轮计数：主轮 / 复检轮各一份，页面分开显示 */
+                /** 分轮计数：主轮 / 复检轮 / 晚场轮各一份，页面分开显示 */
                 roundCounts: {
                     boot: summarize('boot'),
                     makeup: summarize('makeup'),
+                    evening: summarize('evening'),
                     manual: summarize('manual')
                 },
                 items: state.items.map(item => ({
@@ -933,7 +985,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
         // 手动轮 / 重启续跑也要现读渠道最早可签时刻，不能只依赖 tick 的那一次刷新
         await refreshMainRound(true);
-        const { accounts, total, signedIds } = await fetchUnsignedAccounts();
+        // accounts 用 let：晚场轮要在取到名单后收窄成「Trae 的 manualOnly 号」
+        let { accounts, total, signedIds } = await fetchUnsignedAccounts();
         gatewayAccountTotal = total;
         // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
         // 不这么判的话，08:00 刚起来会被当成「今天都已签到」直接把这一轮标成跑完。
@@ -958,7 +1011,15 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 previous.set(item.id, item);
             }
         }
-        // 已签上的号不再进队列；永久失败 / 要求人工重试 / 当天次数用满的也不再自动打
+        // 已签上的号不再进队列；永久失败 / 要求人工重试 / 当天次数用满的也不再自动打。
+        // 晚场轮例外：名单先收窄成「Trae 里被判 manualOnly 的号」（渠道写死，见模块头），
+        // shouldRetryAccount 对 evening / manualOnly 放行，其他渠道与原因照旧拦住。
+        if (trigger === 'evening') {
+            accounts = accounts.filter(account =>
+                account.provider === EVENING_PROVIDER
+                && previous.get(account.id)?.retryPolicy === 'manualOnly'
+            );
+        }
         const remaining = accounts.filter(account => shouldRetryAccount(previous.get(account.id), {
             trigger,
             maxAttempts: current.maxAttempts
@@ -1017,7 +1078,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
         }
         persist();
 
-        const label = trigger === 'boot' ? '签到主轮' : '复检';
+        const label = trigger === 'boot' ? '签到主轮' : (trigger === 'evening' ? '晚场' : '复检');
         if (plan.length === 0) {
             // 「名单空」和「被上限剪光」是两回事：剪光时（cappedCount > 0）这一轮不能标完成 ——
             // 否则当天剩下的号就此没人补。服务 23:30 之后才起来（宕机一下午）就是这种情况。
@@ -1079,17 +1140,22 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 const verdict = classifyCheckinFailure(outcome.message);
                 item.retryPolicy = verdict.policy;
                 const retries = Number(item.attempts ?? 0);
-                if (verdict.policy === 'permanent' || verdict.policy === 'manualOnly' || verdict.policy === 'verify') {
+                // 晚场轮用自己的预算（EVENING_MAX_ATTEMPTS，小时级错峰已由同渠道间隔保证）；
+                // 晚场里再遇 manualOnly（上游仍拒绝）不再标 manualOnly 死锁 —— 晚场翻不了案
+                // 就真停手，标回 failed 等次日主轮，retryPolicy 留空让明天重新分级。
+                const isEvening = trigger === 'evening';
+                const attemptLimit = isEvening ? EVENING_MAX_ATTEMPTS : current.maxAttempts;
+                if (verdict.policy === 'permanent' || (!isEvening && verdict.policy === 'manualOnly') || verdict.policy === 'verify') {
                     // verify：多半已经签上了、只是核对不到，按已签收尾，别重打
                     item.status = verdict.policy === 'verify' ? 'done' : 'failed';
                     item.message = verdict.label ? `${outcome.message}（${verdict.label}）` : outcome.message;
                     logLine('makeup', `${label}${verdict.policy === 'verify' ? '按已签收尾' : '停止重试'}：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
-                } else if (retries < current.maxAttempts) {
+                } else if (retries < attemptLimit) {
                     item.attempts = retries + 1;
                     item.status = 'waiting';
                     item.message = outcome.message;
                     item.at = nextRetryAt(item.provider, Date.now());
-                    // 重试时刻超过截止点就不再排队了
+                    // 重试时刻超过截止点就不再排队了（晚场的截止就是 22:00）
                     if (deadlineMs !== null && Number(item.at) >= deadlineMs) {
                         item.status = 'waiting';
                         logLine('makeup', `${label}失败（重试点超过截止，留给网关主轮）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
@@ -1099,8 +1165,12 @@ export function createCheckinMakeup({ config, client, logLine }) {
                     }
                 } else {
                     item.status = 'failed';
+                    // 晚场用尽预算：分级清空，明天主轮按新回执重新分级，不被今天的 manualOnly 拦住
+                    if (isEvening) {
+                        item.retryPolicy = '';
+                    }
                     item.message = outcome.message;
-                    logLine('makeup', `${label}失败（已到当天重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                    logLine('makeup', `${label}失败（已到${isEvening ? '晚场' : '当天'}重试上限）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                 }
             }
             persist();
@@ -1142,8 +1212,9 @@ export function createCheckinMakeup({ config, client, logLine }) {
     }
 
     /**
-     * 每分钟检查一次：签到主轮与复检轮各自判到点。
-     * 两轮的开始时刻都跟随网关主轮窗口现算；网关窗口一次都没读到过就不自动跑（手动不受影响）。
+     * 每分钟检查一次：签到主轮、复检轮与晚场轮各自判到点。
+     * 主轮与复检轮的开始时刻都跟随网关主轮窗口现算；网关窗口一次都没读到过就不自动跑（手动不受影响）。
+     * 晚场轮时刻写死（EVENING_START / EVENING_END），只补 Trae。
      */
     async function tick() {
         const current = settings();
@@ -1160,6 +1231,18 @@ export function createCheckinMakeup({ config, client, logLine }) {
             const dayLimit = beijingTimeMs(clock.date, '23:30');
             if (windowStart !== null && now >= windowStart && (dayLimit === null || now < dayLimit)) {
                 kick('boot', { automatic: true });
+                return;
+            }
+        }
+
+        // ── 晚场轮：19:00–22:00 只补 Trae 的 manualOnly 号 ──
+        // 排在复检轮之前：到点就跑，晚场有自己独立的截止（22:00），过了不再开新轮
+        const eveningStart = beijingTimeMs(clock.date, EVENING_START);
+        const eveningEnd = beijingTimeMs(clock.date, EVENING_END);
+        if (eveningStart !== null && eveningEnd !== null && !roundFinished('evening')) {
+            if (now >= eveningStart && now < eveningEnd) {
+                // 截止 22:00 传给 run：重试时刻越过它就收尾，不在 22 点后打上游
+                kick('evening', { automatic: true, deadlineMs: eveningEnd });
                 return;
             }
         }
