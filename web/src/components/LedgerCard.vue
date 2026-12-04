@@ -174,7 +174,7 @@ const ledgerNote = computed(() => {
 </template>
 
 <style scoped>
-/* 压缩版小账卡：三行结构（今日 / 累计 / 模型分布），总高约 140px，跟健康度、今日领取并排 */
+/* 压缩版小账卡：三行结构（今日 / 累计 / 模型分布），总高约 140px，跟健康度、今日签到并排 */
 .ledger-card {
     min-width: 0;
     overflow: hidden;

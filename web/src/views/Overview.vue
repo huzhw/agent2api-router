@@ -12,7 +12,7 @@ import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
- * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日领取 / 消耗小账，
+ * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日签到 / 消耗小账，
  * 第二排四卡 = Top 提供商 / Top 账号 / 模型用量（各前 4 名）+ 缓存命中率（四窗），渠道卡铺满剩余高度。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
@@ -516,7 +516,7 @@ function fmtClaimNumber(value) {
     return Number.isInteger(number) ? String(number) : number.toFixed(1);
 }
 
-/** 今日领取 chip：只列回执里带额度的渠道（最多 4 个），其余靠悬浮看明细 */
+/** 今日签到 chip：只列回执里带额度的渠道（最多 4 个），其余靠悬浮看明细 */
 const claimChips = computed(() => {
     const list = checkin.value?.providers ?? [];
     return list
@@ -534,7 +534,7 @@ const claimChips = computed(() => {
         });
 });
 
-/** 今日领取整卡悬停：逐渠道明细 + 口径说明（额度不跨渠道相加） */
+/** 今日签到整卡悬停：逐渠道明细 + 口径说明（额度不跨渠道相加） */
 const claimTip = computed(() => {
     const data = checkin.value;
     if (!data) {
@@ -547,8 +547,14 @@ const claimTip = computed(() => {
             : '回执未带额度，只计号数';
         return `${label}：成功 ${item.ok} / ${item.accounts} 号（${amounts}）`;
     });
+    // 主数字带分母（应签）时补一句口径：分母与分子来源不同，不做数值钳制
+    const eligible = checkinCenter.value ? Number(checkinCenter.value.todayEligible) || 0 : null;
+    const heroNote = eligible !== null && eligible > 0
+        ? `\n主数字「${data.today.ok} / ${eligible}」：分母是网关签到中心实时判定的今日应签号数（与渠道卡「已签 x / y」同源），分子按签到记录去重，两处口径不同、极端情况可能对不齐。`
+        : '';
     return `今日有记录 ${data.today.accounts} 号，成功 ${data.today.ok} 号（${checkinSplit.value.text}；同号重试只按最后一条计）。\n`
         + (lines.length ? lines.join('\n') : '今天还没有签到记录。')
+        + heroNote
         + '\n额度取自签到回执原文，各渠道单位不同（积分 / 魔粒 / 额度），不相加、不换算。';
 });
 
@@ -615,6 +621,23 @@ const checkinSplit = computed(() => {
             + `\n网关自动 ${gatewayAuto} 号是网关自己定时签的（source = schedule / makeup），`
             + '只可能发生在 Router 停用它之前。'
     };
+});
+
+/**
+ * 主数字：已签 N；网关签到中心读到应签数时带分母「N/M」，没读到（或为 0）只写 N。
+ * 分母 = todayEligible（网关实时判定的今日应签号数），分子按签到记录去重 —— 口径不同源，不钳制。
+ */
+const heroSigned = computed(() => {
+    if (!checkin.value) {
+        return '—';
+    }
+    const ok = Number(checkin.value.today.ok) || 0;
+    const eligible = checkinCenter.value ? Number(checkinCenter.value.todayEligible) || 0 : null;
+    if (eligible === null || eligible <= 0) {
+        // 签到中心没读到 / 还没加载出应签数：退回只写已签数，不显示「N/—」
+        return String(ok);
+    }
+    return `${ok}/${eligible}`;
 });
 
 /** 能力位未声明的模型：网关遇到带工具的请求会直接跳过它们 */
@@ -946,7 +969,7 @@ const changeTitle = computed(() => state.value.recentChanges
     <div class="account-page overview-fit">
         <section class="acct-panel">
             <div class="acct-toolbar">
-                <span class="acct-toolbar-note">账号健康度、今日领取与消耗、渠道分布</span>
+                <span class="acct-toolbar-note">账号健康度、今日签到与消耗、渠道分布</span>
                 <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                 <div class="acct-toolbar-actions">
                     <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
@@ -1062,11 +1085,11 @@ const changeTitle = computed(() => state.value.recentChanges
 
                     <div class="today-card" :title="claimTip">
                         <div class="today-head">
-                            <span class="today-name">今日领取</span>
+                            <span class="today-name">今日签到</span>
                             <span class="today-sub" :title="checkinSchedule.tip">{{ checkinSchedule.text }}</span>
                         </div>
                         <div class="today-hero">
-                            <b v-if="checkin">{{ checkin.today.ok }}<i>号已签</i></b>
+                            <b v-if="checkin">{{ heroSigned }}<i>号已签</i></b>
                             <b v-else class="is-na">—</b>
                             <em v-if="checkin" :title="checkinSplit.tip">{{ checkinSplit.text }}</em>
                             <em v-else>网关库没读到</em>

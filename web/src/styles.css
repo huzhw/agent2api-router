@@ -1991,7 +1991,7 @@ tr:last-child td {
     overflow: hidden;
 }
 
-/* 顶部三卡：健康度（约 53%，含细分数字 + 实时使用）/ 今日领取（28.5%）/ 消耗小账（约 18.5%，= 原宽度的 65%） */
+/* 顶部三卡：健康度（约 53%，含细分数字 + 实时使用）/ 今日签到（28.5%）/ 消耗小账（约 18.5%，= 原宽度的 65%） */
 .overview-fit .hero-grid {
     grid-template-columns: minmax(0, 53fr) minmax(0, 28.5fr) minmax(0, 18.5fr);
     flex-shrink: 0;
@@ -2004,7 +2004,7 @@ tr:last-child td {
     box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 30px -22px rgba(16, 24, 40, 0.45);
 }
 
-/* 第一排标题一档、主数字一档：健康度 / 今日领取 */
+/* 第一排标题一档、主数字一档：健康度 / 今日签到 */
 .overview-fit .hero-title,
 .overview-fit .today-name {
     font-size: 14px;
@@ -2200,7 +2200,7 @@ button.version-chip {
     font-variant-numeric: tabular-nums;
 }
 
-/* ── 今日领取卡 ────────────────────────────────────────── */
+/* ── 今日签到卡 ────────────────────────────────────────── */
 .today-card {
     min-width: 0;
     overflow: hidden;

@@ -68,7 +68,7 @@ const NAV_GROUPS = [
     {
         title: '模型总览',
         items: [
-            { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日领取与消耗 · 关键数字 · 最近变化' },
+            { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日签到与消耗 · 关键数字 · 最近变化' },
             { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
             { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
             { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 排行榜补录 · 规格档位 · 权重来源 · AIHOT模型排行榜 · 模型网关通道' },
@@ -209,7 +209,7 @@ const VIEWS = {
 };
 
 const VIEW_META = {
-    overview: { title: '总览', subtitle: '健康度 · 今日领取与消耗 · 渠道卡片 · 最近变化' },
+    overview: { title: '总览', subtitle: '健康度 · 今日签到与消耗 · 渠道卡片 · 最近变化' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
     vision: { title: '能力补录', subtitle: '视觉 / 上下文 / 工具：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
