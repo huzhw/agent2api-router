@@ -55,6 +55,11 @@ export function usageWindowView(row) {
         const text = limit === null ? `剩 ${fmtNumber(remaining)}` : `剩 ${fmtNumber(remaining)} / ${fmtNumber(limit)}`;
         return [text, unit].filter(Boolean).join(' ');
     }
+    // 裸「已用 / 总量」串（minimax-code 的 Credits）：上游第一位是已用量，不能原样当余额；
+    // 只按结构化剩余量写剩余，不带总量。
+    if (remaining !== null && /^[-+\d.eE]+\s*\/\s*[-+\d.eE]+$/.test(supplied)) {
+        return [`剩 ${fmtNumber(remaining)}`, unit].filter(Boolean).join(' ');
+    }
     if (ratio !== null && (!supplied || /^剩余 [-+\d.]+%$/.test(supplied))) {
         return `剩余 ${Math.round(Math.max(0, Math.min(100, ratio)))}%`;
     }
