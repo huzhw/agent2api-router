@@ -255,6 +255,9 @@ test('轮换：写值、保留其它规则、跳过自动禁用号、同一天�
         const officeace = status.providers.find(item => item.provider === 'officeace');
         assert.equal(officeace.accountCount, 3);
         assert.equal(officeace.willSkip, 3);
+        // 逐号结果带当前余额（页面余额列用）
+        const itemA1 = status.today.items.find(item => item.accountId === 'a1');
+        assert.deepEqual(itemA1.balance, { remaining: 5, unlimited: false, unit: '积分' });
 
         // 同一天再跑：值没变，不该重复写
         writes.length = 0;
@@ -262,6 +265,46 @@ test('轮换：写值、保留其它规则、跳过自动禁用号、同一天�
         assert.equal(reserve.startRotate({ trigger: 'test', force: true }).started, true);
         await waitIdle(reserve);
         assert.deepEqual(writes, []);
+    } finally {
+        fs.rmSync(stateFile, { force: true });
+    }
+});
+
+test('页面快照：渠道按 providerOrder 顺位排，逐号结果按账号网关顺序重排', () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-order-${process.pid}.json`);
+    // 预置一份乱序的当天结果：快照只重排展示顺序，不改进度文件
+    fs.writeFileSync(stateFile, JSON.stringify({
+        date: '2026-12-04',
+        finishedAt: 1,
+        trigger: 'test',
+        items: [
+            { accountId: 'x3', provider: 'gamma', name: 'G1', threshold: 1, status: 'done' },
+            { accountId: 'x4', provider: 'beta', name: 'B2', threshold: 1, status: 'done' },
+            { accountId: 'x1', provider: 'alpha', name: 'A1', threshold: 1, status: 'done' },
+            { accountId: 'x2', provider: 'beta', name: 'B1', threshold: 1, status: 'done' }
+        ],
+        values: {}
+    }));
+    const accounts = [
+        { id: 'x1', provider: 'alpha', providerLabel: 'Alpha', balance: { remaining: 10, unlimited: false, unit: '积分' } },
+        { id: 'x2', provider: 'beta', providerLabel: 'Beta', balance: { remaining: 20, unlimited: false, unit: '积分' } },
+        { id: 'x3', provider: 'gamma', providerLabel: 'Gamma', balance: { remaining: 30, unlimited: false, unit: '积分' } },
+        { id: 'x4', provider: 'beta', providerLabel: 'Beta', balance: { remaining: 40, unlimited: false, unit: '积分' } }
+    ];
+    const reserve = createGatewayReserve({
+        config: { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: { delta: { min: 1, max: 2 } } } } },
+        client: { async accounts() { return { accounts: [] }; }, async updateAccountLimiterGroups() { throw new Error('不该写'); } },
+        accounts: () => accounts,
+        providerOrder: () => ['beta', 'alpha'],
+        logLine: () => {},
+        stateFile
+    });
+    try {
+        const status = reserve.status();
+        assert.deepEqual(status.providers.map(item => item.provider), ['beta', 'alpha', 'delta', 'gamma']);
+        assert.deepEqual(status.providers.map(item => item.rank), [1, 2, null, null]);
+        // beta 组内按网关顺序 x2 → x4；渠道按顺位 beta → alpha → gamma
+        assert.deepEqual(status.today.items.map(item => item.accountId), ['x2', 'x4', 'x1', 'x3']);
     } finally {
         fs.rmSync(stateFile, { force: true });
     }

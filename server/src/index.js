@@ -133,6 +133,8 @@ const gatewayReserve = createGatewayReserve({
         }
     },
     accounts: () => registry.state.accounts,
+    // 渠道顺位跟「账号与余额」页同一份：累计调用降序，未读到调用数的按网关序垫底
+    providerOrder: () => (registry.state.channels ?? []).map(channel => channel.id),
     logLine
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分

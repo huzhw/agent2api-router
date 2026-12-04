@@ -333,10 +333,11 @@ function emptyState() {
  * @param {object} options.config 运行时配置（读 routing.gatewayReserve）
  * @param {object} options.client 网关客户端（accounts / updateAccountLimiterGroups）
  * @param {Function} options.accounts 返回当前账号清单（registry 的内存快照，页面预览用）
+ * @param {Function} [options.providerOrder] 返回渠道 id 顺序（registry 的 channels 顺位，与账号页同一份）
  * @param {Function} options.logLine 日志
  * @param {string} [options.stateFile] 进度文件路径（测试注入）
  */
-export function createGatewayReserve({ config, client, accounts, logLine, stateFile = STATE_FILE }) {
+export function createGatewayReserve({ config, client, accounts, providerOrder, logLine, stateFile = STATE_FILE }) {
     let running = false;
     let state = loadState();
 
@@ -558,6 +559,7 @@ export function createGatewayReserve({ config, client, accounts, logLine, stateF
         const plan = planForToday(clock);
         const list = typeof accounts === 'function' ? (accounts() ?? []) : [];
         const byProvider = new Map();
+        const balanceById = new Map();
         for (const account of list) {
             const provider = String(account?.provider ?? '');
             if (!account?.id || !provider) {
@@ -567,10 +569,38 @@ export function createGatewayReserve({ config, client, accounts, logLine, stateF
                 byProvider.set(provider, []);
             }
             byProvider.get(provider).push(account);
+            balanceById.set(String(account.id), account.balance ?? null);
         }
+        // 渠道顺序跟「账号与余额」页同一份（registry.state.channels 顺位）；
+        // 没进顺位表的（只配了区间、没账号的渠道）按 id 排到最后。
+        const order = typeof providerOrder === 'function' ? (providerOrder() ?? []) : [];
+        const orderIndex = new Map();
+        for (let index = 0; index < order.length; index += 1) {
+            const id = String(order[index] ?? '');
+            if (!id || orderIndex.has(id)) {
+                continue;
+            }
+            orderIndex.set(id, index);
+        }
+        // 账号在组内的次序：list 是 registry 的网关顺序，与账号页行序一致
+        const accountIndex = new Map();
+        for (const providerAccounts of byProvider.values()) {
+            for (let index = 0; index < providerAccounts.length; index += 1) {
+                accountIndex.set(String(providerAccounts[index].id), index);
+            }
+        }
+        const indexOf = provider => (orderIndex.has(provider) ? orderIndex.get(provider) : Number.MAX_SAFE_INTEGER);
         const providers = [];
         const names = new Set([...Object.keys(conf.providers), ...byProvider.keys()]);
-        for (const provider of [...names].sort()) {
+        const orderedNames = [...names].sort((left, right) => {
+            const leftIndex = indexOf(left);
+            const rightIndex = indexOf(right);
+            if (leftIndex !== rightIndex) {
+                return leftIndex - rightIndex;
+            }
+            return left.localeCompare(right);
+        });
+        for (const provider of orderedNames) {
             const providerAccounts = byProvider.get(provider) ?? [];
             const rule = conf.providers[provider] ?? null;
             const values = plan.get(provider) ?? null;
@@ -596,6 +626,7 @@ export function createGatewayReserve({ config, client, accounts, logLine, stateF
             providers.push({
                 provider,
                 label: providerAccounts[0]?.providerLabel ?? provider,
+                rank: orderIndex.has(provider) ? orderIndex.get(provider) + 1 : null,
                 accountCount: providerAccounts.length,
                 units: [...units],
                 balanceMin: balances.length > 0 ? Math.min(...balances) : null,
@@ -613,7 +644,40 @@ export function createGatewayReserve({ config, client, accounts, logLine, stateF
                 finishedAt: state.finishedAt,
                 trigger: state.trigger,
                 doneToday: state.date === clock.date && state.finishedAt > 0,
+                // 逐号结果补当前余额，并按「渠道顺位 → 账号网关顺序」重排，与账号页行序一致
                 items: state.items
+                    .map(item => {
+                        const balance = balanceById.get(String(item.accountId));
+                        if (!balance) {
+                            return { ...item, balance: null };
+                        }
+                        return {
+                            ...item,
+                            balance: {
+                                remaining: balance.remaining === null || balance.remaining === undefined
+                                    ? null
+                                    : Number(balance.remaining),
+                                unlimited: balance.unlimited === true,
+                                unit: typeof balance.unit === 'string' ? balance.unit : ''
+                            }
+                        };
+                    })
+                    .sort((left, right) => {
+                        const leftProvider = indexOf(String(left.provider ?? ''));
+                        const rightProvider = indexOf(String(right.provider ?? ''));
+                        if (leftProvider !== rightProvider) {
+                            return leftProvider - rightProvider;
+                        }
+                        const leftAccount = String(left.accountId ?? '');
+                        const rightAccount = String(right.accountId ?? '');
+                        const leftIndex = accountIndex.has(leftAccount)
+                            ? accountIndex.get(leftAccount)
+                            : Number.MAX_SAFE_INTEGER;
+                        const rightIndex = accountIndex.has(rightAccount)
+                            ? accountIndex.get(rightAccount)
+                            : Number.MAX_SAFE_INTEGER;
+                        return leftIndex - rightIndex;
+                    })
             },
             providers
         };

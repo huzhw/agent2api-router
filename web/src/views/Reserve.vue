@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { providerTint } from '../providerTint.js';
 import { fetchReserveStatus, runReserveRotate, saveReserveConfig } from '../api.js';
-import { fmtClock } from '../format.js';
+import { fmtClock, fmtAmount } from '../format.js';
 
 /**
  * 保留积分页：按渠道配「余额低于多少就跳过」，每天自动轮换成一个新值写回网关。
@@ -32,6 +34,8 @@ const form = ref({ enabled: false, dailyAt: '04:10' });
 const providerEdits = ref({});
 /** 上次装载的快照（脏检查用） */
 const snapshot = ref('');
+/** 折叠状态：按 provider 记，独立于接口快照，10 秒轮询不会把用户折叠的卡弹开 */
+const collapsed = ref(new Set());
 let timer = null;
 
 /** 表单快照：脏检查只比「实际会被保存的形状」（空行 = 不配，不参与比较）。 */
@@ -127,11 +131,83 @@ const todayChips = computed(() => {
     ];
 });
 
-/** 逐号结果（新的在前，最多 200 条够看）。 */
-const resultRows = computed(() => {
+/** 每个渠道的结果小计：写入 / 已一致 / 跳过 / 失败。 */
+function countResults(items) {
+    const counts = { done: 0, unchanged: 0, skipped: 0, failed: 0 };
+    for (const item of items) {
+        if (item.status in counts) {
+            counts[item.status] += 1;
+        }
+    }
+    return counts;
+}
+
+/**
+ * 渠道卡：一卡一个渠道，把「区间配置」和「今天逐号结果」并在同一张卡里。
+ * 结果按 provider 归组；结果里有、渠道表里没有的（跑完后账号被移除）也补一张卡，不静默丢。
+ */
+const channelCards = computed(() => {
     const items = status.value?.today?.items ?? [];
-    return [...items].slice(-200).reverse();
+    const byProvider = new Map();
+    for (const item of items) {
+        const provider = String(item.provider ?? '');
+        if (!byProvider.has(provider)) {
+            byProvider.set(provider, []);
+        }
+        byProvider.get(provider).push(item);
+    }
+    const cards = (status.value?.providers ?? []).map(row => {
+        const list = byProvider.get(row.provider) ?? [];
+        return { ...row, items: list, counts: countResults(list) };
+    });
+    const known = new Set(cards.map(card => card.provider));
+    for (const [provider, list] of byProvider) {
+        if (known.has(provider)) {
+            continue;
+        }
+        cards.push({
+            provider,
+            label: provider,
+            rank: null,
+            accountCount: 0,
+            units: [],
+            balanceMin: null,
+            balanceMax: null,
+            rule: null,
+            thresholds: null,
+            willSkip: 0,
+            items: list,
+            counts: countResults(list)
+        });
+    }
+    return cards;
 });
+
+/** 点卡头折叠 / 展开一个渠道。 */
+function toggleChannel(provider) {
+    const next = new Set(collapsed.value);
+    if (next.has(provider)) {
+        next.delete(provider);
+    } else {
+        next.add(provider);
+    }
+    collapsed.value = next;
+}
+
+/** 所有渠道都折叠了吗？决定工具栏按钮是「折叠全部」还是「展开全部」。 */
+const allCollapsed = computed(() => {
+    const rows = channelCards.value;
+    return rows.length > 0 && rows.every(row => collapsed.value.has(row.provider));
+});
+
+/** 一键折叠 / 展开全部渠道。 */
+function toggleAll() {
+    if (allCollapsed.value) {
+        collapsed.value = new Set();
+        return;
+    }
+    collapsed.value = new Set(channelCards.value.map(row => row.provider));
+}
 
 const STATUS_TEXT = {
     done: '已写入',
@@ -168,6 +244,33 @@ function thresholdText(row) {
         return String(values[0]);
     }
     return `${values[0]} ~ ${values[values.length - 1]}（${values.length} 档）`;
+}
+
+/** 说明列：优先失败原因，其次原阈值；两者都没有就是空串。 */
+function noteText(item) {
+    if (item.message) {
+        return item.message;
+    }
+    if (item.previous !== undefined && item.previous !== null) {
+        return `原阈值 ${item.previous}`;
+    }
+    return '';
+}
+
+/** 逐号余额：不限 / 读数 + 单位 / 没读数；与「预计跳过」用同一份余额快照。 */
+function balanceText(item) {
+    const balance = item.balance;
+    if (!balance) {
+        return '—';
+    }
+    if (balance.unlimited === true) {
+        return '不限';
+    }
+    const remaining = Number(balance.remaining);
+    if (balance.remaining === null || balance.remaining === undefined || !Number.isFinite(remaining)) {
+        return '—';
+    }
+    return `${fmtAmount(remaining)}${balance.unit ? ` ${balance.unit}` : ''}`;
 }
 
 /** 保存：把表单拼回 gatewayReserve，整块交给后端（版本锁 + 归一化）。 */
@@ -264,6 +367,7 @@ onBeforeUnmount(() => {
             </span>
             <div class="acct-toolbar-actions">
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
+                <button class="btn small" @click="toggleAll">{{ allCollapsed ? '展开全部' : '折叠全部' }}</button>
                 <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 <button class="btn small" :disabled="rotating" @click="rotate(false)">
                     {{ rotating ? '轮换中…' : '立即轮换' }}
@@ -305,108 +409,103 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
-        <!-- 渠道表：区间可编辑，右侧是今天会写成什么 -->
-        <section class="reserve-card">
-            <div class="reserve-table-head">
-                <div>
-                    <div class="reserve-table-title">按渠道配置</div>
-                    <div class="reserve-table-sub">
-                        单位跟该渠道余额读数一致；百分比渠道填 2~5，积分渠道按量级填。留空 = 这个渠道不配。
-                    </div>
-                </div>
+        <!-- 渠道卡：一卡一个渠道，卡头是汇总，卡内上半配区间、下半是今天逐号的执行结果 -->
+        <div class="reserve-groups">
+            <div class="reserve-groups-note">
+                单位跟各渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级）；留空 = 这个渠道不配。
+                只改「余额低于阈值跳过」这一条，Token 规则与其它条件组原样保留。
             </div>
-            <table class="reserve-table">
-                <thead>
-                    <tr>
-                        <th>渠道</th>
-                        <th class="ta-center">账号</th>
-                        <th class="ta-center">当前余额</th>
-                        <th class="ta-center">最小值</th>
-                        <th class="ta-center">最大值</th>
-                        <th class="ta-center">今天阈值</th>
-                        <th class="ta-center">预计跳过</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="row in (status?.providers ?? [])" :key="row.provider">
-                        <td>
-                            <div class="reserve-provider">{{ row.label }}</div>
-                            <div class="reserve-provider-id">{{ row.provider }}</div>
-                        </td>
-                        <td class="ta-center">{{ row.accountCount }}</td>
-                        <td class="ta-center reserve-mono">{{ rangeText(row) }}</td>
-                        <td class="ta-center">
-                            <NInputNumber
-                                v-model:value="providerEdits[row.provider].min"
-                                size="small"
-                                :min="0"
-                                :step="1"
-                                :precision="2"
-                                placeholder="不配"
-                                class="reserve-num"
-                            />
-                        </td>
-                        <td class="ta-center">
-                            <NInputNumber
-                                v-model:value="providerEdits[row.provider].max"
-                                size="small"
-                                :min="0"
-                                :step="1"
-                                :precision="2"
-                                placeholder="不配"
-                                class="reserve-num"
-                            />
-                        </td>
-                        <td class="ta-center reserve-mono">{{ thresholdText(row) }}</td>
-                        <td class="ta-center">
-                            <span v-if="row.rule" class="chip status" :class="row.willSkip > 0 ? 'warn' : 'ok'">
-                                <i class="chip-dot"></i>{{ row.willSkip }} 个
-                            </span>
-                            <span v-else class="muted-text">—</span>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-        </section>
 
-        <!-- 逐号结果 -->
-        <section class="reserve-card">
-            <div class="reserve-table-head">
-                <div>
-                    <div class="reserve-table-title">今天逐号结果</div>
-                    <div class="reserve-table-sub">
-                        只改「余额低于阈值跳过」这一条，Token 规则与其它条件组原样保留；写完逐号回读核对。
+            <section
+                v-for="row in channelCards"
+                :key="row.provider"
+                class="acct-group-card reserve-group"
+                :style="providerTint(row.provider)"
+            >
+                <div class="grp-band" @click="toggleChannel(row.provider)">
+                    <div class="grp-band-inner">
+                        <span v-if="row.rank" class="grp-rank">第 {{ row.rank }} 顺位</span>
+                        <ProviderLogo :provider="row.provider" :label="row.label" :size="20" :radius="5" />
+                        <span class="grp-name">{{ row.label }}</span>
+                        <span class="reserve-provider-id">{{ row.provider }}</span>
+                        <span class="grp-stat">{{ row.accountCount }} 个号</span>
+                        <span class="grp-stat">余额 {{ rangeText(row) }}</span>
+                        <span class="grp-stat">
+                            今天
+                            <b v-if="row.thresholds" class="reserve-plan-value">{{ thresholdText(row) }}</b>
+                            <span v-else>—</span>
+                        </span>
+                        <span v-if="row.rule" class="chip status" :class="row.willSkip > 0 ? 'warn' : 'ok'">
+                            <i class="chip-dot"></i>预计跳过 {{ row.willSkip }} 个
+                        </span>
+                        <span v-else class="chip status muted"><i class="chip-dot"></i>未配置</span>
+                        <span class="grp-spacer"></span>
+                        <span v-if="row.items.length > 0" class="reserve-result-line">
+                            结果 写入 {{ row.counts.done }} · 一致 {{ row.counts.unchanged }} · 跳过 {{ row.counts.skipped }}
+                            <b v-if="row.counts.failed > 0" class="reserve-failed">· 失败 {{ row.counts.failed }}</b>
+                        </span>
+                        <span class="grp-fold">{{ collapsed.has(row.provider) ? '▸' : '▾' }}</span>
                     </div>
                 </div>
-            </div>
-            <table class="reserve-table">
-                <thead>
-                    <tr>
-                        <th>渠道</th>
-                        <th>账号</th>
-                        <th class="ta-center">阈值</th>
-                        <th class="ta-center">结果</th>
-                        <th>说明</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="item in resultRows" :key="item.accountId">
-                        <td>{{ item.provider }}</td>
-                        <td>{{ item.name }}</td>
-                        <td class="ta-center reserve-mono">{{ item.threshold }}</td>
-                        <td class="ta-center">
-                            <span class="chip status" :class="STATUS_CLASS[item.status] ?? 'muted'">
-                                <i class="chip-dot"></i>{{ STATUS_TEXT[item.status] ?? item.status }}
-                            </span>
-                        </td>
-                        <td>{{ item.message ?? (item.previous !== undefined && item.previous !== null ? `原阈值 ${item.previous}` : '') }}</td>
-                    </tr>
-                    <tr v-if="resultRows.length === 0">
-                        <td colspan="5" class="reserve-empty">今天还没跑过；打开开关保存，或点「立即轮换」</td>
-                    </tr>
-                </tbody>
-            </table>
-        </section>
+
+                <template v-if="!collapsed.has(row.provider)">
+                    <!-- 兜底卡（结果里有、账号表里没有的号）没有编辑态，只展示结果 -->
+                    <div v-if="providerEdits[row.provider]" class="reserve-config-row">
+                        <span class="reserve-config-label">区间</span>
+                        <NInputNumber
+                            v-model:value="providerEdits[row.provider].min"
+                            size="small"
+                            :min="0"
+                            :step="1"
+                            :precision="2"
+                            placeholder="不配"
+                            class="reserve-num"
+                        />
+                        <span class="reserve-config-tilde">~</span>
+                        <NInputNumber
+                            v-model:value="providerEdits[row.provider].max"
+                            size="small"
+                            :min="0"
+                            :step="1"
+                            :precision="2"
+                            placeholder="不配"
+                            class="reserve-num"
+                        />
+                    </div>
+                    <table class="reserve-table">
+                        <thead>
+                            <tr>
+                                <th>账号</th>
+                                <th class="ta-center">余额</th>
+                                <th class="ta-center">阈值</th>
+                                <th class="ta-center">结果</th>
+                                <th>说明</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="item in row.items" :key="item.accountId">
+                                <td>{{ item.name }}</td>
+                                <td class="ta-center reserve-mono">{{ balanceText(item) }}</td>
+                                <td class="ta-center reserve-mono">{{ item.threshold }}</td>
+                                <td class="ta-center">
+                                    <span class="chip status" :class="STATUS_CLASS[item.status] ?? 'muted'">
+                                        <i class="chip-dot"></i>{{ STATUS_TEXT[item.status] ?? item.status }}
+                                    </span>
+                                </td>
+                                <td class="reserve-note" :title="noteText(item)">{{ noteText(item) }}</td>
+                            </tr>
+                            <tr v-if="row.items.length === 0">
+                                <td colspan="5" class="reserve-empty">
+                                    {{ row.rule ? '今天还没跑到这个渠道；保存或点「立即轮换」' : '这个渠道没配区间；填上区间并保存后才会参与轮换' }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </template>
+            </section>
+
+            <div v-if="channelCards.length === 0" class="reserve-empty">渠道还没加载出来，稍等或点「刷新」</div>
+        </div>
     </div>
 </template>
 
@@ -415,7 +514,7 @@ onBeforeUnmount(() => {
 .reserve-page {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
 }
 
 .reserve-toolbar {
@@ -491,22 +590,86 @@ onBeforeUnmount(() => {
     margin-left: auto;
 }
 
-/* ── 表格 ─────────────────────────────────────────────── */
-.reserve-table-head {
-    padding: 12px 16px 6px;
+/* ── 渠道卡（沿用「账号与余额」的分组卡皮肤） ───────────── */
+.reserve-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
-.reserve-table-title {
-    font-size: 13px;
+.reserve-groups-note {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 0 2px;
+}
+
+/* 卡片自带 12px 外边距是给账号页滚动容器用的，这页按整列排，去掉左右留白 */
+.reserve-groups .acct-group-card {
+    margin: 0;
+}
+
+/* 卡头信息比账号页多，窄屏时允许换行，不挤成一条 */
+.reserve-groups .grp-band-inner {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.reserve-provider-id {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+/* 今天阈值：真正会写进网关的数字，用品牌色单独拎出来 */
+.reserve-plan-value {
+    color: var(--brand);
     font-weight: 600;
 }
 
-.reserve-table-sub {
+/* 卡头右侧的结果小计；有失败时红色单独拎出来 */
+.reserve-result-line {
     font-size: 11px;
     color: var(--muted);
-    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
 }
 
+.reserve-failed {
+    color: var(--danger);
+    font-weight: 600;
+}
+
+/* ── 卡内：区间编辑带 ─────────────────────────────────── */
+.reserve-config-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #f0f2f7;
+}
+
+.reserve-config-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #475569;
+}
+
+.reserve-config-tilde {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.reserve-num {
+    width: 104px;
+}
+
+/* 输入框聚焦时补一圈品牌色柔光（Naive 默认焦点色是绿色，跟本站不搭） */
+.reserve-num:focus-within {
+    border-radius: 6px;
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.16);
+}
+
+/* ── 卡内：逐号结果表 ─────────────────────────────────── */
 .reserve-table {
     width: 100%;
     border-collapse: collapse;
@@ -515,39 +678,46 @@ onBeforeUnmount(() => {
 
 .reserve-table th,
 .reserve-table td {
-    padding: 8px 12px;
-    border-top: 1px dashed #e5e9f5;
+    padding: 7px 12px;
     text-align: left;
     vertical-align: middle;
+    border-top: none;
+    border-bottom: 1px solid #f0f2f7;
 }
 
 .reserve-table th {
     color: var(--muted);
+    font-size: 10.5px;
     font-weight: 500;
-    background: #fafbff;
+    background: #f8fafc;
+    border-bottom: 1px solid var(--line-strong);
 }
 
-.reserve-provider {
-    font-weight: 600;
+.reserve-table tbody tr:last-child td {
+    border-bottom: none;
 }
 
-.reserve-provider-id {
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 1px;
+/* 行 hover 提亮一档：卡片本身带渠道底色，白一点比灰一点自然 */
+.reserve-table tbody tr:hover td {
+    background: rgba(255, 255, 255, 0.72);
 }
 
 .reserve-mono {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
 }
 
-.reserve-num {
-    width: 96px;
+/* 说明列：超长省略，完整内容挂 title */
+.reserve-note {
+    max-width: 380px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .reserve-empty {
     text-align: center;
     color: var(--muted);
-    padding: 18px 12px;
+    padding: 16px 12px;
 }
 </style>
