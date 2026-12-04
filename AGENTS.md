@@ -68,7 +68,8 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   → POST 回写 → 再读核对**（网关 upsert 是整条替换，`time` / `providers` 等业务字段必须原样带回）；
   条目缺 `time` / `providers` 时拒绝回写。网关界面把开关改回来，5 分钟内会被再次停掉；
 - **签到主轮**（`checkinMakeup` 的 `boot` 段）：每天 `boot.startTime`（默认 08:00）起**全天错峰**签到，
-  23:30 封顶，排不下的号留给次日。每个号不得早于该渠道的生效时刻（网关条目 `providerRows.time`）
+  23:30 封顶，排不下的号留给次日。每个号不得早于平台自带窗口
+  （`providerRows.builtin` / 逐家 `providerTimes`；条目默认 `time` 只是网关主轮起跑时刻，不作下限）
   与滚动窗口 `dailyCheckin.until`；
 - **复检轮**（`makeup` 段）：网关原主轮窗口最晚 `timeEnd` **+ 30 分钟**起，只捡当天还没签上的号；
 - 名单取网关 `GET /api/checkin-center` 里今天未签的号，执行走 `POST /api/accounts/checkin {id}`
@@ -243,4 +244,4 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-03
+最后修改：2026-12-04

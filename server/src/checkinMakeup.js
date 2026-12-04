@@ -19,8 +19,10 @@ import { DATA_DIR } from './config.js';
  * - 执行：逐个 POST /api/accounts/checkin {id}，一次一个号、串行，绝不走批量；
  * - 失败：每个号最多再来 maxAttempts 次、间隔 retryGapMin 分钟；重排时同样遵守
  *   同渠道间隔；
- * - 最早可签：取 max(网关该渠道生效时刻, 账号 dailyCheckin.until)，Qoder / codar
- *   这类窗口不会被打早。
+ * - 最早可签：取 max(平台自带窗口, 账号 dailyCheckin.until)。平台自带窗口只认
+ *   `providerTimes` 显式覆盖与 `providerRows.builtin`（Qoder 10:01、Codar 00:10
+ *   这类）；条目默认 `time` 是网关主轮自己的起跑时刻，不当渠道下限 —— 否则 08:00
+ *   的主轮会整体被压到 10:01 才开排（2026-12-04 实测）。两者都没有的渠道直接按主轮起点排。
  *
  * ── 两轮自动触发 ────────────────────────────────────────────────
  * 1. **签到主轮（boot 配置键）**：每天 `boot.startTime`（默认 08:00）起跑，
@@ -377,7 +379,7 @@ export function makeupStartTime(mainRoundEnd, offsetMin = START_OFFSET_MIN) {
 
 /**
  * 网关主轮开始时刻：所有启用条目 `time` 里最早的那个（HH:MM）。
- * 只作页面展示与「每家最早可签时刻」兜底；Router 全接管后网关条目已停用，
+ * 只作页面展示（网关窗口参考）；Router 全接管后网关条目已停用，
  * 调用方通常传 includeDisabled=true 从停用条目里取窗口参考。
  *
  * @param {Array<{enabled?:boolean,time?:string}>} entries 网关签到条目
@@ -399,6 +401,75 @@ export function earliestMainRoundStart(entries, includeDisabled = false) {
         earliest = String(entry.time);
     }
     return earliest;
+}
+
+/**
+ * 各渠道「平台自带窗口」时刻（HH:MM 换算成分钟数）：排期时该渠道的最早下限。
+ *
+ * 只认两种真实约束：
+ * 1. 条目 `providerTimes` 里给该渠道显式配的时刻（网关界面逐家覆盖）；
+ * 2. `providerRows[].builtin` —— 平台自带窗口（网关文档口径：Qoder 10:01、ZCode 19:01），
+ *    为空表示「跟随条目时刻」，不是上游限制。
+ *
+ * **不认条目默认 `time`**：那只是网关自己主轮的起跑时刻（Router 全接管后已停用），
+ * 拿它当所有渠道的下限会把 08:00 的主轮整体压到 10:01 才开始（2026-12-04 实测）。
+ * 只有老网关完全不返回 `providerRows` 时才退回条目 `time` 兜底，避免失去平台窗口保护。
+ *
+ * @param {Array<object>} entries 网关签到条目
+ * @returns {Map<string, number>} 渠道 → 当天最早可签的分钟数（0–1439）；无下限的渠道不在表里
+ */
+export function buildProviderStartTimes(entries) {
+    const result = new Map();
+    /** 同一渠道多条条目时取最早的时刻。 */
+    const keepEarliest = (provider, minutes) => {
+        const previous = result.get(provider);
+        if (previous === undefined || minutes < previous) {
+            result.set(provider, minutes);
+        }
+    };
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!entry) {
+            continue;
+        }
+        const overrides = entry.providerTimes && typeof entry.providerTimes === 'object' && !Array.isArray(entry.providerTimes)
+            ? entry.providerTimes
+            : {};
+        const rows = Array.isArray(entry.providerRows) ? entry.providerRows : null;
+        if (rows === null) {
+            // 老网关不带 providerRows：按条目 time 兜底，providerTimes 仍优先
+            const fallback = parseHm(entry.time);
+            for (const raw of Array.isArray(entry.providers) ? entry.providers : []) {
+                const provider = String(raw ?? '');
+                if (!provider) {
+                    continue;
+                }
+                const override = parseHm(overrides[provider]);
+                if (override !== null) {
+                    keepEarliest(provider, override);
+                } else if (fallback !== null) {
+                    keepEarliest(provider, fallback);
+                }
+            }
+            continue;
+        }
+        for (const row of rows) {
+            const provider = String(row?.id ?? '');
+            if (!provider) {
+                continue;
+            }
+            // 显式覆盖优先；其次平台自带窗口；都没有 = 无平台约束，不设下限
+            const override = parseHm(overrides[provider]);
+            if (override !== null) {
+                keepEarliest(provider, override);
+                continue;
+            }
+            const builtin = parseHm(row?.builtin);
+            if (builtin !== null) {
+                keepEarliest(provider, builtin);
+            }
+        }
+    }
+    return result;
 }
 
 /**
@@ -470,7 +541,7 @@ export function createCheckinMakeup({ config, client, logLine }) {
     let mainRoundEnd = null;
     /** 最近一次读到的网关主轮开始时刻（HH:MM）；只作展示与兼容兜底 */
     let mainRoundStart = null;
-    /** 每家渠道的最早可签时刻（HH:MM）：取网关 providerRows.time，没 providerRows 用条目 time */
+    /** 每家渠道的平台自带窗口时刻（分钟）：buildProviderStartTimes 算；表里没有 = 该渠道无平台约束 */
     let providerStartTimes = new Map();
     /** 最近一次网关账号总数（todayEligible）；用于「网关账号还没加载完」判定 */
     let gatewayAccountTotal = 0;
@@ -484,8 +555,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
 
     /**
      * 真读一次网关窗口（不走缓存）。
-     * Router 全接管后网关条目已停用，但条目的 time / timeEnd / providerRows 仍作为
-     * 「每家最早可签时刻」和「复检轮起点」的参考，所以这里 includeDisabled=true。
+     * Router 全接管后网关条目已停用，但条目的 time / timeEnd 仍作复检轮起点参考，
+     * providerRows.builtin / providerTimes 作平台自带窗口参考，所以这里 includeDisabled=true。
      */
     async function readMainRound() {
         try {
@@ -501,29 +572,9 @@ export function createCheckinMakeup({ config, client, logLine }) {
             if (latest !== null) {
                 mainRoundEnd = latest;
             }
-            const nextProviderTimes = new Map();
-            for (const entry of entries) {
-                const fallback = parseHm(entry?.time);
-                const rows = Array.isArray(entry?.providerRows) ? entry.providerRows : [];
-                for (const row of rows) {
-                    const provider = String(row?.id ?? '');
-                    const minutes = parseHm(row?.time);
-                    if (!provider || minutes === null) {
-                        continue;
-                    }
-                    const previous = nextProviderTimes.get(provider);
-                    if (previous === undefined || minutes < previous) {
-                        nextProviderTimes.set(provider, minutes);
-                    }
-                }
-                for (const provider of Array.isArray(entry?.providers) ? entry.providers : []) {
-                    if (fallback === null || nextProviderTimes.has(provider)) {
-                        continue;
-                    }
-                    nextProviderTimes.set(provider, fallback);
-                }
-            }
-            providerStartTimes = nextProviderTimes;
+            // 渠道下限只认平台自带窗口（providerTimes 覆盖 / providerRows.builtin），
+            // 条目默认 time 是网关主轮起跑时刻，不能拿来压住 Router 的 08:00 主轮。
+            providerStartTimes = buildProviderStartTimes(entries);
         } catch (error) {
             // 网关不通是常态：沿用上次窗口参考；一次都没读到就不自动跑复检轮
             if (mainRoundEnd === null || mainRoundStart === null) {

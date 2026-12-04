@@ -8,6 +8,7 @@ import {
     latestMainRoundEnd,
     makeupStartTime,
     earliestMainRoundStart,
+    buildProviderStartTimes,
     classifyCheckinFailure,
     shouldRetryAccount,
     reconcileSignedItems,
@@ -362,6 +363,59 @@ test('网关窗口参考：includeDisabled=true 时已停用条目也算（Route
     assert.equal(latestMainRoundEnd(entries, true), '16:10', '全接管后停用条目仍作参考');
     assert.equal(earliestMainRoundStart(entries), null);
     assert.equal(earliestMainRoundStart(entries, true), '10:01');
+});
+
+// ── 渠道下限（平台自带窗口）────────────────────────────────
+// 背景：网关条目的默认 time=10:01 只是它自己主轮的起跑时刻；Router 主轮改成 08:00 后
+// 若仍把它当所有渠道的下限，排期会整体被压到 10:01 才开始（2026-12-04 实测）。
+
+test('渠道下限：只认平台自带窗口，不认条目默认起跑时刻', () => {
+    const entries = [{
+        time: '10:01',
+        timeEnd: '16:10',
+        providers: ['qoder', 'codar', 'trae', 'loomy'],
+        providerTimes: {},
+        providerRows: [
+            { id: 'qoder', time: '10:01', builtin: '10:01' },
+            { id: 'codar', time: '00:10', builtin: '00:10' },
+            { id: 'trae', time: '10:01', builtin: null },
+            { id: 'loomy', time: '10:01', builtin: null }
+        ]
+    }];
+    const starts = buildProviderStartTimes(entries);
+    assert.equal(starts.get('qoder'), 10 * 60 + 1, 'Qoder 平台自带 10:01 要保留');
+    assert.equal(starts.get('codar'), 10, 'Codar 平台自带 00:10 要保留');
+    assert.equal(starts.has('trae'), false, '没有自带窗口的渠道不能被条目默认 10:01 压住');
+    assert.equal(starts.has('loomy'), false);
+});
+
+test('渠道下限：providerTimes 显式覆盖优先于平台自带窗口，多条条目取最早', () => {
+    const entries = [
+        {
+            time: '10:01',
+            providers: ['qoder'],
+            providerTimes: { qoder: '09:30' },
+            providerRows: [{ id: 'qoder', time: '09:30', builtin: '10:01' }]
+        },
+        {
+            time: '10:01',
+            providers: ['qoder'],
+            providerRows: [{ id: 'qoder', time: '08:30', builtin: '08:30' }]
+        }
+    ];
+    const starts = buildProviderStartTimes(entries);
+    assert.equal(starts.get('qoder'), 8 * 60 + 30, '逐家覆盖生效，且多条条目取最早的下限');
+});
+
+test('渠道下限：老网关不带 providerRows 时按条目 time 兜底（providerTimes 仍优先）', () => {
+    const entries = [{
+        time: '10:01',
+        providers: ['qoder', 'trae'],
+        providerTimes: { trae: '08:30' }
+    }];
+    const starts = buildProviderStartTimes(entries);
+    assert.equal(starts.get('qoder'), 10 * 60 + 1, '老网关回退条目 time，保住平台窗口');
+    assert.equal(starts.get('trae'), 8 * 60 + 30, '老网关下逐家覆盖仍优先');
 });
 
 // ── 失败分级与重试预算 ──────────────────────────────────────
