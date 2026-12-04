@@ -775,7 +775,7 @@ function busyOf(provider) {
 
 /**
  * 渠道卡片数据：渠道本体 + 右上角余额读数。
- * - 绝对值型：直接写合计数值（单位收进悬停）；
+ * - 绝对值型：按多数单位合计写数值（单位不一时其余单位记 skippedUnits，收进悬停）；
  * - 百分比型：N 个号的剩余比例加起来 ÷ N，写平均值；
  * - 没有读数：写「—」。
  * 口径与账号与余额分组带共用（usageReadings.balanceAggregateView）。
