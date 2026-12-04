@@ -31,12 +31,13 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 各渠道上游（provider）
 ```
 
-侧翼：日报管家面板（18787）不转发请求，只做「观测 + 配置写回 + 重启入口」。
+侧翼：日报管家面板（18787）不转发模型请求，只做「观测 + 配置写回 + 重启入口」；账本相关三个读接口改为只读转发 Router。
 总览页「今日领取 / 今日消耗」里：领取读网关库 `checkin_records`（网关签到 + 路由补签），消耗读网关 `requests`；
 三张报表卡（Top 提供商 / Top 账号 / 模型用量）读网关 `request_daily`（全部有账以来，按 token 排名与占比）；
-缓存命中率卡（近 10 分钟 / 1 小时 / 24 小时）读网关 `requests` 明细表，**近 7 天窗口改读面板 `agent2api_usage_daily` 日汇总**
-（网关明细按它自己的保留期滚动，2026-12-03 起 3 天，7 天在那边凑不齐；只读面板表，不写）；
-消耗小账的累计经只读接口取面板 `GET /api/agent2api/usage-ledger`（60 秒缓存，不写面板表）。
+缓存命中率卡（近 10 分钟 / 1 小时 / 24 小时）读网关 `requests` 明细表，**近 7 天窗口读 Router 自己的 `agent2api_usage_daily` 日汇总**
+（网关明细按它自己的保留期滚动，2026-12-03 起 3 天，7 天在那边凑不齐；只读）；
+消耗小账的累计经 Router 的 `ledger.js`：两层折叠账（`agent2api_usage_daily`）+ 今天网关库活水，
+写（同步 / 月折叠）与读（`GET /api/router/ledger`）都在 Router，面板只做只读转发。
 
 ### 1.2 一次请求的路径
 
@@ -51,10 +52,10 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 角色 | 职责 | 落点 | 端口 | 启动 / 维护 |
 |---|---|---|---|---|
 | 客户端 | 调模型 | DSH 配置 `~/.dsh/profiles/web/cordis.patch.yml` | — | 人 |
-| Router | 跨渠道选号、单活跃号、排队、实测健康分、成本比价、管理台 | 本仓库 | 18796 | NSSM `agent2api-router` |
+| Router | 跨渠道选号、单活跃号、排队、实测健康分、成本比价、**消耗账本 / 明细归档**、管理台 | 本仓库 | 18796 | NSSM `agent2api-router` |
 | 网关 | 账号聚合、令牌刷新、插件、签到 | `C:\Program Files\Agent2API` | 18795 | HKCU Run `agent2api.exe --autostart` |
-| 日报面板 | 只读网关库出页面、模型勾选写回 DSH、重启 Router | `F:\idea-workspase-skills\daily-report-panel` | 18787 | NSSM `daily-report-panel` |
-| MySQL | 路由配置真源 + 面板台账 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
+| 日报面板 | 只读网关库出页面、只读转发 Router 账本、模型勾选写回 DSH、重启 Router | `F:\idea-workspase-skills\daily-report-panel` | 18787 | NSSM `daily-report-panel` |
+| MySQL | 路由配置真源 + 消耗账本 / 明细归档 + 面板自己的表 | `127.0.0.1:13306`，库 `daily_panel` | 13306 | 独立服务 |
 | Redis | 惩罚状态持久化 | `127.0.0.1:6379`，前缀 `a2a:router:` | 6379 | 共享实例 |
 
 ### 1.4 每日签到（Router 全接管）
@@ -106,15 +107,15 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
 
-- **看板（只读）**：`services/agent2api.js` 用 `node:sqlite` 以 readOnly 打开 `~/.agent2api/agent2api.db`，读余额、请求流水、签到历史；折叠账写面板自己的 `agent2api_usage_daily`（同 `daily_panel` 库），明细不搬。
+- **看板（只读）**：`services/agent2api.js` 用 `node:sqlite` 以 readOnly 打开 `~/.agent2api/agent2api.db`，读余额、签到历史；消耗账本与明细归档由 Router 维护（`agent2api_usage_daily` / `agent2api_usage_row`），面板的三个账本接口只转发 Router，不建表、不跑定时。
 - **配置写回**：面板「勾选模型 → 应用」写 `~/.dsh/profiles/web/cordis.patch.yml` 的 `agent2api:` 段，baseURL 固定 18796（写成 18795 会被复核当场拦下），凭据引用 `AGENT2API_API_KEY`（真值在 `~/.dsh/.credentials.yaml`）。
 - **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
-- **同库不同表**：Router 只写 `router_*` 五张表；面板只写 `agent2api_usage_daily` / `agent2api_state` 等自己的表；互不写对方的表。
+- **同库不同表**：Router 写 `router_*` 五张表与账本三张表（`agent2api_usage_daily` / `agent2api_usage_row` / `agent2api_state` 的 ledger、archive 键）；面板只写 `agent2api_state` 的勾选键（pick / last_apply / last_catalog）与自己的表；互不写对方的表。
 - **一个账号一个管家**：令牌刷新归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷。
   **签到全部归 Router**：网关的主轮与补签轮由 Router 自动停掉（`enabled=false` / `retryTime` 置空，
   每 5 分钟巡检），Router 自己从 `boot.startTime` 起全天错峰签到到 23:30，另在网关原窗口结束后
   30 分钟做一轮复检（见 1.4）。
-- **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；网关库的 `acct-*` 明细照常记录，面板统计按「渠道 × 上游模型」聚合。
+- **面板口径**：模型目录读 Router `/v1/models` 下发的统一代理模型；请求日志 / 消耗小账读 Router 的 `/api/router/ledger*`（数据源是 Router 的两张账本表），统计按「渠道 × 上游模型」聚合。
 
 ## 三、工具与开发
 
@@ -147,7 +148,10 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
-- `shared/`：模型元数据、渠道元数据、换号原因文案（前后端共用）
+- `server/src/gatewayDb.js`：网关 SQLite 只读入口（`withDb` / 生产口径 SQL 片段 / 汇率与折算 / 聚合速度）
+- `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
+- `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
+- `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、换号原因文案（前后端共用）
 - `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS，四组：调度参数 / 调度规则 / 换号规则与失败 / 参考与系统；换号规则拆为五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试五个阶段页，另设渠道专属失败页（LobsterAI / Loomy / Trae / Tabbit）；规格档位归模型配置中心只读组（页面仍可编辑，一般不改），见 `web/src/App.vue` 的 NAV_GROUPS；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
 
@@ -162,8 +166,10 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
 | 保留积分进度 | `server/data/gateway-reserve.json` | gatewayReserve | 当天逐号结果 + 上一次的取值（用于「每天不同」校正）；跨天覆盖；重启不丢当天结果 |
 | 迭代记录 | MySQL `router_iter_log` + `server/data/.iterSyncHead` | iterLog | 每天 12:00 自动收录 git 新提交，v1.x 递增；首次只记基线不回溯；基线丢失只重置不重收 |
+| 消耗账本 | MySQL `agent2api_usage_daily`（period=day / month 两层）+ `agent2api_state` 的 `ledger_last_sync` | ledger | 每小时第 8 分读网关 `requests` 日聚合折叠；历史日行只增不减（网关清库不缩小账本）；两个月前日行压成月行；`cost_cny` 按同步当时 `routing.usdCny` 折算冻结 |
+| 明细归档 | MySQL `agent2api_usage_row`（瘦字段，留 3 天）+ `agent2api_state` 的 `archive_watermark` / `archive_last_sync` | requestArchive | 每 10 分钟按 `row_id` 水位增量搬运 + 回扫最近 30 分钟；每天 04:10 折进日汇总后删明细；请求日志页从这里出 |
 | 服务日志 | `server/data/router.log`、`router-stdout.log`、`router-stderr.log` | NSSM 与进程 | 排查先看这里 |
-| 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水；**绝不写** |
+| 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水 / 签到；**绝不写** |
 | DSH 配置 | `~/.dsh/profiles/web/cordis.patch.yml` | 面板 applyRoute | 只碰 `agent2api:` 段；写前备份、写后校验 |
 | 凭据 | `~/.dsh/.credentials.yaml` | 人 / 面板补占位 | 值名 `AGENT2API_API_KEY`；只读，不进日志 |
 
@@ -218,7 +224,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 7. **不入库**：`server/config.json`（含 MySQL / Redis 密码）、`server/data/`、`memory-ai/`、`web/dist/`、`node_modules/`、`.codegraph/`。
 8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
 9. **共享 Redis 只碰 `a2a:router:` 前缀**：禁止 `FLUSHALL`、`KEYS *`；别的系统清库只影响重启恢复，不影响运行期。
-10. **面板边界**：Router 不写面板表；为 Router 改面板属跨项目改动，另案确认。
+10. **面板边界**：消耗账本（`agent2api_usage_daily` / `agent2api_usage_row` / `agent2api_state` 的 ledger、archive 键）归 Router 写、面板只读转发；除此之外 Router 不写面板的表（`agent2api_state` 的 pick / last_apply / last_catalog 仍归面板）。为 Router 改面板属跨项目改动，另案确认。
 11. **禁止直连生产 `acct-*` 组做探测 / 模拟请求**：绕过 Router 直连会让同渠道多个号在几分钟内先后活跃，
    正是上游风控要抓的模式。任何探测只能用隔离实例（`AGENT2API_PROXY_HOME` 临时目录 + 临时端口 + 专用测试号），
    或先经架构师明确同意；探测请求也要逐条串行、同账号限频。
@@ -234,6 +240,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。
 - **网关自动签到会触发风控**：网关主轮对滚动窗口账号同秒连打、补签轮把当天未签账号一批同秒打完（Trae 回「本日签到已暂停自动重试」）；Router 每 5 分钟巡检并自动停掉两类自动任务（`enabled=false` / `retryTime` 置空），签到全部由 Router 全天错峰执行（见 1.4）。→ `memory-ai/每日补签错峰改造-2026-12-01.md`
 - **豆包工作上下文实限约 128K（目录标 300K）**：大请求上游回 710020202（`doubaowork_invalid_input`）；Router 按「渠道参数/上下文不兼容」换渠道重试，并记上下文上限（失败估算 × 0.8、6 小时），超限请求绕过该条目。→ `memory-ai/豆包上下文超限换渠道-2026-12-02.md`
+- **账本与明细归档归 Router**：写与定时都在 `server/src/ledger.js` / `requestArchive.js`；日报管家的三个账本 GET 只转发 `/api/router/ledger*`，面板不再建表、不再跑定时。面板重启 / 停机不影响账本同步；Router 停机时面板对应页面显示「—」，不会补 0。
 
 ## 八、文档与记忆
 

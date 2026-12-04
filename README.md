@@ -99,7 +99,8 @@ nssm start agent2api-router
 - `redis`：`enabled` / `host` / `port` / `password` / `keyPrefix`；Redis 不可用时纯内存照跑
 - `auth`：对外鉴权，默认关；开启后 `/v1/*` 与 `/api/router/*` 写接口要求 Bearer token
 - `sync`：账号 / 模型 / 插件 / 单号组同步间隔与请求超时
-- `routing`：首次启动灌入 MySQL 的种子参数（并发、换号锁、冷却、排队、估算等）
+- `ledger` / `archive`：账本同步分钟（默认每小时第 8 分）、归档间隔（默认 10 分钟）、明细保留天数（默认 3）、折叠时刻（默认 04:10）
+- `routing`：首次启动灌入 MySQL 的种子参数（并发、换号锁、冷却、排队、估算、汇率 `usdCny` 等）
 
 路由配置以 MySQL 的 `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` 为准；
 管理台保存是全量重写 + 版本乐观锁（409）。配置库不可用时降级本地文件，代理照跑，保存返回 503。
@@ -120,8 +121,22 @@ nssm start agent2api-router
 
 「设置」二级导航：调度参数 / 调度规则 / 换号规则与失败（五环总览、定需求、渠道候选、挑模型排序、定号换号、失败重试、渠道专属失败）/ 参考与系统。
 
-总览页渠道卡：每张写「今日 N 次」与「累计 N 次 · M tok」两行。累计取日报管家账本（已折叠的日/月账 + 今天活水，永久累计），
-经 `GET /api/agent2api/usage-ledger` 的 60 秒缓存拿，不新增查询；账本没读到写「—」，不拿 0 冒充。
+总览页渠道卡：每张写「今日 N 次」与「累计 N 次 · M tok」两行。累计取本机消耗账本（已折叠的日/月账 + 今天活水，永久累计），
+与总览读数同一个 30 秒缓存一起下发，不新增查询；账本没读到写「—」，不拿 0 冒充。
+
+### 消耗账本与明细归档
+
+网关 `requests` 明细按它自己的保留期滚动（3 天），长期统计靠 Router 自己的两张账：
+
+- **消耗账本**（`server/src/ledger.js`）：每小时第 8 分读网关库日聚合（一天 × 渠道 × 上游模型），
+  折进 `agent2api_usage_daily` 两层账（day = 当月 + 上月逐日；month = 更早，永久）；历史日行只增不减，
+  网关清库不缩小账本；两个月前的日行压成月行。消耗小账 / 模型分布 / 跨月汇总从这里出。
+- **明细归档**（`server/src/requestArchive.js`）：每 10 分钟按 `row_id` 水位把逐条请求的瘦字段搬进
+  `agent2api_usage_row`（大 JSON 不搬），每轮回扫最近 30 分钟补在途行；每天 04:10 把超过 3 天的明细
+  折进日汇总后删除。请求日志页从这里出。
+- 只读网关 SQLite，写只写 `daily_panel` 库自己的三张表；日报管家面板的三个账本接口只读转发 Router。
+- 汇率 `routing.usdCny` 在「设置 → 调度参数」改；历史行按同步当时的汇率冻结，改汇率不重算历史。
+- 节奏参数在 `server/config.json` 的 `ledger` / `archive` 段（同步分钟 / 归档间隔 / 保留天数 / 折叠时刻），改后重启生效。
 
 账号名默认脱敏（前 2 位 + `•••`），顶栏可切换；截图 / 演示可加 `?mask=1` 强制脱敏。
 
@@ -156,6 +171,11 @@ nssm start agent2api-router
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
 - `POST /api/router/tasks/run`：手动触发一个定时任务（body `{label}`，与「定时任务」页的行名一致）；
   同一任务正在跑回 409，结果照常记进任务台账
+- `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）
+- `GET /api/router/ledger/monthly`：请求汇总（当月逐日 + 往月每月）
+- `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）
+- `GET /api/router/ledger/status` / `POST /api/router/ledger/sync`：账本与归档状态、手动补一轮
+  （body `{sync: 'ledger' | 'archive'}`，正在跑回 409）
 
 完整清单见 `server/src/index.js`。
 

@@ -5,7 +5,8 @@ import mysql from 'mysql2/promise';
  *
  * 连接参数来自 server/config.json 的 db 段（本地文件，gitignore）：
  * host / port / user / password / database。
- * 路由自己的表统一 router_ 前缀，与日报管家同库但不碰它的表。
+ * 路由自己的表统一 router_ 前缀；消耗账本 / 明细归档三张 agent2api_* 表由
+ * ledger.js / requestArchive.js 自己建（同库不同表，不碰面板的其余表）。
  */
 
 /** 建表语句：首次启动自动补齐，重复执行无副作用。 */

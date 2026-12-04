@@ -492,9 +492,9 @@ export function summarizeDailyReport(rows, rate, aliases = {}, accountProviders 
  *
  * @param {object} options
  * @param {object} options.config 运行时配置（读 gateway.dbFile）
- * @param {object} [options.pool] 面板台账所在的 MySQL 连接池（routingStore.pool，同库不同表）；
+ * @param {object} [options.pool] 本机账本所在的 MySQL 连接池（routingStore.pool，同库不同表）；
  *   只用来读 agent2api_usage_daily 的「近 7 天缓存 token 合计」—— 网关明细表按它自己的保留期
- *   滚动（2026-12-03 起 3 天），7 天窗口在那边已经凑不齐，得从面板的永久日汇总里取。只读，绝不写。
+ *   滚动（2026-12-03 起 3 天），7 天窗口在那边已经凑不齐，得从永久日汇总里取。只读，绝不写。
  */
 export function createOverviewBrief({ config, pool = null }) {
     const dbFile = expandHome(config.gateway.dbFile);
@@ -638,19 +638,19 @@ export function createOverviewBrief({ config, pool = null }) {
     }
 
     /**
-     * 近 7 个自然日的缓存 token 合计 —— 从日报管家面板的永久日汇总表读。
+     * 近 7 个自然日的缓存 token 合计 —— 从本机永久日汇总表读。
      *
      * 为什么不用网关明细表：网关的 requests 按它自己的保留期滚动（2026-12-03 起 3 天），
      * 「近 7 天」在那边只剩 3 天，标着 7 天却只算 3 天 —— 数字看着差不多，口径是错的。
-     * 面板的 agent2api_usage_daily 永久保留，7 天必在 day 行里（口径：当月 + 上月都留 day 行）。
+     * 本机日汇总（agent2api_usage_daily）永久保留，7 天必在 day 行里（口径：当月 + 上月都留 day 行）。
      *
-     * 口径差异（跟原来的网关明细口径比）：
+     * 口径差异（跟网关明细口径比）：
      *   ① 自然日（今天往前 6 天起）而不是滚动 7×24 小时；
-     *   ② 今天那行是面板每小时同步的快照，最多滞后 1 小时。
-     *   其余一致：面板日汇总同样是生产口径（在途行 status=0 与测试行 is_test=1 都不计）。
+     *   ② 今天那行是每小时同步的快照，最多滞后 1 小时。
+     * 其余一致：日汇总同样是生产口径（在途行 status=0 与测试行 is_test=1 都不计）。
      *
-     * 读不到（面板库没起 / 没给 pool）返回 null：调用方把「近 7 天」写「—」，
-     * 不退回网关明细那 3 天（那正是要修的毛病）。只读面板表，绝不写（同库不同表）。
+     * 读不到（库没起 / 没给 pool）返回 null：调用方把「近 7 天」写「—」，
+     * 不退回网关明细那 3 天（那正是要修的毛病）。
      */
     async function cache7d() {
         if (!pool) {

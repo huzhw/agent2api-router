@@ -40,16 +40,19 @@ export const DEFAULTS = {
         dbFile: '~/.agent2api/agent2api.db'
     },
     /**
-     * 日报管家面板（只读协作）：总览页的「消耗小账」直接读它的只读接口，
-     * Router 不建第二本账、也不写它的 MySQL 表。面板不在线时页面显示旧读数或「—」。
+     * 消耗账本与明细归档的节奏（运营参数，改这里要重启服务）：
+     * - ledger.syncMinute：每小时的第几分同步账本；默认 8（错开网关整点的签到与维护）；
+     * - archive.syncMin：明细归档每多少分钟搬一轮；0 = 停用自动轮（页面仍可手动补搬）；
+     * - archive.keepDays：明细保留天数（含今天），更早的折进日汇总后删；
+     * - archive.foldAt：每天几点折叠清理（HH:MM）。
      */
-    panel: {
-        baseUrl: 'http://127.0.0.1:18787',
-        timeoutMs: 4000,
-        /** 小账成功读数缓存秒数（总览 30 秒轮询一次，不必每轮打面板） */
-        ledgerCacheSec: 60,
-        /** 面板不在线时旧读数最多继续用多久（秒） */
-        staleMaxSec: 600
+    ledger: {
+        syncMinute: 8
+    },
+    archive: {
+        syncMin: 10,
+        keepDays: 3,
+        foldAt: '04:10'
     },
     /**
      * 对外鉴权（默认关）：enabled=true 且 token 非空时，/v1/* 全部接口与 /api/router/* 的写接口
@@ -127,6 +130,11 @@ export const DEFAULTS = {
     },
     routing: {
         maxInFlightPerChannel: 2,
+        /**
+         * 美元兑人民币汇率：消耗账本与报表卡的 cost_usd → cost_cny 折算用。
+         * 历史日行在同步当时折算并冻结，之后改这里不重算历史；默认 7.1。
+         */
+        usdCny: 7.1,
         /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
         switchLockSec: ROUTING_DURATION_DEFAULTS.switchLockSec,
         /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道 */

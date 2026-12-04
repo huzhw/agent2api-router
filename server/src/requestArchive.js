@@ -1,0 +1,779 @@
+import { createGatewayDb, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
+import { shortLabelOf } from '../../shared/channelMeta.js';
+import { logLine as defaultLogLine } from './config.js';
+
+/**
+ * Agent2API 明细归档（Router 自有明细账）。
+ *
+ * 背景：网关 requests 表按「请求日志保留天数」自清，长期统计不能把明细寄托在网关库上 ——
+ * 照 WorkBuddy「明细 → 日/月汇总」的模式搬一份瘦字段进本库（daily_panel）。
+ *
+ * 设计：
+ *   agent2api_usage_row  明细表：只搬统计要用的 24 个瘦字段（不搬 route/attempt_details
+ *                        这些大 JSON），留 detailKeepDays 天（默认 3），
+ *                        过期先折进 agent2api_usage_daily 再删；
+ *   agent2api_usage_daily 日/月汇总表（已有，ledger.js 维护）：折叠时只「补缺」不覆盖，
+ *                        避免两处相加重复计。
+ *
+ * 同步口径：
+ *   · 只读网关库（readOnly），写只写本库两张表；
+ *   · 增量水位 = agent2api_state 的 archive_watermark（网关库 row_id 最大值）；
+ *   · 每轮额外回扫最近 30 分钟：网关的在途行（status=0）是原地更新的，token 后来才有值，
+ *     不回扫会留一堆僵尸行（面板 2026-12-03 实测 row_id=21264 从 status=0 变成 200）；
+ *   · 同一个 row_id 主键 upsert，重复搬幂等；row_id 是网关库自增主键，id 字段有重复不能当键。
+ *
+ * 页面读：请求日志读本表的 readRequests()，不再直读网关 SQLite。
+ * 网关清它的，账本不缩 —— 与 WorkBuddy「hub 清台账不影响面板累计」同一条红线。
+ */
+
+/** 任务键（页面手动补搬与状态展示用） */
+export const ARCHIVE_SYNC_TASK = 'a2a_rows_sync';
+
+/** 增量一批最多读多少行：首轮全量回填可能几万行，分批读不整包塞内存 */
+const READ_BATCH = 2000;
+/** 入库一批多值 INSERT 的行数 */
+const INSERT_BATCH = 500;
+/** 回扫窗口：网关库在途行原地更新，每轮把最近这段时间的行重新 upsert 一遍 */
+const RESCAN_MS = 30 * 60 * 1000;
+
+/** 每页条数上限 */
+const LOG_PAGE_MAX = 100;
+
+/** 归档间隔分钟默认值：每 N 分钟搬一轮（0 = 停用自动轮，页面仍可手动补搬） */
+const DEFAULT_SYNC_MIN = 10;
+/** 明细保留天数默认值：超过后折进日汇总再删（含今天） */
+const DEFAULT_KEEP_DAYS = 3;
+/** 明细折叠时刻默认值（每天 HH:MM） */
+const DEFAULT_FOLD_TIME = '04:10';
+
+/** 明细字段白名单（去重键 row_id；大 JSON 一律不搬） */
+const SLIM_COLS = `row_id, ts, model, account_id, account_name, status, duration_ms,
+  first_response_ms, attempts, error, prompt_tokens, completion_tokens, total_tokens,
+  cache_read_tokens, cache_creation_tokens, provider, client_model, upstream_model,
+  client_reasoning, upstream_reasoning, is_test, credit, cost_usd, client, origin, api_key_name`;
+
+/** 入库字段顺序（与 INSERT 列表、push 数组三处必须一致） */
+const ROW_FIELDS = [
+    'row_id', 'ts', 'at', 'stat_date', 'provider', 'account_id', 'account_name',
+    'model', 'client_model', 'upstream_model', 'status', 'is_test',
+    'duration_ms', 'first_response_ms', 'attempts', 'error_text',
+    'prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_read_tokens', 'cache_creation_tokens',
+    'credit', 'cost_usd', 'client_reasoning', 'upstream_reasoning', 'client', 'origin', 'api_key_name'
+];
+
+/** 归档表里的「成功」判据（列名是 error_text，不能直接用网关库的 OK_COND） */
+const ARCHIVE_OK = "(status >= 200 AND status < 300 AND (error_text IS NULL OR error_text = ''))";
+
+/** 本地日 YYYY-MM-DD */
+function fmtDate(value) {
+    const d = value instanceof Date ? value : new Date(value);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+/** 本地时刻 YYYY-MM-DD HH:mm:ss */
+function fmtDateTime(value) {
+    const d = value instanceof Date ? value : new Date(value);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${fmtDate(d)} ${hh}:${mi}:${ss}`;
+}
+
+/** 单天（YYYY-MM-DD）校验；无效回 null */
+function dayKey(date) {
+    const ms = new Date(String(date ?? '')).getTime();
+    return Number.isFinite(ms) ? fmtDate(ms) : null;
+}
+
+/** 渠道显示名：与日报管家同一份简称（shared/channelMeta.js 的 shortLabelOf） */
+function providerLabel(provider) {
+    return shortLabelOf(provider);
+}
+
+/**
+ * 创建明细归档模块。
+ *
+ * @param {object} options
+ * @param {object} options.config 运行时配置
+ * @param {object} options.pool MySQL 连接池（routingStore.pool，同库 daily_panel）
+ * @param {object} options.ledger 账本模块（折叠要用它的 ensureLedgerTable / foldMonthly）
+ * @param {Function} [options.logLine] 日志函数（测试可注入）
+ */
+export function createRequestArchive({ config, pool, ledger, logLine = defaultLogLine }) {
+    const gateway = createGatewayDb({ config, logLine });
+    /** 自动搬运间隔（分钟，0 = 停用自动轮）：config.archive.syncMin */
+    const rawSyncMin = Number(config.archive?.syncMin ?? DEFAULT_SYNC_MIN);
+    const syncMin = Number.isFinite(rawSyncMin) ? Math.max(0, Math.round(rawSyncMin)) : DEFAULT_SYNC_MIN;
+    /** 明细保留天数（含今天）：config.archive.keepDays */
+    const rawKeepDays = Number(config.archive?.keepDays ?? DEFAULT_KEEP_DAYS);
+    const keepDays = Number.isFinite(rawKeepDays) ? Math.max(1, Math.round(rawKeepDays)) : DEFAULT_KEEP_DAYS;
+    /** 每天折叠时刻（HH:MM）：config.archive.foldAt，非法回落默认 */
+    const foldAt = /^([01]?\d|2[0-3]):([0-5]\d)$/.test(String(config.archive?.foldAt ?? '').trim())
+        ? String(config.archive.foldAt).trim()
+        : DEFAULT_FOLD_TIME;
+    /** 路由台地址（页面「路由流水」按钮用）：监听地址是通配时按本机 127.0.0.1 给 */
+    const listenHost = String(config.listen?.host ?? '').trim();
+    const consoleHost = !listenHost || listenHost === '0.0.0.0' || listenHost === '::' ? '127.0.0.1' : listenHost;
+    const routerConsoleUrl = `http://${consoleHost}:${Number(config.listen?.port) || 18796}`;
+
+    /** 查询返回 rows */
+    async function q(sql, params = []) {
+        const [rows] = await pool.query(sql, params);
+        return rows;
+    }
+
+    /** 写入返回结果对象 */
+    async function x(sql, params = []) {
+        const [result] = await pool.query(sql, params);
+        return result;
+    }
+
+    /** 同步状态（内存）；启动后从 agent2api_state 的 archive_last_sync 恢复 */
+    let lastSync = { at: 0, ok: null, error: null, message: '', trigger: '' };
+    let syncBusy = false;
+    let tableReady = false;
+    let syncTimer = null;
+    let foldTimer = null;
+    let bootTimer = null;
+    /** 是否已启动（防重复 start 叠加定时器） */
+    let timer = false;
+
+    /** 建表兜底（幂等；agent2api_usage_daily / agent2api_state 由 ledger 顺带建好） */
+    async function ensureArchiveTable() {
+        if (tableReady) {
+            return;
+        }
+        await ledger.ensureLedgerTable();
+        await x(`CREATE TABLE IF NOT EXISTS agent2api_usage_row (
+  row_id                BIGINT NOT NULL COMMENT '网关库 requests.row_id(唯一去重键;id 字段有重复不能用)',
+  ts                    BIGINT NOT NULL COMMENT '调用时刻 epoch 毫秒(原样)',
+  at                    DATETIME NOT NULL COMMENT '调用时刻(本地时区,页面展示用)',
+  stat_date             DATE NOT NULL COMMENT '本地日(折叠与统计分组)',
+  provider              VARCHAR(64) NOT NULL DEFAULT '' COMMENT '渠道',
+  account_id            VARCHAR(96) NOT NULL DEFAULT '' COMMENT '号 id',
+  account_name          VARCHAR(64) DEFAULT NULL COMMENT '号显示名(手机号等)',
+  model                 VARCHAR(160) NOT NULL DEFAULT '' COMMENT '对外模型 id',
+  client_model          VARCHAR(160) DEFAULT NULL COMMENT '客户端请求的模型',
+  upstream_model        VARCHAR(160) DEFAULT NULL COMMENT '上游实际计费模型',
+  status                INT NOT NULL DEFAULT 0 COMMENT 'HTTP 状态(0=在途)',
+  is_test               TINYINT NOT NULL DEFAULT 0 COMMENT '1=网关自己的测试请求',
+  duration_ms           INT DEFAULT NULL COMMENT '整次耗时',
+  first_response_ms     INT DEFAULT NULL COMMENT '首字耗时',
+  attempts              INT DEFAULT NULL COMMENT '尝试次数',
+  error_text            VARCHAR(500) DEFAULT NULL COMMENT '失败原话(截断)',
+  prompt_tokens         INT DEFAULT NULL COMMENT '输入 token',
+  completion_tokens     INT DEFAULT NULL COMMENT '输出 token',
+  total_tokens          INT DEFAULT NULL COMMENT '总 token',
+  cache_read_tokens     INT DEFAULT NULL COMMENT '缓存命中 token',
+  cache_creation_tokens INT DEFAULT NULL COMMENT '缓存写入 token',
+  credit                DECIMAL(16,4) DEFAULT NULL COMMENT '积分',
+  cost_usd              DECIMAL(16,6) DEFAULT NULL COMMENT '成本(美元,网关自己算的)',
+  client_reasoning      VARCHAR(32) DEFAULT NULL COMMENT '客户端要的推理档位',
+  upstream_reasoning    VARCHAR(32) DEFAULT NULL COMMENT '上游实际推理档位',
+  client                VARCHAR(32) DEFAULT NULL COMMENT '客户端标识',
+  origin                VARCHAR(32) DEFAULT NULL COMMENT '来源标识',
+  api_key_name          VARCHAR(64) DEFAULT NULL COMMENT '用的网关 Key 名',
+  synced_at             DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (row_id),
+  KEY idx_a2a_row_date (stat_date),
+  KEY idx_a2a_row_at (ts),
+  KEY idx_a2a_row_provider (provider)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent2API 明细归档(瘦字段;留 N 天,折叠进日汇总后删)'`);
+        tableReady = true;
+    }
+
+    // ── agent2api_state 读写（水位与同步状态） ───────────────────────────────
+
+    async function readState(key) {
+        try {
+            const rows = await q('SELECT v FROM agent2api_state WHERE k = ?', [key]);
+            return rows[0]?.v ? JSON.parse(rows[0].v) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function writeState(key, doc) {
+        try {
+            await x('INSERT INTO agent2api_state (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)',
+                [key, JSON.stringify(doc)]);
+        } catch {
+            // 状态写失败不影响同步结论
+        }
+    }
+
+    /** 已搬到的 row_id（没搬过 = 0，首轮全量回填） */
+    async function readWatermark() {
+        const doc = await readState('archive_watermark');
+        const value = Number(doc?.rowId);
+        return Number.isFinite(value) && value > 0 ? value : 0;
+    }
+
+    // ── 从网关库读瘦字段 ────────────────────────────────────────────────────
+
+    /** 一批增量：row_id > cursor 按 row_id 升序 LIMIT；读不到抛给调用方（不静默） */
+    function readGatewayBatch(cursor) {
+        return gateway.withDb((db) => db.prepare(
+            `SELECT ${SLIM_COLS} FROM requests WHERE row_id > ? ORDER BY row_id LIMIT ?`
+        ).all(cursor, READ_BATCH));
+    }
+
+    /** 回扫窗口：最近 30 分钟的行重新读一遍（在途行原地更新；按 ts 索引，千条内毫秒级） */
+    function readGatewayRecent() {
+        const since = Date.now() - RESCAN_MS;
+        return gateway.withDb((db) => db.prepare(
+            `SELECT ${SLIM_COLS} FROM requests WHERE ts >= ? ORDER BY row_id`
+        ).all(since));
+    }
+
+    /** 原始行 → 入库值数组（时刻按本机时区落库；时间戳无效的行跳过由调用方过滤） */
+    function toRowValues(row) {
+        const ms = Number(row.ts);
+        if (!Number.isFinite(ms) || ms <= 0) {
+            return null;
+        }
+        const at = new Date(ms);
+        const num = (value) => {
+            if (value === null || value === undefined) {
+                return null;
+            }
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : null;
+        };
+        return [
+            Number(row.row_id), ms, fmtDateTime(at), fmtDate(at),
+            String(row.provider || ''), String(row.account_id || ''), row.account_name || null,
+            String(row.model || ''), row.client_model || null, row.upstream_model || null,
+            Number(row.status) || 0, Number(row.is_test) === 1 ? 1 : 0,
+            num(row.duration_ms), num(row.first_response_ms), num(row.attempts),
+            row.error ? String(row.error).slice(0, 500) : null,
+            num(row.prompt_tokens), num(row.completion_tokens), num(row.total_tokens),
+            num(row.cache_read_tokens), num(row.cache_creation_tokens),
+            num(row.credit), num(row.cost_usd), row.client_reasoning || null, row.upstream_reasoning || null,
+            row.client || null, row.origin || null, row.api_key_name || null
+        ];
+    }
+
+    /** 一批 upsert：同 row_id 覆盖写（在途行更新、重复搬都幂等） */
+    async function upsertRows(rows) {
+        const values = rows.map(toRowValues).filter(Boolean);
+        if (!values.length) {
+            return 0;
+        }
+        const tuple = `(${ROW_FIELDS.map(() => '?').join(',')})`;
+        const updates = ROW_FIELDS.filter((field) => field !== 'row_id')
+            .map((field) => `${field} = VALUES(${field})`)
+            .join(', ');
+        for (let index = 0; index < values.length; index += INSERT_BATCH) {
+            const slice = values.slice(index, index + INSERT_BATCH);
+            await x(
+                `INSERT INTO agent2api_usage_row (${ROW_FIELDS.join(',')})
+       VALUES ${slice.map(() => tuple).join(',')}
+       ON DUPLICATE KEY UPDATE ${updates}`,
+                slice.flat()
+            );
+        }
+        return values.length;
+    }
+
+    /**
+     * 同步一轮：增量（水位 → 最新）+ 回扫最近 30 分钟。
+     * 首轮水位 0 = 全量回填（网关库现存还有多少搬多少）。
+     */
+    async function syncArchiveRows({ trigger = 'auto' } = {}) {
+        if (syncBusy) {
+            return { ok: true, skipped: true, message: '上一轮还没搬完，本轮跳过' };
+        }
+        syncBusy = true;
+        const startedAt = fmtDateTime(new Date());
+        try {
+            await ensureArchiveTable();
+            let cursor = await readWatermark();
+            const from = cursor;
+            let moved = 0;
+            for (;;) {
+                const batch = readGatewayBatch(cursor);
+                if (!batch.length) {
+                    break;
+                }
+                moved += await upsertRows(batch);
+                cursor = Math.max(cursor, ...batch.map((row) => Number(row.row_id) || 0));
+                if (batch.length < READ_BATCH) {
+                    break;
+                }
+            }
+            // 回扫：在途行原地更新，水位外的旧行也要覆盖一遍（token 后来才有值）
+            const recent = readGatewayRecent();
+            const rescanned = await upsertRows(recent);
+            // 水位取「实际已搬到的最大 row_id」（不是本批最大值，防止回扫带进来的更大值把增量窗口跳过）
+            const maxRow = await q('SELECT COALESCE(MAX(row_id), 0) AS m FROM agent2api_usage_row');
+            const watermark = Number(maxRow[0]?.m) || 0;
+            await writeState('archive_watermark', { rowId: watermark, at: startedAt });
+            const message = `增量 ${moved} 行（水位 ${from} → ${watermark}） · 回扫 ${rescanned} 行`;
+            await writeState('archive_last_sync', { at: fmtDateTime(new Date()), ok: true, error: null, trigger, message, watermark });
+            lastSync = { at: Date.now(), ok: true, error: null, message, trigger };
+            logLine('archive', `明细归档（${trigger}）：${message}`);
+            return { ok: true, message };
+        } catch (error) {
+            const message = String(error?.message || error);
+            await writeState('archive_last_sync', { at: fmtDateTime(new Date()), ok: false, error: message, trigger });
+            lastSync = { at: Date.now(), ok: false, error: message, message, trigger };
+            logLine('archive', `明细归档失败（${trigger}）：${message}`);
+            return { ok: false, error: message };
+        } finally {
+            syncBusy = false;
+        }
+    }
+
+    /**
+     * 折叠清理：把超过 detailKeepDays 天的明细折进日汇总后删除。
+     * 日汇总表由 ledger 每小时从网关库写入，本函数只「补缺」不覆盖 ——
+     * 已有那天的行说明账本已经记过，再折一遍会重复计。
+     */
+    async function foldArchiveRows() {
+        await ensureArchiveTable();
+        const keep = keepDays;
+        // 保留最近 N 个自然日（含今天）：N=3 → 今天/昨天/前天，更早的折完删
+        const now = new Date();
+        const cutoffDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (keep - 1));
+        const cutoff = fmtDate(cutoffDate);
+        const dates = await q(
+            `SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') d, COUNT(*) n
+       FROM agent2api_usage_row WHERE stat_date < ? GROUP BY stat_date ORDER BY d`, [cutoff]);
+        if (!dates.length) {
+            return { ok: true, message: `没有超过 ${keep} 天的明细，不用折` };
+        }
+        const rate = usdCnyRate(config);
+        let foldedDates = 0;
+        let deleted = 0;
+        for (const row of dates) {
+            const d = String(row.d);
+            const has = await q(
+                `SELECT COUNT(*) AS c FROM agent2api_usage_daily WHERE period = 'day' AND stat_date = ?`, [d]);
+            if (!Number(has[0]?.c)) {
+                // 那天账本还没记过（比如服务那几天没跑）：从明细折一份补上，生产口径（在途 / 测试行不算）
+                await x(`INSERT IGNORE INTO agent2api_usage_daily
+        (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
+         prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
+         gen_ms_sum, gen_completion, first_at, last_at, stat_days)
+        SELECT 'day', ?, provider, COALESCE(upstream_model, ''),
+          COUNT(*),
+          SUM(CASE WHEN ${ARCHIVE_OK} THEN 1 ELSE 0 END),
+          SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END),
+          COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+          COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(total_tokens), 0),
+          COALESCE(SUM(credit), 0), COALESCE(SUM(cost_usd), 0),
+          COALESCE(SUM(ROUND(cost_usd * ?, 6)), 0),
+          SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
+              THEN duration_ms - first_response_ms ELSE 0 END),
+          SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
+              THEN completion_tokens ELSE 0 END),
+          MIN(at), MAX(at), 1
+        FROM agent2api_usage_row
+        WHERE stat_date = ? AND status != 0 AND is_test = 0
+        GROUP BY provider, COALESCE(upstream_model, '')`,
+                [d, rate, d]);
+                foldedDates += 1;
+            }
+            const del = await x('DELETE FROM agent2api_usage_row WHERE stat_date = ?', [d]);
+            deleted += del.affectedRows || 0;
+        }
+        // 折完顺带跑一次月折叠：两个月前的日行压成月行（与账本同一个口径，日 / 月两层不重叠）
+        try {
+            await ledger.foldMonthly();
+        } catch {
+            // 月折叠失败不挡本轮明细清理；下一轮账本同步会再折
+        }
+        const message = `折叠 ${dates.length} 天（补账 ${foldedDates} 天） · 删明细 ${deleted} 行（保留最近 ${keep} 天）`;
+        logLine('archive', `明细折叠：${message}`);
+        return { ok: true, message };
+    }
+
+    // ── 页面读数：请求日志（读归档表，不碰网关库） ────────────────────────────
+
+    /**
+     * 明细行 → 页面行形状（前端列不分叉）。
+     * @param {object} row 一行 agent2api_usage_row
+     * @param {number} rate 美元兑人民币汇率
+     */
+    function detailRowToItem(row, rate) {
+        const d = Number(row.durationMs);
+        const f = Number(row.firstMs);
+        const c = Number(row.completionTokens);
+        const genMs = d > 0 && f > 0 && d > f ? d - f : null;
+        const speedTokS = genMs && c > 0 ? Math.round((c / (genMs / 1000)) * 10) / 10 : null;
+        return {
+            ts: row.ts, model: row.model || null, clientModel: row.clientModel || null,
+            upstreamModel: row.upstreamModel || null, provider: row.provider || null,
+            providerLabel: providerLabel(row.provider),
+            accountId: row.accountId || null, accountName: row.accountName || null,
+            status: Number.isFinite(Number(row.status)) ? Number(row.status) : null,
+            ok: `${row.status ?? ''}` !== '' ? (Number(row.status) >= 200 && Number(row.status) < 300 && !row.error) : null,
+            durationMs: Number.isFinite(Number(row.durationMs)) ? Number(row.durationMs) : null,
+            firstMs: Number.isFinite(Number(row.firstMs)) ? Number(row.firstMs) : null,
+            genMs, speedTokS,
+            attempts: Number.isFinite(Number(row.attempts)) ? Number(row.attempts) : null,
+            error: row.error || null,
+            promptTokens: Number(row.promptTokens) || null, completionTokens: Number(row.completionTokens) || null,
+            totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
+            cacheCreation: Number(row.cacheCreation) || null,
+            costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
+            costCny: toCny(row.costUsd, rate),
+            credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
+            clientReasoning: row.clientReasoning || null, upstreamReasoning: row.upstreamReasoning || null,
+            isTest: Number(row.isTest) === 1
+        };
+    }
+
+    /**
+     * 已折叠的日汇总行 → 页面行形状。
+     * 这类行不是单次请求：没有账号、没有单条成败、没有首字 / 整次耗时，只有那一天的合计。
+     * 前端据此画「已折叠 N 条」，单次读数一律 null（页面显示 —，不给 0 冒充）。
+     */
+    function foldedRowToItem(row, rate) {
+        return {
+            ts: row.d, model: row.model || null, clientModel: null,
+            upstreamModel: row.model || null, provider: row.provider || null,
+            providerLabel: providerLabel(row.provider),
+            accountId: null, accountName: null,
+            status: null, ok: null,
+            durationMs: null, firstMs: null, genMs: null,
+            speedTokS: sumSpeed(row.genMsSum, row.genCompletion),
+            attempts: null, error: null,
+            promptTokens: Number(row.promptTokens) || null, completionTokens: Number(row.completionTokens) || null,
+            totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
+            cacheCreation: null,
+            costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
+            costCny: toCny(row.costUsd, rate),
+            credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
+            clientReasoning: null, upstreamReasoning: null,
+            isTest: false,
+            folded: true,                       // 前端据此画「已折叠 N 条」
+            count: Number(row.requests) || 0,   // 这一格盖住多少次调用
+            okc: Number(row.okc) || 0,          // 其中成功多少次
+            firstAt: row.firstAt || null, lastAt: row.lastAt || null
+        };
+    }
+
+    /**
+     * 逐条请求明细（读归档表）：筛选 + 后端分页 + 当前筛选范围合计。
+     *
+     * fold=1：明细只留最近 N 天（默认 3），更早的调用只剩日汇总表里的一行。
+     * 这一档把「已折叠的日汇总行」接在明细后面接着翻 —— 判据是「该日已没有任何明细行」。
+     * ⚠️ 不能按保留天数硬切：日汇总表里也有最近几天的行（账本每小时从网关库抄一份），
+     *    按天数切会把那几天双计。
+     * ⚠️ 成败筛选 / 搜账号名这两类条件套不到汇总行上（汇总行没有单条成败、没有账号名），
+     *    带这两类条件时不拼 —— 拼上去就是撒谎。
+     */
+    async function readRequests({ page = 1, pageSize = 20, date = '', provider = '', status = '', q: kw = '', fold = false } = {}) {
+        await ensureArchiveTable();
+        const size = Math.max(1, Math.min(LOG_PAGE_MAX, Number(pageSize) || 20));
+        const cur = Math.max(1, Number(page) || 1);
+        const where = [];
+        const args = [];
+        if (date !== 'all') {
+            // 空 = 今天；读不懂的日期也按今天（与原实现同口径）
+            where.push('stat_date = ?');
+            args.push(dayKey(date) || fmtDate(new Date()));
+        }
+        const prov = String(provider || '').trim();
+        if (prov) {
+            where.push('provider = ?');
+            args.push(prov);
+        }
+        if (status === 'ok') {
+            where.push(ARCHIVE_OK);
+        } else if (status === 'fail') {
+            where.push(`NOT ${ARCHIVE_OK}`);
+        }
+        const kwd = String(kw || '').trim();
+        if (kwd) {
+            where.push('(account_name LIKE ? OR model LIKE ? OR client_model LIKE ? OR upstream_model LIKE ?)');
+            const like = `%${kwd}%`;
+            args.push(like, like, like, like);
+        }
+        const cond = where.length ? `WHERE ${where.join(' AND ')}` : '';
+        const rate = usdCnyRate(config);
+        try {
+            const detailCount = Number((await q(`SELECT COUNT(*) AS c FROM agent2api_usage_row ${cond}`, args))[0]?.c || 0);
+            const sumRow = (await q(`SELECT COUNT(*) requests,
+        SUM(CASE WHEN ${ARCHIVE_OK} THEN 1 ELSE 0 END) okc,
+        SUM(total_tokens) tokens, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
+        SUM(cache_read_tokens) cacheRead, SUM(cost_usd) costUsd, SUM(credit) credit,
+        AVG(CASE WHEN ${ARCHIVE_OK} THEN duration_ms END) avgMs,
+        AVG(CASE WHEN ${ARCHIVE_OK} THEN first_response_ms END) avgFirstMs,
+        SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
+            THEN duration_ms - first_response_ms ELSE 0 END) genMsSum,
+        SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
+            THEN completion_tokens ELSE 0 END) genCompletion
+      FROM agent2api_usage_row ${cond}`, args))[0] || {};
+            // ── 折叠段：日汇总表里「该日已没有明细行」的那些行 ──
+            // 明细只留最近几天，更早的调用只存在于日汇总表（一天 × 渠道 × 上游模型一行）。
+            // 拼在明细后面接着翻，历史不断档；带成败 / 账号筛选时不拼（说明见函数头注释）。
+            const foldOn = Boolean(fold) && !status && !kwd;
+            let foldedCount = 0;
+            let foldedRequests = 0;
+            let foldedDays = 0;
+            let foldedSum = null;
+            const fWhere = ["d.period = 'day'",
+                // 0 次的行没有信息量（那天只有测试 / 在途行，生产口径下为空），不占列表位置
+                'd.requests > 0',
+                'NOT EXISTS (SELECT 1 FROM agent2api_usage_row r WHERE r.stat_date = d.stat_date)'];
+            const fArgs = [];
+            if (prov) {
+                fWhere.push('d.provider = ?');
+                fArgs.push(prov);
+            }
+            if (date !== 'all') {
+                fWhere.push('d.stat_date = ?');
+                fArgs.push(dayKey(date) || fmtDate(new Date()));
+            }
+            const fCond = fWhere.join(' AND ');
+            if (foldOn) {
+                // 段内合计（整段，不只这一页）：某一页全是折叠行时，「合计」灰字要能给出这一段的合计
+                const fa = (await q(`SELECT COUNT(*) AS c, COUNT(DISTINCT d.stat_date) AS days,
+              COALESCE(SUM(d.requests), 0) AS requests, COALESCE(SUM(d.ok_count), 0) AS okc,
+              COALESCE(SUM(d.prompt_tokens), 0) AS promptTokens, COALESCE(SUM(d.completion_tokens), 0) AS completionTokens,
+              COALESCE(SUM(d.cached_tokens), 0) AS cacheRead, COALESCE(SUM(d.total_tokens), 0) AS totalTokens,
+              COALESCE(SUM(d.credit), 0) AS credit, COALESCE(SUM(d.cost_usd), 0) AS costUsd,
+              COALESCE(SUM(d.gen_ms_sum), 0) AS genMsSum, COALESCE(SUM(d.gen_completion), 0) AS genCompletion
+          FROM agent2api_usage_daily d WHERE ${fCond}`, fArgs))[0] || {};
+                foldedCount = Number(fa.c || 0);
+                foldedRequests = Number(fa.requests || 0);
+                foldedDays = Number(fa.days || 0);
+                foldedSum = fa;
+            }
+            // 翻页：先翻明细（新 → 旧），明细翻完了接着翻折叠行（按天新 → 旧）
+            const offset = (cur - 1) * size;
+            const items = [];
+            if (offset < detailCount) {
+                const take = Math.min(size, detailCount - offset);
+                const rows = await q(`SELECT row_id,
+          DATE_FORMAT(at, '%Y-%m-%d %H:%i:%s') AS ts,
+          model, client_model AS clientModel, upstream_model AS upstreamModel,
+          provider, account_id AS accountId, account_name AS accountName,
+          status, duration_ms AS durationMs, first_response_ms AS firstMs, attempts,
+          error_text AS error, prompt_tokens AS promptTokens, completion_tokens AS completionTokens,
+          total_tokens AS totalTokens, cache_read_tokens AS cacheRead,
+          cache_creation_tokens AS cacheCreation, credit, cost_usd AS costUsd,
+          client_reasoning AS clientReasoning, upstream_reasoning AS upstreamReasoning, is_test AS isTest
+        FROM agent2api_usage_row ${cond}
+        ORDER BY ts DESC, row_id DESC LIMIT ? OFFSET ?`,
+                [...args, take, offset]);
+                for (const row of rows) {
+                    items.push(detailRowToItem(row, rate));
+                }
+            }
+            const rest = size - items.length;
+            if (rest > 0 && foldedCount > 0) {
+                const fOffset = Math.max(0, offset - detailCount);
+                const fRows = await q(`SELECT DATE_FORMAT(d.stat_date, '%Y-%m-%d') AS d, d.provider, d.upstream_model AS model,
+              d.requests, d.ok_count AS okc, d.prompt_tokens AS promptTokens, d.completion_tokens AS completionTokens,
+              d.cached_tokens AS cacheRead, d.total_tokens AS totalTokens, d.credit,
+              d.cost_usd AS costUsd, d.cost_cny AS costCny,
+              d.gen_ms_sum AS genMsSum, d.gen_completion AS genCompletion,
+              DATE_FORMAT(d.first_at, '%Y-%m-%d %H:%i:%s') AS firstAt,
+              DATE_FORMAT(d.last_at, '%Y-%m-%d %H:%i:%s') AS lastAt
+            FROM agent2api_usage_daily d
+            WHERE ${fCond}
+            ORDER BY d.stat_date DESC, d.requests DESC, d.provider, d.upstream_model
+            LIMIT ? OFFSET ?`, [...fArgs, rest, fOffset]);
+                for (const row of fRows) {
+                    items.push(foldedRowToItem(row, rate));
+                }
+            }
+            // 渠道下拉：明细与日汇总两边的渠道并起来（老渠道只在汇总行里出现过）
+            const provs = await q(`SELECT provider FROM agent2api_usage_row WHERE provider <> ''
+      UNION SELECT provider FROM agent2api_usage_daily WHERE period = 'day' AND provider <> ''
+      ORDER BY provider`);
+            // 日期下拉的数据源：明细与日汇总两边出现过的日子（新 → 旧，最多 90 天）
+            const dayRows = await q(`SELECT d FROM (
+        SELECT DISTINCT DATE_FORMAT(stat_date, '%Y-%m-%d') AS d FROM agent2api_usage_row
+        UNION
+        SELECT DISTINCT DATE_FORMAT(stat_date, '%Y-%m-%d') AS d FROM agent2api_usage_daily WHERE period = 'day'
+      ) t ORDER BY d DESC LIMIT 90`);
+            const syncDoc = await readState('archive_last_sync');
+            const skipped = fold ? (status ? 'status' : (kwd ? 'keyword' : '')) : 'off';
+            return {
+                ok: true,
+                items,
+                total: detailCount + foldedCount,          // 分页分母（行数：明细行 + 折叠行）
+                totalCalls: detailCount + foldedRequests,  // 调用总次数（折叠行按它盖住的次数算）
+                page: cur,
+                pageSize: size,
+                rate,
+                routerConsoleUrl,
+                providers: provs.map((row) => ({ provider: row.provider, label: providerLabel(row.provider) })),
+                days: dayRows.map((row) => String(row.d)),
+                // 已折叠段读数（页面用它写「已折叠 N 条 · 盖住 M 次调用」这类说明）
+                folded: {
+                    groups: foldedCount,
+                    requests: foldedRequests,
+                    days: foldedDays,
+                    // skipped: ''=拼了；status=带成败筛选没拼；keyword=搜账号名没拼；off=调用方没要
+                    skipped,
+                    // 段内合计（只算折叠段；某一页全是折叠行时，页面「合计」灰字改用它，别拿明细的 0 顶）
+                    sum: foldedSum ? {
+                        requests: Number(foldedSum.requests || 0),
+                        okc: Number(foldedSum.okc || 0),
+                        tokens: Number(foldedSum.totalTokens || 0),
+                        promptTokens: Number(foldedSum.promptTokens || 0),
+                        completionTokens: Number(foldedSum.completionTokens || 0),
+                        cacheRead: Number(foldedSum.cacheRead || 0),
+                        costUsd: Number(foldedSum.costUsd || 0),
+                        costCny: toCny(Number(foldedSum.costUsd || 0), rate),
+                        credit: Number(foldedSum.credit || 0),
+                        speedTokS: sumSpeed(foldedSum.genMsSum, foldedSum.genCompletion)
+                    } : null
+                },
+                keepDays,
+                sum: {
+                    requests: Number(sumRow.requests ?? 0),
+                    okc: Number(sumRow.okc ?? 0),
+                    tokens: sumRow.tokens === null || sumRow.tokens === undefined ? null : Number(sumRow.tokens),
+                    promptTokens: sumRow.promptTokens === null || sumRow.promptTokens === undefined ? null : Number(sumRow.promptTokens),
+                    completionTokens: sumRow.completionTokens === null || sumRow.completionTokens === undefined ? null : Number(sumRow.completionTokens),
+                    cacheRead: sumRow.cacheRead === null || sumRow.cacheRead === undefined ? null : Number(sumRow.cacheRead),
+                    costUsd: sumRow.costUsd === null || sumRow.costUsd === undefined ? null : Number(sumRow.costUsd),
+                    costCny: toCny(sumRow.costUsd, rate),
+                    credit: sumRow.credit === null || sumRow.credit === undefined ? null : Number(sumRow.credit),
+                    avgMs: sumRow.avgMs === null || sumRow.avgMs === undefined ? null : Math.round(Number(sumRow.avgMs)),
+                    avgFirstMs: sumRow.avgFirstMs === null || sumRow.avgFirstMs === undefined ? null : Math.round(Number(sumRow.avgFirstMs)),
+                    speedTokS: (Number(sumRow.genMsSum) > 0 && Number(sumRow.genCompletion) > 0)
+                        ? Math.round((Number(sumRow.genCompletion) / (Number(sumRow.genMsSum) / 1000)) * 10) / 10 : null
+                },
+                // 归档状态：「最近调用」卡显示读数时刻用，查不到就 null（页面照实说没读到）
+                archive: syncDoc ? { at: syncDoc.at || null, ok: syncDoc.ok !== false, error: syncDoc.error || null } : null
+            };
+        } catch (error) {
+            return {
+                ok: false,
+                error: String(error?.message || error),
+                items: [], total: 0, totalCalls: 0, page: cur, pageSize: size, sum: null,
+                providers: [], days: [], rate: null, routerConsoleUrl, archive: null,
+                folded: { groups: 0, requests: 0, days: 0, skipped: 'off', sum: null },
+                keepDays
+            };
+        }
+    }
+
+    // ── 调度 ────────────────────────────────────────────────────────────────
+
+    /** 解析 HH:MM；非法回 null */
+    function parseHm(text) {
+        const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(text ?? '').trim());
+        if (!match) {
+            return null;
+        }
+        return { hour: Number(match[1]), minute: Number(match[2]) };
+    }
+
+    /** 下次明细折叠时刻（每天 foldAt） */
+    function nextFoldAt(now = Date.now()) {
+        const time = parseHm(foldAt) ?? { hour: 4, minute: 10 };
+        const d = new Date(now);
+        d.setHours(time.hour, time.minute, 0, 0);
+        if (d.getTime() <= now) {
+            d.setDate(d.getDate() + 1);
+        }
+        return d.getTime();
+    }
+
+    /** 从库里恢复上次同步状态（重启后任务行仍能显示上次时间） */
+    async function restoreState() {
+        const doc = await readState('archive_last_sync');
+        if (!doc) {
+            return;
+        }
+        const atMs = new Date(String(doc.at || '')).getTime();
+        lastSync = {
+            at: Number.isFinite(atMs) ? atMs : 0,
+            ok: doc.ok !== false,
+            error: doc.ok === false ? String(doc.error || '') : null,
+            message: String(doc.message || doc.error || ''),
+            trigger: String(doc.trigger || '')
+        };
+    }
+
+    /** 启动：每 syncMin 分钟搬一轮（0 = 停用自动轮）+ 每天 foldAt 折叠一轮；启动 15 秒后先补一轮增量 */
+    function start() {
+        if (timer) {
+            return;
+        }
+        // 自动搬运轮：syncMin = 0 时只保留开机补搬与页面手动补搬
+        if (syncMin > 0) {
+            syncTimer = setInterval(() => {
+                syncArchiveRows({ trigger: 'schedule' });
+            }, syncMin * 60 * 1000);
+            syncTimer.unref?.();
+        }
+        // 折叠轮：每 5 分钟看一次到没到点（到点当天只跑一次）
+        let lastFoldDate = '';
+        foldTimer = setInterval(async () => {
+            const now = new Date();
+            const time = parseHm(foldAt) ?? { hour: 4, minute: 10 };
+            if (now.getHours() !== time.hour || now.getMinutes() < time.minute) {
+                return;
+            }
+            const today = fmtDate(now);
+            if (lastFoldDate === today) {
+                return;
+            }
+            lastFoldDate = today;
+            try {
+                await foldArchiveRows();
+            } catch (error) {
+                logLine('archive', `明细折叠异常：${error?.message || error}`);
+            }
+        }, 5 * 60 * 1000);
+        foldTimer.unref?.();
+        // 开机补搬：等 15 秒（MySQL / 网关库就绪），先恢复上次状态供页面显示
+        bootTimer = setTimeout(async () => {
+            bootTimer = null;
+            await restoreState();
+            syncArchiveRows({ trigger: 'boot' });
+        }, 15 * 1000);
+        bootTimer.unref?.();
+        timer = true;
+    }
+
+    /** 停止定时器（服务退出用） */
+    function stop() {
+        if (syncTimer) {
+            clearInterval(syncTimer);
+            syncTimer = null;
+        }
+        if (foldTimer) {
+            clearInterval(foldTimer);
+            foldTimer = null;
+        }
+        if (bootTimer) {
+            clearTimeout(bootTimer);
+            bootTimer = null;
+        }
+        timer = false;
+    }
+
+    /** 任务台账行 / 页面状态：搬运时间、结果、下次时刻、是否在跑 */
+    function status() {
+        return {
+            running: syncBusy,
+            lastSyncAt: lastSync.at,
+            lastOk: lastSync.ok,
+            lastError: lastSync.error,
+            lastDetail: lastSync.message,
+            trigger: lastSync.trigger,
+            nextAt: syncMin > 0
+                ? (lastSync.at > 0 ? lastSync.at + syncMin * 60 * 1000 : Date.now() + syncMin * 60 * 1000)
+                : 0,
+            nextFoldAt: nextFoldAt(),
+            keepDays,
+            syncMin
+        };
+    }
+
+    return { ensureArchiveTable, syncArchiveRows, foldArchiveRows, readRequests, start, stop, status };
+}

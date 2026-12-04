@@ -2,30 +2,30 @@
 import { computed } from 'vue';
 
 /**
- * 消耗小账卡（压缩版，从日报管家 A2aLedgerCard.vue 移植）。
+ * 消耗小账卡（压缩版）。
  *
  * 数据源：
- * - ledger       = 后端 /api/router/overview-brief 里的面板读数（/api/agent2api/usage-ledger）；
- * - fallbackToday= 面板不可用时，后端从网关库现算的今日段（保证「今日用了多少」不断档）；
- * - stale        = 面板暂时不通，显示的是 10 分钟内的旧读数；
- * - error        = 面板失败原因，卡底一行说明，绝不把「没读到」画成 0。
+ * - ledger       = 后端 /api/router/ledger 的读数（本机账本：历史折叠账 + 网关库今天活水）；
+ * - fallbackToday= 账本读数失败时，后端从网关库现算的今日段（保证「今日用了多少」不断档）；
+ * - stale        = 读到的是旧快照（当前账本在本进程内，正常不会出现）；
+ * - error        = 账本失败原因，卡底一行说明，绝不把「没读到」画成 0。
  *
  * 版面压到一屏内用：今日消耗 / 今日调用 + 累计一行。
  * 模型分布由总览的「模型用量」报表卡承担，这里不重复列。
  */
 
 const props = defineProps({
-    /** 面板 /api/agent2api/usage-ledger 的 data；null = 没读到 */
+    /** 账本读数（/api/router/ledger 的 data）；null = 没读到 */
     ledger: { type: Object, default: null },
-    /** 网关库现算的今日段；面板不可用时的兜底 */
+    /** 网关库现算的今日段；账本不可用时的兜底 */
     fallbackToday: { type: Object, default: null },
-    /** 面板暂时不通，读到的是旧快照 */
+    /** 读到的是旧快照 */
     stale: { type: Boolean, default: false },
-    /** 面板失败原因（原话） */
+    /** 账本失败原因（原话） */
     error: { type: String, default: '' }
 });
 
-/** 今日段：优先面板（含汇率口径），面板没读到退网关现算 */
+/** 今日段：优先账本（含汇率口径），账本没读到退网关现算 */
 const today = computed(() => props.ledger?.today ?? props.fallbackToday ?? null);
 const allTime = computed(() => props.ledger?.allTime ?? null);
 
@@ -107,32 +107,32 @@ const ledgerSub = computed(() => {
         Number.isFinite(days) && days > 0 ? `用了 ${days} 天` : ''
     ].filter(Boolean);
     if (!segments.length) {
-        return '日报管家台账';
+        return '消耗台账';
     }
-    return `日报管家台账 · ${segments.join(' · ')}`;
+    return `消耗台账 · ${segments.join(' · ')}`;
 });
 
 /** 整卡悬停：口径写清楚，省得对着数字猜 */
 const cardTip = computed(() => {
     const all = allTime.value;
     if (!all) {
-        return '今日消耗为网关库现算（准实时）；累计来自日报管家面板的折叠账，这次没读到，显示「—」不是 0。';
+        return '今日消耗为网关库现算（准实时）；累计来自本机消耗台账的折叠账，这次没读到，显示「—」不是 0。';
     }
     return `累计：调用 ${Number(all.requests || 0).toLocaleString('zh-CN')} 次 · ≈¥${fmtCny(all.costCny)}（$${fmtMoney(all.costUsd)}，历史按入账当时汇率冻结）\n`
         + `　　　token ${Number(all.totalTokens || 0).toLocaleString('zh-CN')}`
         + `（输入 ${Number(all.promptTokens || 0).toLocaleString('zh-CN')}`
         + ` · 输出 ${Number(all.completionTokens || 0).toLocaleString('zh-CN')}`
         + ` · 缓存命中 ${Number(all.cachedTokens || 0).toLocaleString('zh-CN')}）\n`
-        + '今日段由网关库现算（准实时）；累计来自日报管家面板每小时折叠的长期账，面板清台账不影响这里的累计。';
+        + '今日段由网关库现算（准实时）；累计来自本机消耗台账每小时折叠的长期账，网关清台账不影响这里的累计。';
 });
 
-/** 面板不可用的说明：有旧读数也要说清「这是旧的」 */
+/** 账本不可用的说明：有旧读数也要说清「这是旧的」 */
 const ledgerNote = computed(() => {
     if (!props.ledger && props.error) {
-        return `累计没读到：面板不可达（${props.error}），今日段仍由网关库现算。`;
+        return `累计没读到：账本不可用（${props.error}），今日段仍由网关库现算。`;
     }
     if (props.stale) {
-        return `面板暂时不通，这里是旧读数（${props.error || '原因未知'}）。`;
+        return `账本读数是旧的（${props.error || '原因未知'}）。`;
     }
     return '';
 });

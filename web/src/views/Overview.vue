@@ -388,7 +388,7 @@ const usageByProvider = computed(() => {
 });
 
 /**
- * 渠道卡「今日调用」读数：与日报管家「今日调用 次」、消耗小账今日段同源（网关 requests 今日聚合）。
+ * 渠道卡「今日调用」读数：与消耗小账今日段同源（网关 requests 今日聚合）。
  * 今天没有调用就是 0 次；整份用量没读到时写「—」，不拿 0 冒充。
  */
 function callsOf(provider) {
@@ -412,15 +412,15 @@ function callsOf(provider) {
 }
 
 /**
- * 渠道卡「累计调用」读数：面板账本按渠道累计（已折叠的日/月账 + 今天活水，永久保留），
- * 与消耗小账、日报管家渠道排序同一份数 —— Router 经 ledgerProxy 60 秒缓存拿，不新增查询。
- * 账本没读到写「—」，不拿 0 冒充；读到旧读数时数字照显、悬停标出时刻。
+ * 渠道卡「累计调用」读数：消耗账本按渠道累计（已折叠的日/月账 + 今天活水，永久保留），
+ * 与消耗小账同一份数 —— 总览 30 秒缓存里一起下发，不新增查询。
+ * 账本没读到写「—」，不拿 0 冒充。
  */
 function totalCallsOf(provider) {
     const ledger = brief.value?.ledger;
     const list = Array.isArray(ledger?.data?.providers) ? ledger.data.providers : null;
     if (!list) {
-        const why = ledger?.ok === false ? `（${ledger.error || '面板这次没连上'}）` : '';
+        const why = ledger?.ok === false ? `（${ledger.error || '账本这次没读到'}）` : '';
         return {
             text: '累计 — 次',
             title: `累计调用这次没读到${why}，显示「—」不是 0 次。`
@@ -428,25 +428,22 @@ function totalCallsOf(provider) {
     }
     const hit = list.find(item => String(item.provider) === String(provider));
     const requests = Number(hit?.requests) || 0;
-    const stale = ledger?.stale === true && ledger?.at
-        ? `；这是 ${fmtClock(ledger.at)} 的旧读数，面板暂时没连上`
-        : '';
     return {
         text: `累计 ${fmtInt(requests)} 次`,
-        title: `累计调用 ${fmtInt(requests)} 次（面板账本：已折叠的日/月账 + 今天活水，永久累计）${stale}`
+        title: `累计调用 ${fmtInt(requests)} 次（消耗账本：已折叠的日/月账 + 今天活水，永久累计）`
     };
 }
 
 /**
- * 渠道卡「累计 token」读数：与累计调用同一份面板账本读数（providers 里多带一个 tokens 字段），
+ * 渠道卡「累计 token」读数：与累计调用同一份账本读数（providers 里多带一个 tokens 字段），
  * 不新增查询。文案只回 token 本身，由模板和累计次数拼成一行「累计 N 次 · M tok」。
- * 账本没读到、或面板还没升级到带 tokens 的版本，都写「—」，不拿 0 冒充。
+ * 账本没读到、或账本读数没带 tokens 字段，都写「—」，不拿 0 冒充。
  */
 function totalTokensOf(provider) {
     const ledger = brief.value?.ledger;
     const list = Array.isArray(ledger?.data?.providers) ? ledger.data.providers : null;
     if (!list) {
-        const why = ledger?.ok === false ? `（${ledger.error || '面板这次没连上'}）` : '';
+        const why = ledger?.ok === false ? `（${ledger.error || '账本这次没读到'}）` : '';
         return {
             text: '— tok',
             title: `累计 token 这次没读到${why}，显示「—」不是 0。`
@@ -457,18 +454,15 @@ function totalTokensOf(provider) {
     if (!Number.isFinite(tokens)) {
         return {
             text: '— tok',
-            title: '面板账本这次没带 token 字段（面板是不是没升级/没重启）—— 显示「—」不是 0。'
+            title: '账本这次没带 token 字段 —— 显示「—」不是 0。'
         };
     }
-    const stale = ledger?.stale === true && ledger?.at
-        ? `；这是 ${fmtClock(ledger.at)} 的旧读数，面板暂时没连上`
-        : '';
     const noUsage = tokens === 0 && (Number(hit?.requests) || 0) > 0
         ? '；账本 token 合计为 0（该渠道上游没回 usage 时会是 0）'
         : '';
     return {
         text: `${fmtAmount(tokens)} tok`,
-        title: `累计 token ${fmtInt(tokens)}（面板账本：已折叠的日/月账 + 今天活水）${noUsage}${stale}`
+        title: `累计 token ${fmtInt(tokens)}（消耗账本：已折叠的日/月账 + 今天活水）${noUsage}`
     };
 }
 

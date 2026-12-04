@@ -201,3 +201,37 @@ export function isSuspectModel(channel, modelId) {
     }
     return (channel.suspectModels ?? []).some(prefix => id.startsWith(prefix));
 }
+
+/**
+ * 渠道简称（请求日志 / 账本 / 报告展示用）：与日报管家侧同一份文案，
+ * 保证两边页面显示的渠道名一致。上面 CHANNELS 的 label 是「定性标签」（官方网关 / 官方客户端），
+ * 不是唯一简称，不能拿来当渠道显示名。
+ */
+const PROVIDER_SHORT_LABELS = {
+    raccoon: 'Raccoon',
+    autoclaw: 'AutoClaw',
+    qoder: 'Qoder',
+    'qoder-intl': 'Qoder 国际',
+    trae: 'Trae',
+    'cline-free': 'Cline 免费',
+    officeace: '果办',
+    doubaowork: '豆包工作',
+    quwork: 'QuWork',
+    qwenwork: 'QwenWork',
+    astudio: 'AStudio',
+    // 路由组：网关对外条目 owned_by 固定是 routing-group，不是真供应商
+    'routing-group': '路由组'
+};
+
+/**
+ * 按渠道 id 取简称：认得出的用简称，认不出的原样返回；空值写「未知」。
+ *
+ * @param {string} providerId 渠道 id
+ */
+export function shortLabelOf(providerId) {
+    const key = String(providerId ?? '').trim();
+    if (!key) {
+        return '未知';
+    }
+    return PROVIDER_SHORT_LABELS[key] ?? key;
+}

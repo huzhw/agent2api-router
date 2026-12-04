@@ -14,7 +14,8 @@ import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
 import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
-import { createLedgerProxy } from './ledgerProxy.js';
+import { createLedger } from './ledger.js';
+import { createRequestArchive } from './requestArchive.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -147,11 +148,16 @@ const iterLog = createIterLog({ routingStore, logLine });
 const updateCheck = createUpdateCheck({ config, logLine });
 // 网关版本：只读网关自己的软件更新结果（GET /api/update/status），有新版本时顶栏提示
 const gatewayUpdate = createGatewayUpdate({ config, logLine });
-// 总览页今日读数：签到领取读网关库（只读），消耗小账读日报管家面板的只读接口。
-// pool 传进去只为读面板的「近 7 天缓存 token 合计」——网关明细按它自己的保留期滚动
-// （2026-12-03 起 3 天），7 天窗口在网关那边已经凑不齐，那两个数改从面板永久日汇总取。
+// 总览页今日读数：签到领取与今日消耗读网关库（只读）。
+// pool 传进去只为读「近 7 天缓存 token 合计」——网关明细按它自己的保留期滚动
+// （2026-12-03 起 3 天），7 天窗口在网关那边已经凑不齐，那两个数从自己的永久日汇总取。
 const overviewBrief = createOverviewBrief({ config, pool: routingStore.pool });
-const ledgerProxy = createLedgerProxy({ config });
+// 消耗账本 + 明细归档（2026-12-04 从日报管家面板搬入）：
+// 网关 requests 明细按它自己的保留期滚动，长期统计（累计消耗 / 模型分布 / 跨月汇总 / 请求日志）
+// 靠自己的两层账（agent2api_usage_daily 日/月折叠）与瘦字段明细表（agent2api_usage_row）。
+// 只读网关库，写只写 daily_panel 库自己的三张表（同库不同表，不碰面板的表）。
+const ledger = createLedger({ config, pool: routingStore.pool });
+const requestArchive = createRequestArchive({ config, pool: routingStore.pool, ledger });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
@@ -176,6 +182,10 @@ iterLog.init()
     });
 updateCheck.start();
 gatewayUpdate.start();
+// 消耗账本：开机补账（距上次同步超 55 分钟才补）+ 每小时第 8 分同步 + 失败退避重试
+ledger.start();
+// 明细归档：每 10 分钟搬一轮增量 + 每天 04:10 折叠清理；启动 15 秒后先补一轮
+requestArchive.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -306,9 +316,60 @@ function iterTaskRow() {
 }
 
 /**
+ * 消耗账本同步的任务台账行：每小时第 8 分自动同步，页面可手动补一轮。
+ */
+function ledgerTaskRow() {
+    const status = ledger.status();
+    return {
+        label: '消耗账本同步',
+        desc: '网关日聚合折进两层账（日/月），消耗小账与汇总从这里出',
+        descDetail: '每小时第 8 分把网关 requests 的日聚合（一天×渠道×上游模型）折进 agent2api_usage_daily：'
+            + '今天覆盖、历史补插/改写（网关清库不缩小账本）、两个月前的日行压成月行；失败按 1→30 分钟退避重试',
+        source: '网关库 requests（只读）',
+        /** 任务类型：读网关库写自己的账本表，不碰网关写口 */
+        kind: '台账',
+        intervalSec: 60 * 60,
+        lastAt: status.lastSyncAt,
+        lastMs: null,
+        lastOk: status.lastOk,
+        lastDetail: status.lastDetail || status.lastError,
+        nextAt: status.nextAt,
+        /** 正在跑（页面「立即跑」按钮置灰用） */
+        running: status.running === true,
+        runs: []
+    };
+}
+
+/**
+ * 明细归档的任务台账行：每 10 分钟搬一轮增量 + 每天 04:10 折叠清理。
+ */
+function archiveTaskRow() {
+    const status = requestArchive.status();
+    return {
+        label: '明细归档',
+        desc: '网关逐条请求搬进归档表，请求日志页从这里出',
+        descDetail: '每 10 分钟按 row_id 水位增量搬一轮（只搬统计要用的瘦字段，大 JSON 不搬），'
+            + '每轮回扫最近 30 分钟（在途行原地更新，token 后来才有值）；'
+            + `每天 04:10 把超过 ${status.keepDays} 天的明细折进日汇总后删除`,
+        source: '网关库 requests（只读）',
+        /** 任务类型：读网关库写自己的归档表，不碰网关写口 */
+        kind: '台账',
+        intervalSec: status.syncMin * 60,
+        lastAt: status.lastSyncAt,
+        lastMs: null,
+        lastOk: status.lastOk,
+        lastDetail: status.lastDetail || status.lastError,
+        nextAt: status.nextAt,
+        /** 正在跑（页面「立即跑」按钮置灰用） */
+        running: status.running === true,
+        runs: []
+    };
+}
+
+/**
  * 手动触发一个定时任务：按任务名分发到各自的跑法。
  * registry 里的同步 / 维护任务走 registry.runTaskNow（与自动跑同一条记账路径）；
- * 四个独立模块各有自己的 runNow / sync。
+ * 独立模块各有自己的 runNow / sync。
  * 只回「有没有启动」，成败看台账 —— 池自动维护这类要跑几十秒，同步等回包会让页面超时。
  */
 const MANUAL_TASK_RUNNERS = {
@@ -321,7 +382,21 @@ const MANUAL_TASK_RUNNERS = {
         return { ok: result?.ok === true, reason: 'done' };
     },
     '上游更新检测': () => updateCheck.runNow(),
-    '网关版本': () => gatewayUpdate.runNow()
+    '网关版本': () => gatewayUpdate.runNow(),
+    '消耗账本同步': async () => {
+        const result = await ledger.syncNow({ trigger: 'manual' });
+        if (result.skipped) {
+            return { ok: false, reason: 'running' };
+        }
+        return { ok: result.ok === true, reason: 'done' };
+    },
+    '明细归档': async () => {
+        const result = await requestArchive.syncArchiveRows({ trigger: 'manual' });
+        if (result.skipped) {
+            return { ok: false, reason: 'running' };
+        }
+        return { ok: result.ok === true, reason: 'done' };
+    }
 };
 
 app.post('/api/router/tasks/run', async (request, reply) => {
@@ -383,16 +458,18 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
-    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow(), updateCheck.task(), gatewayUpdate.task()],
+    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow(), updateCheck.task(), gatewayUpdate.task(), ledgerTaskRow(), archiveTaskRow()],
     recentChanges: registry.state.recentChanges
 }));
 
 /**
  * 总览页「今日领取 / 今日消耗」：
  * - checkin：网关 checkin_records 今天按号去重（主轮 + 补签都算），回执带金额的按渠道原单位汇总；
- * - usage：网关 requests 今天按渠道聚合（与面板同一判据：在途 / 测试行不算）；
- * - ledger：日报管家「消耗小账」只读代理（60 秒缓存；面板不在线回旧读数或 null）。
- * 汇率优先用面板返回的（保证渠道合计与消耗小账卡的今日数对得上），面板不可用退网关缓存，再退 7.1。
+ * - usage：网关 requests 今天按渠道聚合（与账本同一判据：在途 / 测试行不算）；
+ * - ledger：自己的消耗账本读数（ledgerBrief，历史折叠账 + 网关库今天活水）。
+ * 汇率用 routing.usdCny 配置（保证渠道合计与消耗小账卡的今日数对得上），
+ * 旧字段 stale / error 不再产生：账本在自己进程里，读不到（MySQL / 网关库异常）时
+ * ledger.data 为 null，页面写「—」。
  * 本接口每次要查网关库三处（今日签到 / 今日请求 / 历史日报），页面 30 秒轮询不重复查：
  * 结果缓存 30 秒，手动「刷新」带 force=1 跳过；并发请求共用同一次查询，避免多人同时开页叠加查库。
  */
@@ -406,18 +483,24 @@ async function readOverviewBrief(force = false) {
     }
     if (!overviewBriefPending) {
         overviewBriefPending = (async () => {
-            const ledger = await ledgerProxy.get();
-            const panelRate = ledger.ok ? Number(ledger.data?.rate) : NaN;
-            const rate = Number.isFinite(panelRate) && panelRate > 0
-                ? panelRate
+            // 消耗小账读自己的账本（历史折叠账 + 今天活水）；MySQL 不可用时返回 null，页面写「—」
+            const ledgerData = await ledger.ledgerBrief().catch(() => null);
+            const rate = Number(ledgerData?.rate) > 0
+                ? Number(ledgerData.rate)
                 : (overviewBrief.gatewayRate() ?? 7.1);
-            // 近 7 天缓存 token 从面板日汇总取（网关明细只剩 3 天）；读不到就让那个窗口写「—」
+            // 近 7 天缓存 token 从自己的永久日汇总取（网关明细只剩 3 天）；读不到就让那个窗口写「—」
             const cache7d = await overviewBrief.cache7d();
             const brief = overviewBrief.snapshot(rate, cache7d);
             return {
                 ...brief,
                 usage: brief.usage ? { ...brief.usage, rate } : null,
-                ledger
+                ledger: {
+                    ok: Boolean(ledgerData?.ok),
+                    stale: false,
+                    at: 0,
+                    data: ledgerData,
+                    error: ledgerData ? '' : '账本读数失败（MySQL 或网关库不可用）'
+                }
             };
         })().finally(() => {
             overviewBriefPending = null;
@@ -429,6 +512,73 @@ async function readOverviewBrief(force = false) {
 }
 
 app.get('/api/router/overview-brief', async request => readOverviewBrief(request.query?.force === '1'));
+
+// ── 消耗账本 / 明细归档（2026-12-04 从日报管家面板搬入，读数都出自自己的两张表） ──
+
+/**
+ * 消耗小账：今日（网关库现算活水）/ 累计（两层折叠账）/ 模型分布 / 每渠道累计 / 起用日与上次同步。
+ * 总览「消耗小账」卡与「日报台账」页共用这一个读数；60 秒缓存由调用方（页面轮询）控制。
+ */
+app.get('/api/router/ledger', async () => ledger.ledgerBrief());
+
+/**
+ * 账本 / 归档的同步状态：上次同步时刻、结果、下次计划时刻、是否在跑。
+ * 「日报台账」页卡头与定时任务页共用。
+ */
+app.get('/api/router/ledger/status', async () => ({
+    ledger: ledger.status(),
+    archive: requestArchive.status(),
+    db: routingStore.info(true)
+}));
+
+/**
+ * 请求汇总：当月逐日一行、往月每月一行 —— 数据源是自己的折叠账（agent2api_usage_daily，
+ * period 两层，每小时同步）+ 今天网关库现算（活水）。
+ */
+app.get('/api/router/ledger/monthly', async () => ledger.readMonthlyMerged());
+
+/**
+ * 逐条请求明细（读自己的归档表 agent2api_usage_row）：筛选（日期/渠道/成败/搜账号名·模型）
+ * + 后端分页 + 当前筛选合计块。fold=1：明细翻到底接着翻「已折叠的日汇总」行。
+ * fresh=1（「最近调用」卡头「刷新」）：先现搬一轮归档增量再回读，不等下一个归档周期。
+ */
+app.get('/api/router/ledger/requests', async (request) => {
+    if (request.query?.fresh === '1') {
+        await requestArchive.syncArchiveRows({ trigger: 'manual' })
+            .catch(() => { /* 搬失败照旧读现有归档，错误由页面读数体现 */ });
+    }
+    return requestArchive.readRequests({
+        page: request.query?.page,
+        pageSize: request.query?.pageSize,
+        date: request.query?.date,
+        provider: request.query?.provider,
+        status: request.query?.status,
+        q: request.query?.q,
+        fold: request.query?.fold === '1'
+    });
+});
+
+/**
+ * 手动补一轮：账本同步（sync=ledger）与明细归档搬运（sync=archive）。
+ * 页面「日报台账」卡头按钮用；正在跑时回 409（ skipped=true 不算失败）。
+ */
+app.post('/api/router/ledger/sync', async (request, reply) => {
+    const which = String(request.body?.sync ?? 'ledger');
+    if (which === 'archive') {
+        const result = await requestArchive.syncArchiveRows({ trigger: 'manual' });
+        if (result.skipped) {
+            reply.code(409).send({ error: '归档搬运正在跑，等本轮结束' });
+            return;
+        }
+        return { ok: result.ok === true, message: result.message || result.error || '' };
+    }
+    const result = await ledger.syncNow({ trigger: 'manual' });
+    if (result.skipped) {
+        reply.code(409).send({ error: '账本同步正在跑，等本轮结束' });
+        return;
+    }
+    return { ok: result.ok === true, message: result.message || result.error || '' };
+});
 
 /**
  * 提供商图标（base64 data URL，约 700KB）：低频拉取、单独下发，

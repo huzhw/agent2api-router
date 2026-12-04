@@ -35,8 +35,17 @@
         "publicModelsIntervalSec": 300,
         "requestTimeoutMs": 15000
     },
+    "ledger": {
+        "syncMinute": 8
+    },
+    "archive": {
+        "syncMin": 10,
+        "keepDays": 3,
+        "foldAt": "04:10"
+    },
     "routing": {
         "maxInFlightPerChannel": 2,
+        "usdCny": 7.1,
         "switchLockSec": 180,
         "accountCooldownSec": 1200,
         "accountHardBlockSec": 3600,
