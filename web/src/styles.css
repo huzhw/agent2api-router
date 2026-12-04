@@ -1869,6 +1869,12 @@ button.version-chip {
     text-overflow: ellipsis;
 }
 
+/* 渠道卡累计调用：跨整卡一行（次数 + token），缩进对齐上面的渠道名与今日行；长数字也不会截断 */
+.overview-fit .channel-calls.is-total {
+    color: #94a3b8;
+    margin-left: 36px;
+}
+
 /* 渠道卡右下角签到标记：与状态 chip 同一行靠右；全签绿、部分琥珀、未签 / 无签到灰 */
 .overview-fit .checkin-badge {
     margin-left: auto;
