@@ -73,7 +73,7 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 只显示「三列里有内容」的渠道：有在飞请求 / 换号锁 / 暂停号；先后跟渠道顺位（累计调用口径）。 */
+/** 只显示「三列里有内容」的渠道：有在飞请求 / 换号锁 / 暂停号；先后跟渠道顺位（排序表口径）。 */
 const busyChannels = computed(() => (
     (channels.value || [])
         .filter(channel => (

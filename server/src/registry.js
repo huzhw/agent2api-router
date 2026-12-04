@@ -5,6 +5,7 @@ import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, i
 import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, isDeadCatalogState, memberCatalogState, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
+import { buildChannelOrderRows } from './channelRank.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -16,7 +17,7 @@ import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
  * 不触发上游查询）；没有快照记录的账号再退回网关 sorting.balances 或只读库记录，
  * 页面据此显示「可用 X / 未查询 / —」，绝不拿 0 冒充未知。
  */
-export function createRegistry(config, { routingStore = null, persistenceHooks = null } = {}) {
+export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
 
@@ -73,8 +74,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     let sortRules = {};
     /** 自定义渠道 id → 预置图标键（网关不给它们图标，界面上按这个键找本地图） */
     let presetMap = new Map();
-    /** provider → 历史累计调用数（网关 requests 表聚合；空 Map = 一次都没读到，渠道按官方顺序排） */
-    let callCountsByProvider = new Map();
+    /** 渠道排序刷新失败的原因（同一条只记一次日志） */
     let lastCallsLoggedError = '';
 
     /** 定时任务台账：任务名 → { intervalSec, lastFailReason, nextAt, runs[] }，runs 最近 10 次 */
@@ -852,7 +852,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             channel.balance = aggregateBalance(channel.accounts);
         }
         const list = [...map.values()];
-        list.sort(compareByTotalCalls);
+        list.sort(compareByChannelOrder);
         list.forEach((channel, index) => {
             channel.rank = index + 1;
         });
@@ -996,19 +996,81 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 每渠道累计调用数同步（渠道排序用，30 分钟一轮）。
-     * 失败 / 读不到时保留上一份读数不清零：顺序宁可沿用旧的，也别退回官方顺序翻牌。
+     * 渠道排序刷新（30 分钟一轮）：把消耗账本里的每渠道历史累计调用数编成 sort_no，
+     * 全量写进 router_channel_order，所有页面只认这一份顺序。
+     *
+     * - 账本读不到（MySQL / 网关库异常）：不写表、不动内存里的上一份，顺序不翻牌；
+     * - 账本已读到、但某个渠道从没调用过：登记为 0 次，排在有调用的渠道之后，
+     *   期间按网关官方顺序接（新渠道不插队）；
+     * - 网关 requests 表的计数只当兜底（表里一条顺序都没有时才用），它只含保留期内的流水。
      */
-    async function syncCallCounts() {
-        const next = balanceReader.callCounts();
-        if (next.size === 0) {
-            if (lastCallsLoggedError !== 'unreadable') {
-                logLine('callCounts', '渠道排序数据没读到（Agent2API 库不可读或还没有流水），渠道先按官方顺序排');
-                lastCallsLoggedError = 'unreadable';
-            }
-            return '渠道排序数据没读到（Agent2API 库不可读或还没有流水）';
+    async function syncChannelOrder() {
+        if (!channelRank || typeof readChannelTotals !== 'function') {
+            return '渠道排序表未接入，跳过';
         }
-        callCountsByProvider = next;
+        let totals = null;
+        let error = '';
+        try {
+            const brief = await readChannelTotals();
+            if (brief && Array.isArray(brief.providers)) {
+                totals = brief.providers;
+            } else {
+                error = brief?.error || '账本没回每渠道累计';
+            }
+        } catch (failure) {
+            error = String(failure?.message ?? failure);
+        }
+        if (!totals || totals.length === 0) {
+            const message = error || '账本每渠道累计为空';
+            if (message !== lastCallsLoggedError) {
+                lastCallsLoggedError = message;
+                logLine('channelRank', `渠道排序暂不刷新（${message}），沿用上一份顺序`);
+            }
+            return `渠道排序暂不刷新：${message}`;
+        }
+        // 账本里的渠道 + 账号表 / 模型目录里有、账本里还没有的渠道（0 次，按官方顺序垫底）
+        const entries = new Map();
+        for (const item of totals) {
+            const provider = String(item?.provider ?? '');
+            if (!provider) {
+                continue;
+            }
+            entries.set(provider, {
+                provider,
+                requests: Number(item.requests) || 0,
+                tokens: Number(item.tokens) || 0,
+                officialRank: providerOrderCache.get(provider) ?? null
+            });
+        }
+        const addKnown = (provider) => {
+            const key = String(provider ?? '');
+            if (!key || entries.has(key)) {
+                return;
+            }
+            entries.set(key, {
+                provider: key,
+                requests: 0,
+                tokens: 0,
+                officialRank: providerOrderCache.get(key) ?? null
+            });
+        };
+        for (const channel of state.channels) {
+            addKnown(channel.id);
+        }
+        for (const item of state.modelCatalog.providers) {
+            addKnown(item.id);
+        }
+        const rows = buildChannelOrderRows([...entries.values()]);
+        try {
+            await channelRank.replace(rows);
+        } catch (failure) {
+            const message = String(failure?.message ?? failure);
+            if (message !== lastCallsLoggedError) {
+                lastCallsLoggedError = message;
+                logLine('channelRank', `渠道排序写入失败（${message}），沿用上一份顺序`);
+            }
+            return `渠道排序写入失败：${message}`;
+        }
         state.callCountsAt = Date.now();
         lastCallsLoggedError = '';
         rebuild();
@@ -1019,6 +1081,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 providers: sortModelProviders(state.modelCatalog.providers)
             };
         }
+        return '';
     }
 
     /**
@@ -1074,20 +1137,23 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 渠道排序比较器（跟日报管家同一口径）：历史累计调用从多到少；
-     * 没读到调用数的渠道垫底、按网关官方顺序接在后面（不把「没读到」当 0 次）。
+     * 渠道排序比较器：只认 router_channel_order 里的 sort_no（账本累计调用从多到少）。
+     * 表里没有的渠道（从没调用过 / 表还没建）垫底，按网关官方顺序接在后面 ——
+     * 网关 requests 表只含保留期内的流水（2026-12-03 起 3 天），不能再当「累计」用。
      * 渠道对象与模型目录条目都用 .id 存 provider，一套比较器两处通用。
      */
-    function compareByTotalCalls(left, right) {
-        const leftCalls = callCountsByProvider.get(left.id);
-        const rightCalls = callCountsByProvider.get(right.id);
-        const leftKnown = Number.isFinite(leftCalls);
-        const rightKnown = Number.isFinite(rightCalls);
-        if (leftKnown && rightKnown && leftCalls !== rightCalls) {
-            return rightCalls - leftCalls;
-        }
-        if (leftKnown !== rightKnown) {
-            return leftKnown ? -1 : 1;
+    function compareByChannelOrder(left, right) {
+        if (channelRank) {
+            const leftSort = channelRank.rankOf(left.id);
+            const rightSort = channelRank.rankOf(right.id);
+            const leftKnown = Number.isFinite(leftSort);
+            const rightKnown = Number.isFinite(rightSort);
+            if (leftKnown && rightKnown && leftSort !== rightSort) {
+                return leftSort - rightSort;
+            }
+            if (leftKnown !== rightKnown) {
+                return leftKnown ? -1 : 1;
+            }
         }
         const leftRank = providerOrderCache.get(left.id) ?? Number.MAX_SAFE_INTEGER;
         const rightRank = providerOrderCache.get(right.id) ?? Number.MAX_SAFE_INTEGER;
@@ -1098,11 +1164,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 排列模型目录的渠道列表（与渠道页同一口径：历史累计调用从多到少）。
+     * 排列模型目录的渠道列表（与渠道页同一口径：渠道排序表的 sort_no）。
      */
     function sortModelProviders(providers) {
         const sorted = [...providers];
-        sorted.sort(compareByTotalCalls);
+        sorted.sort(compareByChannelOrder);
         return sorted;
     }
 
@@ -2552,14 +2618,24 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     async function start() {
+        // 渠道排序表先读回内存：账本一时读不到、或网关还没起来，页面也按上一份顺序排，不翻牌。
+        if (channelRank) {
+            const loaded = await channelRank.load();
+            if (loaded.ok) {
+                logLine('channelRank', `渠道排序已载入：${loaded.count} 个渠道${loaded.count > 0 ? '，沿用上次顺序' : ''}`);
+                if (loaded.count > 0) {
+                    rebuild();
+                }
+            }
+        }
         // 任务清单：调用数先读（渠道排序口径），其余照原节奏。
         // 每行 = [任务名, 间隔配置键, 函数, 首跑要不要等它, 短描述, 数据来源, 详细说明, 任务类型]。
         // 任务类型：数据同步（只读拉网关）/ 自动维护（会写网关）/ 外部检测（网关之外的源）/ 记录（写本地台账）。
         const plan = [
-            ['渠道排序', 'callCountsIntervalSec', syncCallCounts, true,
-                '每渠道总调用次数，定渠道排先后',
-                '日报管家 + Agent2API',
-                '统计每渠道历史总调用次数（含失败），决定所有页面渠道排先后：用得多的排前面。数据直接读 Agent2API 自己的流水库（agent2api.db 的 requests 表，只读聚合），日报管家的请求日志读的也是这份流水，两边数字同源',
+            ['渠道排序', 'callCountsIntervalSec', syncChannelOrder, true,
+                '按账本累计刷新渠道排序表',
+                '消耗账本（历史折叠账 + 今天活水）',
+                '从消耗账本取每渠道历史累计调用数与 token（永久累计：已折叠的日/月账 + 今天活水），按调用数从多到少编 1 起的渠道顺位，全量写进 router_channel_order；总览渠道卡 / 账号与余额 / 模型清单 / 保留积分等所有页面的渠道先后只认这份表，日报管家的账号与余额页也读它。账本一时读不到就沿用上一份顺序，不退回网关短窗口径（它只留 3 天明细）',
                 '数据同步'],
             ['账号', 'accountsIntervalSec', syncAccounts, true,
                 '重拉账号状态；账号明细页用',

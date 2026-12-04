@@ -50,7 +50,7 @@ export function providerLabel(provider) {
     return labels.value[provider] || provider || '—';
 }
 
-/** 渠道顺位：与账号页 / 模型清单页同一口径（历史累计调用从多到少，服务端排好下发的顺序），不在表里的排最后。 */
+/** 渠道顺位：与账号页 / 模型清单页同一口径（渠道排序表的 sort_no，服务端排好下发的顺序），不在表里的排最后。 */
 export function providerRank(provider) {
     const rank = providerOrder.value[provider];
     return Number.isInteger(rank) ? rank : Number.MAX_SAFE_INTEGER;

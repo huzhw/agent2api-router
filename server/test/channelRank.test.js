@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildChannelOrderRows } from '../src/channelRank.js';
+
+test('buildChannelOrderRows：调用数降序编 1 起的顺位', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'trae', requests: 100, tokens: 10 },
+        { provider: 'qwenwork', requests: 300, tokens: 5 },
+        { provider: 'codearts', requests: 200, tokens: 20 }
+    ]);
+    assert.deepEqual(rows.map(row => [row.provider, row.sortNo]), [
+        ['qwenwork', 1],
+        ['codearts', 2],
+        ['trae', 3]
+    ]);
+});
+
+test('buildChannelOrderRows：同调用数按 token 降序，再按官方顺序，最后按渠道名', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'b', requests: 10, tokens: 100, officialRank: 5 },
+        { provider: 'a', requests: 10, tokens: 100, officialRank: 5 },
+        { provider: 'c', requests: 10, tokens: 100, officialRank: 1 },
+        { provider: 'd', requests: 10, tokens: 500, officialRank: 9 }
+    ]);
+    assert.deepEqual(rows.map(row => row.provider), ['d', 'c', 'a', 'b']);
+});
+
+test('buildChannelOrderRows：没调用的渠道排在后面，仍按官方顺序', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'never-2', requests: 0, tokens: 0, officialRank: 4 },
+        { provider: 'used', requests: 5, tokens: 0, officialRank: 9 },
+        { provider: 'never-1', requests: 0, tokens: 0, officialRank: 2 }
+    ]);
+    assert.deepEqual(rows.map(row => row.provider), ['used', 'never-1', 'never-2']);
+});
+
+test('buildChannelOrderRows：同渠道重复条目合并计数，空渠道丢弃', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'p', requests: 3, tokens: 1 },
+        { provider: 'p', requests: 4, tokens: 2 },
+        { provider: '', requests: 99, tokens: 99 }
+    ]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].requests, 7);
+    assert.equal(rows[0].tokens, 3);
+});
+
+test('buildChannelOrderRows：负数与非法数按 0 计，不出现负顺位', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'p1', requests: -5, tokens: 'abc' },
+        { provider: 'p2', requests: 2, tokens: 1 }
+    ]);
+    assert.equal(rows[0].provider, 'p2');
+    assert.equal(rows[1].requests, 0);
+    assert.equal(rows[1].tokens, 0);
+    assert.equal(rows[1].sortNo, 2);
+});
+
+test('buildChannelOrderRows：空输入返回空数组', () => {
+    assert.deepEqual(buildChannelOrderRows([]), []);
+    assert.deepEqual(buildChannelOrderRows(null), []);
+});
