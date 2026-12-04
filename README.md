@@ -198,6 +198,7 @@ nssm start agent2api-router
 
 - 429 / 401 / 未识别 403：只歇该号；401 上游凭证失效本单换渠道重试（共享凭证同时排除条目），403 上游繁忙冷却该号并换号重试；网关自身 Key 失效的 401 原样回客户端
 - 403 特性限制（仅支持单轮 / 不支持工具）：不冷却该号，打工具标记（带工具的请求跳过它），本单换渠道重试
+- 403 号 × 模型权限受限（如豆包工作 doubaowork_model_restricted，这个号没这个模型的权限）：不锁整号、不退避渠道，只排除该「账号 × 模型」组合（默认 24h，`accountModelExcludeSec`），同号其他模型照常；本单先在同渠道换号，号穷尽后选路自然换到别的渠道，错误不回客户端
 - 5xx / 连不上 / 返回非 JSON：整渠道退避，必然换渠道
 - 慢响应：锁整渠道，同时换掉当前号
 - LobsterAI 40301（额度）/ 40302（风控）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算：渠道专属规则，见「渠道专属失败」页
@@ -272,6 +273,13 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 - [dsh-rm-quarantine](https://github.com/huzhw/dsh-rm-quarantine)：DSH递归删除隔离插件（关联仓库，非skill，删了能找回）
 - [rcc-industry-gas](https://github.com/huzhw/rcc-industry-gas)：RCC项目工业气体判定：逐行读表写是/否/不确定，口径独立成档
 - [zhongxin-digaov5-bot-pipeline](https://github.com/huzhw/zhongxin-digaov5-bot-pipeline)：中信底稿V5专用bot团队流水线：9步17角色卡+记忆制度
+- [a2a-anthropic-shim](https://github.com/huzhw/a2a-anthropic-shim)：A2A协议桥（关联仓库，非skill，Anthropic→OpenAI 打通两池）
+- [dsh-guard-hooks](https://github.com/huzhw/dsh-guard-hooks)：DSH 守卫钩子（关联仓库，非skill，危险命令拦截/格式化/通知）
+- [dsh-auto-open-files](https://github.com/huzhw/dsh-auto-open-files)：DSH 插件（关联仓库，非skill，新会话自动开文件页签）
+- [service-manager](https://github.com/huzhw/service-manager)：本地服务管理面板（关联仓库，非skill，统一启停数据库与中间件）
+- [rainmeter-hw-monitor](https://github.com/huzhw/rainmeter-hw-monitor)：Rainmeter 硬件监控皮肤（关联仓库，非skill，9950X3D 双CCD）
+- [reasonix-idea-plugin](https://github.com/huzhw/reasonix-idea-plugin)：Reasonix IDEA 插件（关联仓库，非skill）
+- [workbuddy2api-hub](https://github.com/huzhw/workbuddy2api-hub)：WorkBuddy 反代网关（他人开源项目克隆，面板只做对接）
 
 ## License
 
