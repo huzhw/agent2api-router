@@ -141,7 +141,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/poolMaintenance.js`：池自动维护纯逻辑（挑自动加模型的候选、清失效归类）
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
-- `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
+- `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible、号×模型权限受限 modelRestricted——排除「账号 × 模型」组合，不锁整号）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
 - `server/src/checkinMakeup.js`：每日签到两轮（主轮全天错峰 / 复检捡漏：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `server/src/gatewayReserve.js`：保留积分（配置校验 / 每日取值 / 限制器整组合并 / 逐号轮换与回读 / 当天进度）
@@ -162,7 +162,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 |---|---|---|---|
 | 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
 | 渠道排序 | MySQL `router_channel_order`（provider / requests / tokens / sort_no / updated_at） | registry 的「渠道排序」任务（30 分钟一轮） | 所有页面渠道先后的唯一真源：按消耗账本累计调用从多到少编 `sort_no`；账本读不到沿用上一份；总览卡片 / 账号页 / 模型清单 / 保留积分 / 日报管家账号页都读它 |
-| 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求） |
+| 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / amexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求），`amexcl` = 号×模型排除（403 号×模型权限受限，如豆包工作 doubaowork_model_restricted：不锁整号，只挡该号在该模型上的服务） |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
