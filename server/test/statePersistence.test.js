@@ -50,6 +50,18 @@ test('恢复：过期条目丢弃、未过期灌回、同键取更晚', () => {
     assert.equal(state.isFeatureBlocked('p', 'a', 'tools', now), true);
 });
 
+test('恢复：号×模型排除从 Redis 灌回，过期丢弃', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        { kind: 'amexcl', parts: ['doubaowork', 'acct-1', 'person-qwen4-max'], value: now + 3600000 },
+        { kind: 'amexcl', parts: ['doubaowork', 'acct-2', 'person-qwen4-max'], value: now - 1000 }
+    ], now);
+    assert.equal(restored, 1, '只灌未过期的那条');
+    assert.equal(state.isAccountModelExcluded('doubaowork', 'acct-1', 'person-qwen4-max', now), true);
+    assert.equal(state.isAccountModelExcluded('doubaowork', 'acct-2', 'person-qwen4-max', now), false);
+});
+
 test('恢复：429 升级计数只留窗口内时刻，与已有计数合并去重', () => {
     const state = createChannelState(config);
     const now = Date.now();
@@ -71,6 +83,7 @@ test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都�
         saveRateLimitStrikes: (...args) => calls.push(['strike', args]),
         saveFeatureBlock: (...args) => calls.push(['feat', args]),
         saveModelExclusion: (...args) => calls.push(['mexcl', args]),
+        saveAccountModelExclusion: (...args) => calls.push(['amexcl', args]),
         saveActiveAccount: (...args) => calls.push(['act', args]),
         saveSwitchLock: (...args) => calls.push(['slock', args])
     };
@@ -81,8 +94,11 @@ test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都�
     state.noteRateLimit('p', now);
     state.blockFeature('p', 'a', 'tools', 60, '', now);
     state.excludeModel('p', 'glm-53-flash', 60, '', now);
+    state.excludeAccountModel('p', 'a', 'glm-53-flash', 3600, '403 号×模型权限受限', now);
     const kinds = calls.map(call => call[0]);
-    assert.deepEqual(kinds, ['cool', 'chan', 'strike', 'feat', 'mexcl']);
+    assert.deepEqual(kinds, ['cool', 'chan', 'strike', 'feat', 'mexcl', 'amexcl']);
+    // 号×模型排除的键是三段：渠道 / 账号 / 模型
+    assert.deepEqual(calls[5][1].slice(0, 3), ['p', 'a', 'glm-53-flash']);
     // 只延长不缩短期：更短的冷却不触发写穿
     const after = calls.length;
     state.cooldownAccount('p', 'a', 10, '', now);

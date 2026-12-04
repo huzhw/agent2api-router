@@ -154,6 +154,15 @@ test('渠道惩罚判据：纯客户端错误不罚，渠道侧失败照罚', ()
     // 特性限制：打工具标记 —— 罚（标记就是渠道侧动作）
     const feature = { kind: 'feature', retryable: true, accountCooldownSec: null, channelBackoffSec: null, featureBlock: 'tools', modelExcludeSec: null, visionBlockSec: null, passthrough: false };
     assert.equal(shouldPunishChannel(feature), true, '特性限制该罚');
+
+    // 号×模型权限受限：带组合排除，判据上算渠道侧动作；
+    // 但 applyFailureDecision 对这条 kind 单独跳过 lockSwitch —— 先允许本单在同渠道换号，
+    // 号穷尽后靠选路自然换到别的渠道（见 proxy.js 里那段注释）
+    const modelRestricted = {
+        kind: 'modelRestricted', retryable: true, accountCooldownSec: null, channelBackoffSec: null,
+        featureBlock: null, modelExcludeSec: null, accountModelExcludeSec: 86400, visionBlockSec: null, passthrough: false
+    };
+    assert.equal(shouldPunishChannel(modelRestricted), true, '号×模型排除是渠道侧动作');
 });
 
 /**

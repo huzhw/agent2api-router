@@ -31,7 +31,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <span class="plan-sw-exit-label">出口</span>
                     <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
                     <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
-                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道</span>
+                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道（号×模型权限受限除外：那种先在同渠道换号）</span>
                     <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
                     <span class="sw-chip danger">全失败 → 502</span>
                     <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
@@ -81,6 +81,12 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>不歇号，只打标记</td>
                             <td class="num">标记 {{ fmtDuration(eff.featureBlock * 1000) }}</td>
                             <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>403 号×模型权限受限（这个号没这个模型的权限）</td>
+                            <td>只排除该「账号 × 模型」组合</td>
+                            <td class="num">{{ fmtDuration(eff.accountModelExclude * 1000) }}</td>
+                            <td>不锁整号（该号其他模型照常）、不退避渠道；本单先在同渠道换号，号穷尽后选路自然换到别的渠道；错误不再原样回客户端</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 区域限制（这个模型在这个地区不给用）</td>
@@ -187,7 +193,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 403 号×模型权限受限；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
@@ -195,7 +201,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；403 号×模型权限受限：不锁号只排除该「账号 × 模型」组合，也不加失败换号锁 —— 本单先在同渠道换号，号穷尽后选路自然换到别的渠道；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>

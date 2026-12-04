@@ -5,7 +5,7 @@ import { fmtDuration } from '../../format.js';
 import { FIXED_FAILURE_SEC, GROUP_SNAPSHOT_STALE_SEC } from '../../../../shared/failureDurations.js';
 
 /**
- * 换号规则 · 第 2 环「渠道候选」：10 关门禁 + 单号 10 项检查。
+ * 换号规则 · 第 2 环「渠道候选」：10 关门禁 + 单号 11 项检查。
  * 1–4、9–10 关淘汰模型条目，5–8 关淘汰整条渠道。
  */
 const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
@@ -70,7 +70,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         <tr>
                             <td>4</td>
                             <td>有号可用</td>
-                            <td>该「渠道×模型」下至少 1 个账号过 10 项检查（拆开看在下面）</td>
+                            <td>该「渠道×模型」下至少 1 个账号过 11 项检查（拆开看在下面）</td>
                             <td>淘汰该模型条目；条目全灭 → 渠道没票</td>
                         </tr>
                         <tr>
@@ -111,7 +111,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                     </tbody>
                 </table>
-                <div class="plan-sw-cap">第 4 关拆开看：账号上岗前过 10 项检查（9 项账号检查 + 单号组就绪）· 一项不过该号就被过滤掉，条目里还有别的号就继续</div>
+                <div class="plan-sw-cap">第 4 关拆开看：账号上岗前过 11 项检查（10 项账号检查 + 单号组就绪）· 一项不过该号就被过滤掉，条目里还有别的号就继续</div>
                 <div class="plan-sw-more">
                 <table class="plan-table plan-switch-table">
                     <colgroup>
@@ -176,6 +176,11 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                             <td>⑩ 单号组就绪</td>
                             <td>「渠道×模型×账号」的组在网关侧已建好</td>
                             <td>组还没对账出来（快照超 {{ fmtDuration(GROUP_SNAPSHOT_STALE_SEC * 1000) }} 则放行，转发时 {{ fmtDuration(FIXED_FAILURE_SEC.noGroupCooldown * 1000) }} 短冷却兜底）</td>
+                        </tr>
+                        <tr>
+                            <td>⑪ 号×模型权限</td>
+                            <td>这个号没被标「没这个模型的权限」</td>
+                            <td>上游报过「该号没这个模型的权限」（如豆包工作），只挡这个号在这个模型上的服务，同号其他模型照常用</td>
                         </tr>
                     </tbody>
                 </table>

@@ -49,6 +49,31 @@ test('模型条目排除：只挡这个渠道的这个模型', () => {
     assert.equal(state.isModelExcluded('p', 'm1', now + 61000), false);
 });
 
+test('号×模型排除：只挡这个号在这个模型上，同号其他模型与同渠道其他号照常', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.excludeAccountModel('p', 'a1', 'm1', 60, '403 号×模型权限受限', now);
+    assert.equal(state.isAccountModelExcluded('p', 'a1', 'm1', now), true);
+    assert.equal(state.isAccountModelExcluded('p', 'a1', 'm2', now), false, '同号其他模型照常');
+    assert.equal(state.isAccountModelExcluded('p', 'a2', 'm1', now), false, '同渠道其他号照常');
+    assert.equal(state.isAccountModelExcluded('q', 'a1', 'm1', now), false, '别的渠道不受影响');
+    assert.equal(state.isAccountModelExcluded('p', 'a1', 'm1', now + 61000), false, '到期自动恢复');
+    // 与「渠道 × 模型」排除是两张表，互不影响
+    assert.equal(state.isModelExcluded('p', 'm1', now), false);
+});
+
+test('号×模型排除：只延长不缩短，原因随锁记录', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.excludeAccountModel('p', 'a1', 'm1', 60, '短排除', now);
+    state.excludeAccountModel('p', 'a1', 'm1', 3600, '长排除', now);
+    const snapshot = state.restrictions(now);
+    const hit = snapshot.accountModels.find(item => item.provider === 'p' && item.accountId === 'a1');
+    assert.equal(hit.reason, '长排除', '更长的排除带更新原因');
+    assert.ok(hit.until > now + 60000, `到期时间 ${hit.until}`);
+    assert.equal(snapshot.accountModels.length, 1);
+});
+
 test('换号状态机：要先清空在飞才能换，换完带锁', () => {
     const state = createChannelState(config);
     const now = Date.now();

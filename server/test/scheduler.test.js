@@ -109,6 +109,31 @@ test('特性限制：带工具的请求跳过该号，不带的照常用', () =>
     assert.equal(withoutTools?.provider, 'a', '不带工具仍然可用');
 });
 
+test('号×模型排除：只跳过被排除的组合，同号其他模型、同渠道其他号照常', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1'), memberOf('a', 'm1', 'acc2')]
+    });
+    // 只把 acc1 在 m1 上排除
+    channelState.excludeAccountModel('a', 'acc1', 'm1', 3600, '403 号×模型权限受限');
+
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    // m1 上还有 acc2 可用 → 条目 m1 仍可能被选中；关键是绝不会落到 acc1×m1
+    if (picked?.model === 'm1') {
+        assert.equal(picked.accountId, 'acc2', 'm1 上 acc1 被排除，只能选 acc2');
+    } else {
+        assert.equal(picked?.model, 'm2', 'm1 没有可用号时只能退到同号的其他模型');
+        assert.equal(picked?.accountId, 'acc1', 'm2 没被排除，acc1 照常可用');
+    }
+});
+
+test('号×模型排除：该组合是唯一选择时整条目不可用', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')]
+    });
+    channelState.excludeAccountModel('a', 'acc1', 'm1', 3600, '403 号×模型权限受限');
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() }), null, '唯一号被排除就没有候选');
+});
+
 test('工具门槛：目录声明不支持工具的条目，带工具请求跳过，不带工具照常用', () => {
     const capsWithoutTools = { maxInputTokens: 1000000, maxOutputTokens: 300000, supportsToolCall: false };
     const { scheduler, pools, accounts } = setup({

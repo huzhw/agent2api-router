@@ -17,6 +17,7 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     state.backoffChannel('trae', 2 * 3600, '40302 风控（锁号+冻渠道）', now);
     state.blockFeature('autoclaw', 'acct-2', 'tools', 3600, '403 特性限制（不支持工具）', now);
     state.excludeModel('qwenwork', 'glm-5.3-flash', 60, 'route_empty 条目排除', now);
+    state.excludeAccountModel('doubaowork', 'acct-3', 'person-qwen4-max', 86400, '403 号×模型权限受限', now);
     state.blockVision('doubaowork', '*', 3600, '图片上传失败', now);
     state.capContext('dumate', 'deepseek-v4.1-flash', 120000, 3600, '参数不兼容', now);
     state.noteRateLimit('dumate', now);
@@ -44,6 +45,9 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     for (const item of restrictions.models ?? []) {
         locks.push({ type: 'modelExclusion', provider: item.provider, reason: item.reason });
     }
+    for (const item of restrictions.accountModels ?? []) {
+        locks.push({ type: 'accountModelExclusion', provider: item.provider, accountId: item.accountId, model: item.model, reason: item.reason });
+    }
     for (const item of restrictions.vision ?? []) {
         locks.push({ type: 'visionBlock', provider: item.provider, model: item.model, reason: item.reason });
     }
@@ -63,6 +67,7 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     assert.equal(byType.switchLock, 1, '换号锁 1 条');
     assert.equal(byType.featureBlock, 1, '特性限制 1 条');
     assert.equal(byType.modelExclusion, 1, '条目排除 1 条');
+    assert.equal(byType.accountModelExclusion, 1, '号×模型排除 1 条');
     assert.equal(byType.visionBlock, 1, '图片屏蔽 1 条');
     assert.equal(byType.contextCap, 1, '上下文上限 1 条');
     assert.deepEqual(byType.rateLimitStrikes, 1, '429 计数 1 条');
@@ -71,6 +76,8 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     assert.equal(locks.find(lock => lock.type === 'channelBackoff').reason, '40302 风控（锁号+冻渠道）');
     assert.equal(locks.find(lock => lock.type === 'featureBlock').reason, '403 特性限制（不支持工具）');
     assert.equal(locks.find(lock => lock.type === 'modelExclusion').reason, 'route_empty 条目排除');
+    assert.equal(locks.find(lock => lock.type === 'accountModelExclusion').reason, '403 号×模型权限受限');
+    assert.equal(locks.find(lock => lock.type === 'accountModelExclusion').accountId, 'acct-3');
     assert.equal(locks.find(lock => lock.type === 'visionBlock').reason, '图片上传失败');
     assert.equal(locks.find(lock => lock.type === 'contextCap').tokens, 120000);
 });

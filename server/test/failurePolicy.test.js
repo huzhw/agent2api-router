@@ -233,6 +233,43 @@ test('403 泛化「model is not available」（不带地区语义）仍按未识
     assert.equal(decision.retryable, false);
 });
 
+test('403 号×模型权限受限（豆包工作实测）：只排除该「账号 × 模型」，本单换渠道重试', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"doubaowork_model_restricted","message":"豆包工作官方限制了当前模型的使用；请在官方客户端核对订阅与模型权限，未将限制提示当作正常回答","type":"invalid_request_error"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+    assert.equal(decision.retryable, true);
+    // 关键：不锁整号（该号其他模型照常）、不退避渠道、不透传
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+    assert.equal(decision.passthrough, false);
+    // 也不排除整条渠道 × 模型（那是 regionBlocked 的口径）
+    assert.equal(decision.modelExcludeSec, null);
+    assert.ok(decision.accountModelExcludeSec > 0, `号×模型排除 ${decision.accountModelExcludeSec}`);
+});
+
+test('403 号×模型权限受限：认文案关键词（插件没给码时的兜底）', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"403","message":"官方限制了当前模型的使用，请核对订阅与模型权限"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+    assert.equal(decision.retryable, true);
+});
+
+test('403 号×模型权限受限在区域限制之前判：豆包文案不含地区语义，两边不打架', () => {
+    // 区域限制只收明确带地区语义的说法；豆包这类「模型权限」不按地区处理
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"doubaowork_model_restricted","message":"This model is not available for this account"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+});
+
 test('route_empty 能力未声明：不重试并标记能力缺失', () => {
     const decision = classifyFailure({
         status: 503,
