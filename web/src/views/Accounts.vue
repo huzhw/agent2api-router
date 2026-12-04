@@ -254,14 +254,14 @@ function statusMeta(account) {
 }
 
 /**
- * 限流徽章：余额不足（限制器跳过）/ 冷却中 / 网关限流 / 正常。
+ * 限流徽章：余额低于限制器跳过阈值 / 冷却中 / 网关限流 / 正常。
  */
 function limitMeta(account) {
     if (account.limitedReason === 'balance') {
         return {
-            text: '余额不足·已跳过',
+            text: '低于保留线·已跳过',
             cls: 'warn',
-            title: '余额低于限制器的跳过阈值，网关转发时会跳过该账号（余额回升自动恢复）'
+            title: '余额低于限制器的跳过阈值（保留积分每日写回的那个值，不是真没余额），网关转发时会跳过该账号（余额回升或次日换阈值自动恢复）'
         };
     }
     if (account.limitedReason === 'cooldown') {

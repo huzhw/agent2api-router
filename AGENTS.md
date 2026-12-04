@@ -3,7 +3,7 @@
 > 定位：本机单号路由，夹在 OpenAI 兼容客户端与 Agent2API 网关之间，决定「这次请求走哪个渠道、用哪个账号」。
 > 根：`F:\idea-workspase-skills\agent2api-router\`（独立 git 仓库，`origin/master`）
 >
-> 细则真源：`README.md`（对外行为与红线）、`docs/设计方案-2026-11-30.md`（设计、模块、参数）、
+> 细则真源：`README.md`（对外行为与红线）、
 > `memory-ai/`（踩坑与验证记录，索引进 `memory-ai/MEMORY.md`）。本文件只写链路、工具、重启手册与禁令，不抄第二份。
 
 ## 一、链路
@@ -246,7 +246,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 
 ## 八、文档与记忆
 
-- 对外行为 / 配置变化：先改 `README.md`；设计口径改 `docs/设计方案-2026-11-30.md`；本文件只维护链路、工具、重启与红线。
+- 对外行为 / 配置变化：先改 `README.md`；本文件只维护链路、工具、重启与红线。
 - **页面描述必须同步**：任何行为 / 规则改动（失败分级、锁规则、重试口径）都要同时更新管理台页面——失败分级改 `web/src/views/SwitchRules.vue`，锁规则目录改 `server/src/lockRules.js`；页面没写等于没交付。
 - **时长只有一个真源**：所有失败处置与重试时长、上下文阈值统一在 `shared/failureDurations.js`（前后端同一份）；后端 `config.js` / `failurePolicy.js` / `proxy.js` / `lockRules.js` 与前端页面都从这里读，禁止再写字面量；改时长只改这一处，`server/test/failureDurations.test.js` 会比对 `DEFAULTS.routing` 防漂移。
 - 踩坑与验证记录写 `memory-ai/`（中文名 + `-YYYY-MM-DD` 后缀），更新 `memory-ai/MEMORY.md` 索引；`memory-ai/` 不入 git。

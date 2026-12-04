@@ -236,7 +236,6 @@ nssm start agent2api-router
 server/   Node 22 + Fastify 后端
 web/      Vue 3 + Naive UI + Vite 管理台
 shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
-docs/     设计方案
 ```
 
 ## 安全
@@ -248,7 +247,6 @@ docs/     设计方案
 
 ## 文档
 
-- 设计细节：`docs/设计方案-2026-11-30.md`
 - 换号 / 失败规则：管理台「设置 → 换号规则与失败」
 - 签到操作：管理台「系统维护 → 每日签到」
 
