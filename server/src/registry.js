@@ -570,6 +570,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             coolingUntil,
             limited,
             limitedReason,
+            // 余额跳过阈值（保留积分每日写回的值，与 balance 读数同单位）；0 = 没配
+            balanceThreshold: threshold,
             balance,
             proxy,
             modelsKnown,

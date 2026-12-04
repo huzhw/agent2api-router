@@ -6,7 +6,7 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
-import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView } from '../usageReadings.js';
+import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
@@ -255,13 +255,22 @@ function statusMeta(account) {
 
 /**
  * 限流徽章：余额低于限制器跳过阈值 / 冷却中 / 网关限流 / 正常。
+ * balance 分支带阈值数字：单位跟该号余额读数一致（保留积分按这个单位写的）；
+ * 后端快照还没带 balanceThreshold 字段（过渡期）退回纯文案。
  */
 function limitMeta(account) {
     if (account.limitedReason === 'balance') {
+        const threshold = Number(account.balanceThreshold);
+        const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();
+        const thresholdText = Number.isFinite(threshold) && threshold > 0
+            ? ` ${fmtNumber(threshold)}${unit ? ` ${unit}` : ''}`
+            : '';
         return {
-            text: '低于保留线·已跳过',
+            text: thresholdText ? `低于保留线${thresholdText}·已跳过` : '低于保留线·已跳过',
             cls: 'warn',
-            title: '余额低于限制器的跳过阈值（保留积分每日写回的那个值，不是真没余额），网关转发时会跳过该账号（余额回升或次日换阈值自动恢复）'
+            title: thresholdText
+                ? `余额低于限制器的跳过阈值${thresholdText}（保留积分每日写回的那个值，不是真没余额），网关转发时会跳过该账号（余额回升或次日换阈值自动恢复）`
+                : '余额低于限制器的跳过阈值（保留积分每日写回的那个值，不是真没余额），网关转发时会跳过该账号（余额回升或次日换阈值自动恢复）'
         };
     }
     if (account.limitedReason === 'cooldown') {

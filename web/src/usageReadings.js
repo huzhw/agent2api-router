@@ -486,7 +486,8 @@ export function usageTitleOf(usage) {
 
 /* ─── 数字与时间格式（与 format.js 同口径，避免循环依赖） ─── */
 
-function fmtNumber(value) {
+/** 数字格式化：整数不带小数、小数留 1~2 位，超大缩写亿/万（与 format.js 同口径，避免循环依赖）。 */
+export function fmtNumber(value) {
     if (value === null || value === undefined || value === '') {
         return '—';
     }
