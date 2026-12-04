@@ -110,7 +110,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **看板（只读）**：`services/agent2api.js` 用 `node:sqlite` 以 readOnly 打开 `~/.agent2api/agent2api.db`，读余额、签到历史；消耗账本与明细归档由 Router 维护（`agent2api_usage_daily` / `agent2api_usage_row`），面板的三个账本接口只转发 Router，不建表、不跑定时。
 - **配置写回**：面板「勾选模型 → 应用」写 `~/.dsh/profiles/web/cordis.patch.yml` 的 `agent2api:` 段，baseURL 固定 18796（写成 18795 会被复核当场拦下），凭据引用 `AGENT2API_API_KEY`（真值在 `~/.dsh/.credentials.yaml`）。
 - **重启入口**：面板 Agent2API 页卡头「重启」→ `POST /api/agent2api/router-restart` → `opNssm('agent2api-router','restart')`。Git Bash 没有服务控制权限时走这条。
-- **同库不同表**：Router 写 `router_*` 五张表与账本三张表（`agent2api_usage_daily` / `agent2api_usage_row` / `agent2api_state` 的 ledger、archive 键）；面板只写 `agent2api_state` 的勾选键（pick / last_apply / last_catalog）与自己的表；互不写对方的表。
+- **同库不同表**：Router 写 `router_*` 六张表（含渠道排序表 `router_channel_order`）与账本三张表（`agent2api_usage_daily` / `agent2api_usage_row` / `agent2api_state` 的 ledger、archive 键）；面板只写 `agent2api_state` 的勾选键（pick / last_apply / last_catalog）与自己的表；互不写对方的表。
 - **一个账号一个管家**：令牌刷新归网关（WorkBuddy 系归对应 hub）；Router 与面板都不代刷。
   **签到全部归 Router**：网关的主轮与补签轮由 Router 自动停掉（`enabled=false` / `retryTime` 置空，
   每 5 分钟巡检），Router 自己从 `boot.startTime` 起全天错峰签到到 23:30，另在网关原窗口结束后
@@ -151,6 +151,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/gatewayDb.js`：网关 SQLite 只读入口（`withDb` / 生产口径 SQL 片段 / 汇率与折算 / 聚合速度）
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
+- `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它）
 - `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、换号原因文案（前后端共用）
 - `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS，四组：调度参数 / 调度规则 / 换号规则与失败 / 参考与系统；换号规则拆为五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试五个阶段页，另设渠道专属失败页（LobsterAI / Loomy / Trae / Tabbit）；规格档位归模型配置中心只读组（页面仍可编辑，一般不改），见 `web/src/App.vue` 的 NAV_GROUPS；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
@@ -160,6 +161,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 数据 | 位置 | 谁写 | 说明 |
 |---|---|---|---|
 | 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
+| 渠道排序 | MySQL `router_channel_order`（provider / requests / tokens / sort_no / updated_at） | registry 的「渠道排序」任务（30 分钟一轮） | 所有页面渠道先后的唯一真源：按消耗账本累计调用从多到少编 `sort_no`；账本读不到沿用上一份；总览卡片 / 账号页 / 模型清单 / 保留积分 / 日报管家账号页都读它 |
 | 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求） |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |

@@ -102,7 +102,7 @@ export const DEFAULTS = {
         pluginsIntervalSec: 300,
         groupsIntervalSec: 30,
         publicModelsIntervalSec: 300,
-        /** 每渠道累计调用数（网关 requests 表聚合）：渠道排序用，30 分钟一轮 */
+        /** 渠道排序刷新周期（秒）：按消耗账本累计重算 router_channel_order，30 分钟一轮 */
         callCountsIntervalSec: 1800,
         /** 池自动维护周期（秒）：自动加新模型 + 清失效归类 */
         poolAutoIntervalSec: 1800,

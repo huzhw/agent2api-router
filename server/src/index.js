@@ -15,6 +15,7 @@ import { createUpdateCheck } from './updateCheck.js';
 import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedger } from './ledger.js';
+import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
@@ -78,8 +79,13 @@ setInterval(pruneTaskFails, 24 * 60 * 60 * 1000).unref();
 // 惩罚状态 Redis 持久化：先建持久化层与渠道状态，registry 的活跃号续期要用它们
 const persistence = createStatePersistence({ redis: config.redis, logLine });
 const channelState = createChannelState(config, persistence);
+// 渠道排序表：所有页面渠道先后的唯一真源，定时任务按消耗账本累计刷新（registry 只读它）
+const channelRank = createChannelRank({ pool: routingStore.pool, logLine });
 const registry = createRegistry(config, {
     routingStore,
+    channelRank,
+    // 排序数据源 = 消耗账本（历史折叠账 + 今天活水），30 分钟一轮；读不到就沿用表里上一份
+    readChannelTotals: () => ledger.ledgerBrief(),
     persistenceHooks: {
         /** 账号同步成功时续期活跃号键（statePersistence 内部按小时节流） */
         refreshActiveAccounts: () => persistence.refreshActiveAccounts(
@@ -519,7 +525,22 @@ app.get('/api/router/overview-brief', async request => readOverviewBrief(request
  * 消耗小账：今日（网关库现算活水）/ 累计（两层折叠账）/ 模型分布 / 每渠道累计 / 起用日与上次同步。
  * 总览「消耗小账」卡与「日报台账」页共用这一个读数；60 秒缓存由调用方（页面轮询）控制。
  */
-app.get('/api/router/ledger', async () => ledger.ledgerBrief());
+app.get('/api/router/ledger', async () => ({
+    ...(await ledger.ledgerBrief()),
+    // 渠道排序表（所有页面渠道先后只认这份 sort_no）：随账本一起下发，省一次请求
+    channelOrder: { at: channelRank.updatedAt(), count: channelRank.size(), providers: channelRank.list() }
+}));
+
+/**
+ * 渠道排序表：provider / 累计调用 / 累计 token / sort_no。
+ * 由「渠道排序」定时任务按消耗账本刷新；Router 各页与日报管家账号页都读这一份。
+ */
+app.get('/api/router/channel-order', async () => ({
+    ok: true,
+    at: channelRank.updatedAt(),
+    count: channelRank.size(),
+    providers: channelRank.list()
+}));
 
 /**
  * 账本 / 归档的同步状态：上次同步时刻、结果、下次计划时刻、是否在跑。

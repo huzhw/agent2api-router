@@ -105,6 +105,9 @@ nssm start agent2api-router
 路由配置以 MySQL 的 `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` 为准；
 管理台保存是全量重写 + 版本乐观锁（409）。配置库不可用时降级本地文件，代理照跑，保存返回 503。
 
+渠道先后（总览渠道卡 / 账号与余额 / 模型清单 / 保留积分 / 日报管家账号页）统一读 `router_channel_order` 的 `sort_no`：
+「渠道排序」任务每 30 分钟按消耗账本的历史累计调用数重排并全量重写；账本读不到时沿用上一份，不退回网关短窗口径。
+
 安全默认值：只监听 `127.0.0.1`；非 GET 请求带 `Origin` 时校验 `Host` 白名单，防 CSRF / DNS rebinding。
 要挂到反向代理域名，把域名加进 `auth.hosts` 并开启 `auth`。
 
