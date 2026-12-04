@@ -1,5 +1,6 @@
 import { DEFAULTS } from './config.js';
 import { createDb } from './db.js';
+import { normalizeGatewayReserve } from './gatewayReserve.js';
 import { normalizeModelId } from '../../shared/modelMeta.js';
 
 /**
@@ -15,18 +16,19 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
  */
 
-/** 标量参数键：routing 里除 tiers / modelTiers / modelCapability / modelAliases / checkinMakeup / visionDisabledProviders / visionEnabledProviders / toolDisabledProviders / toolEnabledProviders / contextLimits 之外的全部键。 */
-const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'modelCapability' && key !== 'modelAliases' && key !== 'checkinMakeup'
-        && key !== 'visionDisabledProviders' && key !== 'visionEnabledProviders'
-        && key !== 'toolDisabledProviders' && key !== 'toolEnabledProviders' && key !== 'contextLimits');
-
 /**
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve'];
+
+/**
+ * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
+ * 必须从 JSON_KEYS 派生排除 —— 两边都写会导致同一行被插两次（Duplicate entry）。
+ */
+const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && !JSON_KEYS.includes(key));
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
@@ -141,6 +143,7 @@ export function normalizeRouting(input) {
     routing.toolDisabledProviders = normalizeProviderList(source.toolDisabledProviders);
     routing.toolEnabledProviders = normalizeProviderList(source.toolEnabledProviders);
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
+    routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     return routing;
 }
 
@@ -494,6 +497,8 @@ export function createRoutingStore(config) {
         routing.toolDisabledProviders = normalizeProviderList(routing.toolDisabledProviders);
         routing.toolEnabledProviders = normalizeProviderList(routing.toolEnabledProviders);
         routing.contextLimits = normalizeContextLimits(routing.contextLimits);
+        // 保留积分配置同理：老库没有这行 / 手工改过形状，都收回到稳定形状
+        routing.gatewayReserve = normalizeGatewayReserve(routing.gatewayReserve);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({

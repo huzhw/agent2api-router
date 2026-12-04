@@ -361,7 +361,7 @@ export async function saveMakeupConfig(checkinMakeup, revision) {
 }
 
 /**
- * 网关补签开关读数（只读）：签到条目的 retryTime，有值 = 网关补签轮开着。
+ * 补签开关读数（只读）：签到条目的 retryTime，有值 = 网关补签轮开着。
  * 后端 30 秒缓存，手动刷新传 true 跳缓存。
  *
  * @param {boolean} force 是否跳过后端缓存
@@ -372,6 +372,41 @@ export async function fetchGatewayCheckinSwitch(force = false) {
         url += '?force=1';
     }
     return requestJson(url);
+}
+
+/**
+ * 保留积分状态：配置 + 今天各渠道的取值计划 + 账号数 / 余额范围 / 预计跳过数 + 逐号结果。
+ */
+export async function fetchReserveStatus() {
+    return requestJson('/api/router/reserve/status');
+}
+
+/**
+ * 手动轮换：force=false 只在今天还没跑时开跑；force=true 重跑今天（取值按日期固定，幂等）。
+ * 后端开跑后立刻返回，实际写入在后台逐号跑，页面轮询状态看结果。
+ */
+export async function runReserveRotate(force = false) {
+    return requestJson('/api/router/reserve/rotate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: force === true })
+    });
+}
+
+/**
+ * 保存保留积分配置（整块 gatewayReserve）：与运行参数同一套保存路径，
+ * revision 对不上时后端返回 409。
+ */
+export async function saveReserveConfig(gatewayReserve, revision) {
+    const body = { routing: { gatewayReserve } };
+    if (revision !== undefined && revision !== null) {
+        body.revision = revision;
+    }
+    return requestJson('/api/router/reserve/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
 }
 
 /**

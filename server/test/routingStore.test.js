@@ -76,3 +76,21 @@ test('人工视觉三态与上下文上限：归一化成稳定形状', () => {
     assert.deepEqual(routing.visionDisabledProviders, ['b']);
     assert.deepEqual(routing.contextLimits, { 'p|m1': 128000, 'p|m2': 160000 });
 });
+
+test('保留积分配置：整块归一化（min/max 对调、非法丢弃、时刻回落）', () => {
+    const routing = normalizeRouting({
+        gatewayReserve: {
+            enabled: true,
+            dailyAt: '4:10',
+            providers: {
+                officeace: { min: 20, max: 10 },
+                '': { min: 1, max: 2 },
+                bad: 'x'
+            }
+        }
+    });
+    assert.equal(routing.gatewayReserve.enabled, true);
+    // 时刻必须是 HH:MM；'4:10' 不是合法形状，回落默认 04:10
+    assert.equal(routing.gatewayReserve.dailyAt, '04:10');
+    assert.deepEqual(routing.gatewayReserve.providers, { officeace: { min: 10, max: 20 } });
+});

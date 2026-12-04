@@ -62,6 +62,37 @@ export function createGatewayClient(config) {
         return payload;
     }
 
+    /**
+     * 发 PATCH（JSON）并解析 JSON；非 2xx 抛错（带状态码与响应片段）。
+     * 账号属性（限制器等）的更新走网关 PATCH /api/accounts/{id}，语义与 POST 同一套包装。
+     */
+    async function patchJson(pathname, body, timeoutMs = config.sync.requestTimeoutMs) {
+        const response = await fetch(`${baseUrl}${pathname}`, {
+            method: 'PATCH',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body ?? {}),
+            signal: AbortSignal.timeout(timeoutMs)
+        });
+        const text = await response.text().catch(() => '');
+        if (!response.ok) {
+            const detail = text ? `：${text.slice(0, 160)}` : '';
+            throw new Error(`HTTP ${response.status} ${pathname}${detail}`);
+        }
+        let payload = {};
+        try {
+            payload = text ? JSON.parse(text) : {};
+        } catch {
+            payload = {};
+        }
+        if (payload && Object.prototype.hasOwnProperty.call(payload, 'data')) {
+            return payload.data;
+        }
+        return payload;
+    }
+
     return {
         /** 设置每次请求要带的 Key（由调用方从凭据文件读取，不落地）。 */
         setKey(value) {
@@ -118,6 +149,17 @@ export function createGatewayClient(config) {
                 accounts: Array.isArray(data.accounts) ? data.accounts : [],
                 sorting: data.sorting && typeof data.sorting === 'object' ? data.sorting : null
             };
+        },
+        /**
+         * 写账号的限制器条件组（PATCH /api/accounts/{id} 的 limiterGroups）。
+         *
+         * 网关的限制器是整组替换语义：调用方必须把当前整组原样带回、只改要改的阈值，
+         * 漏一个条件组就等于把它清掉。只由「保留积分」任务与页面手动触发调用。
+         */
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            return patchJson(`/api/accounts/${encodeURIComponent(String(id ?? ''))}`, {
+                limiterGroups: Array.isArray(limiterGroups) ? limiterGroups : []
+            });
         },
         /**
          * 签到中心聚合快照（GET /api/checkin-center）。

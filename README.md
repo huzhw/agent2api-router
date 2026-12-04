@@ -17,6 +17,7 @@
 - 能力路由：带图请求只走视觉可用条目；上下文上限按目录 / 人工 / 运行时学习取最小
 - 管理台：总览、账号余额、模型清单、模型配置中心、实时状态、锁与冷却、请求 / 换号流水、每日签到
 - 每日错峰补签：同渠道两个号间隔 30–60 分钟，避免网关批量补签同秒连打触发风控
+- 保留积分：按渠道配一个区间，每天把网关「余额低于阈值跳过」换成新值写回账号，号不会被打到 0分（新号自动生效，写后回读核对）
 
 ## 架构
 
@@ -145,6 +146,8 @@ nssm start agent2api-router
 - `GET /api/router/status` / `metrics` / `locks`：运行状态、指标、锁与冷却
 - `GET /api/router/requests` / `switches`：请求流水、换号流水
 - `GET /api/router/makeup/status` / `POST /api/router/makeup/run`：补签状态与手动补签
+- `GET /api/router/reserve/status` / `PUT /api/router/reserve/config` / `POST /api/router/reserve/rotate`：
+  保留积分状态、保存渠道区间、手动轮换（`force` 重跑今天）
 - `GET /api/router/iterlog` / `version` / `POST sync` / `DELETE :id`：更新日志、当前版本、手动收录、删除记录
 - `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
@@ -214,7 +217,7 @@ docs/     设计方案
 
 - 仓库不含密码或 Key；`server/config.json`、`server/data/`、`memory-ai/` 已 gitignore。
 - 网关 SQLite 库只读，不保存账号凭证。
-- 对网关只写：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单、单号签到接口；另由「网关签到自动守卫」整条回写签到条目，只翻 `enabled` / `retryTime` 两个字段（停网关主轮与补签轮）。
+- 对网关只写：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单、单号签到接口、账号余额限制器阈值（只改余额跳过组的 threshold，其余条件组原样带回）；另由「网关签到自动守卫」整条回写签到条目，只翻 `enabled` / `retryTime` 两个字段（停网关主轮与补签轮）。
 - 对外暴露前先开 `auth`，按需改监听地址与反代域名。
 
 ## 文档

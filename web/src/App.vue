@@ -33,6 +33,7 @@ import Tasks from './views/Tasks.vue';
 import TaskLogs from './views/TaskLogs.vue';
 import Makeup from './views/Makeup.vue';
 import MakeupLogs from './views/MakeupLogs.vue';
+import Reserve from './views/Reserve.vue';
 import Changes from './views/Changes.vue';
 import IterLog from './views/IterLog.vue';
 import Settings from './views/Settings.vue';
@@ -86,6 +87,7 @@ const NAV_GROUPS = [
         title: '系统维护',
         items: [
             { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
+            { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
             { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各定时任务跑没跑、跑到哪一步' },
             { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统' }
         ]
@@ -192,6 +194,7 @@ const VIEWS = {
     tasklogs: TaskLogs,
     makeup: Makeup,
     makeuplogs: MakeupLogs,
+    reserve: Reserve,
     changes: Changes,
     iterlog: IterLog,
     settings: Settings
@@ -228,6 +231,7 @@ const VIEW_META = {
     tasks: { title: '定时任务', subtitle: '后台各定时任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
     tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
+    reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 新号自动生效 · 写后回读核对' },
     makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '每次提交自动叠迭代版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' },

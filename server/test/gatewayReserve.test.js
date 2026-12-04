@@ -1,0 +1,284 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+    normalizeGatewayReserve,
+    dailyThresholds,
+    avoidRepeat,
+    spreadValues,
+    buildLimiterGroups,
+    isBalanceSkipGroup,
+    hasBalanceDisableRule,
+    currentBalanceThreshold,
+    createGatewayReserve,
+    hashSeed
+} from '../src/gatewayReserve.js';
+
+/** 造一个「账号级余额跳过」条件组（与网关返回的 limiterGroups 同形状）。 */
+function balanceGroup(threshold, action = 'skip') {
+    return {
+        action,
+        enabled: true,
+        target: 'account',
+        conditions: [{
+            comparison: 'lt',
+            join: 'or',
+            metric: 'remaining',
+            models: [],
+            source: null,
+            sourceId: '',
+            threshold,
+            window: null
+        }]
+    };
+}
+
+/** Token 周期用量规则：保留积分不许碰它。 */
+function tokenGroup(threshold) {
+    return {
+        action: 'skip',
+        enabled: true,
+        target: 'account',
+        conditions: [{
+            comparison: 'gte',
+            join: 'or',
+            metric: 'tokens',
+            models: [],
+            source: null,
+            sourceId: '',
+            threshold,
+            window: { reset: 'fixed', seconds: 3600, startsAt: 0, endsAt: 0, utcOffsetMinutes: null }
+        }]
+    };
+}
+
+/** 等这一轮跑完（最多 5 秒）。 */
+async function waitIdle(reserve) {
+    for (let index = 0; index < 100; index += 1) {
+        if (!reserve.status().running) {
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('轮换没有在预期时间内结束');
+}
+
+test('配置归一化：默认值与非法值', () => {
+    const empty = normalizeGatewayReserve(undefined);
+    assert.deepEqual(empty, { enabled: false, dailyAt: '04:10', providers: {} });
+
+    const conf = normalizeGatewayReserve({
+        enabled: 'yes',
+        dailyAt: '25:99',
+        providers: {
+            a: { min: 20, max: 10 },
+            b: { min: -1, max: 5 },
+            c: { min: 0, max: 0 },
+            d: { min: 0.5, max: 1.5 },
+            '': { min: 1, max: 2 },
+            e: 'bad'
+        }
+    });
+    assert.equal(conf.enabled, false);
+    assert.equal(conf.dailyAt, '04:10');
+    assert.deepEqual(conf.providers.a, { min: 10, max: 20 });
+    assert.equal(conf.providers.b, undefined);
+    assert.equal(conf.providers.c, undefined);
+    assert.deepEqual(conf.providers.d, { min: 0.5, max: 1.5 });
+    assert.equal(conf.providers.e, undefined);
+});
+
+test('每日取值：同一天同一批号结果固定，且落在区间内、同渠道尽量不重复', () => {
+    const accounts = ['a', 'b', 'c', 'd'].map(id => ({ id }));
+    const rule = { min: 10, max: 20 };
+    const first = dailyThresholds('2026-12-04', 'officeace', accounts, rule);
+    const again = dailyThresholds('2026-12-04', 'officeace', accounts, rule);
+    assert.deepEqual([...first.entries()], [...again.entries()]);
+    const values = [...first.values()];
+    for (const value of values) {
+        assert.ok(Number.isInteger(value) && value >= 10 && value <= 20);
+    }
+    assert.equal(new Set(values).size, values.length);
+});
+
+test('每日取值：换一天会换一组值（至少一个号不同）', () => {
+    const accounts = ['a', 'b', 'c'].map(id => ({ id }));
+    const rule = { min: 10, max: 20 };
+    const base = dailyThresholds('2026-12-04', 'loomy', accounts, rule);
+    let changed = false;
+    for (const day of ['2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09']) {
+        const next = dailyThresholds(day, 'loomy', accounts, rule);
+        if ([...next].some(([id, value]) => base.get(id) !== value)) {
+            changed = true;
+            break;
+        }
+    }
+    assert.equal(changed, true);
+});
+
+test('每日取值：窄区间没有整数时取中点', () => {
+    const values = dailyThresholds('2026-12-04', 'claw', [{ id: 'a' }, { id: 'b' }], { min: 0.2, max: 0.8 });
+    assert.deepEqual([...values.values()], [0.5, 0.5]);
+});
+
+test('每天不同：与上一次相同的值往后挪一格', () => {
+    const values = new Map([['a', 10], ['b', 12]]);
+    const next = avoidRepeat(values, { a: 10, b: 13 }, { min: 10, max: 12 });
+    assert.equal(next.get('a'), 11);
+    assert.equal(next.get('b'), 12);
+    // 到顶回到底
+    const top = avoidRepeat(new Map([['a', 12]]), { a: 12 }, { min: 10, max: 12 });
+    assert.equal(top.get('a'), 10);
+});
+
+test('同渠道打散：重复值往后挪到不重复', () => {
+    const spread = spreadValues(new Map([['a', 10], ['b', 10], ['c', 11]]), { min: 10, max: 12 });
+    const values = [...spread.values()];
+    assert.equal(new Set(values).size, 3);
+});
+
+test('限制器组识别：只认单条件、账号级、余额小于、跳过', () => {
+    assert.equal(isBalanceSkipGroup(balanceGroup(10)), true);
+    assert.equal(isBalanceSkipGroup(balanceGroup(10, 'disable')), false);
+    assert.equal(isBalanceSkipGroup({ ...balanceGroup(10), target: 'models' }), false);
+    assert.equal(isBalanceSkipGroup({ ...balanceGroup(10), conditions: [...balanceGroup(10).conditions, ...balanceGroup(10).conditions] }), false);
+    assert.equal(isBalanceSkipGroup({ ...balanceGroup(10), conditions: [{ ...balanceGroup(10).conditions[0], models: ['x'] }] }), false);
+    assert.equal(isBalanceSkipGroup({ ...balanceGroup(10), conditions: [{ ...balanceGroup(10).conditions[0], sourceId: 'w1' }] }), false);
+});
+
+test('限制器合并：只改余额跳过阈值，Token 规则原样保留', () => {
+    const groups = [balanceGroup(1), tokenGroup(5000)];
+    const next = buildLimiterGroups(groups, 18);
+    assert.equal(next.length, 2);
+    assert.equal(currentBalanceThreshold(next), 18);
+    assert.deepEqual(next[1], groups[1]);
+    // 入参不被改动
+    assert.equal(groups[0].conditions[0].threshold, 1);
+});
+
+test('限制器合并：没有余额规则时补一条 skip', () => {
+    const groups = [tokenGroup(5000)];
+    const next = buildLimiterGroups(groups, 12);
+    assert.equal(next.length, 2);
+    assert.equal(currentBalanceThreshold(next), 12);
+    assert.equal(isBalanceSkipGroup(next[1]), true);
+});
+
+test('自动禁用规则：能识别出来，轮换时不改它', () => {
+    const disable = [balanceGroup(5, 'disable')];
+    assert.equal(hasBalanceDisableRule(disable), true);
+    assert.equal(currentBalanceThreshold(disable), null);
+});
+
+test('轮换：写值、保留其它规则、跳过自动禁用号、同一天重跑不重复写', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-test-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        {
+            id: 'a1',
+            provider: 'officeace',
+            displayName: 'A1',
+            limiterGroups: [balanceGroup(1), tokenGroup(5000)]
+        },
+        {
+            id: 'a2',
+            provider: 'officeace',
+            displayName: 'A2',
+            limiterGroups: [balanceGroup(1)]
+        },
+        {
+            id: 'a3',
+            provider: 'officeace',
+            displayName: 'A3',
+            limiterGroups: [balanceGroup(5, 'disable')]
+        },
+        {
+            id: 'b1',
+            provider: 'loomy',
+            displayName: 'B1',
+            limiterGroups: [balanceGroup(1)]
+        }
+    ];
+    const writes = [];
+    const client = {
+        async accounts() {
+            return { accounts: structuredClone(accounts) };
+        },
+        async updateAccountLimiterGroups(id, groups) {
+            const target = accounts.find(account => account.id === id);
+            target.limiterGroups = structuredClone(groups);
+            writes.push(id);
+            return { account: structuredClone(target) };
+        }
+    };
+    const config = {
+        routing: {
+            gatewayReserve: {
+                enabled: true,
+                dailyAt: '00:00',
+                providers: { officeace: { min: 10, max: 20 } }
+            }
+        }
+    };
+    const reserve = createGatewayReserve({
+        config,
+        client,
+        accounts: () => accounts.map(account => ({
+            ...account,
+            balance: { remaining: 5, unlimited: false, unit: '积分' }
+        })),
+        logLine: () => {},
+        stateFile
+    });
+
+    try {
+        const started = reserve.startRotate({ trigger: 'test', force: true });
+        assert.equal(started.started, true);
+        await waitIdle(reserve);
+
+        // a1 / a2 写入，a3（自动禁用）跳过，b1（没配渠道）不碰
+        assert.deepEqual(writes.sort(), ['a1', 'a2']);
+        const nextA1 = accounts[0].limiterGroups;
+        assert.equal(nextA1.length, 2);
+        assert.deepEqual(nextA1[1], tokenGroup(5000));
+        const threshold = currentBalanceThreshold(nextA1);
+        assert.ok(threshold >= 10 && threshold <= 20);
+
+        const status = reserve.status();
+        assert.equal(status.today.doneToday, true);
+        const statuses = Object.fromEntries(status.today.items.map(item => [item.accountId, item.status]));
+        assert.equal(statuses.a1, 'done');
+        assert.equal(statuses.a2, 'done');
+        assert.equal(statuses.a3, 'skipped');
+        assert.equal(statuses.b1, undefined);
+        const officeace = status.providers.find(item => item.provider === 'officeace');
+        assert.equal(officeace.accountCount, 3);
+        assert.equal(officeace.willSkip, 3);
+
+        // 同一天再跑：值没变，不该重复写
+        writes.length = 0;
+        assert.equal(reserve.startRotate({ trigger: 'test' }).started, false);
+        assert.equal(reserve.startRotate({ trigger: 'test', force: true }).started, true);
+        await waitIdle(reserve);
+        assert.deepEqual(writes, []);
+    } finally {
+        fs.rmSync(stateFile, { force: true });
+    }
+});
+
+test('轮换：开关没开不跑', () => {
+    const reserve = createGatewayReserve({
+        config: { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: { a: { min: 1, max: 2 } } } } },
+        client: { async accounts() { return { accounts: [] }; }, async updateAccountLimiterGroups() { throw new Error('不该写'); } },
+        accounts: () => [],
+        logLine: () => {},
+        stateFile: path.join(os.tmpdir(), `a2a-reserve-off-${process.pid}.json`)
+    });
+    assert.deepEqual(reserve.startRotate({ trigger: 'test' }), { started: false, reason: 'disabled' });
+});
+
+test('哈希种子：同一串文本稳定', () => {
+    assert.equal(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-04|officeace'));
+    assert.notEqual(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-05|officeace'));
+});

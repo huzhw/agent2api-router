@@ -7,6 +7,7 @@ import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
+import { createGatewayReserve } from './gatewayReserve.js';
 import { createGatewayCheckinSwitch } from './gatewayCheckinSwitch.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
@@ -115,6 +116,25 @@ const checkinMakeup = createCheckinMakeup({
     },
     logLine
 });
+// 保留积分（网关层）：每天把「余额低于阈值跳过」限制器的阈值换成当天随机值写回网关账号
+const reserveClient = createGatewayClient(config);
+const gatewayReserve = createGatewayReserve({
+    config,
+    client: {
+        /** 读网关全量账号（含 limiterGroups 原样） */
+        async accounts() {
+            reserveClient.setKey(readGatewayKey(config));
+            return reserveClient.accounts();
+        },
+        /** 写单号限制器条件组（整组带回、只改余额跳过阈值） */
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            reserveClient.setKey(readGatewayKey(config));
+            return reserveClient.updateAccountLimiterGroups(id, limiterGroups);
+        }
+    },
+    accounts: () => registry.state.accounts,
+    logLine
+});
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
 const aihotLeaderboard = createAihotLeaderboard({ logLine });
 // 网关签到自动守卫：Router 全包签到，自动停掉网关主轮与补签轮，并每 5 分钟巡检
@@ -138,6 +158,8 @@ registry.start();
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
+// 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
+gatewayReserve.start();
 aihotLeaderboard.start();
 // 更新日志：先建表 / 补起始记录，再开定时；库不可用也不阻塞启动，后续收录会自愈
 iterLog.init()
@@ -1350,6 +1372,78 @@ app.put('/api/router/makeup/config', async (request, reply) => {
         return {
             ok: true,
             routing: config.routing,
+            source: configSource,
+            db: routingStore.info(true)
+        };
+    } catch (error) {
+        if (error.code === 'REVISION_CONFLICT') {
+            reply.code(409).send({ error: error.message });
+            return;
+        }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
+
+/**
+ * 保留积分（网关层）状态：配置 + 今天各渠道的取值计划 + 账号数 / 余额范围 / 预计跳过数 +
+ * 最近一轮逐号结果。只读内存与网关账号快照，不触发任何网关写。
+ */
+app.get('/api/router/reserve/status', async () => ({
+    ...gatewayReserve.status(),
+    db: routingStore.info(true)
+}));
+
+/**
+ * 手动轮换：force=false 只在「今天还没跑过」时开跑；force=true 重跑今天（按日期固定取值，
+ * 幂等：值没变就不重复写）。实际写入在后台逐号跑，页面轮询状态看结果。
+ */
+app.post('/api/router/reserve/rotate', async (request, reply) => {
+    const result = gatewayReserve.startRotate({
+        trigger: request.body?.force === true ? 'manual-force' : 'manual',
+        force: request.body?.force === true
+    });
+    if (!result.started) {
+        const messages = {
+            disabled: '保留积分总开关没开',
+            noProviders: '还没有配置任何渠道',
+            running: '轮换正在跑，请等本轮结束',
+            todayDone: '今天已经轮换过；要重跑请点「强制重跑今天」'
+        };
+        reply.code(409).send({ error: messages[result.reason] ?? '轮换没有开始' });
+        return;
+    }
+    return { ok: true };
+});
+
+/**
+ * 保存保留积分配置（整块 gatewayReserve）：与运行参数页共用 routingStore 全量重写 + 版本锁。
+ * 保存成功后当天立刻按新配置写一遍（按日期固定的取值，只有区间变了才会变），之后每天到点轮换。
+ */
+app.put('/api/router/reserve/config', async (request, reply) => {
+    const body = request.body ?? {};
+    // 两种入参都认：{routing:{gatewayReserve:{…}}} 与 {gatewayReserve:{…}}
+    const patch = body.routing?.gatewayReserve ?? body.gatewayReserve ?? null;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：gatewayReserve 必须是对象' });
+        return;
+    }
+    const merged = { ...config.routing, gatewayReserve: patch };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        const reserve = saved.routing.gatewayReserve;
+        logLine('config', `保留积分配置已保存（revision ${saved.revision}）：${reserve.enabled ? '开' : '关'} · 每天 ${reserve.dailyAt} · ${Object.keys(reserve.providers).length} 个渠道`);
+        const rotate = gatewayReserve.startRotate({ trigger: 'save', force: true });
+        return {
+            ok: true,
+            routing: config.routing,
+            rotateStarted: rotate.started,
+            rotateReason: rotate.reason ?? null,
             source: configSource,
             db: routingStore.info(true)
         };

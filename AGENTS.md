@@ -85,6 +85,22 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 管理台「每日签到」页可改参数（同渠道按分钟输入）、开关主轮、手动立即补签；
 - 当天进度落 `server/data/checkin-makeup.json`（两轮分账 `rounds`），重启按网关名单续跑（已签上的不再打）。
 
+### 1.5 保留积分（网关层，每日轮换）
+
+号被打到 0 分会被网关限制器判「余额 < 阈值 → 跳过」，既不能转发，余额查询也容易连续失败。
+保留积分把这条阈值每天换一个新值写回网关账号，直连网关的流量同样受保护：
+
+- 配置（MySQL `router_setting` 的 `gatewayReserve`）：`enabled` / `dailyAt` / `providers{渠道:{min,max}}`，
+  管理台「保留积分」页可改；单位跟该渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级填）；
+- 取值：每个号每天从区间里取一个整数，按「日期 + 渠道 + 账号」播种 —— 同一天重启不重算、跨天换值，
+  同渠道内打散，并与上一次（跨天）相同的值错开一格；
+- 执行：默认每天 04:10 起逐号串行写 `PATCH /api/accounts/{id}` 的 `limiterGroups`，
+  **只改「账号级 / 余额 / 小于 / 跳过 / 单条件」那一组的阈值**，其余条件组（Token 周期用量、
+  按模型 / 额度来源）原样带回；写完逐号回读核对，已经一致的不写；
+- 边界：账号用的是「余额不足自动禁用」时不动它（自动禁用不自动恢复）；账号没有余额规则时补一条 skip；
+- 进度：`server/data/gateway-reserve.json`（当天逐号结果 + 上次取值，跨天覆盖）；页面可「立即轮换 / 强制重跑今天」；
+- 新号自动生效：规则按渠道配、不走逐号配置，新加的号下一轮就带上（当天可点「强制重跑今天」）。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -126,6 +142,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
 - `server/src/checkinMakeup.js`：每日签到两轮（主轮全天错峰 / 复检捡漏：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
+- `server/src/gatewayReserve.js`：保留积分（配置校验 / 每日取值 / 限制器整组合并 / 逐号轮换与回读 / 当天进度）
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
@@ -142,6 +159,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
+| 保留积分进度 | `server/data/gateway-reserve.json` | gatewayReserve | 当天逐号结果 + 上一次的取值（用于「每天不同」校正）；跨天覆盖；重启不丢当天结果 |
 | 迭代记录 | MySQL `router_iter_log` + `server/data/.iterSyncHead` | iterLog | 每天 12:00 自动收录 git 新提交，v1.x 递增；首次只记基线不回溯；基线丢失只重置不重收 |
 | 服务日志 | `server/data/router.log`、`router-stdout.log`、`router-stderr.log` | NSSM 与进程 | 排查先看这里 |
 | 网关库 | `~/.agent2api/agent2api.db` | 网关自己 | Router 只读余额 / 流水；**绝不写** |
@@ -185,11 +203,14 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 1. **不写网关库**：`~/.agent2api/agent2api.db`（含 `-wal` / `-shm`）只读；不存任何账号凭证。
 2. **Key 不外泄**：只从 `~/.dsh/.credentials.yaml` 或 `AGENT2API_API_KEY` 读；不进日志、不进前端接口、不进文档。
 3. **对网关只写这些类**：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单（加 / 移出 / **补挂成员的账号清单**——2026-12-01 架构师确认放宽，组级 strategy / sticky 等其他字段不动）、多余单号组清理（`group: null`）、**模型启停**（`POST /api/models/state`）与**模型映射推理等级**（`POST /api/models/mappings`）——2026-12-02 架构师确认：前者只由「模型启停清理」任务禁用「已启用、不在池、规格缺一项或价格超上限」的模型，后者只由「模型映射等级」任务把启用中映射设成该模型登记的最高档。
-   另加两类网关写操作（都只走 HTTP 接口，不写库）：
+   另加三类网关写操作（都只走 HTTP 接口，不写库）：
    ① **签到调用**——补签调 `POST /api/accounts/checkin {id}`，一次一个号、串行错峰；
    ② **网关签到条目停用**——`POST /api/checkin-schedules` 整条回写，**只翻 `enabled` 与 `retryTime`
    两个字段**（`time` / `timeEnd` / `providers` / `providerTimes` 等业务字段必须原样带回），
-   由「网关签到自动守卫」每 5 分钟巡检执行；缺 `time` / `providers` 的条目拒绝回写。
+   由「网关签到自动守卫」每 5 分钟巡检执行；缺 `time` / `providers` 的条目拒绝回写；
+   ③ **账号余额限制器阈值**——`PATCH /api/accounts/{id}` 的 `limiterGroups`，**只改「账号级 / 余额 /
+   小于 / 跳过 / 单条件」那一组的 `threshold`**，其余条件组与字段必须原样带回；只由「保留积分」任务
+   （每日轮换）与页面手动触发执行，逐号串行、写后回读核对（见 1.5）。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
 5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
