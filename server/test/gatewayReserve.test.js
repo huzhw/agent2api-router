@@ -179,6 +179,8 @@ test('轮换：写值、保留其它规则、跳过自动禁用号、同一天�
             id: 'a1',
             provider: 'officeace',
             displayName: 'A1',
+            uid: 'u-001',
+            shortId: 'abcd1234',
             limiterGroups: [balanceGroup(1), tokenGroup(5000)]
         },
         {
@@ -255,9 +257,11 @@ test('轮换：写值、保留其它规则、跳过自动禁用号、同一天�
         const officeace = status.providers.find(item => item.provider === 'officeace');
         assert.equal(officeace.accountCount, 3);
         assert.equal(officeace.willSkip, 3);
-        // 逐号结果带当前余额（页面余额列用）
+        // 逐号结果带当前余额与 uid / 短号（页面账号列与「账号与余额」同内容）
         const itemA1 = status.today.items.find(item => item.accountId === 'a1');
         assert.deepEqual(itemA1.balance, { remaining: 5, unlimited: false, unit: '积分' });
+        assert.equal(itemA1.uid, 'u-001');
+        assert.equal(itemA1.shortId, 'abcd1234');
 
         // 同一天再跑：值没变，不该重复写
         writes.length = 0;

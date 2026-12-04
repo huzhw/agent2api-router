@@ -559,7 +559,8 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         const plan = planForToday(clock);
         const list = typeof accounts === 'function' ? (accounts() ?? []) : [];
         const byProvider = new Map();
-        const balanceById = new Map();
+        // 账号附加信息：余额（预计跳过口径）+ uid / 短号（账号列第二行，和账号页同内容）
+        const metaById = new Map();
         for (const account of list) {
             const provider = String(account?.provider ?? '');
             if (!account?.id || !provider) {
@@ -569,7 +570,13 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                 byProvider.set(provider, []);
             }
             byProvider.get(provider).push(account);
-            balanceById.set(String(account.id), account.balance ?? null);
+            metaById.set(String(account.id), {
+                balance: account.balance ?? null,
+                uid: typeof account.uid === 'string' ? account.uid : '',
+                shortId: typeof account.shortId === 'string'
+                    ? account.shortId
+                    : String(account.id).slice(-8)
+            });
         }
         // 渠道顺序跟「账号与余额」页同一份（registry.state.channels 顺位）；
         // 没进顺位表的（只配了区间、没账号的渠道）按 id 排到最后。
@@ -644,22 +651,24 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                 finishedAt: state.finishedAt,
                 trigger: state.trigger,
                 doneToday: state.date === clock.date && state.finishedAt > 0,
-                // 逐号结果补当前余额，并按「渠道顺位 → 账号网关顺序」重排，与账号页行序一致
+                // 逐号结果补余额与 uid / 短号，并按「渠道顺位 → 账号网关顺序」重排，与账号页一致
                 items: state.items
                     .map(item => {
-                        const balance = balanceById.get(String(item.accountId));
-                        if (!balance) {
-                            return { ...item, balance: null };
-                        }
+                        const meta = metaById.get(String(item.accountId));
+                        const balance = meta?.balance ?? null;
                         return {
                             ...item,
-                            balance: {
-                                remaining: balance.remaining === null || balance.remaining === undefined
-                                    ? null
-                                    : Number(balance.remaining),
-                                unlimited: balance.unlimited === true,
-                                unit: typeof balance.unit === 'string' ? balance.unit : ''
-                            }
+                            uid: meta?.uid ?? '',
+                            shortId: meta?.shortId ?? '',
+                            balance: balance
+                                ? {
+                                    remaining: balance.remaining === null || balance.remaining === undefined
+                                        ? null
+                                        : Number(balance.remaining),
+                                    unlimited: balance.unlimited === true,
+                                    unit: typeof balance.unit === 'string' ? balance.unit : ''
+                                }
+                                : null
                         };
                     })
                     .sort((left, right) => {
