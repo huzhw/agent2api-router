@@ -540,6 +540,14 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 error: raw.proxy.error ? String(raw.proxy.error) : ''
             }
             : null;
+        // 续期方式三态：true=网关能自动续期；false=没有续期通道、到期要人工重登；
+        // null=网关没下发该字段。不能并成布尔——缺字段要按「未知」展示，不能误标成「手动」。
+        let canRefresh = null;
+        if (raw?.canRefresh === true) {
+            canRefresh = true;
+        } else if (raw?.canRefresh === false) {
+            canRefresh = false;
+        }
         return {
             id,
             shortId: id.length > 8 ? id.slice(-8) : id,
@@ -557,6 +565,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             hasCredentials: raw?.hasCredentials !== false,
             needsRelogin: raw?.needsRelogin === true,
             needsReloginReason: raw?.needsReloginReason ?? '',
+            canRefresh,
             expiresAt,
             coolingUntil,
             limited,
@@ -830,9 +839,16 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                         limited: 0,
                         relogin: 0,
                         expired: 0,
-                        disabled: 0
+                        disabled: 0,
+                        // 启用号的续期方式（停用号不计，由「停用」chip 表达）
+                        autoRefresh: 0,
+                        manualRefresh: 0,
+                        staticRefresh: 0,
+                        unknownRefresh: 0
                     },
                     balance: null,
+                    /** 需手动重登的启用号里最早的到期时间（毫秒；没有则为 0） */
+                    manualSoonestAt: 0,
                     sortRule: sortRuleText(sortRules[account.provider]),
                     modelCounts: channelModelCounts(account.provider)
                 });
@@ -844,6 +860,23 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             channel.counts[category] += 1;
             if (account.enabled) {
                 channel.counts.enabledState += 1;
+                // 续期方式只统计启用号：停用号由「停用」chip 表达，不再参与「自动/手动」判断
+                if (account.canRefresh === true) {
+                    channel.counts.autoRefresh += 1;
+                } else if (account.canRefresh === false) {
+                    // 不能自动续期还要看有没有到期时间：
+                    // 无到期 = 纯 API key / 长期凭据，永远不用续，不能算「手动续期」
+                    if (account.expiresAt > 0) {
+                        channel.counts.manualRefresh += 1;
+                        if (channel.manualSoonestAt === 0 || account.expiresAt < channel.manualSoonestAt) {
+                            channel.manualSoonestAt = account.expiresAt;
+                        }
+                    } else {
+                        channel.counts.staticRefresh += 1;
+                    }
+                } else {
+                    channel.counts.unknownRefresh += 1;
+                }
             } else {
                 channel.counts.disabledState += 1;
             }

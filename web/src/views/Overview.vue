@@ -7,7 +7,7 @@ import CacheRateCard from '../components/CacheRateCard.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
-import { fmtAmount, fmtClock, fmtInt, toMillis } from '../format.js';
+import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
@@ -378,6 +378,39 @@ function checkinOf(provider) {
     };
 }
 
+/**
+ * 渠道卡「续期方式」标记：回答这个渠道里有没有「到期必须人工重登」的号。
+ * - 有启用号「不能自动续期 + 有到期时间」→ 「手动续期」（琥珀），悬停给明细；
+ * - 网关没下发 canRefresh → 「续期未知」（灰），不猜；
+ * - 自动续期 / 长期凭据（无到期，纯 API key）/ 没有启用号 → 返回 null，卡面不打标。
+ * 停用号不参与判断（由「停用」chip 表达）。
+ */
+function refreshOf(channel) {
+    const counts = channel.counts ?? {};
+    const auto = Number(counts.autoRefresh) || 0;
+    const manual = Number(counts.manualRefresh) || 0;
+    const longLived = Number(counts.staticRefresh) || 0;
+    const unknown = Number(counts.unknownRefresh) || 0;
+    const total = auto + manual + longLived + unknown;
+    if (manual > 0) {
+        const soonest = Number(channel.manualSoonestAt) || 0;
+        const when = soonest > 0 ? `；最早 ${fmtDateTime(soonest)} 到期` : '';
+        return {
+            text: '手动续期',
+            tone: 'warn',
+            title: `该渠道 ${total} 个启用号：${auto} 个自动续期、${longLived} 个长期凭据（无到期）、${manual} 个没有续期通道、到期要人工重登${when}。`
+        };
+    }
+    if (unknown > 0) {
+        return {
+            text: '续期未知',
+            tone: 'muted',
+            title: `该渠道 ${total} 个启用号里，${unknown} 个网关没下发续期方式，判断不了。`
+        };
+    }
+    return null;
+}
+
 /** 今日用量按渠道索引：provider → { requests, costCny, … } */
 const usageByProvider = computed(() => {
     const map = new Map();
@@ -701,6 +734,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             total: totalCallsOf(channel.id),
             totalTokens: totalTokensOf(channel.id),
             checkin: checkinOf(channel.id),
+            refresh: refreshOf(channel),
             balanceTotal: {
                 text: view.value,
                 muted: view.muted,
@@ -718,6 +752,7 @@ const channelCards = computed(() => state.value.channels.map(channel => {
             total: totalCallsOf(channel.id),
             totalTokens: totalTokensOf(channel.id),
             checkin: checkinOf(channel.id),
+            refresh: refreshOf(channel),
             balanceTotal: {
                 text: hasAverage ? `${fmtAmount(average)}%` : '—',
                 muted: !hasAverage,
@@ -1137,16 +1172,25 @@ const changeTitle = computed(() => state.value.recentChanges
                             ></span>
                         </div>
                         <div class="channel-counts">
-                            <span class="chip status ok"><i class="chip-dot"></i>可用 {{ channel.counts.ok }}</span>
-                            <span v-if="channel.counts.limited" class="chip status warn"><i class="chip-dot"></i>受限 {{ channel.counts.limited }}</span>
-                            <span v-if="channel.counts.relogin" class="chip status warn"><i class="chip-dot"></i>重登 {{ channel.counts.relogin }}</span>
-                            <span v-if="channel.counts.expired" class="chip status danger"><i class="chip-dot"></i>到期 {{ channel.counts.expired }}</span>
-                            <span v-if="channel.counts.disabled" class="chip status muted"><i class="chip-dot"></i>停用 {{ channel.counts.disabled }}</span>
-                            <span
-                                class="checkin-badge"
-                                :class="`is-${channel.checkin.tone}`"
-                                :title="channel.checkin.title"
-                            >{{ channel.checkin.text }}</span>
+                            <span class="channel-stat is-ok" title="正常可路由的启用号">可用 {{ channel.counts.ok }}</span>
+                            <span v-if="channel.counts.limited" class="channel-stat is-warn" title="冷却中 / 余额低于阈值 / 被网关标记受限的号">受限 {{ channel.counts.limited }}</span>
+                            <span v-if="channel.counts.relogin" class="channel-stat is-warn" title="需要重新登录的号">重登 {{ channel.counts.relogin }}</span>
+                            <span v-if="channel.counts.expired" class="channel-stat is-danger" title="凭证已过期、当前不可用的号">到期 {{ channel.counts.expired }}</span>
+                            <span v-if="channel.counts.disabled" class="channel-stat is-muted" title="已停用的号">停用 {{ channel.counts.disabled }}</span>
+                            <!-- 右侧元信息组：续期方式只标「手动 / 未知」（自动不占位置），后面跟签到标记，整组靠右 -->
+                            <span class="channel-meta">
+                                <span
+                                    v-if="channel.refresh"
+                                    class="channel-stat"
+                                    :class="`is-${channel.refresh.tone}`"
+                                    :title="channel.refresh.title"
+                                >{{ channel.refresh.text }}</span>
+                                <span
+                                    class="checkin-badge"
+                                    :class="`is-${channel.checkin.tone}`"
+                                    :title="channel.checkin.title"
+                                >{{ channel.checkin.text }}</span>
+                            </span>
                         </div>
                     </div>
                 </div>

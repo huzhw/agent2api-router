@@ -974,8 +974,57 @@ body {
 
 .channel-counts {
     display: flex;
-    gap: 5px;
+    gap: 4px;
     flex-wrap: wrap;
+}
+
+/* 渠道卡账号读数：纯文字（替代胶囊），横向省地方；数字按状态着色，口径放悬停 */
+.overview-fit .channel-stat {
+    font-size: 10.5px;
+    line-height: 1.6;
+    white-space: nowrap;
+    color: #64748b;
+}
+
+/* 相邻读数之间补一个分隔点（只加在 .channel-stat 与 .channel-stat 之间，签到标前不加） */
+.overview-fit .channel-stat + .channel-stat::before {
+    content: '·';
+    margin: 0 4px;
+    color: #cbd5e1;
+}
+
+.overview-fit .channel-stat.is-ok {
+    color: #15803d;
+}
+
+.overview-fit .channel-stat.is-warn {
+    color: #b45309;
+}
+
+.overview-fit .channel-stat.is-danger {
+    color: #dc2626;
+}
+
+.overview-fit .channel-stat.is-muted {
+    color: #94a3b8;
+}
+
+/* 渠道卡右侧元信息组：续期方式（仅手动/未知）+ 签到标记，整组靠右 */
+.overview-fit .channel-meta {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+}
+
+.overview-fit .channel-meta .checkin-badge {
+    margin-left: 0;
+}
+
+/* 续期方式与签到之间补一个分隔点 */
+.overview-fit .channel-meta > .channel-stat + .checkin-badge::before {
+    content: '·';
+    margin: 0 4px;
+    color: #cbd5e1;
 }
 
 .chip {
