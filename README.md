@@ -250,6 +250,29 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 - 换号 / 失败规则：管理台「设置 → 换号规则与失败」
 - 签到操作：管理台「系统维护 → 每日签到」
 
+## 相关技能
+
+- [agent-config-sync-check](https://github.com/huzhw/agent-config-sync-check)：八端同步守卫：链接/硬链接/README 同步检查与修复
+- [memory-ai-cleanup](https://github.com/huzhw/memory-ai-cleanup)：memory-ai 记录定期清理：删过期流水、摘索引死链、清 tmp 残留
+- [git-commit](https://github.com/huzhw/git-commit-skill)：Git 提交规范
+- [code-check](https://github.com/huzhw/code-check-skill)：增量代码隐患检查
+- [daily-merge-gitlab-excel](https://github.com/huzhw/daily-merge-gitlab-excel-skill)：日报合并（手动兜底，已由日报管家接管，不推荐）
+- [daily-record-gitlab-md](https://github.com/huzhw/daily-record-gitlab-md-skill)：日报记录（第一步）
+- [daily-report-panel](https://github.com/huzhw/daily-report-panel)：日报管家（关联仓库，非 skill，自动合并/导出/发件）
+- [deepseek-harness-plugin-doctor](https://github.com/huzhw/deepseek-harness-plugin-doctor)：DeepSeek Harness 插件与升级体检医生
+- [deepseek-harness-settings-curator](https://github.com/huzhw/deepseek-harness-settings-curator)：DeepSeek Harness 模型配置梳理
+- [reread-rules](https://github.com/huzhw/reread-rules-skill)：重载 CLAUDE.md / AGENTS.md 规则
+- [dev-env-upgrade](https://github.com/huzhw/dev-env-upgrade)：开发环境升级医生：版本体检/最新版查询/安全升级
+- [coding-rules](https://github.com/huzhw/coding-rules)：编码规则库（独立仓库，非 skill）
+- [prd](https://github.com/huzhw/prd-skill)：PRD 生成器（一句话需求→结构化需求文档）
+- [ralph](https://github.com/huzhw/ralph-skill)：PRD 转 prd.json（Ralph 自主执行格式）
+- [ssh-transfer](https://github.com/huzhw/ssh-transfer)：服务器传文件走命令行（scp/sftp 流式，字节不进模型上下文）
+- [legacy-audit](https://github.com/huzhw/legacy-audit)：屎山体检：八套静态分析工具级联扫多仓，出新增技术债清单
+- [agent2api-router](https://github.com/huzhw/agent2api-router)：Agent2API单号路由（关联仓库，非skill，跨渠道选路+账本）
+- [dsh-rm-quarantine](https://github.com/huzhw/dsh-rm-quarantine)：DSH递归删除隔离插件（关联仓库，非skill，删了能找回）
+- [rcc-industry-gas](https://github.com/huzhw/rcc-industry-gas)：RCC项目工业气体判定：逐行读表写是/否/不确定，口径独立成档
+- [zhongxin-digaov5-bot-pipeline](https://github.com/huzhw/zhongxin-digaov5-bot-pipeline)：中信底稿V5专用bot团队流水线：9步17角色卡+记忆制度
+
 ## License
 
 未指定。如需复用或分发，请先联系作者。
