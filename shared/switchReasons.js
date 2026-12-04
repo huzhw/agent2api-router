@@ -19,6 +19,7 @@ export const BLOCK_REASONS = {
     notRoutable: '账号受限（网关标记不可取用）',
     noGroup: '单号组未就绪',
     featureBlocked: '账号不支持工具调用（上游限制）',
+    accountModelExcluded: '该号没这个模型的权限（上游限制，同号其他模型照常）',
     notInEntry: '旧号不在本轮服务范围内（不是这个模型的号）'
 };
 

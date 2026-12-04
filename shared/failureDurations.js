@@ -70,6 +70,12 @@ export const ROUTING_DURATION_DEFAULTS = {
     contextCapSec: 21600,
     /** 403 区域限制（上游明说「这个地区不给用」）时把该「渠道 × 模型」条目排除多久 */
     regionBlockSec: 21600,
+    /**
+     * 403 「号 × 模型权限受限」（上游明说这个号没这个模型的权限，如豆包工作
+     * doubaowork_model_restricted）时把该「账号 × 模型」组合排除多久。
+     * 只挡这个号在这个模型上的服务，同号其他模型、同渠道其他号照常。
+     */
+    accountModelExcludeSec: 86400,
     /** 重试预算的统计窗口 */
     retryBudgetWindowSec: 60,
     /** 实测指标半衰期：越新样本权重越大 */
