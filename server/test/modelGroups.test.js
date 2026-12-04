@@ -19,7 +19,11 @@ test('model-groups 解析口径：知识库认得出就归家族行', async () =
     const cases = [
         ['officeace', 'deepseek-v4.1-flash-1017', 'ds-v41f-1017'],
         ['autoclaw', 'glm-5.3-flash', 'glm-53-flash'],
+        ['autoclaw', 'glm-5.3-flashx-legal', 'glm-53-flash'],
+        ['trae', 'glm-5.3-flashx-max', 'glm-53-flash'],
         ['minimax-code', 'MiniMax-M3.1-Flash', 'mm-m31f'],
+        ['qwenwork', 'MiniMax-M4', 'mm-m4'],
+        ['trae', 'minimax-m4-max', 'mm-m4'],
         ['quwork', 'deepseek-flash', 'ds-v41f'],
         ['qwenwork', 'DeepSeek-V4.1-Flash', 'ds-v41f'],
         ['dumate', 'deepseek-v41-flash', 'ds-v41f'],

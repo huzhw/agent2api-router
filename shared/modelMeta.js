@@ -104,15 +104,8 @@ const ENTRIES = {
         version: 'GLM-5.3-Flash',
         released: '2026-08-26',
         precision: 'W8A8 混合（INT8/FP8/BF16）',
-        note: '320B-A18B 原生多模态',
+        note: '320B-A18B 原生多模态；FlashX 为高速档（约 200 tok/s，2026-09-18 上线），-legal 为法律向变体；「-max」为推理档位',
         bench: { metric: 'DeepSWE v1.1', score: 63.4, unit: '%', source: 'https://huggingface.co/zai-org/GLM-5.3-Flash', checkedAt: '2026-11-30' },
-        source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
-    },
-    'glm-53-flashx': {
-        version: 'GLM-5.3-FlashX',
-        released: '2026-09-18',
-        precision: 'W8A8 混合',
-        note: '约 200 tok/s 高速版；-legal 为法律向（2026-11-02）；「-max」为推理档位',
         source: 'https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash'
     },
     'glm-54': {
@@ -218,6 +211,13 @@ const ENTRIES = {
         note: '428B-A23B；稀疏注意力 + DSpark 投机解码',
         bench: { metric: 'DeepSWE v1.1', score: 73.7, unit: '%', source: 'https://www.minimax.io/blog/minimax-m31f', checkedAt: '2026-11-30' },
         source: 'https://www.minimax.io/blog/minimax-m31f'
+    },
+    'mm-m4': {
+        version: 'MiniMax-M4',
+        released: '未查到',
+        precision: '未查到',
+        note: '渠道展示名，公开资料未查到独立模型卡；「-max」为推理档位',
+        source: ''
     },
     'mm-h3': {
         version: 'MiniMax-H3',
@@ -787,7 +787,6 @@ const VENDORS = {
     'glm-52': 'GLM',
     'glm-53': 'GLM',
     'glm-53-flash': 'GLM',
-    'glm-53-flashx': 'GLM',
     'glm-54': 'GLM',
     'glm-x-preview': 'GLM',
     'glm-5v': 'GLM',
@@ -802,6 +801,7 @@ const VENDORS = {
     'mm-m27': 'MiniMax',
     'mm-m3': 'MiniMax',
     'mm-m31f': 'MiniMax',
+    'mm-m4': 'MiniMax',
     'mm-h3': 'MiniMax',
     'mm-hailuo': 'MiniMax',
     'mm-image': 'MiniMax',
@@ -1040,7 +1040,7 @@ const PREFIX_MAP = {
     'glm-4-7-flash': 'glm-47-flash',
     'glm-5v-turbo': 'glm-5v',
     'glm-x-preview': 'glm-x-preview',
-    'glm-5-3-flashx': 'glm-53-flashx',
+    'glm-5-3-flashx': 'glm-53-flash',
     'glm-5-3-flash': 'glm-53-flash',
     'glm-5-3': 'glm-53',
     'glm-5-4': 'glm-54',
@@ -1053,6 +1053,7 @@ const PREFIX_MAP = {
     'kimi-k2-8': 'kimi-k28p',
     'minimax-m3-1-flash': 'mm-m31f',
     'minimax-m3': 'mm-m3',
+    'minimax-m4': 'mm-m4',
     'minimax-h3': 'mm-h3',
     'qwen3-8-flash': 'qw-38-flash',
     'qwen3-8-max': 'qw-38-max',
@@ -1107,7 +1108,7 @@ const PREFIX_MAP = {
     'codar-c1': 'codar-c1'
 };
 
-// 前缀按长度降序，保证 flashx 先于 flash、image-2-5 先于 image-2、opus-5-5 先于 opus-5
+// 前缀按长度降序，保证更具体的前缀先命中（image-2-5 先于 image-2、opus-5-5 先于 opus-5）
 const PREFIX_RULES = Object.entries(PREFIX_MAP).sort((a, b) => b[0].length - a[0].length);
 
 /**

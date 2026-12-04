@@ -20,6 +20,14 @@ test('没配归类：知识库认得出就并入家族行（点号 / 大小写�
     assert.equal(resolveModelGroup('quwork', 'deepseek-flash', {}).key, 'ds-v41f');
     // 前缀命中（-max 变体）跟家族行
     assert.equal(resolveModelGroup('trae', 'deepseek-v4-1-flash-max', {}).key, 'ds-v41f');
+    // FlashX / -legal / -max 都是同一家族行（flashx 是高速档，不是独立型号）
+    assert.equal(resolveModelGroup('autoclaw', 'glm-5.3-flashx-legal', {}).key, 'glm-53-flash');
+    assert.equal(resolveModelGroup('tabbit', 'glm-5.3-flashx', {}).key, 'glm-53-flash');
+    assert.equal(resolveModelGroup('trae', 'glm-5.3-flashx-max', {}).key, 'glm-53-flash');
+    // MiniMax-M4 与其 -max 推理档位同一家族行
+    const minimax4 = resolveModelGroup('trae', 'minimax-m4-max', {});
+    assert.equal(minimax4.key, 'mm-m4');
+    assert.equal(minimax4.meta?.version, 'MiniMax-M4');
 });
 
 test('没配归类：知识库认不出才独立成行（行键 = 归一 id，meta 为 null）', () => {
