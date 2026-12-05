@@ -131,7 +131,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 | 依赖安装 | `npm install --registry=https://registry.npmmirror.com` | `server/` 与 `web/` 分别装 |
 | 测试 | `cd server && npm test` | `node --test`；改动后全量跑 |
 | 前端构建 | `cd web && npm run build` | 产物进 `web/dist`；后端不用重启 |
-| 查库 | DBX（连接 `127-mysql-root`，库 `daily_panel`） | 只读排查看 `router_*` 表；写库走管理台 |
+| 查库 | DBX（连接 `日报面板-MySQL`，库 `daily_panel`） | 只读排查看 `router_*` 表；写库走管理台 |
 | 查接口 | `xh http://127.0.0.1:18796/healthz` | JSON 用 `jq`；别用 curl 手拼 |
 | 查代码 | codegraph（`.codegraph/` 索引） | 先 explore 再改 |
 | 服务托管 | NSSM `D:\tools\nssm-2.24-master\win64\nssm.exe` | 不在 PATH，写全路径 |
@@ -257,4 +257,4 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-04
+最后修改：2026-12-05
