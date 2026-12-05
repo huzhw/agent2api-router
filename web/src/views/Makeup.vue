@@ -172,6 +172,10 @@ async function save() {
 }
 
 async function runNow() {
+    // 二次确认：手动轮不看失败分级与次数上限，会对今天没签上的号强制补试一次，先讲清楚再动手
+    if (!window.confirm('立即开始签到？只打今天还没签上的号，已签的不会重复打。')) {
+        return;
+    }
     error.value = '';
     notice.value = '';
     try {
@@ -334,9 +338,6 @@ onBeforeUnmount(() => {
                 <button class="btn small" :disabled="running" @click="runNow">
                     {{ running ? `${runningRound}进行中…` : '立即签到' }}
                 </button>
-                <button class="btn small primary" :disabled="saving" @click="save">
-                    {{ saving ? '保存中…' : '保存' }}
-                </button>
             </div>
         </div>
 
@@ -438,6 +439,14 @@ onBeforeUnmount(() => {
                 <span class="makeup-foot-note">
                     同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「每日签到日志」页看
                 </span>
+            </div>
+
+            <!-- 卡片底行：保存（编辑完顺手点，不再放顶部工具栏） -->
+            <div v-if="form" class="makeup-row makeup-row-save">
+                <span class="makeup-save-note">改完上面的参数点这里保存，立即生效</span>
+                <button class="btn small primary" :disabled="saving" @click="save">
+                    {{ saving ? '保存中…' : '保存' }}
+                </button>
             </div>
         </section>
 
@@ -689,6 +698,19 @@ onBeforeUnmount(() => {
     font-size: 11px;
     color: var(--text-muted, #9ca3af);
     line-height: 1.5;
+}
+
+/* 卡片底行：保存靠右，与说明一行 */
+.makeup-row-save {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+}
+
+.makeup-save-note {
+    font-size: 11px;
+    color: var(--text-muted, #9ca3af);
 }
 
 .makeup-input {
