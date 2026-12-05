@@ -116,7 +116,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>400 / 404（未命中渠道规则）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit）的 4xx 按「渠道专属失败」页处理</td>
+                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit / codearts）的 4xx 按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-chan">
                             <td>route_empty 且能力未声明</td>
@@ -175,7 +175,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     </tbody>
                 </table>
                 <div class="plan-notice info">
-                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
                 <div class="plan-sw-more">
@@ -193,11 +193,11 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 403 号×模型权限受限；渠道专属（Loomy / Tabbit / Trae / LobsterAI）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 403 号×模型权限受限；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>

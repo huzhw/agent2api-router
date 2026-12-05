@@ -28,7 +28,8 @@ import {
     LOBSTERAI_CREDIT_CODE,
     LOOMY_BAD_STATUSES,
     TABBIT_BAD_STATUSES,
-    TRAE_TRANSPORT_STATUSES
+    TRAE_TRANSPORT_STATUSES,
+    CODEARTS_INVALID_INPUT_CODE
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
@@ -247,6 +248,17 @@ function buildPenaltyRules(routing) {
             current: `上下文上限保留 ${asDuration(num(routing.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec))}`,
             params: ['contextCapSec'],
             source: 'providerFailureRules.js · tabbit-tools-budget'
+        },
+        {
+            key: 'codeartsBodyLimit',
+            label: 'CodeArts 请求体超 10 MiB 上限',
+            trigger: `codearts 返回错误码 ${CODEARTS_INVALID_INPUT_CODE}`
+                + '（插件转发前自查请求体超过上游 10 MiB 硬上限，文案「CodeArts 请求约 N MiB」）',
+            scope: '渠道 × 模型（条目）',
+            action: '本单换渠道；大请求（估算 ≥ 10 万 token）顺带记该条目的上下文上限，后续同样大的请求绕开',
+            current: `上下文上限保留 ${asDuration(num(routing.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec))}`,
+            params: ['contextCapSec'],
+            source: 'providerFailureRules.js · codearts-body-limit'
         },
         {
             key: 'traeTransport',

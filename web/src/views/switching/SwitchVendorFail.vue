@@ -30,7 +30,7 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit 四类 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
                 </div>
                 <div class="plan-sw-exit">
@@ -94,6 +94,12 @@ function goFailure() {
                             <td>该「渠道 × 模型」条目</td>
                             <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
                             <td>本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>CodeArts 请求体超上限（400，codearts_invalid_input / 文案「CodeArts 请求约 N MiB，超过上游 10 MiB 上限」）</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
+                            <td>插件转发前自查请求体超过上游 10 MiB 硬上限（只属于 CodeArts 一家，accio 64 MiB、deepseek-web 32 MiB 都更宽）；本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
                         </tr>
                     </tbody>
                 </table>

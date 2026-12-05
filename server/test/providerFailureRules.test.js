@@ -24,9 +24,9 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：五条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
+test('规则表：六条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider);
-    assert.deepEqual(providers.sort(), ['lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
+    assert.deepEqual(providers.sort(), ['codearts', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -142,6 +142,60 @@ test('tabbit 工具预算：换渠道 + 大请求记上下文上限', () => {
         provider: 'tabbit'
     });
     assert.equal(other.kind, 'badRequest');
+});
+
+test('codearts 请求体超 10 MiB：换渠道 + 大请求记上下文上限', () => {
+    // 实测报错原文（2026-12-05）：插件转发前自查，HTTP 400 + codearts_invalid_input
+    const body = bodyOf({
+        code: 'codearts_invalid_input',
+        message: 'CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限；请压缩上下文或新建会话后重试',
+        type: 'invalid_request_error'
+    });
+    const large = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'codearts',
+        contextTokens: 841234
+    });
+    assert.equal(large.kind, 'channelIncompatible', '渠道容量问题，不是客户端参数错');
+    assert.equal(large.retryable, true);
+    assert.equal(large.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(large.accountCooldownSec, null, '不锁号');
+    assert.equal(large.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(large.contextCapTokens, Math.floor(841234 * 0.8));
+    assert.equal(large.contextCapSec, 21600);
+    assert.match(large.reason, /codearts/);
+
+    // 小请求不记上限，只换渠道
+    const small = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'codearts',
+        contextTokens: 8000
+    });
+    assert.equal(small.kind, 'channelIncompatible');
+    assert.equal(small.contextCapTokens, null);
+
+    // 别的渠道不可能发这个码：同码不同渠道仍按客户端错误透传
+    const otherProvider = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.equal(otherProvider.kind, 'badRequest');
+
+    // 同渠道其它 400（无 codearts_invalid_input 码）仍按客户端错误透传
+    const plain = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'codearts_upstream', message: 'bad param' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(plain.kind, 'badRequest');
+    assert.equal(plain.retryable, false);
 });
 
 test('trae 传输 502：按模型条目排除 2 小时，不动渠道 / 账号', () => {

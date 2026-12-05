@@ -232,7 +232,7 @@ const VIEW_META = {
     'sw-sort': { title: '挑模型排序', subtitle: '渠道内挑代表模型，再跨渠道排主次' },
     'sw-account': { title: '定号换号', subtitle: '活跃号直连优先，换号是渠道内的最后手段' },
     'sw-fail': { title: '失败重试', subtitle: '失败分级歇号 / 歇渠道，重试重新选路' },
-    'sw-vendor-fail': { title: '渠道专属失败', subtitle: 'LobsterAI / Loomy / Trae / Tabbit：怎么认、歇谁、歇多久' },
+    'sw-vendor-fail': { title: '渠道专属失败', subtitle: 'LobsterAI / Loomy / Trae / Tabbit / CodeArts：怎么认、歇谁、歇多久' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用（只读核对 · 只有「清理多余账号通道」会写网关）' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },

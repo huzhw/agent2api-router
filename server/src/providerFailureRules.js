@@ -37,6 +37,14 @@ export const TABBIT_BAD_STATUSES = [400, 413, 422];
 export const TRAE_TRANSPORT_STATUSES = [502];
 
 /**
+ * CodeArts 请求体上限码：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下
+ * （实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）。
+ * 这是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
+ * 换渠道大概率能接，按「渠道参数 / 上下文不兼容」处理。
+ */
+export const CODEARTS_INVALID_INPUT_CODE = 'codearts_invalid_input';
+
+/**
  * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
  */
 function asHours(seconds) {
@@ -112,6 +120,18 @@ export const PROVIDER_FAILURE_RULES = [
             retryable: true,
             learnContextCap: true,
             reason: 'tabbit 工具声明超网页输入预算（换渠道）'
+        }
+    },
+    {
+        id: 'codearts-body-limit',
+        provider: 'codearts',
+        label: 'CodeArts 请求体超上游 10 MiB 上限',
+        match: { codes: [CODEARTS_INVALID_INPUT_CODE] },
+        decision: {
+            kind: 'channelIncompatible',
+            retryable: true,
+            learnContextCap: true,
+            reason: 'codearts 请求体超上游 10 MiB 上限（换渠道）'
         }
     },
     {
