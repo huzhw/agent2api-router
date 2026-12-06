@@ -18,7 +18,9 @@ import { normalizeModelId } from './modelMeta.js';
 
 // 逐模型例外：核对清楚一条补一条；没配的走渠道默认
 const ROUTES = {
-    // 示例：'trae|glm-5-3': 'direct'
+    // 键写**主渠道 id**：同族插件条目（<base>-plugin / <base>-cn）自动继承同一条例外
+    //（lookupRouteVerdict 里的族回退），不用给插件条目各写一条。
+    // 示例：'trae|glm-5-3': 'direct'（trae-cn / trae-plugin 的同名模型同样生效）
 };
 
 // 初始化时拆成精确表与前缀表（前缀按长度降序，长的优先）

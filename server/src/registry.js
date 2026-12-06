@@ -6,6 +6,7 @@ import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayl
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 import { buildChannelOrderRows } from './channelRank.js';
+import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -157,6 +158,24 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         /** 自动补挂最近一次失败（成功清空；总览告警用） */
         rebindFailures: []
     };
+
+    /**
+     * 渠道族（registry 自持一份）：渠道 id → 族键，供渠道排序表与比较器归一。
+     * rebuild 后按当前渠道清单重算（同 channelState 的族表同源同规则）。
+     */
+    let familyMap = new Map();
+    function refreshFamilies() {
+        const ids = new Set(baseAccounts.map(account => account.provider));
+        for (const channel of state.channels ?? []) {
+            ids.add(channel.id);
+        }
+        familyMap = channelFamiliesOf([...ids]);
+    }
+    /** 渠道 id → 族键（读侧统一入口） */
+    function fam(provider) {
+        const id = String(provider ?? '');
+        return familyKeyOf(id, familyMap) || id;
+    }
 
     function numeric(value) {
         const result = Number(value);
@@ -929,6 +948,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         state.accounts = accounts;
         state.channels = buildChannels(accounts);
         state.summary = summarizeAccounts(accounts);
+        // 渠道清单变了（加 / 删渠道）→ 族表跟着重算：排序表与比较器按族归一
+        refreshFamilies();
     }
 
     /**
@@ -1000,12 +1021,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             state.lastSyncAt = Date.now();
             lastLoggedError = '';
             rebuild();
+            // 渠道族重算：rebuild 后 channels / accounts 都是新清单，判族灌入 channelState
+            // （同家上游的插件条目共享调度状态；加 / 删渠道下一轮同步自动跟上）
+            // 必须在活跃号续期之前：续期按 snapshot 的族键写，族表先定下来才不会续到旧键
+            persistenceHooks?.refreshChannelFamilies?.();
             // 活跃号键续期：账号同步成功是「Redis 活着 + 服务活着」的双信号，
             // 顺手把 act 键的 TTL 顶回满窗，长期不换号的渠道重启也不丢活跃号
             persistenceHooks?.refreshActiveAccounts?.();
-            // 渠道族重算：rebuild 后 channels / accounts 都是新清单，判族灌入 channelState
-            // （同家上游的插件条目共享调度状态；加 / 删渠道下一轮同步自动跟上）
-            persistenceHooks?.refreshChannelFamilies?.();
             if (fingerprint !== lastFingerprint) {
                 pushChange(describeDiff(accounts));
                 lastFingerprint = fingerprint;
@@ -1119,7 +1141,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         for (const item of state.modelCatalog.providers) {
             addKnown(item.id);
         }
-        const rows = buildChannelOrderRows([...entries.values()]);
+        const rows = buildChannelOrderRows([...entries.values()], fam);
         try {
             await channelRank.replace(rows);
         } catch (failure) {
@@ -1203,8 +1225,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      */
     function compareByChannelOrder(left, right) {
         if (channelRank) {
-            const leftSort = channelRank.rankOf(left.id);
-            const rightSort = channelRank.rankOf(right.id);
+            // 排序表按族键存（成员调用数合计进族行）：先查族键；过渡期旧表还是真渠道行，
+            // 族键查不到再回退真渠道键（主渠道不在旧表时插件条目不至于掉到兜底排序）
+            const rankOfEither = (id) => {
+                const byFamily = channelRank.rankOf(fam(id));
+                if (Number.isFinite(byFamily)) {
+                    return byFamily;
+                }
+                return channelRank.rankOf(String(id ?? ''));
+            };
+            const leftSort = rankOfEither(left.id);
+            const rightSort = rankOfEither(right.id);
             const leftKnown = Number.isFinite(leftSort);
             const rightKnown = Number.isFinite(rightSort);
             if (leftKnown && rightKnown && leftSort !== rightSort) {
@@ -1454,6 +1485,36 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     if (provider?.id) {
                         nextMap.set(provider.id, provider.label ?? provider.name ?? provider.id);
                     }
+                }
+            }
+            // 后挂的插件条目（raccoon-plugin / zcode-plugin / trae-cn 等）不在 providerDocs 里，
+            // 备注名在 startup.providers（按 provider id 索引的完整渠道表）：补进同一张标签表，
+            // 否则页面只能回落裸 id（架构师 2026-12-06 指出）。providerDocs 已有的不覆盖。
+            const startupProviders = data.startup && typeof data.startup.providers === 'object' && data.startup.providers
+                ? data.startup.providers
+                : {};
+            for (const [id, provider] of Object.entries(startupProviders)) {
+                if (!id || nextMap.has(id)) {
+                    continue;
+                }
+                const label = provider?.label ?? provider?.name;
+                if (typeof label === 'string' && label.trim() !== '') {
+                    nextMap.set(id, label);
+                }
+            }
+            // 插件包装进来的渠道（data.scripts.packages[].providers[]）备注名统一带「· Magpie」后缀：
+            // 架构师要求补齐 —— 没带后缀的补上（trae-cn → Trae CN · Magpie），已带的不重复加；
+            // 内置渠道（providerDocs 声明的）不动。包没启用时也照样补后缀（名字只是来源标注）。
+            // 底名优先用**插件包自己声明的 label**（startup 里的插件条目常只是裸 id）。
+            for (const pkg of Array.isArray(data.scripts?.packages) ? data.scripts.packages : []) {
+                for (const provider of Array.isArray(pkg?.providers) ? pkg.providers : []) {
+                    const id = String(provider?.id ?? '');
+                    if (!id) {
+                        continue;
+                    }
+                    const fromPkg = String(provider?.label ?? provider?.name ?? '').trim();
+                    const base = (fromPkg || String(nextMap.get(id) ?? id)).trim();
+                    nextMap.set(id, base.endsWith('· Magpie') ? base : `${base} · Magpie`);
                 }
             }
             // 自定义渠道不在插件目录里，单独拉一份名字补进同一张标签表

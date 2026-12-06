@@ -45,3 +45,65 @@ test('权重来源：存疑模型清单随族继承（suspectModels 跟主渠道
     assert.equal(isSuspectModel(channel, 'kimi-k3'), true);
     assert.equal(isSuspectModel(channel, 'minimax-m3.1-flash'), false);
 });
+
+// ── 插件渠道备注名补「· Magpie」后缀（syncPlugins 的标签规则，2026-12-06） ────────
+// 规则：providerDocs（内置）→ startup.providers（后挂条目补漏）→ 插件包 providers 统一补后缀。
+
+/** 复刻 syncPlugins 的标签合成（纯函数演练，规则与实现同口径） */
+function buildLabelMap(data) {
+    const nextMap = new Map();
+    for (const doc of data.providerDocs ?? []) {
+        for (const provider of doc.providers ?? []) {
+            if (provider?.id) {
+                nextMap.set(provider.id, provider.label ?? provider.name ?? provider.id);
+            }
+        }
+    }
+    for (const [id, provider] of Object.entries(data.startup?.providers ?? {})) {
+        if (!id || nextMap.has(id)) {
+            continue;
+        }
+        const label = provider?.label ?? provider?.name;
+        if (typeof label === 'string' && label.trim() !== '') {
+            nextMap.set(id, label);
+        }
+    }
+    for (const pkg of data.scripts?.packages ?? []) {
+        for (const provider of pkg?.providers ?? []) {
+            const id = String(provider?.id ?? '');
+            if (!id) {
+                continue;
+            }
+            const fromPkg = String(provider?.label ?? provider?.name ?? '').trim();
+            const base = (fromPkg || String(nextMap.get(id) ?? id)).trim();
+            nextMap.set(id, base.endsWith('· Magpie') ? base : `${base} · Magpie`);
+        }
+    }
+    return nextMap;
+}
+
+test('备注名：插件渠道统一带「· Magpie」，已带的不重复加', () => {
+    const map = buildLabelMap({
+        providerDocs: [{ providers: [{ id: 'autoclaw', label: 'AutoClaw 国内版' }] }],
+        startup: { providers: { 'trae-cn': { label: 'trae-cn' } } },
+        scripts: {
+            packages: [
+                { providers: [{ id: 'raccoon-plugin', label: '商汤小浣熊 · Magpie' }] },
+                { providers: [{ id: 'trae-cn', label: 'Trae CN' }] },
+                { providers: [{ id: 'zcode-plugin', label: 'ZCode' }] }
+            ]
+        }
+    });
+    assert.equal(map.get('raccoon-plugin'), '商汤小浣熊 · Magpie', '已带后缀不重复');
+    assert.equal(map.get('trae-cn'), 'Trae CN · Magpie', '包自身 label 优先于 startup 裸 id');
+    assert.equal(map.get('zcode-plugin'), 'ZCode · Magpie', '没带的补上');
+    assert.equal(map.get('autoclaw'), 'AutoClaw 国内版', '内置渠道不动');
+});
+
+test('备注名：插件包里没声明 label 时回落 startup / id 再补后缀', () => {
+    const map = buildLabelMap({
+        startup: { providers: { 'foo-plugin': { label: 'Foo 插件' } } },
+        scripts: { packages: [{ providers: [{ id: 'foo-plugin' }] }] }
+    });
+    assert.equal(map.get('foo-plugin'), 'Foo 插件 · Magpie');
+});
