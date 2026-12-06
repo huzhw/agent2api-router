@@ -308,9 +308,11 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             // 回扫：在途行原地更新，水位外的旧行也要覆盖一遍（token 后来才有值）
             const recent = readGatewayRecent();
             const rescanned = await upsertRows(recent);
-            // 水位取「实际已搬到的最大 row_id」（不是本批最大值，防止回扫带进来的更大值把增量窗口跳过）
+            // 水位 = 本轮实际搬到的最大 row_id（cursor），不取归档表 MAX(row_id)：
+            // 折叠会把旧明细删掉，删空后 MAX 回退成 0，下一轮就把网关库里现存全部行重搬一遍，
+            // 已折叠的日子在请求日志页反复「复活」（审查 P1-8）。只涨不降兜底。
             const maxRow = await q('SELECT COALESCE(MAX(row_id), 0) AS m FROM agent2api_usage_row');
-            const watermark = Number(maxRow[0]?.m) || 0;
+            const watermark = Math.max(cursor, Number(maxRow[0]?.m) || 0);
             await writeState('archive_watermark', { rowId: watermark, at: startedAt });
             const message = `增量 ${moved} 行（水位 ${from} → ${watermark}） · 回扫 ${rescanned} 行`;
             await writeState('archive_last_sync', { at: fmtDateTime(new Date()), ok: true, error: null, trigger, message, watermark });
@@ -421,7 +423,9 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
             cacheCreation: Number(row.cacheCreation) || null,
             costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
-            costCny: toCny(row.costUsd, rate),
+            // 用账本里冻结的 cost_cny（按入账当时汇率），不用当前汇率重算 ——
+            // 改汇率后历史行的元数不能跟着漂（红线：cost_cny 入账冻结）
+            costCny: row.costCny === null || row.costCny === undefined ? null : Number(row.costCny),
             credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
             clientReasoning: row.clientReasoning || null, upstreamReasoning: row.upstreamReasoning || null,
             isTest: Number(row.isTest) === 1
@@ -539,6 +543,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
               COALESCE(SUM(d.prompt_tokens), 0) AS promptTokens, COALESCE(SUM(d.completion_tokens), 0) AS completionTokens,
               COALESCE(SUM(d.cached_tokens), 0) AS cacheRead, COALESCE(SUM(d.total_tokens), 0) AS totalTokens,
               COALESCE(SUM(d.credit), 0) AS credit, COALESCE(SUM(d.cost_usd), 0) AS costUsd,
+              COALESCE(SUM(d.cost_cny), 0) AS costCny,
               COALESCE(SUM(d.gen_ms_sum), 0) AS genMsSum, COALESCE(SUM(d.gen_completion), 0) AS genCompletion
           FROM agent2api_usage_daily d WHERE ${fCond}`, fArgs))[0] || {};
                 foldedCount = Number(fa.c || 0);
@@ -624,7 +629,9 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
                         completionTokens: Number(foldedSum.completionTokens || 0),
                         cacheRead: Number(foldedSum.cacheRead || 0),
                         costUsd: Number(foldedSum.costUsd || 0),
-                        costCny: toCny(Number(foldedSum.costUsd || 0), rate),
+                        // 段内合计同样用冻结的 cost_cny 求和：跨月跨汇率求和后
+                        // 再乘当前汇率会把汇兑差异抹平（审查 P1-9）
+                        costCny: Number(foldedSum.costCny || 0),
                         credit: Number(foldedSum.credit || 0),
                         speedTokS: sumSpeed(foldedSum.genMsSum, foldedSum.genCompletion)
                     } : null

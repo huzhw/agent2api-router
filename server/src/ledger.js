@@ -268,17 +268,31 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     [d, String(row.provider || ''), String(row.upstream_model || ''), Number(row.requests) || 0, ...params]);
                     inserted += 1;
                 } else {
+                    // 历史日守卫（红线：历史日行只增不减）：
+                    //   ① 生产口径变小（网关修正 token / 补标测试行）→ 保留旧行；
+                    //   ② 全量口径比账本还小（网关清库 / 回收）→ 保留旧行；
+                    //   ③ 否则整行改写：当天后到的请求补进来。
+                    // 守卫按**生产口径**比：原来只拿全量口径（rawReq/rawTok 含测试行）比，
+                    // 有测试行垫着时生产口径的下降会照写不误，账本就会缩小。
                     const rawReq = Number(row.rawRequests) || 0;
                     const rawTok = Number(row.rawTokens) || 0;
-                    if (rawReq < old.requests || rawTok < old.totalTokens) {
-                        kept += 1; // 网关清库了 → 保留旧行，账本不缩小
-                    } else if (Number(row.requests) !== old.requests || Number(row.totalTokens) !== old.totalTokens) {
+                    const prodReq = Number(row.requests) || 0;
+                    const prodTok = Number(row.totalTokens) || 0;
+                    if (prodReq < old.requests || prodTok < old.totalTokens || rawReq < old.requests || rawTok < old.totalTokens) {
+                        kept += 1; // 生产口径变小或网关清库 → 保留旧行，账本不缩小
+                    } else if (prodReq !== old.requests || prodTok !== old.totalTokens) {
+                        // cost_cny 不改写：它按**入账当时的汇率**冻结（红线），改汇率后不能让
+                        // 同一个月里出现两种汇率；这里只更新 cost_usd 与量纲字段。
+                        // params 顺序：okc / costMissing / prompt / completion / cached / total /
+                        // credit / costUsd / costCny / genMsSum / genCompletion / firstAt / lastAt
                         await x(`UPDATE agent2api_usage_daily SET
             requests = ?, ok_count = ?, cost_missing_count = ?, prompt_tokens = ?, completion_tokens = ?,
-            cached_tokens = ?, total_tokens = ?, credit = ?, cost_usd = ?, cost_cny = ?,
+            cached_tokens = ?, total_tokens = ?, credit = ?, cost_usd = ?,
             gen_ms_sum = ?, gen_completion = ?, first_at = ?, last_at = ?
             WHERE period = 'day' AND stat_date = ? AND provider = ? AND upstream_model = ?`,
-                        [Number(row.requests) || 0, ...params, d, String(row.provider || ''), String(row.upstream_model || '')]);
+                        [prodReq, params[0], params[1], params[2], params[3], params[4], params[5],
+                            params[6], params[7], params[9], params[10], params[11], params[12],
+                            d, String(row.provider || ''), String(row.upstream_model || '')]);
                         updated += 1;
                     }
                 }
@@ -351,6 +365,10 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             };
             if (result.ok) {
                 clearRetry();
+                // 手动 / 启动 / 重试同步成功也占住本小时的调度名额：
+                // 不写的话 08 分手动跑完，tick 到了还会再跑一遍（白读一次网关库）
+                const now = new Date();
+                syncedHourKey = `${fmtDate(now)} ${now.getHours()}`;
             } else {
                 scheduleRetry(result.error || '');
             }
@@ -368,72 +386,96 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
 
     /**
      * 月折叠：把「上月 1 号之前」的日行按 渠道 × 上游模型 × 月 合并成月行
-     * （stat_date = 当月 1 号，stat_days = 见过调用的天数），再删掉那些日行。
-     * 月行覆盖语义 = 现存日行全量重算（日行删了不会重复计；万一有残行，下轮折叠再收一遍）。
+     * （stat_date = 当月 1 号），再删掉那些日行。
+     *
+     * 语义（2026-12-06 修正）：
+     * - 月行**累加**而不是覆盖：现存日行重算的覆盖语义下，网关保留期调长 / 库从备份恢复
+     *   补回旧日行时，会用这几条新日行的和把整月数据覆盖掉（审查 P1-2 实锤）。
+     *   累加要求折叠后删干净日行（幂等靠「删干净」保证），所以折叠+删日行包在一个事务里。
+     * - stat_days = 该维度该月**见过调用的 distinct 日期数**（不是日行条数——
+     *   同一天同维度有补插与改写会留下多行，覆盖语义下无所谓，累加后必须去重）。
+     *   页面「用了 N 天」的读法见 ledgerBrief（按月取 MAX(distinct) 而不是 SUM）。
      */
     async function foldMonthly() {
         const now = new Date();
         const lastMonthStart = fmtDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
-        const dayRows = await q(`SELECT stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
+        const conn = await pool.getConnection();
+        try {
+            await conn.beginTransaction();
+            const [dayRows] = await conn.query(`SELECT stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
       prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
       gen_ms_sum, gen_completion, first_at, last_at
     FROM agent2api_usage_daily WHERE period = 'day' AND stat_date < ?`, [lastMonthStart]);
-        if (!dayRows.length) {
-            return '';
-        }
-        const byMonth = new Map(); // 'YYYY-MM|provider|model' → 累计
-        for (const row of dayRows) {
-            const month = monthKeyOf(row.stat_date);
-            const key = `${month}|${String(row.provider || '')}|${String(row.upstream_model || '')}`;
-            const acc = byMonth.get(key) || {
-                month, provider: String(row.provider || ''), upstream_model: String(row.upstream_model || ''),
-                requests: 0, okc: 0, costMissing: 0, prompt: 0, completion: 0, cached: 0, total: 0,
-                credit: 0, usd: 0, cny: 0, genMsSum: 0, genCompletion: 0,
-                firstAt: null, lastAt: null, firstMs: 0, lastMs: 0, days: 0
-            };
-            acc.requests += Number(row.requests) || 0;
-            acc.okc += Number(row.ok_count) || 0;
-            acc.costMissing += Number(row.cost_missing_count) || 0;
-            acc.prompt += Number(row.prompt_tokens) || 0;
-            acc.completion += Number(row.completion_tokens) || 0;
-            acc.cached += Number(row.cached_tokens) || 0;
-            acc.total += Number(row.total_tokens) || 0;
-            acc.credit += Number(row.credit) || 0;
-            acc.usd += Number(row.cost_usd) || 0;
-            acc.cny += Number(row.cost_cny) || 0;
-            acc.genMsSum += Number(row.gen_ms_sum) || 0;
-            acc.genCompletion += Number(row.gen_completion) || 0;
-            acc.days += 1; // 每个日行 = 该维度该月见过的又一天
-            const firstMs = timeOf(row.first_at);
-            if (firstMs > 0 && (acc.firstMs === 0 || firstMs < acc.firstMs)) {
-                acc.firstMs = firstMs;
-                acc.firstAt = fmtDateTime(new Date(firstMs));
+            if (!dayRows.length) {
+                await conn.rollback();
+                return '';
             }
-            const lastMs = timeOf(row.last_at);
-            if (lastMs > 0 && lastMs > acc.lastMs) {
-                acc.lastMs = lastMs;
-                acc.lastAt = fmtDateTime(new Date(lastMs));
+            const byMonth = new Map(); // 'YYYY-MM|provider|model' → 累计
+            for (const row of dayRows) {
+                const month = monthKeyOf(row.stat_date);
+                const key = `${month}|${String(row.provider || '')}|${String(row.upstream_model || '')}`;
+                const acc = byMonth.get(key) || {
+                    month, provider: String(row.provider || ''), upstream_model: String(row.upstream_model || ''),
+                    requests: 0, okc: 0, costMissing: 0, prompt: 0, completion: 0, cached: 0, total: 0,
+                    credit: 0, usd: 0, cny: 0, genMsSum: 0, genCompletion: 0,
+                    firstAt: null, lastAt: null, firstMs: 0, lastMs: 0, days: new Set()
+                };
+                acc.requests += Number(row.requests) || 0;
+                acc.okc += Number(row.ok_count) || 0;
+                acc.costMissing += Number(row.cost_missing_count) || 0;
+                acc.prompt += Number(row.prompt_tokens) || 0;
+                acc.completion += Number(row.completion_tokens) || 0;
+                acc.cached += Number(row.cached_tokens) || 0;
+                acc.total += Number(row.total_tokens) || 0;
+                acc.credit += Number(row.credit) || 0;
+                acc.usd += Number(row.cost_usd) || 0;
+                acc.cny += Number(row.cost_cny) || 0;
+                acc.genMsSum += Number(row.gen_ms_sum) || 0;
+                acc.genCompletion += Number(row.gen_completion) || 0;
+                // distinct 日期：同维度同一天的多行只算一天（累加语义下必须去重）
+                acc.days.add(String(row.stat_date));
+                const firstMs = timeOf(row.first_at);
+                if (firstMs > 0 && (acc.firstMs === 0 || firstMs < acc.firstMs)) {
+                    acc.firstMs = firstMs;
+                    acc.firstAt = fmtDateTime(new Date(firstMs));
+                }
+                const lastMs = timeOf(row.last_at);
+                if (lastMs > 0 && lastMs > acc.lastMs) {
+                    acc.lastMs = lastMs;
+                    acc.lastAt = fmtDateTime(new Date(lastMs));
+                }
+                byMonth.set(key, acc);
             }
-            byMonth.set(key, acc);
-        }
-        for (const acc of byMonth.values()) {
-            await x(`INSERT INTO agent2api_usage_daily
+            for (const acc of byMonth.values()) {
+                await conn.query(`INSERT INTO agent2api_usage_daily
       (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
        prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
        gen_ms_sum, gen_completion, first_at, last_at, stat_days)
       VALUES ('month', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE requests = VALUES(requests), ok_count = VALUES(ok_count),
-        cost_missing_count = VALUES(cost_missing_count), prompt_tokens = VALUES(prompt_tokens),
-        completion_tokens = VALUES(completion_tokens), cached_tokens = VALUES(cached_tokens),
-        total_tokens = VALUES(total_tokens), credit = VALUES(credit), cost_usd = VALUES(cost_usd),
-        cost_cny = VALUES(cost_cny), gen_ms_sum = VALUES(gen_ms_sum), gen_completion = VALUES(gen_completion),
-        first_at = VALUES(first_at), last_at = VALUES(last_at), stat_days = VALUES(stat_days)`,
-            [`${acc.month}-01`, acc.provider, acc.upstream_model, acc.requests, acc.okc, acc.costMissing,
-                acc.prompt, acc.completion, acc.cached, acc.total, acc.credit, acc.usd, acc.cny,
-                acc.genMsSum, acc.genCompletion, acc.firstAt, acc.lastAt, acc.days]);
+      ON DUPLICATE KEY UPDATE requests = requests + VALUES(requests), ok_count = ok_count + VALUES(ok_count),
+        cost_missing_count = cost_missing_count + VALUES(cost_missing_count),
+        prompt_tokens = prompt_tokens + VALUES(prompt_tokens),
+        completion_tokens = completion_tokens + VALUES(completion_tokens),
+        cached_tokens = cached_tokens + VALUES(cached_tokens),
+        total_tokens = total_tokens + VALUES(total_tokens), credit = credit + VALUES(credit),
+        cost_usd = cost_usd + VALUES(cost_usd), cost_cny = cost_cny + VALUES(cost_cny),
+        gen_ms_sum = gen_ms_sum + VALUES(gen_ms_sum), gen_completion = gen_completion + VALUES(gen_completion),
+        first_at = LEAST(COALESCE(first_at, VALUES(first_at)), COALESCE(VALUES(first_at), first_at)),
+        last_at = GREATEST(COALESCE(last_at, VALUES(last_at)), COALESCE(VALUES(last_at), last_at)),
+        stat_days = GREATEST(stat_days, VALUES(stat_days))`,
+                [`${acc.month}-01`, acc.provider, acc.upstream_model, acc.requests, acc.okc, acc.costMissing,
+                    acc.prompt, acc.completion, acc.cached, acc.total, acc.credit, acc.usd, acc.cny,
+                    acc.genMsSum, acc.genCompletion, acc.firstAt, acc.lastAt, acc.days.size]);
+            }
+            await conn.query(`DELETE FROM agent2api_usage_daily WHERE period = 'day' AND stat_date < ?`, [lastMonthStart]);
+            await conn.commit();
+            return `;月折叠 ${dayRows.length} 行日账 → ${byMonth.size} 个维度月行（累加）`;
+        } catch (error) {
+            await conn.rollback().catch(() => {});
+            throw error;
+        } finally {
+            conn.release();
         }
-        await x(`DELETE FROM agent2api_usage_daily WHERE period = 'day' AND stat_date < ?`, [lastMonthStart]);
-        return `;月折叠 ${dayRows.length} 行日账 → ${byMonth.size} 个维度月行`;
     }
 
     /** 同步状态落到 agent2api_state（小账卡脚注「上次同步 / 上轮报错」用） */
@@ -481,7 +523,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     /** 每分钟看一次：到第 8 分且这一小时还没跑过 → 同步一轮 */
     function tick() {
         const now = new Date();
-        if (now.getMinutes() !== syncMinute) {
+        // 到点或已过点都补：精确匹配分钟的话，事件循环被卡住超过 60 秒（比如网关 SQLite
+        // 全表聚合）就会从 :08 直接跳到 :10，这一小时静默不跑（审查 P2-13）。
+        if (now.getMinutes() < syncMinute) {
             return;
         }
         const hourKey = `${fmtDate(now)} ${now.getHours()}`;
@@ -732,7 +776,10 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         (SELECT MIN(DATE_FORMAT(stat_date, '%Y-%m-%d')) FROM agent2api_usage_daily WHERE period = 'month') AS mmin,
         (SELECT COUNT(DISTINCT stat_date) FROM agent2api_usage_daily WHERE period = 'day') AS ddays,
         (SELECT COUNT(DISTINCT stat_date) FROM agent2api_usage_daily WHERE period = 'day' AND stat_date = ?) AS todayIn,
-        (SELECT COALESCE(SUM(stat_days),0) FROM agent2api_usage_daily WHERE period = 'month') AS mdays`, [today]))[0] || {};
+        (SELECT COUNT(*) FROM (
+           SELECT DATE_FORMAT(stat_date, '%Y-%m') m, MAX(stat_days) d
+             FROM agent2api_usage_daily WHERE period = 'month' GROUP BY m
+         ) t) AS mdays`, [today]))[0] || {};
             let gatewayMin = null;
             try {
                 gatewayMin = gateway.withDb((db) => db.prepare(`SELECT date(MIN(ts)/1000,'unixepoch','localtime') d FROM requests`).get())?.d || null;
@@ -743,6 +790,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             firstDay = candidates.length ? candidates.sort()[0] : null;
             // 有账天数 = day 行日数 + month 行天数（三段不重叠）+ 今天（有调用且还没进账本时才 +1）
             const todayHasCalls = Boolean(live && Number(live.requests) > 0);
+            // 有账天数 = day 行 distinct 日期数 + 每个已折叠月的「该月有账天数」取 MAX
+            // （月行按维度存，stat_days 是维度内天数；跨维度 SUM 会把 10 天算成几百天）。
+            // 月行的 days 是该月有账的 distinct 日期数，同月各维度一致，取 MAX 即该月天数。
             days = (Number(dayRow.ddays) || 0) + (Number(dayRow.mdays) || 0)
                 + (todayHasCalls && !Number(dayRow.todayIn) ? 1 : 0);
             const stateRow = (await q(`SELECT v FROM agent2api_state WHERE k = ?`, ['ledger_last_sync']))[0];
@@ -808,12 +858,14 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         const today = fmtDate(new Date());
         const monthStart = `${today.slice(0, 7)}-01`;
         // 往月每月：month 行跨维度（渠道 × 模型）聚到月
+        // days 用 MAX：月行按维度存，该月有账天数各维度一致（同月都跑过的维度值相同），
+        // 跨维度 SUM 会把「10 天」算成几百天（2026-12-06 修）。
         const monthRows = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m') m,
       SUM(requests) requests, SUM(ok_count) okc, SUM(total_tokens) tokens,
       SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(credit) credit,
       SUM(gen_ms_sum) genMsSum, SUM(gen_completion) genCompletion,
       MIN(first_at) firstAt, MAX(last_at) lastAt,
-      SUM(stat_days) days
+      MAX(stat_days) days
     FROM agent2api_usage_daily WHERE period = 'month' GROUP BY m`);
         // 当月逐日：day 行（今天那行是同步快照，稍后被活水覆盖）
         const dayRows = await q(`SELECT stat_date d,
