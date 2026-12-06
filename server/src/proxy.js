@@ -525,33 +525,50 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             // 换号必须在占用在飞位之前：beginSwitch 要求渠道在飞为 0，
             // 先 tryAcquire 会把在飞加到 1，换号永远做不成，还会原地空转打死进程。
-                if (picked.score === 2) {
-                    if (!channelState.beginSwitch(picked.provider)) {
-                        spins += 1;
-                        if (spins > MAX_SELECT_SPINS) {
-                            return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
-                        }
+            //
+            // beginSwitch 成功后必须配对 completeSwitch 或 abortSwitch：switching 标记
+            // 没有到期时间，漏一次该渠道就被调度器判「换号进行中」永久拒之门外
+            // （2026-12-06 实测复现）。下面 tryAcquire 抢不到位会 continue / return，
+            // 所以用 try/finally 兜住——没走到 completeSwitch 就 abortSwitch。
+            let switchingBegun = false;
+            if (picked.score === 2) {
+                if (!channelState.beginSwitch(picked.provider)) {
+                    spins += 1;
+                    if (spins > MAX_SELECT_SPINS) {
+                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
+                    }
                     await sleep(20);
                     continue;
                 }
-                channelState.completeSwitch(picked.provider, picked.accountId);
+                switchingBegun = true;
             }
-            if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
-                // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
-                // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
-                if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
+            try {
+                if (switchingBegun) {
+                    channelState.completeSwitch(picked.provider, picked.accountId);
+                    switchingBegun = false;
                 }
-                try {
-                    await waitQueue.wait({
-                        timeoutMs: Math.max(1, deadline - Date.now()),
-                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
-                    });
-                    wokeOnce = true;
-                } catch (error) {
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
+                    // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
+                    // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
+                    if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
+                    }
+                    try {
+                        await waitQueue.wait({
+                            timeoutMs: Math.max(1, deadline - Date.now()),
+                            maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                        });
+                        wokeOnce = true;
+                    } catch (error) {
+                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                    }
+                    continue;
                 }
-                continue;
+            } finally {
+                // 走到 completeSwitch 就已经清掉了；这里只兜「没走到」的路径
+                if (switchingBegun) {
+                    channelState.abortSwitch(picked.provider);
+                }
             }
             try {
                 if (picked.score === 1) {

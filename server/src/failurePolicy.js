@@ -270,6 +270,10 @@ export function upstreamRecoverAtMs(text, now = Date.now()) {
     if (!parsed) {
         return null;
     }
+    // 恢复时间的信任上限（24 小时）：恶意 / 异常上游给个远期 reset_at 就能把号锁到公元后
+    // （2026-12-06 全项目审查实锤：超大秒数与远期时间戳都被照单全收）。超过上限按
+    // 「上游没给时间」处理，走配置兜底 + 抖动。
+    const RECOVER_TRUST_MAX_MS = 24 * 60 * 60 * 1000;
     // 绝对时间：毫秒时间戳 / 秒级时间戳 / RFC3339 字符串
     const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
     for (const key of absoluteKeys) {
@@ -278,7 +282,7 @@ export function upstreamRecoverAtMs(text, now = Date.now()) {
             continue;
         }
         const at = toTimestampMs(raw);
-        if (at !== null && at > now) {
+        if (at !== null && at > now && at - now <= RECOVER_TRUST_MAX_MS) {
             return at;
         }
     }
@@ -290,7 +294,7 @@ export function upstreamRecoverAtMs(text, now = Date.now()) {
             continue;
         }
         const seconds = Number(raw);
-        if (Number.isFinite(seconds) && seconds > 0) {
+        if (Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= RECOVER_TRUST_MAX_MS) {
             return now + Math.round(seconds * 1000);
         }
     }

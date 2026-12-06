@@ -414,3 +414,21 @@ test('渠道族：恢复按族键落位，旧裸渠道键在族表下自动归�
     assert.equal(state.isChannelCooling('raccoon-plugin', now + 1000), true);
     assert.equal(state.accountCooldownUntil('raccoon', 'acct-2'), now + 60000);
 });
+
+test('换号中止：beginSwitch 后 abortSwitch 必须把 switching 清掉（否则渠道永久不可用）', () => {
+    const state = createChannelState({ routing: { switchLockSec: 20 } });
+    const now = Date.now();
+    assert.equal(state.beginSwitch('p', now), true);
+    assert.equal(state.isSwitching('p'), true);
+    // 模拟 proxy：beginSwitch 成功后 tryAcquire 抢不到位 → 走 abortSwitch
+    state.abortSwitch('p');
+    assert.equal(state.isSwitching('p'), false, 'abortSwitch 后 switching 必须清零');
+    // 清零后调度器不再判 switching；换号锁到期也不影响 switching（它没有到期时间）
+    assert.equal(state.beginSwitch('p', now + 1), true, '清零后可以再次换号');
+    state.abortSwitch('p');
+    // 反例：beginSwitch 成功但既不 completeSwitch 也不 abortSwitch → 永久卡住
+    state.beginSwitch('p', now + 2);
+    assert.equal(state.isSwitching('p'), true);
+    assert.equal(state.isSwitchLocked('p', now + 999999), false, '换号锁已到期');
+    assert.equal(state.isSwitching('p'), true, '但 switching 仍卡住 → 调度器永久拒绝该渠道（本次修复的漏洞）');
+});

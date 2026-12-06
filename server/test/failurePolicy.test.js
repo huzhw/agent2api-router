@@ -471,3 +471,17 @@ test('渠道不兼容：普通 400 仍按客户端错误原样返回', () => {
     assert.equal(decision.kind, 'badRequest');
     assert.equal(decision.passthrough, true);
 });
+
+test('恢复时间解析：超过 24 小时信任上限的值按「没给时间」处理（防异常上游把号锁到公元后）', () => {
+    const now = 1700000000000;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    // 超大相对秒数
+    assert.equal(upstreamRecoverAtMs('{"retryAfter":999999999}', now), null);
+    assert.equal(upstreamRecoverAtMs('{"retry_after_secs":999999999}', now), null);
+    // 远期绝对时间戳
+    assert.equal(upstreamRecoverAtMs(`{"reset_at":${now + 30 * DAY_MS}}`, now), null);
+    // 24 小时内的照收（边界：恰好 24 小时收，超一点不收）
+    assert.equal(upstreamRecoverAtMs(`{"reset_at":${now + DAY_MS}}`, now), now + DAY_MS);
+    assert.equal(upstreamRecoverAtMs(`{"reset_at":${now + DAY_MS + 1000}}`, now), null);
+    assert.equal(upstreamRecoverAtMs('{"retryAfter":3600}', now), now + 3600000);
+});
