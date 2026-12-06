@@ -1694,7 +1694,7 @@ app.post('/api/router/reserve/rotate', async (request, reply) => {
     });
     if (!result.started) {
         const messages = {
-            disabled: '保留积分总开关没开',
+            disabled: '保留积分已停用：轮换不会写网关。要用先在页面上启用',
             noProviders: '还没有配置任何渠道',
             running: '轮换正在跑，请等本轮结束',
             todayDone: '今天已经轮换过；要重跑请点「强制重跑今天」'
@@ -1703,6 +1703,26 @@ app.post('/api/router/reserve/rotate', async (request, reply) => {
         return;
     }
     return { ok: true };
+});
+
+/**
+ * 还原网关阈值（2026-12-06）：逐号把保留积分写进网关账号的余额跳过组移除。
+ * 只在停用状态下允许（开着的话下一轮轮换会立刻写回）。逐号串行、写后回读核对。
+ */
+app.post('/api/router/reserve/reset', async (request, reply) => {
+    const result = await gatewayReserve.resetThresholds();
+    if (!result.ok) {
+        reply.code(409).send({ error: result.error });
+        return;
+    }
+    return {
+        ok: true,
+        done: result.done,
+        failed: result.failed,
+        none: result.none,
+        skipped: result.skipped,
+        items: result.items
+    };
 });
 
 /**
@@ -1724,7 +1744,11 @@ app.put('/api/router/reserve/config', async (request, reply) => {
         configSource = 'mysql';
         const reserve = saved.routing.gatewayReserve;
         logLine('config', `保留积分配置已保存（revision ${saved.revision}）：${reserve.enabled ? '开' : '关'} · 每天 ${reserve.dailyAt} · ${Object.keys(reserve.providers).length} 个渠道`);
-        const rotate = gatewayReserve.startRotate({ trigger: 'save', force: true });
+        // 停用时不要顺手轮换：startRotate 在 enabled=false 时本就不开跑，这里只做显式记录，
+        // 免得以后改 startRotate 语义时把「保存即写网关」带回来（停用不该写网关）
+        const rotate = reserve.enabled
+            ? gatewayReserve.startRotate({ trigger: 'save', force: true })
+            : { started: false, reason: 'disabled' };
         return {
             ok: true,
             routing: config.routing,

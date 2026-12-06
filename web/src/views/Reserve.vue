@@ -4,7 +4,7 @@ import { NInputNumber, NSwitch } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { maskAccount, maskAccountName, maskOn } from '../mask.js';
 import { providerTint } from '../providerTint.js';
-import { fetchReserveStatus, runReserveRotate, saveReserveConfig } from '../api.js';
+import { fetchReserveStatus, runReserveRotate, saveReserveConfig, resetReserveThresholds } from '../api.js';
 import { fmtClock, fmtAmount } from '../format.js';
 
 /**
@@ -397,6 +397,72 @@ async function save() {
     }
 }
 
+/**
+ * 停用 / 启用（2026-12-06）：只翻 enabled 一个字段保存，其余配置原样。
+ * 停用只停定时轮换 —— 网关账号上已写入的阈值不会自动清，要清干净点「还原网关阈值」。
+ */
+async function toggleEnabled() {
+    if (saving.value) {
+        return;
+    }
+    error.value = '';
+    notice.value = '';
+    const current = status.value?.config ?? {};
+    const enabled = current.enabled === true;
+    if (!enabled && Object.keys(current.providers ?? {}).length === 0) {
+        error.value = '启用前先给渠道填区间（min / max）';
+        return;
+    }
+    const next = { ...current, enabled: !enabled };
+    if (revision.value === null || revision.value === undefined) {
+        error.value = '配置版本号还没读到，先点「刷新」再操作';
+        return;
+    }
+    const action = enabled ? '停用' : '启用';
+    saving.value = true;
+    try {
+        const saved = await saveReserveConfig(next, revision.value);
+        status.value = { ...(status.value ?? {}), config: saved.routing?.gatewayReserve ?? {} };
+        revision.value = saved?.db?.revision ?? revision.value;
+        snapshot.value = JSON.stringify(next);
+        await pull();
+        notice.value = enabled
+            ? '已停用：定时轮换不再跑，网关上已写入的阈值保持原样；要清干净点「还原网关阈值」'
+            : '已启用：到点自动轮换（也可点「立即轮换」马上写）';
+    } catch (e) {
+        error.value = e.status === 409 ? '别处已经改过配置，点「刷新」拿最新值再操作' : (e.message || String(e));
+    } finally {
+        saving.value = false;
+    }
+}
+
+/**
+ * 还原网关阈值：逐号把保留积分写进网关的余额跳过组移除。只在停用状态下可用。
+ * 逐号串行、写后回读；单号失败不中断，结果进 notice。
+ */
+const resetting = ref(false);
+async function resetGateway() {
+    if (resetting.value) {
+        return;
+    }
+    error.value = '';
+    notice.value = '';
+    resetting.value = true;
+    try {
+        const result = await resetReserveThresholds();
+        notice.value = '还原完成：移除 ' + (result.done ?? 0) + ' 个号 · 本来没有 ' + (result.none ?? 0)
+            + ' · 跳过 ' + (result.skipped ?? 0)
+            + ((result.failed ?? 0) > 0 ? ' · 失败 ' + result.failed + ' 个（详情在逐号结果表，可再点一次重试失败项）' : ' · 无失败');
+        if ((result.failed ?? 0) > 0 || (result.done ?? 0) > 0) {
+            await pull();
+        }
+    } catch (e) {
+        error.value = e.status === 409 ? (e.message || '还原条件不满足') : (e.message || String(e));
+    } finally {
+        resetting.value = false;
+    }
+}
+
 /** 手动轮换：force 区分「今天没跑过才跑」和「强制重跑今天」。 */
 async function rotate(force) {
     if (rotating.value) {
@@ -467,6 +533,20 @@ onBeforeUnmount(() => {
                         {{ rotating ? '轮换中…' : '立即轮换' }}
                     </button>
                     <button class="btn small" :disabled="rotating" @click="rotate(true)">强制重跑今天</button>
+                    <i class="reserve-action-sep"></i>
+                    <button
+                        class="btn small"
+                        :class="(status?.config?.enabled) ? 'danger-text' : 'primary'"
+                        :disabled="saving"
+                        :title="(status?.config?.enabled) ? '停用后定时轮换不再跑，网关上已写入的阈值保持原样' : '启用后按配置每天到点轮换'"
+                        @click="toggleEnabled"
+                    >{{ saving ? '处理中…' : ((status?.config?.enabled) ? '停用' : '启用') }}</button>
+                    <button
+                        class="btn small danger-text"
+                        :disabled="resetting || (status?.config?.enabled) === true"
+                        :title="(status?.config?.enabled) ? '停用后才能还原（开着会被轮换写回）' : '逐号移除保留积分写进网关的余额跳过组，账号回到原生状态'"
+                        @click="resetGateway"
+                    >{{ resetting ? '还原中…' : '还原网关阈值' }}</button>
                     <i class="reserve-action-sep"></i>
                     <button class="btn small primary" :disabled="saving || !dirty" @click="save">
                         {{ saving ? '保存中…' : '保存' }}

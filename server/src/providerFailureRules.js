@@ -84,6 +84,7 @@ export const PROVIDER_FAILURE_RULES = [
             // 只冷却该号：积分耗尽是号的问题，同渠道其它号余额正常，渠道退避会错杀
             accountCooldownSec: FIXED_FAILURE_SEC.lobsteraiCreditLock,
             channelBackoffSec: null,
+            punishChannel: false,
             reason: `LobsterAI 额度码 40301（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.lobsteraiCreditLock)}，本单换渠道重试）`
         }
     },
@@ -159,6 +160,7 @@ export const PROVIDER_FAILURE_RULES = [
             accountCooldownSec: null,
             channelBackoffSec: null,
             modelExcludeSec: FIXED_FAILURE_SEC.codeartsContentRefuseExclude,
+            punishChannel: false,
             reason: `codearts 内容审核拒答 81011（该条目排除 ${asMinutes(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}，换渠道）`
         }
     },

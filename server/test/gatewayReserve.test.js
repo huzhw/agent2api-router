@@ -329,3 +329,49 @@ test('哈希种子：同一串文本稳定', () => {
     assert.equal(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-04|officeace'));
     assert.notEqual(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-05|officeace'));
 });
+test('还原网关阈值：停用后逐号移除余额跳过组，自动禁用号与无规则号不动', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-reset-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'a1', provider: 'officeace', displayName: 'A1', limiterGroups: [balanceGroup(12), tokenGroup(5000)] },
+        { id: 'a2', provider: 'officeace', displayName: 'A2', limiterGroups: [balanceGroup(3, 'disable')] },
+        { id: 'a3', provider: 'officeace', displayName: 'A3', limiterGroups: [tokenGroup(5000)] }
+    ];
+    const writes = [];
+    const client = {
+        async accounts() {
+            return { accounts: structuredClone(accounts) };
+        },
+        async updateAccountLimiterGroups(id, groups) {
+            const target = accounts.find(account => account.id === id);
+            target.limiterGroups = structuredClone(groups);
+            writes.push(id);
+            return { account: structuredClone(target) };
+        }
+    };
+    const config = {
+        routing: {
+            gatewayReserve: {
+                enabled: false,
+                dailyAt: '00:00',
+                providers: { officeace: { min: 10, max: 20 } }
+            }
+        }
+    };
+    const reserve = createGatewayReserve({ config, client, accounts: () => accounts, logLine: () => {}, stateFile });
+    // 停用状态才允许还原
+    const result = await reserve.resetThresholds();
+    assert.equal(result.ok, true);
+    // 只有 a1 被写（移除 skip 组，保留 token 组）；a2 自动禁用不动；a3 本来没有
+    assert.deepEqual(writes, ['a1']);
+    assert.equal(accounts[0].limiterGroups.length, 1);
+    assert.equal(isBalanceSkipGroup(accounts[0].limiterGroups[0]), false);
+    assert.deepEqual(result.items.map(item => item.status).sort(), ['done', 'none', 'skipped']);
+
+    // 开着时拒绝还原（否则下一轮轮换会写回）
+    config.routing.gatewayReserve.enabled = true;
+    const blocked = await reserve.resetThresholds();
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /停用/);
+    assert.deepEqual(writes, ['a1'], '开着时没写任何号');
+    fs.rmSync(stateFile, { force: true });
+});

@@ -103,6 +103,13 @@ export function publicModelCapabilities(memberEntries, gatewayEntry, isVisionUsa
  * @returns {boolean} true = 该罚（加换号锁 / 冷却 / 退避）
  */
 export function shouldPunishChannel(decision) {
+    // 显式声明优先（punishChannel 是 boolean 就听它的）：规则表里「不锁号 / 不退避渠道，
+    // 只排除条目」的分支（内容审核拒答 / 图片上传失败 / 区域限制 / 40301 额度）声明 false——
+    // 原推断「有惩罚字段就算罚渠道」会把它们也锁渠道 10 分钟，而活跃号往往正是刚被
+    // 排除的那个号，等于整条渠道不可用（2026-12-06 审查 P2-3 实锤）。
+    if (typeof decision.punishChannel === 'boolean') {
+        return decision.punishChannel;
+    }
     // 判空用 != null：既认 null 也认缺字段（测试或旧调用方可能只给部分字段）
     const noPenalty = decision.accountCooldownSec == null
         && decision.channelBackoffSec == null
@@ -119,10 +126,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     /**
      * 重试预算：滑动窗口里重试数不超过总请求数的比例，超了不再重试。
      * 上游整体抖动时，每个请求都换渠道重试会把负载放大数倍，反而把上游压死。
+     * 参数现读（readParams）：管理台热改 ratio / windowMs 立即生效，不用重启。
      */
     const retryBudget = createRetryBudget({
         ratio: Number(routing.retryBudgetRatio ?? 0.2),
-        windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000
+        windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000,
+        readParams: () => ({
+            ratio: Number(routing.retryBudgetRatio ?? 0.2),
+            windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000
+        })
     });
 
     /** 能力未声明这类目录问题排除久一点：模型目录 3 小时一轮，期间重试也白搭 */
@@ -952,6 +964,24 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let streamError = null;
         const decoder = new TextDecoder();
         let chunk = firstChunk;
+        // 流空闲计时器（审查 P1-2）：bodyTimeout 关掉后首块没有任何上限，上游半开连接
+        // （LB 静默丢连接 / 上游 OOM）会让 read() 永远 pending，在飞位被无限占用。
+        // 每收到一块重置；空闲超过 streamIdleTimeoutSec（默认 300 秒）abort 上游，
+        // 客户端已收到流（hijack 已发生），补一条 SSE 错误事件让客户端知道流断了。
+        const streamIdleMs = Math.max(30, Number(routing.streamIdleTimeoutSec ?? 300)) * 1000;
+        let idleTimer = setTimeout(() => {
+            streamError = new Error(`流空闲超过 ${Math.round(streamIdleMs / 1000)} 秒（上游半开连接）`);
+            controller.abort();
+        }, streamIdleMs);
+        const bumpIdle = () => {
+            if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => {
+                    streamError = new Error(`流空闲超过 ${Math.round(streamIdleMs / 1000)} 秒（上游半开连接）`);
+                    controller.abort();
+                }, streamIdleMs);
+            }
+        };
         try {
             while (true) {
                 if (!chunk) {
@@ -962,15 +992,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (done) {
                     break;
                 }
+                bumpIdle();
                 if (!firstAt) {
                     firstAt = Date.now();
                 }
                 // 背压：write 返回 false = 客户端收不过来，等 drain 再继续读上游，
                 // 否则上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端是内存膨胀点）。
-                // 客户端断开时 drain 永远不来，close 监听会 abort 上游把 read 解开。
+                // drain 与 close 竞速等待：客户端断开时 socket 销毁，drain 永远不会来——
+                // 只等 drain 的话这个 promise 永不 settle，forwardOnce 挂死、在飞位泄漏
+                // （审查 P1-1 实锤），close 一并解挂后靠下面的 clientGone 检查退出。
                 if (!raw.write(Buffer.from(value))) {
                     await new Promise(resolve => {
                         raw.once('drain', resolve);
+                        raw.once('close', resolve);
                     });
                     if (clientGone) {
                         break;
@@ -988,7 +1022,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     if (!dataPart || dataPart === '[DONE]') {
                         continue;
                     }
-                    if (dataPart.includes('"usage"') && dataPart.includes('total_tokens')) {
+                    // 只认含 "usage" 的行：原来还要求 total_tokens 同时出现，只回
+                    // prompt/completion_tokens 的最终 chunk 会被丢掉，流水 usage 记 null
+                    if (dataPart.includes('"usage"')) {
                         try {
                             const parsed = JSON.parse(dataPart);
                             if (parsed.usage) {
@@ -1003,12 +1039,25 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             raw.end();
         } catch (error) {
             streamError = error;
+            // 已 hijack 的流中断：给客户端补一条 SSE 错误事件再收尾，
+            // 不让客户端收到无提示的半截流（客户端按 SSE 解析能立刻看到错误）
+            if (!clientGone) {
+                try {
+                    raw.write(`data: ${JSON.stringify({ error: { message: '上游流中断（Router）', type: 'upstream_error', code: 'stream_interrupted' } })}\n\n`);
+                } catch {
+                    // 写不进就罢了
+                }
+            }
             try {
                 raw.end();
             } catch {
                 // 客户端已断开
             }
         } finally {
+            if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+            }
             reply.raw.off('close', onClose);
         }
         // 流式中断（上游断流 / 客户端提前断开）不算成功：状态记 0，请求流水按失败统计；

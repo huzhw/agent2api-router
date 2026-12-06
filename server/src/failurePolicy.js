@@ -466,6 +466,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'visionUnsupported',
             retryable: true,
+            punishChannel: false,
             visionBlockSec: Number(routing.visionBlockSec ?? ROUTING_DURATION_DEFAULTS.visionBlockSec),
             visionScope: VISION_PROVIDER_CODES.has(code) ? 'provider' : 'model'
         });
@@ -554,6 +555,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             return decision({
                 kind: 'regionBlocked',
                 retryable: true,
+                punishChannel: false,
                 modelExcludeSec: regionSec,
                 reason: `403 区域限制（该条目排除 ${Math.round(regionSec / 3600)} 小时，本单换渠道重试）`
             });
@@ -658,6 +660,13 @@ function decision(input) {
         contextCapSec: input.contextCapSec ?? null,
         capabilityUnknown: input.capabilityUnknown === true,
         passthrough: input.passthrough === true,
+        /**
+         * 是否罚渠道（加失败换号锁）：显式声明，不再由「有惩罚字段」推断（2026-12-06）。
+         * 规则表里「不锁号 / 不退避渠道，只排除条目」的分支（内容审核拒答 / 图片上传失败 /
+         * 区域限制 / 40301 额度）原推断会把它们也锁渠道 10 分钟——活跃号往往正是刚被
+         * 排除的那个号，等于整条渠道不可用。没声明的分支按旧口径推断（failLock 字段缺省 = 推断）。
+         */
+        punishChannel: typeof input.punishChannel === 'boolean' ? input.punishChannel : null,
         // 渠道规则自带的人话原因（写进锁 / 排除记录，管理台直接展示）；空串表示按 kind 生成
         reason: typeof input.reason === 'string' ? input.reason : ''
     };
@@ -674,13 +683,29 @@ function decision(input) {
  * @param {number} options.windowMs 统计窗口
  * @param {number} options.minRetries 最少允许的重试数（窗口内）
  */
-export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 3 } = {}) {
+export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 3, readParams = null } = {}) {
     /** 窗口内的事件：{ at, retry } */
     let events = [];
 
+    /**
+     * 现读参数（2026-12-06 起）：给了 readParams 就每次现读（配置保存热生效），
+     * 没给用构造时的静态值（单测与旧调用方行为不变）。原来只在启动时读一次，
+     * 管理台把 ratio 改成 0 想紧急停重试时运行中的预算器不认账。
+     */
+    function params() {
+        if (typeof readParams === 'function') {
+            const live = readParams() ?? {};
+            return {
+                ratio: Number.isFinite(Number(live.ratio)) ? Number(live.ratio) : ratio,
+                windowMs: Number.isFinite(Number(live.windowMs)) && Number(live.windowMs) > 0 ? Number(live.windowMs) : windowMs
+            };
+        }
+        return { ratio, windowMs };
+    }
+
     /** 丢掉窗口外的事件。 */
     function prune(now) {
-        const start = now - windowMs;
+        const start = now - params().windowMs;
         let index = 0;
         while (index < events.length && events[index].at < start) {
             index += 1;
@@ -709,7 +734,7 @@ export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 
                 retries += 1;
             }
         }
-        const budget = Math.max(minRetries, Math.floor(total * ratio));
+        const budget = Math.max(minRetries, Math.floor(total * params().ratio));
         return retries < budget;
     }
 

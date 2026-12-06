@@ -523,6 +523,86 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
     }
 
     /**
+     * 还原网关阈值（2026-12-06）：把保留积分写进网关账号的「账号级 / 余额 / 小于 / 跳过」
+     * 那一组**整个移除**，账号回到没有保留积分时的原生状态。
+     *
+     * 只在功能停用（enabled=false）时允许：还开着的话下一轮轮换会立刻写回，白还原。
+     * 逐号串行、写后回读核对；单个号失败不影响其余（结果里逐号给原因，可重试）。
+     * 账号用「余额不足自动禁用」的不动它（那不是保留积分写的）；本来就没有余额规则的记「无需还原」。
+     */
+    async function resetThresholds() {
+        const conf = settings();
+        if (conf.enabled) {
+            return { ok: false, error: '保留积分还开着：先停用再还原，否则下一轮轮换会写回' };
+        }
+        if (running) {
+            return { ok: false, error: '正在轮换中，等它跑完再还原' };
+        }
+        running = true;
+        const startedAt = Date.now();
+        try {
+            const items = [];
+            let { accounts: gatewayAccounts } = await client.accounts();
+            gatewayAccounts = Array.isArray(gatewayAccounts) ? gatewayAccounts : [];
+            for (const account of gatewayAccounts) {
+                const accountId = String(account?.id ?? '');
+                if (!accountId) {
+                    continue;
+                }
+                const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
+                const base = {
+                    accountId,
+                    provider: String(account.provider ?? ''),
+                    name: String(account.displayName ?? account.name ?? accountId)
+                };
+                // 自动禁用判定要在「本来没有」之前：disable 组的 currentBalanceThreshold
+                // 也是 null（不锁阈值），先判 none 会把「余额不足自动禁用」的号误记成无需还原
+                if (hasBalanceDisableRule(groups) && !groups.some(isBalanceSkipGroup)) {
+                    items.push({ ...base, status: 'skipped', message: '该号用的是「余额不足自动禁用」，不是保留积分写的，未改动' });
+                    continue;
+                }
+                const current = currentBalanceThreshold(groups);
+                if (current === null) {
+                    items.push({ ...base, status: 'none', message: '本来就没有余额跳过规则，无需还原' });
+                    continue;
+                }
+                try {
+                    const next = groups.filter(group => !isBalanceSkipGroup(group));
+                    const result = await client.updateAccountLimiterGroups(accountId, next);
+                    const written = currentBalanceThreshold(result?.account?.limiterGroups ?? []);
+                    if (written !== null) {
+                        throw new Error(`回读不一致（期望已移除，实际还在 ${written}）`);
+                    }
+                    items.push({ ...base, status: 'done', previous: current });
+                } catch (error) {
+                    items.push({ ...base, status: 'failed', previous: current, message: error.message });
+                }
+                await sleep(WRITE_GAP_MS);
+            }
+            const done = items.filter(item => item.status === 'done').length;
+            const failed = items.filter(item => item.status === 'failed').length;
+            const none = items.filter(item => item.status === 'none').length;
+            const skipped = items.filter(item => item.status === 'skipped').length;
+            state = {
+                date: beijingClock().date,
+                finishedAt: Date.now(),
+                trigger: 'reset',
+                items: items.slice(-MAX_ITEMS),
+                values: {}
+            };
+            saveState();
+            logLine('reserve', `保留积分还原：移除 ${done} / 本来没有 ${none} / 跳过 ${skipped} / 失败 ${failed}，用时 ${Date.now() - startedAt}ms`);
+            return { ok: true, items, done, failed, none, skipped };
+        } catch (error) {
+            const message = String(error?.message || error);
+            logLine('reserve', `保留积分还原失败：${message}`);
+            return { ok: false, error: message };
+        } finally {
+            running = false;
+        }
+    }
+
+    /**
      * 启动一轮（同步返回是否真的开始，供页面立即拿到结果；实际写入在后台跑）。
      * - enabled 关 / 没配渠道 → 不开跑；
      * - 今天已经跑过且没有 force → 不开跑（今天的值按日期固定，重跑也没意义）；
@@ -738,5 +818,5 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         };
     }
 
-    return { start, tick, startRotate, status };
+    return { start, tick, startRotate, resetThresholds, status };
 }

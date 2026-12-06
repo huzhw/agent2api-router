@@ -419,6 +419,15 @@ export async function saveReserveConfig(gatewayReserve, revision) {
 }
 
 /**
+ * 还原网关阈值（2026-12-06）：逐号把保留积分写进网关账号的余额跳过组移除。
+ * 只在停用状态下允许（开着的话下一轮轮换会立刻写回）。后端逐号串行、写后回读核对，
+ * 单号失败不影响其余（返回 items 里逐号给原因）。
+ */
+export async function resetReserveThresholds() {
+    return requestJson('/api/router/reserve/reset', { method: 'POST' });
+}
+
+/**
  * 更新日志（迭代版本）：版本清单 + 当前版本号。
  * 后端库不可用时回 503，页面提示数据库不可用。
  */
