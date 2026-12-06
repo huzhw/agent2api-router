@@ -590,27 +590,37 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         let providers = null;
         let providersError = null;
         try {
+            // 顺带带出每渠道的累计花费(costCny)与累计积分(credit)：挂件「渠道积分价」用 ——
+            // 渠道积分价 = 累计花费 ÷ 渠道余额 JSON 里的已用积分(该渠道自己的记账单位)，
+            // 两个数都是上游自己算好存的，这里只搬运，不重算。
             const histProv = await q(`SELECT provider, COALESCE(SUM(requests),0) requests,
-        COALESCE(SUM(total_tokens),0) tokens
+        COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_cny),0) costCny,
+        COALESCE(SUM(credit),0) credit
       FROM agent2api_usage_daily WHERE stat_date < ? GROUP BY provider`, [today]);
-            const provMap = new Map(); // provider → { requests, tokens }
+            const provMap = new Map(); // provider → { requests, tokens, costCny, credit }
             for (const row of histProv) {
                 provMap.set(String(row.provider || ''), {
                     requests: Number(row.requests) || 0,
-                    tokens: Number(row.tokens) || 0
+                    tokens: Number(row.tokens) || 0,
+                    costCny: Number(row.costCny) || 0,
+                    credit: Number(row.credit) || 0
                 });
             }
             if (live) {
                 // 今天的活水分渠道补上；这条读不到只少今天这一段，历史段照用
                 try {
                     const liveProv = gateway.withDb((db) => db.prepare(`SELECT provider, COUNT(*) requests,
-            COALESCE(SUM(total_tokens),0) tokens
+            COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_usd),0) costUsd,
+            COALESCE(SUM(credit),0) credit
           FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND} GROUP BY provider`).all(dayStart, dayEnd));
                     for (const row of liveProv) {
                         const key = String(row.provider || '');
-                        const item = provMap.get(key) || { requests: 0, tokens: 0 };
+                        const item = provMap.get(key) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
                         item.requests += Number(row.requests) || 0;
                         item.tokens += Number(row.tokens) || 0;
+                        // 今天的花费按当前汇率折（与「累计消耗」同一把尺），积分原样累加
+                        item.costCny += toCny(Number(row.costUsd) || 0, rate) ?? 0;
+                        item.credit += Number(row.credit) || 0;
                         provMap.set(key, item);
                     }
                 } catch {
@@ -619,7 +629,13 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             }
             providers = [...provMap.entries()]
                 .filter(([provider]) => provider) // 空渠道（没带 provider 的行）对不上账号表，不返回
-                .map(([provider, value]) => ({ provider, requests: value.requests, tokens: value.tokens }))
+                .map(([provider, value]) => ({
+                    provider,
+                    requests: value.requests,
+                    tokens: value.tokens,
+                    costCny: value.costCny,
+                    credit: value.credit
+                }))
                 .sort((left, right) => right.requests - left.requests);
         } catch (error) {
             providersError = error?.message || String(error);
