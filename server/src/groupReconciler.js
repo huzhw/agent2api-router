@@ -301,11 +301,11 @@ export function planGroupReconcile({ pools, knownAccounts, gateway }) {
 
 /**
  * 模型取用规格（兜底表）：按上下文 / 单次输出划规格，取用顺序按输出从小到大。
- * ① 300K/30K 小请求 → ⑥ 1M/300K 超大输出；>200K 上下文必须 ≥1M 规格，300K 是硬顶。
+ * ① 250K/30K 小请求 → ⑥ 1M/300K 超大输出；>200K 上下文必须 ≥1M 规格。
  */
 export const USAGE_TIERS = [
-    { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
-    { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },
+    { id: 't1', label: '小请求', context: 250000, output: 30000, enter: '新会话；上下文不超过 25 万 token，输出不超过 3 万' },
+    { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 25 万 token，输出不超过 3 万' },
     { id: 't3', label: '标准', context: 1000000, output: 60000, enter: '输出 3 万–6 万' },
     { id: 't4', label: '中等输出', context: 1000000, output: 100000, enter: '输出 6 万–10 万' },
     { id: 't5', label: '大输出', context: 1000000, output: 200000, enter: '输出 10 万–20 万' },

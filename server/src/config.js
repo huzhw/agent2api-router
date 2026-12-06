@@ -335,8 +335,8 @@ export const DEFAULTS = {
             providers: {}
         },
         tiers: [
-            { id: 't1', label: '小请求', context: 300000, output: 30000, enter: '新会话；上下文不超过 30 万 token，输出不超过 3 万' },
-            { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 30 万 token，输出不超过 3 万' },
+            { id: 't1', label: '小请求', context: 250000, output: 30000, enter: '新会话；上下文不超过 25 万 token，输出不超过 3 万' },
+            { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 25 万 token，输出不超过 3 万' },
             { id: 't3', label: '标准', context: 1000000, output: 60000, enter: '输出 3 万–6 万' },
             { id: 't4', label: '中等输出', context: 1000000, output: 100000, enter: '输出 6 万–10 万' },
             { id: 't5', label: '大输出', context: 1000000, output: 200000, enter: '输出 10 万–20 万' },
