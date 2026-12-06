@@ -2541,6 +2541,40 @@ button.version-chip {
     margin-top: 10px;
 }
 
+/* 渠道族块：同家上游的插件条目（raccoon / raccoon-plugin）归一族，族头一行，
+   族内成员渠道各占一张卡；单成员族不渲染族头（就是原来的独立渠道卡） */
+.acct-family-block {
+    margin-bottom: 2px;
+}
+
+.acct-family-band {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 12px 12px 6px;
+    padding: 5px 12px;
+    border-radius: 10px;
+    background: rgba(34, 197, 94, 0.08);
+    border: 1px solid rgba(34, 197, 94, 0.22);
+    font-size: 12.5px;
+    color: #15803d;
+}
+
+.acct-family-name {
+    font-weight: 600;
+}
+
+.acct-family-members {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    color: #64748b;
+}
+
+.acct-family-stat {
+    margin-left: auto;
+    color: #64748b;
+}
+
 /* 分组带就是卡片头部，比数据行深一档 */
 .acct-group-card .grp-band {
     background: hsl(var(--ch-h), 50%, 94.5%);
@@ -4521,6 +4555,17 @@ button.score-open:hover {
     text-overflow: ellipsis;
 }
 
+.plan-live-table .live-family {
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 15px;
+    color: #16a34a;
+    background: rgba(34, 197, 94, 0.14);
+    white-space: nowrap;
+}
+
 .plan-live-table col.c-doing {
     width: 96px;
 }
@@ -5327,6 +5372,18 @@ button.score-open:hover {
     flex: 1 1 auto;
 }
 
+/* 渠道族标：冠军行的换号档 / 在飞 / 最久没服务是族级读数，同族两行显示同一个值，标出避免误读 */
+.ranking-table .rk-family {
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 15px;
+    color: #16a34a;
+    background: rgba(34, 197, 94, 0.14);
+    white-space: nowrap;
+}
+
 .ranking-table .account-name,
 .ranking-table .account-sub {
     display: block;
@@ -5880,6 +5937,18 @@ button.score-open:hover {
 .locks-inferred {
     color: #94a3b8;
     font-size: 10.5px;
+}
+
+/* 渠道族标：锁的 provider 是族键（同族共享一把状态），标出「＋族」并悬停列成员 */
+.locks-family {
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 15px;
+    color: #16a34a;
+    background: rgba(34, 197, 94, 0.14);
+    white-space: nowrap;
 }
 
 /* ── 上锁规则弹窗（Locks.vue · 规则目录）────────────────────── */

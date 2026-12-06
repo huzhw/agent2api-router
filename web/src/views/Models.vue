@@ -244,7 +244,7 @@ function channelBadgeTitle(provider) {
     for (const issue of meta.issues ?? []) {
         lines.push(`⚠ ${issue}`);
     }
-    lines.push('', '渠道情报截至 2026-11-30，公开资料调研口径');
+    lines.push('', `渠道情报截至 ${VERIFIED_AT}，公开资料调研口径`);
     return lines.join('\n');
 }
 </script>

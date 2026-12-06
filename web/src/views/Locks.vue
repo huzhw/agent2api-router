@@ -276,7 +276,14 @@ function remainingRatio(lock) {
                                         {{ typeDef(lock.type).label }}
                                     </span>
                                 </td>
-                                <td class="mono">{{ providerLabel(lock.provider) || lock.provider }}</td>
+                                <td class="mono">
+                                    {{ providerLabel(lock.provider) || lock.provider }}
+                                    <span
+                                        v-if="(lock.members?.length ?? 1) > 1"
+                                        class="locks-family"
+                                        :title="'同家上游的插件条目归一族共享调度状态：' + (lock.members || []).join('、')"
+                                    >＋族</span>
+                                </td>
                                 <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
                                 <td class="locks-cause">
                                     {{ lock.reason }}

@@ -571,6 +571,11 @@ function specTitle(row) {
                                                 <span class="account-name" :title="providerLabel(item.provider)">{{ providerLabel(item.provider) }}</span>
                                                 <span class="account-sub" :title="item.provider">{{ item.provider }}</span>
                                             </div>
+                                            <span
+                                                v-if="(item.members?.length ?? 1) > 1"
+                                                class="rk-family"
+                                                :title="'换号档 / 进行中 / 最久没服务是族级读数（同族共享一把状态）：' + (item.members || []).join('、')"
+                                            >＋族</span>
                                         </div>
                                     </td>
                                     <td>

@@ -525,6 +525,11 @@ onBeforeUnmount(() => {
                             <ProviderLogo :provider="row.provider" :label="row.label" :size="22" :radius="6" />
                             <span class="reserve-head-name">{{ row.label }}</span>
                             <span class="reserve-provider-id">{{ row.provider }}</span>
+                            <span
+                                v-if="(row.members?.length ?? 1) > 1"
+                                class="reserve-family"
+                                :title="'同家上游的插件条目归一族，继承同一档保留积分区间：' + (row.members || []).join('、')"
+                            >＋族 {{ (row.members || []).length }}</span>
                             <span class="grp-spacer"></span>
                             <span v-if="row.rule" class="chip status" :class="row.willSkip > 0 ? 'warn' : 'ok'" title="按当前余额快照统计：余额低于今天阈值的号，网关调度时会跳过">
                                 <i class="chip-dot"></i>预计跳过 {{ row.willSkip }} 个
@@ -863,6 +868,18 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* 渠道族标：配置写主渠道，同族插件条目继承同一档区间 */
+.reserve-family {
+    flex: 0 0 auto;
+    padding: 0 7px;
+    border-radius: 99px;
+    background: rgba(34, 197, 94, 0.14);
+    color: #16a34a;
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
 }
 
 /* 第二行缩进到渠道名下面，和第一行的名字左边缘对齐 */

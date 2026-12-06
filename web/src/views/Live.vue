@@ -250,6 +250,11 @@ function coolingTitle(channel) {
                                     <div class="plan-ch">
                                         <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider)" :size="20" :radius="5" />
                                         <span class="account-name">{{ providerLabel(channel.provider) }}</span>
+                                        <span
+                                            v-if="(channel.members?.length ?? 1) > 1"
+                                            class="live-family"
+                                            :title="'同家上游的插件条目归一族共享调度状态：' + (channel.members || []).join('、')"
+                                        >＋族</span>
                                     </div>
                                 </td>
                                 <td :title="activeAccountTitle(channel)">

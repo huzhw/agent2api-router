@@ -4,7 +4,7 @@ import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, fetchModels, forceRefresh } from '../api.js';
+import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -82,6 +82,7 @@ async function loadModelCatalog() {
 onMounted(async () => {
     load();
     loadModelCatalog();
+    loadFamilies();
     await ensureIcons();
     timer = setInterval(() => load(false), REFRESH_MS);
 });
@@ -176,6 +177,33 @@ const filteredGroups = computed(() => {
 });
 
 /**
+ * 渠道族：真渠道 → 族键。族表随账号同步自动算（后端 /api/router/families），
+ * 同家上游的插件条目（raccoon / raccoon-plugin）归一族共享调度状态。
+ * 读不到族表时按真渠道独立成族 —— 页面照旧可用，只是没有族分组。
+ */
+const familyMap = ref({});
+const familyMembers = ref({});
+
+async function loadFamilies() {
+    try {
+        const payload = await fetchFamilies();
+        const map = {};
+        const members = {};
+        for (const family of payload?.families ?? []) {
+            members[family.key] = family.members ?? [];
+            for (const id of family.members ?? []) {
+                map[id] = family.key;
+            }
+        }
+        familyMap.value = map;
+        familyMembers.value = members;
+    } catch {
+        // 族表读不到就按真渠道独立成族，不影响本页
+    }
+}
+
+
+/**
  * 未折叠组的账号拼成一条「可见队列」；折叠组只留分组带、不计入行数。
  */
 const visibleAccounts = computed(() => {
@@ -199,6 +227,35 @@ const groups = computed(() => filteredGroups.value.map(group => ({
     pageAccounts: collapsed.value.has(group.id) ? [] : group.filteredAccounts,
     pageCount: collapsed.value.has(group.id) ? 0 : group.filteredAccounts.length
 })));
+
+/**
+ * 按族分组的账号块：族内成员渠道挨着排，族头一行显示族名与成员渠道。
+ * 族内只有一个渠道时就是原来的独立渠道块（族头不渲染）。
+ */
+const familyGroups = computed(() => {
+    const blocks = [];
+    const byFamily = new Map();
+    for (const group of groups.value) {
+        const fam = familyMap.value[group.id] || group.id;
+        if (!byFamily.has(fam)) {
+            const block = {
+                key: fam,
+                label: group.label || fam,
+                members: [],
+                groups: [],
+                counts: { total: 0 }
+            };
+            byFamily.set(fam, block);
+            blocks.push(block);
+        }
+        const block = byFamily.get(fam);
+        block.groups.push(group);
+        block.members.push(group.id);
+        block.counts.total += group.counts.total;
+    }
+    return blocks;
+});
+
 
 const allCollapsed = computed(() => (
     filteredGroups.value.length > 0 && filteredGroups.value.every(group => collapsed.value.has(group.id))
@@ -555,8 +612,14 @@ function detailRows(account) {
             <div v-if="filteredGroups.length === 0" class="empty acct-empty">没有匹配的账号</div>
 
             <div v-else class="acct-scroll">
-                <section
-                    v-for="group in groups"
+                <div v-for="block in familyGroups" :key="block.key" class="acct-family-block">
+                    <div v-if="block.members.length > 1" class="acct-family-band" :title="'同家上游的插件条目归一族共享调度状态：' + block.members.join('、')">
+                        <span class="acct-family-name">{{ block.label }}</span>
+                        <span class="acct-family-members">{{ block.members.join(' · ') }}</span>
+                        <span class="acct-family-stat">{{ block.counts.total }} 个账号</span>
+                    </div>
+                    <section
+                    v-for="group in block.groups"
                     :key="group.id"
                     class="acct-group-card"
                     :style="providerTint(group.id)"
@@ -692,10 +755,11 @@ function detailRows(account) {
                         </tbody>
                     </table>
                 </section>
+                </div>
             </div>
 
             <div class="acct-footer">
-                    <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ filteredGroups.length }} 个渠道</span>
+                    <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ familyGroups.length }} 个渠道族 · {{ filteredGroups.length }} 个渠道</span>
                     <span class="footer-note">只读快照 · 不参与转发决策</span>
                 </div>
         </section>

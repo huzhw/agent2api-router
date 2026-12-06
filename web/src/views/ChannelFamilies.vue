@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { fetchFamilies } from '../api.js';
 import { fmtClock } from '../format.js';
@@ -12,11 +12,14 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
  * 归入 `<base>`），本页只看不算：族的成员、账号数、判定依据。新加插件渠道下一轮同步
  * 自动出现在这里，不用改代码；页面无任何写入。
  */
+const REFRESH_MS = 60 * 1000;
+
 const families = ref([]);
 const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 const keyword = ref('');
+let timer = null;
 
 /** 只看合并过的族（多成员），独立渠道默认收起 */
 const onlyMerged = ref(true);
@@ -26,8 +29,18 @@ async function load() {
     error.value = '';
     try {
         const payload = await fetchFamilies();
-        families.value = Array.isArray(payload?.families) ? payload.families : [];
-        updatedAt.value = Date.now();
+        // 字段归一：members 缺失 / 不是数组时按单成员族兜底，避免下面 computed 抛错白屏
+        const list = Array.isArray(payload?.families) ? payload.families : [];
+        families.value = list
+            .filter(item => item && item.key)
+            .map(item => ({
+                ...item,
+                members: Array.isArray(item.members) && item.members.length > 0 ? item.members : [item.key],
+                accounts: Number(item.accounts) || 0,
+                basis: String(item.basis ?? '独立渠道')
+            }));
+        // 「更新于」用后端族表生成时刻（at），读不到才用本地时刻
+        updatedAt.value = Number(payload?.at) || Date.now();
     } catch (e) {
         error.value = e.message || String(e);
     } finally {
@@ -37,9 +50,17 @@ async function load() {
 
 onMounted(async () => {
     load();
+    // 族表随账号同步自动重算：每分钟跟一轮，停留页面也能看到新加的插件渠道
+    timer = setInterval(load, REFRESH_MS);
     await ensureChannelMeta().catch(() => {
         // 渠道显示名读不到就先显示 provider id
     });
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
 });
 
 const mergedCount = computed(() => families.value.filter(item => item.members.length > 1).length);
@@ -53,8 +74,9 @@ const shown = computed(() => {
         if (!kw) {
             return true;
         }
-        return item.members.some(id => id.toLowerCase().includes(kw))
-            || String(providerLabel(item.key)).toLowerCase().includes(kw);
+        // id 与显示名都搜：插件条目的显示名（如「小浣熊插件」）也能搜到
+        return item.members.some(id => String(id).toLowerCase().includes(kw)
+            || String(providerLabel(id)).toLowerCase().includes(kw));
     });
 });
 
@@ -72,7 +94,7 @@ function memberLabel(id) {
                     同一家上游被网关拆成多个插件条目时归一族：单活跃号、在飞、冷却、换号锁按族共享
                 </span>
                 <div class="acct-toolbar-actions">
-                    <span class="refresh-note">族表随账号同步自动重算 · 更新于 {{ updatedAt ? fmtClock(updatedAt) : '—' }}</span>
+                    <span class="refresh-note">族表随账号同步自动重算 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读族表（只读，不写任何配置）" @click="load">刷新</button>
                 </div>
             </div>
@@ -91,14 +113,15 @@ function memberLabel(id) {
                 </label>
             </div>
 
-            <div v-if="error" class="plan-notice error">族表读取失败：{{ error }}</div>
+            <div v-if="error" class="plan-notice danger">族表读取失败：{{ error }}</div>
 
+            <div class="acct-scroll">
             <table class="plan-table">
                 <thead>
                     <tr>
                         <th>族（主渠道）</th>
                         <th>成员渠道</th>
-                        <th>账号数</th>
+                        <th title="族内全部成员渠道的账号数合计">族内账号数</th>
                         <th>判定依据</th>
                     </tr>
                 </thead>
@@ -124,8 +147,9 @@ function memberLabel(id) {
                     </tr>
                 </tbody>
             </table>
+            </div>
 
-            <div class="footer-row">
+            <div class="acct-footer">
                 <span class="footer-note">
                     共 {{ families.length }} 族 · 其中 {{ mergedCount }} 族由多渠道合并 · 只读页，无任何写入
                 </span>

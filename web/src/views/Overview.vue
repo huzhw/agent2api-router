@@ -741,13 +741,19 @@ function topShareOf(list) {
 }
 
 /**
- * 实时在飞按渠道索引：provider → /api/router/status 里的渠道状态。
- * 与健康度卡右侧「实时使用」同源，跟着总览同一轮 30 秒刷新；读不到时是空表。
+ * 实时在飞按渠道索引：真渠道 id → /api/router/status 里的渠道状态。
+ * status 的行键是族键（同族共享一把状态），每行带 members：把族键行摊回成员渠道，
+ * 插件条目卡片（raccoon-plugin）才能查到同族主渠道的活跃号与在飞；读不到时是空表。
  */
 const liveByChannel = computed(() => {
     const map = new Map();
     for (const channel of live.value?.channels ?? []) {
-        map.set(channel.provider, channel);
+        const members = Array.isArray(channel.members) && channel.members.length > 0
+            ? channel.members
+            : [channel.provider];
+        for (const id of members) {
+            map.set(id, channel);
+        }
     }
     return map;
 });
