@@ -170,6 +170,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '图片能力不可用（上传失败 / 不支持图片输入）';
             case 'channelIncompatible':
                 return '渠道参数 / 上下文不兼容（换渠道重试）';
+            case 'contentRefused':
+                return '内容审核拒答（不锁号，条目排除后换渠道重试）';
             default:
                 return '上游失败冷却';
         }

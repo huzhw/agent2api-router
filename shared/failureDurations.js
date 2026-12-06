@@ -24,6 +24,8 @@ export const FIXED_FAILURE_SEC = {
     loomyChannelBackoff: 2 * 3600,
     /** Trae 传输失败：该「渠道 × 模型」条目排除 2 小时 */
     traeModelExclude: 2 * 3600,
+    /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
+    codeartsContentRefuseExclude: 60,
     /** route_empty 且能力未声明：条目排除 30 分钟（目录问题，重试也白搭） */
     routeEmptyCapabilityExclude: 1800,
     /** 单号组在网关侧缺失：该号短冷却 60 秒 */

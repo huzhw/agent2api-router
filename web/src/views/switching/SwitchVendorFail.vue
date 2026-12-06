@@ -101,6 +101,12 @@ function goFailure() {
                             <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
                             <td>插件转发前自查请求体超过上游 10 MiB 硬上限（只属于 CodeArts 一家，accio 64 MiB、deepseek-web 32 MiB 都更宽）；本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
                         </tr>
+                        <tr class="row-chan">
+                            <td>CodeArts 内容审核拒答（403，正文含「InferHub.ModelArts.81011」/ 文案「抱歉，我无法提供关于您提问内容的建议」）</td>
+                            <td>该「渠道 × 模型」条目</td>
+                            <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }}（固定值）</td>
+                            <td>上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，{{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }} 后该条目自动恢复，不误伤后续正常内容</td>
+                        </tr>
                     </tbody>
                 </table>
                 <div class="plan-sw-cap">与通用规则的关系</div>

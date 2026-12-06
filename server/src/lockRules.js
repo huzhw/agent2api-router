@@ -29,7 +29,8 @@ import {
     LOOMY_BAD_STATUSES,
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES,
-    CODEARTS_INVALID_INPUT_CODE
+    CODEARTS_INVALID_INPUT_CODE,
+    CODEARTS_CONTENT_REFUSE_MARKER
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
@@ -259,6 +260,17 @@ function buildPenaltyRules(routing) {
             current: `上下文上限保留 ${asDuration(num(routing.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec))}`,
             params: ['contextCapSec'],
             source: 'providerFailureRules.js · codearts-body-limit'
+        },
+        {
+            key: 'codeartsContentRefuse',
+            label: 'CodeArts 内容审核拒答（81011）',
+            trigger: `codearts 返回 403 且正文含「${CODEARTS_CONTENT_REFUSE_MARKER}」`
+                + '（上游内容审核拒答，文案「抱歉，我无法提供关于您提问内容的建议」）',
+            scope: '渠道 × 模型（条目）',
+            action: '不锁号（内容触发与号无关，同渠道换号只会再废一个号）、不退避渠道：只把该条目排除一小段，本单换渠道重试',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}（固定策略值）`,
+            params: [],
+            source: 'providerFailureRules.js · codearts-content-refused'
         },
         {
             key: 'traeTransport',

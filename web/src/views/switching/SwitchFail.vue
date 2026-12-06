@@ -110,7 +110,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>其他 403（被拒）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.hardCd }} 秒</td>
-                            <td>只锁该号，错误原样回客户端（不重试）；失败换号锁 {{ eff.failLock }} 秒照加，后续请求只能换其他渠道</td>
+                            <td>只锁该号，错误原样回客户端（不重试）；失败换号锁 {{ eff.failLock }} 秒照加，后续请求只能换其他渠道；命中渠道规则的 403（LobsterAI 40302 / CodeArts 内容审核拒答）按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-none">
                             <td>400 / 404（未命中渠道规则）</td>

@@ -24,9 +24,9 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：六条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
-    const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider);
-    assert.deepEqual(providers.sort(), ['codearts', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
+test('规则表：七条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
+    const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
+    assert.deepEqual(providers, ['codearts', 'codearts', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -223,4 +223,56 @@ test('trae 其它 5xx：不套模型排除，走通用渠道退避', () => {
     assert.equal(decision.kind, 'serverError');
     assert.equal(decision.modelExcludeSec, null);
     assert.equal(decision.channelBackoffSec, 10);
+});
+
+test('codearts 内容审核拒答 81011：不锁号，条目排除 60 秒换渠道', () => {
+    // 实测报错原文（2026-12-06）：上游内容审核拒答，HTTP 403 + codearts_upstream + ModelArts 81011
+    const body = bodyOf({
+        code: 'codearts_upstream',
+        message: '上游返回（InferHub.ModelArts.81011.403）：抱歉，我无法提供关于您提问内容的建议。'
+            + '作为 AI 编程助手，我更擅长协助您处理代码编写、代码调试、架构设计或技术实现。'
+    });
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: body,
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(decision.kind, 'contentRefused', '内容审核拒答，不是凭证失效');
+    assert.equal(decision.retryable, true, '换渠道大概率能答，必须重试');
+    assert.equal(decision.passthrough, false, '不把审核拒答原样回给客户端');
+    assert.equal(decision.accountCooldownSec, null, '不锁号：内容触发与号无关');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.modelExcludeSec, 60, '只排除该条目 60 秒');
+    assert.match(decision.reason, /81011/);
+});
+
+test('codearts 内容审核拒答：插件没给 code 时靠文案识别；别的渠道不命中', () => {
+    // 文案兜底：没有 code 字段也能认
+    const byMessage = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ message: '上游返回（InferHub.ModelArts.81011.403）：抱歉，我无法提供关于您提问内容的建议' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(byMessage.kind, 'contentRefused');
+
+    // 同文案但别的渠道：不命中渠道规则，走通用未识别 403（凭证失效）
+    const otherProvider = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ message: 'InferHub.ModelArts.81011.403' }),
+        routing,
+        provider: 'loomy'
+    });
+    assert.equal(otherProvider.kind, 'auth');
+
+    // 同渠道其它 403（无 81011 标识）仍按未识别 403 处理（文案不能撞上永久失效等关键词）
+    const plain = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ code: 'codearts_upstream', message: 'bad param' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(plain.kind, 'auth');
+    assert.equal(plain.retryable, false);
 });

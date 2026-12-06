@@ -45,6 +45,15 @@ export const TRAE_TRANSPORT_STATUSES = [502];
 export const CODEARTS_INVALID_INPUT_CODE = 'codearts_invalid_input';
 
 /**
+ * CodeArts 内容审核拒答标识：上游（华为 ModelArts InferHub）把入参判为不该回答的内容时，
+ * 回 403 并在正文里带「InferHub.ModelArts.81011.403」与一段拒答文案
+ * （实测原文「抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手……」，2026-12-06）。
+ * 这是内容触发不是号的问题（同渠道换号撞同一堵墙），误按凭证失效会白锁号一小时；
+ * 换个厂商大概率能答，条目排除一小段时间后自动恢复，不误伤后续正常内容。
+ */
+export const CODEARTS_CONTENT_REFUSE_MARKER = 'InferHub.ModelArts.81011';
+
+/**
  * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
  */
 function asHours(seconds) {
@@ -132,6 +141,25 @@ export const PROVIDER_FAILURE_RULES = [
             retryable: true,
             learnContextCap: true,
             reason: 'codearts 请求体超上游 10 MiB 上限（换渠道）'
+        }
+    },
+    {
+        id: 'codearts-content-refused',
+        provider: 'codearts',
+        label: 'CodeArts 内容审核拒答（81011）',
+        match: {
+            statuses: [403],
+            messageIncludes: [CODEARTS_CONTENT_REFUSE_MARKER]
+        },
+        decision: {
+            kind: 'contentRefused',
+            retryable: true,
+            // 内容触发与号无关：不锁号（同渠道换号只会再废一个号）、不退避渠道，
+            // 只把该条目排除一小段，本单换渠道重试；60 秒后自动恢复，不误伤后续正常内容
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.codeartsContentRefuseExclude,
+            reason: `codearts 内容审核拒答 81011（该条目排除 ${asMinutes(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}，换渠道）`
         }
     },
     {
