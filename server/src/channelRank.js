@@ -35,16 +35,22 @@ const TABLE_DDL = `CREATE TABLE IF NOT EXISTS router_channel_order (
  * 排序键：requests 降序 → tokens 降序 → officialRank 升序（网关官方顺序，缺省垫底）
  * → provider 升序。同渠道重复出现时先合并（防主键冲突），数字按合计。
  *
+ * 渠道族（2026-12-06 起）：同一家上游的插件条目（raccoon / raccoon-plugin）归一族，
+ * 表里一行只记族键，成员的调用数合计进族行 —— 所有页面的渠道先后按族排。
+ * 传 familyKeyOf 时按族归一；不传按真渠道（行为与改造前一致）。
+ *
  * @param {Array<{provider:string, requests?:number, tokens?:number, officialRank?:number|null}>} entries
+ * @param {Function} [familyKeyOf] 渠道 id → 族键
  * @returns {Array<{provider:string, requests:number, tokens:number, sortNo:number}>}
  */
-export function buildChannelOrderRows(entries) {
+export function buildChannelOrderRows(entries, familyKeyOf = null) {
     const merged = new Map();
     for (const raw of Array.isArray(entries) ? entries : []) {
-        const provider = String(raw?.provider ?? '');
-        if (!provider) {
+        const rawProvider = String(raw?.provider ?? '');
+        if (!rawProvider) {
             continue;
         }
+        const provider = typeof familyKeyOf === 'function' ? (familyKeyOf(rawProvider) || rawProvider) : rawProvider;
         const current = merged.get(provider) || {
             provider,
             requests: 0,

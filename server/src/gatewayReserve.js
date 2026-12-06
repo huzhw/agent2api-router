@@ -337,9 +337,35 @@ function emptyState() {
  * @param {Function} options.logLine 日志
  * @param {string} [options.stateFile] 进度文件路径（测试注入）
  */
-export function createGatewayReserve({ config, client, accounts, providerOrder, logLine, stateFile = STATE_FILE }) {
+export function createGatewayReserve({ config, client, accounts, providerOrder, logLine, stateFile = STATE_FILE, familyKeyOf = null, familyMembers = null }) {
     let running = false;
     let state = loadState();
+
+    /**
+     * 渠道 id → 族键（保留积分的配置与轮换都按族算）：配置里写主渠道（如 raccoon），
+     * 同族插件条目（raccoon-plugin）自动继承同一档区间 —— 新加插件渠道不用补配置；
+     * 未注入族函数或独立渠道原样返回。播种串仍带真渠道（同族内每天取值同档不同数，
+     * 与主渠道错开一格的语义不变）。
+     */
+    /** 族键 → 成员渠道 id 列表（单成员族 = 独立渠道）；没注入族成员函数时按独立渠道 */
+    function familyMembersOf(provider) {
+        const key = fam(provider);
+        if (typeof familyMembers === 'function') {
+            const list = familyMembers(key);
+            if (Array.isArray(list) && list.length > 0) {
+                return [...list];
+            }
+        }
+        return [key];
+    }
+
+    function fam(provider) {
+        const id = String(provider ?? '');
+        if (typeof familyKeyOf !== 'function') {
+            return id;
+        }
+        return familyKeyOf(id) || id;
+    }
 
     /** 读进度文件；形状不对按空处理（不因为一个坏文件把功能停掉）。 */
     function loadState() {
@@ -381,7 +407,9 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
 
     /**
      * 今天各渠道的取值计划（不写网关）：页面预览与轮换共用同一套算法。
-     * 只算已配置的渠道；跨天时用上一次的取值做「每天不同」校正，同一天重跑用原值。
+     * 规则键与账号分组都按族键：配置写主渠道，同族插件条目的号自动进同一档计划；
+     * 播种串带真渠道（同族内每天取值同档但与主渠道错开一格）。跨天上一次的取值
+     * 做校正，同一天重跑用原值。
      */
     function planForToday(clock = beijingClock()) {
         const conf = settings();
@@ -392,22 +420,32 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             if (!account?.id || !provider) {
                 continue;
             }
-            if (!byProvider.has(provider)) {
-                byProvider.set(provider, []);
+            const famKey = fam(provider);
+            if (!byProvider.has(famKey)) {
+                byProvider.set(famKey, []);
             }
-            byProvider.get(provider).push(account);
+            byProvider.get(famKey).push(account);
         }
         const crossDay = state.date !== '' && state.date !== clock.date;
         const previous = crossDay ? state.values : {};
         const plan = new Map();
+        // 配置键归族去重：同族配了多条（历史成员键 raccoon-plugin + 主渠道 raccoon）时以主渠道为准，
+        // 后写的不覆盖先写的（Object.entries 按插入序，主渠道通常在前）；播种串用主渠道键，
+        // 保证同一天同族取值稳定可复算
+        const seenFamily = new Set();
         for (const [provider, rule] of Object.entries(conf.providers)) {
-            const providerAccounts = byProvider.get(provider) ?? [];
+            const famKey = fam(provider);
+            if (seenFamily.has(famKey)) {
+                continue;
+            }
+            seenFamily.add(famKey);
+            const providerAccounts = byProvider.get(famKey) ?? [];
             if (providerAccounts.length === 0) {
                 continue;
             }
-            const daily = dailyThresholds(clock.date, provider, providerAccounts, rule);
+            const daily = dailyThresholds(clock.date, famKey, providerAccounts, rule);
             const stable = avoidRepeat(daily, previous, rule);
-            plan.set(provider, spreadValues(stable, rule));
+            plan.set(famKey, spreadValues(stable, rule));
         }
         return plan;
     }
@@ -424,7 +462,8 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         gatewayAccounts = Array.isArray(gatewayAccounts) ? gatewayAccounts : [];
         for (const [provider, values] of plan) {
             for (const account of gatewayAccounts) {
-                if (String(account?.provider ?? '') !== provider) {
+                // plan 的键是族键（配置继承），网关账号是真渠道 id：按族键匹配成员
+                if (fam(String(account?.provider ?? '')) !== provider) {
                     continue;
                 }
                 const accountId = String(account.id ?? '');
@@ -566,10 +605,12 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             if (!account?.id || !provider) {
                 continue;
             }
-            if (!byProvider.has(provider)) {
-                byProvider.set(provider, []);
+            // 页面按族分组展示：配置与计划都是族键，分组键跟着归一（成员渠道号进同族块）
+            const famKey = fam(provider);
+            if (!byProvider.has(famKey)) {
+                byProvider.set(famKey, []);
             }
-            byProvider.get(provider).push(account);
+            byProvider.get(famKey).push(account);
             metaById.set(String(account.id), {
                 balance: account.balance ?? null,
                 uid: typeof account.uid === 'string' ? account.uid : '',
@@ -580,6 +621,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         }
         // 渠道顺序跟「账号与余额」页同一份（registry.state.channels 顺位）；
         // 没进顺位表的（只配了区间、没账号的渠道）按 id 排到最后。
+        // 配置键与分组键都已归族，并集与排序都按族键走（成员渠道共享族顺位）。
         const order = typeof providerOrder === 'function' ? (providerOrder() ?? []) : [];
         const orderIndex = new Map();
         for (let index = 0; index < order.length; index += 1) {
@@ -598,10 +640,10 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         }
         const indexOf = provider => (orderIndex.has(provider) ? orderIndex.get(provider) : Number.MAX_SAFE_INTEGER);
         const providers = [];
-        const names = new Set([...Object.keys(conf.providers), ...byProvider.keys()]);
+        const names = new Set([...Object.keys(conf.providers).map(fam), ...byProvider.keys()]);
         const orderedNames = [...names].sort((left, right) => {
-            const leftIndex = indexOf(left);
-            const rightIndex = indexOf(right);
+            const leftIndex = indexOf(fam(left));
+            const rightIndex = indexOf(fam(right));
             if (leftIndex !== rightIndex) {
                 return leftIndex - rightIndex;
             }
@@ -609,7 +651,9 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         });
         for (const provider of orderedNames) {
             const providerAccounts = byProvider.get(provider) ?? [];
-            const rule = conf.providers[provider] ?? null;
+            // 规则键与计划键都已归族：按族键取。配置里可能留有历史成员键（如 raccoon-plugin），
+            // 取规则时把配置键也归族 —— 否则卡片显示「未配置」而轮换实际在跑
+            const rule = conf.providers[provider] ?? conf.providers[fam(provider)] ?? null;
             const values = plan.get(provider) ?? null;
             const units = new Set();
             const balances = [];
@@ -632,8 +676,10 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             }
             providers.push({
                 provider,
+                /** 族成员渠道 id（配置写主渠道，成员自动继承同一档区间）；页面卡头展示 */
+                members: familyMembersOf(provider),
                 label: providerAccounts[0]?.providerLabel ?? provider,
-                rank: orderIndex.has(provider) ? orderIndex.get(provider) + 1 : null,
+                rank: orderIndex.has(fam(provider)) ? orderIndex.get(fam(provider)) + 1 : null,
                 accountCount: providerAccounts.length,
                 units: [...units],
                 balanceMin: balances.length > 0 ? Math.min(...balances) : null,

@@ -35,7 +35,7 @@ import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
-import { channelFamiliesOf } from '../../shared/channelFamily.js';
+import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
 import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
 
@@ -114,10 +114,28 @@ const metrics = createChannelMetrics(config);
 const scheduler = createScheduler({ config, channelState, registry, metrics });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
+
+/**
+ * 当前族表 Map（familyKeyOf 要 Map，channelState 给的是数组快照）。
+ * 按「族表版本」缓存：族表只在账号同步后变（分钟级），版本没变就复用同一个 Map ——
+ * 签到 / 保留积分 / vision / status 都在轮询路径上，每次请求重建二十来个族的 Map 是白烧 CPU。
+ */
+let familyMapCache = { version: '', map: new Map() };
+function currentFamilyMap() {
+    const snapshot = channelState.familyMapSnapshot();
+    const version = snapshot.map(item => `${item.key}:${item.members.join(',')}`).join('|');
+    if (version !== familyMapCache.version) {
+        familyMapCache = { version, map: new Map(snapshot.map(item => [item.key, item.members])) };
+    }
+    return familyMapCache.map;
+}
+
 // 每日补签：网关补签轮已关（签到条目 retryTime 置空），由本服务逐号错峰补
 const makeupClient = createGatewayClient(config);
 const checkinMakeup = createCheckinMakeup({
     config,
+    // 签到错峰按族算间隔：同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟
+    familyKeyOf: (provider) => familyKeyOf(provider, currentFamilyMap()),
     client: {
         /** 读签到中心聚合快照（径只带当前 Key；Key 不落地） */
         async checkinCenter() {
@@ -156,6 +174,9 @@ const gatewayReserve = createGatewayReserve({
     accounts: () => registry.state.accounts,
     // 渠道顺位跟「账号与余额」页同一份：累计调用降序，未读到调用数的按网关序垫底
     providerOrder: () => (registry.state.channels ?? []).map(channel => channel.id),
+    // 保留积分按族算：配置写主渠道，同族插件条目自动继承同一档区间（页面按族分组）
+    familyKeyOf: (provider) => familyKeyOf(provider, currentFamilyMap()),
+    familyMembers: (key) => currentFamilyMap().get(key) ?? [key],
     logLine
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
@@ -925,7 +946,14 @@ app.get('/api/router/ranking', async () => {
             sticky,
             inFlight: state.inFlight,
             lastServedAt: state.lastServedAt,
-            activeAccountId: state.activeAccountId
+            activeAccountId: state.activeAccountId,
+            /**
+             * 族键与成员：inFlight / lastServedAt / activeAccountId 是**族级**读数
+             * （同族的 raccoon 与 raccoon-plugin 两行会显示同一个活跃号与在飞数），
+             * 页面据此打「族」标，避免被当成数据重复
+             */
+            familyKey: familyKeyOf(row.provider, currentFamilyMap()),
+            members: currentFamilyMap().get(familyKeyOf(row.provider, currentFamilyMap())) ?? [row.provider]
         });
     }
     // 跨渠道排序：与调度器共用同一个比较器（尝试顺序 → 模型评分 → 实测健康分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
@@ -1088,8 +1116,14 @@ app.get('/api/router/status', async () => {
         return name;
     }
 
+    /** 族表取一次（currentFamilyMap 有版本缓存），别每个渠道各查一遍 */
+    const familyMap = currentFamilyMap();
+    const membersOfFamily = (key) => familyMap.get(key) ?? [key];
+
     const channels = channelState.snapshot().map(channel => ({
         ...channel,
+        /** 族成员渠道 id（单成员族 = 独立渠道）；前端把族键状态摊回成员渠道显示 */
+        members: membersOfFamily(channel.provider),
         activeAccountName: accountNameOf(channel.activeAccountId),
         cooldowns: (channel.cooldowns ?? []).map(item => ({
             ...item,
@@ -1280,10 +1314,14 @@ app.get('/api/router/locks', async () => {
     for (const account of registry.state.accounts ?? []) {
         accountNames.set(account.id, account.name);
     }
+    // 统一补族成员：本侧惩罚的 provider 是族键（同族共享一把状态），页面要标出「族」并显示成员；
+    // ⑦ 网关侧受限是真渠道 id，members 就是它自己
+    const familyMap = currentFamilyMap();
     for (const lock of locks) {
         if (lock.accountId && !lock.accountName) {
             lock.accountName = accountNames.get(lock.accountId) ?? '';
         }
+        lock.members = familyMap.get(lock.provider) ?? [lock.provider];
     }
 
     // 过滤掉已过期条目（快照间隙解冻的），按解锁时刻近的在前
@@ -1323,6 +1361,8 @@ app.get('/api/router/vision', async () => {
         : {};
     const restrictions = channelState.restrictions(now);
     const blocks = restrictions.vision ?? [];
+    /** 族表 Map（familyKeyOf 要 Map；snapshot 是数组）——运行时惩罚的键是族键，查表前归一 */
+    const familyMap = currentFamilyMap();
     // 模型级与渠道级（'*'）都存进同一张表：查条目时先看模型级，再回落渠道级
     const blockByKey = new Map();
     for (const item of blocks) {
@@ -1358,11 +1398,15 @@ app.get('/api/router/vision', async () => {
             if (!provider || !model) {
                 continue;
             }
+            // 运行时惩罚按族键存（channelState 归一），查表前把真渠道 id 归成族键 ——
+            // 否则插件条目（raccoon-plugin）永远查不到同族主渠道学来的图片屏蔽 / 工具标记，
+            // 页面「自动」列与调度实际行为相反。人工名单与目录仍按真渠道。
+            const family = familyKeyOf(provider, familyMap);
             // 视觉：默认（目录）/ 自动（运行时屏蔽）/ 人工（有 / 无 / 跟随）
             const catalogImages = member.capabilities?.supportsImages === true;
             const manualVision = visionEnabled.has(provider) ? 'on' : (visionDisabled.has(provider) ? 'off' : null);
-            const block = blockByKey.get(`${provider}\u0000${model}`)
-                ?? blockByKey.get(`${provider}\u0000*`)
+            const block = blockByKey.get(`${family}\u0000${model}`)
+                ?? blockByKey.get(`${family}\u0000*`)
                 ?? null;
             // 生效优先级：运行时失败 > 人工标注 > 目录默认
             const visionEffective = manualVision === 'off'
@@ -1416,7 +1460,7 @@ app.get('/api/router/vision', async () => {
                 },
                 tool: {
                     default: catalogTool,
-                    auto: toolAutoByProvider.get(provider) ?? null,
+                    auto: toolAutoByProvider.get(family) ?? null,
                     manual: manualTool,
                     effective: toolEffective
                 }

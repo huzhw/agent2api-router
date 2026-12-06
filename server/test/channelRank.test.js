@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChannelOrderRows } from '../src/channelRank.js';
+import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
 
 test('buildChannelOrderRows：调用数降序编 1 起的顺位', () => {
     const rows = buildChannelOrderRows([
@@ -59,4 +60,29 @@ test('buildChannelOrderRows：负数与非法数按 0 计，不出现负顺位',
 test('buildChannelOrderRows：空输入返回空数组', () => {
     assert.deepEqual(buildChannelOrderRows([]), []);
     assert.deepEqual(buildChannelOrderRows(null), []);
+});
+
+test('渠道排序按族聚合：插件条目调用数合计进族行，独立渠道不变', () => {
+    const families = channelFamiliesOf(['raccoon', 'raccoon-plugin', 'autoclaw']);
+    const fam = (id) => familyKeyOf(id, families);
+    const rows = buildChannelOrderRows([
+        { provider: 'raccoon', requests: 100, tokens: 10 },
+        { provider: 'raccoon-plugin', requests: 60, tokens: 5 },
+        { provider: 'autoclaw', requests: 120, tokens: 20 }
+    ], fam);
+    // raccoon 族 160 次 > autoclaw 120 次
+    assert.deepEqual(rows.map(row => row.provider), ['raccoon', 'autoclaw']);
+    assert.equal(rows[0].requests, 160);
+    assert.equal(rows[0].tokens, 15);
+    assert.deepEqual(rows.map(row => row.sortNo), [1, 2]);
+    // 族行只出现一次（成员不单列）
+    assert.equal(rows.filter(row => row.provider.includes('raccoon')).length, 1);
+});
+
+test('渠道排序不传族函数时行为与改造前一致', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'raccoon', requests: 100 },
+        { provider: 'raccoon-plugin', requests: 60 }
+    ]);
+    assert.deepEqual(rows.map(row => row.provider), ['raccoon', 'raccoon-plugin']);
 });

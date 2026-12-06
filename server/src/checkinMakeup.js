@@ -259,10 +259,22 @@ const DAY_LIMIT_MINUTES = 23 * 60 + 30;
  * @param {number} [limitMs] 排期上限（毫秒）；传了就优先于 23:30 封顶
  * @param {Map<string, number>} [seedLastAt] 各渠道今天已经排过的最后时刻（毫秒）。
  *   服务重启后主轮会重排，若不带这个，同渠道上一个号刚签过 1 分钟又会被排上 —— 正是上游风控抓的连打。
- *   传了就以它为同渠道间隔的起点；不传按本轮内部从零算。
+ *   传了就以它为同渠道间隔的起点；不传按本轮内部从零算。键按族键归一（见 options.familyKeyOf）。
+ * @param {Function} [familyKeyOf] 渠道 id → 族键（shared/channelFamily.js 的 familyKeyOf）。
+ *   传了就按族算「同渠道间隔」：同一家上游的插件条目（raccoon / raccoon-plugin）的号
+ *   互相守 30–60 分钟间隔，不再背靠背签同一家上游；不传按真渠道 id（独立渠道行为不变）。
  * @returns {Array<{id:string,name:string,provider:string,at:number}>}
  */
-export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null, seedLastAt = null) {
+export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null, seedLastAt = null, familyKeyOf = null) {
+    /** 渠道 id → 间隔口径键：给了族函数按族算，否则按渠道 id 本身 */
+    const gapKeyOf = (provider) => {
+        const id = String(provider ?? '');
+        if (typeof familyKeyOf !== 'function') {
+            return id;
+        }
+        const key = familyKeyOf(id);
+        return key || id;
+    };
     const groups = new Map();
     for (const account of Array.isArray(accounts) ? accounts : []) {
         const provider = String(account?.provider ?? '');
@@ -319,12 +331,17 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
         for (const [provider, at] of seedLastAt) {
             const value = Number(at);
             if (provider && Number.isFinite(value) && value > 0) {
-                lastAtByProvider.set(String(provider), value);
+                const key = gapKeyOf(provider);
+                // 同族多条记录取更晚的那条（改造前按真渠道存的旧 seed 也归到族上）
+                if (value > (lastAtByProvider.get(key) ?? 0)) {
+                    lastAtByProvider.set(key, value);
+                }
             }
         }
     }
     for (const account of ordered) {
-        const sameProviderAt = lastAtByProvider.get(account.provider);
+        const gapKey = gapKeyOf(account.provider);
+        const sameProviderAt = lastAtByProvider.get(gapKey);
         // 同渠道下限：上次 + 随机同渠道间隔；没排过同渠道的号没有下限
         let at = previousAt;
         if (sameProviderAt !== undefined) {
@@ -347,7 +364,7 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
             break;
         }
         plan.push({ id: account.id, name: account.name ?? '', provider: account.provider, at });
-        lastAtByProvider.set(account.provider, at);
+        lastAtByProvider.set(gapKey, at);
         previousAt = at;
     }
     // cappedCount > 0 = 有号被上限剪掉（调用方要区分「全签完」和「被剪光」——
@@ -542,7 +559,7 @@ export function reconcileSignedItems(items, signedIds) {
  * @param {object} options.client     gatewayClient（checkinCenter / checkinAccount / checkinSchedules）
  * @param {Function} options.logLine  日志工具 (scope, message)
  */
-export function createCheckinMakeup({ config, client, logLine }) {
+export function createCheckinMakeup({ config, client, logLine, familyKeyOf = null }) {
     /**
      * 当天进度：`rounds` 里按轮（boot / makeup）各记一份，互不吞并；
      * `date` / `items[]` 是页面展示用的合并视图（两轮的号合在一张表里）。
@@ -1012,11 +1029,15 @@ export function createCheckinMakeup({ config, client, logLine }) {
             }
         }
         // 已签上的号不再进队列；永久失败 / 要求人工重试 / 当天次数用满的也不再自动打。
-        // 晚场轮例外：名单先收窄成「Trae 里被判 manualOnly 的号」（渠道写死，见模块头），
+        // 晚场轮例外：名单先收窄成「Trae 族里被判 manualOnly 的号」（渠道族写死，见模块头），
         // shouldRetryAccount 对 evening / manualOnly 放行，其他渠道与原因照旧拦住。
+        // trae-cn 与 trae 同一家上游同一套风控（渠道族），晚场一并纳入；
+        // 名单匹配走「族键 = 主渠道 id」：未知渠道原样返回，不影响其它渠道。
         if (trigger === 'evening') {
             accounts = accounts.filter(account =>
-                account.provider === EVENING_PROVIDER
+                (familyKeyOf
+                    ? familyKeyOf(account.provider) === EVENING_PROVIDER
+                    : account.provider === EVENING_PROVIDER)
                 && previous.get(account.id)?.retryPolicy === 'manualOnly'
             );
         }
@@ -1044,7 +1065,9 @@ export function createCheckinMakeup({ config, client, logLine }) {
                 seedLastAt.set(item.provider, at);
             }
         }
-        // 排期按「每渠道各自记上次时刻」，同渠道号多时一轮会拉长，这是刻意的
+        // 排期按「每族各自记上次时刻」，同族（渠道族）号多时一轮会拉长，这是刻意的；
+        // familyKeyOf 由入口注入（index.js），把真渠道 id 归成族键再算同渠道间隔 ——
+        // 同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟，不再背靠背
         const plan = buildMakeupPlan(
             remaining,
             current,
@@ -1052,7 +1075,8 @@ export function createCheckinMakeup({ config, client, logLine }) {
             Math.random,
             beijingDayStartMs(),
             deadlineMs,
-            seedLastAt
+            seedLastAt,
+            familyKeyOf
         );
         for (const entry of plan) {
             const old = previous.get(entry.id);

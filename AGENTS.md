@@ -96,8 +96,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 号被打到 0 分会被网关限制器判「余额 < 阈值 → 跳过」，既不能转发，余额查询也容易连续失败。
 保留积分把这条阈值每天换一个新值写回网关账号，直连网关的流量同样受保护：
 
-- 配置（MySQL `router_setting` 的 `gatewayReserve`）：`enabled` / `dailyAt` / `providers{渠道:{min,max}}`，
-  管理台「保留积分」页可改；单位跟该渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级填）；
+- 配置（MySQL `router_setting` 的 `gatewayReserve`）：`enabled` / `dailyAt` / `providers{渠道族:{min,max}}`
+  （键写主渠道 id，同族插件条目自动继承同一档区间），管理台「保留积分」页按族分组展示；
+  单位跟该渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级填）；
 - 取值：每个号每天从区间里取一个整数，按「日期 + 渠道 + 账号」播种 —— 同一天重启不重算、跨天换值，
   同渠道内打散，并与上一次（跨天）相同的值错开一格；
 - 执行：默认每天 04:10 起逐号串行写 `PATCH /api/accounts/{id}` 的 `limiterGroups`，
@@ -129,9 +130,14 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   条目时回落主渠道定性（官方 / 黑箱 / 转发形态 / 存疑模型 / 官转判定 / 模型级例外全继承），
   模型清单页徽标与调度扣分档自动跟上；`zcode`（智谱 ZCode 官方客户端）单独收录，
   `zcode-plugin` 回落它；
-- **不按族的地方**：单号组仍按真 provider 建（网关侧合不了）；签到错峰、保留积分、渠道排序、
-  页面账号分组仍按真渠道 id；
-- **核对入口**：管理台「设置 → 参考与系统 → 渠道族」只读页（`GET /api/router/families`），
+- **不按族的地方**：单号组仍按真 provider 建（网关侧合不了）；请求流水 / 换号流水 / 账本明细、
+  账号级冷却、实测健康分、模型目录计价仍按真渠道 id；
+- **按族扩展面**（2026-12-06 二轮，架构师确认「所有页面都得用渠道族」）：
+  签到错峰「同渠道 30–60 分钟」按族算（`checkinMakeup` 注入 familyKeyOf，晚场轮 Trae 族含 trae-cn）；
+  保留积分配置 `providers{族键:{min,max}}` 成员渠道自动继承，页面按族分组（`gatewayReserve` 注入 familyKeyOf）；
+  渠道排序表 `router_channel_order` 一行一族、成员调用数合计（registry 的 fam 归一），
+  总览 / Live / 账号页按族分组展示（status 渠道行带 members）；
+- **核对入口**：管理台「模型配置中心 → 渠道族」只读页（`GET /api/router/families`），
   列出每族成员、账号数与判定依据；纯展示、无写入。
 
 ## 二、日报管家与 Agent2API 的关系

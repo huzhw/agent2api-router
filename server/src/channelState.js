@@ -145,6 +145,96 @@ export function createChannelState(config, persistence = null) {
     /** 灌族表（index.js 在账号同步后调用；families = channelFamiliesOf 的返回）。 */
     function setFamilyMap(families) {
         familyMap = families instanceof Map ? families : new Map();
+        rekeyChannelsToFamilies();
+    }
+
+    /**
+     * 裸渠道键状态并入族键：启动恢复早于首轮账号同步（族表还是空的），恢复出的
+     * 活跃号 / 冷却落在裸渠道键上；族表灌入后 stateOf 全部落到族键，裸键就成了
+     * 读不到的孤儿 —— 活跃号丢要重新激活、冷却丢会重复撞上游。族表每次变化时把
+     * 旧键状态搬进族键后清掉，之后不再残留。
+     */
+    function rekeyChannelsToFamilies() {
+        for (const [key, state] of [...channels]) {
+            const fam = familyKey(key);
+            if (fam === key) {
+                continue;
+            }
+            const target = stateOf(fam);
+            // 活跃号：族键还没有就接过来（两个键不会同时有活跃号 —— 族表刚变化）
+            if (!target.activeAccountId && state.activeAccountId) {
+                target.activeAccountId = state.activeAccountId;
+            }
+            // 账号冷却逐号取更晚，旁注表一并搬
+            for (const [accountId, until] of state.cooldowns) {
+                if (until > (target.cooldowns.get(accountId) ?? 0)) {
+                    target.cooldowns.set(accountId, until);
+                    const meta = cooldownMeta.get(`${key}\u0000${accountId}`);
+                    if (meta) {
+                        cooldownMeta.set(`${fam}\u0000${accountId}`, meta);
+                    }
+                }
+                cooldownMeta.delete(`${key}\u0000${accountId}`);
+            }
+            // 渠道退避 / 换号锁取更晚；在飞累加（恢复期恒 0，运行期换表防御性合并）；游标取大
+            if (state.channelCooldownUntil > target.channelCooldownUntil) {
+                target.channelCooldownUntil = state.channelCooldownUntil;
+                target.channelCooldownReason = state.channelCooldownReason;
+                target.channelCooldownAt = state.channelCooldownAt;
+            }
+            if (state.switchLockUntil > target.switchLockUntil) {
+                target.switchLockUntil = state.switchLockUntil;
+            }
+            target.inFlight += state.inFlight;
+            target.cursor = Math.max(target.cursor, state.cursor);
+            target.lastSwitchAt = Math.max(target.lastSwitchAt, state.lastSwitchAt);
+            target.lastServedAt = Math.max(target.lastServedAt, state.lastServedAt);
+            channels.delete(key);
+        }
+        // 429 升级计数与五张旁注表同样按族键重排（读侧全过 familyKey，旧键留着就是幽灵）
+        const maxOf = (left, right) => Math.max(Number(left) || 0, Number(right) || 0);
+        rekeyMap(rateLimitStrikes, (value, existing) => [...new Set([...existing, ...value])].sort((l, r) => l - r));
+        rekeyMap(cooldownMeta);
+        rekeyMap(featureMeta);
+        rekeyMap(modelMeta);
+        rekeyMap(visionMeta);
+        rekeyMap(accountModelMeta);
+        rekeyMap(modelExclusions, maxOf);
+        rekeyMap(accountModelExclusions, maxOf);
+        rekeyMap(visionBlocks, maxOf);
+        // 上下文上限：只收紧不放宽 —— 已有更严且未过期的保留更严那条
+        rekeyMap(contextCaps, (value, existing) => (
+            existing && existing.until > Date.now() && existing.tokens <= value.tokens ? existing : value
+        ));
+        rekeyMap(featureBlocks, (value, existing) => {
+            const merged = { ...existing };
+            for (const [feature, until] of Object.entries(value)) {
+                merged[feature] = maxOf(merged[feature], until);
+            }
+            return merged;
+        });
+    }
+
+    /**
+     * 键首段（provider）归一到族键并合并：`<provider>[\u0000<其余>]` → `<族键>[\u0000<其余>]`，
+     * 同键已存在时按 mergeOf(旧值, 已有值) 合并（默认保留已有）；合并完旧键删除。
+     */
+    function rekeyMap(map, mergeOf = null) {
+        for (const [key, value] of [...map]) {
+            const cut = key.indexOf('\u0000');
+            const head = cut < 0 ? key : key.slice(0, cut);
+            const fam = familyKey(head);
+            if (fam === head) {
+                continue;
+            }
+            const newKey = cut < 0 ? fam : `${fam}${key.slice(cut)}`;
+            if (map.has(newKey)) {
+                map.set(newKey, mergeOf ? mergeOf(value, map.get(newKey)) : map.get(newKey));
+            } else {
+                map.set(newKey, value);
+            }
+            map.delete(key);
+        }
     }
 
     /** 当前生效的族表（只读视图，页面「渠道族」页与测试用）。 */
@@ -497,13 +587,16 @@ export function createChannelState(config, persistence = null) {
 
     /** 渠道首次激活：不算换号，但也给锁，防止立刻又被切走。 */
     function activate(provider, accountId, now = Date.now()) {
-        const state = stateOf(provider);
+        // 写穿键必须用族键：续期侧（refreshActiveAccounts）按 snapshot 的族键续，同族写裸渠道键
+        // 会在 Redis 里并存两条 act / slock，重启恢复时谁后扫到谁赢，活跃号可能回退到旧号
+        const key = familyKey(provider);
+        const state = stateOf(key);
         state.activeAccountId = accountId;
         state.lastSwitchAt = now;
         state.switchLockUntil = now + switchLockMs();
         // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后渠道不回放「首次激活」
-        persistence?.saveActiveAccount(provider, accountId);
-        persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
+        persistence?.saveActiveAccount(key, accountId);
+        persistence?.saveSwitchLock(key, state.switchLockUntil, now);
         return true;
     }
 
@@ -524,14 +617,15 @@ export function createChannelState(config, persistence = null) {
     }
 
     function completeSwitch(provider, accountId, now = Date.now()) {
-        const state = stateOf(provider);
+        const key = familyKey(provider);
+        const state = stateOf(key);
         state.activeAccountId = accountId;
         state.lastSwitchAt = now;
         state.switching = false;
         state.switchLockUntil = now + switchLockMs();
         // 写穿 Redis（fire-and-forget）：活跃号与锁成对写，重启后换号结果不丢
-        persistence?.saveActiveAccount(provider, accountId);
-        persistence?.saveSwitchLock(provider, state.switchLockUntil, now);
+        persistence?.saveActiveAccount(key, accountId);
+        persistence?.saveSwitchLock(key, state.switchLockUntil, now);
         return true;
     }
 
@@ -553,14 +647,15 @@ export function createChannelState(config, persistence = null) {
         if (!Number.isFinite(value) || value <= 0) {
             return false;
         }
-        const state = stateOf(provider);
+        const key = familyKey(provider);
+        const state = stateOf(key);
         const until = now + value * 1000;
         if (until <= state.switchLockUntil) {
             return false;
         }
         state.switchLockUntil = until;
-        // 写穿 Redis（fire-and-forget）：失败锁重启不丢
-        persistence?.saveSwitchLock(provider, until, now);
+        // 写穿 Redis（fire-and-forget）：失败锁重启不丢（键按族存，同族共享一把锁）
+        persistence?.saveSwitchLock(key, until, now);
         return true;
     }
 
@@ -751,12 +846,15 @@ export function createChannelState(config, persistence = null) {
                 restored += 1;
             }
         }
-        // 第二遍灌其余状态；换号锁只收「活跃号确实在内存里」的渠道
+        // 第二遍灌其余状态；换号锁只收「活跃号确实在内存里」的渠道。
+        // parts 里的 provider 先归一到族键再拼键：新版写穿按族键存，改造前的旧裸渠道键
+        // 也归到族上 —— 读路径（写函数 / 查询函数）全都过 familyKey，恢复必须同一口径。
         for (const entry of list) {
             const { kind, parts, value } = entry;
             if (kind === 'act') {
                 continue;
             }
+            const famProvider = familyKey(parts?.[0]);
             if (kind === 'cool') {
                 // 账号冷却：parts = [provider, accountId]，value = until ms 或 { until, reason }
                 const [provider, accountId] = parts;
@@ -764,15 +862,15 @@ export function createChannelState(config, persistence = null) {
                 if (!provider || !accountId || until <= now) {
                     continue;
                 }
-                const state = stateOf(provider);
+                const state = stateOf(famProvider);
                 if (until > (state.cooldowns.get(accountId) ?? 0)) {
                     state.cooldowns.set(accountId, until);
-                    cooldownMeta.set(`${provider}\u0000${accountId}`, { reason: reasonOf(value), at: 0 });
+                    cooldownMeta.set(`${famProvider}\u0000${accountId}`, { reason: reasonOf(value), at: 0 });
                     restored += 1;
                 }
             } else if (kind === 'chan') {
                 // 渠道退避：parts = [provider]，value = until ms 或 { until, reason }
-                const provider = parts[0];
+                const provider = famProvider;
                 const until = untilOf(value);
                 if (!provider || until <= now) {
                     continue;
@@ -787,8 +885,8 @@ export function createChannelState(config, persistence = null) {
             } else if (kind === 'strike') {
                 // 429 升级计数（渠道级）：parts = [provider]，value = 撞车时刻列表（毫秒）。
                 // 旧格式 parts = [provider, accountId] 是按号计的，直接跳过（升级口径已改为按渠道）
-                const [provider, accountId] = parts;
-                if (!provider || accountId || !Array.isArray(value)) {
+                const [, accountId] = parts;
+                if (!famProvider || accountId || !Array.isArray(value)) {
                     continue;
                 }
                 const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
@@ -797,18 +895,18 @@ export function createChannelState(config, persistence = null) {
                 if (history.length === 0) {
                     continue;
                 }
-                const existing = rateLimitStrikes.get(provider) ?? [];
+                const existing = rateLimitStrikes.get(famProvider) ?? [];
                 const merged = [...new Set([...existing, ...history])].sort((l, r) => l - r);
-                rateLimitStrikes.set(provider, merged);
+                rateLimitStrikes.set(famProvider, merged);
                 restored += 1;
             } else if (kind === 'feat') {
                 // 特性限制：parts = [provider, accountId, feature]，value = until ms 或 { until, reason }
-                const [provider, accountId, feature] = parts;
+                const [, accountId, feature] = parts;
                 const until = untilOf(value);
-                if (!provider || !accountId || !feature || until <= now) {
+                if (!famProvider || !accountId || !feature || until <= now) {
                     continue;
                 }
-                const key = featureBlockKey(provider, accountId);
+                const key = featureBlockKey(famProvider, accountId);
                 const target = featureBlocks.get(key) ?? {};
                 if (until > (target[feature] ?? 0)) {
                     target[feature] = until;
@@ -818,12 +916,12 @@ export function createChannelState(config, persistence = null) {
                 }
             } else if (kind === 'mexcl') {
                 // 模型条目排除：parts = [provider, model]，value = until ms 或 { until, reason }
-                const [provider, model] = parts;
+                const [, model] = parts;
                 const until = untilOf(value);
-                if (!provider || !model || until <= now) {
+                if (!famProvider || !model || until <= now) {
                     continue;
                 }
-                const key = modelExclusionKey(provider, model);
+                const key = modelExclusionKey(famProvider, model);
                 if (until > (modelExclusions.get(key) ?? 0)) {
                     modelExclusions.set(key, until);
                     modelMeta.set(key, { reason: reasonOf(value), at: 0 });
@@ -831,12 +929,12 @@ export function createChannelState(config, persistence = null) {
                 }
             } else if (kind === 'amexcl') {
                 // 号 × 模型排除：parts = [provider, accountId, model]，value = until ms 或 { until, reason }
-                const [provider, accountId, model] = parts;
+                const [, accountId, model] = parts;
                 const until = untilOf(value);
-                if (!provider || !accountId || !model || until <= now) {
+                if (!famProvider || !accountId || !model || until <= now) {
                     continue;
                 }
-                const key = accountModelExclusionKey(provider, accountId, model);
+                const key = accountModelExclusionKey(famProvider, accountId, model);
                 if (until > (accountModelExclusions.get(key) ?? 0)) {
                     accountModelExclusions.set(key, until);
                     accountModelMeta.set(key, { reason: reasonOf(value), at: 0 });
@@ -844,12 +942,12 @@ export function createChannelState(config, persistence = null) {
                 }
             } else if (kind === 'novis') {
                 // 图片能力屏蔽：parts = [provider, model]（model 可能是 '*'），value = until ms 或 { until, reason }
-                const [provider, model] = parts;
+                const [, model] = parts;
                 const until = untilOf(value);
-                if (!provider || !model || until <= now) {
+                if (!famProvider || !model || until <= now) {
                     continue;
                 }
-                const key = visionBlockKey(provider, model);
+                const key = visionBlockKey(famProvider, model);
                 if (until > (visionBlocks.get(key) ?? 0)) {
                     visionBlocks.set(key, until);
                     visionMeta.set(key, { reason: reasonOf(value), at: 0 });
@@ -857,13 +955,13 @@ export function createChannelState(config, persistence = null) {
                 }
             } else if (kind === 'ctxcap') {
                 // 上下文上限：parts = [provider, model]，value = { until, reason, tokens }
-                const [provider, model] = parts;
+                const [, model] = parts;
                 const until = untilOf(value);
                 const tokens = Math.round(Number(value?.tokens));
-                if (!provider || !model || until <= now || !Number.isFinite(tokens) || tokens <= 0) {
+                if (!famProvider || !model || until <= now || !Number.isFinite(tokens) || tokens <= 0) {
                     continue;
                 }
-                const key = contextCapKey(provider, model);
+                const key = contextCapKey(famProvider, model);
                 const existing = contextCaps.get(key);
                 // 已有更严且未过期的上限时保留更严的那条
                 if (!existing || existing.until <= now || tokens < existing.tokens) {
@@ -872,7 +970,7 @@ export function createChannelState(config, persistence = null) {
                 }
             } else if (kind === 'slock') {
                 // 换号锁：parts = [provider]，value = until ms；没有活跃号可挂就丢弃（锁本身没有意义）
-                const provider = parts[0];
+                const provider = famProvider;
                 const until = untilOf(value);
                 if (!provider || until <= now) {
                     continue;
