@@ -276,3 +276,12 @@ test('codearts 内容审核拒答：插件没给 code 时靠文案识别；别�
     assert.equal(plain.kind, 'auth');
     assert.equal(plain.retryable, false);
 });
+
+test('渠道专属规则按族命中：trae-cn / raccoon-plugin 同样吃主渠道的规则', () => {
+    const rule = matchProviderRule({ provider: 'trae', status: 502, code: 'trae_transport' });
+    assert.ok(rule, '主渠道命中');
+    assert.equal(matchProviderRule({ provider: 'trae-cn', status: 502, code: 'trae_transport' })?.id, rule.id);
+    assert.equal(matchProviderRule({ provider: 'trae-plugin', status: 502, code: 'trae_transport' })?.id, rule.id);
+    // 不相干的渠道不吃这条规则
+    assert.equal(matchProviderRule({ provider: 'autoclaw', status: 502, code: 'trae_transport' }), null);
+});

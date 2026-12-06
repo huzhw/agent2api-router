@@ -1003,6 +1003,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             // 活跃号键续期：账号同步成功是「Redis 活着 + 服务活着」的双信号，
             // 顺手把 act 键的 TTL 顶回满窗，长期不换号的渠道重启也不丢活跃号
             persistenceHooks?.refreshActiveAccounts?.();
+            // 渠道族重算：rebuild 后 channels / accounts 都是新清单，判族灌入 channelState
+            // （同家上游的插件条目共享调度状态；加 / 删渠道下一轮同步自动跟上）
+            persistenceHooks?.refreshChannelFamilies?.();
             if (fingerprint !== lastFingerprint) {
                 pushChange(describeDiff(accounts));
                 lastFingerprint = fingerprint;

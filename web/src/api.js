@@ -311,6 +311,15 @@ export async function fetchVision() {
 }
 
 /**
+ * 渠道族（只读）：同一家上游被网关拆成的多个 provider 条目归一族共享调度状态。
+ * 族表由后端在账号同步后按名称亲和自动判（`<base>-plugin` / `<base>-cn`），
+ * 页面只看不算，不写任何配置。
+ */
+export async function fetchFamilies() {
+    return requestJson('/api/router/families');
+}
+
+/**
  * 提供商图标：网关图标（base64 / 绝对路径）+ 自定义渠道的预置图标键。
  * 只在进页时拉一次；失败返回空表，页面回落首字母头像，不影响主数据。
  */

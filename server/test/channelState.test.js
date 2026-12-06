@@ -310,3 +310,107 @@ test('失败后换号锁：独立生效，只延长不缩短', () => {
     assert.equal(state.isSwitchLocked('p', now + 599000), true);
     assert.equal(state.isSwitchLocked('p', now + 601000), false);
 });
+
+// ── 渠道族（2026-12-06）：同族成员共享全部渠道级状态 ──────────────────────
+
+/** 灌一份 raccoon / raccoon-plugin、trae / trae-cn 的族表 */
+function familyState() {
+    const state = createChannelState({ routing: { switchLockSec: 20 } });
+    state.setFamilyMap(new Map([
+        ['raccoon', ['raccoon', 'raccoon-plugin']],
+        ['trae', ['trae', 'trae-cn']],
+        ['autoclaw', ['autoclaw']]
+    ]));
+    return state;
+}
+
+test('渠道族：同族共享单活跃号（raccoon 激活后 plugin 读到同一个活跃号）', () => {
+    const state = familyState();
+    const now = Date.now();
+    state.activate('raccoon', 'acct-1', now);
+    assert.equal(state.stateOf('raccoon-plugin').activeAccountId, 'acct-1');
+    assert.equal(state.stateOf('raccoon').activeAccountId, 'acct-1');
+    // 快照只有一把状态（族键），不是两把；trae 族没被用过所以还没懒建
+    assert.deepEqual(state.snapshot(now).map(item => item.provider), ['raccoon']);
+});
+
+test('渠道族：同族共享在飞上限与换号锁', () => {
+    const state = familyState();
+    const now = Date.now();
+    assert.equal(state.tryAcquire('raccoon', 2), true);
+    assert.equal(state.tryAcquire('raccoon-plugin', 2), true);
+    // 族在飞已到上限 2：另一个成员抢不到位
+    assert.equal(state.tryAcquire('raccoon-plugin', 2), false);
+    state.release('raccoon');
+    state.release('raccoon-plugin');
+    state.lockSwitch('trae', 600, '调用失败锁换号', now);
+    assert.equal(state.isSwitchLocked('trae-cn', now + 599000), true, '同族成员同样在锁期内');
+    assert.equal(state.isSwitchLocked('raccoon', now + 1000), false, '别的族不受影响');
+});
+
+test('渠道族：同族共享渠道冷却与 429 升级计数', () => {
+    const state = familyState();
+    const now = Date.now();
+    state.backoffChannel('trae', 300, '5xx 上游故障', now);
+    assert.equal(state.isChannelCooling('trae-cn', now + 1000), true);
+    assert.equal(state.isChannelCooling('autoclaw', now + 1000), false);
+    // 429 计数按族累计：raccoon 撞 2 次 + plugin 撞 1 次 = 窗口内 3 次
+    state.noteRateLimit('raccoon', now);
+    state.noteRateLimit('raccoon', now + 1000);
+    const strike = state.noteRateLimit('raccoon-plugin', now + 2000);
+    assert.equal(strike.strikes, 3);
+    assert.equal(state.rateLimitStrikesOf('raccoon-plugin', now + 2000), 3);
+});
+
+test('渠道族：条目级惩罚按族共享（模型排除 / 图片屏蔽 / 上下文上限 / 号×模型 / 特性限制）', () => {
+    const state = familyState();
+    const now = Date.now();
+    state.excludeModel('trae', 'glm-5.3-flash', 600, 'route_empty', now);
+    assert.equal(state.isModelExcluded('trae-cn', 'glm-5.3-flash', now), true);
+    assert.equal(state.isModelExcluded('trae-cn', 'kimi-k3', now), false, '同族别的模型不受牵连');
+
+    state.blockVision('raccoon', '*', 600, '传图失败', now);
+    assert.equal(state.isVisionBlocked('raccoon-plugin', 'sn-glm-5-3-flash', now), true);
+
+    state.capContext('trae', 'glm-5.3-flash', 128000, 600, '上下文超限', now);
+    assert.equal(state.contextCapOf('trae-cn', 'glm-5.3-flash', now)?.tokens, 128000);
+
+    state.excludeAccountModel('raccoon', 'acct-1', 'sn-kimi-k3', 600, '号×模型权限受限', now);
+    assert.equal(state.isAccountModelExcluded('raccoon-plugin', 'acct-1', 'sn-kimi-k3', now), true);
+
+    state.blockFeature('raccoon', 'acct-1', 'tools', 600, '不支持工具', now);
+    assert.equal(state.isFeatureBlocked('raccoon-plugin', 'acct-1', 'tools', now), true);
+});
+
+test('渠道族：账号冷却按账号 id 记，同族同号共享、独立渠道不牵连', () => {
+    const state = familyState();
+    const now = Date.now();
+    state.cooldownAccount('trae', 'acct-9', 60, '429 限流', now);
+    assert.equal(state.accountCooldownUntil('trae-cn', 'acct-9'), state.accountCooldownUntil('trae', 'acct-9'));
+    assert.equal(state.accountCooldownUntil('autoclaw', 'acct-9'), 0);
+    assert.equal(state.accountCooldownRemaining('trae-cn', 'acct-9', now) > 0, true);
+});
+
+test('渠道族：未灌族表时行为与改造前一致（族键 = 渠道 id）', () => {
+    const state = createChannelState({ routing: { switchLockSec: 20 } });
+    const now = Date.now();
+    state.activate('raccoon', 'acct-1', now);
+    assert.equal(state.stateOf('raccoon-plugin').activeAccountId, null);
+    assert.deepEqual(state.familyMapSnapshot(), []);
+});
+
+test('渠道族：恢复按族键落位，旧裸渠道键在族表下自动归一', () => {
+    const state = familyState();
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        // 新写的族键
+        { kind: 'act', parts: ['raccoon'], value: 'acct-1' },
+        { kind: 'chan', parts: ['raccoon'], value: now + 60000 },
+        // 改造前写的裸渠道键：同样落在 raccoon 族上
+        { kind: 'cool', parts: ['raccoon-plugin', 'acct-2'], value: now + 60000 }
+    ], now);
+    assert.equal(restored, 3);
+    assert.equal(state.stateOf('raccoon').activeAccountId, 'acct-1');
+    assert.equal(state.isChannelCooling('raccoon-plugin', now + 1000), true);
+    assert.equal(state.accountCooldownUntil('raccoon', 'acct-2'), now + 60000);
+});

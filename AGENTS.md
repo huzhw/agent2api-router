@@ -107,6 +107,33 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 进度：`server/data/gateway-reserve.json`（当天逐号结果 + 上次取值，跨天覆盖）；页面可「立即轮换 / 强制重跑今天」；
 - 新号自动生效：规则按渠道配、不走逐号配置，新加的号下一轮就带上（当天可点「强制重跑今天」）。
 
+### 1.6 渠道族（同家上游的多个插件条目共享调度状态）
+
+同一家上游在网关里会被拆成多个 provider 条目（主条目 + 命名亲和的插件条目，如 `raccoon` /
+`raccoon-plugin`、`trae` / `trae-cn`、`officeace` / `officeace-plugin`）。Router 把它们归成
+**一族**共享渠道级状态，避免「小浣熊活跃 + 小浣熊插件活跃」同时打同一家上游（风控要抓的模式）。
+
+- **判族规则**（`shared/channelFamily.js`，纯函数，前后端同一份）：`<base>-plugin` / `<base>-cn`
+  且 `<base>` 本身是真实存在的渠道 id → 归入 `<base>` 的族；`base` 不存在的带后缀条目独立成族；
+  `-intl` 等其他后缀不参与判族；叠后缀只剥一层。**只认名称亲和**：账号名 / 手机号 / uid 重合
+  不是同上游证据（同一批手机号注册了多家平台）；
+- **自动更新**：族表在账号同步成功后重算（`index.js` 的 `refreshChannelFamilies` 钩子 →
+  `channelState.setFamilyMap`），新加 `xx-plugin` 渠道下一轮同步自动归族，不用改代码；
+- **按族共享的状态**（`channelState` 收口在 `stateOf`）：单活跃号、在飞计数与上限、渠道退避、
+  换号锁、轮换游标、429 升级计数；条目级惩罚（模型排除 / 图片屏蔽 / 上下文上限 / 号×模型排除 /
+  特性限制）同样按族键记；账号冷却按账号 id 记，同族同号共享；
+- **Redis 写穿键一律按族键存**（`a2a:router:*`），恢复时旧裸渠道键在族表下自动归一，无需迁移；
+- **渠道专属失败规则**（`providerFailureRules.js`）按族命中：规则表里的 provider 是族键，
+  `<base>-plugin` / `<base>-cn` 同样吃这条规则；
+- **知识库与权重来源按族继承**（`shared/channelMeta.js` / `routeMeta.js`）：插件条目没有独立
+  条目时回落主渠道定性（官方 / 黑箱 / 转发形态 / 存疑模型 / 官转判定 / 模型级例外全继承），
+  模型清单页徽标与调度扣分档自动跟上；`zcode`（智谱 ZCode 官方客户端）单独收录，
+  `zcode-plugin` 回落它；
+- **不按族的地方**：单号组仍按真 provider 建（网关侧合不了）；签到错峰、保留积分、渠道排序、
+  页面账号分组仍按真渠道 id；
+- **核对入口**：管理台「设置 → 参考与系统 → 渠道族」只读页（`GET /api/router/families`），
+  列出每族成员、账号数与判定依据；纯展示、无写入。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -225,7 +252,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    小于 / 跳过 / 单条件」那一组的 `threshold`**，其余条件组与字段必须原样带回；只由「保留积分」任务
    （每日轮换）与页面手动触发执行，逐号串行、写后回读核对（见 1.5）。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
-5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。
+5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。**渠道级约束按「渠道族」生效**（见 1.6）：同一家上游的多个插件条目共享单活跃号 / 在飞 / 冷却 / 换号锁 / 条目级惩罚。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
 7. **不入库**：`server/config.json`（含 MySQL / Redis 密码）、`server/data/`、`memory-ai/`、`web/dist/`、`node_modules/`、`.codegraph/`。
 8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
@@ -257,4 +284,4 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-05
+最后修改：2026-12-06

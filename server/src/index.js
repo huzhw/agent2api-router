@@ -35,6 +35,7 @@ import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { channelFamiliesOf } from '../../shared/channelFamily.js';
 import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
 
@@ -92,7 +93,20 @@ const registry = createRegistry(config, {
             channelState.snapshot()
                 .filter(channel => channel.activeAccountId)
                 .map(channel => ({ provider: channel.provider, accountId: channel.activeAccountId }))
-        )
+        ),
+        /**
+         * 账号同步成功后重算渠道族并灌入 channelState（2026-12-06 起）：
+         * 同家上游的插件条目（raccoon / raccoon-plugin、trae / trae-cn）共享调度状态。
+         * 族表随账号清单自动更新：新加 xx-plugin 渠道下一轮同步自动归族，不用改代码。
+         */
+        refreshChannelFamilies: () => {
+            const ids = new Set(registry.state.accounts.map(account => account.provider));
+            for (const channel of registry.state.channels ?? []) {
+                ids.add(channel.id);
+            }
+            const families = channelFamiliesOf([...ids]);
+            channelState.setFamilyMap(families);
+        }
     }
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
@@ -196,13 +210,25 @@ requestArchive.start();
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
 // 清单还没同步完（为空）视为未知，先恢复——否则启动竞态会把全部活跃号误杀。
+// Redis 键自 2026-12-06 起按族键存（同族共享一条状态）：provider 是族键不是真渠道 id，
+// 校验放宽成「族内任一渠道有这个号」——族键 raccoon 收到号 x，raccoon / raccoon-plugin 里
+// 任何一个账号清单有 x 都算存在；独立渠道族键 = 渠道 id，行为与原来一致。
 const restoredState = await persistence.restore(channelState, {
     accountExists: (provider, accountId) => {
         const accounts = registry.state.accounts;
         if (accounts.length === 0) {
             return true;
         }
-        return accounts.some(account => account.provider === provider && account.id === accountId);
+        const memberIds = new Set([provider]);
+        for (const family of channelState.familyMapSnapshot()) {
+            if (family.key === provider) {
+                for (const id of family.members) {
+                    memberIds.add(id);
+                }
+                break;
+            }
+        }
+        return accounts.some(account => memberIds.has(account.provider) && account.id === accountId);
     }
 });
 
@@ -618,6 +644,36 @@ app.get('/api/router/provider-icons', async (request, reply) => {
 app.get('/api/router/channels', async () => ({
     channels: registry.state.channels
 }));
+
+/**
+ * 渠道族只读视图（设置页「渠道族」）：每族的成员渠道、账号数与判定依据。
+ * 族表在账号同步后自动算（channelFamiliesOf 名称亲和判族），这里只读不改。
+ */
+app.get('/api/router/families', async () => {
+    const accountCount = new Map();
+    for (const account of registry.state.accounts ?? []) {
+        accountCount.set(account.provider, (accountCount.get(account.provider) ?? 0) + 1);
+    }
+    const seen = new Set();
+    const families = [];
+    for (const family of channelState.familyMapSnapshot()) {
+        seen.add(family.key);
+        families.push({
+            key: family.key,
+            members: family.members,
+            accounts: family.members.reduce((sum, id) => sum + (accountCount.get(id) ?? 0), 0),
+            /** 判定依据：单成员族是「独立渠道」，多成员族是「名称亲和（<base><后缀>）」 */
+            basis: family.members.length > 1 ? '名称亲和' : '独立渠道'
+        });
+    }
+    // 族表还没灌（服务刚起账号没同步完）时兜底按渠道 id 列独立条目，页面不留空白
+    if (families.length === 0) {
+        for (const id of accountCount.keys()) {
+            families.push({ key: id, members: [id], accounts: accountCount.get(id) ?? 0, basis: '独立渠道' });
+        }
+    }
+    return { at: Date.now(), families };
+});
 
 app.get('/api/router/accounts', async () => ({
     accounts: registry.state.accounts

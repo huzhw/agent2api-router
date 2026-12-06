@@ -26,6 +26,8 @@ const rulesLoading = ref(false);
 const rulesError = ref('');
 const rulesGroups = ref([]);
 const rulesAt = ref(0);
+/** 渠道族口径说明（后端下发）：渠道级规则实际按族生效 */
+const familyNote = ref('');
 /** 规则弹窗当前分组：penalty = 惩罚型锁 / gate = 资格门 */
 const rulesGroupKey = ref('penalty');
 /** 每秒跳一次的时钟：倒计时心跳，只驱动显示，不碰数据 */
@@ -77,6 +79,7 @@ async function openRules() {
     try {
         const payload = await fetchLockRules();
         rulesGroups.value = Array.isArray(payload.groups) ? payload.groups : [];
+        familyNote.value = String(payload.familyNote ?? '');
         rulesAt.value = Number(payload.at) || Date.now();
     } catch (e) {
         rulesError.value = e.message || String(e);
@@ -322,6 +325,8 @@ function remainingRatio(lock) {
                         @click="rulesGroupKey = group.key"
                     >{{ group.label }} {{ group.rules.length }}</button>
                 </div>
+
+                <div v-if="familyNote" class="plan-notice info">{{ familyNote }}</div>
 
                 <div v-if="rulesLoading" class="locks-empty">读取规则…</div>
                 <div v-else-if="rulesError" class="plan-notice danger">

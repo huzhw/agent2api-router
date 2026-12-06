@@ -27,6 +27,7 @@ import SwitchAccount from './views/switching/SwitchAccount.vue';
 import SwitchFail from './views/switching/SwitchFail.vue';
 import SwitchVendorFail from './views/switching/SwitchVendorFail.vue';
 import ChannelClients from './views/ChannelClients.vue';
+import ChannelFamilies from './views/ChannelFamilies.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Tasks from './views/Tasks.vue';
@@ -150,7 +151,8 @@ const MODEL_STD_TABS = [
     { id: 'tiers', label: '规格档位', icon: 'stack', group: 'readonly', hint: '只读查看：请求按上下文 / 输出规格档从小到大匹配' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对' },
     { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜，每天 12:00 同步' },
-    { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' }
+    { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' },
+    { id: 'channelfamilies', label: '渠道族', icon: 'groups', group: 'readonly', hint: '只读：同家上游的插件条目归族共享调度状态（自动判定）' }
 ];
 
 /** 二级导航段题：需要设置的排前面，只读查看的排最后。 */
@@ -196,6 +198,7 @@ const VIEWS = {
     'sw-fail': SwitchFail,
     'sw-vendor-fail': SwitchVendorFail,
     channelclients: ChannelClients,
+    channelfamilies: ChannelFamilies,
     groups: Groups,
     pools: Pools,
     tasks: Tasks,
@@ -234,6 +237,7 @@ const VIEW_META = {
     'sw-fail': { title: '失败重试', subtitle: '失败分级歇号 / 歇渠道，重试重新选路' },
     'sw-vendor-fail': { title: '渠道专属失败', subtitle: 'LobsterAI / Loomy / Trae / Tabbit / CodeArts：怎么认、歇谁、歇多久' },
     channelclients: { title: '渠道客户端', subtitle: '各中转站官方客户端的 UA 与身份头对照（只读参考）' },
+    channelfamilies: { title: '渠道族', subtitle: '同一家上游的多个插件条目归一族共享调度状态（自动判定 · 只读）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用（只读核对 · 只有「清理多余账号通道」会写网关）' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '后台各定时任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },

@@ -194,7 +194,11 @@ export const PROVIDER_FAILURE_RULES = [
 export function matchProviderRule({ provider = '', status = 0, code = '', message = '', upstreamCode = null } = {}) {
     const text = `${code} ${message}`;
     for (const rule of PROVIDER_FAILURE_RULES) {
-        if (rule.provider !== provider) {
+        // 渠道专属规则按「族」命中：规则表里的 provider 是族键（主渠道 id），
+        // 同家上游的插件条目（<base>-plugin / <base>-cn，与 shared/channelFamily.js 同一对后缀）
+        // 同样吃这条规则 —— 同一上游的风控码 / 传输失败，换个条目名不该漏判成通用分支。
+        const base = String(rule.provider ?? '');
+        if (provider !== base && provider !== `${base}-plugin` && provider !== `${base}-cn`) {
             continue;
         }
         const match = rule.match ?? {};

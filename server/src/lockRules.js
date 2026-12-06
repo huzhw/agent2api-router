@@ -487,6 +487,14 @@ function buildGateRules(routing) {
 export function buildLockRules(routing = {}) {
     return {
         at: Date.now(),
+        /**
+         * 渠道族口径（2026-12-06 起）：本目录里 scope 写「渠道 / 整条渠道 / 渠道 × 模型」的规则，
+         * 实际按「族」生效 —— 同一家上游被网关拆成的多个插件条目（raccoon / raccoon-plugin、
+         * trae / trae-cn）共享单活跃号、在飞上限、渠道退避、换号锁与条目级惩罚；
+         * 账号冷却按账号 id 记，同族同号共享。族表由后端按名称亲和自动判，
+         * 设置页「渠道族」可核对（shared/channelFamily.js）。
+         */
+        familyNote: '渠道级规则按「族」生效：同家上游的插件条目（<base>-plugin / <base>-cn）共享单活跃号、在飞上限、渠道退避、换号锁与条目级惩罚',
         groups: [
             {
                 key: 'penalty',

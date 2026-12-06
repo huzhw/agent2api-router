@@ -11,10 +11,20 @@
  * 图片能力屏蔽 / 上下文上限八类惩罚状态写穿 Redis（statePersistence.js），重启恢复；判定仍走内存，写穿失败不影响转发。
  */
 import { DEFAULTS } from './config.js';
+import { familyKeyOf } from '../../shared/channelFamily.js';
 
 export function createChannelState(config, persistence = null) {
     const routing = config.routing ?? {};
     const channels = new Map();
+    /**
+     * 渠道族（2026-12-06 起，架构师定口径）：同一家上游被网关拆成多个 provider 条目
+     * （如 raccoon / raccoon-plugin、trae / trae-cn）时归一族，共享本模块全部渠道级状态 ——
+     * 同族同时只用一个活跃号，在飞 / 渠道冷却 / 换号锁 / 429 升级计数都按族记，防止
+     * 「小浣熊活跃 + 小浣熊插件活跃」同时打同一家上游。实现收口在 stateOf：外部传真渠道 id，
+     * 内部映射成族键取状态；族表由 index.js 在账号同步后 setFamilyMap 灌入（channelFamiliesOf 判族），
+     * 没灌或空表时族键 = 渠道 id 本身，行为与改造前完全一致（判族未初始化不拦路）。
+     */
+    let familyMap = new Map();
     /** 账号特性限制：`provider\u0000accountId` → { tools: 截止时刻 }。只挡带该特性的请求，不封整号。 */
     const featureBlocks = new Map();
     /** 模型条目排除：`provider\u0000model` → 截止时刻。只挡这个渠道上的这个模型，不动同渠道其它模型。 */
@@ -100,11 +110,21 @@ export function createChannelState(config, persistence = null) {
         return `${provider}\u0000${model}`;
     }
 
+    /**
+     * 渠道状态取用：一律先归一到族键 —— 同族成员（raccoon 与 raccoon-plugin）落到同一把
+     * 状态上，单活跃号 / 在飞 / 冷却 / 换号锁 / 游标全部按族共享。
+     * state.provider 保留族键；页面展示用的真渠道 id 由调用方按账号 / 目录另行还原。
+     */
+    function familyKey(provider) {
+        return familyKeyOf(provider, familyMap);
+    }
+
     function stateOf(provider) {
-        let state = channels.get(provider);
+        const key = familyKey(provider);
+        let state = channels.get(key);
         if (!state) {
             state = {
-                provider,
+                provider: key,
                 activeAccountId: null,
                 inFlight: 0,
                 switching: false,
@@ -117,9 +137,19 @@ export function createChannelState(config, persistence = null) {
                 cooldowns: new Map(),
                 cursor: 0
             };
-            channels.set(provider, state);
+            channels.set(key, state);
         }
         return state;
+    }
+
+    /** 灌族表（index.js 在账号同步后调用；families = channelFamiliesOf 的返回）。 */
+    function setFamilyMap(families) {
+        familyMap = families instanceof Map ? families : new Map();
+    }
+
+    /** 当前生效的族表（只读视图，页面「渠道族」页与测试用）。 */
+    function familyMapSnapshot() {
+        return [...familyMap.entries()].map(([key, members]) => ({ key, members: [...members] }));
     }
 
     function accountCooldownUntil(provider, accountId) {
@@ -133,17 +163,19 @@ export function createChannelState(config, persistence = null) {
      * @param {number} now    上锁时刻（测试注入用）
      */
     function cooldownAccount(provider, accountId, seconds, reason = '', now = Date.now()) {
-        const state = stateOf(provider);
+        // 旁注表与 Redis 键都用族键：快照按 state.provider（族键）读，混写会对不上
+        const key = familyKey(provider);
+        const state = stateOf(key);
         const until = now + seconds * 1000;
         const current = state.cooldowns.get(accountId) ?? 0;
         if (until > current) {
             state.cooldowns.set(accountId, until);
-            cooldownMeta.set(`${provider}\u0000${accountId}`, {
+            cooldownMeta.set(`${key}\u0000${accountId}`, {
                 reason: typeof reason === 'string' ? reason : '',
                 at: now
             });
             // 写穿 Redis（fire-and-forget）：重启后冷却不再归零
-            persistence?.saveAccountCooldown(provider, accountId, until, now, reason);
+            persistence?.saveAccountCooldown(key, accountId, until, now, reason);
         }
     }
 
@@ -162,8 +194,8 @@ export function createChannelState(config, persistence = null) {
     function noteRateLimit(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
-        // 渠道级累计：同渠道不同账号合并计数
-        const key = String(provider);
+        // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上
+        const key = familyKey(provider);
         const since = now - windowSec * 1000;
         const history = (rateLimitStrikes.get(key) ?? []).filter(at => at > since);
         history.push(now);
@@ -179,14 +211,15 @@ export function createChannelState(config, persistence = null) {
         if (escalate) {
             // 升级成锁号后从头计数：锁到期再撞满一个窗口才会再升级。
             // Redis 键同步删：只删内存的话，锁号期间重启会把旧计数灌回来，
-            // 锁一到期首次 429 就直接再升级（少撞了几次窗口）
+            // 锁一到期首次 429 就直接再升级（少撞了几次窗口）。
+            // Redis 一律按族键存：同族成员写的是同一条 strike，删 / 恢复也按族对上。
             rateLimitStrikes.delete(key);
-            persistence?.deleteRateLimitStrikes?.(provider);
+            persistence?.deleteRateLimitStrikes?.(key);
         } else {
             rateLimitStrikes.set(key, history);
             // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏渠道不用重新撞满窗口
             const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-            persistence?.saveRateLimitStrikes(provider, history, windowSec, now);
+            persistence?.saveRateLimitStrikes(key, history, windowSec, now);
         }
         return { strikes: history.length, escalated: escalate };
     }
@@ -194,7 +227,7 @@ export function createChannelState(config, persistence = null) {
     /** 某渠道当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
     function rateLimitStrikesOf(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-        const list = rateLimitStrikes.get(String(provider)) ?? [];
+        const list = rateLimitStrikes.get(familyKey(provider)) ?? [];
         const since = now - windowSec * 1000;
         return list.filter(at => at > since).length;
     }
@@ -232,14 +265,15 @@ export function createChannelState(config, persistence = null) {
      * @param {string} reason 退避原因（人话，管理台直接展示）
      */
     function backoffChannel(provider, seconds, reason = '', now = Date.now()) {
-        const state = stateOf(provider);
+        const key = familyKey(provider);
+        const state = stateOf(key);
         const until = now + seconds * 1000;
         if (until > state.channelCooldownUntil) {
             state.channelCooldownUntil = until;
             state.channelCooldownReason = typeof reason === 'string' ? reason : '';
             state.channelCooldownAt = now;
-            // 写穿 Redis（fire-and-forget）：渠道退避重启不丢
-            persistence?.saveChannelBackoff(provider, until, now, reason);
+            // 写穿 Redis（fire-and-forget）：渠道退避重启不丢（键按族存，同族共享一条退避）
+            persistence?.saveChannelBackoff(key, until, now, reason);
         }
     }
 
@@ -248,7 +282,9 @@ export function createChannelState(config, persistence = null) {
      * 上游说「这个号只支持单轮 / 不支持工具调用」时用：整号照常用，只在带工具的请求里跳过它。
      */
     function blockFeature(provider, accountId, feature, seconds, reason = '', now = Date.now()) {
-        const key = featureBlockKey(provider, accountId);
+        // 键按族存：同一账号同一族内（trae 与 trae-cn 都有「L副」这类同名号）标记互通，
+        // 一个条目被判「不支持工具」，同族其它条目的同身份号不再重复撞
+        const key = featureBlockKey(familyKey(provider), accountId);
         let entry = featureBlocks.get(key);
         if (!entry) {
             entry = {};
@@ -262,13 +298,13 @@ export function createChannelState(config, persistence = null) {
                 at: now
             });
             // 写穿 Redis（fire-and-forget）：特性限制重启不丢
-            persistence?.saveFeatureBlock(provider, accountId, feature, until, now, reason);
+            persistence?.saveFeatureBlock(familyKey(provider), accountId, feature, until, now, reason);
         }
     }
 
     /** 该账号在 feature 上是否仍被限制。 */
     function isFeatureBlocked(provider, accountId, feature, now = Date.now()) {
-        const entry = featureBlocks.get(featureBlockKey(provider, accountId));
+        const entry = featureBlocks.get(featureBlockKey(familyKey(provider), accountId));
         if (!entry) {
             return false;
         }
@@ -280,7 +316,9 @@ export function createChannelState(config, persistence = null) {
      * 用于 route_empty 这类模型级问题：整条渠道退避会误伤同渠道的其它模型。
      */
     function excludeModel(provider, model, seconds, reason = '', now = Date.now()) {
-        const key = modelExclusionKey(provider, model);
+        // 条目排除按族：同族同一模型条目（如 trae 与 trae-cn 各有 glm-5.3-flash）一起排除，
+        // 一个条目 route_empty 换到同族另一条目再撞一次没有意义
+        const key = modelExclusionKey(familyKey(provider), model);
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (modelExclusions.get(key) ?? 0)) {
             modelExclusions.set(key, until);
@@ -289,13 +327,13 @@ export function createChannelState(config, persistence = null) {
                 at: now
             });
             // 写穿 Redis（fire-and-forget）：模型条目排除重启不丢
-            persistence?.saveModelExclusion(provider, model, until, now, reason);
+            persistence?.saveModelExclusion(familyKey(provider), model, until, now, reason);
         }
     }
 
     /** 该「渠道 × 模型」条目是否还在排除期。 */
     function isModelExcluded(provider, model, now = Date.now()) {
-        return (modelExclusions.get(modelExclusionKey(provider, model)) ?? 0) > now;
+        return (modelExclusions.get(modelExclusionKey(familyKey(provider), model)) ?? 0) > now;
     }
 
     /**
@@ -304,7 +342,9 @@ export function createChannelState(config, persistence = null) {
      * 同号其他模型、同渠道其他号照常。
      */
     function excludeAccountModel(provider, accountId, model, seconds, reason = '', now = Date.now()) {
-        const key = accountModelExclusionKey(provider, accountId, model);
+        // 号 × 模型排除按族：同族同身份号（同一手机号在 trae / trae-cn 各有一个条目）
+        // 在同一模型上没权限，学一次就够，不重复撞
+        const key = accountModelExclusionKey(familyKey(provider), accountId, model);
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (accountModelExclusions.get(key) ?? 0)) {
             accountModelExclusions.set(key, until);
@@ -313,13 +353,13 @@ export function createChannelState(config, persistence = null) {
                 at: now
             });
             // 写穿 Redis（fire-and-forget）：重启后这条排除不丢
-            persistence?.saveAccountModelExclusion(provider, accountId, model, until, now, reason);
+            persistence?.saveAccountModelExclusion(familyKey(provider), accountId, model, until, now, reason);
         }
     }
 
     /** 该「账号 × 模型」组合是否还在排除期。 */
     function isAccountModelExcluded(provider, accountId, model, now = Date.now()) {
-        return (accountModelExclusions.get(accountModelExclusionKey(provider, accountId, model)) ?? 0) > now;
+        return (accountModelExclusions.get(accountModelExclusionKey(familyKey(provider), accountId, model)) ?? 0) > now;
     }
 
     /**
@@ -328,7 +368,8 @@ export function createChannelState(config, persistence = null) {
      * 上游明确说「不支持图片输入」这类只挡当前模型。只影响带图请求，不锁号、不退避渠道。
      */
     function blockVision(provider, model, seconds, reason = '', now = Date.now()) {
-        const key = visionBlockKey(provider, model);
+        // 图片屏蔽按族：同族同上游，一个条目传图失败，另一条目再撞没有意义
+        const key = visionBlockKey(familyKey(provider), model);
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         if (until > (visionBlocks.get(key) ?? 0)) {
             visionBlocks.set(key, until);
@@ -337,14 +378,15 @@ export function createChannelState(config, persistence = null) {
                 at: now
             });
             // 写穿 Redis（fire-and-forget）：图片屏蔽重启不丢
-            persistence?.saveVisionBlock(provider, model, until, now, reason);
+            persistence?.saveVisionBlock(familyKey(provider), model, until, now, reason);
         }
     }
 
     /** 该条目此刻是否不能接图片：模型级与渠道级（'*'）任一在生效都算。 */
     function isVisionBlocked(provider, model, now = Date.now()) {
-        return (visionBlocks.get(visionBlockKey(provider, model)) ?? 0) > now
-            || (visionBlocks.get(visionBlockKey(provider, '*')) ?? 0) > now;
+        const key = familyKey(provider);
+        return (visionBlocks.get(visionBlockKey(key, model)) ?? 0) > now
+            || (visionBlocks.get(visionBlockKey(key, '*')) ?? 0) > now;
     }
 
     /**
@@ -356,7 +398,8 @@ export function createChannelState(config, persistence = null) {
         if (!Number.isFinite(value) || value <= 0) {
             return;
         }
-        const key = contextCapKey(provider, model);
+        // 上下文上限按族：同族同上游，一个条目实测装不下，另一条目也不装得下
+        const key = contextCapKey(familyKey(provider), model);
         const until = now + Math.max(0, Number(seconds) || 0) * 1000;
         const existing = contextCaps.get(key);
         if (existing && existing.until > now && existing.tokens <= value) {
@@ -369,12 +412,12 @@ export function createChannelState(config, persistence = null) {
             at: now
         });
         // 写穿 Redis（fire-and-forget）：上下文上限重启不丢
-        persistence?.saveContextCap(provider, model, value, until, now, reason);
+        persistence?.saveContextCap(familyKey(provider), model, value, until, now, reason);
     }
 
     /** 该条目当前生效的上下文上限；没有返回 null。 */
     function contextCapOf(provider, model, now = Date.now()) {
-        const entry = contextCaps.get(contextCapKey(provider, model));
+        const entry = contextCaps.get(contextCapKey(familyKey(provider), model));
         if (!entry || entry.until <= now) {
             return null;
         }
@@ -666,8 +709,11 @@ export function createChannelState(config, persistence = null) {
     /**
      * 启动恢复：把 Redis 里捞回来的惩罚状态灌回内存（只收还没过期的）。
      * entries 每条 = { kind, parts, value }（parts 已解码），由 statePersistence.restore 解析搬运。
+     * parts 里的 provider 是写入时的族键（写穿按族键拼 Redis 键）：恢复直接 stateOf(族键) 落位，
+     * 旧版本写过的裸渠道键也在族表下归一（stateOf 幂等），无需迁移。
      * 活跃号与换号锁分两遍灌：先收号，锁只挂在内存里已恢复出号的渠道上。
-     * options.accountExists(provider, accountId) 可选：返回 false 说明账号已删，号与锁整对丢弃；
+     * options.accountExists(provider, accountId) 的 provider 也是族键；族键≠真渠道 id，
+     * 校验交给「族内任一渠道有这个号」的宽松口径（调用方实现），缺省校验不受影响。
      * 账号清单还没同步完时调用方应回 true（未知 ≠ 已删），避免启动竞态误杀。
      * 返回实际灌回条数；重复条目按「取更晚的」合并，与冷却只延长不缩短同一口径。
      */
@@ -879,6 +925,8 @@ export function createChannelState(config, persistence = null) {
         nextCursor,
         snapshot,
         restrictions,
-        restoreFromPersistence
+        restoreFromPersistence,
+        setFamilyMap,
+        familyMapSnapshot
     };
 }
