@@ -40,6 +40,13 @@ const CHANNELS = {
             'GLM-5.3-FlashX 的真实 id 带 -legal 后缀（法律向变体）'
         ]
     },
+    zcode: {
+        label: '官方客户端',
+        desc: '智谱 ZCode 官方编程客户端（GLM 官方直转），架构师确认归属官方',
+        relay: 'official',
+        upstream: 'direct',
+        issues: []
+    },
     'minimax-code': {
         label: '官方套餐',
         desc: 'MiniMax 官方编程套餐（MiniMax Code 官方入口），架构师确认归属官方',
@@ -180,14 +187,33 @@ const CHANNELS = {
 };
 
 /**
- * 按渠道 id 查知识库：自定义渠道等未知 id 返回 null（标题不显示徽标）。
+ * 按渠道 id 查知识库：未知 id 返回 null（标题不显示徽标）。
+ *
+ * 渠道族继承（2026-12-06 起，与 shared/channelFamily.js 同一对后缀）：
+ * `<base>-plugin` / `<base>-cn` 知识库里没有独立条目时回落主渠道条目 —— 同一家上游的
+ * 定性（官方 / 黑箱）、转发形态、存疑模型清单与主渠道完全一致，插件条目不用逐个维护；
+ * 主渠道不在知识库里（如 foo-plugin 没有 foo 条目）照旧返回 null，不误挂。
  */
 export function lookupChannelMeta(providerId) {
     const key = String(providerId ?? '').trim();
     if (!key) {
         return null;
     }
-    return CHANNELS[key] ?? null;
+    const direct = CHANNELS[key] ?? null;
+    if (direct) {
+        return direct;
+    }
+    const lower = key.toLowerCase();
+    for (const suffix of ['-plugin', '-cn']) {
+        if (!lower.endsWith(suffix)) {
+            continue;
+        }
+        const base = CHANNELS[lower.slice(0, -suffix.length)] ?? null;
+        if (base) {
+            return base;
+        }
+    }
+    return null;
 }
 
 /**

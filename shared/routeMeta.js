@@ -55,6 +55,25 @@ export function lookupRouteVerdict(providerId, modelId) {
             return { verdict, source: 'prefix', reason: '' };
         }
     }
+    // 渠道族回退（与 channelMeta 族继承同一对后缀）：ROUTES 里按主渠道 id 写的
+    // 「渠道 × 模型」例外，对同族插件条目（trae-cn / raccoon-plugin）同样生效；
+    // 没有例外条目时继续走上面已继承的渠道默认
+    for (const suffix of ['-plugin', '-cn']) {
+        if (!provider.endsWith(suffix)) {
+            continue;
+        }
+        const baseKey = `${provider.slice(0, -suffix.length)}|${model}`;
+        const baseExact = EXACT.get(baseKey);
+        if (baseExact) {
+            return { verdict: baseExact, source: 'exact', reason: '' };
+        }
+        for (const [prefix, verdict] of PREFIX) {
+            if (baseKey.startsWith(prefix)) {
+                return { verdict, source: 'prefix', reason: '' };
+            }
+        }
+        break;
+    }
     // 渠道默认：官方渠道上的第三方权重按转售处理，其余看 upstream 定性
     if (isSuspectModel(channel, modelId)) {
         // 官方渠道挂的第三方权重：没有托管记录，按无法确认处理，不算渠道转售
