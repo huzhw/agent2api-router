@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
 import { lookupRouteVerdict } from '../../shared/routeMeta.js';
+import { matchProviderRule } from '../src/providerFailureRules.js';
 
 test('渠道族继承：插件条目回落主渠道的定性条目（同一对象）', () => {
     assert.equal(lookupChannelMeta('raccoon-plugin'), lookupChannelMeta('raccoon'));
@@ -106,4 +107,14 @@ test('备注名：插件包里没声明 label 时回落 startup / id 再补后�
         scripts: { packages: [{ providers: [{ id: 'foo-plugin' }] }] }
     });
     assert.equal(map.get('foo-plugin'), 'Foo 插件 · Magpie');
+});
+
+test('专属失败规则按族命中：只认实际存在的族成员，base 不存在不误挂', () => {
+    // matchProviderRule 的族匹配：<base>-plugin / <base>-cn 与主渠道同吃一条规则
+    const rule = matchProviderRule({ provider: 'codearts', status: 400, code: 'codearts_invalid_input' });
+    assert.ok(rule, '主渠道命中');
+    assert.equal(matchProviderRule({ provider: 'codearts-plugin', status: 400, code: 'codearts_invalid_input' })?.id, rule.id);
+    assert.equal(matchProviderRule({ provider: 'trae-cn', status: 502, code: 'trae_transport' })?.id, 'trae-transport-502');
+    // 没这条规则的渠道不吃（不按后缀硬猜）
+    assert.equal(matchProviderRule({ provider: 'loomy-plugin', status: 502, code: 'trae_transport' }), null);
 });

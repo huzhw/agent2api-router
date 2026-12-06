@@ -3769,6 +3769,17 @@ button.version-chip {
     width: 90px;
 }
 
+/* 覆盖渠道列（渠道专属失败页）：族名 + 成员 id 列表，字号小一档免得撑爆表格 */
+.plan-switch-table col.c-cover {
+    width: 170px;
+}
+
+.plan-switch-table .vendor-cover {
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: #475569;
+}
+
 .plan-switch-table col.c-lock {
     width: 230px;
 }
