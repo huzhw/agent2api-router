@@ -4,6 +4,9 @@
     "type": "module",
     "version": "0.1.0",
     "description": "Agent2API Router 后端：账号/渠道数据对齐（第一层）",
+    "engines": {
+        "node": ">=22"
+    },
     "scripts": {
         "start": "node src/index.js",
         "test": "node --test"
@@ -13,6 +16,6 @@
         "fastify": "^5.2.1",
         "ioredis": "^6.1.0",
         "mysql2": "^3.25.0",
-        "undici": "^7.29.1"
+        "undici": "7.29.1"
     }
 }

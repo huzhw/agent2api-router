@@ -1545,7 +1545,8 @@ function gatewayLimitedReason(reason) {
  * 定时任务最近失败（MySQL router_task_fail 表，新的在前）。
  */
 app.get('/api/router/task-fails', async (request) => ({
-    fails: await routingStore.recentTaskFails(Number(request.query?.limit ?? 20))
+    // limit 夹取（1-200）：直通 SQL LIMIT，无上限会被 ?limit=999999999 全表扫
+    fails: await routingStore.recentTaskFails(Math.min(Math.max(1, Number(request.query?.limit) || 20), 200))
 }));
 
 /**
@@ -1795,7 +1796,19 @@ app.post('/api/router/iterlog/sync', async () => iterLog.sync());
 /**
  * 删除一条迭代记录（误录整理用）。
  */
-app.delete('/api/router/iterlog/:id', async request => iterLog.remove(request.params.id));
+app.delete('/api/router/iterlog/:id', async (request, reply) => {
+    // id 校验：非正整数直接 400，不让 NaN 进 SQL（mysql2 会抛绑定错误透出 500）
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        reply.code(400).send({ error: 'id 必须是正整数' });
+        return;
+    }
+    try {
+        return await iterLog.remove(id);
+    } catch (error) {
+        reply.code(500).send({ error: String(error?.message || error) });
+    }
+});
 
 /**
  * 上游更新检测（只读）：其他 clone 部署的实例据此知道该拉代码了。

@@ -45,3 +45,26 @@ test('鉴权开启：管理写接口要 token，GET 读接口放行', () => {
     assert.equal(check('GET', '/healthz', {}), true);
     assert.equal(check('GET', '/index.html', {}), true);
 });
+
+test('鉴权绕过修复：百分号编码的受保护路径不再漏判（Fastify 会解码后匹配路由）', () => {
+    const check = createAuthChecker(enabled);
+    // 攻击形态：/api/rou%74er/config 解码后 = /api/router/config，原前缀嗅探放行、路由命中 → 绕过
+    assert.equal(check('PUT', '/api/rou%74er/config', {}), false, '编码后的管理写接口仍要 token');
+    assert.equal(check('POST', '/api/router/groups/%61pply', {}), false);
+    assert.equal(check('GET', '/v%31/models', {}), false, '编码后的 /v1 仍要 token');
+    // 解码失败 / 控制字符：宁可多拦
+    assert.equal(check('PUT', '/api/router/%zz', {}), false);
+    assert.equal(check('PUT', '/api/router/%00x', {}), false);
+    // 正常带 token 照常放行
+    assert.equal(check('PUT', '/api/rou%74er/config', { authorization: 'Bearer secret-token' }), true);
+    // 静态页与读接口不受影响
+    assert.equal(check('GET', '/index.html', {}), true);
+    assert.equal(check('GET', '/api/router/state', {}), true);
+});
+
+test('token 比较：错 token / 空 token / 非 Bearer 一律拒绝', () => {
+    const check = createAuthChecker(enabled);
+    assert.equal(check('POST', '/api/router/config', { authorization: 'Bearer wrong' }), false);
+    assert.equal(check('POST', '/api/router/config', { authorization: '' }), false);
+    assert.equal(check('POST', '/api/router/config', { authorization: 'secret-token' }), false);
+});

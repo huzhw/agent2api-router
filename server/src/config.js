@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { timingSafeEqual } from 'node:crypto';
 import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 /**
@@ -387,13 +388,16 @@ export function loadConfig() {
         try {
             userConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
         } catch (error) {
-            const backup = `${CONFIG_FILE}.broken-${Date.now()}`;
+            // 备份落 data/ 目录（整体 gitignore）：原位置备份的话 .gitignore 只写了
+            // server/config.json，broken-* 带着明文密码随时可能被 git add 进仓库（审查 P1-2）
+            const backupDir = path.join(path.dirname(CONFIG_FILE), 'data');
             try {
-                fs.renameSync(CONFIG_FILE, backup);
+                fs.mkdirSync(backupDir, { recursive: true });
+                fs.renameSync(CONFIG_FILE, path.join(backupDir, `config.json.broken-${Date.now()}`));
             } catch {
                 // 改名失败就只告警，不挡启动
             }
-            logLine('config', `config.json 解析失败（${error.message}），已回退默认值${fs.existsSync(backup) ? `，原文件改名为 ${backup}` : ''}`);
+            logLine('config', `config.json 解析失败（${error.message}），已回退默认值（原文件已移入 server/data/，含敏感信息不进 git）`);
             userConfig = {};
         }
         if (userConfig === null || typeof userConfig !== 'object' || Array.isArray(userConfig)) {
@@ -441,12 +445,30 @@ export function createAuthChecker(config) {
         if (!enabled) {
             return true;
         }
-        const openApi = String(url ?? '').startsWith('/v1/');
-        const manageWrite = String(url ?? '').startsWith('/api/router/') && method !== 'GET' && method !== 'HEAD';
+        // 前缀判定前先解码 + 剥 query：Fastify（find-my-way）对静态段做百分号解码后才匹配路由，
+        // 用原始 URL 嗅探的话 /api/rou%74er/config 会放行却命中受保护路由（2026-12-07 审查实测绕过）。
+        // 解码失败 / 含控制字符直接按受保护处理（宁可多拦，不放行未知形态）。
+        let pathname = String(url ?? '').split('?')[0];
+        try {
+            pathname = decodeURIComponent(pathname);
+            // eslint-disable-next-line no-control-regex
+            if (/[\u0000-\u001f]/.test(pathname)) {
+                return false;
+            }
+        } catch {
+            return false;
+        }
+        const openApi = pathname.startsWith('/v1/');
+        const manageWrite = pathname.startsWith('/api/router/') && method !== 'GET' && method !== 'HEAD';
         if (!openApi && !manageWrite) {
             return true;
         }
-        return headers?.['authorization'] === expected;
+        // token 用常数时间比较（先比长度防长度探针；HTTP 计时攻击收益低，防御成本也低）
+        const provided = String(headers?.['authorization'] ?? '');
+        if (provided.length !== expected.length) {
+            return false;
+        }
+        return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
     };
 }
 
