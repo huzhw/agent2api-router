@@ -39,3 +39,10 @@ test('带图识别：类型大小写不敏感', () => {
     const body = { messages: [{ role: 'user', content: [{ type: 'IMAGE_URL', image_url: 'x' }] }] };
     assert.equal(requestNeedsImages(body), true);
 });
+
+test('图片检测：content 里嵌套一层数组也能认出来', () => {
+    // 原实现只看一层，content: [[{type:'image_url'}]] 会漏判 → 带图请求被路由到无视觉渠道
+    assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [[{ type: 'image_url', image_url: { url: 'x' } }]] }] }), true);
+    assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] }), true);
+    assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [[{ type: 'text', text: 'hi' }]] }] }), false);
+});

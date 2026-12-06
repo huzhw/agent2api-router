@@ -112,6 +112,30 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     let lastSync = { at: 0, ok: null, error: null, message: '', trigger: '' };
     /** 同步进行中：定时轮与重试轮不叠着跑（同一张表写两遍没意义） */
     let syncing = false;
+    /**
+     * 折叠互斥锁：tryBeginFold 拿到才能折，endFold 释放。
+     * 归档模块（requestArchive.foldArchiveRows）在自己的折叠流程里共用这把锁，
+     * 避免月折叠与明细折叠并发互相删源行（审查 P1-3）。
+     */
+    function tryBeginFold() {
+        if (folding) {
+            return false;
+        }
+        folding = true;
+        return true;
+    }
+
+    function endFold() {
+        folding = false;
+    }
+
+    /**
+     * 折叠互斥（2026-12-07，审查 P1-3）：月折叠（每小时同步里跑）与明细折叠
+     * （归档每天 04:10 跑）会并发 —— 两者都「读日行 → 写月行 → 删源行」，
+     * 交错时 A 读完的 dayRows 不含 B 刚插的行，B 的 DELETE 又会删掉 A 要收的行，数据蒸发。
+     * 这把锁由账本持有，归档模块调用 foldMonthly 时共用（见 requestArchive.foldArchiveRows）。
+     */
+    let folding = false;
     /** 待排的重试定时器 / 连续失败次数（成功即清零） */
     let retryTimer = null;
     let retryStreak = 0;
@@ -167,7 +191,17 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
      *   · 全量口径（rawRequests / rawTokens）：只用来判「网关清库没有」——
      *     网关清库后那天的行会比账本小，这时不动那行（账本永不缩小），否则才按生产口径改写。
      */
-    function readGatewayDailyRows() {
+    function readGatewayDailyRows(sinceMs = null) {
+        // 时间下限（2026-12-07，审查 P1-7）：原来无 WHERE 扫整张 requests 表，而
+        // node:sqlite 的 DatabaseSync 是同步 API —— 每小时一次全表聚合会独占事件循环，
+        // 把正在跑的 SSE 直通卡住。现在只扫「上月 1 号起」：上月之前的日行已折进月行
+        // （历史重写靠账本 oldMap 兜底，不再回读网关）。
+        const since = Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0
+            ? Number(sinceMs)
+            : (() => {
+                const now = new Date();
+                return new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+            })();
         return gateway.withDb((db) => db.prepare(`SELECT date(ts/1000,'unixepoch','localtime') d,
       provider, COALESCE(upstream_model, '') AS upstream_model,
       COUNT(*) rawRequests, SUM(total_tokens) rawTokens,
@@ -183,7 +217,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
       ${GEN_MS_SQL} genMsSum, ${GEN_COMP_SQL} genCompletion,
       MIN(ts) firstTs, MAX(ts) lastTs
     FROM requests
-    GROUP BY d, provider, upstream_model ORDER BY d`).all());
+    WHERE ts >= ?
+    GROUP BY d, provider, upstream_model ORDER BY d`).all(since));
     }
 
     /** 一行聚合 → 入库参数（null → 0，时刻换算成本地时间串） */
@@ -397,6 +432,19 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
      *   页面「用了 N 天」的读法见 ledgerBrief（按月取 MAX(distinct) 而不是 SUM）。
      */
     async function foldMonthly() {
+        // 折叠互斥：归档那边也在折（每天 04:10），两处并发会互相删对方的源行
+        if (!tryBeginFold()) {
+            return ';月折叠跳过（另一处折叠在跑）';
+        }
+        try {
+            return await foldMonthlyLocked();
+        } finally {
+            endFold();
+        }
+    }
+
+    /** 折叠本体（已持锁）：归档模块在自己的折叠流程里直接调这个，不再抢锁 */
+    async function foldMonthlyLocked() {
         const now = new Date();
         const lastMonthStart = fmtDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
         const conn = await pool.getConnection();
@@ -975,5 +1023,5 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         return folded;
     }
 
-    return { ensureLedgerTable, syncNow, foldMonthly, ledgerBrief, readMonthlyMerged, start, stop, status };
+    return { ensureLedgerTable, syncNow, foldMonthly, foldMonthlyLocked, tryBeginFold, endFold, ledgerBrief, readMonthlyMerged, start, stop, status };
 }

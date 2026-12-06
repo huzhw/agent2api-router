@@ -93,11 +93,12 @@ export async function fetchState() {
  * @param {boolean} force 是否跳过后端缓存（手动刷新时用）
  */
 export async function fetchOverviewBrief(force = false) {
-    let url = '/api/router/overview-brief';
+    // 跳缓存走 POST（2026-12-07）：GET 的 force=1 可被跨站 <img> 触发，
+    // 会真打网关库 / 网关 API；写请求受 CSRF 同源校验
     if (force) {
-        url += '?force=1';
+        return requestJson('/api/router/overview-brief/refresh', { method: 'POST' });
     }
-    return requestJson(url);
+    return requestJson('/api/router/overview-brief');
 }
 
 /**
@@ -106,11 +107,12 @@ export async function fetchOverviewBrief(force = false) {
  * @param {boolean} force 是否跳过后端缓存（手动刷新时用）
  */
 export async function fetchCheckinCenter(force = false) {
-    let url = '/api/router/checkin-center';
+    // 跳缓存走 POST（2026-12-07）：GET 的 force=1 可被跨站 <img> 触发，
+    // 会真打网关库 / 网关 API；写请求受 CSRF 同源校验
     if (force) {
-        url += '?force=1';
+        return requestJson('/api/router/checkin-center/refresh', { method: 'POST' });
     }
-    return requestJson(url);
+    return requestJson('/api/router/checkin-center');
 }
 
 /**
@@ -376,11 +378,12 @@ export async function saveMakeupConfig(checkinMakeup, revision) {
  * @param {boolean} force 是否跳过后端缓存
  */
 export async function fetchGatewayCheckinSwitch(force = false) {
-    let url = '/api/router/makeup/gateway';
+    // 跳缓存走 POST（2026-12-07）：GET 的 force=1 可被跨站 <img> 触发，
+    // 会真打网关库 / 网关 API；写请求受 CSRF 同源校验
     if (force) {
-        url += '?force=1';
+        return requestJson('/api/router/makeup/gateway/refresh', { method: 'POST' });
     }
-    return requestJson(url);
+    return requestJson('/api/router/makeup/gateway');
 }
 
 /**

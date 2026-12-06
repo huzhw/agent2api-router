@@ -41,6 +41,11 @@ function contentHasImagePart(content) {
         if (IMAGE_PART_TYPES.has(type)) {
             return true;
         }
+        // 嵌套一层：content: [[{ type: 'image_url', … }]] 这类写法原会漏判，
+        // 带图请求被路由到无视觉渠道 → 上游 400 原样透传（2026-12-07 审查 P3-4）
+        if (Array.isArray(part) && contentHasImagePart(part)) {
+            return true;
+        }
     }
     return false;
 }

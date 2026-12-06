@@ -46,6 +46,19 @@ export function isMissingGroupResponse(status, bodyText, externalModel) {
 }
 
 /**
+ * 错误文案脱敏（2026-12-07 审查 P3-5）：上游错误体里可能夹带账号名 / 手机号，
+ * 请求流水会原样落盘到 server/data/requests-*.jsonl。把 11 位手机号就地遮掉
+ * （175****2125），其余原文保留（排查要用错误码与文案）。
+ */
+function maskPhoneInText(value) {
+    const text = String(value ?? '');
+    if (!text || text.includes('****')) {
+        return text;
+    }
+    return text.replace(/(?<!d)1d{10}(?!d)/g, phone => phone.slice(0, 3) + '****' + phone.slice(7));
+}
+
+/**
  * 选路空转上限：连续这么多次「选到了但占不到位 / 换不了号」就回 429。
  * 每次空转都 await 让出事件循环，这里再兜一层，保证不可能出现打死进程的死循环。
  */
@@ -215,13 +228,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (strike.escalated) {
                 const blockSec = Number(routing.rateLimitEscalateBlockSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
                 const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
-                const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流`;
+                // 锁的是「当前这个号」，但计数是渠道级的（第 1 次可能是别的号撞的）——
+                // 原因文案写明「代渠道受罚」，运维看得出这是渠道级判断落到号上
+                const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流（代渠道受罚）`;
                 channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
                 // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
                 if (channelSec > 0) {
                     channelState.backoffChannel(picked.provider, channelSec, reason);
                 }
-                logLine('proxy', `429 升级锁号：${picked.provider} 该渠道窗口内第 ${strike.strikes} 次限流，锁 ${Math.round(blockSec / 60)} 分钟`
+                logLine('proxy', `429 升级锁号：${picked.provider} 该渠道窗口内第 ${strike.strikes} 次限流，锁当前号（代渠道受罚）${Math.round(blockSec / 60)} 分钟`
                     + (channelSec > 0 ? `，渠道退避 ${Math.round(channelSec / 60)} 分钟` : '，渠道不退避'));
             }
         }
@@ -329,6 +344,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     message: `排队已满，暂时接不了 ${poolModel}`,
                     type: 'router_queue_full',
                     code: 'queue_full'
+                }
+            };
+        }
+        // 服务关闭时回 503：说「排队超时」是误导（根本没排上队列）
+        if (error?.code === 'QUEUE_CLOSED') {
+            return {
+                error: {
+                    message: '服务正在停止，暂时接不了请求',
+                    type: 'router_stopping',
+                    code: 'service_stopping'
                 }
             };
         }
@@ -511,7 +536,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                    // 服务关闭（QUEUE_CLOSED）回 503，其余排队失败回 429
+                    const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
+                    return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
             }
             const picked = scheduler.select({
@@ -531,7 +558,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                    // 服务关闭（QUEUE_CLOSED）回 503，其余排队失败回 429
+                    const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
+                    return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
                 continue;
             }
@@ -885,7 +914,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
             const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider, needsImages, contextTokens: picked.contextTokens ?? 0 });
             applyFailureDecision(picked, decision);
-            record({ status, error: text.slice(0, 160), failKind: decision.kind });
+            record({ status, error: maskPhoneInText(text.slice(0, 160)), failKind: decision.kind });
             return {
                 handled: false,
                 error: `上游 ${status}：${text.slice(0, 160)}`,

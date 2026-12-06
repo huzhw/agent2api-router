@@ -198,8 +198,12 @@ export function fmtInt(value) {
  * 规格档位 / 模型档位 / 路由规则三个配置页用，档位数字要看准。
  */
 export function fmtTokens(value) {
+    // 空值（没读到）→「—」，0 仍是 0（与 fmtTokenUsage 同口径，别把「没读到」画成 0）
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
     const num = Number(value);
-    if (!num) {
+    if (!Number.isFinite(num)) {
         return '—';
     }
     if (num >= 1000000) {
@@ -216,16 +220,23 @@ export function fmtTokens(value) {
  * 只有模型清单页用：目录是浏览用清单，整数更好扫读，不要求精确。
  */
 export function fmtTokensCoarse(value) {
-    if (!value) {
+    if (value === null || value === undefined || value === '') {
         return '—';
     }
-    if (value >= 1000000) {
-        return `${Math.round(value / 1000000)}M`;
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+        return '—';
     }
-    if (value >= 1000) {
-        return `${Math.round(value / 1000)}K`;
+    if (num === 0) {
+        return '0';
     }
-    return String(value);
+    if (num >= 1000000) {
+        return `${Math.round(num / 1000000)}M`;
+    }
+    if (num >= 1000) {
+        return `${Math.round(num / 1000)}K`;
+    }
+    return String(num);
 }
 
 /**
@@ -281,6 +292,10 @@ export function accountShort(accountId) {
  * 大数金额 → 亿 / 万（余额展示用），小数最多两位、去尾随 0。
  */
 export function fmtAmount(value) {
+    // null / undefined / 空串 = 没读到 → 「—」（Number(null)===0 会把它画成 0，违反红线）
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
     const number = Number(value);
     if (!Number.isFinite(number)) {
         return '—';

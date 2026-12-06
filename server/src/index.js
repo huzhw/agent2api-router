@@ -568,7 +568,11 @@ async function readOverviewBrief(force = false) {
     return data;
 }
 
-app.get('/api/router/overview-brief', async request => readOverviewBrief(request.query?.force === '1'));
+// GET 不再吃 force=1：GET 可被跨站 <img> 触发（CSRF 钩子对 GET 放行），
+// 带 force 会每次现查网关库三处 —— 恶意页面挂个 img 就能无限打网关库。手动刷新走 POST。
+app.get('/api/router/overview-brief', async () => readOverviewBrief(false));
+// 手动刷新（POST）：跨站无法触发（写请求受 CSRF 同源校验）
+app.post('/api/router/overview-brief/refresh', async () => readOverviewBrief(true));
 
 // ── 消耗账本 / 明细归档（2026-12-04 从日报管家面板搬入，读数都出自自己的两张表） ──
 
@@ -615,10 +619,6 @@ app.get('/api/router/ledger/monthly', async () => ledger.readMonthlyMerged());
  * fresh=1（「最近调用」卡头「刷新」）：先现搬一轮归档增量再回读，不等下一个归档周期。
  */
 app.get('/api/router/ledger/requests', async (request) => {
-    if (request.query?.fresh === '1') {
-        await requestArchive.syncArchiveRows({ trigger: 'manual' })
-            .catch(() => { /* 搬失败照旧读现有归档，错误由页面读数体现 */ });
-    }
     return requestArchive.readRequests({
         page: request.query?.page,
         pageSize: request.query?.pageSize,
@@ -628,6 +628,15 @@ app.get('/api/router/ledger/requests', async (request) => {
         q: request.query?.q,
         fold: request.query?.fold === '1'
     });
+});
+/**
+ * 手动刷新：先现搬一轮归档增量再回读（真写库）。
+ * 走 POST 而非 GET：GET 可被跨站 <img> 触发，写请求受 CSRF 同源校验（审查 P2-1）。
+ */
+app.post('/api/router/ledger/requests/refresh', async () => {
+    await requestArchive.syncArchiveRows({ trigger: 'manual' })
+        .catch(() => { /* 搬失败照旧读现有归档，错误由页面读数体现 */ });
+    return requestArchive.readRequests({});
 });
 
 /**
@@ -1569,7 +1578,9 @@ app.get('/api/router/makeup/status', async () => ({
  * **只读展示** —— Router 不代改网关签到条目，发现开着由人去网关签到中心关。
  * 30 秒缓存；?force=1 跳缓存（手动刷新用）。网关不通时回上次读数并带 error。
  */
-app.get('/api/router/makeup/gateway', async (request) => gatewayCheckinSwitch.status(request.query?.force === '1'));
+// GET 不再吃 force=1（跳缓存会真打网关 API，GET 可被跨站 <img> 触发）；手动刷新走 POST。
+app.get('/api/router/makeup/gateway', async () => gatewayCheckinSwitch.status(false));
+app.post('/api/router/makeup/gateway/refresh', async () => gatewayCheckinSwitch.status(true));
 
 /**
  * 签到中心每渠道进度（总览渠道卡右下角「已签 x / y」）：
@@ -1621,7 +1632,9 @@ async function readCheckinCenter(force) {
     }
 }
 
-app.get('/api/router/checkin-center', async (request) => readCheckinCenter(request.query?.force === '1'));
+// GET 不再吃 force=1（跳缓存会真打网关 API，GET 可被跨站 <img> 触发）；手动刷新走 POST。
+app.get('/api/router/checkin-center', async () => readCheckinCenter(false));
+app.post('/api/router/checkin-center/refresh', async () => readCheckinCenter(true));
 
 /**
  * AIHOT 模型榜单快照（只读参考）：每天 12:00 同步，页面显示更新时间。

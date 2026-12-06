@@ -45,8 +45,24 @@ const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
 let timer = null;
+/**
+ * 轮询去重 + 响应序号（2026-12-07 审查 P2-18）：
+ * - 30 秒轮询 + 手动「同步」+ visibilitychange 补拉会叠起来，后端可能被堆多个
+ *   /api/router/overview-brief（每个都要现查网关库三处），形成正反馈；
+ * - 没有序号时，慢的旧响应会覆盖新的（比如手动同步先回、轮询后回）。
+ * 用 pullInFlight 挡住并发、requestSeq 保证只接受最新一轮的结果。
+ */
+let pullInFlight = false;
+let requestSeq = 0;
 
 async function load(force = false) {
+    // 已在拉 → 直接跳过（手动同步也跳过：让它等这一轮跑完，用户再点一次即可）
+    if (pullInFlight) {
+        return;
+    }
+    pullInFlight = true;
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     try {
         if (force) {
@@ -67,6 +83,10 @@ async function load(force = false) {
             fetchMakeupStatus(),
             fetchStatus()
         ]);
+        // 序号不对 = 已经有更新的一轮在跑（或本轮已被更新的一轮取代）→ 丢弃本轮结果
+        if (seq !== requestSeq) {
+            return;
+        }
         if (stateResult.status === 'fulfilled') {
             const data = stateResult.value;
             state.value = data;
@@ -97,6 +117,7 @@ async function load(force = false) {
         live.value = liveResult.status === 'fulfilled' ? liveResult.value : null;
     } finally {
         loading.value = false;
+        pullInFlight = false;
     }
 }
 

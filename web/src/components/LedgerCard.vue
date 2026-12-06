@@ -44,14 +44,20 @@ const todayCostUsd = computed(() => {
     return Number.isFinite(value) ? value : 0;
 });
 
-/** 钱：两位小数；没读到写「—」 */
+/** 钱：两位小数；没读到写「—」（null / undefined / 空串 → 「—」，0 仍是 0.00） */
 function fmtCny(value) {
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
     const number = Number(value);
     return Number.isFinite(number) ? number.toFixed(2) : '—';
 }
 
-/** 美元：两位小数 */
+/** 美元：两位小数；没读到写「—」 */
 function fmtMoney(value) {
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
     const number = Number(value);
     return Number.isFinite(number) ? number.toFixed(2) : '—';
 }

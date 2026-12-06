@@ -337,6 +337,22 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
      */
     async function foldArchiveRows() {
         await ensureArchiveTable();
+        // 折叠互斥（与账本月折叠共用一把锁，2026-12-07 审查 P1-3）：两处都「读日行 →
+        // 写月行 → 删源行」，并发时互相删对方的源行导致数据蒸发。拿不到锁就跳过本轮。
+        if (typeof ledger?.tryBeginFold === 'function' && !ledger.tryBeginFold()) {
+            return { ok: true, message: '账本正在折叠，本轮明细折叠跳过（避免两处折叠互相删源行）' };
+        }
+        try {
+            return await foldArchiveRowsLocked();
+        } finally {
+            if (typeof ledger?.endFold === 'function') {
+                ledger.endFold();
+            }
+        }
+    }
+
+    /** 折叠本体（已持锁） */
+    async function foldArchiveRowsLocked() {
         const keep = keepDays;
         // 保留最近 N 个自然日（含今天）：N=3 → 今天/昨天/前天，更早的折完删
         const now = new Date();
@@ -384,8 +400,13 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             deleted += del.affectedRows || 0;
         }
         // 折完顺带跑一次月折叠：两个月前的日行压成月行（与账本同一个口径，日 / 月两层不重叠）
+        // 已持锁 → 直接调账本的已持锁版本（再抢锁会自己挡自己）
         try {
-            await ledger.foldMonthly();
+            if (typeof ledger?.foldMonthlyLocked === 'function') {
+                await ledger.foldMonthlyLocked();
+            } else {
+                await ledger.foldMonthly();
+            }
         } catch {
             // 月折叠失败不挡本轮明细清理；下一轮账本同步会再折
         }
