@@ -101,10 +101,14 @@ const registry = createRegistry(config, {
          */
         refreshChannelFamilies: () => {
             const ids = new Set(registry.state.accounts.map(account => account.provider));
+            const labels = new Map();
             for (const channel of registry.state.channels ?? []) {
                 ids.add(channel.id);
+                labels.set(channel.id, channel.label ?? '');
             }
-            const families = channelFamiliesOf([...ids]);
+            // 显示名桥接：插件条目 id 与主渠道命名可以完全不同构（doubao-work vs
+            // doubaowork），靠网关 label 去掉「· Magpie」后缀比对归族
+            const families = channelFamiliesOf([...ids], { labels });
             channelState.setFamilyMap(families);
         }
     }

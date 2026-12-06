@@ -166,10 +166,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     let familyMap = new Map();
     function refreshFamilies() {
         const ids = new Set(baseAccounts.map(account => account.provider));
+        const labels = new Map();
         for (const channel of state.channels ?? []) {
             ids.add(channel.id);
+            labels.set(channel.id, channel.label ?? '');
         }
-        familyMap = channelFamiliesOf([...ids]);
+        // 显示名桥接：插件 id 与主渠道命名不同构（doubao-work vs doubaowork）也归族
+        familyMap = channelFamiliesOf([...ids], { labels });
     }
     /** 渠道 id → 族键（读侧统一入口） */
     function fam(provider) {

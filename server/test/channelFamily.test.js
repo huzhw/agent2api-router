@@ -58,3 +58,33 @@ test('familyKeyOf：族表缺失 / 空表时原样返回（判族未初始化不
     assert.equal(familyKeyOf('raccoon-plugin', new Map()), 'raccoon-plugin');
     assert.equal(familyKeyOf('raccoon-plugin', null), 'raccoon-plugin');
 });
+
+test('显示名桥接：插件 id 与主渠道 id 命名完全不同构也归族（doubao-work vs doubaowork）', () => {
+    // 实况：doubao-work 是插件包条目（label 豆包工作 · Magpie），doubaowork 是内置主渠道
+    //（label 豆包工作）——id 无后缀关系，靠 label 去 Magpie 后缀后相同归族
+    const labels = new Map([
+        ['doubaowork', '豆包工作'],
+        ['doubao-work', '豆包工作 · Magpie'],
+        ['raccoon', '小浣熊'],
+        ['raccoon-plugin', '商汤小浣熊 · Magpie']
+    ]);
+    const families = channelFamiliesOf(['doubaowork', 'doubao-work', 'raccoon', 'raccoon-plugin'], { labels });
+    assert.equal(dump(families), [
+        'doubaowork=doubao-work+doubaowork',
+        'raccoon=raccoon+raccoon-plugin'
+    ].join(' | '));
+    assert.equal(familyKeyOf('doubao-work', families), 'doubaowork');
+    assert.equal(familyKeyOf('doubaowork', families), 'doubaowork');
+});
+
+test('显示名桥接：label 不同名的不误并（商汤日日新 vs 小浣熊）', () => {
+    const labels = new Map([
+        ['custom-0495a81e3d68', '商汤日日新'],
+        ['raccoon', '小浣熊'],
+        ['raccoon-plugin', '商汤小浣熊 · Magpie']
+    ]);
+    const families = channelFamiliesOf(['custom-0495a81e3d68', 'raccoon', 'raccoon-plugin'], { labels });
+    // raccoon 与 raccoon-plugin 靠后缀规则归族；商汤日日新 label 不同，独立
+    assert.equal(familyKeyOf('custom-0495a81e3d68', families), 'custom-0495a81e3d68');
+    assert.equal(familyKeyOf('raccoon-plugin', families), 'raccoon');
+});
