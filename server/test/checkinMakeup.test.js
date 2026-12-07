@@ -318,6 +318,20 @@ test('配置校验：boot 块缺省 / 非法值回落默认（主轮只有开关
     assert.deepEqual(good.boot, { enabled: true, startTime: '07:30' });
 });
 
+test('配置校验：不参与签到的渠道名单（缺项补默认、显式空数组保留、非法项丢弃）', () => {
+    // 老库没有这一项：补默认（ZCode 不参与签到）
+    const defaults = normalizeCheckinMakeup(null);
+    assert.deepEqual(defaults.skipProviders, ['zcode-plugin']);
+
+    // 用户把名单清空：保留空数组，不回填默认
+    const cleared = normalizeCheckinMakeup({ skipProviders: [] });
+    assert.deepEqual(cleared.skipProviders, []);
+
+    // 非法项（非字符串 / 空串）丢弃，重复项去重
+    const custom = normalizeCheckinMakeup({ skipProviders: [' zcode ', 'trae', '', 'trae', 42] });
+    assert.deepEqual(custom.skipProviders, ['zcode', 'trae']);
+});
+
 test('排计划：账号 notBefore 生效 —— 渠道窗口没到不提前签', () => {
     const day = '2026-12-01';
     const start = beijingTimeMs(day, '08:00');

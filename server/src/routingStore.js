@@ -191,6 +191,12 @@ export function normalizeCheckinMakeup(input) {
         : {};
     const bootStartText = String(bootSource.startTime ?? '').trim();
 
+    // 不参与签到的渠道名单：缺这一项的旧库用默认值补上；
+    // 显式给了数组就按给的来（空数组 = 全部渠道都参与签到，不回填默认）。
+    const skipProviders = Array.isArray(source.skipProviders)
+        ? normalizeProviderList(source.skipProviders)
+        : [...MAKEUP_DEFAULTS.skipProviders];
+
     return {
         enabled,
         gapSecMin: gap.min,
@@ -199,6 +205,7 @@ export function normalizeCheckinMakeup(input) {
         sameChannelGapMaxSec: sameChannel.max,
         maxAttempts,
         retryGapMin,
+        skipProviders,
         boot: {
             enabled: typeof bootSource.enabled === 'boolean' ? bootSource.enabled : MAKEUP_DEFAULTS.boot.enabled,
             startTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(bootStartText) ? bootStartText : MAKEUP_DEFAULTS.boot.startTime

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
+import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScope.js';
 
 /**
  * 每日签到（Router 全包）：主轮 + 复检轮 + 晚场轮（只补 Trae）。
@@ -13,6 +14,9 @@ import { DATA_DIR } from './config.js';
  *
  * - 名单：GET /api/checkin-center 里 checkedInToday=false 的账号（网关已按
  *   「支持签到」过滤，与签到中心页面同一口径，不自己猜谁支持签到）；
+ * - 排除名单：checkinMakeup.skipProviders 里的渠道不参与签到（按渠道族匹配，
+ *   见 shared/checkinScope.js）—— 有些渠道压根没有每日福利可领（如 ZCode 只有
+ *   赠送套餐，上游固定回 no ZCode gift plan to claim），每天去点只是白挨拒绝；
  * - 顺序：按渠道分组、组内洗牌后轮流穿插，尽量不让两个同渠道的号挨着；
  * - 间隔：跨渠道随机 gapSecMin–gapSecMax 秒；同渠道随机 sameChannelGapMinSec–
  *   sameChannelGapMaxSec 秒（两个同渠道的号之间一定等够这个数）；
@@ -789,9 +793,15 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
     /**
      * 今日状态快照（页面轮询用）。
      * 现读一次网关窗口，把推导出的两轮时刻一起下发 —— 页面不自己算，也不写死。
+     * 顺带清一次被排除渠道的进度：排除名单改完，页面立即生效（不等下一轮）。
      */
     async function status() {
         await refreshMainRound();
+        const pruned = pruneSkippedItems();
+        if (pruned > 0) {
+            persist();
+            logLine('makeup', `签到范围排除名单生效：清掉 ${pruned} 条不参与签到的进度记录`);
+        }
         const current = settings();
         return {
             config: settings(),
@@ -858,6 +868,15 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
     }
 
     /**
+     * 当前排除名单（不参与签到的渠道）：现读配置，页面保存后立即生效。
+     * 名单项是渠道 id，按渠道族归一（同 AGENTS 1.6 口径）。
+     */
+    function skipFamilies() {
+        const list = settings().skipProviders ?? [];
+        return resolveSkipFamilies(Array.isArray(list) ? list : [], familyKeyOf);
+    }
+
+    /**
      * 从签到中心取今天还没签的账号，同时带回网关当前认定的账号总数与已签集合。
      *
      * `signedIds` 是网关说「今天已经签上」的账号 id：既用来决定签谁（下面的 accounts），
@@ -868,6 +887,8 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         const center = await client.checkinCenter();
         const accounts = [];
         const signedIds = new Set();
+        const skippedProviders = new Set();
+        const skipKeys = skipFamilies();
         const clock = beijingClock();
         let total = 0;
         for (const group of center.providers ?? []) {
@@ -876,7 +897,13 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                 continue;
             }
             const rows = Array.isArray(group.accounts) ? group.accounts : [];
+            // total 保留网关口径的全量账号数（含被排除的渠道）：
+            // 「网关还没加载完」判的是网关有没有给出账号，与 Router 自己签谁无关
             total += rows.length;
+            if (isProviderSkipped(provider, skipKeys, familyKeyOf)) {
+                skippedProviders.add(provider);
+                continue;
+            }
             const providerMinutes = providerStartTimes.get(provider);
             const providerStart = providerMinutes === undefined ? null : beijingTimeMs(clock.date, formatMinutes(providerMinutes));
             for (const account of rows) {
@@ -901,7 +928,7 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                 });
             }
         }
-        return { accounts, total, signedIds };
+        return { accounts, total, signedIds, skippedProviders };
     }
 
     /**
@@ -922,6 +949,34 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         }
         persist();
         return fixed.length;
+    }
+
+    /**
+     * 清掉被排除渠道的历史进度：这些渠道不再参与签到，留在进度里只会让
+     * 「待补」永远挂着（排除后没有人会再去碰它们）。只动本服务的进度记录，
+     * 不影响网关侧的签到台账。配置变更与每轮开跑时都会调一次。
+     *
+     * @returns {number} 清掉的记录条数
+     */
+    function pruneSkippedItems() {
+        const skipKeys = skipFamilies();
+        if (skipKeys.size === 0 || !Array.isArray(state.items) || state.items.length === 0) {
+            return 0;
+        }
+        const kept = state.items.filter(item => !item?.provider
+            || !isProviderSkipped(item.provider, skipKeys, familyKeyOf));
+        const removed = state.items.length - kept.length;
+        if (removed === 0) {
+            return 0;
+        }
+        state.items = kept;
+        // 各轮的记账清单同步去掉这些 id，轮次统计口径保持一致
+        for (const book of Object.values(state.rounds ?? {})) {
+            if (Array.isArray(book?.itemIds)) {
+                book.itemIds = book.itemIds.filter(id => kept.some(item => item.id === id));
+            }
+        }
+        return removed;
     }
 
     /** 同渠道下一号的最早时刻：与该渠道最近一个未完成号的时刻至少隔开同渠道最小间隔。 */
@@ -1016,6 +1071,13 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         // 先用网关真值对账：上一轮（可能被重启打断）排下但网关已签上的号，
         // 这里一次性收成「已签」，页面待补数才与网关一致。
         reconcileWithGateway(signedIds);
+        // 排除名单生效：被排除渠道的旧进度从今天的清单里清掉——
+        // 它们不再排期，留在进度里只会让「待补」永远挂着（今天已排过的一样清）。
+        const prunedSkipped = pruneSkippedItems();
+        if (prunedSkipped > 0) {
+            persist();
+            logLine('makeup', `签到范围排除名单生效：清掉 ${prunedSkipped} 条不参与签到的进度记录`);
+        }
 
         // 本轮自己的号：主轮和复检轮各管各的，不互相吞并
         const roundIds = new Set(Array.isArray(state.rounds[trigger].itemIds) ? state.rounds[trigger].itemIds : []);

@@ -9,6 +9,7 @@ import {
     fetchGatewayCheckinSwitch
 } from '../api.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
+import { providerBaseKey } from '../../../shared/checkinScope.js';
 
 /**
  * 每日签到页：一屏装完，不出滚动条。
@@ -61,7 +62,9 @@ function emptyForm() {
         boot: {
             enabled: true,
             startTime: '08:00'
-        }
+        },
+        /** 不参与签到的渠道（渠道 id，按族匹配）；缺省按后端默认 */
+        skipProviders: []
     };
 }
 
@@ -87,7 +90,8 @@ function applyConfig(config) {
     form.value = {
         ...base,
         ...(config ?? {}),
-        boot: { ...base.boot, ...(config?.boot ?? {}) }
+        boot: { ...base.boot, ...(config?.boot ?? {}) },
+        skipProviders: Array.isArray(config?.skipProviders) ? [...config.skipProviders] : []
     };
     sameChannelGapMin.value = secToMin(form.value.sameChannelGapMinSec);
     sameChannelGapMax.value = secToMin(form.value.sameChannelGapMaxSec);
@@ -233,39 +237,100 @@ const makeupStartHint = computed(() => {
 const evening = computed(() => status.value?.evening ?? null);
 
 /**
- * 渠道清单：网关签到中心每渠道的「已签 / 应签」。
+ * 签到范围（按渠道族）：网关签到中心判定的「支持签到且今天应签」的渠道，
+ * 同族成员合并成一行（AGENTS 1.6：所有页面都用渠道族）。
  *
- * 数据取自网关签到中心（只读），是它自己判定的「支持签到且今天应签」口径 ——
- * 与 Router 的 checkin_records 不同，后者在还没签到的渠道上会是 0，拿它当分母会误报成「全部未签」。
- * 按「未签完的排前面」排：一眼看出还差哪几家。
+ * 排除状态以表单为准（本地算），不读后端标记 —— 用户点完还没保存时，
+ * 页面要立即看到「不参与」，而不是等下一轮 60 秒缓存刷新。
+ * 判定按「族键 / 成员渠道 / 同源基名」三档（后端同一份 shared/checkinScope.js）：
+ * 写 zcode 或 zcode-plugin 都算同一族，写 trae 也会带上 trae-cn。
  */
-const providerRows = computed(() => {
-    const providers = center.value?.data?.providers ?? [];
-    return providers
-        .map(item => ({
-            provider: String(item.provider ?? ''),
-            done: Math.max(0, Number(item.done) || 0),
-            total: Math.max(0, Number(item.total) || 0)
-        }))
-        .filter(item => item.provider && item.total > 0)
-        .sort((left, right) => {
-            // 没签完的排前面（剩余多的更靠前），全签完的按渠道名排
-            const leftRest = left.total - left.done;
-            const rightRest = right.total - right.done;
-            if (leftRest !== rightRest) {
-                return rightRest - leftRest;
-            }
-            return left.provider.localeCompare(right.provider);
-        });
+const familyRows = computed(() => {
+    const rows = center.value?.data?.families ?? [];
+    const skipList = Array.isArray(form.value?.skipProviders) ? form.value.skipProviders : [];
+    return rows
+        .map(item => {
+            const key = String(item.key ?? '');
+            const members = Array.isArray(item.members) ? item.members.map(id => String(id)) : [];
+            const base = providerBaseKey(key);
+            const skipped = skipList.some(entry => {
+                const id = String(entry ?? '').trim();
+                if (!id) {
+                    return false;
+                }
+                if (id === key || members.includes(id)) {
+                    return true;
+                }
+                return providerBaseKey(id) === base;
+            });
+            return {
+                key,
+                label: String(item.label ?? '') || key,
+                members,
+                done: Math.max(0, Number(item.done) || 0),
+                total: Math.max(0, Number(item.total) || 0),
+                skipped
+            };
+        })
+        .filter(row => row.key);
 });
 
-/** 渠道数 / 应签号数 / 已签号数（网关签到中心口径） */
+/** 参与签到的族数 / 应签号数 / 已签号数（被排除的渠道不计入） */
 const providerSummary = computed(() => {
-    const rows = providerRows.value;
+    const rows = familyRows.value.filter(row => !row.skipped);
     const total = rows.reduce((sum, item) => sum + item.total, 0);
     const done = rows.reduce((sum, item) => sum + item.done, 0);
     return { providers: rows.length, total, done, rest: Math.max(0, total - done) };
 });
+
+/** 被排除的族数与号数：汇总行补一句「已排除 N 个渠道」 */
+const skippedSummary = computed(() => {
+    const rows = familyRows.value.filter(row => row.skipped);
+    return {
+        providers: rows.length,
+        accounts: rows.reduce((sum, item) => sum + item.total, 0)
+    };
+});
+
+/** 排除名单改过但还没保存：提示去点上方保存 */
+const scopeDirty = computed(() => {
+    const current = Array.isArray(form.value?.skipProviders) ? form.value.skipProviders.map(String).sort() : [];
+    const saved = Array.isArray(status.value?.config?.skipProviders) ? status.value.config.skipProviders.map(String).sort() : [];
+    return current.join('\u0000') !== saved.join('\u0000');
+});
+
+/** 渠道胶囊悬停：渠道名 / 族成员 / 今天进度 / 点击作用 */
+function chipTitle(row) {
+    const action = row.skipped ? '点一下恢复参与签到' : '点一下设为不参与签到（Router 不再去点它）';
+    const members = row.members.length > 1 ? `族成员：${row.members.join(' / ')}` : row.key;
+    return `${row.label}（${members}）· 今天 ${row.done} / ${row.total} 个号已签\n${action}`;
+}
+
+/**
+ * 切换某个渠道族是否参与签到：关 = 加入排除名单（存族键），
+ * 开 = 从名单里删掉所有会命中该族的条目（含同源基名的写法，如 zcode 与 zcode-plugin）。
+ */
+function toggleFamily(row, participate) {
+    if (!form.value) {
+        return;
+    }
+    const list = Array.isArray(form.value.skipProviders) ? [...form.value.skipProviders] : [];
+    const base = providerBaseKey(row.key);
+    const kept = list.filter(entry => {
+        const id = String(entry ?? '').trim();
+        if (!id) {
+            return false;
+        }
+        if (id === row.key || row.members.includes(id)) {
+            return false;
+        }
+        return providerBaseKey(id) !== base;
+    });
+    if (!participate) {
+        kept.push(row.key);
+    }
+    form.value.skipProviders = kept;
+}
 
 /** 渠道清单读数没拿到时的说明 */
 const centerError = computed(() => {
@@ -450,35 +515,42 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
-        <!-- 渠道清单：签哪些渠道、各差几个 -->
+        <!-- 渠道清单：签哪些渠道、各差几个；点渠道胶囊可切换「是否参与签到」 -->
         <section class="makeup-providers">
             <div class="makeup-providers-head">
                 <div>
                     <div class="makeup-providers-title">签到范围</div>
                     <div class="makeup-providers-sub">
-                        <template v-if="providerRows.length > 0">
-                            {{ providerSummary.providers }} 个渠道 · 应签 {{ providerSummary.total }} 个号 ·
+                        <template v-if="familyRows.length > 0">
+                            {{ providerSummary.providers }} 个渠道参与 · 应签 {{ providerSummary.total }} 个号 ·
                             已签 {{ providerSummary.done }}
                             <template v-if="providerSummary.rest > 0"> · 还差 {{ providerSummary.rest }}</template>
+                            <template v-if="skippedSummary.providers > 0">
+                                · 已排除 {{ skippedSummary.providers }} 个渠道（{{ skippedSummary.accounts }} 个号）
+                            </template>
                         </template>
                         <template v-else-if="centerError">渠道清单没读到：{{ centerError }}</template>
                         <template v-else>正在读渠道清单…</template>
                     </div>
                 </div>
                 <span class="makeup-providers-note">
-                    名单取网关签到中心判定的「支持签到且今天应签」；不计入的渠道没有签到链路
+                    名单取网关签到中心判定的「支持签到且今天应签」；点渠道胶囊切换是否参与，
+                    灰掉的不再被点（改完点上方「保存」生效）
+                    <b v-if="scopeDirty"> · 有改动未保存</b>
                 </span>
             </div>
-            <div v-if="providerRows.length > 0" class="makeup-provider-list">
-                <span
-                    v-for="row in providerRows"
-                    :key="row.provider"
+            <div v-if="familyRows.length > 0" class="makeup-provider-list">
+                <button
+                    v-for="row in familyRows"
+                    :key="row.key"
+                    type="button"
                     class="makeup-provider-chip"
-                    :class="{ 'is-done': row.done >= row.total, 'is-todo': row.done < row.total }"
-                    :title="`${row.provider}：今天 ${row.done} / ${row.total} 个号已签`"
+                    :class="row.skipped ? 'is-skipped' : (row.done >= row.total ? 'is-done' : 'is-todo')"
+                    :title="chipTitle(row)"
+                    @click="toggleFamily(row, row.skipped)"
                 >
-                    {{ row.provider }}<b>{{ row.done }}/{{ row.total }}</b>
-                </span>
+                    {{ row.label }}<b>{{ row.done }}/{{ row.total }}</b>
+                </button>
             </div>
         </section>
 
@@ -784,7 +856,10 @@ onBeforeUnmount(() => {
     padding: 3px 9px;
     border-radius: 99px;
     font-size: 11.5px;
+    font-family: inherit;
     border: 1px solid transparent;
+    background: #f8fafc;
+    cursor: pointer;
     font-variant-numeric: tabular-nums;
 }
 
@@ -799,6 +874,14 @@ onBeforeUnmount(() => {
     background: #fffbeb;
     border-color: #fde68a;
     color: #b45309;
+}
+
+/* 不参与签到：灰 + 划线，和「已签 / 待签」两种状态明显区分 */
+.makeup-provider-chip.is-skipped {
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+    color: #9ca3af;
+    text-decoration: line-through;
 }
 
 .makeup-provider-chip b {

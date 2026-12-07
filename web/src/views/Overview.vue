@@ -363,6 +363,7 @@ const checkinCenterByProvider = computed(() => {
 
 /**
  * 渠道卡右下角签到标记：
+ * - 该渠道被设为不参与签到：灰字「不参与」（如 ZCode 没有每日福利可领）；
  * - 有应签号：已签 done / total（全签绿、部分琥珀、一个没签灰）；
  * - 渠道没有签到链路：灰字「无签到」；
  * - 签到中心没读到：灰字「签到 —」，并带上失败原因。
@@ -378,6 +379,14 @@ function checkinOf(provider) {
         };
     }
     const item = checkinCenterByProvider.value.get(provider);
+    if (item?.skipped) {
+        return {
+            text: '不参与',
+            tone: 'muted',
+            title: '该渠道已设为不参与每日签到（上游没有可领的福利），Router 不会去点它；'
+                + '去「每日签到」页点渠道胶囊可恢复。'
+        };
+    }
     if (!item || item.total <= 0) {
         return {
             text: '无签到',
@@ -571,7 +580,7 @@ const claimTip = computed(() => {
     // 主数字带分母（应签）时补一句口径：分母与分子来源不同，不做数值钳制
     const eligible = checkinCenter.value ? Number(checkinCenter.value.todayEligible) || 0 : null;
     const heroNote = eligible !== null && eligible > 0
-        ? `\n主数字「${data.today.ok} / ${eligible}」：分母是网关签到中心实时判定的今日应签号数（与渠道卡「已签 x / y」同源），分子按签到记录去重，两处口径不同、极端情况可能对不齐。`
+        ? `\n主数字「${data.today.ok} / ${eligible}」：分母是网关签到中心判定的今日应签号数（已扣除不参与签到的渠道，与渠道卡「已签 x / y」同源），分子按签到记录去重，两处口径不同、极端情况可能对不齐。`
         : '';
     return `今日有记录 ${data.today.accounts} 号，成功 ${data.today.ok} 号（${checkinSplit.value.text}；同号重试只按最后一条计）。\n`
         + (lines.length ? lines.join('\n') : '今天还没有签到记录。')

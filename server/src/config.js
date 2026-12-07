@@ -310,6 +310,14 @@ export const DEFAULTS = {
             /** 重试前的等待（分钟） */
             retryGapMin: 10,
             /**
+             * 不参与每日签到的渠道（渠道 id，按族匹配）。
+             * 网关把「支持签到」的号都算进今天应签，但有些渠道压根没有每日福利可领
+             * （ZCode 只有赠送套餐，上游固定回 no ZCode gift plan to claim）——
+             * 每天去点只是白挨一次上游拒绝。列在这里的渠道不进签到名单、不占进度分母。
+             * 匹配按渠道族：写 zcode-plugin 能命中 zcode，写 trae 能带上 trae-cn。
+             */
+            skipProviders: ["zcode-plugin"],
+            /**
              * 签到主轮（沿用 boot 键兼容存量配置）：每天 startTime 起全天错峰，23:30 封顶。
              * 进程晚起也会接上当天的剩余量；同渠道间隔沿用上面那档（30–60 分钟）。
              */

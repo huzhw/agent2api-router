@@ -79,6 +79,11 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   补试翻案；22:00 后绝不上游，晚场仍被拒的留次日主轮重新分级（retryPolicy 清空不被今天拦住）；
 - 名单取网关 `GET /api/checkin-center` 里今天未签的号，执行走 `POST /api/accounts/checkin {id}`
   单号接口，一次一个号、串行；
+- **签到范围**（`checkinMakeup.skipProviders`，默认 `zcode-plugin`）：名单里的渠道不参与签到 ——
+  ZCode 只有「每日赠送套餐」一种福利，上游固定回 `no ZCode gift plan to claim`，网关仍把它算进
+  今日应签，Router 不再去点。排除按**渠道族**匹配（`shared/checkinScope.js`：族键相同或同源基名
+  相同，写 `zcode` / `zcode-plugin` 等效，写 `trae` 会带上 `trae-cn`）；被排除的渠道不进名单、
+  不占进度分母，旧进度记录一并清掉。管理台「每日签到 → 签到范围」点渠道胶囊切换，保存即生效；
 - 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
   也守住）；跨渠道 0–10 秒背靠背；时刻取 max(重试等待, 同渠道间隔)；**三轮共用这一档间隔参数**；
 - **失败按回执分级**（`classifyCheckinFailure`）：账号资格 / 未授权 → 当天不再自动试；
@@ -181,7 +186,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible、号×模型权限受限 modelRestricted——排除「账号 × 模型」组合，不锁整号）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
-- `server/src/checkinMakeup.js`：每日签到两轮（主轮全天错峰 / 复检捡漏：名单 / 错峰排期 / 单号签到 / 重试 / 当天进度）
+- `server/src/checkinMakeup.js`：每日签到三轮（主轮全天错峰 / 复检捡漏 / 晚场补 Trae：名单 / 排除渠道过滤 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `server/src/gatewayReserve.js`：保留积分（配置校验 / 每日取值 / 限制器整组合并 / 逐号轮换与回读 / 当天进度）
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
@@ -190,7 +195,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
 - `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它）
-- `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、换号原因文案（前后端共用）
+- `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、签到范围排除判定（`checkinScope.js`，前后端同一份）、换号原因文案
 - `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS，四组：调度参数 / 调度规则 / 换号规则与失败 / 参考与系统；换号规则拆为五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试五个阶段页，另设渠道专属失败页（LobsterAI / Loomy / Trae / Tabbit）；规格档位归模型配置中心只读组（页面仍可编辑，一般不改），见 `web/src/App.vue` 的 NAV_GROUPS；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
 

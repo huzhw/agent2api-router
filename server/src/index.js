@@ -36,6 +36,7 @@ import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
+import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
 
@@ -1594,13 +1595,34 @@ let checkinCenterPending = null;
 let checkinCenterErrorAt = 0;
 
 /**
+ * 给签到中心读数套上「签到范围」：不参与签到的渠道按族标 skipped、
+ * todayEligible 分母扣掉它们的号数，并把族聚合行（families）与显示名一并下发。
+ * 排除名单现读配置（页面保存后立即生效），但**不更新缓存数据本身**——
+ * 改名单只影响视图与分母，网关读数没变，60 秒缓存照旧有效。
+ *
+ * @param {{todayDone:number, todayEligible:number, providers:Array}|null} data summarizeCheckinCenter 的结果
+ */
+function checkinScopeOf(data) {
+    if (!data) {
+        return data;
+    }
+    const familyMap = currentFamilyMap();
+    const labels = new Map((registry.state.channels ?? []).map(channel => [channel.id, channel.label || channel.id]));
+    return buildCheckinScope(data, {
+        skipProviders: config.routing?.checkinMakeup?.skipProviders ?? [],
+        familyKeyOf: (provider) => familyKeyOf(provider, familyMap),
+        labelOf: (provider) => labels.get(provider) ?? ''
+    });
+}
+
+/**
  * 读签到中心快照（带缓存与并发合并）。
  *
  * @param {boolean} force 是否跳过缓存
  */
 async function readCheckinCenter(force) {
     if (!force && checkinCenterCache.at > 0 && Date.now() - checkinCenterCache.at < CHECKIN_CENTER_TTL_MS) {
-        return { ok: true, stale: false, at: checkinCenterCache.at, data: checkinCenterCache.data };
+        return { ok: true, stale: false, at: checkinCenterCache.at, data: checkinScopeOf(checkinCenterCache.data) };
     }
     // 同一时刻多个页面来问只打一次网关
     if (!checkinCenterPending) {
@@ -1615,7 +1637,7 @@ async function readCheckinCenter(force) {
         const center = await checkinCenterPending;
         const data = summarizeCheckinCenter(center);
         checkinCenterCache = { at: Date.now(), data };
-        return { ok: true, stale: false, at: checkinCenterCache.at, data };
+        return { ok: true, stale: false, at: checkinCenterCache.at, data: checkinScopeOf(data) };
     } catch (error) {
         // 网关不通时页面每 30 秒会来问一次，日志按分钟收敛，别刷屏
         if (Date.now() - checkinCenterErrorAt > 60000) {
@@ -1627,7 +1649,7 @@ async function readCheckinCenter(force) {
             stale: Boolean(checkinCenterCache.data),
             at: checkinCenterCache.at,
             error: String(error?.message ?? error),
-            data: checkinCenterCache.data
+            data: checkinScopeOf(checkinCenterCache.data)
         };
     }
 }
