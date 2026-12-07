@@ -81,11 +81,11 @@ function routingOf(extra = {}) {
 }
 
 /** 建一套 scheduler（pools 可给多组，渠道顺位按池下标算） */
-function setup({ members, pools: poolDefs, routing = {}, metrics = null, pricingOf } = {}) {
+function setup({ members, pools: poolDefs, routing = {}, metrics = null, pricingOf, externalInflight = null } = {}) {
     const config = { routing: routingOf(routing) };
     const channelState = createChannelState(config);
     const registry = createRegistry({ pricingOf });
-    const scheduler = createScheduler({ config, channelState, registry, metrics });
+    const scheduler = createScheduler({ config, channelState, registry, metrics, externalInflight });
     const groups = poolDefs ?? [members];
     const pools = groups.map((list, index) => poolOf(`p${index + 1}`, list));
     const accounts = groups.flat().map(item => accountOf(item.provider, item.accounts[0]));
@@ -595,4 +595,34 @@ test('上下文上限：人工与自动取更小的那个', () => {
     // 6 万字符 → 约 4 万 token：小于人工 6 万、大于自动 3 万 → 跳过
     const body = bodyOf({ messages: [{ role: 'user', content: 'x'.repeat(60000) }] });
     assert.equal(scheduler.select({ pools, accounts, body }), null);
+});
+
+test('外部并发闸：入口满载的渠道被跳过并记淘汰原因，换下一条渠道', () => {
+    // 闸说 a 的上游入口满了：a 不发，b 照常用
+    const externalInflight = {
+        check: (provider) => (provider === 'a' ? { reason: '入口在飞 3 / 上限 4，本路由要给其它调用方留 2 路' } : null)
+    };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('b', 'm1', 'acc2')],
+        externalInflight
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'b', '入口满载的渠道不该被选中');
+    const rejected = picked.trace.rejected.find(item => item.provider === 'a');
+    assert.equal(rejected?.reason, 'externalInflightFull');
+    assert.match(rejected?.detail ?? '', /在飞 3 \/ 上限 4/);
+});
+
+test('外部并发闸：入口没满时照常选中，闸放行不影响其它淘汰条件', () => {
+    const externalInflight = { check: () => null };
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        externalInflight
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a');
+    // 闸放行不代表绕过本侧并发上限：在飞满了照样拦（上限 2，占满两格）
+    const only = setup({ members: [memberOf('a', 'm1', 'acc1')], externalInflight });
+    only.channelState.tryAcquire('a', 2);
+    only.channelState.tryAcquire('a', 2);
+    assert.equal(only.scheduler.select({ pools: only.pools, accounts: only.accounts, body: bodyOf() }), null);
 });
