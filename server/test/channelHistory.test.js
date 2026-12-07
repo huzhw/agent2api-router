@@ -50,3 +50,30 @@ test('空值 / 重复输入先归一', () => {
     );
     assert.deepEqual([...aliases.entries()], [['officeace', 'officeace-plugin']]);
 });
+test('historyMembersByFamily：按族键把历史 id 归到所属族下', async () => {
+    const { historyMembersByFamily } = await import('../src/channelHistory.js');
+    const aliases = new Map([
+        ['officeace', 'officeace-plugin'],
+        ['raccoon', 'raccoon-plugin'],
+        ['doubao-work', 'doubaowork']
+    ]);
+    // 族键 = 族内主渠道 id（这里都是单成员族，族键就是自己）
+    const grouped = historyMembersByFamily(aliases, (id) => id);
+    assert.deepEqual([...grouped.entries()].sort(), [
+        ['doubaowork', ['doubao-work']],
+        ['officeace-plugin', ['officeace']],
+        ['raccoon-plugin', ['raccoon']]
+    ]);
+
+    // 族键映射存在时按族键归拢（多成员族：插件条目并回主渠道）
+    const byFamily = historyMembersByFamily(aliases, (id) => (id === 'officeace-plugin' ? 'officeace' : id));
+    assert.deepEqual([...byFamily.entries()].sort(), [
+        ['doubaowork', ['doubao-work']],
+        ['officeace', ['officeace']],
+        ['raccoon-plugin', ['raccoon']]
+    ]);
+
+    // 空表 / 非 Map 输入不抛错
+    assert.equal(historyMembersByFamily(new Map(), (id) => id).size, 0);
+    assert.equal(historyMembersByFamily(null, (id) => id).size, 0);
+});

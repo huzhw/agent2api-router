@@ -71,3 +71,27 @@ export function resolveProviderAliases(liveProviders, historicalProviders) {
     }
     return aliases;
 }
+
+/**
+ * 把「历史 id → 存活 id」的归并表按族键分组：族键 → 历史 id 列表。
+ *
+ * 用途：渠道族页把「已删除的历史成员」挂到所属族下面展示（只读，不参与判族 / 调度）。
+ *
+ * @param {Map<string,string>} aliases resolveProviderAliases 的返回
+ * @param {Function} familyKeyOf 存活 id → 族键（找不到就当自己是族键）
+ * @returns {Map<string, string[]>} 族键 → 历史 id 列表（升序）
+ */
+export function historyMembersByFamily(aliases, familyKeyOf) {
+    const grouped = new Map();
+    for (const [historicalId, liveId] of aliases instanceof Map ? aliases : new Map()) {
+        const key = typeof familyKeyOf === 'function' ? (familyKeyOf(liveId) || liveId) : liveId;
+        if (!grouped.has(key)) {
+            grouped.set(key, []);
+        }
+        grouped.get(key).push(historicalId);
+    }
+    for (const list of grouped.values()) {
+        list.sort();
+    }
+    return grouped;
+}

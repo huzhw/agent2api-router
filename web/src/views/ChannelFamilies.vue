@@ -11,6 +11,9 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
  * 族表由后端在账号同步后自动判（`<base>-plugin` / `<base>-cn` 且 `<base>` 是真实渠道 →
  * 归入 `<base>`），本页只看不算：族的成员、账号数、判定依据。新加插件渠道下一轮同步
  * 自动出现在这里，不用改代码；页面无任何写入。
+ *
+ * 「历史成员」= 已删除、但账本里仍有记录的渠道 id（主条目删了只剩插件条目时的旧 id）：
+ * 按与账本 / 报表读数同一套别名规则挂到所属族下，只读展示，不参与判族与调度。
  */
 const REFRESH_MS = 60 * 1000;
 
@@ -37,7 +40,11 @@ async function load() {
                 ...item,
                 members: Array.isArray(item.members) && item.members.length > 0 ? item.members : [item.key],
                 accounts: Number(item.accounts) || 0,
-                basis: String(item.basis ?? '独立渠道')
+                basis: String(item.basis ?? '独立渠道'),
+                // 历史成员：已删除但账本里仍有记录的渠道 id（后端没给就当没有）
+                historyMembers: Array.isArray(item.historyMembers)
+                    ? item.historyMembers.map(id => String(id)).filter(Boolean)
+                    : []
             }));
         // 「更新于」用后端族表生成时刻（at），读不到才用本地时刻
         updatedAt.value = Number(payload?.at) || Date.now();
@@ -63,12 +70,22 @@ onBeforeUnmount(() => {
     }
 });
 
+/** 多成员合并的族数（历史成员不算合并：那一侧已删除，不再共享调度状态） */
 const mergedCount = computed(() => families.value.filter(item => item.members.length > 1).length);
+
+/** 带历史成员的族数（主条目删了只剩插件条目时，这族当前独立、但有旧成员记录） */
+const historyFamilyCount = computed(() => families.value.filter(item => item.historyMembers.length > 0).length);
+
+/** 历史成员总数（页面底部的统计口径） */
+const historyTotal = computed(() => families.value.reduce((sum, item) => sum + item.historyMembers.length, 0));
+
+/** 勾选「只看合并过的族」时的行数：多成员合并 + 带历史成员的族 */
+const filterCount = computed(() => mergedCount.value + historyFamilyCount.value);
 
 const shown = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     return families.value.filter(item => {
-        if (onlyMerged.value && item.members.length <= 1) {
+        if (onlyMerged.value && item.members.length <= 1 && item.historyMembers.length === 0) {
             return false;
         }
         if (!kw) {
@@ -76,7 +93,9 @@ const shown = computed(() => {
         }
         // id 与显示名都搜：插件条目的显示名（如「小浣熊插件」）也能搜到
         return item.members.some(id => String(id).toLowerCase().includes(kw)
-            || String(providerLabel(id)).toLowerCase().includes(kw));
+            || String(providerLabel(id)).toLowerCase().includes(kw))
+            // 历史成员的 id 也能搜到（已删除的渠道还能按旧 id 找到它所属的族）
+            || item.historyMembers.some(id => String(id).toLowerCase().includes(kw));
     });
 });
 
@@ -103,13 +122,15 @@ function memberLabel(id) {
                 判定规则（只认名称亲和）：<code>&lt;base&gt;-plugin</code> / <code>&lt;base&gt;-cn</code> 且
                 <code>&lt;base&gt;</code> 本身是真实存在的渠道 → 归入 <code>&lt;base&gt;</code> 的族；
                 <code>-intl</code> 等其他后缀不参与判族。本页纯展示，新加插件渠道下一轮账号同步自动出现。
+                <br />
+                历史成员：已删除、但账本里仍有记录的渠道 id，只读展示，不参与判族与调度。
             </div>
 
             <div class="acct-filters">
                 <NInput v-model:value="keyword" size="small" clearable placeholder="搜渠道 id / 显示名…" class="acct-search" />
                 <label class="acct-check">
                     <input v-model="onlyMerged" type="checkbox" />
-                    只看合并过的族（{{ mergedCount }} 个）
+                    只看合并过的族（含历史，{{ filterCount }} 个）
                 </label>
             </div>
 
@@ -136,6 +157,9 @@ function memberLabel(id) {
                                 <span class="channel-id">{{ id }}</span>
                                 <span class="muted-text">{{ memberLabel(id) }}</span>
                             </div>
+                            <div v-if="item.historyMembers.length" class="family-history">
+                                历史成员（已删除，不参与调度）：{{ item.historyMembers.join('、') }}
+                            </div>
                         </td>
                         <td>{{ item.accounts }}</td>
                         <td>
@@ -151,7 +175,7 @@ function memberLabel(id) {
 
             <div class="acct-footer">
                 <span class="footer-note">
-                    共 {{ families.length }} 族 · 其中 {{ mergedCount }} 族由多渠道合并 · 只读页，无任何写入
+                    共 {{ families.length }} 族 · 其中 {{ mergedCount }} 族由多渠道合并 · {{ historyFamilyCount }} 族带历史成员（共 {{ historyTotal }} 个） · 只读页，无任何写入
                 </span>
             </div>
         </section>
@@ -164,6 +188,14 @@ function memberLabel(id) {
     align-items: baseline;
     gap: 6px;
     line-height: 1.6;
+}
+
+/* 历史成员提示：已删除的渠道 id，只读展示 */
+.family-history {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-muted, #64748b);
 }
 
 .family-basis {

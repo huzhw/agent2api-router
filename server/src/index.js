@@ -15,6 +15,7 @@ import { createUpdateCheck } from './updateCheck.js';
 import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedger } from './ledger.js';
+import { resolveProviderAliases, historyMembersByFamily } from './channelHistory.js';
 import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
 import { createChannelState } from './channelState.js';
@@ -719,6 +720,10 @@ app.get('/api/router/channels', async () => ({
 /**
  * 渠道族只读视图（设置页「渠道族」）：每族的成员渠道、账号数与判定依据。
  * 族表在账号同步后自动算（channelFamiliesOf 名称亲和判族），这里只读不改。
+ *
+ * 额外挂一项「历史成员」：账本里还有记录、当前已不存在的渠道 id（主条目删了只剩插件条目），
+ * 按与账本 / 报表读数同一套别名规则挂到所属族下 —— 只读展示，不参与判族与调度，
+ * 族表与 Redis 键一概不动。
  */
 app.get('/api/router/families', async () => {
     const accountCount = new Map();
@@ -734,14 +739,29 @@ app.get('/api/router/families', async () => {
             members: family.members,
             accounts: family.members.reduce((sum, id) => sum + (accountCount.get(id) ?? 0), 0),
             /** 判定依据：单成员族是「独立渠道」，多成员族是「名称亲和（<base><后缀>）」 */
-            basis: family.members.length > 1 ? '名称亲和' : '独立渠道'
+            basis: family.members.length > 1 ? '名称亲和' : '独立渠道',
+            /** 历史成员：已删除、但账本里仍有记录的渠道 id（只读展示） */
+            historyMembers: []
         });
     }
     // 族表还没灌（服务刚起账号没同步完）时兜底按渠道 id 列独立条目，页面不留空白
     if (families.length === 0) {
         for (const id of accountCount.keys()) {
-            families.push({ key: id, members: [id], accounts: accountCount.get(id) ?? 0, basis: '独立渠道' });
+            families.push({ key: id, members: [id], accounts: accountCount.get(id) ?? 0, basis: '独立渠道', historyMembers: [] });
         }
+    }
+    // 历史成员：账本里出现过、当前已不存在的渠道 id（读不到账本就留空，主表照常）
+    try {
+        const liveIds = families.flatMap(item => item.members);
+        const archived = await ledger.listArchivedProviders();
+        const aliases = resolveProviderAliases(liveIds, archived);
+        const keyOf = (id) => families.find(item => item.members.includes(id))?.key ?? id;
+        const grouped = historyMembersByFamily(aliases, keyOf);
+        for (const item of families) {
+            item.historyMembers = grouped.get(item.key) ?? [];
+        }
+    } catch {
+        // 账本读不到：历史成员留空，页面主表不受影响
     }
     return { at: Date.now(), families };
 });

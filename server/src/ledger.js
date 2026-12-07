@@ -640,6 +640,34 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     }
 
     /**
+     * 账本里出现过的渠道 id（含已删除的渠道）：渠道族页展示「历史成员」用，只读。
+     *
+     * 来源两张表：日汇总表（永久账，provider 维度长期保留）+ 明细表（近 3 天，
+     * 覆盖「当天建了又删」的渠道）。明细表还没建 / 查询失败时只用日汇总，不报错。
+     *
+     * @returns {Promise<string[]>} 渠道 id 清单（去重，含当前仍存在的渠道 —— 由调用方与存活 id 相减）
+     */
+    async function listArchivedProviders() {
+        await ensureLedgerTable();
+        const ids = new Set();
+        const collect = (rows) => {
+            for (const row of rows ?? []) {
+                const id = String(row?.provider ?? '').trim();
+                if (id) {
+                    ids.add(id);
+                }
+            }
+        };
+        collect(await q(`SELECT DISTINCT provider FROM agent2api_usage_daily WHERE provider <> ''`));
+        try {
+            collect(await q(`SELECT DISTINCT provider FROM agent2api_usage_row WHERE provider <> ''`));
+        } catch {
+            // 明细表还没建 / 查询失败：只用日汇总
+        }
+        return [...ids];
+    }
+
+    /**
      * 消耗小账读数（一次给全，页面 / 总览卡共用）：
      *   today     = 网关库现算（准实时，今天 0 点起）
      *   allTime   = 账本（stat_date < 今天，历史定格）+ 网关库今天现算 —— 两段不重叠不遗漏
@@ -1049,5 +1077,5 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         return folded;
     }
 
-    return { ensureLedgerTable, syncNow, foldMonthly, foldMonthlyLocked, tryBeginFold, endFold, ledgerBrief, readMonthlyMerged, start, stop, status };
+    return { ensureLedgerTable, syncNow, foldMonthly, foldMonthlyLocked, tryBeginFold, endFold, ledgerBrief, listArchivedProviders, readMonthlyMerged, start, stop, status };
 }
