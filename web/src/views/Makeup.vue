@@ -240,10 +240,11 @@ const evening = computed(() => status.value?.evening ?? null);
  * 签到范围（按渠道族）：网关签到中心判定的「支持签到且今天应签」的渠道，
  * 同族成员合并成一行（AGENTS 1.6：所有页面都用渠道族）。
  *
- * 排除状态以表单为准（本地算），不读后端标记 —— 用户点完还没保存时，
+ * 排除状态以表单为准（本地算），不读后端标记 —— 用户保存后还没刷新读数时，
  * 页面要立即看到「不参与」，而不是等下一轮 60 秒缓存刷新。
  * 判定按「族键 / 成员渠道 / 同源基名」三档（后端同一份 shared/checkinScope.js）：
  * 写 zcode 或 zcode-plugin 都算同一族，写 trae 也会带上 trae-cn。
+ * 范围的修改只在「调整范围」弹窗里做（胶囊点击容易误触），这里是纯展示。
  */
 const familyRows = computed(() => {
     const rows = center.value?.data?.families ?? [];
@@ -275,6 +276,13 @@ const familyRows = computed(() => {
         .filter(row => row.key);
 });
 
+/** 弹窗开关 */
+const scopeOpen = ref(false);
+/** 弹窗草稿：key → 是否参与（true = 参与）。打开时从当前表单拷贝，取消即丢弃。 */
+const scopeDraft = ref({});
+/** 弹窗里改过的行数（给「保存并关闭」按钮的提示文案） */
+const scopeDraftChanged = ref(0);
+
 /** 参与签到的族数 / 应签号数 / 已签号数（被排除的渠道不计入） */
 const providerSummary = computed(() => {
     const rows = familyRows.value.filter(row => !row.skipped);
@@ -292,44 +300,56 @@ const skippedSummary = computed(() => {
     };
 });
 
-/** 排除名单改过但还没保存：提示去点上方保存 */
+/** 排除名单改过但还没保存：范围卡按钮上标红点 */
 const scopeDirty = computed(() => {
     const current = Array.isArray(form.value?.skipProviders) ? form.value.skipProviders.map(String).sort() : [];
     const saved = Array.isArray(status.value?.config?.skipProviders) ? status.value.config.skipProviders.map(String).sort() : [];
     return current.join('\u0000') !== saved.join('\u0000');
 });
 
-/** 渠道胶囊悬停：渠道名 / 族成员 / 今天进度 / 点击作用 */
+/** 范围胶囊悬停：渠道名 / 族成员 / 今天进度 / 去哪改 */
 function chipTitle(row) {
-    const action = row.skipped ? '点一下恢复参与签到' : '点一下设为不参与签到（Router 不再去点它）';
     const members = row.members.length > 1 ? `族成员：${row.members.join(' / ')}` : row.key;
-    return `${row.label}（${members}）· 今天 ${row.done} / ${row.total} 个号已签\n${action}`;
+    return `${row.label}（${members}）· 今天 ${row.done} / ${row.total} 个号已签\n`
+        + (row.skipped ? '不参与签到；点「调整范围」可恢复' : '参与签到；点「调整范围」可排除');
 }
 
 /**
- * 切换某个渠道族是否参与签到：关 = 加入排除名单（存族键），
- * 开 = 从名单里删掉所有会命中该族的条目（含同源基名的写法，如 zcode 与 zcode-plugin）。
+ * 打开「调整范围」弹窗：草稿从当前表单拷一份，取消即丢弃，保存才落表单 + 落库。
  */
-function toggleFamily(row, participate) {
+function openScopeModal() {
+    const draft = {};
+    for (const row of familyRows.value) {
+        draft[row.key] = !row.skipped;
+    }
+    scopeDraft.value = draft;
+    scopeDraftChanged.value = 0;
+    scopeOpen.value = true;
+}
+
+/** 弹窗里切某个渠道族的参与开关（只改草稿）。 */
+function setScopeDraft(row, participate) {
+    if (scopeDraft.value[row.key] === participate) {
+        return;
+    }
+    scopeDraft.value = { ...scopeDraft.value, [row.key]: participate };
+    scopeDraftChanged.value += 1;
+}
+
+/**
+ * 弹窗「保存并关闭」：草稿写回表单（沿用 toggleFamily 的名单归一逻辑），
+ * 再走一遍现有保存（乐观锁），成功后关闭弹窗并刷新读数。
+ */
+async function saveScopeModal() {
     if (!form.value) {
         return;
     }
-    const list = Array.isArray(form.value.skipProviders) ? [...form.value.skipProviders] : [];
-    const base = providerBaseKey(row.key);
-    const kept = list.filter(entry => {
-        const id = String(entry ?? '').trim();
-        if (!id) {
-            return false;
-        }
-        if (id === row.key || row.members.includes(id)) {
-            return false;
-        }
-        return providerBaseKey(id) !== base;
-    });
-    if (!participate) {
-        kept.push(row.key);
+    for (const row of familyRows.value) {
+        toggleFamily(row, scopeDraft.value[row.key] !== false);
     }
-    form.value.skipProviders = kept;
+    scopeOpen.value = false;
+    await save();
+    await pullCenter();
 }
 
 /** 渠道清单读数没拿到时的说明 */
@@ -515,7 +535,7 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
-        <!-- 渠道清单：签哪些渠道、各差几个；点渠道胶囊可切换「是否参与签到」 -->
+        <!-- 渠道清单：签哪些渠道、各差几个；是否参与在「调整范围」弹窗里改 -->
         <section class="makeup-providers">
             <div class="makeup-providers-head">
                 <div>
@@ -533,26 +553,64 @@ onBeforeUnmount(() => {
                         <template v-else>正在读渠道清单…</template>
                     </div>
                 </div>
-                <span class="makeup-providers-note">
-                    名单取网关签到中心判定的「支持签到且今天应签」；点渠道胶囊切换是否参与，
-                    灰掉的不再被点（改完点上方「保存」生效）
-                    <b v-if="scopeDirty"> · 有改动未保存</b>
-                </span>
+                <button class="btn small" :class="{ 'scope-dirty-btn': scopeDirty }" @click="openScopeModal">
+                    调整范围<span v-if="scopeDirty" class="scope-dirty-dot" title="有改动未保存"></span>
+                </button>
             </div>
             <div v-if="familyRows.length > 0" class="makeup-provider-list">
-                <button
+                <span
                     v-for="row in familyRows"
                     :key="row.key"
-                    type="button"
                     class="makeup-provider-chip"
                     :class="row.skipped ? 'is-skipped' : (row.done >= row.total ? 'is-done' : 'is-todo')"
                     :title="chipTitle(row)"
-                    @click="toggleFamily(row, row.skipped)"
                 >
                     {{ row.label }}<b>{{ row.done }}/{{ row.total }}</b>
-                </button>
+                </span>
             </div>
         </section>
+
+        <!-- 调整签到范围弹窗：逐渠道开关，底部一次保存 -->
+        <div v-if="scopeOpen" class="acct-modal-mask" @click.self="scopeOpen = false">
+            <div class="acct-modal scope-modal" role="dialog" aria-label="调整签到范围">
+                <div class="acct-modal-head">
+                    <div>
+                        <div class="acct-modal-title">调整签到范围</div>
+                        <div class="acct-modal-sub">
+                            关掉的渠道 Router 不再去点（按渠道族生效，如 Trae 连 trae-cn 一起排）；
+                            改动点「保存并关闭」才生效
+                        </div>
+                    </div>
+                    <button class="btn small" @click="scopeOpen = false">取消</button>
+                </div>
+                <div class="scope-list">
+                    <label
+                        v-for="row in familyRows"
+                        :key="row.key"
+                        class="scope-row"
+                        :class="{ 'is-skipped': scopeDraft[row.key] === false }"
+                        :title="`${row.label}（${row.members.length > 1 ? '族成员：' + row.members.join(' / ') : row.key}）· 今天 ${row.done} / ${row.total} 个号已签`"
+                    >
+                        <NSwitch
+                            :value="scopeDraft[row.key] !== false"
+                            size="small"
+                            @update:value="value => setScopeDraft(row, value)"
+                        />
+                        <span class="scope-row-name">{{ row.label }}</span>
+                        <span class="scope-row-members">{{ row.members.length > 1 ? row.members.join(' / ') : row.key }}</span>
+                        <span class="scope-row-count">{{ row.done }}/{{ row.total }}</span>
+                    </label>
+                </div>
+                <div class="scope-foot">
+                    <span class="scope-foot-note">
+                        参与改回「开」即可恢复（上游哪天发了福利再打开）
+                    </span>
+                    <button class="btn small primary" :disabled="saving" @click="saveScopeModal">
+                        {{ saving ? '保存中…' : (scopeDraftChanged > 0 ? `保存并关闭（改了 ${scopeDraftChanged} 项）` : '保存并关闭') }}
+                    </button>
+                </div>
+            </div>
+        </div>
 
         <!-- 防封机制：把「为什么不会乱签」写清楚 -->
         <section class="makeup-guard">
@@ -882,6 +940,90 @@ onBeforeUnmount(() => {
     border-color: #e5e7eb;
     color: #9ca3af;
     text-decoration: line-through;
+}
+
+/* 「调整范围」按钮有未保存改动：红点提醒 */
+.scope-dirty-btn {
+    position: relative;
+}
+
+.scope-dirty-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-left: 5px;
+    border-radius: 50%;
+    background: #ef4444;
+}
+
+/* ── 调整签到范围弹窗 ─────────────────────────────────── */
+.scope-modal {
+    width: min(560px, 92vw);
+}
+
+.scope-list {
+    display: flex;
+    flex-direction: column;
+    margin-top: 4px;
+}
+
+.scope-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 4px;
+    border-bottom: 1px dashed #eef1f7;
+    cursor: pointer;
+}
+
+.scope-row:last-child {
+    border-bottom: none;
+}
+
+/* 排除的行整体淡化 + 名字划线，与参与行一眼区分 */
+.scope-row.is-skipped .scope-row-name {
+    color: #9ca3af;
+    text-decoration: line-through;
+}
+
+.scope-row.is-skipped .scope-row-count {
+    color: #9ca3af;
+}
+
+.scope-row-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary, #1f2937);
+}
+
+.scope-row-members {
+    flex: 1;
+    font-size: 11px;
+    color: var(--muted, #6b7280);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.scope-row-count {
+    font-size: 12px;
+    color: var(--text-muted, #6b7280);
+    font-variant-numeric: tabular-nums;
+}
+
+.scope-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+    margin-top: 10px;
+}
+
+.scope-foot-note {
+    font-size: 11px;
+    color: var(--muted, #9ca3af);
 }
 
 .makeup-provider-chip b {
