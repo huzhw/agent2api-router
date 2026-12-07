@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel } from '../src/proxy.js';
+import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
 
 /**
@@ -317,4 +317,20 @@ test('SSE 背压：客户端读不动时暂停读上游，等 drain 再续', asy
         globalThis.fetch = originalFetch;
         delete process.env.AGENT2API_API_KEY;
     }
+});
+
+/**
+ * 错误文案脱敏（2026-12-07）：
+ * 上游错误体里夹带手机号时，请求流水 / 换号流水 / 回给客户端的文案要遮掉中间四位；
+ * 12 位以上的数字串与已遮过的文案不动。
+ */
+test('手机号脱敏：11 位遮中间四位，长数字串与已遮文案不动', () => {
+    assert.equal(maskPhoneInText('上游 403：联系 17512342125 处理'), '上游 403：联系 175****2125 处理');
+    assert.equal(maskPhoneInText('12 位 175123421255 不是手机号'), '12 位 175123421255 不是手机号');
+    assert.equal(maskPhoneInText('订单号 217512342125 不遮'), '订单号 217512342125 不遮');
+    assert.equal(maskPhoneInText('已遮 175****2125 不重复处理'), '已遮 175****2125 不重复处理');
+    // 文案里本来就有 **** 分隔线时不能整段跳过，真手机号照样要遮
+    assert.equal(maskPhoneInText('分节 **** 联系 17512342125'), '分节 **** 联系 175****2125');
+    assert.equal(maskPhoneInText(null), '');
+    assert.equal(maskPhoneInText(undefined), '');
 });

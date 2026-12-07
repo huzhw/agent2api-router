@@ -46,16 +46,20 @@ export function isMissingGroupResponse(status, bodyText, externalModel) {
 }
 
 /**
- * 错误文案脱敏（2026-12-07 审查 P3-5）：上游错误体里可能夹带账号名 / 手机号，
- * 请求流水会原样落盘到 server/data/requests-*.jsonl。把 11 位手机号就地遮掉
- * （175****2125），其余原文保留（排查要用错误码与文案）。
+ * 错误文案脱敏：上游错误体里可能夹带账号名 / 手机号，请求流水会原样落盘到
+ * server/data/requests-*.jsonl，换号流水与回给客户端的错误文案也会带同一段。
+ * 把 11 位手机号就地遮掉（175****2125），其余原文保留（排查要用错误码与文案）。
+ * 在 `outcome.error` 的产出处统一做一次，请求流水 / 换号流水 / 给客户端的文案共用。
+ * 导出给测试用。
  */
-function maskPhoneInText(value) {
+export function maskPhoneInText(value) {
     const text = String(value ?? '');
-    if (!text || text.includes('****')) {
+    if (!text) {
         return text;
     }
-    return text.replace(/(?<!d)1d{10}(?!d)/g, phone => phone.slice(0, 3) + '****' + phone.slice(7));
+    // 幂等：遮过的形态是「3 位数字 + **** + 4 位数字」，正则要求连续 11 位数字，不会二次命中。
+    // 不用 `includes('****')` 提前返回 —— 错误文案里本来就可能带 **** 分隔线，那会放过真手机号。
+    return text.replace(/(?<!\d)1\d{10}(?!\d)/g, phone => phone.slice(0, 3) + '****' + phone.slice(7));
 }
 
 /**
@@ -288,7 +292,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     function sendUpstreamError(reply, status, bodyText) {
         const parsed = parseErrorBody(bodyText);
-        const message = parsed?.message || bodyText || '上游错误';
+        const message = maskPhoneInText(parsed?.message || bodyText || '上游错误');
         const code = parsed?.code || `upstream_${status}`;
         let httpStatus = 502;
         if (status >= 400 && status <= 599) {
@@ -329,7 +333,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     function upstreamError(poolModel, error) {
         return {
             error: {
-                message: `上游转发失败：${error ?? '未知'}`,
+                message: `上游转发失败：${maskPhoneInText(error ?? '未知')}`,
                 type: 'upstream_error',
                 code: 'upstream_error'
             }
@@ -844,8 +848,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             const decision = classifyFailure({ kind, status: 0, routing });
             applyFailureDecision(picked, decision);
-            record({ status: 0, error: reason, failKind: decision.kind });
-            return { handled: false, error: reason, status: 0, decision, bodyText: '' };
+            // 脱敏在产出处做一次：请求流水与回给客户端的文案共用同一个字符串
+            const safeReason = maskPhoneInText(reason);
+            record({ status: 0, error: safeReason, failKind: decision.kind });
+            return { handled: false, error: safeReason, status: 0, decision, bodyText: '' };
         }
 
         let response;
@@ -881,8 +887,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (slowHit) {
                 reason = `上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`;
             }
-            record({ status: 0, error: reason, failKind: decision.kind });
-            return { handled: false, error: reason, status: 0, decision, bodyText: '' };
+            // 与请求流水共用一份脱敏后的文案（换号流水的 failError 也从这里带出去）
+            const safeReason = maskPhoneInText(reason);
+            record({ status: 0, error: safeReason, failKind: decision.kind });
+            return { handled: false, error: safeReason, status: 0, decision, bodyText: '' };
         }
 
         if (!response.ok) {
@@ -914,10 +922,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
             const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider, needsImages, contextTokens: picked.contextTokens ?? 0 });
             applyFailureDecision(picked, decision);
-            record({ status, error: maskPhoneInText(text.slice(0, 160)), failKind: decision.kind });
+            // 脱敏后截断：请求流水、换号流水的 failError、回给客户端的 502 文案共用这一段；
+            // bodyText 保留原文（透传分支下发前会再脱敏一次）
+            const safeText = maskPhoneInText(text);
+            record({ status, error: safeText.slice(0, 160), failKind: decision.kind });
             return {
                 handled: false,
-                error: `上游 ${status}：${text.slice(0, 160)}`,
+                error: `上游 ${status}：${safeText.slice(0, 160)}`,
                 status,
                 decision,
                 bodyText: text
