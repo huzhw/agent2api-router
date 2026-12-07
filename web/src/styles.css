@@ -5517,8 +5517,10 @@ button.score-open:hover {
     width: 120px;
 }
 
+/* 渠道列 220px 是「图标 + 最长渠道名（MiniMax Code · Magpie）」的最小可读宽度，
+   180px 时渠道名紧贴右边账号列；宽度从原因列（auto）让出，总宽不变。 */
 .sw-log-table col.sw-c-provider {
-    width: 180px;
+    width: 220px;
 }
 
 .sw-log-table col.sw-c-tier {
@@ -6012,13 +6014,22 @@ button.score-open:hover {
     font-size: 12.5px;
 }
 
-/* 列宽：类型 / 渠道 / 主体窄，原因与解锁时刻宽；剩余列要装下「进度条 + 最长倒计时」 */
+/* 列宽：类型 / 渠道 / 主体窄，原因与解锁时刻宽；剩余列要装下「进度条 + 最长倒计时」。
+   渠道列 190px 是「图标 + 最长渠道名（MiniMax Code · Magpie）+ 族标」的最小可读宽度，
+   120px 时渠道名会被裁、还压住右边账号列；宽度从原因列（auto）让出，总宽不变。 */
 .locks-table col.l-type { width: 90px; }
-.locks-table col.l-channel { width: 120px; }
+.locks-table col.l-channel { width: 190px; }
 .locks-table col.l-subject { width: 180px; }
 .locks-table col.l-cause { width: auto; }
 .locks-table col.l-remain { width: 190px; }
 .locks-table col.l-until { width: 170px; }
+
+/* 渠道列：渠道全名一行放不下就省略，悬停看完整值，别压到右边账号列 */
+.locks-table td.locks-channel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 /* 主体列：账号全称 / 长模型名一行放不下就省略，悬停看完整值，别溢出压到原因列 */
 .locks-table td.locks-subject {

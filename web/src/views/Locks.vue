@@ -276,7 +276,7 @@ function remainingRatio(lock) {
                                         {{ typeDef(lock.type).label }}
                                     </span>
                                 </td>
-                                <td class="mono">
+                                <td class="mono locks-channel" :title="providerLabel(lock.provider) || lock.provider">
                                     {{ providerLabel(lock.provider) || lock.provider }}
                                     <span
                                         v-if="(lock.members?.length ?? 1) > 1"

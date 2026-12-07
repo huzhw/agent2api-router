@@ -461,7 +461,7 @@ onBeforeUnmount(() => {
                                 <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
                                     <td class="num" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
                                     <td>
-                                        <div class="plan-ch">
+                                        <div class="plan-ch" :title="providerLabel(event.provider) + '（' + event.provider + '）'">
                                             <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
                                             <div>
                                                 <span class="account-name">{{ providerLabel(event.provider) }}</span>
