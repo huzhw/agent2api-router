@@ -409,20 +409,23 @@ async function reloadConfig() {
                     </div>
 
                     <table v-if="!collapsed[group.id]" class="plan-table locks-table">
-                        <!-- 固定列合计 1166px：挂左栏（184）+ 二级导航后卡片内容宽 1298，给模型列（auto）留 132px，
-                             放得下「模型名 + id」两行；再窄就只剩一个字母了。 -->
+                        <!-- 固定列合计 1167px：挂左栏（184）+ 二级导航后卡片内容宽 1298，给模型列（auto）留 131px，
+                             放得下「模型名 + id」两行；再窄就只剩一个字母了。
+                             结论列三项（视觉 / 上下文上限 / 工具）排一行，要 285px；
+                             两个「人工」列装选择器，要 124px 才放得下「跟随目录」+ 箭头；
+                             宽度从三列 150/150/140 的「自动」读数让出（当前都显示「—」，将来装长文案会自动省略）。 -->
                         <colgroup>
                             <col />
                             <col style="width: 86px" />
-                            <col style="width: 150px" />
-                            <col style="width: 108px" />
-                            <col style="width: 86px" />
-                            <col style="width: 150px" />
+                            <col style="width: 92px" />
                             <col style="width: 124px" />
                             <col style="width: 86px" />
-                            <col style="width: 140px" />
-                            <col style="width: 108px" />
-                            <col style="width: 128px" />
+                            <col style="width: 92px" />
+                            <col style="width: 100px" />
+                            <col style="width: 86px" />
+                            <col style="width: 92px" />
+                            <col style="width: 124px" />
+                            <col style="width: 285px" />
                         </colgroup>
                         <thead>
                             <tr>
@@ -502,14 +505,16 @@ async function reloadConfig() {
                                     />
                                 </td>
                                 <td>
-                                    <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
-                                        视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
-                                    </span>
-                                    <div class="muted-text" style="margin-top: 4px">
-                                        上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
-                                    </div>
-                                    <div class="muted-text" style="margin-top: 4px">
-                                        工具 {{ row.tool?.effective ? '可接' : '跳过' }}
+                                    <div class="conclusion-line">
+                                        <span class="chip" :class="row.vision?.effective ? 'ok' : 'danger'">
+                                            视觉 {{ row.vision?.effective ? '可接图' : '跳过' }}
+                                        </span>
+                                        <span class="muted-text">
+                                            上下文上限 {{ fmtTokens(row.context?.effectiveTokens) }}
+                                        </span>
+                                        <span class="chip" :class="row.tool?.effective ? 'ok' : 'danger'">
+                                            工具 {{ row.tool?.effective ? '可接' : '跳过' }}
+                                        </span>
                                     </div>
                                 </td>
                             </tr>
