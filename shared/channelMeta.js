@@ -127,6 +127,17 @@ const CHANNELS = {
             '目录含 GLM/Kimi/DeepSeek/MiniMax 等非美团模型，官方稿未提及，来源存疑'
         ]
     },
+    'custom-4d3e7712d39c': {
+        label: '额度转发',
+        desc: '腾讯 WorkBuddy 的第三方多账号网关（本机 workbuddy2api-hub）；上游是 WorkBuddy 官方接口，目录是它转售的第三方额度',
+        relay: 'official',
+        // 目录全是 DeepSeek / GLM / MiniMax 等第三方模型：WorkBuddy 自己不产这些权重，按转售算
+        upstream: 'resale',
+        issues: [
+            '上游自 2026-10-23 起收紧对非官方客户端的识别与拦截，账号可能被限流或封禁',
+            '并发受上游「账号 + 分钟」计 token 与风控约束，面板侧限 4 路，超出回 503 panel_inflight_limit'
+        ]
+    },
     'custom-0495a81e3d68': {
         label: '官方平台',
         desc: '商汤日日新；官网当前在列 SenseNova 6.8 Flash / U1.6 Lite / U1 Pro',

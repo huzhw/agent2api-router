@@ -41,6 +41,18 @@ test('权重来源：trae-cn 继承 trae 的转售定性（-10% 档，不是未�
     assert.notEqual(verdict.reason, '渠道未收录');
 });
 
+test('权重来源：WorkBuddy Hub 渠道按转售判定（-10% 档，不是未收录）', () => {
+    const channel = lookupChannelMeta('custom-4d3e7712d39c');
+    assert.equal(channel?.label, '额度转发');
+    assert.equal(channel?.relay, 'official');
+    assert.equal(channel?.upstream, 'resale');
+    for (const model of ['deepseek-v4.1-flash', 'glm-5.3-flash', 'minimax-m4', 'glm-5.4']) {
+        const verdict = lookupRouteVerdict('custom-4d3e7712d39c', model);
+        assert.equal(verdict.verdict, 'resale', `${model} 应按转售判定`);
+        assert.notEqual(verdict.reason, '渠道未收录');
+    }
+});
+
 test('权重来源：存疑模型清单随族继承（suspectModels 跟主渠道走）', () => {
     const channel = lookupChannelMeta('minimax-code');
     assert.equal(isSuspectModel(channel, 'kimi-k3'), true);
