@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blockedByLimiter, limiterModelKey } from '../src/registry.js';
+import { blockedByLimiter, limiterModelKey, zeroBalanceBlocked } from '../src/registry.js';
 
 /**
  * 兼容读额度（2026-12-07）：OfficeAce 这类渠道在网关账号清单里余额是空的，
@@ -130,4 +130,76 @@ test('限制器判定：模型比较键统一小写，目录写大写也能命�
     assert.equal(keys.has(limiterModelKey('GLM-5.3-Flash')), true, '目录大写 id 归一后必须命中');
     assert.equal(keys.has(limiterModelKey(' GLM-5.3-Flash ')), true, '首尾空白不影响命中');
     assert.equal(keys.has(limiterModelKey('GLM-5.4')), false, '同号其他模型不受牵连');
+});
+
+test('零额度硬闸：快照读数为 0 且新鲜 → 直接不选', () => {
+    const now = 1700000000000;
+    const fresh = now - 60 * 1000;
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, unit: '积分', source: 'snapshot' },
+        usageAt: fresh,
+        now
+    }), true);
+    // 负数（透支）同样算归零
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: -3, unlimited: false, unit: '积分', source: 'snapshot' },
+        usageAt: fresh,
+        now
+    }), true);
+    // 账号清单来源看 lastSyncAt
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, source: 'gateway' },
+        lastSyncAt: fresh,
+        now
+    }), true);
+});
+
+test('零额度硬闸：读数不新鲜 / 未知 / 无限额度一律放行（绝不拿旧 0 或未知当没额度）', () => {
+    const now = 1700000000000;
+    const stale = now - 11 * 60 * 1000;
+    // 快照超过 10 分钟没刷新成功：放行
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, source: 'snapshot' },
+        usageAt: stale,
+        now
+    }), false);
+    // 账号清单同步停更：放行
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, source: 'gateway' },
+        lastSyncAt: stale,
+        now
+    }), false);
+    // 从未同步过（时间戳 0）：放行
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, source: 'snapshot' },
+        usageAt: 0,
+        now
+    }), false);
+    // 读数未知（null）：不拿未知当 0
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: null, unlimited: false, source: 'snapshot' },
+        usageAt: now,
+        now
+    }), false);
+    // 无限额度
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: true, source: 'snapshot' },
+        usageAt: now,
+        now
+    }), false);
+    // 还有余额
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 5, unlimited: false, source: 'snapshot' },
+        usageAt: now,
+        now
+    }), false);
+    // 库记录没有可靠时间戳，不参与硬闸
+    assert.equal(zeroBalanceBlocked({
+        balance: { remaining: 0, unlimited: false, source: 'db' },
+        usageAt: now,
+        lastSyncAt: now,
+        now
+    }), false);
+    // 没有读数
+    assert.equal(zeroBalanceBlocked({ balance: null, usageAt: now, now }), false);
 });

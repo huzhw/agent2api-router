@@ -32,6 +32,18 @@ export const FIXED_FAILURE_SEC = {
      * 这 30 分钟只用来补「余额快照还没刷到」的空窗，避免同一单连续撞同一个空号。
      */
     codeartsCreditLock: 1800,
+    /**
+     * OfficeAce AppKey 失效（APIG.1009）：该号冷却 10 分钟。
+     * 实测同号撞完 401 一分钟后又能 200（2026-12-07 13:22 → 13:23），是上游鉴权偶发拒绝，
+     * 不是凭证永久失效：冷却只用于躲开这一小段，别按 1 小时的凭证硬锁白废一个健康号。
+     */
+    officeaceAuthLock: 600,
+    /**
+     * OfficeAce 未接入华为云 MaaS（MaaSNotLinked）该号冷却 12 小时。
+     * 这是账号凭据缺 modelAppKey、需要人到 OfficeAce 客户端做一次「接入华为云 MaaS」，
+     * Router 自己恢复不了：冷却久一点，别每小时拿同一个号撞同一堵墙；修好后下一轮同步自动恢复。
+     */
+    officeaceMaasLock: 43200,
     /** qwenwork 上游拒绝访问（403 runtime_upstream_error）：该号冷却 30 分钟 */
     qwenworkRefusedAccountLock: 1800,
     /** qwenwork 上游拒绝访问：该「渠道 × 模型」条目排除 60 秒 */

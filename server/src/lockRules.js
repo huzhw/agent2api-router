@@ -34,7 +34,11 @@ import {
     CODEARTS_CONTENT_REFUSE_MARKER,
     CODEARTS_CONTENT_BLOCKED_CODE,
     CODEARTS_CREDIT_EXHAUSTED_MARKER,
-    QWENWORK_REFUSED_CODE
+    QWENWORK_REFUSED_CODE,
+    OFFICEACE_AUTH_INVALID_MARKER,
+    OFFICEACE_AUTH_INVALID_WORDS,
+    OFFICEACE_MAAS_NOT_LINKED_CODE,
+    OFFICEACE_MAAS_NOT_LINKED_WORD
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
@@ -124,10 +128,11 @@ function buildPenaltyRules(routing) {
         {
             key: 'authBlock',
             label: '账号冷却（凭证 / 被拒）',
-            trigger: '401 上游 / 插件侧凭证失效；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
+            trigger: '401 上游 / 插件侧凭证失效（没有网关自己的鉴权标记时都按上游处理）；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
             scope: '账号',
             action: '401 冷却该号，本单换渠道重试；credential_scope 为 provider / model（共享凭证）时顺手排除该「渠道 × 模型」条目。'
-                + '未识别 403 冷却该号，错误原样回客户端（不重试）；网关自身 Key 失效的 401 同样原样回客户端',
+                + '未识别 403 冷却该号，错误原样回客户端（不重试）；网关自身 Key 失效的 401（code / type 命中 invalid_api_key、'
+                + 'model_api_key_required、panel_login_required，或文案就是网关那句 Unauthorized）同样原样回客户端',
             current: `兜底 ${asDuration(hardBlockSec)}，加 ±${jitterPct}% 抖动；401 的账号锁与共享凭证条目排除同值`,
             params: ['accountHardBlockSec'],
             source: 'failurePolicy.js · auth'
@@ -302,6 +307,30 @@ function buildPenaltyRules(routing) {
             source: 'providerFailureRules.js · qwenwork-upstream-refused'
         },
         {
+            key: 'officeaceAuthInvalid',
+            label: 'OfficeAce AppKey 偶发失效（APIG.1009）',
+            trigger: `officeace 返回 401，正文含「${OFFICEACE_AUTH_INVALID_MARKER}」`
+                + `或「${OFFICEACE_AUTH_INVALID_WORDS.join(' / ')}」（华为 MaaS 回 AppKey / AppSecret 无效）`,
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道（同渠道其它号照常）、不罚渠道换号锁。'
+                + '实测同号撞完 401 一分钟后又能 200，是上游鉴权偶发拒绝，不按凭证永久失效长锁',
+            current: `${asDuration(FIXED_FAILURE_SEC.officeaceAuthLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · officeace-auth-invalid'
+        },
+        {
+            key: 'officeaceMaasNotLinked',
+            label: 'OfficeAce 未接入华为云 MaaS（MaaSNotLinked）',
+            trigger: `officeace 返回 400，错误码 ${OFFICEACE_MAAS_NOT_LINKED_CODE}`
+                + `或文案含「${OFFICEACE_MAAS_NOT_LINKED_WORD}」（账号已登录，但凭据里没有 modelAppKey）`,
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道、不罚渠道换号锁。'
+                + '需要人到 OfficeAce 客户端完成「接入华为云 MaaS 模型」，接入后下一轮同步自动恢复',
+            current: `${asDuration(FIXED_FAILURE_SEC.officeaceMaasLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · officeace-maas-not-linked'
+        },
+        {
             key: 'traeTransport',
             label: 'Trae 传输失败（条目排除）',
             trigger: `trae 返回 ${TRAE_TRANSPORT_STATUSES.join(' / ')}，错误码 trae_transport`
@@ -432,12 +461,13 @@ function buildGateRules(routing) {
         {
             key: 'limited',
             label: BLOCK_REASONS.notRoutable,
-            trigger: '网关 listLimited = true，或余额低于该号配置的阈值',
+            trigger: '网关 listLimited = true；余额读数 ≤ 0（读数为当前快照，超过 10 分钟未刷新成功则放行）；'
+                + '或余额低于该号配置的阈值',
             scope: '账号',
             action: '不参与选路；到网关解除限制或充值',
-            current: '阈值按号在网关里配（lowBalance.threshold）',
+            current: '阈值按号在网关里配（lowBalance.threshold）；余额归零的硬闸不依赖网关限制器，充值 / 签到补分后下一轮同步自动恢复',
             params: [],
-            source: 'registry.js · normalizeAccount · limited'
+            source: 'registry.js · normalizeAccount / withQuotaSignals · limited / blockedSource'
         },
         {
             key: 'noGroup',

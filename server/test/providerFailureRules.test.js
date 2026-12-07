@@ -27,7 +27,7 @@ function bodyOf(payload) {
 test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末位是外部并发闸的目标渠道（WorkBuddy Hub），随 shared/externalInflight.js 增减
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'qwenwork', 'tabbit', 'trae']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -257,6 +257,78 @@ test('codearts 积分耗尽 TM.00001050：只冷却该号 30 分钟，本单换�
         provider: 'autoclaw'
     });
     assert.equal(otherProvider.kind, 'badRequest');
+});
+
+test('officeace AppKey 偶发失效 APIG.1009：只冷却该号 10 分钟，本单换渠道重试', () => {
+    // 实测报错原文（2026-12-07 20:59）：网关把上游 401 包成只有 message，没有顶层 code
+    const body = bodyOf({
+        message: 'OfficeAce（华为 MaaS）返回 HTTP 401：{"error_msg":"AppKey or AppSecret is invalid",'
+            + '"error_code":"APIG.1009","request_id":"541361055da81ce22be60cbef0a1a0b1"}'
+    });
+    const decision = classifyFailure({
+        status: 401,
+        bodyText: body,
+        routing,
+        provider: 'officeace-plugin'
+    });
+    assert.equal(decision.kind, 'auth');
+    assert.equal(decision.retryable, true, '旧判据会当网关自身 Key 失效、本单直接透传，必须能重试');
+    assert.equal(decision.passthrough, false, '不能把 401 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 600, '只冷却该号 10 分钟');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁：换个号就可能接住');
+    assert.match(decision.reason, /APIG\.1009/);
+
+    // 主渠道 id 同样命中（规则按渠道族匹配）
+    const main = classifyFailure({ status: 401, bodyText: body, routing, provider: 'officeace' });
+    assert.equal(main.accountCooldownSec, 600);
+
+    // 别的渠道撞同样文案：不命中渠道规则，按上游凭证失效处理（仍可重试）
+    const other = classifyFailure({ status: 401, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'auth');
+    assert.equal(other.retryable, true);
+    assert.notEqual(other.accountCooldownSec, 600);
+});
+
+test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 12 小时，本单换渠道重试', () => {
+    // 实测原文（2026-12-07 21:27）：账号能登录、余额 350，但凭据缺 modelAppKey
+    const body = bodyOf({
+        code: 'MaaSNotLinked',
+        message: 'OfficeAce 账号已登录，但还没有接入华为云 MaaS（凭据里没有 modelAppKey）。'
+            + '请在 OfficeAce 客户端完成「接入华为云 MaaS 模型」后重试；额度与签到不受影响，已经可以正常使用。',
+        type: 'invalid_request_error'
+    });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'officeace-plugin'
+    });
+    assert.equal(decision.kind, 'auth', '账号配置缺口，不是客户端参数错');
+    assert.equal(decision.retryable, true, '换渠道能接，必须重试');
+    assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 43200, '只冷却该号 12 小时');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁');
+    assert.match(decision.reason, /MaaS/);
+
+    // 插件没给 code 时靠文案识别
+    const byMessage = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ message: '还没有接入华为云 MaaS（凭据里没有 modelAppKey）' }),
+        routing,
+        provider: 'officeace'
+    });
+    assert.equal(byMessage.accountCooldownSec, 43200);
+
+    // 别的渠道同码不命中，仍按客户端错误透传
+    const other = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.equal(other.kind, 'badRequest');
 });
 
 test('trae 传输 502：按模型条目排除 2 小时，不动渠道 / 账号', () => {

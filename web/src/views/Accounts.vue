@@ -331,14 +331,23 @@ function statusMeta(account) {
 }
 
 /**
- * 限流徽章：余额低于限制器跳过阈值 / 网关限制器判定命中 / 模型级受限 / 冷却中 / 网关限流 / 正常。
- * 两种「余额受限」要分开说：
+ * 限流徽章：余额归零 / 余额低于限制器跳过阈值 / 网关限制器判定命中 / 模型级受限 / 冷却中 / 网关限流 / 正常。
+ * 三种「余额受限」要分开说：
+ * - zero：余额读数已归零（Router 自己的硬闸，不依赖网关限制器是否刷新）；
  * - threshold：余额低于保留积分每日写回的阈值（不是真没额度，次日换阈值会自动恢复）；
  * - limiter：网关自己的限制器判定命中（额度真用光了 / Token 周期超限），网关转发时会跳过他。
  * 阈值数字只在 threshold 分支带，单位跟该号余额读数一致。
  * 模型级受限（limiterBlockedModels 非空）只在号本身正常时显示 —— 那时号还能跑别的模型。
  */
 function limitMeta(account) {
+    if (account.limitedReason === 'balance' && account.blockedSource === 'zero') {
+        const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();
+        return {
+            text: '余额归零·已跳过',
+            cls: 'warn',
+            title: `余额读数为 0${unit ? `（单位 ${unit}）` : ''}：Router 直接跳过该账号，不等网关限制器刷新；充值 / 签到补分后下一轮同步自动恢复`
+        };
+    }
     if (account.limitedReason === 'balance' && account.blockedSource === 'threshold') {
         const threshold = Number(account.balanceThreshold);
         const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();

@@ -25,16 +25,21 @@ const routing = {
 test('错误体解析：JSON 与纯文本', () => {
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"x","message":"y"}}'),
-        { code: 'x', message: 'y', credentialScope: '', upstreamCode: null }
+        { code: 'x', type: '', message: 'y', credentialScope: '', upstreamCode: null }
     );
     // 上游业务码：数字与数字字符串都认（LobsterAI 40302 就靠它识别）
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"lobsterai_upstream","message":"未接受","upstream_code":40302}}'),
-        { code: 'lobsterai_upstream', message: '未接受', credentialScope: '', upstreamCode: 40302 }
+        { code: 'lobsterai_upstream', type: '', message: '未接受', credentialScope: '', upstreamCode: 40302 }
     );
     assert.deepEqual(
         parseErrorBody('{"error":{"code":"x","message":"y","upstreamCode":"40302"}}'),
-        { code: 'x', message: 'y', credentialScope: '', upstreamCode: 40302 }
+        { code: 'x', type: '', message: 'y', credentialScope: '', upstreamCode: 40302 }
+    );
+    // 网关自身 401 用 type 标识（invalid_api_key），与上游渠道的 code 分开取
+    assert.equal(
+        parseErrorBody('{"error":{"message":"Unauthorized: invalid or missing API key","type":"invalid_api_key"}}').type,
+        'invalid_api_key'
     );
     // 凭证作用域：网关输出 snake_case，插件协议可能给 camelCase，两种都认
     assert.equal(
@@ -131,6 +136,45 @@ test('401 上游账号凭证失效：锁号 + 本单换渠道重试', () => {
     assert.ok(decision.accountCooldownSec >= 1440 && decision.accountCooldownSec <= 2160, `冷却 ${decision.accountCooldownSec}`);
     // 账号级凭证：只锁号，不排除条目
     assert.equal(decision.modelExcludeSec, null);
+});
+
+test('401 无 code 也无网关标记：当上游凭证失效，必须换渠道重试（OfficeAce APIG.1009）', () => {
+    // 实测原文（2026-12-07）：插件把上游 401 包成只有 message，没有 code / type / credential_scope。
+    // 旧判据「没有业务码 = 网关自身」会判成不重试 + 原样透传，整单直接失败。
+    const decision = classifyFailure({
+        status: 401,
+        bodyText: JSON.stringify({
+            error: {
+                message: 'OfficeAce（华为 MaaS）返回 HTTP 401：{"error_msg":"AppKey or AppSecret is invalid",'
+                    + '"error_code":"APIG.1009","request_id":"x"}'
+            }
+        }),
+        routing
+    });
+    assert.equal(decision.kind, 'auth');
+    assert.equal(decision.retryable, true, '上游 401 必须能换渠道重试');
+    assert.equal(decision.passthrough, false, '不能原样透传给客户端');
+    assert.ok(decision.accountCooldownSec >= 1440, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('401 网关自身鉴权：code / type / 固定文案三路都认，仍不重试', () => {
+    // 面板登录缺失：type = panel_login_required
+    const panel = classifyFailure({
+        status: 401,
+        bodyText: '{"error":{"message":"请先登录管理面板","type":"panel_login_required"}}',
+        routing
+    });
+    assert.equal(panel.retryable, false);
+    assert.equal(panel.passthrough, true);
+
+    // type 被中间层吃掉、只剩网关那句固定文案
+    const byMessage = classifyFailure({
+        status: 401,
+        bodyText: '{"error":{"message":"Unauthorized: invalid or missing API key"}}',
+        routing
+    });
+    assert.equal(byMessage.retryable, false);
+    assert.equal(byMessage.passthrough, true);
 });
 
 test('401 共享凭证失效（provider/model）：连条目一起排除，别烧同渠道其他号', () => {

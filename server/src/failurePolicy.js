@@ -11,7 +11,7 @@
  * 分类口径（与网关的 9 类错误语义对齐，但不重复它的实现）：
  * - rateLimit：429，按上游给的恢复时间冷却，取不到用配置值 + 抖动；
  * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
- *   网关自身 Key 失效（invalid_api_key / model_api_key_required / 无业务码）仍原样透传，不换号；
+ *   网关自身 Key 失效（code / type 命中 invalid_api_key、model_api_key_required 等网关标记）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
  * - regionBlocked：403 且上游明说「这个模型在这个地区不给用」——不是号坏了，只排除该
  *   「渠道 × 模型」条目，本单换渠道重试；
@@ -82,9 +82,22 @@ export const REGION_WORDS = [
  * 网关自身鉴权失败的错误码：Router → 网关这把 Key 缺失 / 失效 / 该模型没选 Key。
  *
  * 这类 401 换哪个上游账号都会得到同一个错误，不能按账号凭证失效处理（一单就能白锁多个号）。
- * 网关中间件只回 `type: invalid_api_key`、没有业务码；模型级 Key 校验用下面两个 code。
+ * 网关中间件回 `type: invalid_api_key`、没有业务码；模型级 Key 校验用下面两个 code。
  */
 export const GATEWAY_AUTH_CODES = new Set(['invalid_api_key', 'model_api_key_required']);
+
+/**
+ * 网关自身鉴权失败的 `type` 取值（与上面 code 同一含义，网关按 type 下发）。
+ *
+ * 不能再用「没有业务码 = 网关自身」推断：插件把上游 401 原样包成
+ * `{error:{message:"XX 返回 HTTP 401：{...}"}}` 时同样没有 code —— 2026-12-07
+ * OfficeAce（APIG.1009 AppKey 无效）就是这么被误判成网关 Key 坏、本单不重试直接透传的。
+ * 只认网关自己写明的标记，其余 401 一律按上游账号凭证处理（冷却该号、本单换渠道重试）。
+ */
+export const GATEWAY_AUTH_TYPES = new Set(['invalid_api_key', 'panel_login_required']);
+
+/** 网关自身 401 的固定文案（errors.rs unauthorized_response，留作 type 缺失时的兜底） */
+const GATEWAY_AUTH_MESSAGE = 'Unauthorized: invalid or missing API key';
 
 /**
  * 403 里属于「上游繁忙 / 高峰限流」的文案关键词。
@@ -224,6 +237,9 @@ export function parseErrorBody(text) {
         }
         return {
             code: typeof inner.code === 'string' ? inner.code : '',
+            // type 与 code 分开取：网关自身 401 走 type（invalid_api_key），
+            // 上游渠道错误走 code（插件业务码）；两层都要，判鉴权归属时先看这两处。
+            type: typeof inner.type === 'string' ? inner.type : '',
             message: typeof inner.message === 'string' ? inner.message : '',
             // 凭证作用域：gateway 输出的字段名是 credential_scope（插件协议里可能是 camelCase）。
             // provider / model 表示坏的是共享凭证，同渠道换号也会撞同一堵墙。
@@ -252,19 +268,29 @@ function readCredentialScope(inner) {
 /**
  * 这条 401 是不是「Router → 网关」自己的鉴权失败。
  *
- * 判断顺序：
+ * 判断顺序（白名单，命中才算网关自身）：
  * - 带 credential_scope 的说明是上游 / 插件侧凭证问题，即使码不熟也不按网关处理；
- * - 没有业务码（网关中间件只给 type=invalid_api_key）或命中网关 Key 错误码 → 网关自身；
- * - 其余（officeace_model_error 这类 provider 业务码）→ 上游账号凭证失效，可以换渠道试。
+ * - 错误码命中 GATEWAY_AUTH_CODES（网关 Key 失效 / 该模型没选 Key）→ 网关自身；
+ * - 错误 type 命中 GATEWAY_AUTH_TYPES（网关按 type 下发同一含义）→ 网关自身；
+ * - 文案就是网关那句固定话术（type 被中间层吃掉时的兜底）→ 网关自身；
+ * - 其余一律按「上游账号凭证失效」处理，可以换渠道试。
+ *
+ * 反例（2026-12-07 OfficeAce）：插件把上游 401 包成
+ * `{error:{message:"OfficeAce（华为 MaaS）返回 HTTP 401：{...APIG.1009...}"}}`，
+ * 既没有 code 也没有 type。旧判据「没有业务码 = 网关自身」把它误判成网关 Key 坏，
+ * 于是不重试、直接把 401 透传给客户端——一单本该换渠道接住的机会就丢了。
  */
-export function isGatewayAuthFailure({ code = '', credentialScope = '' } = {}) {
+export function isGatewayAuthFailure({ code = '', type = '', message = '', credentialScope = '' } = {}) {
     if (credentialScope) {
         return false;
     }
-    if (!code) {
+    if (code && GATEWAY_AUTH_CODES.has(code)) {
         return true;
     }
-    return GATEWAY_AUTH_CODES.has(code);
+    if (type && GATEWAY_AUTH_TYPES.has(type)) {
+        return true;
+    }
+    return typeof message === 'string' && message.includes(GATEWAY_AUTH_MESSAGE);
 }
 
 /**
@@ -398,6 +424,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     const now = Date.now();
     const body = parseErrorBody(bodyText);
     const code = body?.code ?? '';
+    const type = body?.type ?? '';
     const message = body?.message ?? '';
     const credentialScope = body?.credentialScope ?? '';
     const upstreamCode = body?.upstreamCode ?? null;
@@ -522,7 +549,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     if (status === 401) {
         // 网关自己的 Key 坏了：换哪个上游号都是同一个 401，不重试、原样回客户端。
         // 账号锁保持原口径（这个号没接住这次请求），但不去烧其他号。
-        if (isGatewayAuthFailure({ code, credentialScope })) {
+        if (isGatewayAuthFailure({ code, type, message, credentialScope })) {
             return decision({
                 kind: 'auth',
                 retryable: false,

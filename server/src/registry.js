@@ -39,6 +39,37 @@ export function limiterModelKey(model) {
     return String(model ?? '').trim().toLowerCase();
 }
 
+/**
+ * 余额读数是否已归零、且读数足够新鲜（零额度硬闸，纯函数，导出给测试）。
+ *
+ * 判据：
+ * - 读数必须存在、不是无限额度、remaining 不是 null（未知不拦，绝不拿未知当 0）；
+ * - remaining <= 0 才算归零；
+ * - 读数来源决定新鲜度口径：余额快照（60 秒一轮）看 usageAt，账号清单（15 秒一轮）看 lastSyncAt；
+ *   两者超过 GROUP_SNAPSHOT_STALE_SEC 没刷新成功就放行 —— 网关长时间读不到时，
+ *   拿一份旧 0 把号长期挡在外面比多试一次更糟（与单号组快照 fail-open 同一口径）；
+ * - 库记录（source=db）没有可靠时间戳，不参与硬闸。
+ */
+export function zeroBalanceBlocked({ balance = null, usageAt = 0, lastSyncAt = 0, now = Date.now() } = {}) {
+    if (!balance || balance.unlimited === true) {
+        return false;
+    }
+    if (balance.remaining === null || balance.remaining === undefined) {
+        return false;
+    }
+    if (Number(balance.remaining) > 0) {
+        return false;
+    }
+    const freshFor = GROUP_SNAPSHOT_STALE_SEC * 1000;
+    if (balance.source === 'snapshot') {
+        return usageAt > 0 && now - usageAt <= freshFor;
+    }
+    if (balance.source === 'gateway') {
+        return lastSyncAt > 0 && now - lastSyncAt <= freshFor;
+    }
+    return false;
+}
+
 export function blockedByLimiter(limiterStates) {
     const accounts = new Map();
     const models = new Map();
@@ -744,19 +775,33 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         // 不能看对象在就当有读数 —— 空读数正是要补的那一种。
         const hasOwnReading = Boolean(own) && (own.unlimited === true || own.remaining !== null);
         const fromSnapshot = hasOwnReading ? null : snapshotQuotaReading(usage);
-        const balance = hasOwnReading ? own : (fromSnapshot ?? own ?? null);
+        // 快照补出来的读数补一个 source 标记：下面的零额度硬闸要按读数来源判新鲜度
+        const balance = hasOwnReading ? own : (fromSnapshot ? { ...fromSnapshot, source: 'snapshot' } : (own ?? null));
         const threshold = Number(account.balanceThreshold) > 0 ? Number(account.balanceThreshold) : 0;
         const balanceShort = Boolean(balance && !balance.unlimited
             && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
+        // 零额度硬闸：余额读数 <= 0 且读数新鲜就直接不选它（判据见 zeroBalanceBlocked）。
+        // 为什么另立一条：threshold 是「保留积分」写的线，没配（0）时完全不生效；
+        // 也不等网关限制器快照（limiterStates）—— 快照没刷到或上游限制器缺省失效时，
+        // 这个号会被反复选中、每次都被网关 503「限制器拦下」打回来（2026-12-07 同一号 163 次）。
+        const zeroBlocked = zeroBalanceBlocked({
+            balance,
+            usageAt: state.usageAt,
+            lastSyncAt: state.lastSyncAt
+        });
         const limiterBlocked = limiterBlockedById.get(account.id) === true;
         // 模型级受限：网关按模型拦下的组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）。
         // 号本身没受限，所以不写进 limited，单独一个字段给页面显示「N 个模型受限」。
         const blockedModelSet = limiterBlockedModelsById.get(account.id);
         const limiterBlockedModels = blockedModelSet ? [...blockedModelSet] : [];
-        // 受限原因分源给页面：balanceThreshold 是保留积分写的阈值（低于它会说的「保留线」），
+        // 受限原因分源给页面：zero = 余额读数已归零（Router 自己的硬闸，不依赖网关限制器）；
+        // threshold 是保留积分写的阈值（低于它会说的「保留线」）；
         // limiter 是网关自己的限制器判定（额度真用光了 / Token 周期超限），文案不能混。
+        // 零额度排最前：remaining=0 时 threshold 分支的「不是真没额度」会误导。
         let blockedSource = '';
-        if (balanceShort) {
+        if (zeroBlocked) {
+            blockedSource = 'zero';
+        } else if (balanceShort) {
             blockedSource = 'threshold';
         } else if (limiterBlocked) {
             blockedSource = 'limiter';

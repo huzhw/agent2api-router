@@ -200,6 +200,20 @@ function goFailure() {
                             <td>账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中</td>
                         </tr>
                         <tr class="row-acct">
+                            <td>OfficeAce AppKey 偶发失效（401，正文含「APIG.1009」/「AppKey or AppSecret is invalid」）</td>
+                            <td class="vendor-cover">{{ coverageOf('officeace') }}</td>
+                            <td>该号</td>
+                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.officeaceAuthLock * 1000) }}（固定值）</td>
+                            <td>华为 MaaS 回 AppKey / AppSecret 无效，但实测同号撞完 401 一分钟后又能 200——是上游鉴权偶发拒绝，不是凭证永久失效；只歇该号一小段、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked / 文案「还没有接入华为云 MaaS」）</td>
+                            <td class="vendor-cover">{{ coverageOf('officeace') }}</td>
+                            <td>该号</td>
+                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.officeaceMaasLock * 1000) }}（固定值）</td>
+                            <td>账号能登录但凭据里没有 modelAppKey，要到 OfficeAce 客户端完成一次「接入华为云 MaaS 模型」；这是账号配置缺口、与请求内容无关，只歇该号一段时间、本单换渠道重试，接入后下一轮同步自动恢复</td>
+                        </tr>
+                        <tr class="row-acct">
                             <td>qwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）</td>
                             <td class="vendor-cover">{{ coverageOf('qwenwork') }}</td>
                             <td>该号 + 该「渠道 × 模型」条目</td>

@@ -79,6 +79,29 @@ export const CODEARTS_CREDIT_EXHAUSTED_MARKER = 'TM.00001050';
 export const QWENWORK_REFUSED_CODE = 'runtime_upstream_error';
 
 /**
+ * OfficeAce AppKey 失效标识：华为 MaaS 回 401 + `error_code: APIG.1009`，
+ * 文案「AppKey or AppSecret is invalid」（实测 2026-12-07 多次，网关把它包成
+ * `{error:{message:"OfficeAce（华为 MaaS）返回 HTTP 401：{...}"}}`，没有顶层 code）。
+ *
+ * 不是凭证永久失效：同号撞完 401 一分钟后又能 200（13:22 → 13:23），是上游鉴权偶发拒绝。
+ * 按通用 401 处理会按「凭证失效」锁号 1 小时；按网关自身 Key 失效处理则本单直接透传不重试
+ * （旧判据「没有业务码 = 网关自身」踩的就是这一条）。只冷却该号一小段，本单换渠道重试。
+ */
+export const OFFICEACE_AUTH_INVALID_MARKER = 'APIG.1009';
+export const OFFICEACE_AUTH_INVALID_WORDS = ['AppKey or AppSecret is invalid'];
+
+/**
+ * OfficeAce 未接入华为云 MaaS 的业务码：账号能登录，但凭据里没有 `modelAppKey`，
+ * 上游回 400 `MaaSNotLinked`（文案「还没有接入华为云 MaaS…请在 OfficeAce 客户端完成
+ * 『接入华为云 MaaS 模型』后重试；额度与签到不受影响」，实测 2026-12-07 21:27）。
+ *
+ * 这是账号级配置缺口、请求内容无关：按通用 400 透传会让整单直接失败，而换渠道明明能接。
+ * 不锁号太久也不需要人以外的手段，只冷却该号一段时间，修好后的下一轮同步自动恢复。
+ */
+export const OFFICEACE_MAAS_NOT_LINKED_CODE = 'MaaSNotLinked';
+export const OFFICEACE_MAAS_NOT_LINKED_WORD = '还没有接入华为云 MaaS';
+
+/**
  * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
  */
 function asHours(seconds) {
@@ -208,6 +231,45 @@ export const PROVIDER_FAILURE_RULES = [
             // 不罚渠道换号锁：该号冷却后，下一条请求就能在同渠道换到有余额的号
             punishChannel: false,
             reason: `codearts 账号积分耗尽 TM.00001050（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.codeartsCreditLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'officeace-auth-invalid',
+        provider: 'officeace',
+        label: 'OfficeAce AppKey 失效（APIG.1009）',
+        match: {
+            statuses: [401],
+            messageIncludes: [OFFICEACE_AUTH_INVALID_MARKER, ...OFFICEACE_AUTH_INVALID_WORDS]
+        },
+        decision: {
+            kind: 'auth',
+            retryable: true,
+            // 上游鉴权偶发拒绝：只冷却该号一小段，本单换渠道重试。
+            // 不退避整条渠道（同渠道其它号照常）、不罚渠道换号锁 —— 这个错误换个号就可能接住
+            accountCooldownSec: FIXED_FAILURE_SEC.officeaceAuthLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `OfficeAce AppKey 偶发失效 APIG.1009（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.officeaceAuthLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'officeace-maas-not-linked',
+        provider: 'officeace',
+        label: 'OfficeAce 未接入华为云 MaaS（MaaSNotLinked）',
+        match: {
+            statuses: [400],
+            codes: [OFFICEACE_MAAS_NOT_LINKED_CODE],
+            messageIncludes: [OFFICEACE_MAAS_NOT_LINKED_WORD]
+        },
+        decision: {
+            kind: 'auth',
+            retryable: true,
+            // 账号凭据缺 modelAppKey，需要人工到 OfficeAce 客户端接入一次：冷却该号一段时间，
+            // 本单换渠道重试；不退避渠道（同渠道其它号照常）、不罚渠道换号锁
+            accountCooldownSec: FIXED_FAILURE_SEC.officeaceMaasLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `OfficeAce 未接入华为云 MaaS（该号冷却 ${asHours(FIXED_FAILURE_SEC.officeaceMaasLock)}，本单换渠道重试）`
         }
     },
     {

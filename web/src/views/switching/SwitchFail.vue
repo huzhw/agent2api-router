@@ -181,7 +181,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     </tbody>
                 </table>
                 <div class="plan-notice info">
-                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
                 <div class="plan-sw-more">
@@ -203,7 +203,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
