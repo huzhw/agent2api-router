@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { csrfAllowed, buildCsrfHosts, DEFAULTS, hostAllowed, isApiPath } from '../src/config.js';
+import { csrfAllowed, buildCsrfHosts, DEFAULTS, hostAllowed, isApiPath, decodedPathname } from '../src/config.js';
 
 /**
  * 本机 CSRF 判定（2026-12-01）：
@@ -105,4 +105,27 @@ test('接口路径识别：解码后判定，静态页面不算', () => {
     assert.equal(isApiPath('/'), false);
     // 解码失败按接口处理（fail-closed），交给 Host 校验兜住
     assert.equal(isApiPath('/api/%ZZ'), true);
+});
+
+/**
+ * 绝对形式 / 网络路径请求行（2026-12-07 实测绕过）：
+ * Fastify 按 URL 里的路径部分匹配路由，`GET http://evil.example/api/router/config`
+ * 能进处理器；前缀嗅探若只看原文（不以 /api/ 开头）会同时放掉 Host 白名单与 Bearer 鉴权。
+ * 这里断言先归一成 pathname 再判，且未知协议形态 fail-closed。
+ */
+test('接口路径识别：绝对形式与网络路径形式先归一成 pathname', () => {
+    assert.equal(decodedPathname('http://evil.example/api/router/config'), '/api/router/config');
+    assert.equal(decodedPathname('https://evil.example/v1/models?x=1'), '/v1/models');
+    assert.equal(decodedPathname('//evil.example/api/router/config'), '/api/router/config');
+    assert.equal(decodedPathname('HTTPS://EVIL.EXAMPLE/api/router/config'), '/api/router/config');
+    assert.equal(isApiPath('http://evil.example/api/router/config'), true);
+    assert.equal(isApiPath('//evil.example/v1/models'), true);
+    // 静态页面照旧不算接口
+    assert.equal(isApiPath('http://evil.example/assets/index.js'), false);
+    // 其它协议 / 解析不了 / 编码后再冒 scheme：一律按接口 fail-closed
+    assert.equal(isApiPath('ftp://evil.example/api/router/config'), true);
+    assert.equal(isApiPath('http://[bad'), true);
+    assert.equal(isApiPath('http%3A%2F%2Fevil.example%2Fapi%2Frouter%2Fconfig'), true, '编码后的绝对形式 fail-closed');
+    // origin-form 的怪路径（解码后是 /http://…）：Fastify 匹配不到路由，不算接口
+    assert.equal(isApiPath('/%68ttp://evil.example/api/router/config'), false);
 });

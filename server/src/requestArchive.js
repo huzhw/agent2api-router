@@ -229,6 +229,27 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         ).all(since));
     }
 
+    /**
+     * 从 cursor 起把网关新增明细搬完（分批，每批 READ_BATCH 行）。
+     * 返回新游标（本轮见到的最大 row_id，没新行时原样）与搬运行数。
+     */
+    async function moveIncremental(startCursor) {
+        let cursor = startCursor;
+        let moved = 0;
+        for (;;) {
+            const batch = readGatewayBatch(cursor);
+            if (!batch.length) {
+                break;
+            }
+            moved += await upsertRows(batch);
+            cursor = Math.max(cursor, ...batch.map((row) => Number(row.row_id) || 0));
+            if (batch.length < READ_BATCH) {
+                break;
+            }
+        }
+        return { cursor, moved };
+    }
+
     /** 原始行 → 入库值数组（时刻按本机时区落库；时间戳无效的行跳过由调用方过滤） */
     function toRowValues(row) {
         const ms = Number(row.ts);
@@ -293,16 +314,27 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             await ensureArchiveTable();
             let cursor = await readWatermark();
             const from = cursor;
-            let moved = 0;
-            for (;;) {
-                const batch = readGatewayBatch(cursor);
-                if (!batch.length) {
-                    break;
+            const firstMove = await moveIncremental(cursor);
+            cursor = firstMove.cursor;
+            let moved = firstMove.moved;
+            // 网关库清库 / 重建：row_id 从 1 重来，游标停在旧高位会永远等不到新行，
+            // 新明细只剩 30 分钟回扫兜底（停机跨重建就漏）。metrics 有同款回退检测，这里补齐。
+            // 判据：本轮增量 0 行 + 网关现有最大 row_id > 0 且小于游标。
+            // 回退后从头重导：同 row_id 幂等 upsert，不会双计。
+            if (moved === 0 && cursor > 0) {
+                let gatewayMax = 0;
+                try {
+                    gatewayMax = Number(gateway.withDb((db) => db.prepare(
+                        'SELECT COALESCE(MAX(row_id), 0) AS m FROM requests'
+                    ).get())?.m) || 0;
+                } catch {
+                    // 检测失败不打断同步（下一轮再判），按原游标继续
                 }
-                moved += await upsertRows(batch);
-                cursor = Math.max(cursor, ...batch.map((row) => Number(row.row_id) || 0));
-                if (batch.length < READ_BATCH) {
-                    break;
+                if (gatewayMax > 0 && gatewayMax < cursor) {
+                    logLine('archive', `网关库 row_id 回退（游标 ${cursor} > 全表最大 ${gatewayMax}），疑似清库重建，游标已归零重导`);
+                    const replay = await moveIncremental(0);
+                    cursor = replay.cursor;
+                    moved += replay.moved;
                 }
             }
             // 回扫：在途行原地更新，水位外的旧行也要覆盖一遍（token 后来才有值）

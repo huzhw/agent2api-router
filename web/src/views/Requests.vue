@@ -112,7 +112,12 @@ watch([keyword, filter], () => {
 const stats = computed(() => {
     const list = filteredRequests.value;
     const success = list.filter(isSuccess).length;
-    const durations = list.filter(item => Number.isFinite(item.durationMs)).map(item => item.durationMs);
+    // 平均耗时只算成功请求（卡片脚注写的就是「不含失败请求」）：
+    // 每次失败尝试也带 durationMs，不过滤会把失败耗时混进平均值
+    const durations = list
+        .filter(isSuccess)
+        .filter(item => Number.isFinite(item.durationMs))
+        .map(item => item.durationMs);
     const tokens = list.reduce((sum, item) => sum + (Number(item.totalTokens) || 0), 0);
     const avgDuration = durations.length > 0
         ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length)

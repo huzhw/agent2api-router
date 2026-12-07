@@ -1282,11 +1282,15 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 }
             }
             // 限制器判定同源收下：同步失败时不覆盖上一份（保留旧判定比清空更安全，
-            // 清空会让网关正在拦的号重新进入选路）
-            const blocked = blockedByLimiter(limiterStates);
-            limiterBlockedById = blocked.accounts;
-            limiterBlockedModelsById = blocked.models;
-            limiterBlockedModelKeysById = blocked.modelKeys;
+            // 清空会让网关正在拦的号重新进入选路）。
+            // 网关这次没下发 limiterStates（老版本 / 局部响应）时也保留上一份 ——
+            // gatewayClient 把「缺失」和「空对象」分开：null = 没给，{} = 明确没人被拦。
+            if (limiterStates) {
+                const blocked = blockedByLimiter(limiterStates);
+                limiterBlockedById = blocked.accounts;
+                limiterBlockedModelsById = blocked.models;
+                limiterBlockedModelKeysById = blocked.modelKeys;
+            }
             usageById = next;
             state.usageAt = at || Date.now();
             lastUsageLoggedError = '';
@@ -2289,6 +2293,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
+     * 池成员是否就是这个「渠道 × 模型」：大小写不敏感。
+     * 网关目录 / 池组出现过大小写变体（快照写 glm-5.3-flash、目录写 GLM-5.3-Flash），
+     * 严格等号会把已存在的成员判成不存在 —— 加模型会重复加（slug 后成员 id 还相同），
+     * 移出会删不掉。
+     */
+    function isSamePoolMember(member, provider, model) {
+        return String(member?.provider ?? '').toLowerCase() === String(provider ?? '').toLowerCase()
+            && String(member?.model ?? '').toLowerCase() === String(model ?? '').toLowerCase();
+    }
+
+    /**
      * 池组成员管理（加 / 移出模型）：写网关池组的成员名单，别的字段一律不动。
      * 加：号默认挂这家全部可用号；写完自动补建该模型缺的单号组。
      * 移出：顺手清掉这个模型遗留的单号组（按组名精确匹配，不误删）。
@@ -2311,7 +2326,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         const group = JSON.parse(JSON.stringify(target.group ?? target));
         const result = { ok: true, changed: true, action, created: 0, removedGroups: 0 };
         if (action === 'add') {
-            if (group.members.some(member => member.provider === provider && member.model === model)) {
+            if (group.members.some(member => isSamePoolMember(member, provider, model))) {
                 result.changed = false;
                 result.message = '这个模型已经在池里';
                 return result;
@@ -2338,7 +2353,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             });
         } else {
             const before = group.members.length;
-            group.members = group.members.filter(member => !(member.provider === provider && member.model === model));
+            group.members = group.members.filter(member => !isSamePoolMember(member, provider, model));
             if (group.members.length === before) {
                 result.changed = false;
                 result.message = '池里没有这个模型';
@@ -2427,7 +2442,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             if (!provider || !model) {
                 continue;
             }
-            if (group.members.some(member => member.provider === provider && member.model === model)) {
+            if (group.members.some(member => isSamePoolMember(member, provider, model))) {
                 continue;
             }
             // 收号口径与 updatePoolModel 一致：只看持久状态，不看临时冷却
@@ -2491,7 +2506,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             throw new Error(`池组不存在：${poolId}`);
         }
         const group = JSON.parse(JSON.stringify(target.group ?? target));
-        const member = (group.members ?? []).find(item => item.provider === provider && item.model === model);
+        const member = (group.members ?? []).find(item => isSamePoolMember(item, provider, model));
         if (!member) {
             throw new Error('池里没有这个模型');
         }

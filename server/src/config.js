@@ -453,25 +453,54 @@ export function logLine(scope, message) {
 /** 网关 Key 旧值缓存：凭据文件临时读不到（被占用 / 挪走）时先用旧值顶上，别把每次转发都打成渠道故障。 */
 let lastGatewayKey = '';
 
+/** 请求目标里「scheme:」开头的形态（绝对形式 http://host/path 或其它协议写法） */
+const SCHEME_PREFIX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
 /**
  * 取请求路径的「解码后」形态（剥掉 query）：Fastify（find-my-way）对静态段做百分号解码后才
  * 匹配路由，用原始 URL 嗅探的话 /api/rou%74er/config 会漏判。
  *
- * @param {string} url 原始请求 URL
- * @returns {string|null} 解码后的路径；解码失败 / 含控制字符返回 null（调用方按受保护处理，fail-closed）
+ * 绝对形式（http://host/path）与网络路径形式（//host/path）也必须先归一成 pathname：
+ * Fastify 按其中的路径部分匹配路由，但前缀嗅探拿原始串判会漏掉 —— 实例
+ * `GET http://evil.com/api/router/config`（Host: evil.com）能绕过 Host 白名单与 Bearer
+ * 鉴权直接进处理器（2026-12-07 实测三种形态都中）。归一后按正常路径走鉴权与白名单。
+ *
+ * @param {string} url 原始请求 URL（origin-form / absolute-form / network-path 都收）
+ * @returns {string|null} 解码后的路径；解码失败 / 含控制字符 / 其它协议形态返回 null（调用方按受保护处理，fail-closed）
  */
 export function decodedPathname(url) {
-    let pathname = String(url ?? '').split('?')[0];
+    let raw = String(url ?? '');
+    // 网络路径形式（//host/path）：按 URL 解析取 pathname
+    if (raw.startsWith('//')) {
+        try {
+            raw = new URL(raw, 'http://localhost').pathname;
+        } catch {
+            return null;
+        }
+    } else if (SCHEME_PREFIX.test(raw)) {
+        // 绝对形式及带协议的其它写法：解析成 pathname；解析不了就按未知形态 fail-closed
+        try {
+            raw = new URL(raw).pathname;
+        } catch {
+            return null;
+        }
+    } else {
+        raw = raw.split('?')[0];
+    }
     try {
-        pathname = decodeURIComponent(pathname);
+        const pathname = decodeURIComponent(raw);
         // eslint-disable-next-line no-control-regex
         if (/[\u0000-\u001f]/.test(pathname)) {
             return null;
         }
+        // 解码后又冒出一个 scheme 形态（如 %68ttp://…）：按未知形态 fail-closed
+        if (SCHEME_PREFIX.test(pathname)) {
+            return null;
+        }
+        return pathname;
     } catch {
         return null;
     }
-    return pathname;
 }
 
 /**

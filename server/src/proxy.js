@@ -999,6 +999,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
 
         // SSE：先等第一块数据再 hijack / 写响应头——首字超时还来得及换渠道；
         // 收到首块后开始直通，之后的慢不再中断（客户端已经收到数据）。
+        if (!response.body) {
+            // 2xx 但没有响应体（204 / 304 这类）：按读体失败收尾，别让 getReader 抛 TypeError
+            clearSlowTimer();
+            reply.raw.off('close', onClose);
+            return bodyFailure('上游响应没有正文');
+        }
         const reader = response.body.getReader();
         let firstChunk = null;
         try {
@@ -1017,8 +1023,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             reply.raw.off('close', onClose);
             return bodyFailure('上游流为空');
         }
-        reply.hijack();
         const raw = reply.raw;
+        /**
+         * 客户端已走 / socket 已销毁：后续不再写、不再等 drain。
+         * 必须在 hijack 前判一次：请求在排队 / 选路时客户端就可能已经断开，close 事件早发过了，
+         * 下面挂的 close 监听永远不会再触发，只靠事件会挂死在背压等待里。
+         */
+        const streamClosed = () => clientGone || raw.destroyed || raw.writableEnded || Boolean(raw.socket?.destroyed);
+        if (streamClosed()) {
+            reply.raw.off('close', onClose);
+            record({ status: 0, error: '客户端断开' });
+            return { handled: true };
+        }
+        reply.hijack();
         raw.writeHead(response.status, {
             'content-type': contentType || 'text/event-stream',
             'cache-control': 'no-cache',
@@ -1063,17 +1080,31 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (!firstAt) {
                     firstAt = Date.now();
                 }
+                // 客户端已走 / socket 已销毁：不再写（写已销毁的 socket 可能既不 drain 也不 close）
+                if (streamClosed()) {
+                    clientGone = true;
+                    break;
+                }
                 // 背压：write 返回 false = 客户端收不过来，等 drain 再继续读上游，
                 // 否则上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端是内存膨胀点）。
-                // drain 与 close 竞速等待：客户端断开时 socket 销毁，drain 永远不会来——
-                // 只等 drain 的话这个 promise 永不 settle，forwardOnce 挂死、在飞位泄漏
-                // （审查 P1-1 实锤），close 一并解挂后靠下面的 clientGone 检查退出。
+                // drain / close / error 三者竞速：客户端断开时 socket 销毁，drain 永远不会来，
+                // 只等 drain 会挂死（审查 P1-1）；close 若在挂监听前已经发过（排队期间就断了），
+                // 靠写前的 streamClosed 判定兜住，不能只等事件。
+                // done 统一摘三个监听：drain 先到时不摘 close，会在反复背压里累积监听。
                 if (!raw.write(Buffer.from(value))) {
-                    await new Promise(resolve => {
-                        raw.once('drain', resolve);
-                        raw.once('close', resolve);
+                    await new Promise((resolve) => {
+                        const done = () => {
+                            raw.off('drain', done);
+                            raw.off('close', done);
+                            raw.off('error', done);
+                            resolve();
+                        };
+                        raw.once('drain', done);
+                        raw.once('close', done);
+                        raw.once('error', done);
                     });
-                    if (clientGone) {
+                    if (streamClosed()) {
+                        clientGone = true;
                         break;
                     }
                 }
@@ -1105,7 +1136,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             raw.end();
         } catch (error) {
-            streamError = error;
+            // 空闲计时器先把原因写进 streamError 再 abort；这里保留它——
+            // AbortError 的文案（This operation was aborted）没有排查信息
+            streamError = streamError || error;
             // 已 hijack 的流中断：给客户端补一条 SSE 错误事件再收尾，
             // 不让客户端收到无提示的半截流（客户端按 SSE 解析能立刻看到错误）
             if (!clientGone) {

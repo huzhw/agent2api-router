@@ -347,6 +347,20 @@ if (authEnabled) {
 // 前端构建产物：web/dist（不存在时接口照常可用，页面提示先构建）
 const webDistDir = path.join(ROOT_DIR, '..', 'web', 'dist');
 const hasWebDist = fs.existsSync(webDistDir);
+
+/**
+ * 安全响应头（所有响应，含静态页）：管理台禁止被任何页面 iframe 嵌入。
+ * 点击劫持绕 CSRF 的原理：iframe 里的管理页发出的请求是「同源」的（Origin/Host 都对得上），
+ * CSRF 钩子会放行；只能靠浏览器侧的 frame-ancestors / X-Frame-Options 拦。
+ * 只加这三个头，不加 script-src，避免把现有页面样式 / 脚本挡住。
+ */
+app.addHook('onSend', async (request, reply, payload) => {
+    reply.header('x-frame-options', 'DENY');
+    reply.header('content-security-policy', "frame-ancestors 'none'");
+    reply.header('x-content-type-options', 'nosniff');
+    return payload;
+});
+
 if (hasWebDist) {
     await app.register(fastifyStatic, {
         root: webDistDir,
@@ -1993,10 +2007,11 @@ app.get('/api/router/switches', async (request) => ({
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
 registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight });
 
-// 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON
+// 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON。
+// 用 isApiPath（解码 + 绝对形式归一）：绝对形式请求的接口路径也回 404 JSON，不吐 index.html。
 app.setNotFoundHandler((request, reply) => {
     const url = request.raw.url ?? '';
-    if (url.startsWith('/api/') || url.startsWith('/v1/')) {
+    if (isApiPath(url)) {
         reply.code(404).send({ error: 'not found' });
         return;
     }

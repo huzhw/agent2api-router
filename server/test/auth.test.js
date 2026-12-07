@@ -62,6 +62,21 @@ test('鉴权绕过修复：百分号编码的受保护路径不再漏判（Fasti
     assert.equal(check('GET', '/api/router/state', {}), true);
 });
 
+test('鉴权绕过修复：绝对形式 / 网络路径请求行按 pathname 判定', () => {
+    const check = createAuthChecker(enabled);
+    // Fastify 按 URL 里的路径部分匹配路由；原始串不以 /api/ 开头时前缀嗅探会漏判
+    // （2026-12-07 实测绕过 Host 白名单与 Bearer 鉴权）
+    assert.equal(check('POST', 'http://evil.example/api/router/groups/apply', {}), false);
+    assert.equal(check('PUT', 'http://evil.example/api/router/config', {}), false);
+    assert.equal(check('GET', 'http://evil.example/v1/models', {}), false);
+    assert.equal(check('POST', '//evil.example/api/router/groups/apply', {}), false);
+    assert.equal(check('POST', 'https://evil.example/v1/chat/completions', {}), false);
+    // 带正确 token 照常放行
+    assert.equal(check('POST', 'http://evil.example/api/router/groups/apply', { authorization: 'Bearer secret-token' }), true);
+    // GET 管理读接口仍按设计免鉴权
+    assert.equal(check('GET', 'http://evil.example/api/router/state', {}), true);
+});
+
 test('token 比较：错 token / 空 token / 非 Bearer 一律拒绝', () => {
     const check = createAuthChecker(enabled);
     assert.equal(check('POST', '/api/router/config', { authorization: 'Bearer wrong' }), false);

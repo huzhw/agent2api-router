@@ -172,6 +172,28 @@ test('杂模型清理：保留名单只挡「太贵」，缺规格 / 无思考�
     ]);
 });
 
+test('池成员比较不区分大小写：大小写变体不算「不在池」/「池外」', () => {
+    // 目录写大写、池组写小写（网关目录出现过大小写变体）：不能重复加、不能误禁池内模型
+    const providers = [providerOf('a', [modelOf('GLM-5.3-Flash')])];
+    const pools = [{ id: 'p1', members: [{ provider: 'a', model: 'glm-5.3-flash' }] }];
+    const accounts = [accountOf('a')];
+    assert.deepEqual(
+        pickAutoAddCandidates({ providers, pools, accounts, max: 5, maxPricePerM: 10, now: NOW }),
+        [],
+        '已在池里（仅大小写不同）不能再自动加'
+    );
+    // 缺规格模型在池里（大小写不同）：removeFromPool 必须为 true（先移出再禁），
+    // 否则会直接禁用池内模型、让单号组悬空
+    const junk = pickJunkModels({
+        models: [managedOf('a', 'GLM-5.3-Flash', { maxInput: null, maxOutput: null, reasoning: false })],
+        pools,
+        maxPricePerM: 10
+    });
+    assert.deepEqual(junk, [
+        { provider: 'a', id: 'GLM-5.3-Flash', removeFromPool: true, reason: '缺规格且无思考能力' }
+    ]);
+});
+
 test('推理等级：启用中的映射设成该模型登记的最高档，没登记等级的不设置', () => {
     const LEVELS = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const models = [

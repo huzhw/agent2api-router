@@ -112,7 +112,7 @@ nssm start agent2api-router
 账本 / `request_daily` 的旧行在读数时并到当前存活 id —— 只并「已不存在的 id」，存活渠道永不改归属，
 一个历史 id 对得上多个存活渠道（歧义）时放弃归并；渠道排序、总览累计与 Top 提供商因此不会断成两行。
 
-安全默认值：只监听 `127.0.0.1`；`/api/*` 与 `/v1/*` 的所有请求（含 GET）都校验 `Host` 白名单 —— 防 DNS rebinding 把管理读接口当同源读走；写请求再按 `Origin` 同源校验防 CSRF。静态页面不受 Host 校验影响。
+安全默认值：只监听 `127.0.0.1`；`/api/*` 与 `/v1/*` 的所有请求（含 GET）都校验 `Host` 白名单 —— 防 DNS rebinding 把管理读接口当同源读走；写请求再按 `Origin` 同源校验防 CSRF。请求目标先归一成 pathname 再判前缀（绝对形式 `http://host/path`、网络路径形式 `//host/path` 也算，避免非 origin-form 写法绕过鉴权与白名单）。静态页面不受 Host 校验影响；所有响应带 `X-Frame-Options: DENY` 与 `CSP frame-ancestors 'none'`，管理台不能被 iframe 嵌入（防点击劫持借同源请求绕过 CSRF）。
 要挂到反向代理域名或用局域网 IP 访问，把域名 / IP 加进 `auth.hosts`；对外暴露时一并开启 `auth`。
 
 ## 管理台

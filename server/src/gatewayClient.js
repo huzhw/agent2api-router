@@ -221,7 +221,9 @@ export function createGatewayClient(config) {
             return {
                 results: Array.isArray(data.results) ? data.results : [],
                 at: Number(data.at ?? 0),
-                limiterStates: data.limiterStates && typeof data.limiterStates === 'object' ? data.limiterStates : {},
+                // 缺失（老版本 / 局部响应）与「空对象」要分开：null = 这次没给，同步侧保留上一份判定；
+                // {} = 明确没人被拦，可以清空。混成 {} 会把网关正在拦的号重新放回选路。
+                limiterStates: data.limiterStates && typeof data.limiterStates === 'object' ? data.limiterStates : null,
                 tokenUsage: data.tokenUsage && typeof data.tokenUsage === 'object' ? data.tokenUsage : {}
             };
         },

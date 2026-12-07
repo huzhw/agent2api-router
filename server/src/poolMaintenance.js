@@ -167,6 +167,16 @@ function matchesModelMatcher(matcher, provider, id) {
 }
 
 /**
+ * 池成员 / 目录模型的比较键：渠道与模型都按小写。
+ * 网关目录与快照出现过大小写变体（快照写 glm-5.3-flash、目录写 GLM-5.3-Flash），
+ * 严格等号会把「已在池里」判成「不在池里」——自动加会重复加同一模型，
+ * 启停清理会误禁池内模型（代码明令池里的不动）。
+ */
+function poolKey(provider, model) {
+    return `${String(provider ?? '').toLowerCase()}\u0000${String(model ?? '').toLowerCase()}`;
+}
+
+/**
  * 挑本轮的自动加模型候选：目录里启用、非图片、渠道至少 1 个持久可用账号、
  * 不在任何池成员里；最多 max 个（目录顺序，先到先得）。
  *
@@ -184,7 +194,7 @@ export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [
     const inPool = new Set();
     for (const pool of pools ?? []) {
         for (const member of pool?.members ?? []) {
-            inPool.add(`${member.provider}\u0000${member.model}`);
+            inPool.add(poolKey(member.provider, member.model));
         }
     }
     const availableProviders = new Set();
@@ -226,7 +236,7 @@ export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [
             if (matchesModelMatcher(excluded, providerId, modelId)) {
                 continue;
             }
-            if (inPool.has(`${providerId}\u0000${modelId}`)) {
+            if (inPool.has(poolKey(providerId, modelId))) {
                 continue;
             }
             picked.push({ provider: providerId, model: modelId });
@@ -326,7 +336,7 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
     const inPool = new Set();
     for (const pool of pools ?? []) {
         for (const member of pool?.members ?? []) {
-            inPool.add(`${member.provider}\u0000${member.model}`);
+            inPool.add(poolKey(member.provider, member.model));
         }
     }
     const junk = [];
@@ -339,7 +349,7 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
         if (!provider || !id) {
             continue;
         }
-        const inPoolNow = inPool.has(`${provider}\u0000${id}`);
+        const inPoolNow = inPool.has(poolKey(provider, id));
         const specs = {
             maxInputTokens: model?.capabilities?.maxInputTokens,
             maxOutputTokens: model?.capabilities?.maxOutputTokens
