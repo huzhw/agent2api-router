@@ -181,6 +181,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   时长与路数在 `shared/failureDurations.js` 的 `EXTERNAL_INFLIGHT_POLICY`；
 - **核对入口**：管理台「换号规则与失败 → 渠道专属失败」页有被拒规则与预检说明（含入口实时在飞数），
   `GET /api/router/external-inflight` 只读返回各目标的在飞 / 上限 / 读数时刻。
+- **余额读数**：该渠道没有网关内置的余额链路，提供商记录（`custom-4d3e7712d39c`）靠 `balanceScheme=sub2api`
+  让网关按 Sub2API 方案读入口的 `GET /wbhub/v1/usage`（面板转 hub `/v1/balance-summary` 的只读缓存快照）；
+  用「预置 API」重建提供商时要补回这个方案，否则余额列回到「未查询」。
 
 ## 二、日报管家与 Agent2API 的关系
 
