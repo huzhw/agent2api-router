@@ -193,6 +193,13 @@ function goFailure() {
                             <td>上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，{{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }} 后该条目自动恢复，不误伤后续正常内容</td>
                         </tr>
                         <tr class="row-acct">
+                            <td>CodeArts 账号积分耗尽（400 / 403，正文含「TM.00001050」/「credits have been exhausted」）</td>
+                            <td class="vendor-cover">{{ coverageOf('codearts') }}</td>
+                            <td>该号</td>
+                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsCreditLock * 1000) }}（固定值）</td>
+                            <td>账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中</td>
+                        </tr>
+                        <tr class="row-acct">
                             <td>qwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）</td>
                             <td class="vendor-cover">{{ coverageOf('qwenwork') }}</td>
                             <td>该号 + 该「渠道 × 模型」条目</td>

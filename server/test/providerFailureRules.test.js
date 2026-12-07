@@ -27,7 +27,7 @@ function bodyOf(payload) {
 test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末位是外部并发闸的目标渠道（WorkBuddy Hub），随 shared/externalInflight.js 增减
-    assert.deepEqual(providers, ['codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'qwenwork', 'tabbit', 'trae']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'qwenwork', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -197,6 +197,66 @@ test('codearts 请求体超 10 MiB：换渠道 + 大请求记上下文上限', (
     });
     assert.equal(plain.kind, 'badRequest');
     assert.equal(plain.retryable, false);
+});
+
+test('codearts 积分耗尽 TM.00001050：只冷却该号 30 分钟，本单换渠道重试', () => {
+    // 实测报错原文（2026-12-07 20:27）：上游 400 + 通用壳码 codearts_upstream，正文带上游业务码
+    const body = bodyOf({
+        code: 'codearts_upstream',
+        message: '上游返回 400（TM.00001050）：Your credits have been exhausted. '
+            + 'Please pay attention to the activity credit claim event or Upgrade Package'
+    });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(decision.kind, 'quota', '积分耗尽是额度问题，不是客户端参数错');
+    assert.equal(decision.retryable, true, '同渠道其它号余额正常，必须换号重试');
+    assert.equal(decision.passthrough, false, '不能把积分耗尽原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 1800, '只冷却该号 30 分钟');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁：下一条请求就能换到有余额的号');
+    assert.match(decision.reason, /TM\.00001050/);
+
+    // 插件条目（同族）同样命中：有余额的三个号挂在 codearts-plugin 下
+    const plugin = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'codearts-plugin'
+    });
+    assert.equal(plugin.kind, 'quota');
+    assert.equal(plugin.accountCooldownSec, 1800);
+
+    // 插件没给壳码时靠文案识别（上游原文可能整段透传）
+    const byMessage = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ message: 'Your credits have been exhausted.' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(byMessage.kind, 'quota');
+
+    // 同渠道其它 400（既无业务码也无文案）仍按客户端错误透传，不被这条规则吞掉
+    const plain = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'codearts_upstream', message: 'bad param' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(plain.kind, 'badRequest');
+    assert.equal(plain.retryable, false);
+
+    // 别的渠道撞同样文案：不命中 codearts 规则，走通用分类（loomy 有自己的 4xx 规则，这里换个没专属规则的渠道）
+    const otherProvider = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.equal(otherProvider.kind, 'badRequest');
 });
 
 test('trae 传输 502：按模型条目排除 2 小时，不动渠道 / 账号', () => {

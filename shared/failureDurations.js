@@ -26,6 +26,12 @@ export const FIXED_FAILURE_SEC = {
     traeModelExclude: 2 * 3600,
     /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
     codeartsContentRefuseExclude: 60,
+    /**
+     * CodeArts 积分耗尽（TM.00001050）：该号冷却 30 分钟。
+     * 积分耗尽是号的问题（同渠道其它号余额正常），渠道不退避；余额闸读到 0 后会长期拦住它，
+     * 这 30 分钟只用来补「余额快照还没刷到」的空窗，避免同一单连续撞同一个空号。
+     */
+    codeartsCreditLock: 1800,
     /** qwenwork 上游拒绝访问（403 runtime_upstream_error）：该号冷却 30 分钟 */
     qwenworkRefusedAccountLock: 1800,
     /** qwenwork 上游拒绝访问：该「渠道 × 模型」条目排除 60 秒 */

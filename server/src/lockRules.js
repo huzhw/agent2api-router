@@ -33,6 +33,7 @@ import {
     CODEARTS_INVALID_INPUT_CODE,
     CODEARTS_CONTENT_REFUSE_MARKER,
     CODEARTS_CONTENT_BLOCKED_CODE,
+    CODEARTS_CREDIT_EXHAUSTED_MARKER,
     QWENWORK_REFUSED_CODE
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
@@ -276,6 +277,17 @@ function buildPenaltyRules(routing) {
             current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · codearts-content-refused'
+        },
+        {
+            key: 'codeartsCreditExhausted',
+            label: 'CodeArts 账号积分耗尽（TM.00001050）',
+            trigger: `codearts 返回 400 / 403，正文含「${CODEARTS_CREDIT_EXHAUSTED_MARKER}」`
+                + '或「credits have been exhausted」（上游提示领取活动积分或升级套餐）',
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道（同渠道其它号余额正常），不罚渠道换号锁',
+            current: `${asDuration(FIXED_FAILURE_SEC.codeartsCreditLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · codearts-credit-exhausted'
         },
         {
             key: 'qwenworkUpstreamRefused',

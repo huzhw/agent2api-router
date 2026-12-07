@@ -63,6 +63,14 @@ export const CODEARTS_CONTENT_REFUSE_MARKER = 'InferHub.ModelArts.81011';
 export const CODEARTS_CONTENT_BLOCKED_CODE = 'codearts_content_blocked';
 
 /**
+ * CodeArts 积分耗尽标识：账号活动积分用完时，上游回 400 + 通用壳码 `codearts_upstream`，
+ * 正文带上游业务码 TM.00001050 与文案「Your credits have been exhausted...」
+ * （实测 2026-12-07 20:27）。这是账号额度问题，与请求内容无关：同渠道其它号余额正常，
+ * 按通用 400 透传会让整轮失败；只冷却该号、本单换渠道重试即可。
+ */
+export const CODEARTS_CREDIT_EXHAUSTED_MARKER = 'TM.00001050';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -180,6 +188,26 @@ export const PROVIDER_FAILURE_RULES = [
             modelExcludeSec: FIXED_FAILURE_SEC.codeartsContentRefuseExclude,
             punishChannel: false,
             reason: `codearts 内容审核拒答 81011（该条目排除 ${asMinutes(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}，换渠道）`
+        }
+    },
+    {
+        id: 'codearts-credit-exhausted',
+        provider: 'codearts',
+        label: 'CodeArts 账号积分耗尽（TM.00001050）',
+        match: {
+            statuses: [400, 403],
+            // 只认上游业务码与原文：壳码 codearts_upstream 是通用壳，认它会把参数错也变成可重试
+            messageIncludes: [CODEARTS_CREDIT_EXHAUSTED_MARKER, 'credits have been exhausted']
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 积分耗尽是号的问题：同渠道其它号余额正常，只冷却该号，渠道不退避
+            accountCooldownSec: FIXED_FAILURE_SEC.codeartsCreditLock,
+            channelBackoffSec: null,
+            // 不罚渠道换号锁：该号冷却后，下一条请求就能在同渠道换到有余额的号
+            punishChannel: false,
+            reason: `codearts 账号积分耗尽 TM.00001050（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.codeartsCreditLock)}，本单换渠道重试）`
         }
     },
     {
