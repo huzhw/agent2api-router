@@ -26,6 +26,12 @@ import { beijingClock, parseHm } from './checkinMakeup.js';
  *
  * 进度落 server/data/gateway-reserve.json（只留当天与上一次的取值），跨天自然覆盖。
  * 只顺着网关公开 HTTP 接口写账号限制器，不写网关库、不碰其它字段。
+ *
+ * ── 还原与补回 ──────────────────────────────────────────────────
+ * 还原网关阈值：移除本功能写进去的余额跳过组，账号回到网关自己的缺省。缺省含余额跳过的渠道
+ * 移除后补一条与缺省等价的显式规则（余额 < 1 → 跳过）—— 网关只在记录没有任何显式限制器键时
+ * 才推导缺省，写空组会把缺省永久关掉，之后 0 余额的号也照常被派单。
+ * 补回网关缺省余额规则：给缺省被写空的账号补回那条规则，支持先预览（dryRun）再写。
  */
 
 /** 保留积分配置默认值：开关默认关，时刻默认 04:10（避开 10 点签到与白天高峰）。 */
@@ -327,6 +333,59 @@ function emptyState() {
 }
 
 /**
+ * 网关内置的余额跳过缺省阈值：与网关 DEFAULT_LOW_BALANCE_THRESHOLD 同值。
+ * 补回缺省时按它写一条显式规则（余额 < 1 → 跳过），效果与「从没配过」等价。
+ */
+export const GATEWAY_DEFAULT_BALANCE_THRESHOLD = 1;
+
+/** 网关对 CodeArts 硬编码「余额不足跳过」缺省（不看插件申报）。 */
+const CODEARTS_PROVIDER = 'codearts';
+
+/** Cline 免费池的缺省是「不处理余额」（免费池余额贴 0 是常态，跳过会把整个池剔掉）。 */
+const CLINE_FREE_PROVIDER = 'cline-free';
+
+/**
+ * 这个渠道的网关缺省里有没有「余额不足跳过」规则。
+ *
+ * 口径跟网关一致（usage_records::default_low_balance_mode / limiter::default_rules）：
+ * - CodeArts 硬编码跳过；
+ * - 插件申报了缺省限制器（数组）→ 申报里有一条「余额 + 跳过且阈值 > 0」才算；
+ * - 插件没申报（null）→ 内置缺省跳过，Cline 免费池除外。
+ *
+ * declaration.known 不为 true（插件能力声明还没同步成功）时返回 null：
+ * 判不出缺省就不能动网关（写空组会把缺省永久关掉）。
+ *
+ * @param {string} provider 渠道 id
+ * @param {{known: boolean, declared: null|Array}|null} declaration registry 提供的插件缺省声明
+ * @returns {boolean|null} true = 缺省含余额跳过；false = 不含；null = 判不出
+ */
+export function defaultHasBalanceSkip(provider, declaration) {
+    if (!declaration || declaration.known !== true) {
+        return null;
+    }
+    const id = String(provider ?? '');
+    if (id === CODEARTS_PROVIDER) {
+        return true;
+    }
+    const declared = declaration.declared;
+    if (Array.isArray(declared)) {
+        return declared.some(rule => {
+            if (!rule || typeof rule !== 'object') {
+                return false;
+            }
+            const kind = String(rule.kind ?? rule.type ?? '');
+            const action = String(rule.action ?? '');
+            const threshold = Number(rule.threshold);
+            return kind === 'balance' && action === 'skip' && Number.isFinite(threshold) && threshold > 0;
+        });
+    }
+    if (id === CLINE_FREE_PROVIDER) {
+        return false;
+    }
+    return true;
+}
+
+/**
  * 创建保留积分模块。
  *
  * @param {object} options
@@ -334,10 +393,11 @@ function emptyState() {
  * @param {object} options.client 网关客户端（accounts / updateAccountLimiterGroups）
  * @param {Function} options.accounts 返回当前账号清单（registry 的内存快照，页面预览用）
  * @param {Function} [options.providerOrder] 返回渠道 id 顺序（registry 的 channels 顺位，与账号页同一份）
- * @param {Function} options.logLine 日志
+ * @param {Function} [options.logLine] 日志
  * @param {string} [options.stateFile] 进度文件路径（测试注入）
+ * @param {Function} [options.providerDefaultLimiters] 渠道 id → { known, declared }（插件申报的缺省限制器）
  */
-export function createGatewayReserve({ config, client, accounts, providerOrder, logLine, stateFile = STATE_FILE, familyKeyOf = null, familyMembers = null }) {
+export function createGatewayReserve({ config, client, accounts, providerOrder, logLine, stateFile = STATE_FILE, familyKeyOf = null, familyMembers = null, providerDefaultLimiters = null }) {
     let running = false;
     let state = loadState();
 
@@ -365,6 +425,12 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             return id;
         }
         return familyKeyOf(id) || id;
+    }
+
+    /** 这个渠道的网关缺省里有没有余额跳过（判不出返回 null）：读插件申报的缺省限制器。 */
+    function defaultSkipOf(provider) {
+        const declaration = typeof providerDefaultLimiters === 'function' ? providerDefaultLimiters(provider) : null;
+        return defaultHasBalanceSkip(provider, declaration);
     }
 
     /** 读进度文件；形状不对按空处理（不因为一个坏文件把功能停掉）。 */
@@ -523,12 +589,17 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
     }
 
     /**
-     * 还原网关阈值（2026-12-06）：把保留积分写进网关账号的「账号级 / 余额 / 小于 / 跳过」
-     * 那一组**整个移除**，账号回到没有保留积分时的原生状态。
+     * 还原网关阈值：把保留积分写进网关账号的「账号级 / 余额 / 小于 / 跳过」那一组移除，
+     * 账号回到没有保留积分时的原生状态 —— 也就是**网关自己的缺省**。
+     *
+     * 缺省含余额跳过的渠道（见 defaultHasBalanceSkip）移除后补一条与缺省等价的显式规则
+     * （余额 < 1 → 跳过）：网关只在记录没有任何显式限制器键时才推导缺省，写空组会把缺省
+     * 永久关掉，之后 0 余额的号也照常被派单。缺省本来就没有余额规则的渠道写剩余组即可。
      *
      * 只在功能停用（enabled=false）时允许：还开着的话下一轮轮换会立刻写回，白还原。
      * 逐号串行、写后回读核对；单个号失败不影响其余（结果里逐号给原因，可重试）。
-     * 账号用「余额不足自动禁用」的不动它（那不是保留积分写的）；本来就没有余额规则的记「无需还原」。
+     * 账号用「余额不足自动禁用」的不动它（那不是保留积分写的）；本来就没有余额规则的记「无需还原」；
+     * 读不到插件缺省声明时整号不动（判不出缺省就不能写，写错会把缺省关掉）。
      */
     async function resetThresholds() {
         const conf = settings();
@@ -566,14 +637,24 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                     items.push({ ...base, status: 'none', message: '本来就没有余额跳过规则，无需还原' });
                     continue;
                 }
+                const defaultSkip = defaultSkipOf(base.provider);
+                if (defaultSkip === null) {
+                    items.push({ ...base, status: 'skipped', previous: current, message: '读不到插件缺省声明（插件目录还没同步成功），未改动' });
+                    continue;
+                }
                 try {
-                    const next = groups.filter(group => !isBalanceSkipGroup(group));
+                    const rest = groups.filter(group => !isBalanceSkipGroup(group));
+                    const next = defaultSkip ? buildLimiterGroups(rest, GATEWAY_DEFAULT_BALANCE_THRESHOLD) : rest;
+                    const expect = defaultSkip ? GATEWAY_DEFAULT_BALANCE_THRESHOLD : null;
                     const result = await client.updateAccountLimiterGroups(accountId, next);
                     const written = currentBalanceThreshold(result?.account?.limiterGroups ?? []);
-                    if (written !== null) {
-                        throw new Error(`回读不一致（期望已移除，实际还在 ${written}）`);
+                    const mismatch = expect === null
+                        ? written !== null
+                        : (written === null || Math.abs(written - expect) > 1e-9);
+                    if (mismatch) {
+                        throw new Error(`回读不一致（期望 ${expect === null ? '已移除' : expect}，实际 ${written === null ? '没有余额规则' : written}）`);
                     }
-                    items.push({ ...base, status: 'done', previous: current });
+                    items.push({ ...base, status: 'done', previous: current, restored: expect });
                 } catch (error) {
                     items.push({ ...base, status: 'failed', previous: current, message: error.message });
                 }
@@ -583,6 +664,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             const failed = items.filter(item => item.status === 'failed').length;
             const none = items.filter(item => item.status === 'none').length;
             const skipped = items.filter(item => item.status === 'skipped').length;
+            const restored = items.filter(item => item.status === 'done' && item.restored !== null).length;
             state = {
                 date: beijingClock().date,
                 finishedAt: Date.now(),
@@ -591,11 +673,131 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                 values: {}
             };
             saveState();
-            logLine('reserve', `保留积分还原：移除 ${done} / 本来没有 ${none} / 跳过 ${skipped} / 失败 ${failed}，用时 ${Date.now() - startedAt}ms`);
-            return { ok: true, items, done, failed, none, skipped };
+            logLine('reserve', `保留积分还原：移除 ${done}（其中 ${restored} 个补回缺省余额规则）/ 本来没有 ${none} / 跳过 ${skipped} / 失败 ${failed}，用时 ${Date.now() - startedAt}ms`);
+            return { ok: true, items, done, failed, none, skipped, restored };
         } catch (error) {
             const message = String(error?.message || error);
             logLine('reserve', `保留积分还原失败：${message}`);
+            return { ok: false, error: message };
+        } finally {
+            running = false;
+        }
+    }
+
+    /**
+     * 补回网关缺省余额规则：给「缺省本来含余额跳过、现在却没有余额跳过组」的账号
+     * 补一条与缺省等价的显式规则（余额 < 1 → 跳过）。
+     *
+     * 用在网关缺省被写空（无条件组）之后：网关只在记录没有任何显式限制器键时才推导缺省，
+     * 写空一次缺省就永久失效，0 余额的号会照常被派单。
+     *
+     * - 只处理缺省含余额跳过的渠道；插件申报为「无余额规则」的渠道不动（那样就是它的缺省）；
+     * - 读不到插件缺省声明时整号不动（判不出缺省就不能写）；
+     * - 已经有余额跳过组、或用的是「余额不足自动禁用」的号不动；
+     * - dryRun（默认 true）只出清单不写网关；providers 可选，只处理这些渠道（真渠道 id 或族键）；
+     * - 只在保留积分停用时允许（开着的话轮换会按配置改写阈值，两边打架）；
+     * - 逐号串行、写后回读核对，单号失败不影响其余。
+     */
+    async function restoreDefaults({ dryRun = true, providers = null } = {}) {
+        const conf = settings();
+        if (conf.enabled) {
+            return { ok: false, error: '保留积分还开着：先停用再补回，否则下一轮轮换会改写阈值' };
+        }
+        if (running) {
+            return { ok: false, error: '正在轮换 / 还原中，等它跑完再补回' };
+        }
+        running = true;
+        const startedAt = Date.now();
+        try {
+            const items = [];
+            let { accounts: gatewayAccounts } = await client.accounts();
+            gatewayAccounts = Array.isArray(gatewayAccounts) ? gatewayAccounts : [];
+            const only = Array.isArray(providers) && providers.length > 0
+                ? new Set(providers.map(id => String(id)))
+                : null;
+            for (const account of gatewayAccounts) {
+                const accountId = String(account?.id ?? '');
+                if (!accountId) {
+                    continue;
+                }
+                const provider = String(account.provider ?? '');
+                const base = {
+                    accountId,
+                    provider,
+                    name: String(account.displayName ?? account.name ?? accountId)
+                };
+                if (only && !only.has(provider) && !only.has(fam(provider))) {
+                    continue;
+                }
+                const defaultSkip = defaultSkipOf(provider);
+                if (defaultSkip === null) {
+                    items.push({ ...base, status: 'skipped', message: '读不到插件缺省声明（插件目录还没同步成功），未改动' });
+                    continue;
+                }
+                if (!defaultSkip) {
+                    items.push({ ...base, status: 'skipped', message: '该渠道的网关缺省本来就没有余额跳过规则，无需补' });
+                    continue;
+                }
+                const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
+                const current = currentBalanceThreshold(groups);
+                if (current !== null) {
+                    items.push({ ...base, status: 'none', previous: current, message: '已经有余额跳过规则，未改动' });
+                    continue;
+                }
+                if (hasBalanceDisableRule(groups)) {
+                    items.push({ ...base, status: 'skipped', message: '该号用的是「余额不足自动禁用」，未改动' });
+                    continue;
+                }
+                if (dryRun) {
+                    items.push({
+                        ...base,
+                        status: 'wouldWrite',
+                        previous: null,
+                        threshold: GATEWAY_DEFAULT_BALANCE_THRESHOLD,
+                        previousGroups: groups,
+                        message: `预览：会补一条「余额 < ${GATEWAY_DEFAULT_BALANCE_THRESHOLD} → 跳过」`
+                    });
+                    continue;
+                }
+                try {
+                    const result = await client.updateAccountLimiterGroups(
+                        accountId,
+                        buildLimiterGroups(groups, GATEWAY_DEFAULT_BALANCE_THRESHOLD)
+                    );
+                    const written = currentBalanceThreshold(result?.account?.limiterGroups ?? []);
+                    if (written === null || Math.abs(written - GATEWAY_DEFAULT_BALANCE_THRESHOLD) > 1e-9) {
+                        throw new Error(`回读不一致（期望 ${GATEWAY_DEFAULT_BALANCE_THRESHOLD}，实际 ${written === null ? '没有余额规则' : written}）`);
+                    }
+                    items.push({
+                        ...base,
+                        status: 'done',
+                        previous: null,
+                        threshold: GATEWAY_DEFAULT_BALANCE_THRESHOLD,
+                        previousGroups: groups
+                    });
+                } catch (error) {
+                    items.push({
+                        ...base,
+                        status: 'failed',
+                        previous: null,
+                        threshold: GATEWAY_DEFAULT_BALANCE_THRESHOLD,
+                        previousGroups: groups,
+                        message: error.message
+                    });
+                }
+                await sleep(WRITE_GAP_MS);
+            }
+            const done = items.filter(item => item.status === 'done').length;
+            const failed = items.filter(item => item.status === 'failed').length;
+            const none = items.filter(item => item.status === 'none').length;
+            const skipped = items.filter(item => item.status === 'skipped').length;
+            const wouldWrite = items.filter(item => item.status === 'wouldWrite').length;
+            logLine('reserve', `补回网关缺省余额规则（${dryRun ? '预览' : '写入'}）：`
+                + `${dryRun ? `待写 ${wouldWrite}` : `写入 ${done} / 失败 ${failed}`} / 已有 ${none} / 跳过 ${skipped}，用时 ${Date.now() - startedAt}ms`);
+            return { ok: true, dryRun, items, done, failed, none, skipped, wouldWrite };
+        } catch (error) {
+            const message = String(error?.message || error);
+            logLine('reserve', `补回网关缺省余额规则失败：${message}`);
             return { ok: false, error: message };
         } finally {
             running = false;
@@ -818,5 +1020,5 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         };
     }
 
-    return { start, tick, startRotate, resetThresholds, status };
+    return { start, tick, startRotate, resetThresholds, restoreDefaults, status };
 }

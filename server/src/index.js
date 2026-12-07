@@ -186,6 +186,8 @@ const gatewayReserve = createGatewayReserve({
     // 保留积分按族算：配置写主渠道，同族插件条目自动继承同一档区间（页面按族分组）
     familyKeyOf: (provider) => familyKeyOf(provider, currentFamilyMap()),
     familyMembers: (key) => currentFamilyMap().get(key) ?? [key],
+    // 插件申报的缺省限制器：还原 / 补回缺省余额规则时按它判断「这家缺省本来有没有余额跳过」
+    providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
 });
 // AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
@@ -1786,7 +1788,8 @@ app.post('/api/router/reserve/rotate', async (request, reply) => {
 });
 
 /**
- * 还原网关阈值（2026-12-06）：逐号把保留积分写进网关账号的余额跳过组移除。
+ * 还原网关阈值：逐号把保留积分写进网关账号的余额跳过组移除，账号回到网关自己的缺省
+ * （缺省含余额跳过的渠道补一条与缺省等价的显式规则，写空组会把缺省永久关掉）。
  * 只在停用状态下允许（开着的话下一轮轮换会立刻写回）。逐号串行、写后回读核对。
  */
 app.post('/api/router/reserve/reset', async (request, reply) => {
@@ -1801,6 +1804,34 @@ app.post('/api/router/reserve/reset', async (request, reply) => {
         failed: result.failed,
         none: result.none,
         skipped: result.skipped,
+        restored: result.restored,
+        items: result.items
+    };
+});
+
+/**
+ * 补回网关缺省余额规则：给「缺省本来含余额跳过、现在却没有余额跳过组」的账号补一条
+ * 与缺省等价的显式规则（余额 < 1 → 跳过）。默认只预览（dryRun），要真写网关得显式传 dryRun=false。
+ * 只在保留积分停用时允许；逐号串行、写后回读核对。
+ */
+app.post('/api/router/reserve/restore-defaults', async (request, reply) => {
+    const body = request.body ?? {};
+    const result = await gatewayReserve.restoreDefaults({
+        dryRun: body.dryRun !== false,
+        providers: Array.isArray(body.providers) ? body.providers : null
+    });
+    if (!result.ok) {
+        reply.code(409).send({ error: result.error });
+        return;
+    }
+    return {
+        ok: true,
+        dryRun: result.dryRun,
+        done: result.done,
+        failed: result.failed,
+        none: result.none,
+        skipped: result.skipped,
+        wouldWrite: result.wouldWrite,
         items: result.items
     };
 });

@@ -13,7 +13,9 @@ import {
     hasBalanceDisableRule,
     currentBalanceThreshold,
     createGatewayReserve,
-    hashSeed
+    hashSeed,
+    defaultHasBalanceSkip,
+    GATEWAY_DEFAULT_BALANCE_THRESHOLD
 } from '../src/gatewayReserve.js';
 
 /** 造一个「账号级余额跳过」条件组（与网关返回的 limiterGroups 同形状）。 */
@@ -357,14 +359,25 @@ test('还原网关阈值：停用后逐号移除余额跳过组，自动禁用�
             }
         }
     };
-    const reserve = createGatewayReserve({ config, client, accounts: () => accounts, logLine: () => {}, stateFile });
+    const reserve = createGatewayReserve({
+        config,
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        // 插件没申报缺省限制器 → 网关内置缺省含「余额 < 1 → 跳过」
+        providerDefaultLimiters: () => ({ known: true, declared: null })
+    });
     // 停用状态才允许还原
     const result = await reserve.resetThresholds();
     assert.equal(result.ok, true);
     // 只有 a1 被写（移除 skip 组，保留 token 组）；a2 自动禁用不动；a3 本来没有
     assert.deepEqual(writes, ['a1']);
-    assert.equal(accounts[0].limiterGroups.length, 1);
+    // 缺省含余额跳过的渠道：移除后补回一条与缺省等价的显式规则（余额 < 1 → 跳过），token 组原样
+    assert.equal(accounts[0].limiterGroups.length, 2);
     assert.equal(isBalanceSkipGroup(accounts[0].limiterGroups[0]), false);
+    assert.equal(currentBalanceThreshold(accounts[0].limiterGroups), 1);
+    assert.equal(result.restored, 1);
     assert.deepEqual(result.items.map(item => item.status).sort(), ['done', 'none', 'skipped']);
 
     // 开着时拒绝还原（否则下一轮轮换会写回）
@@ -373,5 +386,146 @@ test('还原网关阈值：停用后逐号移除余额跳过组，自动禁用�
     assert.equal(blocked.ok, false);
     assert.match(blocked.error, /停用/);
     assert.deepEqual(writes, ['a1'], '开着时没写任何号');
+    fs.rmSync(stateFile, { force: true });
+});
+
+test('缺省判定：CodeArts 硬编码跳过；插件申报优先；没申报走内置缺省；读不到声明返回 null', () => {
+    const known = declared => ({ known: true, declared });
+    // 插件没申报 → 网关内置缺省含余额跳过
+    assert.equal(defaultHasBalanceSkip('qwenwork', known(null)), true);
+    // Cline 免费池例外：缺省不处理余额
+    assert.equal(defaultHasBalanceSkip('cline-free', known(null)), false);
+    // CodeArts 硬编码跳过（不看插件申报）
+    assert.equal(defaultHasBalanceSkip('codearts', known([])), true);
+    // 插件申报为空数组 → 缺省没有余额规则
+    assert.equal(defaultHasBalanceSkip('zcode-plugin', known([])), false);
+    // 申报里有「余额 + 跳过」→ 有
+    assert.equal(defaultHasBalanceSkip('x', known([{ kind: 'balance', action: 'skip', threshold: 5 }])), true);
+    // 申报里只有 Token 规则 / 阈值非正 → 没有
+    assert.equal(defaultHasBalanceSkip('x', known([{ kind: 'token', action: 'skip', threshold: 100 }])), false);
+    assert.equal(defaultHasBalanceSkip('x', known([{ kind: 'balance', action: 'skip', threshold: 0 }])), false);
+    // 声明没读到 / 没注入 → null：调用方一律不动网关
+    assert.equal(defaultHasBalanceSkip('qwenwork', { known: false, declared: null }), null);
+    assert.equal(defaultHasBalanceSkip('qwenwork', null), null);
+});
+
+test('还原网关阈值：缺省没有余额规则的渠道只写剩余组；读不到声明时整号不动', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-reset-declared-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'b1', provider: 'zcode-plugin', displayName: 'B1', limiterGroups: [balanceGroup(12), tokenGroup(5000)] },
+        { id: 'b2', provider: 'qwenwork', displayName: 'B2', limiterGroups: [balanceGroup(12)] }
+    ];
+    const writes = [];
+    const client = {
+        async accounts() {
+            return { accounts: structuredClone(accounts) };
+        },
+        async updateAccountLimiterGroups(id, groups) {
+            const target = accounts.find(account => account.id === id);
+            target.limiterGroups = structuredClone(groups);
+            writes.push(id);
+            return { account: structuredClone(target) };
+        }
+    };
+    const config = { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: {} } } };
+    // zcode-plugin 申报「无缺省限制器」；qwenwork 的声明读不到
+    const reserve = createGatewayReserve({
+        config,
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        providerDefaultLimiters: provider => (provider === 'zcode-plugin'
+            ? { known: true, declared: [] }
+            : { known: false, declared: null })
+    });
+    const result = await reserve.resetThresholds();
+    assert.equal(result.ok, true);
+    // b1：缺省没有余额规则 → 只写剩余组（token），不补余额规则
+    assert.deepEqual(writes, ['b1']);
+    assert.equal(accounts[0].limiterGroups.length, 1);
+    assert.equal(currentBalanceThreshold(accounts[0].limiterGroups), null);
+    // b2：读不到声明 → 不动（写空组会把缺省永久关掉）
+    assert.equal(accounts[1].limiterGroups.length, 1);
+    assert.equal(currentBalanceThreshold(accounts[1].limiterGroups), 12);
+    assert.deepEqual(result.items.map(item => item.status).sort(), ['done', 'skipped']);
+    fs.rmSync(stateFile, { force: true });
+});
+
+/** 补回测试共用的假网关：按账号 id 记写入，返回回读结果。 */
+function restoreHarness(accounts, declarationOf) {
+    const writes = [];
+    const client = {
+        async accounts() {
+            return { accounts: structuredClone(accounts) };
+        },
+        async updateAccountLimiterGroups(id, groups) {
+            const target = accounts.find(account => account.id === id);
+            target.limiterGroups = structuredClone(groups);
+            writes.push(id);
+            return { account: structuredClone(target) };
+        }
+    };
+    const config = { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: {} } } };
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-restore-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+    const reserve = createGatewayReserve({
+        config,
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        providerDefaultLimiters: declarationOf
+    });
+    return { reserve, writes, config, stateFile };
+}
+
+test('补回网关缺省余额规则：预览不写网关，只列缺省被写空的号', async () => {
+    const accounts = [
+        { id: 'c1', provider: 'qwenwork', displayName: 'C1', limiterGroups: [] },
+        { id: 'c2', provider: 'qwenwork', displayName: 'C2', limiterGroups: [balanceGroup(5)] },
+        { id: 'c3', provider: 'zcode-plugin', displayName: 'C3', limiterGroups: [] },
+        { id: 'c4', provider: 'qwenwork', displayName: 'C4', limiterGroups: [balanceGroup(3, 'disable')] },
+        { id: 'c5', provider: 'trae', displayName: 'C5', limiterGroups: [] }
+    ];
+    const { reserve, writes, stateFile } = restoreHarness(accounts, provider => (provider === 'zcode-plugin'
+        ? { known: true, declared: [] }
+        : { known: true, declared: null }));
+    const result = await reserve.restoreDefaults();
+    assert.equal(result.ok, true);
+    assert.equal(result.dryRun, true);
+    assert.deepEqual(writes, [], '预览不写网关');
+    assert.equal(result.wouldWrite, 2);
+    const byId = new Map(result.items.map(item => [item.accountId, item]));
+    assert.equal(byId.get('c1').status, 'wouldWrite');
+    assert.equal(byId.get('c2').status, 'none');
+    assert.equal(byId.get('c3').status, 'skipped');
+    assert.equal(byId.get('c4').status, 'skipped');
+    assert.equal(byId.get('c5').status, 'wouldWrite');
+    assert.equal(byId.get('c1').threshold, GATEWAY_DEFAULT_BALANCE_THRESHOLD);
+    fs.rmSync(stateFile, { force: true });
+});
+
+test('补回网关缺省余额规则：写入时逐号补「余额 < 1 → 跳过」并回读核对；可按渠道过滤；开着时拒绝', async () => {
+    const accounts = [
+        { id: 'd1', provider: 'qwenwork', displayName: 'D1', limiterGroups: [tokenGroup(5000)] },
+        { id: 'd2', provider: 'trae', displayName: 'D2', limiterGroups: [] }
+    ];
+    const { reserve, writes, config, stateFile } = restoreHarness(accounts, () => ({ known: true, declared: null }));
+    // 只处理 qwenwork：trae 不动
+    const result = await reserve.restoreDefaults({ dryRun: false, providers: ['qwenwork'] });
+    assert.equal(result.ok, true);
+    assert.deepEqual(writes, ['d1']);
+    assert.equal(result.done, 1);
+    // token 组原样 + 补一条余额 < 1 跳过
+    assert.equal(accounts[0].limiterGroups.length, 2);
+    assert.equal(currentBalanceThreshold(accounts[0].limiterGroups), GATEWAY_DEFAULT_BALANCE_THRESHOLD);
+    assert.equal(accounts[1].limiterGroups.length, 0);
+
+    // 保留积分开着时拒绝（轮换会改写阈值）
+    config.routing.gatewayReserve.enabled = true;
+    const blocked = await reserve.restoreDefaults({ dryRun: false });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /停用/);
+    assert.deepEqual(writes, ['d1'], '开着时没写任何号');
     fs.rmSync(stateFile, { force: true });
 });

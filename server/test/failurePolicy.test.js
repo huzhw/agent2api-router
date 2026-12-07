@@ -292,6 +292,36 @@ test('route_empty 其它原因：可重试并排除条目', () => {
     assert.equal(decision.modelExcludeSec, 60);
 });
 
+test('网关 503「所有启用中的账号都被限制器拦下」：不锁号、不退避渠道、不排除条目，本单换渠道重试', () => {
+    const decision = classifyFailure({
+        status: 503,
+        bodyText: '{"error":{"message":"所有启用中的账号都被限制器拦下（已跳过 1 个账号），无账号可转发：请检查余额读数与 Token 周期用量，或到账号设置的「限制器」里调整规则"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'gatewayLimiterBlocked');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+    assert.equal(decision.modelExcludeSec, null);
+    assert.equal(decision.punishChannel, false);
+});
+
+test('网关 503 限制器拦下：错误体不是 JSON 时按整包文本认', () => {
+    const decision = classifyFailure({
+        status: 503,
+        bodyText: '所有启用中的账号都被限制器拦下（已跳过 2 个账号），无账号可转发',
+        routing
+    });
+    assert.equal(decision.kind, 'gatewayLimiterBlocked');
+    assert.equal(decision.retryable, true);
+});
+
+test('网关 503 限制器拦下：普通 5xx 仍按渠道退避', () => {
+    const decision = classifyFailure({ status: 503, bodyText: '{"error":{"message":"上游服务出错"}}', routing });
+    assert.equal(decision.kind, 'serverError');
+    assert.equal(decision.channelBackoffSec, 10);
+});
+
 test('400 / 404：不重试、不冷却、透传', () => {
     const bad = classifyFailure({ status: 400, bodyText: '{"error":{"message":"bad"}}', routing });
     assert.equal(bad.retryable, false);

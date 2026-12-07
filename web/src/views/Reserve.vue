@@ -4,7 +4,7 @@ import { NInputNumber, NSwitch } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { maskAccount, maskAccountName, maskOn } from '../mask.js';
 import { providerTint } from '../providerTint.js';
-import { fetchReserveStatus, runReserveRotate, saveReserveConfig, resetReserveThresholds } from '../api.js';
+import { fetchReserveStatus, runReserveRotate, saveReserveConfig, resetReserveThresholds, restoreReserveDefaults } from '../api.js';
 import { fmtClock, fmtAmount } from '../format.js';
 
 /**
@@ -463,6 +463,42 @@ async function resetGateway() {
     }
 }
 
+/**
+ * 补回网关缺省余额规则：先预览（不改网关），确认后再写。
+ * 预览结果留在页面上；「写回网关」只在预览有「待写」项时可用。
+ */
+const restoring = ref(false);
+const restoreResult = ref(null);
+async function restoreDefaults(dryRun) {
+    if (restoring.value) {
+        return;
+    }
+    error.value = '';
+    notice.value = '';
+    restoring.value = true;
+    try {
+        const result = await restoreReserveDefaults({ dryRun });
+        restoreResult.value = result;
+        if (result.dryRun) {
+            notice.value = `预览完成：待写 ${result.wouldWrite ?? 0} 个号 · 已有 ${result.none ?? 0} · 跳过 ${result.skipped ?? 0}；确认无误再点「写回网关」`;
+        } else {
+            notice.value = `补回完成：写入 ${result.done ?? 0} 个号 · 失败 ${result.failed ?? 0} · 已有 ${result.none ?? 0} · 跳过 ${result.skipped ?? 0}`;
+        }
+    } catch (e) {
+        error.value = e.status === 409 ? (e.message || '补回条件不满足') : (e.message || String(e));
+    } finally {
+        restoring.value = false;
+    }
+}
+
+/** 补回清单里值得看的行：待写 / 已写 / 失败（已有与跳过只在汇总里给数）。 */
+const restoreItems = computed(() => {
+    const items = Array.isArray(restoreResult.value?.items) ? restoreResult.value.items : [];
+    return items
+        .filter(item => item.status === 'wouldWrite' || item.status === 'done' || item.status === 'failed')
+        .slice(0, 200);
+});
+
 /** 手动轮换：force 区分「今天没跑过才跑」和「强制重跑今天」。 */
 async function rotate(force) {
     if (rotating.value) {
@@ -544,9 +580,21 @@ onBeforeUnmount(() => {
                     <button
                         class="btn small danger-text"
                         :disabled="resetting || (status?.config?.enabled) === true"
-                        :title="(status?.config?.enabled) ? '停用后才能还原（开着会被轮换写回）' : '逐号移除保留积分写进网关的余额跳过组，账号回到原生状态'"
+                        :title="(status?.config?.enabled) ? '停用后才能还原（开着会被轮换写回）' : '逐号移除保留积分写进网关的余额跳过组，账号回到网关自己的缺省（缺省含余额跳过的渠道补回「余额 < 1 → 跳过」）'"
                         @click="resetGateway"
                     >{{ resetting ? '还原中…' : '还原网关阈值' }}</button>
+                    <button
+                        class="btn small"
+                        :disabled="restoring || (status?.config?.enabled) === true"
+                        :title="(status?.config?.enabled) ? '停用后才能补回（开着会被轮换改写）' : '只预览不改网关：列出缺省被写空、该补回余额跳过规则的号'"
+                        @click="restoreDefaults(true)"
+                    >{{ restoring ? '处理中…' : '预览补回清单' }}</button>
+                    <button
+                        class="btn small danger-text"
+                        :disabled="restoring || (restoreResult?.wouldWrite ?? 0) === 0"
+                        title="把预览清单里的号逐个写回「余额 < 1 → 跳过」（写网关，先看预览）"
+                        @click="restoreDefaults(false)"
+                    >写回网关{{ (restoreResult?.wouldWrite ?? 0) > 0 ? `（${restoreResult.wouldWrite}）` : '' }}</button>
                     <i class="reserve-action-sep"></i>
                     <button class="btn small primary" :disabled="saving || !dirty" @click="save">
                         {{ saving ? '保存中…' : '保存' }}
@@ -584,6 +632,27 @@ onBeforeUnmount(() => {
 
         <div v-if="error" class="plan-notice danger">{{ error }}</div>
         <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
+
+        <!-- 补回网关缺省余额规则：预览清单 / 写入结果（只列待写、已写、失败三类） -->
+        <div v-if="restoreResult" class="plan-notice reserve-restore">
+            <div class="reserve-restore-head">
+                <b>{{ restoreResult.dryRun ? '预览（未写网关）' : '已写入网关' }}</b>
+                <span class="muted-text">
+                    {{ restoreResult.dryRun ? `待写 ${restoreResult.wouldWrite ?? 0}` : `写入 ${restoreResult.done ?? 0}` }} ·
+                    已有 {{ restoreResult.none ?? 0 }} · 跳过 {{ restoreResult.skipped ?? 0 }} · 失败 {{ restoreResult.failed ?? 0 }}
+                </span>
+                <button class="btn small" @click="restoreResult = null">收起</button>
+            </div>
+            <div v-if="restoreItems.length === 0" class="muted-text">没有需要补回的号。</div>
+            <ul v-else class="reserve-restore-list">
+                <li v-for="item in restoreItems" :key="item.accountId">
+                    <span class="mono">{{ item.provider }}</span>
+                    <span>{{ maskAccountName(item.name) }}</span>
+                    <span>{{ item.status === 'wouldWrite' ? '待写' : (item.status === 'done' ? '已写' : '失败') }}</span>
+                    <span class="muted-text">{{ item.message ?? '' }}</span>
+                </li>
+            </ul>
+        </div>
 
         <!-- 渠道卡：一卡一个渠道，卡头是汇总，卡内上半配区间、下半是今天逐号的执行结果 -->
         <div class="reserve-groups">
@@ -1180,5 +1249,32 @@ onBeforeUnmount(() => {
     text-align: center;
     color: var(--muted);
     padding: 16px 12px;
+}
+
+/* 补回网关缺省余额规则的结果块：汇总一行 + 逐号清单 */
+.reserve-restore-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.reserve-restore-head .btn {
+    margin-left: auto;
+}
+
+.reserve-restore-list {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    max-height: 320px;
+    overflow: auto;
+    font-size: 12px;
+}
+
+.reserve-restore-list li {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 2px 0;
 }
 </style>

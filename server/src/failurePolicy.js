@@ -22,6 +22,8 @@
  *   本单换渠道重试；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
  * - routeEmptyOther：其它 route_empty，排除该「渠道|模型」一小段时间再试别的渠道；
+ * - gatewayLimiterBlocked：503 且网关说「所有启用中的账号都被限制器拦下」（余额不足 / Token 限额）——
+ *   不是渠道故障，不锁号、不退避渠道、不排除条目，本单换渠道重试；
  * - channelFreeze：渠道专属规则里的风控型失败（如 LobsterAI 40302），锁号 + 渠道退避，
  *   本单换渠道重试（冻结已生效，不会再撞同一堵墙）；
  * - visionUnsupported：带图请求撞上「图片上传失败 / 不支持图片输入」——不是号坏了，
@@ -95,6 +97,13 @@ export const BUSY_WORDS = ['系统繁忙', '使用人数较多', '请稍后重�
 
 /** route_empty 里属于「能力未声明」的文案关键词 */
 export const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
+
+/**
+ * 网关「所有启用中的账号都被限制器拦下」的文案标识（503）。
+ * 网关把组内账号全被限制器跳过（余额不足 / Token 周期用量超限）包成 503，
+ * 不是渠道故障：同渠道别的号、别的渠道照常可用。
+ */
+export const GATEWAY_LIMITER_BLOCKED_MARKER = '所有启用中的账号都被限制器拦下';
 
 /**
  * 图片能力失败的判定集合。
@@ -614,6 +623,20 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             kind: 'routeEmptyOther',
             retryable: true,
             modelExcludeSec: Number(routing.routeEmptyRetrySec ?? ROUTING_DURATION_DEFAULTS.routeEmptyRetrySec)
+        });
+    }
+
+    // 网关限制器把组内账号全拦下（余额不足 / Token 周期用量超限）：503 且文案点名限制器。
+    // 这不是渠道故障：同渠道别的号、别的渠道照常可用。不锁号、不退避整条渠道、不排除条目、
+    // 不加失败换号锁，本单换渠道重试。余额耗尽的号本侧已有余额闸先挡，这里兜住
+    // Token 限额与读数过期放行的漏网情况。整包文本一起认，错误体形状变了也拦得住。
+    if (status === 503 && (message.includes(GATEWAY_LIMITER_BLOCKED_MARKER)
+        || String(bodyText ?? '').includes(GATEWAY_LIMITER_BLOCKED_MARKER))) {
+        return decision({
+            kind: 'gatewayLimiterBlocked',
+            retryable: true,
+            punishChannel: false,
+            reason: '网关限制器拦下组内账号（余额不足 / Token 限额）：不锁号、不退避渠道，本单换渠道重试'
         });
     }
 

@@ -130,6 +130,12 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td class="num">{{ fmtDuration(eff.routeEmptyRetry * 1000) }}</td>
                             <td>只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
                         </tr>
+                        <tr class="row-none">
+                            <td>网关 503「所有启用中的账号都被限制器拦下」</td>
+                            <td>—</td>
+                            <td class="num">—</td>
+                            <td>网关限制器把组内账号全跳过了（余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试</td>
+                        </tr>
                         <tr class="row-acct">
                             <td>单号组还没对账出来</td>
                             <td>该号</td>
@@ -193,7 +199,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 403 号×模型权限受限；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 403 号×模型权限受限 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>

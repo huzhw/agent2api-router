@@ -21,7 +21,8 @@ import {
     REGION_WORDS,
     CAPABILITY_WORDS,
     MODEL_RESTRICTED_CODES,
-    MODEL_RESTRICTED_WORDS
+    MODEL_RESTRICTED_WORDS,
+    GATEWAY_LIMITER_BLOCKED_MARKER
 } from './failurePolicy.js';
 import {
     LOBSTERAI_RISK_CODE,
@@ -312,6 +313,17 @@ function buildPenaltyRules(routing) {
                 + `升到 ${asDuration(EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · inflight-limit-*'
+        },
+        {
+            key: 'gatewayLimiterBlocked',
+            label: '网关限制器拦下（503）',
+            trigger: `网关返回 503 且文案含「${GATEWAY_LIMITER_BLOCKED_MARKER}」`
+                + '（组内账号全被限制器跳过：余额不足 / Token 周期用量超限）',
+            scope: '不锁号 / 不退避渠道',
+            action: '不锁号、不退避整条渠道、不排除条目、不加失败换号锁；本单换渠道重试',
+            current: '无时长（不落任何锁）',
+            params: [],
+            source: 'failurePolicy.js · gatewayLimiterBlocked'
         },
         {
             key: 'noGroup',

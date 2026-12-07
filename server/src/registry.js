@@ -23,6 +23,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     const balanceReader = createBalanceReader(config);
 
     let labelMap = new Map();
+    /** 插件申报的缺省限制器（provider → 申报值；null = 没申报，走网关内置缺省） */
+    let defaultLimitersByProvider = new Map();
+    /** 插件能力声明是否成功读到过：没读到就不能按「未申报」推断缺省（宁可不动网关） */
+    let pluginFeaturesLoaded = false;
     let lastFingerprint = '';
     let knownIds = new Set();
     let lastLoggedError = '';
@@ -1487,6 +1491,23 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         try {
             client.setKey(readGatewayKey(config));
             const data = await client.plugins();
+            // 插件申报的缺省限制器（accountFeatures[provider].default_limiters）：
+            // 补回网关缺省余额规则时按它判断「这一家的缺省本来有没有余额跳过」。
+            // 接口没这个字段时沿用上一份，不把「读不到」当成「没申报」。
+            const features = data.accountFeatures && typeof data.accountFeatures === 'object' && !Array.isArray(data.accountFeatures)
+                ? data.accountFeatures
+                : null;
+            if (features) {
+                const nextDefaults = new Map();
+                for (const [id, feature] of Object.entries(features)) {
+                    const declared = feature && typeof feature === 'object' && 'default_limiters' in feature
+                        ? (feature.default_limiters ?? null)
+                        : null;
+                    nextDefaults.set(String(id), declared);
+                }
+                defaultLimitersByProvider = nextDefaults;
+                pluginFeaturesLoaded = true;
+            }
             const nextMap = new Map();
             for (const doc of Array.isArray(data.providerDocs) ? data.providerDocs : []) {
                 for (const provider of Array.isArray(doc.providers) ? doc.providers : []) {
@@ -1940,6 +1961,21 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      */
     function isAccountRoutable(account) {
         return account ? categorize(account, Date.now()) === 'ok' : false;
+    }
+
+    /**
+     * 某渠道的网关缺省限制器声明（补回网关缺省余额规则时用）。
+     *
+     * known：插件能力声明成功读到过；读到过才允许按「未申报」推断缺省。
+     * declared：插件申报的缺省规则（null = 没申报 → 网关走内置缺省；数组 = 申报的规则列表）。
+     * 不在声明表里的渠道（自定义渠道等）按「没申报」处理。
+     */
+    function providerDefaultLimiters(provider) {
+        const id = String(provider ?? '');
+        return {
+            known: pluginFeaturesLoaded,
+            declared: defaultLimitersByProvider.has(id) ? defaultLimitersByProvider.get(id) : null
+        };
     }
 
     /**
@@ -2862,5 +2898,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
 }

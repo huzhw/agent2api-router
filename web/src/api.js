@@ -429,12 +429,29 @@ export async function saveReserveConfig(gatewayReserve, revision) {
 }
 
 /**
- * 还原网关阈值（2026-12-06）：逐号把保留积分写进网关账号的余额跳过组移除。
+ * 还原网关阈值：逐号把保留积分写进网关账号的余额跳过组移除，账号回到网关自己的缺省
+ * （缺省含余额跳过的渠道补一条与缺省等价的显式规则）。
  * 只在停用状态下允许（开着的话下一轮轮换会立刻写回）。后端逐号串行、写后回读核对，
  * 单号失败不影响其余（返回 items 里逐号给原因）。
  */
 export async function resetReserveThresholds() {
     return requestJson('/api/router/reserve/reset', { method: 'POST' });
+}
+
+/**
+ * 补回网关缺省余额规则：给缺省被写空的账号补回「余额 < 1 → 跳过」。
+ * dryRun 默认 true（只出清单不写网关）；providers 可选，只处理这些渠道。
+ */
+export async function restoreReserveDefaults({ dryRun = true, providers = null } = {}) {
+    const body = { dryRun: dryRun === true };
+    if (Array.isArray(providers) && providers.length > 0) {
+        body.providers = providers;
+    }
+    return requestJson('/api/router/reserve/restore-defaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
 }
 
 /**
