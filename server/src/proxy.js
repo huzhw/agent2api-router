@@ -5,6 +5,7 @@ import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePol
 import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
+import { channelAccountKey } from './scheduler.js';
 import { Agent as UndiciAgent } from 'undici';
 
 /**
@@ -540,6 +541,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let spins = 0;
         // 是否被队列唤醒过：唤醒的那一次要放行到选路，不能再被队首门挡回去（否则互等）
         let wokeOnce = false;
+        // 本单已被网关限制器拦下的「渠道|账号」：这类 503 不锁号、不退避渠道，
+        // 不记住的话下一次重试会选中同一条渠道同一个号，对着一个空号连打（实测一单 4~5 次）。
+        const limiterBlockedKeys = new Set();
 
         // 本次请求进统计窗口（重试预算的分母）
         retryBudget.record(false);
@@ -565,7 +569,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             const picked = scheduler.select({
                 pools: registry.getPools(),
                 accounts: registry.state.accounts,
-                body
+                body,
+                exclude: limiterBlockedKeys
             });
             if (!picked) {
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
@@ -650,6 +655,11 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     return;
                 }
                 lastError = outcome.error;
+                // 网关限制器把组内唯一那个号拦下了：渠道没坏、号也只是没额度，但这一单别再打它。
+                // 只记本单，不锁号、不退避渠道（其它请求仍可用余额回升后的号）。
+                if (outcome.decision?.kind === 'gatewayLimiterBlocked') {
+                    limiterBlockedKeys.add(channelAccountKey(picked.provider, picked.accountId));
+                }
                 prev = {
                     provider: picked.provider,
                     account: picked.accountId,

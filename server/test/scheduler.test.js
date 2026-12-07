@@ -626,3 +626,103 @@ test('外部并发闸：入口没满时照常选中，闸放行不影响其它�
     only.channelState.tryAcquire('a', 2);
     assert.equal(only.scheduler.select({ pools: only.pools, accounts: only.accounts, body: bodyOf() }), null);
 });
+
+test('本单排除：被网关限制器拦下的号，下次选路跳过它、换同渠道别的号', () => {
+    // 同一渠道两个号：acc1 还有额度、acc2 已归零被网关拦
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm1', 'acc2')]
+    });
+    const first = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.ok(first, '第一次能选中');
+    const blocked = first.accountId;
+    const other = blocked === 'acc1' ? 'acc2' : 'acc1';
+
+    // 模拟网关回 503「所有启用中的账号都被限制器拦下」后，本单记住这个号
+    const exclude = new Set([`a|${blocked}`]);
+    const second = scheduler.select({ pools, accounts, body: bodyOf(), exclude });
+    assert.equal(second?.provider, 'a', '渠道没坏，仍在这条渠道上选');
+    assert.equal(second?.accountId, other, '必须换到同渠道另一个号，不能重打被拦的号');
+});
+
+test('本单排除：同渠道唯一号被拦后整条渠道让开，换到下一条渠道', () => {
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('a', 'm1', 'acc1')],
+            [memberOf('b', 'm1', 'acc2')]
+        ]
+    });
+    const exclude = new Set(['a|acc1']);
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), exclude });
+    assert.equal(picked?.provider, 'b', 'a 的唯一号被排除，应整条渠道跳过');
+    // 唯一号被排除是成员级淘汰（整条目没有可用号），原因记在 droppedMembers
+    const dropped = picked.trace.droppedMembers.find(item => item.provider === 'a');
+    assert.equal(dropped?.reason, 'noUsableAccount');
+    assert.equal(dropped?.blocks?.[0]?.reason, 'excludedThisRequest');
+});
+
+test('本单排除：活跃号被拦时按换号处理（score=2），不是死守活跃号', () => {
+    // 换号锁配 0：activate 之后立刻允许换号，才能单独验「排除活跃号 → 走换号路径」
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm1', 'acc2')],
+        routing: { switchLockSec: 0 }
+    });
+    channelState.activate('a', 'acc1');
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf(),
+        exclude: new Set(['a|acc1'])
+    });
+    assert.equal(picked?.provider, 'a');
+    assert.equal(picked?.accountId, 'acc2', '活跃号被排除后必须换到另一个号');
+    assert.equal(picked?.score, 2, '旧活跃号被排除要走换号路径');
+    assert.equal(picked?.switchInfo?.reason, 'excludedThisRequest', '换号原因要能回放');
+});
+
+test('限制器按模型拦下：只跳过该组合，同号其他模型照常', () => {
+    // ZCode 形状：同一渠道同一号，GLM-5.3-Flash 额度用尽被网关拦，GLM-5.4 照常
+    const blocked = new Map([['acc1', new Set(['m1'])]]);
+    const registry = {
+        isModelEnabled: () => true,
+        isAccountRoutable: () => true,
+        hasAcctGroup: () => true,
+        entryPricing: () => null,
+        catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+        isAccountModelBlocked: (accountId, model) => blocked.get(accountId)?.has(model) === true
+    };
+    const config = { routing: routingOf() };
+    const channelState = createChannelState(config);
+    const scheduler = createScheduler({ config, channelState, registry });
+    const members = [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1')];
+    const pools = [poolOf('p1', members)];
+    const accounts = members.map(item => accountOf(item.provider, item.accounts[0]));
+
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.model, 'm2', 'm1 被限制器拦下，只能落到同号的其他模型');
+    assert.equal(picked?.accountId, 'acc1', '号本身没坏，仍然可用');
+});
+
+test('限制器按模型拦下：整个渠道所有模型都被拦时，渠道让开', () => {
+    const blocked = new Map([['acc1', new Set(['m1', 'm2'])]]);
+    const registry = {
+        isModelEnabled: () => true,
+        isAccountRoutable: () => true,
+        hasAcctGroup: () => true,
+        entryPricing: () => null,
+        catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+        isAccountModelBlocked: (accountId, model) => blocked.get(accountId)?.has(model) === true
+    };
+    const config = { routing: routingOf() };
+    const channelState = createChannelState(config);
+    const scheduler = createScheduler({ config, channelState, registry });
+    const pools = [poolOf('p1', [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1')])];
+    const accounts = [accountOf('a', 'acc1')];
+
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() }), null, '没有能接的组合就该让开');
+});
+
+test('限制器按模型拦下：registry 没这个方法时照常放行（向后兼容）', () => {
+    // 老调用方 / 单测里的假 registry 不提供 isAccountModelBlocked
+    const { scheduler, pools, accounts } = setup({ members: [memberOf('a', 'm1', 'acc1')] });
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a');
+});

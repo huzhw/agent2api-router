@@ -41,6 +41,14 @@ import {
 
 export { capabilityScoreOf, officialnessOf };
 
+/**
+ * 「渠道 + 账号」排除键：本单重试时用来记住哪些号已经试过且不该再试。
+ * 只做单次请求内的排除，不进 Redis、不影响其他请求与其他请求的号。
+ */
+export function channelAccountKey(provider, accountId) {
+    return `${String(provider ?? '')}|${String(accountId ?? '')}`;
+}
+
 export function createScheduler({ config, channelState, registry, metrics = null, externalInflight = null }) {
     const routing = config.routing ?? {};
 
@@ -174,7 +182,11 @@ export function createScheduler({ config, channelState, registry, metrics = null
      * picked.switchInfo：换号现场（换自谁 / 为什么换 / 轮换游标位置）。
      * picked.trace：决策快照（候选渠道排序键 + 淘汰原因），换号审计用。
      */
-    function select({ pools, accounts, body }) {
+    /**
+     * @param {Set<string>} [options.exclude] 本单已试过且不必再试的「渠道|账号」键（`channelAccountKey()` 生成）。
+     *        用于「网关限制器拦下」这类不锁号、不退避渠道的失败：渠道本身没坏，但那个号这单别再打。
+     */
+    function select({ pools, accounts, body, exclude = null }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -394,6 +406,11 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 const blockedAccounts = [];
                 for (const accountId of member.accounts ?? []) {
                     const account = accountById.get(accountId);
+                    // 本单已在这条渠道的这个号上被网关限制器拦过：渠道没坏、号没坏，就是这单别再打它
+                    if (exclude && exclude.has(channelAccountKey(member.provider, accountId))) {
+                        blockedAccounts.push({ accountId, reason: 'excludedThisRequest' });
+                        continue;
+                    }
                     const reason = channelState.accountBlockReason(account, now);
                     if (reason) {
                         blockedAccounts.push({ accountId, reason });
@@ -408,6 +425,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     // 只跳过该「号 × 模型」组合，同号其他模型照常（不是整号冷却）
                     if (channelState.isAccountModelExcluded(member.provider, accountId, member.model, now)) {
                         blockedAccounts.push({ accountId, reason: 'accountModelExcluded' });
+                        continue;
+                    }
+                    // 网关限制器按模型拦下了这个组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、
+                    // GLM-5.4 照常）：只跳过这个组合，同号其他模型照常，不锁整号。
+                    if (registry.isAccountModelBlocked?.(accountId, member.model)) {
+                        blockedAccounts.push({ accountId, reason: 'limiterModelBlocked' });
                         continue;
                     }
                     if (!registry.isAccountRoutable(account)) {
@@ -494,7 +517,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 continue;
             }
             const active = state.activeAccountId;
-            const activeUsable = Boolean(active) && entries.some(entry => entry.accounts.includes(active));
+            const activeExcluded = Boolean(active) && Boolean(exclude) && exclude.has(channelAccountKey(provider, active));
+            const activeUsable = Boolean(active) && !activeExcluded
+                && entries.some(entry => entry.accounts.includes(active));
             let sticky;
             let servable;
             let switchReason = null;
@@ -646,7 +671,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
             for (let offset = 0; offset < uniqueAccounts.length; offset++) {
                 const candidate = uniqueAccounts[(cursorStart + offset) % uniqueAccounts.length];
                 const account = accountById.get(candidate);
-                if (channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account)) {
+                if (channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account)
+                    && !registry.isAccountModelBlocked?.(candidate, picked.entry.model)
+                    && !(exclude && exclude.has(channelAccountKey(picked.provider, candidate)))) {
                     accountId = candidate;
                     break;
                 }

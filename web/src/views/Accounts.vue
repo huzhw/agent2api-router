@@ -331,12 +331,15 @@ function statusMeta(account) {
 }
 
 /**
- * 限流徽章：余额低于限制器跳过阈值 / 冷却中 / 网关限流 / 正常。
- * balance 分支带阈值数字：单位跟该号余额读数一致（保留积分按这个单位写的）；
- * 后端快照还没带 balanceThreshold 字段（过渡期）退回纯文案。
+ * 限流徽章：余额低于限制器跳过阈值 / 网关限制器判定命中 / 模型级受限 / 冷却中 / 网关限流 / 正常。
+ * 两种「余额受限」要分开说：
+ * - threshold：余额低于保留积分每日写回的阈值（不是真没额度，次日换阈值会自动恢复）；
+ * - limiter：网关自己的限制器判定命中（额度真用光了 / Token 周期超限），网关转发时会跳过他。
+ * 阈值数字只在 threshold 分支带，单位跟该号余额读数一致。
+ * 模型级受限（limiterBlockedModels 非空）只在号本身正常时显示 —— 那时号还能跑别的模型。
  */
 function limitMeta(account) {
-    if (account.limitedReason === 'balance') {
+    if (account.limitedReason === 'balance' && account.blockedSource === 'threshold') {
         const threshold = Number(account.balanceThreshold);
         const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();
         const thresholdText = Number.isFinite(threshold) && threshold > 0
@@ -350,6 +353,21 @@ function limitMeta(account) {
                 : '余额低于限制器的跳过阈值（保留积分每日写回的那个值，不是真没余额），网关转发时会跳过该账号（余额回升或次日换阈值自动恢复）'
         };
     }
+    if (account.limitedReason === 'balance') {
+        // 网关限制器判定命中：读数是网关快照里这一号的额度窗口（如「总积分 0 / 350」）
+        const left = Number(account.balance?.remaining);
+        const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();
+        const leftText = Number.isFinite(left)
+            ? ` ${fmtNumber(left)}${unit ? ` ${unit}` : ''}`
+            : '';
+        return {
+            text: leftText ? `限制器拦下·剩${leftText}` : '限制器拦下·已跳过',
+            cls: 'warn',
+            title: leftText
+                ? `网关限制器判定命中（该号额度只剩${leftText}，规则是「剩余 ≤ 阈值就跳过」），网关转发时会跳过该账号；Router 同步跳过它，不再对着空号重试`
+                : '网关限制器判定命中（额度不足或 Token 周期超限），网关转发时会跳过该账号；Router 同步跳过它，不再对着空号重试'
+        };
+    }
     if (account.limitedReason === 'cooldown') {
         return {
             text: '暂停中',
@@ -359,6 +377,16 @@ function limitMeta(account) {
     }
     if (account.limitedReason === 'gateway') {
         return { text: '已限流', cls: 'warn', title: '网关标记为限流中' };
+    }
+    // 模型级受限：号本身照常可用，只是其中几个模型被网关限制器拦下
+    // （ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）。徽章只放数量，模型名进悬停防撑破列宽。
+    const blockedModels = Array.isArray(account.limiterBlockedModels) ? account.limiterBlockedModels : [];
+    if (blockedModels.length > 0) {
+        return {
+            text: `${blockedModels.length} 个模型受限`,
+            cls: 'warn',
+            title: `网关限制器按模型拦下：${blockedModels.join('、')}（额度用尽或 Token 周期超限）。该号其他模型照常可用；Router 选路时跳过这些组合，不再对着空号重试`
+        };
     }
     return { text: '正常', cls: 'ok', title: '当前没有任何模型处于限流中' };
 }

@@ -42,7 +42,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 ### 1.2 一次请求的路径
 
 1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（id `Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool`，能力位取池成员交集）。
-2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.7），闸拦下就跳过这条渠道、换下一条。
+2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.8），闸拦下就跳过这条渠道、换下一条。
 3. 把请求改写成该（渠道, 模型, 账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
 4. 上游响应原样回传（SSE 不缓冲）；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
 5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
@@ -96,7 +96,24 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 管理台「每日签到」页可改参数（同渠道按分钟输入）、开关主轮、手动立即补签；
 - 当天进度落 `server/data/checkin-makeup.json`（三轮分账 `rounds`），重启按网关名单续跑（已签上的不再打）。
 
-### 1.5 保留积分（已停用，2026-12-07 架构师拍板）
+### 1.5 余额闸与限制器（选号口径，2026-12-07）
+
+Router 只认网关已经算好的两份读数，口径与网关一致，不另立一套：
+
+- **余额读数**（`registry.balanceOf`）：先取网关账号清单的 `sorting.balances`；那里是空值（OfficeAce
+  这类渠道）时回落到余额快照的额度读数（`quotaSources` / `windows` 里第一个绝对值窗口，如「总积分 0/350」），
+  再退回只读库记录。三条都不通显示「未查询」，**绝不拿 0 冒充未知**；
+- **限制器判定**（`registry.blockedByLimiter` ← 快照 `limiterStates`）：网关说「这个号被限制器跳过」，
+  Router 同样不选它（`limitedReason='balance'`，页面徽章写「限制器拦下」）。只认**账号级**命中
+  （条件组 `models` 为空）；带模型限定的命中不牵连整号；
+- **快照读数过期照用**：网关就是拿这份读数判的，Router 另设过期阈值反而会放行网关正在拦的号；
+- **页面按来源分文案**（`blockedSource`）：`threshold` = 余额低于保留积分写的阈值（不是真没额度，次日换阈值恢复），
+  `limiter` = 网关判定额度真用尽 / Token 周期超限；
+- **同一单不重打**（`proxy.js` 的 `limiterBlockedKeys` + `scheduler.select({ exclude })`）：网关回 503
+  「所有启用中的账号都被限制器拦下」时不锁号、不退避渠道，但要记住这个「渠道|账号」，本单重试跳过它 ——
+  否则同一单会对着同一个空号连打 4~5 次。排除只在一单内生效，不影响其他请求。
+
+### 1.6 保留积分（已停用，2026-12-07 架构师拍板）
 
 **当前状态：已停用（enabled=false）。** 功能代码与页面保留，要用时在页面「启用」+ 填区间即可；停用只停定时轮换。
 网关侧规则由两个动作维护（都只在停用时允许，逐号串行、写后回读核对）：
@@ -124,7 +141,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - 进度：`server/data/gateway-reserve.json`（当天逐号结果 + 上次取值，跨天覆盖）；页面可「立即轮换 / 强制重跑今天」；
 - 新号自动生效：规则按渠道配、不走逐号配置，新加的号下一轮就带上（当天可点「强制重跑今天」）。
 
-### 1.6 渠道族（同家上游的多个插件条目共享调度状态）
+### 1.7 渠道族（同家上游的多个插件条目共享调度状态）
 
 同一家上游在网关里会被拆成多个 provider 条目（主条目 + 命名亲和的插件条目，如 `raccoon` /
 `raccoon-plugin`、`trae` / `trae-cn`、`officeace` / `officeace-plugin`）。Router 把它们归成
@@ -160,7 +177,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   列出每族成员、账号数与判定依据；已删除但账本仍有记录的历史成员（如 `officeace`）
   按同一别名规则挂在所属族下只读展示，不参与判族与调度；纯展示、无写入。
 
-### 1.7 外部并发闸（上游是别的号池入口的渠道）
+### 1.8 外部并发闸（上游是别的号池入口的渠道）
 
 渠道上游是别的号池入口时（当前登记的是 WorkBuddy Hub 渠道 `custom-4d3e7712d39c`，上游是
 面板 `/wbhub/v1`，入口并发总闸 4 路），同一份额度还有别的调用方在用，Router 只看自己的在飞数
@@ -230,7 +247,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
-- `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口在飞读数 / 选路同步预检 / 被拒升级计数，见 1.7）
+- `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口在飞读数 / 选路同步预检 / 被拒升级计数，见 1.8）
 - `server/src/gatewayDb.js`：网关 SQLite 只读入口（`withDb` / 生产口径 SQL 片段 / 汇率与折算 / 聚合速度）
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
@@ -308,7 +325,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    只增删「账号级 / 余额 / 小于 / 跳过 / 单条件」那一组（缺省含余额跳过的渠道按 `余额 < 1 → 跳过` 写），
    其余条件组原样带回；**禁止写空组**（会把网关缺省永久关掉）；补回默认只预览，写入要显式 `dryRun=false`。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**：否则网关静默回落全局路由、跨 provider 换号。
-5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。**渠道级约束按「渠道族」生效**（见 1.6）：同一家上游的多个插件条目共享单活跃号 / 在飞 / 冷却 / 换号锁 / 条目级惩罚。
+5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。**渠道级约束按「渠道族」生效**（见 1.7）：同一家上游的多个插件条目共享单活跃号 / 在飞 / 冷却 / 换号锁 / 条目级惩罚。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
 7. **不入库**：`server/config.json`（含 MySQL / Redis 密码）、`server/data/`、`memory-ai/`、`web/dist/`、`node_modules/`、`.codegraph/`。
 8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
@@ -324,6 +341,10 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **开机顺序**：网关没起就同步会整页空；必须先探活再跑首轮全量。→ `memory-ai/开机探测与失败重试-2026-12-01.md`
 - **换号审计**：三类触发源 switch / failure / activate，`requestId` 贯穿两条流水。→ `memory-ai/换号决策审计流-2026-12-01.md`
 - **旧 `index.html` 缓存**：页面改了没生效，先强刷 / 清缓存，再怀疑后端。
+- **网关账号清单余额可能为空**：OfficeAce 这类渠道在 `sorting.balances` 里给 null，真额度只在余额快照的
+  额度窗口里。只认账号清单会让 Router 把「额度已用满」的号当健康号一直派单，网关则每次回 503
+  「已跳过 1 个账号」。读余额必须走完整回落链（见 1.5），别只看一个字段。
+  → `memory-ai/兼容读额度-2026-12-07.md`
 - **`router-stderr.log` 历史 `normalizeModelId` SyntaxError**：旧版本残留，不是现网问题。
 - **单号组上限 500**：当前 110 + 8 个池组，远低于上限；对账只增不删也要盯总量。
 - **池组失效引用**：池里引用了已不在账号表的号，对账时单列跳过，不静默丢。

@@ -18,6 +18,52 @@ import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
  * 不触发上游查询）；没有快照记录的账号再退回网关 sorting.balances 或只读库记录，
  * 页面据此显示「可用 X / 未查询 / —」，绝不拿 0 冒充未知。
  */
+
+/**
+ * 网关限制器判定 → 两种受阻名单。
+ *
+ * 快照形状：accountId → [{ hit, account, models, conditions: [{ hit, models, value }] }]，
+ * 每个元素是一条限制器组（target=models 的组带模型清单）。
+ *
+ * - `accounts`：整号被拦（组命中且不带模型限定）—— 这个号此刻完全不能派单；
+ * - `models`：某几个模型被拦（组命中且带模型限定）—— 号还能跑别的模型，
+ *   只有这些模型要跳过（ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常就是这种）。
+ *
+ * 两种分开给下游：整号走受限标记，带模型的走「号 × 模型」排除，互不牵连。
+ * 导出给测试用。
+ */
+export function blockedByLimiter(limiterStates) {
+    const accounts = new Map();
+    const models = new Map();
+    if (!limiterStates || typeof limiterStates !== 'object') {
+        return { accounts, models };
+    }
+    for (const [accountId, groups] of Object.entries(limiterStates)) {
+        if (!Array.isArray(groups)) {
+            continue;
+        }
+        for (const group of groups) {
+            if (!group || group.hit !== true || !Array.isArray(group.models)) {
+                continue;
+            }
+            if (group.models.length === 0) {
+                accounts.set(accountId, true);
+                continue;
+            }
+            const list = models.get(accountId) ?? new Set();
+            for (const model of group.models) {
+                if (typeof model === 'string' && model) {
+                    list.add(model);
+                }
+            }
+            if (list.size > 0) {
+                models.set(accountId, list);
+            }
+        }
+    }
+    return { accounts, models };
+}
+
 export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
@@ -73,6 +119,16 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     let baseAccounts = [];
     /** accountId → 余额快照视图 */
     let usageById = new Map();
+    /**
+     * accountId → 网关限制器判定（快照里的 limiterStates）：账号此刻是否被限制器跳过。
+     * 只存「账号级命中」（models 为空的条件组）；带模型限定的条件组命中不算整号受限。
+     */
+    let limiterBlockedById = new Map();
+    /**
+     * accountId → 该号此刻被限制器拦下的模型 id 集合（带模型限定的条件组命中）。
+     * 只影响这些模型，同号其他模型照常服务。
+     */
+    let limiterBlockedModelsById = new Map();
     /** accountId → 连接数 */
     let connectionsById = new Map();
     /** provider → 网关排序规则（credit / balance / added） */
@@ -313,8 +369,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     /**
      * 余额口径：优先用网关 sorting.balances（带单位），缺失时回落到只读库记录。
+     *
+     * 兼容读额度：有些渠道（OfficeAce 等）网关在账号清单里给的是空余额，真正的额度只出现在
+     * 余额快照的额度窗口里（`usage.quotaSources` / `usage.windows`，如「总积分 0/350」）。
+     * 这时按快照补一份读数，否则 Router 眼里这些号永远是「未查询」，余额闸与页面余额列全失真。
+     * 取数顺序与分组合计一致：总额 → 可用 → 第一个绝对值窗口；单位是 % 的不算绝对值。
      */
-    function balanceOf(id, usage, sorting) {
+    function balanceOf(id, usage, sorting, usageView) {
         const gatewayBalance = sorting?.balances?.[id];
         if (gatewayBalance && typeof gatewayBalance === 'object') {
             return {
@@ -326,6 +387,10 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 source: 'gateway'
             };
         }
+        const fromSnapshot = snapshotQuotaReading(usageView);
+        if (fromSnapshot) {
+            return { ...fromSnapshot, source: 'snapshot' };
+        }
         if (usage) {
             return {
                 remaining: usage.remaining,
@@ -333,6 +398,35 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 unit: '',
                 source: 'db'
             };
+        }
+        return null;
+    }
+
+    /**
+     * 从余额快照视图里取一份绝对值额度读数（remaining + 单位），取不到返回 null。
+     * 顺序与 aggregateBalance 同口径：totalLeft（workbuddy）→ available → 第一个绝对值窗口。
+     * 快照查询失败（error）时不给读数 —— 失败不是 0，不能拿它当「没额度」。
+     */
+    function snapshotQuotaReading(usageView) {
+        if (!usageView || usageView.error) {
+            return null;
+        }
+        if (usageView.unlimited === true) {
+            return { remaining: null, unlimited: true, unit: String(usageView.unit || '') };
+        }
+        const totalLeft = numericOrNull(usageView.totalLeft);
+        const available = numericOrNull(usageView.available);
+        const unit = String(usageView.unit || '').trim();
+        if (totalLeft !== null || available !== null) {
+            return {
+                remaining: totalLeft !== null ? totalLeft : available,
+                unlimited: false,
+                unit
+            };
+        }
+        const windowReading = absoluteWindowReading(usageView.windows);
+        if (windowReading) {
+            return { remaining: windowReading.remaining, unlimited: false, unit: windowReading.unit };
         }
         return null;
     }
@@ -610,6 +704,51 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             streakDays: numeric(raw?.streakDays),
             addedAt: numeric(raw?.addedAt),
             updatedAt: numeric(raw?.updatedAt)
+        };
+    }
+
+    /**
+     * 叠加余额快照带来的两个信号（网关账号清单里读不到的）：
+     *
+     * ① 余额读数补齐：账号清单余额为空时改用快照里的额度窗口读数（兼容 OfficeAce 这类渠道）；
+     * ② 限制器判定：网关已经算好「这个号被限制器跳过」，Router 必须跟它同口径 ——
+     *    网关拦的号 Router 也别再选，否则单号组回 503「所有启用中的账号都被限制器拦下」，
+     *    而这条 503 不锁号不退避渠道，同一单会对着死号连打。
+     *
+     * 只认账号级命中（条件组 models 为空）；带模型限定的命中不牵连整号。
+     * 快照读数过期照用：网关就是拿这份读数判的，Router 另设过期阈值反而会放行网关正在拦的号。
+     */
+    function withQuotaSignals(account, usage) {
+        const own = account.balance;
+        // 账号清单里给了读数对象但 remaining 是空（OfficeAce 这类）也要回落快照，
+        // 不能看对象在就当有读数 —— 空读数正是要补的那一种。
+        const hasOwnReading = Boolean(own) && (own.unlimited === true || own.remaining !== null);
+        const fromSnapshot = hasOwnReading ? null : snapshotQuotaReading(usage);
+        const balance = hasOwnReading ? own : (fromSnapshot ?? own ?? null);
+        const threshold = Number(account.balanceThreshold) > 0 ? Number(account.balanceThreshold) : 0;
+        const balanceShort = Boolean(balance && !balance.unlimited
+            && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
+        const limiterBlocked = limiterBlockedById.get(account.id) === true;
+        // 模型级受限：网关按模型拦下的组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）。
+        // 号本身没受限，所以不写进 limited，单独一个字段给页面显示「N 个模型受限」。
+        const blockedModelSet = limiterBlockedModelsById.get(account.id);
+        const limiterBlockedModels = blockedModelSet ? [...blockedModelSet] : [];
+        // 受限原因分源给页面：balanceThreshold 是保留积分写的阈值（低于它会说的「保留线」），
+        // limiter 是网关自己的限制器判定（额度真用光了 / Token 周期超限），文案不能混。
+        let blockedSource = '';
+        if (balanceShort) {
+            blockedSource = 'threshold';
+        } else if (limiterBlocked) {
+            blockedSource = 'limiter';
+        }
+        const signals = { balance, blockedSource, limiterBlockedModels };
+        if (!blockedSource) {
+            return signals;
+        }
+        return {
+            ...signals,
+            limited: true,
+            limitedReason: account.limitedReason || 'balance'
         };
     }
 
@@ -948,12 +1087,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 账号 / 余额 / 连接数 / 模型任何一路刷新后都走这里，保证四份读数同源同时刻。
      */
     function rebuild() {
-        const accounts = baseAccounts.map(account => ({
-            ...account,
-            models: computeAccountModels(account.provider, account.modelsKnown, account.permissionModels),
-            usage: usageById.get(account.id) ?? null,
-            connections: connectionsById.get(account.id) ?? 0
-        }));
+        const accounts = baseAccounts.map(account => {
+            const usage = usageById.get(account.id) ?? null;
+            return {
+                ...account,
+                models: computeAccountModels(account.provider, account.modelsKnown, account.permissionModels),
+                usage,
+                connections: connectionsById.get(account.id) ?? 0,
+                // 余额闸与限制器判定都跟快照走（网关账号清单里余额为空的渠道只有快照里有额度）
+                ...withQuotaSignals(account, usage)
+            };
+        });
         state.accounts = accounts;
         state.channels = buildChannels(accounts);
         state.summary = summarizeAccounts(accounts);
@@ -1060,7 +1204,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     async function syncUsage() {
         try {
             client.setKey(readGatewayKey(config));
-            const { results, at } = await client.usageSnapshot();
+            const { results, at, limiterStates } = await client.usageSnapshot();
             const next = new Map();
             for (const result of results) {
                 const id = String(result?.id ?? '');
@@ -1072,6 +1216,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     next.set(id, view);
                 }
             }
+            // 限制器判定同源收下：同步失败时不覆盖上一份（保留旧判定比清空更安全，
+            // 清空会让网关正在拦的号重新进入选路）
+            const blocked = blockedByLimiter(limiterStates);
+            limiterBlockedById = blocked.accounts;
+            limiterBlockedModelsById = blocked.models;
             usageById = next;
             state.usageAt = at || Date.now();
             lastUsageLoggedError = '';
@@ -1961,6 +2110,18 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      */
     function isAccountRoutable(account) {
         return account ? categorize(account, Date.now()) === 'ok' : false;
+    }
+
+    /**
+     * 这个「账号 × 模型」组合此刻是否被网关限制器拦下（带模型限定的条件组命中）。
+     *
+     * 与 channelState 的「号 × 模型」排除（403 权限受限学来的、带 TTL、写穿 Redis）分开：
+     * 这条是余额快照派生信号 —— 额度回升后网关不再判命中，下一轮同步自然放行，
+     * 所以不设 TTL、不写 Redis、不进锁表，避免额度恢复了排除还挂着。
+     */
+    function isAccountModelBlocked(accountId, model) {
+        const blocked = limiterBlockedModelsById.get(String(accountId ?? ''));
+        return blocked ? blocked.has(String(model ?? '')) : false;
     }
 
     /**
@@ -2898,5 +3059,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
 }
