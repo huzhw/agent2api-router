@@ -42,7 +42,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 ### 1.2 一次请求的路径
 
 1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（id `Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool`，能力位取池成员交集）。
-2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。
+2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.7），闸拦下就跳过这条渠道、换下一条。
 3. 把请求改写成该（渠道, 模型, 账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
 4. 上游响应原样回传（SSE 不缓冲）；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
 5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
@@ -146,6 +146,28 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - **核对入口**：管理台「模型配置中心 → 渠道族」只读页（`GET /api/router/families`），
   列出每族成员、账号数与判定依据；纯展示、无写入。
 
+### 1.7 外部并发闸（上游是别的号池入口的渠道）
+
+渠道上游是别的号池入口时（当前登记的是 WorkBuddy Hub 渠道 `custom-4d3e7712d39c`，上游是
+面板 `/wbhub/v1`，入口并发总闸 4 路），同一份额度还有别的调用方在用，Router 只看自己的在飞数
+不知道入口已经满了 —— 选路前先读入口在飞数再决定发不发。
+
+- **闸目标**（`shared/externalInflight.js`，前后端同一份）：渠道 id、入口在飞读数地址、给入口其它
+  调用方留几路（`reserve`）。渠道 id 是网关为自定义提供商生成的，提供商删了重建要同步这里；
+- **预检**（`server/src/externalInflight.js`）：后台每秒刷新入口读数，选路时同步读快照
+  （`scheduler.select` 是同步函数，选路路径里不能 await）。口径是「发出去之后仍给其它调用方留够
+  `reserve` 路才放行」，否则**只跳过这一次、不写冷却** —— 满载是「此刻忙」，冷却会把渠道长时间白摘；
+- **读不到就放行**：没读数、读数超过 5 秒没刷新成功、返回体缺字段一律放行，不因监控读不到停掉渠道；
+- **只读两个字段**：入口读数接口的返回体里带入口的网关密钥，只取 `inflight` / `maxConcurrent`，
+  整包绝不进日志、绝不外发；
+- **被拒退避**（`providerFailureRules.js`）：入口回 `503` + `panel_inflight_limit` 时不锁号
+  （满载不是号坏），整条渠道退避 30 秒，本单换渠道重试；10 分钟内连续被拒满 3 次升到 10 分钟
+  （升级计数在内存，重启清零）。被拒规则的命中依赖业务码原样传到 Router；
+- **运行参数**在 `config.json` 的 `externalInflight`（总开关 / 刷新间隔 / 过期阈值 / 探测超时 / 地址覆盖），
+  时长与路数在 `shared/failureDurations.js` 的 `EXTERNAL_INFLIGHT_POLICY`；
+- **核对入口**：管理台「换号规则与失败 → 渠道专属失败」页有被拒规则与预检说明（含入口实时在飞数），
+  `GET /api/router/external-inflight` 只读返回各目标的在飞 / 上限 / 读数时刻。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -191,6 +213,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/iterLog.js`：更新日志（git 提交自动叠版本 / 手动收录 / 删除 / 每天 12:00 定时）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
+- `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口在飞读数 / 选路同步预检 / 被拒升级计数，见 1.7）
 - `server/src/gatewayDb.js`：网关 SQLite 只读入口（`withDb` / 生产口径 SQL 片段 / 汇率与折算 / 聚合速度）
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
