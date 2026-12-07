@@ -22,6 +22,7 @@ import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { createScheduler } from './scheduler.js';
+import { createExternalInflight } from './externalInflight.js';
 import {
     capabilityScoreOf,
     capabilityPenaltyOf,
@@ -116,7 +117,10 @@ const registry = createRegistry(config, {
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
-const scheduler = createScheduler({ config, channelState, registry, metrics });
+// 外部并发闸：渠道上游是别的号池入口时，后台读入口在飞数，选路前先看它满没满
+const externalInflight = createExternalInflight({ config, logLine });
+externalInflight.start();
+const scheduler = createScheduler({ config, channelState, registry, metrics, externalInflight });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
 
@@ -764,6 +768,12 @@ app.post('/api/router/refresh', async () => {
 app.get('/api/router/models', async () => ({
     catalog: registry.state.modelCatalog
 }));
+
+/**
+ * 外部并发闸读数（只读）：哪些渠道受闸、入口当前在飞 / 上限、读数新不新鲜。
+ * 只出数值与时刻，不含入口返回的其它内容（那里带入口的网关密钥）。
+ */
+app.get('/api/router/external-inflight', async () => externalInflight.status());
 
 /**
  * WorkBuddy Hub 模型清单（只读展示）：接入另一个反代的 OpenAI 兼容接口。
@@ -1905,7 +1915,7 @@ app.get('/api/router/switches', async (request) => ({
 }));
 
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
-registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue });
+registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight });
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON
 app.setNotFoundHandler((request, reply) => {

@@ -3,7 +3,8 @@ import { externalModelId } from './groupReconciler.js';
 import { describeReason } from '../../shared/switchReasons.js';
 import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 import { requestNeedsImages } from './requestFeatures.js';
-import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
+import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
+import { targetOf } from '../../shared/externalInflight.js';
 import { Agent as UndiciAgent } from 'undici';
 
 /**
@@ -137,7 +138,7 @@ export function shouldPunishChannel(decision) {
     return !(decision.retryable !== true && noPenalty);
 }
 
-export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null }) {
     const routing = config.routing ?? {};
 
     /**
@@ -201,6 +202,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '渠道参数 / 上下文不兼容（换渠道重试）';
             case 'contentRefused':
                 return '内容审核拒答（不锁号，条目排除后换渠道重试）';
+            case 'channelBusy':
+                return '入口并发已满（渠道退避，换渠道重试）';
             default:
                 return '上游失败冷却';
         }
@@ -246,6 +249,20 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
         if (decision.channelBackoffSec !== null) {
             channelState.backoffChannel(picked.provider, decision.channelBackoffSec, reason);
+        }
+        // 入口并发已满的升级：窗口内连续被拒满规定次数，说明入口长时间满载，
+        // 起步的短退避不够用，改成整段长退避（backoffChannel 只取更晚的到期时间，这里直接覆盖起步档）。
+        // 只有被入口真的拒掉才计次；预检拦下的请求没发出去，不算。
+        if (decision.kind === 'channelBusy' && externalInflight) {
+            const strike = externalInflight.noteRejection(picked.provider);
+            if (strike.escalated) {
+                const escalateSec = EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec;
+                const label = targetOf(picked.provider)?.label ?? picked.provider;
+                const escalateReason = `${label} 入口持续满载：${Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60)} 分钟内第 ${strike.strikes} 次被拒`
+                    + `（渠道退避升到 ${Math.round(escalateSec / 60)} 分钟，本单换渠道重试）`;
+                channelState.backoffChannel(picked.provider, escalateSec, escalateReason);
+                logLine('proxy', `入口并发满升级退避：${picked.provider} ${escalateReason}`);
+            }
         }
         if (decision.featureBlock) {
             channelState.blockFeature(picked.provider, picked.accountId, decision.featureBlock, decision.featureBlockSec, reason);

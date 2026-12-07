@@ -24,9 +24,10 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：七条渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
-    assert.deepEqual(providers, ['codearts', 'codearts', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
+    // 末位是外部并发闸的目标渠道（WorkBuddy Hub），随 shared/externalInflight.js 增减
+    assert.deepEqual(providers, ['codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });

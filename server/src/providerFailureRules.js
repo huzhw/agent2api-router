@@ -15,7 +15,8 @@
  * - 同一渠道多条规则按数组顺序，先命中先返回。
  */
 
-import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
+import { FIXED_FAILURE_SEC, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
+import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 
 /** LobsterAI 风控码：TEMP_RESTRICTED（账号被上游临时限制，实测所有模型全拒） */
 export const LOBSTERAI_RISK_CODE = 40302;
@@ -179,7 +180,30 @@ export const PROVIDER_FAILURE_RULES = [
             modelExcludeSec: FIXED_FAILURE_SEC.traeModelExclude,
             reason: `Trae 传输失败（模型条目排除 ${asHours(FIXED_FAILURE_SEC.traeModelExclude)}）`
         }
-    }
+    },
+    // 入口并发已满：渠道上游是别的号池入口（面板 /wbhub/v1），入口的并发总闸满了。
+    // 渠道 id 跟着 shared/externalInflight.js 的闸目标走，两边不会各写一个 id。
+    ...EXTERNAL_INFLIGHT_TARGETS.map(target => ({
+        id: `inflight-limit-${target.provider}`,
+        provider: target.provider,
+        label: `${target.label} 入口并发已满`,
+        match: {
+            statuses: [503],
+            // 入口把业务码放在 error.code；网关转发时若改了位置，文案里还认得出同一个码
+            codes: [PANEL_INFLIGHT_CODE],
+            messageIncludes: [PANEL_INFLIGHT_CODE]
+        },
+        decision: {
+            kind: 'channelBusy',
+            retryable: true,
+            // 满载是「此刻忙」不是号坏：不锁号，只退避整条渠道；
+            // 起步短退避，窗口内连续被拒由 proxy 升级成长退避
+            accountCooldownSec: null,
+            channelBackoffSec: EXTERNAL_INFLIGHT_POLICY.backoffSec,
+            punishChannel: false,
+            reason: `${target.label} 入口并发已满（渠道退避 ${asMinutes(EXTERNAL_INFLIGHT_POLICY.backoffSec)}，本单换渠道重试）`
+        }
+    }))
 ];
 
 /**

@@ -41,7 +41,7 @@ import {
 
 export { capabilityScoreOf, officialnessOf };
 
-export function createScheduler({ config, channelState, registry, metrics = null }) {
+export function createScheduler({ config, channelState, registry, metrics = null, externalInflight = null }) {
     const routing = config.routing ?? {};
 
     /**
@@ -475,6 +475,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
             if (state.inFlight >= maxInFlight) {
                 rejectProvider(provider, 'inFlightFull', `在飞 ${state.inFlight} / 上限 ${maxInFlight}`);
                 continue;
+            }
+            // 外部并发闸：渠道上游是别的号池入口时，先看入口的在飞数（读的是后台刷新的快照，
+            // 读不到或过期就放行）。只跳过这次、不写冷却：满载是「此刻忙」，不是渠道坏了。
+            if (externalInflight) {
+                const external = externalInflight.check(provider, now);
+                if (external) {
+                    rejectProvider(provider, 'externalInflightFull', external.reason);
+                    continue;
+                }
             }
             if (channelState.isSwitching(provider)) {
                 rejectProvider(provider, 'switching', '换号进行中');

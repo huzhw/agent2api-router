@@ -1,17 +1,52 @@
 <script setup>
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import SwitchShell from './SwitchShell.vue';
 import { useSwitchRules } from './useSwitchRules.js';
 import { fmtDuration } from '../../format.js';
-import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS } from '../../../../shared/failureDurations.js';
+import { fetchExternalInflight } from '../../api.js';
+import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } from '../../../../shared/failureDurations.js';
+import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../../../shared/externalInflight.js';
 import { PROVIDER_FAILURE_RULES } from '../../../../server/src/providerFailureRules.js';
 import { ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
 
 /**
  * 换号规则 · 渠道专属失败：按渠道识别的失败，怎么认、歇谁、歇多久、影响面。
- * 通用分级（429 / 401 / 403 / 5xx / 慢响应等）留在「失败重试」页，本页只写四个渠道的专属规则。
+ * 通用分级（429 / 401 / 403 / 5xx / 慢响应等）留在「失败重试」页，本页只写各渠道的专属规则。
  */
 const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
+
+/**
+ * 外部并发闸的实时读数（只读）：受闸渠道的上游入口当前在飞几路、上限几路。
+ * 读不到就不显示数字，只保留规则说明。
+ */
+const gate = ref(null);
+
+async function loadGate() {
+    try {
+        gate.value = await fetchExternalInflight();
+    } catch {
+        gate.value = null;
+    }
+}
+
+/** 入口读数文案：有新鲜读数写「在飞 x / 上限 y」，否则写「暂无读数（放行）」。 */
+function gateReading(target) {
+    const live = (gate.value?.targets ?? []).find(item => item.provider === target.provider);
+    if (!live || !live.fresh) {
+        return '暂无读数（放行）';
+    }
+    return `在飞 ${live.inflight} / 上限 ${live.maxConcurrent}`;
+}
+
+/** 入口在飞数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。 */
+function gateThreshold(target) {
+    const live = (gate.value?.targets ?? []).find(item => item.provider === target.provider);
+    const max = Number(live?.maxConcurrent);
+    if (!Number.isFinite(max) || max <= 0) {
+        return '—';
+    }
+    return `${max - 1 - target.reserve} 路`;
+}
 
 /**
  * 每条专属规则覆盖哪些渠道（2026-12-06 起按渠道族）：
@@ -48,6 +83,7 @@ onMounted(() => {
     ensureChannelMeta().catch(() => {
         // 显示名读不到就显示 provider id
     });
+    loadGate();
 });
 
 /** 回通用失败页：改 hash，由 App.vue 的 hashchange 切页。 */
@@ -70,7 +106,7 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类，加入口并发已满 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
                 </div>
                 <div class="plan-sw-exit">
@@ -156,8 +192,24 @@ function goFailure() {
                             <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }}（固定值）</td>
                             <td>上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，{{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }} 后该条目自动恢复，不误伤后续正常内容</td>
                         </tr>
+                        <tr v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider" class="row-chan">
+                            <td>{{ target.label }} 入口并发已满（503，业务码或文案含「{{ PANEL_INFLIGHT_CODE }}」）</td>
+                            <td class="vendor-cover">{{ coverageOf(target.provider) }}</td>
+                            <td>整条渠道（不锁号）</td>
+                            <td class="num">退避 {{ fmtDuration(EXTERNAL_INFLIGHT_POLICY.backoffSec * 1000) }} 起步；{{ Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60) }} 分钟内连续 {{ EXTERNAL_INFLIGHT_POLICY.escalateCount }} 次升到 {{ fmtDuration(EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec * 1000) }}</td>
+                            <td>渠道上游是别的号池入口，入口的并发总闸满了——是「此刻忙」不是号坏；不锁号，退避整条渠道，本单换渠道重试，客户端拿到正常回答</td>
+                        </tr>
                     </tbody>
                 </table>
+                <div class="plan-sw-cap">发之前先看：外部并发闸</div>
+                <div class="plan-notice info">
+                    <div v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider">
+                        {{ providerLabel(target.provider) || target.label }} 的上游入口当前 <b>{{ gateReading(target) }}</b>。
+                        入口在飞不超过 <b>{{ gateThreshold(target) }}</b> 才发（发出去之后仍给入口的其它调用方留 {{ target.reserve }} 路）；
+                        超过就只跳过这一次、不写冷却，下一个请求重新看。
+                    </div>
+                    读数每秒刷新一次；读不到或读数过期一律放行，真被入口拒掉再按上一行的规则退避。
+                </div>
                 <div class="plan-sw-cap">与通用规则的关系</div>
                 <div class="plan-notice info">
                     先按渠道专属识别（错误码 / 文案 / 渠道 id），命中就按上表处理；没命中再回「失败重试」页按 429 / 401 / 403 / 5xx / 慢响应等通用分级处理。

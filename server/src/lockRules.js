@@ -32,7 +32,8 @@ import {
     CODEARTS_INVALID_INPUT_CODE,
     CODEARTS_CONTENT_REFUSE_MARKER
 } from './providerFailureRules.js';
-import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
+import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
+import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 
 /**
@@ -282,6 +283,20 @@ function buildPenaltyRules(routing) {
             current: `排除 ${asDuration(FIXED_FAILURE_SEC.traeModelExclude)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · trae-transport-502'
+        },
+        {
+            key: 'externalInflight',
+            label: '入口并发已满（外部并发闸）',
+            trigger: `上游是别的号池入口的渠道（${EXTERNAL_INFLIGHT_TARGETS.map(target => target.label).join(' / ')}）返回 503`
+                + `，业务码或文案含「${PANEL_INFLIGHT_CODE}」（入口的并发总闸已满）`,
+            scope: '整条渠道',
+            action: '不锁号（满载是此刻忙，不是号坏），退避整条渠道，本单换渠道重试；'
+                + `窗口内连续被拒满 ${EXTERNAL_INFLIGHT_POLICY.escalateCount} 次，退避升级成整段长退避`,
+            current: `起步 ${asDuration(EXTERNAL_INFLIGHT_POLICY.backoffSec)}；`
+                + `${Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60)} 分钟内连续 ${EXTERNAL_INFLIGHT_POLICY.escalateCount} 次`
+                + `升到 ${asDuration(EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec)}（固定策略值）`,
+            params: [],
+            source: 'providerFailureRules.js · inflight-limit-*'
         },
         {
             key: 'noGroup',

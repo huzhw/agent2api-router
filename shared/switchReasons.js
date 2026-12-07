@@ -42,7 +42,8 @@ export const REJECT_REASONS = {
     visionBlocked: '图片能力被临时屏蔽（上传失败 / 不支持图片输入）',
     toolDisabled: '渠道在人工不支持工具名单里',
     noToolSupport: '目录标记该模型不支持工具调用',
-    contextCap: '本轮上下文超过该条目实测上限'
+    contextCap: '本轮上下文超过该条目实测上限',
+    externalInflightFull: '上游入口并发已满（外部并发闸，只跳过本次）'
 };
 
 /** 事件类：这次换号是被什么触发的。 */

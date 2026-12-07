@@ -176,6 +176,13 @@ export async function fetchModels() {
 }
 
 /**
+ * 外部并发闸读数（只读）：受闸渠道、入口当前在飞 / 上限、读数新不新鲜。
+ */
+export async function fetchExternalInflight() {
+    return requestJson('/api/router/external-inflight');
+}
+
+/**
  * WorkBuddy Hub 的模型清单（另一反代，只读展示）。
  */
 export async function fetchWorkbuddyModels() {

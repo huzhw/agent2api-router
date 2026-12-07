@@ -129,6 +129,23 @@ export const DEFAULTS = {
         modelPruneCustomMaxPerRun: 50,
         requestTimeoutMs: 15000
     },
+    /**
+     * 外部并发闸：渠道的上游是别的号池入口（如面板 /wbhub/v1，总闸 4 路）时，
+     * 先看入口的在飞数再决定发不发；满载只跳过本次，不写冷却。
+     * 哪些渠道受闸、探测哪个地址在 shared/externalInflight.js（前后端同一份），这里只放运行参数。
+     */
+    externalInflight: {
+        /** 总开关：false = 不预检（被拒规则仍然生效） */
+        enabled: true,
+        /** 在飞读数的刷新间隔（毫秒） */
+        refreshMs: 1000,
+        /** 读数超过这个时长没刷新成功视为过期：过期放行，不因监控读不到停掉渠道 */
+        staleMs: 5000,
+        /** 单次探测超时（毫秒） */
+        timeoutMs: 800,
+        /** 探测地址覆盖：留空用 shared 表里的默认地址 */
+        url: ''
+    },
     routing: {
         maxInFlightPerChannel: 2,
         /**
