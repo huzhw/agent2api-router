@@ -2793,7 +2793,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
                 '启用中的映射设成各自最高推理等级',
                 'Agent2API 模型管理接口 + 自定义渠道接口',
-                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最高档（按全局等级表名次，不看数组顺序）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。内置渠道逐条改映射；自定义渠道（custom-*）的模型行本身就是默认绑定，等级写在 models[].reasoning，同样按全局等级表取最高档，只能整表保存（现读、写后回读核对）。动作写「变更记录」',
+                '逐条检查启用中的模型映射：等级取该模型 reasoningLevels 里的最高档（渠道指定档优先，如 trae → extra_high；其余按网关全局表名次，不看数组顺序）并写回；模型没有登记等级（空）的不设置；模型名知识库认不出的不参与。内置渠道逐条改映射；自定义渠道（custom-*）的模型行本身就是默认绑定，等级写在 models[].reasoning，同样按这套口径取最高档，只能整表保存（现读、写后回读核对）。动作写「变更记录」',
                 '自动维护'],
             ['模型启停清理', 'modelPruneIntervalSec', syncModelPrune, true,
                 '禁用网关里认不出的杂模型',

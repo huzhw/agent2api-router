@@ -1360,6 +1360,13 @@ tr:last-child td {
     font-weight: 500;
 }
 
+/* 最高档：实线下划线（渠道指定档也走这条） */
+.level-opt.top {
+    color: var(--brand);
+    font-weight: 700;
+    border-bottom: 2px solid var(--brand);
+}
+
 .level-opt.outside {
     border-bottom: 1px dashed var(--line-strong);
 }
@@ -1367,6 +1374,41 @@ tr:last-child td {
 .level-opt.invalid {
     background: var(--danger-soft);
     color: var(--danger);
+}
+
+/* 档位规则弹窗：渠道 → 指定最高档（只读） */
+.level-rules-modal {
+    width: min(520px, 92vw);
+}
+
+.level-rules-body {
+    padding-top: 6px;
+}
+
+.level-rules-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.level-rules-table th {
+    padding: 4px 8px;
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line-strong);
+}
+
+.level-rules-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid #f0f2f7;
+    vertical-align: middle;
+}
+
+.level-rules-note {
+    margin-top: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
 }
 
 .cap-cell {

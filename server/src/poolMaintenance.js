@@ -13,6 +13,7 @@
  */
 
 import { normalizeModelId } from '../../shared/modelMeta.js';
+import { topLevelOf } from '../../shared/reasoningLevels.js';
 
 /** 默认价格上限（每百万 token，人民币）：输入 / 输出任一超过就视为「太贵，用不起」。 */
 export const DEFAULT_MAX_PRICE_PER_M = 10;
@@ -368,22 +369,17 @@ export function pickJunkModels({ models = [], pools = [], maxPricePerM = DEFAULT
 
 /**
  * 挑出要设推理等级的映射：
- * 只处理启用中的映射；等级取该模型 `reasoningLevels` 在全局等级表里名次最高的那一档
- * （模型自己的数组顺序不可靠，例如 quwork 是 ["high","low","max","off"]，最后一档是 off）。
- * 模型没有登记等级、或登记的档位都不在全局表里 → 不设置（不写自定义值）。
+ * 只处理启用中的映射；等级按 shared/reasoningLevels.js 取：
+ * 渠道指定档优先（如 trae → extra_high），其次网关全局表里名次最高的声明档。
+ * 模型自己的数组顺序不可靠，例如 quwork 是 ["high","low","max","off"]，最后一档是 off。
+ * 模型没有登记等级、或登记的档位都不在名次表里 → 不设置（不写自定义值）。
  *
  * @param {object} input
  * @param {Array} input.models   网关模型管理清单（modelManage().models）
  * @param {Array} input.mappings 网关映射清单（modelManage().mappings）
- * @param {Array} input.levels   全局推理等级表（modelManage().reasoningLevels，低 → 高）
+ * @param {Array} input.levels   网关全局等级表（modelManage().reasoningLevels，低 → 高）
  */
 export function pickReasoningUpdates({ models = [], mappings = [], levels = [] } = {}) {
-    const rankOf = new Map();
-    (levels ?? []).forEach((level, index) => {
-        if (typeof level === 'string' && level) {
-            rankOf.set(level, index);
-        }
-    });
     const modelByKey = new Map();
     for (const model of models ?? []) {
         const provider = String(model?.provider ?? '');
@@ -406,22 +402,9 @@ export function pickReasoningUpdates({ models = [], mappings = [], levels = [] }
         if (!model) {
             continue;
         }
-        const candidates = Array.isArray(model.reasoningLevels) ? model.reasoningLevels.filter(Boolean) : [];
-        // 只认全局表里的档位；按名次取最高，表外自定义值不参与
-        let maxLevel = null;
-        let maxRank = -1;
-        for (const level of candidates) {
-            const rank = rankOf.get(level);
-            if (rank === undefined || rank < 0) {
-                continue;
-            }
-            if (rank > maxRank) {
-                maxRank = rank;
-                maxLevel = level;
-            }
-        }
+        const maxLevel = topLevelOf(provider, model.reasoningLevels, levels);
         if (maxLevel === null) {
-            // 没有登记等级 / 登记的都不在表里：不设置
+            // 没有登记等级 / 登记的都不在名次表里：不设置
             continue;
         }
         if (String(mapping.reasoning ?? '') === maxLevel) {
@@ -605,22 +588,16 @@ export function customModelPrunePayload(provider, disableIds = [], { max = 50 } 
  *
  * 口径与内置渠道的 pickReasoningUpdates 一致：
  *   - 只处理启用中的模型；
- *   - 等级从**全局等级表**按名次取最高（模型自己数组顺序不可靠）；
- *   - 模型没登记档位 / 登记档位都不在全局表 → 不设置；
+ *   - 渠道指定档优先，其次网关全局表里名次最高的声明档（见 shared/reasoningLevels.js）；
+ *   - 模型没登记档位 / 登记档位都不在名次表 → 不设置；
  *   - 已经是最高档 → 不重复写。
  *
  * @param {object} input
  * @param {Array}  input.providers 自定义渠道记录（GET /api/custom-providers 的 data.providers）
- * @param {Array}  input.levels    全局推理等级表（modelManage().reasoningLevels，低 → 高）
+ * @param {Array}  input.levels    网关全局推理等级表（modelManage().reasoningLevels，低 → 高）
  * @returns {Array<{provider: string, id: string, reasoning: string}>}
  */
 export function customModelReasoningUpdates({ providers = [], levels = [] } = {}) {
-    const rankOf = new Map();
-    (levels ?? []).forEach((level, index) => {
-        if (typeof level === 'string' && level) {
-            rankOf.set(level, index);
-        }
-    });
     const updates = [];
     for (const provider of providers ?? []) {
         const providerId = String(provider?.id ?? '');
@@ -635,19 +612,7 @@ export function customModelReasoningUpdates({ providers = [], levels = [] } = {}
             if (!id) {
                 continue;
             }
-            const candidates = Array.isArray(model.reasoningLevels) ? model.reasoningLevels.filter(Boolean) : [];
-            let maxLevel = null;
-            let maxRank = -1;
-            for (const level of candidates) {
-                const rank = rankOf.get(level);
-                if (rank === undefined || rank < 0) {
-                    continue;
-                }
-                if (rank > maxRank) {
-                    maxRank = rank;
-                    maxLevel = level;
-                }
-            }
+            const maxLevel = topLevelOf(providerId, model.reasoningLevels, levels);
             if (maxLevel === null) {
                 continue;
             }

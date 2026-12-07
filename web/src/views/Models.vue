@@ -9,6 +9,7 @@ import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { lookupChannelMeta, VERIFIED_AT } from '../../../shared/channelMeta.js';
+import { CHANNEL_TOP_LEVELS, levelOrderOf, topLevelOf } from '../../../shared/reasoningLevels.js';
 
 /**
  * 模型清单页：按渠道展示逐条「渠道 × 模型」的启停状态、思考档位、能力位与计价。
@@ -35,6 +36,9 @@ const filter = ref('enabled');
 // 模型归类映射（模型评分页配）：精度判定跟着归类走（架构师对模型身份的断言）
 const aliases = ref({});
 const loading = ref(false);
+// 档位规则弹窗：展示渠道指定的最高档（shared/reasoningLevels.js 里那张表）
+const rulesOpen = ref(false);
+const channelTopRows = computed(() => Object.entries(CHANNEL_TOP_LEVELS));
 const updatedAt = ref(0);
 let timer = null;
 let lastLoadAt = 0;
@@ -109,24 +113,10 @@ onBeforeUnmount(() => {
 });
 
 /**
- * 网关的档位名带下划线（extra_high），展示时统一换成空格，与网关 UI 一致。
+ * 档位名次表（低 → 高）：网关全局表 + 已知补档（trae 的 light / extra_high），
+ * 与后端取档同一份口径（shared/reasoningLevels.js）。网关表还没取到就用内置副本。
  */
-function fmtLevel(level) {
-    if (!level || typeof level !== 'string') {
-        return '';
-    }
-    return level.replace(/_/g, ' ');
-}
-
-/**
- * 网关全局档位表（低 → 高）：目录同步时随模型清单带回，页面按它给档位排先后。
- * 还没取到（旧目录 / 网关不支持）时为空，退回模型自己声明的顺序，也不标「表外」。
- */
-const levelRank = computed(() => (
-    Array.isArray(catalog.value.reasoningLevels)
-        ? catalog.value.reasoningLevels.filter(level => typeof level === 'string' && level)
-        : []
-));
+const levelRank = computed(() => levelOrderOf(catalog.value.reasoningLevels));
 
 /** 当前已设档位（原始值）：默认绑定优先，其次上游固定等级，最后上游声明默认。 */
 function setLevelOf(model) {
@@ -143,28 +133,34 @@ function setLevelOf(model) {
 }
 
 /**
- * 该行的档位胶囊：全局表里的档位按表名次从低到高排，表外档位跟在后面（虚线标注），
- * 当前已设的那档实心高亮；模型声明了档位但不含已设值时，补一个红胶囊。
+ * 该行的档位胶囊：按名次表从低到高排，渠道指定的最高档钉在最后，
+ * 完全不认识的档位跟在后面（虚线）；当前已设的那档实心高亮；
+ * 模型声明了档位但不含已设值时，补一个红胶囊。
  */
 function levelOptions(model) {
     const levels = Array.isArray(model.reasoningLevels) ? model.reasoningLevels.filter(Boolean) : [];
     const rank = levelRank.value;
-    const hasRank = rank.length > 0;
-    const known = hasRank
-        ? levels
-            .filter(level => rank.includes(level))
-            .sort((left, right) => rank.indexOf(left) - rank.indexOf(right))
-        : [...levels];
-    const outside = hasRank ? levels.filter(level => !rank.includes(level)) : [];
+    const top = topLevelOf(model.provider, levels, catalog.value.reasoningLevels);
+    const known = levels
+        .filter(level => rank.includes(level))
+        .sort((left, right) => rank.indexOf(left) - rank.indexOf(right));
+    const outside = levels.filter(level => !rank.includes(level));
+    const ordered = [...known, ...outside];
+    const topIndex = top === null ? -1 : ordered.indexOf(top);
+    if (topIndex >= 0) {
+        ordered.splice(topIndex, 1);
+        ordered.push(top);
+    }
     const set = setLevelOf(model);
-    const options = [...known, ...outside].map(level => ({
-        name: fmtLevel(level),
+    const options = ordered.map(level => ({
+        name: String(level),
         set: level === set,
-        outside: outside.includes(level)
+        top: level === top,
+        outside: level !== top && outside.includes(level)
     }));
     if (set && !levels.includes(set)) {
         // 有声明档位却没包含已设值 → 标红；没声明档位（自定义渠道常见）只显示已设值
-        options.push({ name: fmtLevel(set), set: true, outside: false, invalid: levels.length > 0 });
+        options.push({ name: String(set), set: true, outside: false, invalid: levels.length > 0 });
     }
     return options;
 }
@@ -173,15 +169,19 @@ function levelsTitle(model) {
     const options = levelOptions(model).filter(item => !item.invalid);
     const set = setLevelOf(model);
     const setText = set
-        ? `${fmtLevel(set)}${model.fixedLevel === set && !model.boundReasoning ? '（上游固定）' : ''}`
+        ? `${String(set)}${model.fixedLevel === set && !model.boundReasoning ? '（上游固定）' : ''}`
         : '';
     if (options.length === 0) {
         return setText ? `网关未声明可选档位；当前已设：${setText}` : '上游未声明可用档位';
     }
+    const top = topLevelOf(model.provider, model.reasoningLevels, catalog.value.reasoningLevels);
     const outside = options.filter(item => item.outside).map(item => item.name);
-    const head = `可选档位（按网关全局表从低到高）：${options.map(item => item.name).join(' / ')}`;
-    const tail = outside.length > 0 ? `；表外档位（网关全局表未收录）：${outside.join(' / ')}` : '';
-    return `${head}${tail}${setText ? `；当前已设：${setText}` : ''}`;
+    const head = `可选档位（低 → 高）：${options.map(item => item.name).join(' / ')}`;
+    const topText = top
+        ? `；最高档：${top}${CHANNEL_TOP_LEVELS[model.provider] === top ? '（渠道指定）' : ''}`
+        : '';
+    const tail = outside.length > 0 ? `；名次表外档位：${outside.join(' / ')}` : '';
+    return `${head}${topText}${tail}${setText ? `；当前已设：${setText}` : ''}`;
 }
 
 const filteredProviders = computed(() => {
@@ -280,6 +280,11 @@ function channelMetaOf(provider) {
     return lookupChannelMeta(provider.id);
 }
 
+/** 渠道显示名：目录里有就用目录标签，没有回落渠道 id（档位规则弹窗用）。 */
+function channelLabelOf(id) {
+    return catalog.value.providers.find(provider => provider.id === id)?.label ?? id;
+}
+
 /** 渠道徽标悬停明细：定性描述 + 问题清单 + 数据口径说明 */
 function channelBadgeTitle(provider) {
     const meta = channelMetaOf(provider);
@@ -324,6 +329,7 @@ function channelBadgeTitle(provider) {
                     <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
                     <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型清单，再重读页面" @click="syncNow">同步</button>
+                    <button class="btn small" title="查看渠道指定的最高思考档，其余渠道按网关全局表取最高" @click="rulesOpen = true">档位规则</button>
                 </div>
             </div>
 
@@ -431,7 +437,7 @@ function channelBadgeTitle(provider) {
                                             v-for="item in levelOptions(model)"
                                             :key="item.name"
                                             class="level-opt"
-                                            :class="{ 'on': item.set, outside: item.outside, invalid: item.invalid }"
+                                            :class="{ 'on': item.set, top: item.top, outside: item.outside, invalid: item.invalid }"
                                         >{{ item.name }}</span>
                                     </div>
                                     <span v-else class="muted-text">—</span>
@@ -456,5 +462,42 @@ function channelBadgeTitle(provider) {
                 <span class="footer-note">渠道情报公开资料核实 {{ VERIFIED_AT }}（非实测）</span>
             </div>
         </section>
+
+        <!-- 档位规则：渠道指定最高档优先，其余渠道按网关全局表名次取最高 -->
+        <div v-if="rulesOpen" class="acct-modal-mask" @click.self="rulesOpen = false">
+            <div class="acct-modal level-rules-modal" role="dialog" aria-label="思考档位规则">
+                <div class="acct-modal-head">
+                    <div>
+                        <div class="acct-modal-title">思考档位规则</div>
+                        <div class="acct-modal-sub">
+                            「模型映射等级」任务取每模型最高档：渠道指定档优先；模型没声明该档时回落网关全局表名次
+                        </div>
+                    </div>
+                    <button class="btn small" @click="rulesOpen = false">关闭</button>
+                </div>
+                <div class="level-rules-body">
+                    <table class="level-rules-table">
+                        <thead>
+                            <tr>
+                                <th>渠道</th>
+                                <th>指定最高档</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="[channel, level] in channelTopRows" :key="channel">
+                                <td>
+                                    <span class="account-name">{{ channelLabelOf(channel) }}</span>
+                                    <span class="account-sub">{{ channel }}</span>
+                                </td>
+                                <td><span class="level-opt top">{{ level }}</span></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <div class="level-rules-note">
+                        其余渠道一律按网关全局表取最高档：{{ levelRank.join(' / ') || '（还没同步到网关全局表）' }}
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </template>

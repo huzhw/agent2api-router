@@ -197,6 +197,36 @@ test('推理等级：启用中的映射设成该模型登记的最高档，没�
     ], 'glm-5.4 从 high 升到 max；kimi 的 max 是自定义值，回到它登记的最高档 high；deepseek-flash 按全局表取 max（不是数组最后的 off）；disabled 映射跳过；没登记等级的 deepseek-v4.1-flash 跳过');
 });
 
+test('推理等级：渠道指定最高档优先（trae → extra_high），模型没声明就回落全局表', () => {
+    const LEVELS = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const models = [
+        // trae：声明的是表外补档，extra_high 排在 max 之后
+        { provider: 'trae', id: 'glm-5.3-flash-max', reasoningLevels: ['light', 'high', 'extra_high'] },
+        // 只有 light / high：不能把低档 light 当最高
+        { provider: 'trae', id: 'doubao-seed-2.1-pro', reasoningLevels: ['light', 'high'] }
+    ];
+    const mappings = [
+        { provider: 'trae', alias: 'glm', target: 'glm-5.3-flash-max', enabled: true, reasoning: 'high' },
+        { provider: 'trae', alias: 'doubao', target: 'doubao-seed-2.1-pro', enabled: true, reasoning: 'light' }
+    ];
+    assert.deepEqual(pickReasoningUpdates({ models, mappings, levels: LEVELS }), [
+        { provider: 'trae', alias: 'glm', target: 'glm-5.3-flash-max', reasoning: 'extra_high' },
+        { provider: 'trae', alias: 'doubao', target: 'doubao-seed-2.1-pro', reasoning: 'high' }
+    ]);
+});
+
+test('自定义渠道等级：渠道指定档同样生效', () => {
+    const providers = [
+        customProviderOf('trae', [
+            customModelOf('m-trea', { reasoningLevels: ['light', 'high', 'extra_high'] })
+        ])
+    ];
+    const updates = customModelReasoningUpdates({ providers, levels: GLOBAL_LEVELS });
+    assert.deepEqual(updates, [
+        { provider: 'trae', id: 'm-trea', reasoning: 'extra_high' }
+    ]);
+});
+
 test('失效归类：删掉指向已消失模型的精确条，通配条所有渠道都没有才删', () => {
     const providers = [
         providerOf('a', [{ id: 'glm-5.4' }]),
