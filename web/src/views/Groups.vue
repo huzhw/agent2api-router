@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
@@ -221,6 +222,21 @@ const shownGroups = computed(() => (
 ));
 
 /**
+ * 左侧渠道导航：只在「账号通道」页签有内容，「失效账号引用」页签是单张表、
+ * 没有渠道卡可跳，左栏跟着空掉。
+ */
+const railItems = computed(() => {
+    if (tab.value !== 'groups') {
+        return [];
+    }
+    return groupsByProvider.value.map(provider => ({
+        id: provider.id,
+        label: provider.label,
+        count: provider.groups.length
+    }));
+});
+
+/**
  * 失效引用按账号归并：一个号一条，带上涉及模型、所在池与引用次数。
  */
 const staleAccounts = computed(() => {
@@ -327,7 +343,8 @@ async function doClean() {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page page-with-rail">
+        <ChannelRail :items="railItems" />
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -431,6 +448,7 @@ async function doClean() {
                             v-for="provider in groupsByProvider"
                             :key="provider.id"
                             class="channel-section channel-tinted"
+                            :data-channel-id="provider.id"
                             :style="providerTint(provider.id)"
                         >
                             <div class="channel-section-head">

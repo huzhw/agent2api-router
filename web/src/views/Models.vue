@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { fetchModels, forceRefresh, fetchConfig } from '../api.js';
@@ -222,6 +223,18 @@ const shownTotal = computed(() => (
     filteredProviders.value.reduce((sum, provider) => sum + provider.displayModels.length, 0)
 ));
 
+/**
+ * 左侧渠道导航：条目跟着筛选后的渠道走（搜索/状态一变就跟着变），
+ * 每条带该渠道当前显示的模型数，点了跳到对应渠道卡。
+ */
+const railItems = computed(() => (
+    filteredProviders.value.map(provider => ({
+        id: provider.id,
+        label: provider.label,
+        count: provider.displayModels.length
+    }))
+));
+
 /** 目录级计价口径（默认币种 + 汇率），成本列展示与悬停明细共用 */
 const catalogPricing = computed(() => catalog.value.pricing);
 
@@ -301,7 +314,8 @@ function channelBadgeTitle(provider) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page page-with-rail">
+        <ChannelRail :items="railItems" />
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -340,6 +354,7 @@ function channelBadgeTitle(provider) {
                     v-for="provider in filteredProviders"
                     :key="provider.id"
                     class="channel-section channel-tinted"
+                    :data-channel-id="provider.id"
                     :style="providerTint(provider.id)"
                 >
                     <div class="channel-section-head">

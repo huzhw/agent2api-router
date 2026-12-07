@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import ChannelRail from '../components/ChannelRail.vue';
 import { fetchConfig, fetchVision, saveConfig } from '../api.js';
 import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
 import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
@@ -230,6 +231,17 @@ const groups = computed(() => {
 /** 渠道卡折叠状态：默认全展开。 */
 const collapsed = ref({});
 
+/**
+ * 左侧渠道导航：跟着筛选后的分组走，每条带该渠道的条目数。
+ */
+const railItems = computed(() => (
+    groups.value.map(group => ({
+        id: group.id,
+        label: group.label,
+        count: group.rows.length
+    }))
+));
+
 /** 折叠 / 展开一张渠道卡。 */
 function toggleProvider(provider) {
     collapsed.value = { ...collapsed.value, [provider]: !collapsed.value[provider] };
@@ -328,7 +340,8 @@ async function reloadConfig() {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page page-with-rail">
+        <ChannelRail :items="railItems" />
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <span class="muted-text acct-toolbar-note">
@@ -376,6 +389,7 @@ async function reloadConfig() {
                     v-for="group in groups"
                     :key="group.id"
                     class="channel-section channel-tinted"
+                    :data-channel-id="group.id"
                     :style="providerTint(group.id)"
                 >
                     <div class="channel-section-head">
@@ -395,18 +409,20 @@ async function reloadConfig() {
                     </div>
 
                     <table v-if="!collapsed[group.id]" class="plan-table locks-table">
+                        <!-- 固定列合计 1166px：挂左栏后卡片内容宽 1318，给模型列（auto）留 152px，
+                             放得下「模型名 + id」两行；再窄就只剩一个字母了。 -->
                         <colgroup>
                             <col />
-                            <col style="width: 92px" />
-                            <col style="width: 170px" />
-                            <col style="width: 118px" />
-                            <col style="width: 92px" />
-                            <col style="width: 170px" />
+                            <col style="width: 86px" />
+                            <col style="width: 150px" />
+                            <col style="width: 108px" />
+                            <col style="width: 86px" />
+                            <col style="width: 150px" />
+                            <col style="width: 124px" />
+                            <col style="width: 86px" />
                             <col style="width: 140px" />
-                            <col style="width: 92px" />
-                            <col style="width: 160px" />
-                            <col style="width: 118px" />
-                            <col style="width: 170px" />
+                            <col style="width: 108px" />
+                            <col style="width: 128px" />
                         </colgroup>
                         <thead>
                             <tr>

@@ -1433,50 +1433,55 @@ tr:last-child td {
     color: #16a34a;
 }
 
-/* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ── */
+/* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ──
+   列宽合计须 ≤ 卡片内容宽度，否则卡内会出横向滚动条。当前合计：
+   394(模型) + 172(来源) + 88(精度档) + 58(类型) + 66(状态) + 96(上下文)
+   + 104(最大输出) + 150(成本) + 236(思考等级) = 1364 固定 + 136(支持能力) = 1500。
+   窗口 1963 挂左栏时卡片内容宽 1500，正好放下。改列宽必须同步核算这条合计。 */
 .models-table {
     width: 100%;
-    min-width: 1552px;
+    min-width: 1500px;
     table-layout: fixed;
     border-collapse: collapse;
 }
 
+/* 模型列：名字 + id 两行，超长各自省略（title 看全名） */
 .models-table col.c-model {
-    width: 440px;
+    width: 394px;
 }
 
 /* 来源列：官转 / 官渠 / 无法确认（routeMeta.js 逐模型判定） */
 .models-table col.c-verdict {
-    width: 180px;
+    width: 172px;
 }
 
 /* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
 .models-table col.c-weight {
-    width: 92px;
+    width: 88px;
 }
 
 .models-table col.c-kind {
-    width: 60px;
+    width: 58px;
 }
 
 .models-table col.c-status {
-    width: 70px;
+    width: 66px;
 }
 
 .models-table col.c-context {
-    width: 100px;
+    width: 96px;
 }
 
 .models-table col.c-output {
-    width: 110px;
+    width: 104px;
 }
 
 .models-table col.c-cost {
-    width: 160px;
+    width: 150px;
 }
 
 .models-table col.c-level {
-    width: 260px;
+    width: 236px;
 }
 
 /* 最后一列吃掉剩余宽度：前面的数据列定宽，避免模型列把差距撑在中间 */
@@ -5035,10 +5040,12 @@ button.score-open:hover {
 }
 
 /* ── 模型规格：默认规格 + 自定义规格 ─────────────────── */
-/* 固定列合计 1310px，模型列（auto）吃剩余宽度：壳内视口能完整看到「账号 / 移出」，
-   又不会窄到把内容挤进隔壁列（全局 td nowrap，窄列必须配截断，见下方 td 规则） */
+/* 固定列合计 1234px + 模型列（auto）吃剩余宽度；min-width 按挂左栏后的卡片内容宽度定：
+   「模型配置中心」下二级导航 168 + 渠道栏 152 已占掉 320px，窗口 1963 时卡片内容宽 1318，
+   所以 min-width 取 1318，模型列拿 84px（名字走省略号，title 看全名）。
+   窄列必须配截断（全局 td nowrap，见下方 td 规则），否则内容会叠进隔壁列。 */
 .mapping-table {
-    min-width: 1414px;
+    min-width: 1318px;
 }
 
 .mapping-table col.c-model {
@@ -5047,46 +5054,46 @@ button.score-open:hover {
 
 /* 来源列：类型 + 厂牌两行显示（与权重来源页同口径），窄了会截断「官渠·自部署」 */
 .mapping-table col.c-verdict {
-    width: 170px;
+    width: 150px;
 }
 
 /* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
 .mapping-table col.c-weight {
-    width: 84px;
+    width: 80px;
 }
 
 .mapping-table col.c-default {
-    width: 200px;
+    width: 170px;
 }
 
 .mapping-table col.c-custom {
-    width: 240px;
+    width: 200px;
 }
 
 .mapping-table col.c-ctx {
-    width: 88px;
+    width: 84px;
 }
 
 .mapping-table col.c-out {
-    width: 100px;
+    width: 96px;
 }
 
-/* 能力徽标 4 个约 132px + 间隙，150 与模型目录页同口径 */
+/* 能力徽标 4 个约 132px + 间隙 */
 .mapping-table col.c-caps {
-    width: 150px;
+    width: 140px;
 }
 
-/* 成本列：与模型目录页同一套两行样式（单价 / 计价来源），¥xx.x / ¥x.x 约 110px + 余量 */
+/* 成本列：与模型目录页同一套两行样式（单价 / 计价来源），¥xx.x / ¥x.x 约 110px */
 .mapping-table col.c-cost {
-    width: 130px;
+    width: 114px;
 }
 
 .mapping-table col.c-acc {
-    width: 60px;
+    width: 56px;
 }
 
 .mapping-table col.c-op {
-    width: 80px;
+    width: 64px;
 }
 
 /* mapping 表单元格：窄列下省略号截断（全局 td 是 nowrap，不截会把内容叠进隔壁列），
@@ -6008,6 +6015,16 @@ button.score-open:hover {
     white-space: nowrap;
 }
 
+/* 能力补录页的三列「自动」读数（视觉 / 上下文 / 工具）：说明行可能很长
+   （如「渠道参数 / 上下文不兼容（换渠道重试）」），超宽就省略，完整原因在悬停 title 里。
+   芯片与剩余时长那行不受影响。 */
+.locks-table td > .muted-text {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .locks-inferred {
     color: #94a3b8;
     font-size: 10.5px;
@@ -6105,4 +6122,195 @@ button.score-open:hover {
     color: #4338ca;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 10px;
+}
+
+/* ── 渠道导航栏（左侧） ─────────────────────────────────
+   按渠道分组的长页面（模型清单 / 账号 / 档位 / 能力补录 / 池成员）用它做目录。
+   左栏在流内占宽 + 吸顶跟随滚动；窄屏自动收成 46px 图标条把宽度还给表格。
+   注：左栏不可避免要占掉 152px，宽表能否不出横向滚动条取决于表格列宽合计
+   （见各表格的 min-width 注释），这里不做悬浮覆盖 —— 悬浮会让卡片右缘顶出页面。 */
+.page-with-rail {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+/* 内容卡片吃掉剩余宽度；min-width:0 是关键，否则宽表会把卡片撑破 */
+.page-with-rail > .acct-panel {
+    flex: 1;
+    min-width: 0;
+}
+
+.chan-rail {
+    position: sticky;
+    top: 14px;
+    flex: 0 0 152px;
+    width: 152px;
+    max-height: calc(100vh - 28px);
+    display: flex;
+    flex-direction: column;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+/* 挂左栏的页面：渠道卡内容比卡片宽时（模型清单 10 列这类宽表），
+   让它自己在卡内横向滚，不裁掉右侧列。纵向仍藏住，保住圆角与染色底。 */
+.page-with-rail .channel-section {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+/* 折叠态：只留 logo 竖排一条 */
+.chan-rail.collapsed {
+    flex: 0 0 46px;
+    width: 46px;
+}
+
+.chan-rail.collapsed .chan-rail-title,
+.chan-rail.collapsed .chan-rail-label,
+.chan-rail.collapsed .chan-rail-count {
+    display: none;
+}
+
+.chan-rail.collapsed .chan-rail-head {
+    justify-content: center;
+    padding: 8px 4px;
+}
+
+.chan-rail.collapsed .chan-rail-item {
+    justify-content: center;
+    padding: 6px 4px;
+}
+
+.chan-rail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 6px 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: #fbfcff;
+}
+
+.chan-rail-title {
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.5px;
+}
+
+.chan-rail-toggle {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 6px;
+}
+
+.chan-rail-toggle:hover {
+    background: var(--brand-soft);
+    color: var(--brand);
+}
+
+/* 渠道多时左栏自己内部滚，不撑破页面 */
+.chan-rail-list {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding: 6px;
+    /* flex 子项默认 min-height:auto 会撑破 max-height，必须显式归零 */
+    min-height: 0;
+}
+
+/* 渠道族段题：账号页按族分组时用 */
+.chan-rail-group {
+    padding: 8px 6px 3px;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: #94a3b8;
+}
+
+.chan-rail-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 7px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #475569;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.chan-rail-item:hover {
+    background: rgba(99, 102, 241, 0.08);
+}
+
+.chan-rail-item.active {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
+}
+
+.chan-rail-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chan-rail-count {
+    flex: 0 0 auto;
+    font-size: 10px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.chan-rail-item.active .chan-rail-count {
+    color: var(--brand);
+}
+
+/* 窄屏：左栏收成 46px 图标条，卡片左内边距同步收窄，把宽度全留给宽表。
+   断点取 1560 —— 挂左栏的宽表（模型清单 10 列，min-width 1552）加上左栏内边距后，
+   窗口窄于此值就摆不下整套，优先保表格完整。 */
+@media (max-width: 1560px) {
+    .chan-rail {
+        flex: 0 0 46px;
+        width: 46px;
+    }
+
+    .chan-rail .chan-rail-title,
+    .chan-rail .chan-rail-label,
+    .chan-rail .chan-rail-count {
+        display: none;
+    }
+
+    .chan-rail .chan-rail-head {
+        justify-content: center;
+        padding: 8px 4px;
+    }
+
+    .chan-rail .chan-rail-item {
+        justify-content: center;
+        padding: 6px 4px;
+    }
+
+    /* 窄屏已经是图标条，再点折叠没意义 —— 收起按钮一并藏掉 */
+    .chan-rail .chan-rail-toggle {
+        display: none;
+    }
+}
+
+/* 跳转目标：给吸顶表头留出位置，避免卡片头被压住 */
+[data-channel-id] {
+    scroll-margin-top: 16px;
 }

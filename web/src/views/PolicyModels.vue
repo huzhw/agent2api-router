@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
@@ -287,6 +288,17 @@ const groups = computed(() => {
 
 const shownRows = computed(() => groups.value.reduce((sum, group) => sum + group.rows.length, 0));
 const customRows = computed(() => rows.value.filter(isCustom).length);
+
+/**
+ * 左侧渠道导航：跟着筛选后的分组走，每条带该渠道的模型数。
+ */
+const railItems = computed(() => (
+    groups.value.map(group => ({
+        id: group.id,
+        label: group.label,
+        count: group.rows.length
+    }))
+));
 
 const stats = computed(() => ([
     { label: '模型数量', value: rows.value.length, hint: '按「渠道 × 模型」去重' },
@@ -588,7 +600,8 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page page-with-rail">
+        <ChannelRail :items="railItems" />
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -639,6 +652,7 @@ onMounted(() => {
                     v-for="group in groups"
                     :key="group.id"
                     class="channel-section channel-tinted"
+                    :data-channel-id="group.id"
                     :style="providerTint(group.id)"
                 >
                     <div class="channel-section-head">

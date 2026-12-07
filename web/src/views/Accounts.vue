@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh } from '../api.js';
@@ -260,6 +261,26 @@ const familyGroups = computed(() => {
 const allCollapsed = computed(() => (
     filteredGroups.value.length > 0 && filteredGroups.value.every(group => collapsed.value.has(group.id))
 ));
+
+/**
+ * 左侧渠道导航：按「族 → 渠道」摊平，跟页面上族分块的顺序一致。
+ * 族段题只在多成员族上出现（单成员族页面本来就不显示族带，左栏也不显示）。
+ */
+const railItems = computed(() => {
+    const list = [];
+    for (const block of familyGroups.value) {
+        const familyLabel = block.members.length > 1 ? block.label : '';
+        for (const group of block.groups) {
+            list.push({
+                id: group.id,
+                label: group.label,
+                count: group.counts.total,
+                group: familyLabel
+            });
+        }
+    }
+    return list;
+});
 
 /**
  * 折叠 / 展开单个分组（点击分组带）。
@@ -543,7 +564,8 @@ function detailRows(account) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page page-with-rail">
+        <ChannelRail :items="railItems" />
         <section class="acct-panel">
             <div class="acct-toolbar">
                 <div class="acct-field">
@@ -622,6 +644,7 @@ function detailRows(account) {
                     v-for="group in block.groups"
                     :key="group.id"
                     class="acct-group-card"
+                    :data-channel-id="group.id"
                     :style="providerTint(group.id)"
                 >
                     <div class="grp-band" @click="toggleGroup(group.id)">
