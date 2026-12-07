@@ -30,7 +30,9 @@ import {
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES,
     CODEARTS_INVALID_INPUT_CODE,
-    CODEARTS_CONTENT_REFUSE_MARKER
+    CODEARTS_CONTENT_REFUSE_MARKER,
+    CODEARTS_CONTENT_BLOCKED_CODE,
+    QWENWORK_REFUSED_CODE
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
@@ -265,13 +267,26 @@ function buildPenaltyRules(routing) {
         {
             key: 'codeartsContentRefuse',
             label: 'CodeArts 内容审核拒答（81011）',
-            trigger: `codearts 返回 403 且正文含「${CODEARTS_CONTENT_REFUSE_MARKER}」`
+            trigger: `codearts 返回 400 / 403，错误码 content_filter / ${CODEARTS_CONTENT_BLOCKED_CODE}`
+                + `，或正文含「${CODEARTS_CONTENT_REFUSE_MARKER}」/「内容策略终止」`
                 + '（上游内容审核拒答，文案「抱歉，我无法提供关于您提问内容的建议」）',
             scope: '渠道 × 模型（条目）',
             action: '不锁号（内容触发与号无关，同渠道换号只会再废一个号）、不退避渠道：只把该条目排除一小段，本单换渠道重试',
             current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · codearts-content-refused'
+        },
+        {
+            key: 'qwenworkUpstreamRefused',
+            label: 'qwenwork 上游拒绝访问（403）',
+            trigger: `qwenwork 返回 403，错误码 ${QWENWORK_REFUSED_CODE}`
+                + '或文案含「上游拒绝了本次访问」（网关把上游策略性拒绝包成通用 403）',
+            scope: '账号 + 渠道 × 模型（条目）',
+            action: '该号短冷却、该条目短排除，不退避整条渠道、不加失败换号锁；本单换渠道重试',
+            current: `号冷却 ${asDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock)}、`
+                + `条目排除 ${asDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}（固定策略值）`,
+            params: [],
+            source: 'providerFailureRules.js · qwenwork-upstream-refused'
         },
         {
             key: 'traeTransport',

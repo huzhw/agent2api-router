@@ -55,6 +55,22 @@ export const CODEARTS_INVALID_INPUT_CODE = 'codearts_invalid_input';
 export const CODEARTS_CONTENT_REFUSE_MARKER = 'InferHub.ModelArts.81011';
 
 /**
+ * CodeArts 内容策略终止码：插件把内容拒答统一改写成 `content_filter`（HTTP 400），
+ * 网关在响应已开流后只能把它包成 `plugin_response_started` + 正文带 `codearts_content_blocked`
+ * （实测文案「上游返回 403（codearts_content_blocked）：CodeArts 内容策略终止了本次回答」）。
+ * 两种形态都不带 81011 标识，只认老标识会把内容拒答误判成凭证失效（白锁号一小时 + 本单不重试）。
+ */
+export const CODEARTS_CONTENT_BLOCKED_CODE = 'codearts_content_blocked';
+
+/**
+ * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
+ * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
+ * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
+ * 按通用 403 兜底会锁号一小时还不重试，本单直接失败回客户端。
+ */
+export const QWENWORK_REFUSED_CODE = 'runtime_upstream_error';
+
+/**
  * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
  */
 function asHours(seconds) {
@@ -150,8 +166,9 @@ export const PROVIDER_FAILURE_RULES = [
         provider: 'codearts',
         label: 'CodeArts 内容审核拒答（81011）',
         match: {
-            statuses: [403],
-            messageIncludes: [CODEARTS_CONTENT_REFUSE_MARKER]
+            statuses: [400, 403],
+            codes: ['content_filter', CODEARTS_CONTENT_BLOCKED_CODE],
+            messageIncludes: [CODEARTS_CONTENT_REFUSE_MARKER, CODEARTS_CONTENT_BLOCKED_CODE, '内容策略终止']
         },
         decision: {
             kind: 'contentRefused',
@@ -179,6 +196,28 @@ export const PROVIDER_FAILURE_RULES = [
             retryable: true,
             modelExcludeSec: FIXED_FAILURE_SEC.traeModelExclude,
             reason: `Trae 传输失败（模型条目排除 ${asHours(FIXED_FAILURE_SEC.traeModelExclude)}）`
+        }
+    },
+    {
+        id: 'qwenwork-upstream-refused',
+        provider: 'qwenwork',
+        label: 'qwenwork 上游拒绝访问（403）',
+        match: {
+            statuses: [403],
+            codes: [QWENWORK_REFUSED_CODE],
+            messageIncludes: ['上游拒绝了本次访问']
+        },
+        decision: {
+            kind: 'upstreamRefused',
+            retryable: true,
+            // 上游策略性拒绝：同渠道换号未必能过（多个号都撞过），但换个渠道大概率能接。
+            // 不退避整条渠道、不罚渠道换号锁；该号短冷却 + 该条目短排除，本单换渠道重试。
+            accountCooldownSec: FIXED_FAILURE_SEC.qwenworkRefusedAccountLock,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.qwenworkRefusedModelExclude,
+            punishChannel: false,
+            reason: `qwenwork 上游拒绝访问（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock)}`
+                + `、该条目排除 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}，本单换渠道重试）`
         }
     },
     // 入口并发已满：渠道上游是别的号池入口（面板 /wbhub/v1），入口的并发总闸满了。

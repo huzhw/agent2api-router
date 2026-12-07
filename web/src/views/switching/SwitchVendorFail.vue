@@ -186,11 +186,18 @@ function goFailure() {
                             <td>插件转发前自查请求体超过上游 10 MiB 硬上限（只属于 CodeArts 一家，accio 64 MiB、deepseek-web 32 MiB 都更宽）；本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
                         </tr>
                         <tr class="row-chan">
-                            <td>CodeArts 内容审核拒答（403，正文含「InferHub.ModelArts.81011」/ 文案「抱歉，我无法提供关于您提问内容的建议」）</td>
+                            <td>CodeArts 内容审核拒答（400 / 403，content_filter / codearts_content_blocked / 正文含「InferHub.ModelArts.81011」/「内容策略终止」）</td>
                             <td class="vendor-cover">{{ coverageOf('codearts') }}</td>
                             <td>该「渠道 × 模型」条目</td>
                             <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }}（固定值）</td>
                             <td>上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，{{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }} 后该条目自动恢复，不误伤后续正常内容</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>qwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）</td>
+                            <td class="vendor-cover">{{ coverageOf('qwenwork') }}</td>
+                            <td>该号 + 该「渠道 × 模型」条目</td>
+                            <td class="num">号冷却 {{ fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock * 1000) }} / 条目排除 {{ fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude * 1000) }}（固定值）</td>
+                            <td>网关把上游策略性拒绝包成通用 403，实测同一天多个不同账号都撞它、同渠道另一个号照常——不是凭证失效；只歇该号与该条目、不退避整条渠道、不加失败换号锁，本单换渠道重试，客户端拿到正常回答</td>
                         </tr>
                         <tr v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider" class="row-chan">
                             <td>{{ target.label }} 入口并发已满（503，业务码或文案含「{{ PANEL_INFLIGHT_CODE }}」）</td>

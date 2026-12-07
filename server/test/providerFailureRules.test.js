@@ -27,7 +27,7 @@ function bodyOf(payload) {
 test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末位是外部并发闸的目标渠道（WorkBuddy Hub），随 shared/externalInflight.js 增减
-    assert.deepEqual(providers, ['codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'tabbit', 'trae']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'qwenwork', 'tabbit', 'trae']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -276,6 +276,82 @@ test('codearts 内容审核拒答：插件没给 code 时靠文案识别；别�
     });
     assert.equal(plain.kind, 'auth');
     assert.equal(plain.retryable, false);
+});
+
+test('codearts 内容策略终止：插件 400 content_filter 与网关 403 codearts_content_blocked 都判内容拒答', () => {
+    // 插件把内容拒答改写成 400 + content_filter（2026-12-07 插件 0.3.33 起不再带 81011）
+    const byPlugin = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'content_filter', type: 'content_filter', message: "CodeArts refused the request's content" }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(byPlugin.kind, 'contentRefused');
+    assert.equal(byPlugin.retryable, true);
+    assert.equal(byPlugin.accountCooldownSec, null, '不锁号');
+    assert.equal(byPlugin.modelExcludeSec, 60);
+
+    // 网关在响应已开流后包成 403 + plugin_response_started，正文带 codearts_content_blocked
+    const byGateway = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({
+            code: 'plugin_response_started',
+            message: '上游返回 403（codearts_content_blocked）：CodeArts 内容策略终止了本次回答',
+            type: 'invalid_request_error'
+        }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(byGateway.kind, 'contentRefused', '内容策略终止，不是凭证失效');
+    assert.equal(byGateway.retryable, true);
+    assert.equal(byGateway.accountCooldownSec, null, '不锁号');
+    assert.equal(byGateway.channelBackoffSec, null, '不退避渠道');
+    assert.equal(byGateway.modelExcludeSec, 60);
+
+    // 同渠道其它 403（无任何内容策略标识）仍按未识别 403 处理
+    const plain = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ code: 'codearts_upstream', message: 'bad param' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(plain.kind, 'auth');
+});
+
+test('qwenwork 上游拒绝访问 403：该号冷却 30 分钟 + 条目排除 60 秒，本单换渠道重试', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({
+            code: 'runtime_upstream_error',
+            message: '上游拒绝了本次访问，请检查权限、策略或服务地区',
+            type: 'invalid_request_error'
+        }),
+        routing,
+        provider: 'qwenwork'
+    });
+    assert.equal(decision.kind, 'upstreamRefused', '上游策略性拒绝，不是凭证失效');
+    assert.equal(decision.retryable, true, '换渠道大概率能接，必须重试');
+    assert.equal(decision.passthrough, false, '不把上游拒绝原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 1800);
+    assert.equal(decision.modelExcludeSec, 60);
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁');
+    assert.match(decision.reason, /qwenwork/);
+});
+
+test('qwenwork 规则只管 403：401 与别的渠道同码同文案都不命中', () => {
+    const body = bodyOf({
+        code: 'runtime_upstream_error',
+        message: '上游拒绝了本次访问，请检查权限、策略或服务地区'
+    });
+    // 401 不是这条规则管的：走通用凭证失效
+    const unauthorized = classifyFailure({ status: 401, bodyText: body, routing, provider: 'qwenwork' });
+    assert.equal(unauthorized.kind, 'auth');
+
+    // 别的渠道同码同文案：不命中渠道规则，仍按未识别 403 处理（不重试、原样回客户端）
+    const other = classifyFailure({ status: 403, bodyText: body, routing, provider: 'loomy' });
+    assert.equal(other.kind, 'auth');
+    assert.equal(other.retryable, false);
 });
 
 test('渠道专属规则按族命中：trae-cn / raccoon-plugin 同样吃主渠道的规则', () => {
