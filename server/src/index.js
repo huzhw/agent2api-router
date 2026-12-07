@@ -191,8 +191,8 @@ const gatewayReserve = createGatewayReserve({
     providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
 });
-// AIHOT 模型榜单：每天 12:00（北京时间）抓一次，只读参考，不参与调度评分
-const aihotLeaderboard = createAihotLeaderboard({ logLine });
+// AIHOT 模型榜单：每天 12:00（北京时间）抓一次；编程分是调度基础分的一档，其余维度只做展示
+const aihotLeaderboard = createAihotLeaderboard({ logLine, pool: routingStore.pool });
 // 网关签到自动守卫：Router 全包签到，自动停掉网关主轮与补签轮，并每 5 分钟巡检
 const gatewayCheckinSwitch = createGatewayCheckinSwitch({ config, logLine });
 // 更新日志（迭代版本）：每天 12:00 把 git 新提交叠成一条版本记录；页面可手动收录
@@ -369,8 +369,8 @@ function aihotTaskRow() {
     const status = aihotLeaderboard.status();
     return {
         label: 'AIHOT 榜单',
-        desc: '模型榜单（综合 + 编程 / 科研 / 办公 / 知识评分）',
-        descDetail: '抓 aihot.news 综合榜与 4 个分类榜的 Markdown，按模型名合并后落快照；只读参考，不参与调度',
+        desc: '模型榜单（综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格）',
+        descDetail: '抓 aihot.news 综合榜与 4 个分类榜的 Markdown，按模型名合并后落库（榜单行 + 原始 Markdown）；编程分是调度基础分的一档',
         source: 'aihot.news 榜单 Markdown',
         /** 任务类型：抓网关之外的第三方站点，不碰网关 */
         kind: '外部检测',
@@ -1721,10 +1721,35 @@ app.get('/api/router/checkin-center', async () => readCheckinCenter(false));
 app.post('/api/router/checkin-center/refresh', async () => readCheckinCenter(true));
 
 /**
- * AIHOT 模型榜单快照（只读参考）：每天 12:00 同步，页面显示更新时间。
+ * AIHOT 模型榜单快照（每天 12:00 同步）：给不需要分页的老调用方留着的全量口。
  * 数据与调度无关，不含任何账号 / 凭据信息。
  */
 app.get('/api/router/aihot-leaderboard', async () => aihotLeaderboard.status());
+
+/**
+ * AIHOT 模型榜单分页口（页面展示用）：读数据库 router_aihot_model，
+ * 带关键词与国内/国外筛选；同步状态一并带回，页面顶部照旧显示更新时间。
+ */
+app.get('/api/router/aihot-models', async (request) => {
+    const query = request.query ?? {};
+    const page = await aihotLeaderboard.modelsPage({
+        page: query.page,
+        pageSize: query.pageSize,
+        q: query.q,
+        scope: query.scope
+    });
+    const status = aihotLeaderboard.status();
+    return {
+        ...page,
+        updatedText: status.updatedText,
+        fetchedAt: status.fetchedAt,
+        lastAttemptAt: status.lastAttemptAt,
+        lastError: status.lastError,
+        running: status.running,
+        nextAt: status.nextAt,
+        totalAll: status.total
+    };
+});
 
 /**
  * 手动立即签到：不看时刻与开关，点一次跑一轮（今天已签的号自动跳过）。

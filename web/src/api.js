@@ -277,11 +277,25 @@ export async function fetchRanking() {
 }
 
 /**
- * AIHOT 模型榜单快照（只读参考，每天 12:00 北京时间后端自动同步）。
+ * AIHOT 模型榜单快照（每天 12:00 北京时间后端自动同步）。
  * 含榜单更新时间、抓取时间、排名行与上次同步错误。
  */
 export async function fetchAiLeaderboard() {
     return requestJson('/api/router/aihot-leaderboard');
+}
+
+/**
+ * AIHOT 模型榜单分页（读数据库 router_aihot_model）。
+ * page 从 1 起；q 匹配模型名/厂商；scope 取 all/cn/intl。
+ */
+export async function fetchAiLeaderboardPage({ page = 1, pageSize = 20, q = '', scope = 'all' } = {}) {
+    const query = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+        q: String(q ?? ''),
+        scope: String(scope ?? 'all')
+    });
+    return requestJson(`/api/router/aihot-models?${query.toString()}`);
 }
 
 /**
