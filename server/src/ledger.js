@@ -1,5 +1,6 @@
 import { createGatewayDb, PROD_COND, OK_COND, GEN_MS_SQL, GEN_COMP_SQL, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { resolveProviderAliases } from './channelHistory.js';
 import { logLine as defaultLogLine } from './config.js';
 
 /**
@@ -718,6 +719,31 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 } catch {
                     // 活水渠道没读到：保留历史段
                 }
+            }
+            // 历史渠道归并：同一家上游删了主条目、只剩插件条目后，账本历史仍挂在旧 id 上，
+            // 不归并会让「同一家上游两行、新渠道从 0 起算」，渠道排序与总览累计断成两截。
+            // 只并「当前不存在的 id」到存活 id（存活 = 网关账号表里的 provider），
+            // 存活渠道永不改归属；账号表读不到就不归并，宁可显示两行，也不猜归属。
+            try {
+                const liveProviders = gateway.withDb((db) => db.prepare(
+                    'SELECT DISTINCT provider FROM accounts'
+                ).all().map(row => String(row.provider ?? '')).filter(Boolean));
+                const aliases = resolveProviderAliases(liveProviders, [...provMap.keys()]);
+                for (const [from, to] of aliases) {
+                    const source = provMap.get(from);
+                    if (!source) {
+                        continue;
+                    }
+                    const target = provMap.get(to) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
+                    target.requests += source.requests;
+                    target.tokens += source.tokens;
+                    target.costCny += source.costCny;
+                    target.credit += source.credit;
+                    provMap.set(to, target);
+                    provMap.delete(from);
+                }
+            } catch {
+                // 账号表读不到：保留旧口径（历史 id 单独一行）
             }
             providers = [...provMap.entries()]
                 .filter(([provider]) => provider) // 空渠道（没带 provider 的行）对不上账号表，不返回

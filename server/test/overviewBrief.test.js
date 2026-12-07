@@ -270,3 +270,36 @@ test('报表聚合：账号行缺 provider 时按网关账号表 / id 前缀补�
     // 老式键 → 留空，不乱猜
     assert.equal(byName.get('name').provider, '');
 });
+
+test('报表聚合：历史渠道 id 归并到存活 id（主条目删了只剩插件条目）', () => {
+    const rows = [
+        {
+            date: '2026-12-04', requests: 100, tokens: 1000, cost_usd: 1,
+            provider_stats: JSON.stringify([
+                { provider: 'officeace', requests: 100, tokens: 1000, costUsd: 1 }
+            ]),
+            account_stats: '[]',
+            model_tokens: '[]'
+        },
+        {
+            date: '2026-12-07', requests: 10, tokens: 100, cost_usd: 0.1,
+            provider_stats: JSON.stringify([
+                { provider: 'officeace-plugin', requests: 10, tokens: 100, costUsd: 0.1 }
+            ]),
+            account_stats: '[]',
+            model_tokens: '[]'
+        }
+    ];
+    // 账号表里只剩插件条目 → 旧 id 并进它，Top 提供商不再断成两行
+    const merged = summarizeDailyReport(rows, 7.1, {}, new Map([['a1', 'officeace-plugin']]));
+    assert.equal(merged.providers.length, 1);
+    assert.equal(merged.providers[0].provider, 'officeace-plugin');
+    assert.equal(merged.providers[0].requests, 110);
+    assert.equal(merged.providers[0].tokens, 1100);
+    assert.equal(merged.providers[0].costCny, 7.81);
+    // 账期合计不变（归并只动渠道分桶）
+    assert.equal(merged.totalTokens, 1100);
+    // 账号表读不到（没有存活 id）→ 不归并，宁可两行也不猜归属
+    const unmerged = summarizeDailyReport(rows, 7.1);
+    assert.equal(unmerged.providers.length, 2);
+});

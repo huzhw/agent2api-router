@@ -493,7 +493,7 @@ function totalCallsOf(provider) {
     const requests = Number(hit?.requests) || 0;
     return {
         text: `累计 ${fmtInt(requests)} 次`,
-        title: `累计调用 ${fmtInt(requests)} 次（消耗账本：已折叠的日/月账 + 今天活水，永久累计）`
+        title: `累计调用 ${fmtInt(requests)} 次（消耗账本：已折叠的日/月账 + 今天活水，永久累计；同上游历史渠道 id 已归并）`
     };
 }
 
@@ -533,7 +533,7 @@ function totalTokensOf(provider) {
     }
     return {
         text: `${fmtAmount(tokens)} tok`,
-        title: `累计 token ${fmtInt(tokens)}（消耗账本：已折叠的日/月账 + 今天活水）`
+        title: `累计 token ${fmtInt(tokens)}（消耗账本：已折叠的日/月账 + 今天活水；同上游历史渠道 id 已归并）`
     };
 }
 
@@ -987,7 +987,8 @@ function reportTipOf(kind) {
         return `${index + 1}. ${name} · ${fmtInt(item.tokens)} tok · ≈¥${fmtCny(item.costCny)}（${item.share}%）`;
     });
     return `全部有账以来（${data.since} 起 · ${data.days} 天）：token ${fmtInt(data.totalTokens)} · 调用 ${fmtInt(data.totalRequests)} 次 · ≈¥${fmtCny(data.totalCostCny)}\n`
-        + lines.join('\n');
+        + lines.join('\n')
+        + (kind === 'providers' ? '\n同上游历史渠道 id 已归并（主条目删了只剩插件条目时，旧账并到当前渠道）' : '');
 }
 
 const providerTip = computed(() => reportTipOf('providers'));

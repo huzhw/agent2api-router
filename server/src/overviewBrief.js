@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expandHome, logLine } from './config.js';
 import { beijingClock } from './checkinMakeup.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { resolveProviderAliases } from './channelHistory.js';
 
 /**
  * 总览页「今日领取 / 今日消耗」读数（全部只读）。
@@ -456,6 +457,24 @@ export function summarizeDailyReport(rows, rate, aliases = {}, accountProviders 
             bucket.costUsd += Number(item?.costUsd) || 0;
             models.set(key, bucket);
         }
+    }
+
+    // 历史渠道归并：与消耗账本 / 渠道排序同一口径 —— 同一家上游删了主条目、只剩插件条目后，
+    // request_daily 的旧行仍挂在旧 id 上；这里把「当前不存在的 id」并到存活 id
+    //（存活 = 网关账号表里的 provider），存活渠道永不改归属，账号表读不到就不归并。
+    const liveProviders = [...new Set([...accountProviders.values()].map(String).filter(Boolean))];
+    const providerAliases = resolveProviderAliases(liveProviders, [...providers.keys()]);
+    for (const [from, to] of providerAliases) {
+        const source = providers.get(from);
+        if (!source) {
+            continue;
+        }
+        const target = providers.get(to) || { provider: to, requests: 0, tokens: 0, costUsd: 0 };
+        target.requests += source.requests;
+        target.tokens += source.tokens;
+        target.costUsd += source.costUsd;
+        providers.set(to, target);
+        providers.delete(from);
     }
 
     /** 占比按 token 算（与报表页一致），保留一位小数 */

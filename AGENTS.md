@@ -153,6 +153,9 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   保留积分配置 `providers{族键:{min,max}}` 成员渠道自动继承，页面按族分组（`gatewayReserve` 注入 familyKeyOf）；
   渠道排序表 `router_channel_order` 一行一族、成员调用数合计（registry 的 fam 归一），
   总览 / Live / 账号页按族分组展示（status 渠道行带 members）；
+- **历史 id 归并**（2026-12-07）：同一家上游删了主条目、只剩插件条目后，账本与 `request_daily`
+  的旧行在读数时并到当前存活 id（`server/src/channelHistory.js`：只并「已不存在的 id」，
+  存活渠道永不改归属，歧义不猜）—— 渠道排序、总览累计、Top 提供商不断成两行；
 - **核对入口**：管理台「模型配置中心 → 渠道族」只读页（`GET /api/router/families`），
   列出每族成员、账号数与判定依据；纯展示、无写入。
 
@@ -228,6 +231,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
 - `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它）
+- `server/src/channelHistory.js`：历史渠道别名（已删除的历史 id 在读数时并到当前存活 id，排序 / 累计 / Top 提供商共用）
 - `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、签到范围排除判定（`checkinScope.js`，前后端同一份）、换号原因文案
 - `web/src/views/`：管理台页面（菜单四组：概览 / 模型（清单 / 档位 / 评分 / 名次 / 通道核对）/ 诊断 / 系统；配置与参考页收「设置」页二级导航 SETTING_TABS，四组：调度参数 / 调度规则 / 换号规则与失败 / 参考与系统；换号规则拆为五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试五个阶段页，另设渠道专属失败页（LobsterAI / Loomy / Trae / Tabbit）；规格档位归模型配置中心只读组（页面仍可编辑，一般不改），见 `web/src/App.vue` 的 NAV_GROUPS；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
