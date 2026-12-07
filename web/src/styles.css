@@ -1433,60 +1433,73 @@ tr:last-child td {
     color: #16a34a;
 }
 
-/* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ──
-   列宽合计须 ≤ 卡片内容宽度，否则卡内会出横向滚动条。当前合计：
+/* ── 模型目录表格：所有渠道共用一套固定列比例，跨渠道列对齐 ──
+   列宽按百分比分，合计 100%，表格永远贴着卡片宽度 —— 窗口再窄也不出横向滚动条
+   （原 1500px 定宽时窗口一窄就横滚）。比例沿用定宽时的占比：
    394(模型) + 172(来源) + 88(精度档) + 58(类型) + 66(状态) + 96(上下文)
-   + 104(最大输出) + 150(成本) + 236(思考等级) = 1364 固定 + 136(支持能力) = 1500。
-   窗口 1963 挂左栏时卡片内容宽 1500，正好放下。改列宽必须同步核算这条合计。 */
+   + 104(最大输出) + 150(成本) + 236(思考等级) + 136(支持能力) = 1500。
+   模型列让出 2% 给能力列（4 个徽标要排开），改比例必须同步核算合计 = 100%。 */
 .models-table {
     width: 100%;
-    min-width: 1500px;
     table-layout: fixed;
     border-collapse: collapse;
 }
 
 /* 模型列：名字 + id 两行，超长各自省略（title 看全名） */
 .models-table col.c-model {
-    width: 394px;
+    width: 24.3%;
 }
 
 /* 来源列：官转 / 官渠 / 无法确认（routeMeta.js 逐模型判定） */
 .models-table col.c-verdict {
-    width: 172px;
+    width: 11.5%;
 }
 
 /* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
 .models-table col.c-weight {
-    width: 88px;
+    width: 5.9%;
 }
 
 .models-table col.c-kind {
-    width: 58px;
+    width: 3.9%;
 }
 
 .models-table col.c-status {
-    width: 66px;
+    width: 4.4%;
 }
 
 .models-table col.c-context {
-    width: 96px;
+    width: 6.4%;
 }
 
 .models-table col.c-output {
-    width: 104px;
+    width: 6.9%;
 }
 
 .models-table col.c-cost {
-    width: 150px;
+    width: 10%;
 }
 
 .models-table col.c-level {
-    width: 236px;
+    width: 15.7%;
 }
 
-/* 最后一列吃掉剩余宽度：前面的数据列定宽，避免模型列把差距撑在中间 */
+/* 支持能力列：4 个徽标约 150px。必须给百分比而不是 auto ——
+   fixed 布局下 auto 列会被徽标的最小内容宽度顶住，把整表撑出容器（横滚条就是这么来的）。 */
 .models-table col.c-caps {
-    width: auto;
+    width: 11%;
+}
+
+/* 列宽按百分比后，单元格会随窗口变窄：内容超宽一律在本格裁掉（悬停 title 看全）。
+   不裁的话溢出内容会把卡片撑出横向滚动条（能力徽标 4 个胶囊最容易撑）。 */
+.models-table td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.models-table td .cap-cell,
+.models-table td .level-line {
+    overflow: hidden;
 }
 
 /* 模型列：名字 + id 同行，长了各自省略（原生 title 看全名） */
@@ -5040,60 +5053,59 @@ button.score-open:hover {
 }
 
 /* ── 模型规格：默认规格 + 自定义规格 ─────────────────── */
-/* 固定列合计 1234px + 模型列（auto）吃剩余宽度；min-width 按挂左栏后的卡片内容宽度定：
-   「模型配置中心」下二级导航 168 + 渠道栏 152 已占掉 320px，窗口 1963 时卡片内容宽 1318，
-   所以 min-width 取 1318，模型列拿 84px（名字走省略号，title 看全名）。
+/* 全部列按百分比分（沿用原 1318px 定宽时的占比，合计 100%）—— 表宽永远等于卡片宽度，
+   窗口变窄也不会在卡内出横向滚动条。不给 auto：auto 列会被内容最小宽度顶住而撑破表宽。
    窄列必须配截断（全局 td nowrap，见下方 td 规则），否则内容会叠进隔壁列。 */
 .mapping-table {
-    min-width: 1318px;
+    width: 100%;
 }
 
 .mapping-table col.c-model {
-    width: auto;
+    width: 12.4%;
 }
 
 /* 来源列：类型 + 厂牌两行显示（与权重来源页同口径），窄了会截断「官渠·自部署」 */
 .mapping-table col.c-verdict {
-    width: 150px;
+    width: 11.4%;
 }
 
 /* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
 .mapping-table col.c-weight {
-    width: 80px;
+    width: 6.1%;
 }
 
 .mapping-table col.c-default {
-    width: 170px;
+    width: 12.9%;
 }
 
 .mapping-table col.c-custom {
-    width: 200px;
+    width: 14%;
 }
 
 .mapping-table col.c-ctx {
-    width: 84px;
+    width: 6.4%;
 }
 
 .mapping-table col.c-out {
-    width: 96px;
+    width: 7.3%;
 }
 
-/* 能力徽标 4 个约 132px + 间隙 */
+/* 能力徽标 4 个约 150px + 间隙 */
 .mapping-table col.c-caps {
-    width: 140px;
+    width: 11.8%;
 }
 
 /* 成本列：与模型目录页同一套两行样式（单价 / 计价来源），¥xx.x / ¥x.x 约 110px */
 .mapping-table col.c-cost {
-    width: 114px;
+    width: 8.6%;
 }
 
 .mapping-table col.c-acc {
-    width: 56px;
+    width: 4.2%;
 }
 
 .mapping-table col.c-op {
-    width: 64px;
+    width: 4.9%;
 }
 
 /* mapping 表单元格：窄列下省略号截断（全局 td 是 nowrap，不截会把内容叠进隔壁列），
@@ -6127,8 +6139,9 @@ button.score-open:hover {
 /* ── 渠道导航栏（左侧） ─────────────────────────────────
    按渠道分组的长页面（模型清单 / 账号 / 档位 / 能力补录 / 池成员）用它做目录。
    左栏在流内占宽 + 吸顶跟随滚动；窄屏自动收成 46px 图标条把宽度还给表格。
-   注：左栏不可避免要占掉 152px，宽表能否不出横向滚动条取决于表格列宽合计
-   （见各表格的 min-width 注释），这里不做悬浮覆盖 —— 悬浮会让卡片右缘顶出页面。 */
+   注：左栏固定占掉 184px；表格列宽已改百分比（合计 100%），列宽不再反过来
+   决定页面宽度，所以窗口变窄只会让单元格变窄、一律不出横向滚动条。
+   这里不做悬浮覆盖 —— 悬浮会让卡片右缘顶出页面。 */
 .page-with-rail {
     flex-direction: row;
     align-items: flex-start;
@@ -6144,8 +6157,8 @@ button.score-open:hover {
 .chan-rail {
     position: sticky;
     top: 14px;
-    flex: 0 0 152px;
-    width: 152px;
+    flex: 0 0 184px;
+    width: 184px;
     max-height: calc(100vh - 28px);
     display: flex;
     flex-direction: column;
@@ -6272,9 +6285,9 @@ button.score-open:hover {
 }
 
 /* 窄屏：左栏收成 46px 图标条，卡片左内边距同步收窄，把宽度全留给宽表。
-   断点取 1560 —— 挂左栏的宽表（模型清单 10 列，min-width 1552）加上左栏内边距后，
-   窗口窄于此值就摆不下整套，优先保表格完整。 */
-@media (max-width: 1560px) {
+   断点取 1720 —— 左栏加宽到 184px 后，窗口窄于此值时表格列会被压得过窄，
+   优先保表格可读：自动收成图标条，把 138px 还给表格。 */
+@media (max-width: 1720px) {
     .chan-rail {
         flex: 0 0 46px;
         width: 46px;

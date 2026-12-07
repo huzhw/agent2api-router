@@ -409,7 +409,7 @@ async function reloadConfig() {
                     </div>
 
                     <table v-if="!collapsed[group.id]" class="plan-table locks-table">
-                        <!-- 固定列合计 1166px：挂左栏后卡片内容宽 1318，给模型列（auto）留 152px，
+                        <!-- 固定列合计 1166px：挂左栏（184）+ 二级导航后卡片内容宽 1298，给模型列（auto）留 132px，
                              放得下「模型名 + id」两行；再窄就只剩一个字母了。 -->
                         <colgroup>
                             <col />
