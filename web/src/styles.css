@@ -6227,14 +6227,6 @@ button.score-open:hover {
     min-height: 0;
 }
 
-/* 渠道族段题：账号页按族分组时用 */
-.chan-rail-group {
-    padding: 8px 6px 3px;
-    font-size: 10px;
-    letter-spacing: 1px;
-    color: #94a3b8;
-}
-
 .chan-rail-item {
     display: flex;
     align-items: center;

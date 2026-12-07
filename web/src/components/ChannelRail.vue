@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import ProviderLogo from './ProviderLogo.vue';
 import { railCollapsed } from '../composables/useChannelRail.js';
 
@@ -24,7 +24,7 @@ const THRESHOLD = 120;
 /** 当前高亮的渠道 id。 */
 const activeId = ref('');
 
-/** 页面传进来的渠道清单：[{ id, label, count, group }]。 */
+/** 页面传进来的渠道清单：[{ id, label, count }]。 */
 const props = defineProps({
     items: { type: Array, default: () => [] },
     /** 左栏顶部的段题。 */
@@ -33,18 +33,6 @@ const props = defineProps({
 
 /** 滚动处理是否已排帧（rAF 节流）。 */
 let pending = false;
-
-/**
- * 左栏渲染用的清单：族段题只在「与上一条不同族」时才出现，不每条都重复一遍。
- */
-const displayItems = computed(() => {
-    let lastGroup = null;
-    return props.items.map(item => {
-        const showGroup = Boolean(item.group) && item.group !== lastGroup;
-        lastGroup = item.group || lastGroup;
-        return { ...item, showGroup };
-    });
-});
 
 /**
  * 找页面上对应渠道的卡片：靠 data-channel-id 定位。
@@ -147,20 +135,18 @@ watch(() => props.items.length, () => {
             </button>
         </div>
         <div class="chan-rail-list">
-            <template v-for="item in displayItems" :key="item.id">
-                <!-- 渠道族段题：只在换族时出现（账号页按族展示，其余页面不传 group） -->
-                <div v-if="item.showGroup" class="chan-rail-group">{{ item.group }}</div>
-                <button
-                    class="chan-rail-item"
-                    :class="{ active: item.id === activeId }"
-                    :title="item.label + (item.id === item.label ? '' : '（' + item.id + '）')"
-                    @click="jumpTo(item)"
-                >
-                    <ProviderLogo :provider="item.id" :label="item.label" :size="16" :radius="4" />
-                    <span class="chan-rail-label">{{ item.label }}</span>
-                    <span v-if="item.count !== undefined" class="chan-rail-count">{{ item.count }}</span>
-                </button>
-            </template>
+            <button
+                v-for="item in items"
+                :key="item.id"
+                class="chan-rail-item"
+                :class="{ active: item.id === activeId }"
+                :title="item.label + (item.id === item.label ? '' : '（' + item.id + '）')"
+                @click="jumpTo(item)"
+            >
+                <ProviderLogo :provider="item.id" :label="item.label" :size="16" :radius="4" />
+                <span class="chan-rail-label">{{ item.label }}</span>
+                <span v-if="item.count !== undefined" class="chan-rail-count">{{ item.count }}</span>
+            </button>
         </div>
     </aside>
 </template>

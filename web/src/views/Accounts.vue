@@ -263,19 +263,18 @@ const allCollapsed = computed(() => (
 ));
 
 /**
- * 左侧渠道导航：按「族 → 渠道」摊平，跟页面上族分块的顺序一致。
- * 族段题只在多成员族上出现（单成员族页面本来就不显示族带，左栏也不显示）。
+ * 左侧渠道导航：按页面上的族分块顺序摊平成一条平表（族内成员本来就相邻）。
+ * 不展示族段题：多成员族与单渠道混排时，段题会让后面的单渠道看着像族成员，
+ * 左栏只负责「跳到哪家渠道」，族的归属看页面上的族带。
  */
 const railItems = computed(() => {
     const list = [];
     for (const block of familyGroups.value) {
-        const familyLabel = block.members.length > 1 ? block.label : '';
         for (const group of block.groups) {
             list.push({
                 id: group.id,
                 label: group.label,
-                count: group.counts.total,
-                group: familyLabel
+                count: group.counts.total
             });
         }
     }
