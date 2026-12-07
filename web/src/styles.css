@@ -1553,21 +1553,22 @@ tr:last-child td {
     margin-top: 2px;
 }
 
-/* 分数三联：标签在上、值在下，右对齐一横排；悬停各有说明 */
+/* 分数三联：标签与值同一行右对齐一横排，卡头只占一行高；悬停各有说明 */
 .cap-family-scores {
     display: flex;
-    align-items: stretch;
+    align-items: center;
     gap: 18px;
     flex: none;
 }
 
 .cap-score-cell {
     display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    gap: 3px;
-    min-width: 90px;
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
 }
 
 .cap-score-label {
@@ -3964,10 +3965,14 @@ button.version-chip {
     border-bottom: 1px solid var(--line);
 }
 
+/* 成员表整行单行显示：渠道名 + 渠道 id、模型名 + 原始 id、归属行 + 冗余备注都不折行；
+   单元格再裁一刀，超长内容截断而不是压到右边那一列 */
 .cap-members-table td {
     padding: 5px 8px;
     border-bottom: 1px solid var(--line);
     vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
 }
 
 .cap-members-table tbody tr:last-child td {
@@ -3979,7 +3984,7 @@ button.version-chip {
 }
 
 .cap-members-table .cap-col-provider {
-    width: 200px;
+    width: 280px;
 }
 
 .cap-members-table .cap-col-model {
@@ -3994,8 +3999,10 @@ button.version-chip {
     width: 76px;
 }
 
+/* 操作列：三个按钮（改归属 56.5 + 取消归类 68 + 移出池 56.5）+ 两个 6px 间距 + 左右 8px 内边距
+   实测 209px；「移出中…」忙碌态多一个字要 220.5px，留到 230px 才不会被裁 */
 .cap-members-table .cap-col-ops {
-    width: 190px;
+    width: 230px;
 }
 
 .cap-provider-cell {
@@ -4006,8 +4013,25 @@ button.version-chip {
 }
 
 .cap-provider-cell .add-model-name {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 成员表里的模型名：全站默认两行（大名 + 原始 id），这里改成一行并排 */
+.cap-members-table .model-name-cell {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.cap-members-table .cap-redundant-note {
+    display: inline;
+    margin-left: 6px;
 }
 
 .cap-member-ops {
