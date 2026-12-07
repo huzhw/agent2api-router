@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey } from './config.js';
+import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey, hostAllowed, isApiPath } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
@@ -278,6 +278,36 @@ app.addHook('onRequest', async (request, reply) => {
     }
     reply.code(403).send({
         error: { message: '写请求来源与主机不一致（跨站请求被拒）', type: 'csrf_rejected', code: 'csrf_rejected' }
+    });
+    return reply;
+});
+
+/**
+ * 接口 Host 防线（与 CSRF 互补，始终生效）：
+ * CSRF 只判写请求、GET 一律放行；但 DNS rebinding（攻击域名解析到 127.0.0.1）下，
+ * 浏览器会把本机读接口当成同源，`/api/*` 的账号名（就是手机号）、余额、请求流水、
+ * 路由参数都能被读走。所以 /api/* 与 /v1/* 的**所有方法**都要求 Host 在白名单里。
+ * 静态页面照常放行 —— 页面能开，只是数据接口 403，用户一眼能看到提示去补 auth.hosts。
+ * 被拒日志按分钟收敛，避免异常请求把日志刷满。
+ */
+let hostRejectLoggedAt = 0;
+app.addHook('onRequest', async (request, reply) => {
+    if (!isApiPath(request.raw.url ?? '')) {
+        return;
+    }
+    if (hostAllowed(request.headers.host, csrfHosts)) {
+        return;
+    }
+    if (Date.now() - hostRejectLoggedAt > 60000) {
+        hostRejectLoggedAt = Date.now();
+        logLine('startup', `拒掉一个 Host 不在白名单的接口请求（${request.headers.host ?? '无 Host'}）；用域名 / 局域网 IP 访问请加进 auth.hosts`);
+    }
+    reply.code(403).send({
+        error: {
+            message: '请求 Host 不在白名单（防 DNS rebinding）；把访问用的域名 / IP 加进 config.auth.hosts',
+            type: 'host_rejected',
+            code: 'host_rejected'
+        }
     });
     return reply;
 });

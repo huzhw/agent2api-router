@@ -437,6 +437,73 @@ export function logLine(scope, message) {
 let lastGatewayKey = '';
 
 /**
+ * 取请求路径的「解码后」形态（剥掉 query）：Fastify（find-my-way）对静态段做百分号解码后才
+ * 匹配路由，用原始 URL 嗅探的话 /api/rou%74er/config 会漏判。
+ *
+ * @param {string} url 原始请求 URL
+ * @returns {string|null} 解码后的路径；解码失败 / 含控制字符返回 null（调用方按受保护处理，fail-closed）
+ */
+export function decodedPathname(url) {
+    let pathname = String(url ?? '').split('?')[0];
+    try {
+        pathname = decodeURIComponent(pathname);
+        // eslint-disable-next-line no-control-regex
+        if (/[\u0000-\u001f]/.test(pathname)) {
+            return null;
+        }
+    } catch {
+        return null;
+    }
+    return pathname;
+}
+
+/**
+ * 这个请求是不是「接口路径」（/api/* 或 /v1/*）：静态页面不在其内。
+ * 用于 Host 白名单防线 —— 页面照常能打开，只把数据 / 模型接口关掉。
+ * 解码失败按接口处理（fail-closed），让 Host 校验兜住未知形态。
+ *
+ * @param {string} url 原始请求 URL
+ * @returns {boolean} true = 需要过 Host 白名单
+ */
+export function isApiPath(url) {
+    const pathname = decodedPathname(url);
+    if (pathname === null) {
+        return true;
+    }
+    return pathname.startsWith('/api/') || pathname.startsWith('/v1/');
+}
+
+/**
+ * Host 是否在白名单里（大小写不敏感；白名单条目带不带端口都认）。
+ * CSRF 的写请求校验与「读接口 Host 防线」共用这一份判定。
+ *
+ * @param {string} host 请求的 Host 头（host:port）
+ * @param {string[]|null} allowedHosts 白名单；空 / 未传用默认本机三项
+ * @returns {boolean} true = 放行
+ */
+export function hostAllowed(host, allowedHosts = null) {
+    const requestHost = String(host ?? '').toLowerCase();
+    if (!requestHost) {
+        return false;
+    }
+    const whitelist = Array.isArray(allowedHosts) && allowedHosts.length > 0
+        ? allowedHosts
+        : DEFAULTS.auth.hosts;
+    const bareHost = stripPort(requestHost);
+    for (const item of whitelist) {
+        const allowed = String(item ?? '').toLowerCase();
+        if (!allowed) {
+            continue;
+        }
+        // 白名单条目两种写法都认：带端口的与 host:port 全等、不带的与去端口后相等
+        if (requestHost === allowed || bareHost === stripPort(allowed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * 对外鉴权判定（index.js 的 onRequest 钩子用）：true = 放行。
  * 规则：
  * - 未启用（enabled 不是 true，或 token 为空）一律放行；
@@ -453,17 +520,10 @@ export function createAuthChecker(config) {
         if (!enabled) {
             return true;
         }
-        // 前缀判定前先解码 + 剥 query：Fastify（find-my-way）对静态段做百分号解码后才匹配路由，
-        // 用原始 URL 嗅探的话 /api/rou%74er/config 会放行却命中受保护路由（2026-12-07 审查实测绕过）。
+        // 前缀判定前先解码 + 剥 query（见 decodedPathname 注释）。
         // 解码失败 / 含控制字符直接按受保护处理（宁可多拦，不放行未知形态）。
-        let pathname = String(url ?? '').split('?')[0];
-        try {
-            pathname = decodeURIComponent(pathname);
-            // eslint-disable-next-line no-control-regex
-            if (/[\u0000-\u001f]/.test(pathname)) {
-                return false;
-            }
-        } catch {
+        const pathname = decodedPathname(url);
+        if (pathname === null) {
             return false;
         }
         const openApi = pathname.startsWith('/v1/');
@@ -526,22 +586,9 @@ export function csrfAllowed(method, origin, host, allowedHosts = null) {
         // 来源页与请求主机不同：跨站，拒
         return false;
     }
-    // 同源判定过了再过白名单：host:port 一致但主机名不在白名单（DNS rebinding 的形态）也拒
-    const whitelist = Array.isArray(allowedHosts) && allowedHosts.length > 0
-        ? allowedHosts
-        : DEFAULTS.auth.hosts;
-    const bareHost = stripPort(requestHost);
-    for (const item of whitelist) {
-        const allowed = String(item ?? '').toLowerCase();
-        if (!allowed) {
-            continue;
-        }
-        // 白名单条目两种写法都认：带端口的与 host:port 全等、不带的与去端口后相等
-        if (requestHost === allowed || bareHost === stripPort(allowed)) {
-            return true;
-        }
-    }
-    return false;
+    // 同源判定过了再过白名单：host:port 一致但主机名不在白名单（DNS rebinding 的形态）也拒。
+    // 读接口的 Host 校验不在这里（CSRF 只判写请求），由 index.js 的 Host 防线统一调 hostAllowed。
+    return hostAllowed(requestHost, allowedHosts);
 }
 
 /**

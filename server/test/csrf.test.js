@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { csrfAllowed, buildCsrfHosts, DEFAULTS } from '../src/config.js';
+import { csrfAllowed, buildCsrfHosts, DEFAULTS, hostAllowed, isApiPath } from '../src/config.js';
 
 /**
  * 本机 CSRF 判定（2026-12-01）：
@@ -78,4 +78,31 @@ test('buildCsrfHosts：默认本机三项 + 自定义项 + 监听地址（通配
     // 监听具体局域网 IP 时收进来，改 listen.host 访问不会被误拦
     const lan = buildCsrfHosts({ listen: { host: '192.168.1.8', port: 18796 } });
     assert.ok(lan.includes('192.168.1.8'));
+});
+
+/**
+ * 读接口 Host 防线（2026-12-07）：
+ * CSRF 只判写请求，GET 一律放行；DNS rebinding 下攻击页面能把本机读接口当同源读走。
+ * 所以 /api/* 与 /v1/* 的所有方法都要过 Host 白名单，静态页面放行。
+ */
+test('Host 白名单：本机三种写法放行，DNS rebinding 域名拒，无 Host 拒', () => {
+    assert.equal(hostAllowed('127.0.0.1:18796', DEFAULTS.auth.hosts), true);
+    assert.equal(hostAllowed('127.0.0.1:5180', DEFAULTS.auth.hosts), true, 'vite dev 代理换端口照认');
+    assert.equal(hostAllowed('localhost:18796', DEFAULTS.auth.hosts), true);
+    assert.equal(hostAllowed('[::1]:18796', DEFAULTS.auth.hosts), true);
+    assert.equal(hostAllowed('EVIL.example:18796', DEFAULTS.auth.hosts), false);
+    assert.equal(hostAllowed(undefined, DEFAULTS.auth.hosts), false);
+    assert.equal(hostAllowed('', DEFAULTS.auth.hosts), false);
+});
+
+test('接口路径识别：解码后判定，静态页面不算', () => {
+    assert.equal(isApiPath('/api/router/config'), true);
+    assert.equal(isApiPath('/api/router/accounts?x=1'), true);
+    assert.equal(isApiPath('/v1/chat/completions'), true);
+    // Fastify 会对静态段做百分号解码后匹配路由，嗅探必须先解码
+    assert.equal(isApiPath('/api/rou%74er/config'), true);
+    assert.equal(isApiPath('/assets/index.js'), false);
+    assert.equal(isApiPath('/'), false);
+    // 解码失败按接口处理（fail-closed），交给 Host 校验兜住
+    assert.equal(isApiPath('/api/%ZZ'), true);
 });

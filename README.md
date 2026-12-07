@@ -108,8 +108,8 @@ nssm start agent2api-router
 渠道先后（总览渠道卡 / 账号与余额 / 模型清单 / 保留积分 / 日报管家账号页）统一读 `router_channel_order` 的 `sort_no`：
 「渠道排序」任务每 30 分钟按消耗账本的历史累计调用数重排并全量重写；账本读不到时沿用上一份，不退回网关短窗口径。
 
-安全默认值：只监听 `127.0.0.1`；非 GET 请求带 `Origin` 时校验 `Host` 白名单，防 CSRF / DNS rebinding。
-要挂到反向代理域名，把域名加进 `auth.hosts` 并开启 `auth`。
+安全默认值：只监听 `127.0.0.1`；`/api/*` 与 `/v1/*` 的所有请求（含 GET）都校验 `Host` 白名单 —— 防 DNS rebinding 把管理读接口当同源读走；写请求再按 `Origin` 同源校验防 CSRF。静态页面不受 Host 校验影响。
+要挂到反向代理域名或用局域网 IP 访问，把域名 / IP 加进 `auth.hosts`；对外暴露时一并开启 `auth`。
 
 ## 管理台
 
