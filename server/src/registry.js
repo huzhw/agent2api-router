@@ -31,12 +31,20 @@ import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
  *
  * 两种分开给下游：整号走受限标记，带模型的走「号 × 模型」排除，互不牵连。
  * 导出给测试用。
+ *
+ * 模型名单另出一份 `modelKeys`（小写比较键）：快照里的写法是 `glm-5.3-flash`，
+ * 模型目录里是 `GLM-5.3-Flash`，严格等号永远对不上；选路判定只看这份键集合。
  */
+export function limiterModelKey(model) {
+    return String(model ?? '').trim().toLowerCase();
+}
+
 export function blockedByLimiter(limiterStates) {
     const accounts = new Map();
     const models = new Map();
+    const modelKeys = new Map();
     if (!limiterStates || typeof limiterStates !== 'object') {
-        return { accounts, models };
+        return { accounts, models, modelKeys };
     }
     for (const [accountId, groups] of Object.entries(limiterStates)) {
         if (!Array.isArray(groups)) {
@@ -51,17 +59,24 @@ export function blockedByLimiter(limiterStates) {
                 continue;
             }
             const list = models.get(accountId) ?? new Set();
+            const keys = modelKeys.get(accountId) ?? new Set();
             for (const model of group.models) {
                 if (typeof model === 'string' && model) {
+                    // 显示名单保留网关原写法，比较键统一小写
                     list.add(model);
+                    const key = limiterModelKey(model);
+                    if (key) {
+                        keys.add(key);
+                    }
                 }
             }
             if (list.size > 0) {
                 models.set(accountId, list);
+                modelKeys.set(accountId, keys);
             }
         }
     }
-    return { accounts, models };
+    return { accounts, models, modelKeys };
 }
 
 export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null } = {}) {
@@ -129,6 +144,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 只影响这些模型，同号其他模型照常服务。
      */
     let limiterBlockedModelsById = new Map();
+    /**
+     * accountId → 被拦模型的比较键集合（小写）。
+     * 选路判定只看这份：网关写 `glm-5.3-flash`、目录写 `GLM-5.3-Flash`，按原样比会对不上。
+     */
+    let limiterBlockedModelKeysById = new Map();
     /** accountId → 连接数 */
     let connectionsById = new Map();
     /** provider → 网关排序规则（credit / balance / added） */
@@ -1221,6 +1241,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             const blocked = blockedByLimiter(limiterStates);
             limiterBlockedById = blocked.accounts;
             limiterBlockedModelsById = blocked.models;
+            limiterBlockedModelKeysById = blocked.modelKeys;
             usageById = next;
             state.usageAt = at || Date.now();
             lastUsageLoggedError = '';
@@ -2118,10 +2139,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 与 channelState 的「号 × 模型」排除（403 权限受限学来的、带 TTL、写穿 Redis）分开：
      * 这条是余额快照派生信号 —— 额度回升后网关不再判命中，下一轮同步自然放行，
      * 所以不设 TTL、不写 Redis、不进锁表，避免额度恢复了排除还挂着。
+     *
+     * 比较按小写键：快照写 `glm-5.3-flash`、模型目录写 `GLM-5.3-Flash`，
+     * 网关自己匹配限制器也不分大小写（否则它不会拦下大写 id 的请求），这里跟它同口径。
      */
     function isAccountModelBlocked(accountId, model) {
-        const blocked = limiterBlockedModelsById.get(String(accountId ?? ''));
-        return blocked ? blocked.has(String(model ?? '')) : false;
+        const blocked = limiterBlockedModelKeysById.get(String(accountId ?? ''));
+        return blocked ? blocked.has(limiterModelKey(model)) : false;
     }
 
     /**

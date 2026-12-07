@@ -20,6 +20,7 @@ export const BLOCK_REASONS = {
     noGroup: '单号组未就绪',
     featureBlocked: '账号不支持工具调用（上游限制）',
     accountModelExcluded: '该号没这个模型的权限（上游限制，同号其他模型照常）',
+    limiterModelBlocked: '该号这个模型被网关限制器拦下（额度 / Token 周期，同号其他模型照常）',
     notInEntry: '旧号不在本轮服务范围内（不是这个模型的号）'
 };
 

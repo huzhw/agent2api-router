@@ -458,6 +458,16 @@ function buildGateRules(routing) {
             source: 'scheduler.js · isAccountModelExcluded'
         },
         {
+            key: 'limiterModelBlocked',
+            label: BLOCK_REASONS.limiterModelBlocked,
+            trigger: '网关限制器按模型拦下（额度用尽 / Token 周期超限），余额快照的 limiterStates 带模型限定',
+            scope: '账号 × 模型',
+            action: '只跳过这个号在这个模型上的服务，同号其他模型照常用；额度回升后下一轮快照自动放行',
+            current: '跟随余额快照（60 秒一轮），不设 TTL、不写 Redis',
+            params: [],
+            source: 'registry.js · isAccountModelBlocked'
+        },
+        {
             key: 'tierTooLow',
             label: REJECT_REASONS.tierTooLow,
             trigger: '条目最高规格档低于本轮请求需要的档位',

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blockedByLimiter } from '../src/registry.js';
+import { blockedByLimiter, limiterModelKey } from '../src/registry.js';
 
 /**
  * 兼容读额度（2026-12-07）：OfficeAce 这类渠道在网关账号清单里余额是空的，
@@ -115,4 +115,19 @@ test('限制器判定：快照形状异常时全部放行（宁可多试一次�
     });
     assert.equal(accounts.size, 0, 'models 缺失不能当成账号级');
     assert.equal(models.size, 0);
+});
+
+test('限制器判定：模型比较键统一小写，目录写大写也能命中', () => {
+    // 网关快照写 glm-5.3-flash，模型目录写 GLM-5.3-Flash，严格等号永远对不上
+    const { models, modelKeys } = blockedByLimiter({
+        'zcode-plugin-account-8e615ca': [
+            { account: false, hit: true, models: ['glm-5.3-flash', 'GLM-5.3-Flash-Trial'], conditions: [] }
+        ]
+    });
+    assert.deepEqual([...models.get('zcode-plugin-account-8e615ca')].sort(), ['GLM-5.3-Flash-Trial', 'glm-5.3-flash'], '显示名单保留网关原写法');
+    const keys = modelKeys.get('zcode-plugin-account-8e615ca');
+    assert.equal(keys.has('glm-5.3-flash'), true);
+    assert.equal(keys.has(limiterModelKey('GLM-5.3-Flash')), true, '目录大写 id 归一后必须命中');
+    assert.equal(keys.has(limiterModelKey(' GLM-5.3-Flash ')), true, '首尾空白不影响命中');
+    assert.equal(keys.has(limiterModelKey('GLM-5.4')), false, '同号其他模型不受牵连');
 });
