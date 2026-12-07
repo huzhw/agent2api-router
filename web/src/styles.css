@@ -1337,15 +1337,36 @@ tr:last-child td {
 }
 
 /* ── 模型档位 / 能力位 ────────────────────────────────── */
-.level-badge {
-    display: inline-block;
-    padding: 1px 7px;
+/* 思考档位：一行的胶囊列表；已设那档实心高亮，表外档位虚线标注 */
+.level-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    align-items: center;
+}
+
+.level-opt {
+    padding: 1px 6px;
     border-radius: 5px;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.level-opt.on {
     background: var(--brand-soft);
     color: var(--brand);
-    font-size: 10.5px;
     font-weight: 500;
-    white-space: nowrap;
+}
+
+.level-opt.outside {
+    border-bottom: 1px dashed var(--line-strong);
+}
+
+.level-opt.invalid {
+    background: var(--danger-soft);
+    color: var(--danger);
 }
 
 .cap-cell {
@@ -1373,7 +1394,7 @@ tr:last-child td {
 /* ── 模型目录表格：所有渠道共用一套固定列宽，跨渠道列对齐 ── */
 .models-table {
     width: 100%;
-    min-width: 1442px;
+    min-width: 1552px;
     table-layout: fixed;
     border-collapse: collapse;
 }
@@ -1384,7 +1405,7 @@ tr:last-child td {
 
 /* 来源列：官转 / 官渠 / 无法确认（routeMeta.js 逐模型判定） */
 .models-table col.c-verdict {
-    width: 140px;
+    width: 180px;
 }
 
 /* 精度档列：原版 / 官方量化 / 轻量档 / 未公开（modelMeta.js 厂牌口径） */
@@ -1413,7 +1434,7 @@ tr:last-child td {
 }
 
 .models-table col.c-level {
-    width: 100px;
+    width: 260px;
 }
 
 /* 最后一列吃掉剩余宽度：前面的数据列定宽，避免模型列把差距撑在中间 */

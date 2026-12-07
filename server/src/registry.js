@@ -117,6 +117,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             providers: [],
             counts: { total: 0, enabled: 0, disabled: 0 },
             pricing: { currency: 'cny', fxRate: null },
+            /** 网关全局推理等级表（低 → 高）：模型清单页按它给每家的档位排序 */
+            reasoningLevels: [],
             lastSyncAt: 0
         },
         providerIcons: {},
@@ -1352,7 +1354,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     async function syncModels() {
         try {
             client.setKey(readGatewayKey(config));
-            const { models, mappings, pricingSettings } = await client.modelManage();
+            const { models, mappings, pricingSettings, reasoningLevels } = await client.modelManage();
             // 自定义渠道的模型不在 /api/models/manage 里，单独从 /api/custom-providers 取，
             // 并排到目录末尾（网关原生页把它们归在「自定义提供商」一组）
             let customProviders = [];
@@ -1452,6 +1454,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 providers,
                 counts: { total, enabled: enabledTotal, disabled: total - enabledTotal },
                 pricing: { currency: displayCurrency, fxRate: numericOrNull(pricingSettings?.fx?.rate) },
+                /** 网关全局推理等级表（低 → 高）：页面只读，用来给各模型的档位排先后 */
+                reasoningLevels: (Array.isArray(reasoningLevels) ? reasoningLevels : [])
+                    .filter(level => typeof level === 'string' && level),
                 lastSyncAt: Date.now()
             };
             // 目录完整性标记：

@@ -26,6 +26,7 @@ const catalog = ref({
     providers: [],
     counts: { total: 0, enabled: 0, disabled: 0 },
     pricing: { currency: 'cny', fxRate: null },
+    reasoningLevels: [],
     lastSyncAt: 0
 });
 const keyword = ref('');
@@ -118,24 +119,69 @@ function fmtLevel(level) {
 }
 
 /**
- * 该模型的思考档位：默认绑定等级优先，其次上游固定等级，最后上游声明默认。
+ * 网关全局档位表（低 → 高）：目录同步时随模型清单带回，页面按它给档位排先后。
+ * 还没取到（旧目录 / 网关不支持）时为空，退回模型自己声明的顺序，也不标「表外」。
  */
-function levelOf(model) {
+const levelRank = computed(() => (
+    Array.isArray(catalog.value.reasoningLevels)
+        ? catalog.value.reasoningLevels.filter(level => typeof level === 'string' && level)
+        : []
+));
+
+/** 当前已设档位（原始值）：默认绑定优先，其次上游固定等级，最后上游声明默认。 */
+function setLevelOf(model) {
     if (model.boundReasoning) {
-        return fmtLevel(model.boundReasoning);
+        return model.boundReasoning;
     }
     if (model.fixedLevel) {
-        return `固定 ${fmtLevel(model.fixedLevel)}`;
+        return model.fixedLevel;
     }
     if (model.upstreamDefaultLevel) {
-        return fmtLevel(model.upstreamDefaultLevel);
+        return model.upstreamDefaultLevel;
     }
     return '';
 }
 
+/**
+ * 该行的档位胶囊：全局表里的档位按表名次从低到高排，表外档位跟在后面（虚线标注），
+ * 当前已设的那档实心高亮；模型声明了档位但不含已设值时，补一个红胶囊。
+ */
+function levelOptions(model) {
+    const levels = Array.isArray(model.reasoningLevels) ? model.reasoningLevels.filter(Boolean) : [];
+    const rank = levelRank.value;
+    const hasRank = rank.length > 0;
+    const known = hasRank
+        ? levels
+            .filter(level => rank.includes(level))
+            .sort((left, right) => rank.indexOf(left) - rank.indexOf(right))
+        : [...levels];
+    const outside = hasRank ? levels.filter(level => !rank.includes(level)) : [];
+    const set = setLevelOf(model);
+    const options = [...known, ...outside].map(level => ({
+        name: fmtLevel(level),
+        set: level === set,
+        outside: outside.includes(level)
+    }));
+    if (set && !levels.includes(set)) {
+        // 有声明档位却没包含已设值 → 标红；没声明档位（自定义渠道常见）只显示已设值
+        options.push({ name: fmtLevel(set), set: true, outside: false, invalid: levels.length > 0 });
+    }
+    return options;
+}
+
 function levelsTitle(model) {
-    const levels = (model.reasoningLevels || []).map(fmtLevel);
-    return levels.length > 0 ? `可用档位：${levels.join(' / ')}` : '上游未声明可用档位';
+    const options = levelOptions(model).filter(item => !item.invalid);
+    const set = setLevelOf(model);
+    const setText = set
+        ? `${fmtLevel(set)}${model.fixedLevel === set && !model.boundReasoning ? '（上游固定）' : ''}`
+        : '';
+    if (options.length === 0) {
+        return setText ? `网关未声明可选档位；当前已设：${setText}` : '上游未声明可用档位';
+    }
+    const outside = options.filter(item => item.outside).map(item => item.name);
+    const head = `可选档位（按网关全局表从低到高）：${options.map(item => item.name).join(' / ')}`;
+    const tail = outside.length > 0 ? `；表外档位（网关全局表未收录）：${outside.join(' / ')}` : '';
+    return `${head}${tail}${setText ? `；当前已设：${setText}` : ''}`;
 }
 
 const filteredProviders = computed(() => {
@@ -380,7 +426,14 @@ function channelBadgeTitle(provider) {
                                     <span v-else class="muted-text">未定价</span>
                                 </td>
                                 <td :title="levelsTitle(model)">
-                                    <span v-if="levelOf(model)" class="level-badge">{{ levelOf(model) }}</span>
+                                    <div v-if="levelOptions(model).length" class="level-line">
+                                        <span
+                                            v-for="item in levelOptions(model)"
+                                            :key="item.name"
+                                            class="level-opt"
+                                            :class="{ 'on': item.set, outside: item.outside, invalid: item.invalid }"
+                                        >{{ item.name }}</span>
+                                    </div>
                                     <span v-else class="muted-text">—</span>
                                 </td>
                                 <td>
