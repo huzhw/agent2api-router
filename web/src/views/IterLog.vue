@@ -23,21 +23,36 @@ const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
 let timer = null;
+/**
+ * 轮询与手动刷新可能叠起来：慢的旧响应回来得晚会把新列表盖掉。
+ * 用序号只接受最新一轮的结果。
+ */
+let requestSeq = 0;
 
 /** 拉列表：请求失败只覆盖 error；文件格式问题走 problems，不混进 error。 */
 async function pull() {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     error.value = '';
     try {
         const payload = await fetchIterLog();
+        if (seq !== requestSeq) {
+            return;
+        }
         list.value = Array.isArray(payload?.list) ? payload.list : [];
         version.value = payload?.version || '';
         problems.value = Array.isArray(payload?.problems) ? payload.problems : [];
         updatedAt.value = Date.now();
     } catch (e) {
+        if (seq !== requestSeq) {
+            return;
+        }
         error.value = e.message || String(e);
     } finally {
-        loading.value = false;
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -133,7 +148,14 @@ onBeforeUnmount(() => {
                     </div>
                 </section>
 
-                <div v-if="!list.length && !loading" class="iter-empty">
+                <!-- 首次就读不到：说明是没读到，不把「读失败」画成「没有版本记录」 -->
+                <div v-if="!updatedAt && error && !loading" class="iter-empty">
+                    <span class="iter-empty-icon"><Icon name="list" /></span>
+                    <p>更新日志这次没读到</p>
+                    <span>看上方错误提示，点「刷新」重试。</span>
+                </div>
+
+                <div v-else-if="!list.length && !loading && !error" class="iter-empty">
                     <span class="iter-empty-icon"><Icon name="list" /></span>
                     <p>还没有版本记录</p>
                     <span>跑一次 cd web &amp;&amp; npm run build，就会从 git 提交记录生成 CHANGELOG.md。</span>
@@ -161,6 +183,14 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .iter-ver-now {
@@ -344,6 +374,11 @@ onBeforeUnmount(() => {
 }
 
 /* ── 小节：新功能 / 修复 / 其他，标题一行压住，条目跟在下面 ───── */
+/* 小节容器：只兜住窄屏收缩，块间留白由标题/条目自身的 padding 负责 */
+.iter-group {
+    min-width: 0;
+}
+
 .iter-group-title {
     display: flex;
     align-items: center;

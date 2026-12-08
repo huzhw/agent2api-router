@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue';
+import { fmtTokensZh } from '../format.js';
 
 /**
  * 缓存命中率卡（照 Agent2API 报表页「缓存命中率」卡搬到总览第二排）。
@@ -9,6 +10,8 @@ import { computed } from 'vue';
  * 口径：命中率 = 缓存读取 Token ÷ 输入 Token；上游把两者分开上报时可能超过 100%，
  * 这里不夹取值，如实显示。窗口内没有输入 Token → 写「—」，不拿 0 冒充。
  * 数据来自 /api/router/overview-brief 的 cacheRates（后端一条 SQL 聚合四窗）。
+ *
+ * token 量级文案走 format.fmtTokensZh（全站一套口径），本文件不再自己抄一份。
  */
 const props = defineProps({
     /** { last10m, last1h, last24h, last7d }，每项 { inputTokens, hitTokens, rate } 或 null */
@@ -24,19 +27,7 @@ const WINDOWS = [
 ];
 
 /** token 量级：亿 / 万 / 原值（与消耗小账卡同一套写法） */
-function fmtTok(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number) || number <= 0) {
-        return '0';
-    }
-    if (number >= 1e8) {
-        return `${(number / 1e8).toFixed(2)}亿`;
-    }
-    if (number >= 1e4) {
-        return `${(number / 1e4).toFixed(1)}万`;
-    }
-    return String(Math.round(number));
-}
+const fmtTok = fmtTokensZh;
 
 /** 每格的显示数据：没读到 / 没有输入都写「—」 */
 const cells = computed(() => WINDOWS.map(item => {
@@ -80,7 +71,7 @@ const tip = '缓存命中率 = 缓存读取 Token ÷ 输入 Token。'
 </script>
 
 <template>
-    <section class="cache-card tone-cache" :title="tip">
+    <section class="cache-card" :title="tip">
         <div class="cache-head">
             <span class="cache-name">缓存命中率</span>
             <span class="cache-sub">四个时间窗 · 命中 / 输入</span>

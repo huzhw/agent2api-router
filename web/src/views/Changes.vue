@@ -19,18 +19,33 @@ const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 let timer = null;
+/**
+ * 轮询与手动刷新可能叠起来：慢的旧响应回来得晚会把新读数盖掉。
+ * 用序号只接受最新一轮的结果。
+ */
+let requestSeq = 0;
 
 async function pull() {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     error.value = '';
     try {
         const state = await fetchState();
+        if (seq !== requestSeq) {
+            return;
+        }
         changes.value = Array.isArray(state.recentChanges) ? state.recentChanges : [];
         updatedAt.value = Date.now();
     } catch (e) {
+        if (seq !== requestSeq) {
+            return;
+        }
         error.value = e.message || String(e);
     } finally {
-        loading.value = false;
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -129,6 +144,13 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
 
+                <!-- 首次就读不到：说明是没读到，不把「读失败」画成「没有变化」 -->
+                <div v-else-if="!updatedAt && error" class="chg-empty">
+                    <span class="chg-empty-icon"><Icon name="swap" /></span>
+                    <p>变化记录这次没读到</p>
+                    <span>看上方错误提示，点「刷新」重试。</span>
+                </div>
+
                 <!-- 空态：图标 + 说明 -->
                 <div v-else-if="changes.length === 0" class="chg-empty">
                     <span class="chg-empty-icon"><Icon name="swap" /></span>
@@ -164,6 +186,12 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* ── 顶部工具条 ──────────────────────────────────────── */
+
+/* 页面根：作为本页样式的作用域钩子，同时兜住窄屏收缩 */
+.chg-page {
+    min-width: 0;
+}
+
 .chg-toolbar {
     padding: 8px 14px;
     background: var(--panel);
@@ -175,6 +203,14 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* 错误只给红字 + 左侧细条，不铺整行红底 */

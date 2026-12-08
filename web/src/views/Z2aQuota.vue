@@ -31,8 +31,14 @@ async function pull() {
 const rows = computed(() => Array.isArray(pool.value?.models) ? pool.value.models : []);
 const disabled = computed(() => pool.value?.enabled === false);
 
-/** 剩余占比：总量为 0 时不给百分比（不拿 0 除） */
+/**
+ * 剩余占比：总量为 0 不给百分比（不拿 0 除）。
+ * null = 未查询，必须先判掉：Number(null) === 0 会把「没读到」画成 0%（红线：不拿 0 冒充未知）。
+ */
 function percentOf(row) {
+    if (row.remaining === null || row.remaining === undefined || row.total === null || row.total === undefined) {
+        return null;
+    }
     const total = Number(row.total);
     const remaining = Number(row.remaining);
     if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(remaining)) {

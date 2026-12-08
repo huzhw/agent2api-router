@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { fetchRouterOverview } from '../api.js';
-import { fmtClock, fmtTokenUsage } from '../format.js';
+import { fmtClock, fmtInt, fmtTokenUsage } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
@@ -23,6 +24,8 @@ const REFRESH_MS = 15000;
 const data = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 最近一次拉取失败的原话：首轮读不到时给出错误态，不摆一张空面板 */
+const error = ref('');
 let timer = null;
 let pullInFlight = false;
 
@@ -34,9 +37,11 @@ async function pull() {
     loading.value = true;
     try {
         data.value = await fetchRouterOverview();
+        error.value = '';
         updatedAt.value = Date.now();
-    } catch {
-        // 失败保留上次数据
+    } catch (e) {
+        // 失败保留上次数据，同时把失败原因显出来
+        error.value = e?.message || String(e);
     } finally {
         loading.value = false;
         pullInFlight = false;
@@ -112,13 +117,24 @@ onBeforeUnmount(() => {
                     跨接入看路由：每家的规模 / 健康 / 运行态各占一块，今日调用各读各的账；签到与消耗报表在各家自己的总览页
                 </span>
                 <div class="acct-toolbar-actions">
-                    <span class="refresh-note">每 15 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }} · 排队 {{ data?.queueDepth ?? 0 }}</span>
+                    <span class="refresh-note">每 15 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }} · 排队 {{ data ? (data.queueDepth ?? 0) : '—' }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
+            <div v-if="error" class="ro-alert danger">
+                读取失败：{{ error }}{{ updatedAt ? '（下面是上次读到的数据）' : '' }}
+            </div>
+
             <div v-if="!updatedAt && loading" class="ro-skeleton" aria-hidden="true">
                 <div v-for="row in 3" :key="row" class="ro-skeleton-card"></div>
+            </div>
+
+            <!-- 一家接入都没有（没登记 / 首轮读不到）：给出说明，不摆空白页 -->
+            <div v-else-if="accesses.length === 0" class="ro-empty">
+                <span class="ro-empty-icon"><Icon name="server" /></span>
+                <p>{{ error ? '接入读数这次没读到' : '还没有接入读数' }}</p>
+                <span>{{ error ? '看上方错误提示，点「刷新」重试。' : '等接入层第一次合并完成后这里就有内容。' }}</span>
             </div>
 
             <div v-else class="acct-scroll">
@@ -137,31 +153,31 @@ onBeforeUnmount(() => {
                         <dl class="ro-metrics">
                             <div class="ro-metric">
                                 <dt>渠道</dt>
-                                <dd>{{ access.scale?.channels ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.scale?.channels ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>账号</dt>
-                                <dd>{{ access.scale?.accounts ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.scale?.accounts ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>模型</dt>
-                                <dd>{{ access.scale?.models ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.scale?.models ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>进行中</dt>
-                                <dd>{{ access.runtime?.inflight ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.runtime?.inflight ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>暂停号</dt>
-                                <dd>{{ access.runtime?.cooling ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.runtime?.cooling ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>换号锁</dt>
-                                <dd>{{ access.runtime?.locked ?? 0 }}</dd>
+                                <dd>{{ fmtInt(access.runtime?.locked ?? 0) }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>今日调用</dt>
-                                <dd>{{ access.today ? access.today.requests : '—' }}</dd>
+                                <dd>{{ access.today ? fmtInt(access.today.requests) : '—' }}</dd>
                             </div>
                             <div class="ro-metric">
                                 <dt>成功率</dt>
@@ -173,7 +189,7 @@ onBeforeUnmount(() => {
                             </div>
                             <div class="ro-metric">
                                 <dt>最近换号</dt>
-                                <dd>{{ access.recentSwitches }}</dd>
+                                <dd>{{ fmtInt(access.recentSwitches ?? 0) }}</dd>
                             </div>
                         </dl>
                         <p v-if="access.error" class="ro-access-error">{{ access.error }}</p>
@@ -215,7 +231,7 @@ onBeforeUnmount(() => {
                                             <span class="ro-channel-name" :title="channel.id">{{ providerLabel(channel.id, { withAccess: false }) }}</span>
                                         </div>
                                     </td>
-                                    <td class="num ta-right">{{ channel.accounts }}</td>
+                                    <td class="num ta-right">{{ fmtInt(channel.accounts) }}</td>
                                     <td class="num ta-right">{{ channel.inflight > 0 ? channel.inflight : '—' }}</td>
                                     <td class="num ta-right">{{ channel.cooling > 0 ? channel.cooling : '—' }}</td>
                                     <td>{{ channel.switchLocked ? '锁着' : '—' }}</td>
@@ -238,6 +254,11 @@ onBeforeUnmount(() => {
 <style scoped>
 /* ── 路由中心总览（跨接入）：接入块 + 渠道表 ── */
 
+/* 页面根：作为本页样式的作用域钩子，同时兜住窄屏收缩 */
+.ro-page {
+    min-width: 0;
+}
+
 .ro-skeleton {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -249,6 +270,69 @@ onBeforeUnmount(() => {
     height: 132px;
     border-radius: var(--radius);
     background: #f1f3f8;
+}
+
+/* 读取失败提示条：与其它运行观测页同一套（浅红底 + 细边） */
+.ro-alert {
+    flex: none;
+    margin: 8px 16px 0;
+    padding: 7px 10px;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 空态 / 首轮读不到：占满卡片中段，说明下一步 */
+.ro-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.ro-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.ro-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.ro-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.ro-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .ro-accesses {

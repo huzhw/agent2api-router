@@ -48,11 +48,19 @@ async function toggle() {
     error.value = '';
     notice.value = '';
     try {
-        await saveAccess({ zcode2api: { enabled: !current } });
+        // 带配置版本做乐观锁：开关状态是 15 秒前的快照，别处刚改过时
+        // 不带版本会按旧值算反并静默覆盖（接入登记页与通用总览页都带）
+        await saveAccess({ zcode2api: { enabled: !current } }, access.value?.revision ?? null);
         notice.value = `zcode2api 已${current ? '停用' : '启用'}`;
         await pull();
     } catch (e) {
-        error.value = e.message || String(e);
+        // 409 = 别处改过配置：先重拉拿到真实状态，再把后端原话摆出来
+        if (e.status === 409) {
+            await pull();
+            error.value = '别处已经改过配置，已重新读取；确认后再点一次开关';
+        } else {
+            error.value = e.message || String(e);
+        }
     } finally {
         saving.value = false;
     }

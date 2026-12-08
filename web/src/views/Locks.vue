@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
-import { fetchLocks, fetchLockRules } from '../api.js';
+import { fetchAccessChannels, fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
@@ -73,16 +73,70 @@ async function pull() {
 /**
  * 打开规则弹窗：每次打开都重拉，保证「现行配置」是最新的（管理台刚改完参数也能看到）。
  * 分组表首次加载后默认停在「惩罚型锁」。
+ *
+ * 目录按接入出（后端缺省只出 Agent2API 的专属规则 + 通用规则），
+ * 这里把每个已登记接入的目录各拉一份再按规则 key 合并：
+ * 通用规则各份里都有（去重），zcode2api 这类专属规则才不会在页面上缺席。
+ * 接入清单读 GET /api/router/access/channels（接入层快照，不触发网关探测），
+ * 不用 /api/router/access —— 那个会顺带探 zcode2api 的 healthz（每次最多 3 秒超时）。
  */
 async function openRules() {
     rulesOpen.value = true;
     rulesLoading.value = true;
     rulesError.value = '';
     try {
-        const payload = await fetchLockRules();
-        rulesGroups.value = Array.isArray(payload.groups) ? payload.groups : [];
-        familyNote.value = String(payload.familyNote ?? '');
-        rulesAt.value = Number(payload.at) || Date.now();
+        const channels = await fetchAccessChannels().catch(() => null);
+        const accessIds = [...new Set((channels?.channels ?? [])
+            .map(row => String(row?.accessId ?? '').trim())
+            .filter(Boolean))];
+        // 接入清单读不到时至少拉缺省那份（Agent2API 专属 + 通用）；
+        // 清单里没有 agent2api 时也补一份缺省目录，否则「锁与冷却」里残留的
+        // Agent2API 锁在规则弹窗里没有对应说明
+        let wanted = accessIds;
+        if (accessIds.length === 0 || !accessIds.includes('agent2api')) {
+            wanted = ['', ...accessIds];
+        }
+        const payloads = await Promise.all(wanted.map(id => fetchLockRules(id).catch(error => ({ error }))));
+        const failed = payloads.find(item => item?.error);
+        if (failed && payloads.every(item => item?.error)) {
+            throw failed.error;
+        }
+        const merged = new Map();
+        let at = 0;
+        let note = '';
+        for (const payload of payloads) {
+            if (!payload || payload.error) {
+                continue;
+            }
+            at = Math.max(at, Number(payload.at) || 0);
+            if (!note) {
+                note = String(payload.familyNote ?? '');
+            }
+            for (const group of payload.groups ?? []) {
+                if (!merged.has(group.key)) {
+                    merged.set(group.key, { key: group.key, label: group.label, note: group.note, rules: [], seen: new Set() });
+                }
+                const target = merged.get(group.key);
+                for (const rule of group.rules ?? []) {
+                    // 同一规则会在多份目录里重复（通用规则每个接入的目录都带一份），
+                    // 按「接入 + key」去重：不同接入即便 key 相同也是两条规则，不能互相吞掉
+                    const dedupeKey = `${String(rule.access ?? '*')}\u0000${rule.key}`;
+                    if (target.seen.has(dedupeKey)) {
+                        continue;
+                    }
+                    target.seen.add(dedupeKey);
+                    target.rules.push(rule);
+                }
+            }
+        }
+        rulesGroups.value = [...merged.values()].map(group => ({
+            key: group.key,
+            label: group.label,
+            note: group.note,
+            rules: group.rules
+        }));
+        familyNote.value = note;
+        rulesAt.value = at || Date.now();
     } catch (e) {
         rulesError.value = e.message || String(e);
     } finally {
@@ -247,7 +301,7 @@ function remainingRatio(lock) {
 </script>
 
 <template>
-    <div class="account-page fit-page locks-page">
+    <div class="account-page fit-page">
         <section class="acct-panel">
             <div class="acct-toolbar locks-toolbar">
                 <span class="acct-toolbar-note">
@@ -331,9 +385,9 @@ function remainingRatio(lock) {
                                     {{ typeDef(lock.type).label }}
                                 </span>
                             </td>
-                            <td class="mono locks-channel" :title="providerLabel(lock.provider) || lock.provider">
+                            <td class="mono locks-channel" :title="providerLabel(lock.provider, { withAccess: false }) || lock.provider">
                                 <div class="locks-channel-inner">
-                                    <span class="locks-channel-text">{{ providerLabel(lock.provider) || lock.provider }}</span>
+                                    <span class="locks-channel-text">{{ providerLabel(lock.provider, { withAccess: false }) || lock.provider }}</span>
                                     <AccessChip :access-id="accessIdOfRow(lock)" />
                                     <span
                                         v-if="(lock.members?.length ?? 1) > 1"

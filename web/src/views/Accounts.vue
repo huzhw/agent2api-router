@@ -43,13 +43,25 @@ const detailAccount = ref(null);
 const providerModels = ref(new Map());
 let timer = null;
 
+/**
+ * 轮询与手动「刷新 / 同步」会叠起来：慢的旧响应回来得晚，会把新快照盖掉。
+ * 用序号只接受最新一轮的结果（与总览页同一套写法）。
+ */
+let requestSeq = 0;
+
 async function load(force = false) {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     try {
         if (force) {
             await forceRefresh();
         }
         const data = await fetchState();
+        // 已经有更新的一轮在跑 / 已跑完 → 丢弃本轮结果
+        if (seq !== requestSeq) {
+            return;
+        }
         state.value = data;
         updatedAt.value = Date.now();
         if (data.gateway.ok) {
@@ -58,9 +70,15 @@ async function load(force = false) {
             errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
         }
     } catch (error) {
-        errorText.value = `接口请求失败：${error.message}`;
+        if (seq !== requestSeq) {
+            return;
+        }
+        errorText.value = `接口请求失败：${error?.message || String(error)}`;
     } finally {
-        loading.value = false;
+        // 只有最新一轮才有资格收起加载态（旧轮收早了会让新轮看起来没在加载）
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -82,15 +100,21 @@ async function loadModelCatalog() {
     }
 }
 
-onMounted(async () => {
+onMounted(() => {
     load();
     loadModelCatalog();
     loadFamilies();
-    await ensureIcons();
+    window.addEventListener('keydown', onKeydown);
+    // 定时器先于 ensureIcons 启动：图标请求慢、组件中途卸载时也不会留下「卸载后才创建」的野轮询
     timer = setInterval(() => load(false), REFRESH_MS);
+    ensureIcons().catch(() => {
+        // 图标读不到只影响 logo，不影响账号数据
+    });
 });
 
 onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onKeydown);
+    document.body.style.overflow = '';
     if (timer) {
         clearInterval(timer);
     }
@@ -407,7 +431,7 @@ function limitMeta(account) {
  * 与网关模型清单页同一口径（启用的模型 / 渠道全部模型），不再混账号权限数。
  * 目录未同步时两个都写 —，不拿 0 冒充。
  */
-function modelsText(account, group) {
+function modelsText(group) {
     const counts = group?.modelCounts;
     if (!counts?.loaded || !counts.total) {
         return '— / —';
@@ -558,8 +582,23 @@ function detailUsageLines(account) {
 
 /* ─── 详情弹层（只读） ─────────────────────────────────── */
 
+/** 打开详情：锁背景滚动（与「换号监控」的决策弹层同一套手感）。 */
 function openDetail(account) {
     detailAccount.value = account;
+    document.body.style.overflow = 'hidden';
+}
+
+/** 关闭详情并恢复背景滚动。 */
+function closeDetail() {
+    detailAccount.value = null;
+    document.body.style.overflow = '';
+}
+
+/** ESC 关弹层（只在弹层开着时生效）。 */
+function onKeydown(event) {
+    if (event.key === 'Escape' && detailAccount.value) {
+        closeDetail();
+    }
 }
 
 /**
@@ -669,7 +708,18 @@ function detailRows(account) {
 
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
 
-            <div v-if="filteredGroups.length === 0" class="empty acct-empty">没有匹配的账号</div>
+            <!-- 首轮加载：骨架行（跟请求流水 / 实时状态同一套） -->
+            <div v-if="!updatedAt && loading" class="acct-skeleton" aria-hidden="true">
+                <div v-for="row in 6" :key="row" class="acct-skeleton-row">
+                    <span class="sk sk-rank"></span>
+                    <span class="sk sk-acct"></span>
+                    <span class="sk sk-cell"></span>
+                    <span class="sk sk-cell"></span>
+                    <span class="sk sk-wide"></span>
+                </div>
+            </div>
+
+            <div v-else-if="filteredGroups.length === 0" class="empty acct-empty">没有匹配的账号</div>
 
             <div v-else class="acct-scroll">
                 <div v-for="block in familyGroups" :key="block.key" class="acct-family-block">
@@ -771,7 +821,7 @@ function detailRows(account) {
                                             <i class="chip-dot"></i>{{ limitMeta(account).text }}
                                         </span>
                                     </td>
-                                    <td class="cell-models num" :title="modelsTitle(account, group)">{{ modelsText(account, group) }}</td>
+                                    <td class="cell-models num" :title="modelsTitle(account, group)">{{ modelsText(group) }}</td>
                                     <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                                     <td class="cell-usage">
                                         <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
@@ -826,14 +876,14 @@ function detailRows(account) {
             </div>
         </section>
 
-        <div v-if="detailAccount" class="acct-modal-mask" @click.self="detailAccount = null">
+        <div v-if="detailAccount" class="acct-modal-mask" @click.self="closeDetail">
             <div class="acct-modal">
                 <div class="acct-modal-head">
                     <div>
-                        <div class="acct-modal-title">{{ detailAccount.name }}</div>
+                        <div class="acct-modal-title">{{ maskAccountName(detailAccount.name) }}</div>
                         <div class="acct-modal-sub">{{ detailAccount.providerLabel }} · 只读详情</div>
                     </div>
-                    <button class="btn small" @click="detailAccount = null">关闭</button>
+                    <button class="btn small" @click="closeDetail">关闭</button>
                 </div>
                 <dl class="acct-detail-list">
                     <div v-for="row in detailRows(detailAccount)" :key="row.label" class="acct-detail-row">
@@ -1072,6 +1122,19 @@ function detailRows(account) {
     line-height: 1.25;
 }
 
+/* 账号副行（uid / 编号）：超长省略，不把账号列撑开 */
+.cell-account .sub-item {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 余额列：读数盒居中，列本身不参与对齐 */
+.acct-table td.cell-usage {
+    text-align: center;
+}
+
 /* 余额格：与表格行高对齐，边框收淡 */
 .usage-box {
     border-color: var(--line);
@@ -1084,6 +1147,60 @@ function detailRows(account) {
 .acct-empty {
     padding: 36px 16px;
     font-size: 12.5px;
+}
+
+/* 首轮加载骨架：行形骨架，样式与请求流水页同一套 */
+.acct-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+}
+
+.acct-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: acct-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-rank {
+    width: 32px;
+}
+
+.sk-acct {
+    width: 150px;
+}
+
+.sk-cell {
+    width: 72px;
+}
+
+.sk-wide {
+    flex: 1;
+}
+
+@keyframes acct-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
 }
 
 .acct-banner {
@@ -1119,5 +1236,13 @@ function detailRows(account) {
     padding: 8px 12px;
     background: var(--surface-2);
     font-size: 11.5px;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 </style>

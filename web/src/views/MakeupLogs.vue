@@ -7,6 +7,7 @@ import SimplePager from '../components/SimplePager.vue';
 import { fetchMakeupStatus } from '../api.js';
 import { fmtClock, fmtFullTime } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
+import { providerBaseKey } from '../../../shared/checkinScope.js';
 
 /**
  * 每日签到日志页（只读）：今天 Router 签到的逐号明细。
@@ -64,15 +65,20 @@ function clampPage() {
  * 判成永久失败的号胶囊写「不再重试」；要求人工重试（manualOnly）的 Trae 号由晚场
  * 轮 19:00–22:00 限次补试（2026-12-04 加），胶囊写「待晚场」/「晚场中」—— 光看
  * 「不再重试」会让人以为今天彻底没戏，实际晚场还会翻案；其余渠道的 manualOnly
- * 才是真的当天停手。
+ * 才是真的当天停手。Trae 按**渠道族**判（后端晚场名单按族匹配，trae-cn 同属一族），
+ * 只看裸 id 'trae' 会把 trae-cn 的号误标成「不再重试」。
  */
+function isTraeFamily(provider) {
+    return providerBaseKey(provider) === 'trae';
+}
+
 function rowMeta(item) {
     if (item.status === 'done') {
         return { cls: 'ok', label: '已签' };
     }
     if (item.status === 'failed') {
         if (item.retryPolicy === 'manualOnly') {
-            if (item.provider === 'trae') {
+            if (isTraeFamily(item.provider)) {
                 return { cls: 'warn', label: '待晚场' };
             }
             return { cls: 'danger', label: '不再重试' };

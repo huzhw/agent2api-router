@@ -71,12 +71,17 @@ export function toggleMask() {
  * 手机号脱敏：独立的 1 开头 11 位数字留前 3 后 4（131****8578）。
  * 名字里夹手机号的只遮那一段（H副·19357273414 → H副·193****3414）；
  * 已带星号的（网关自己遮过的 186****6896）原样返回，避免二次遮。
+ *
+ * 两侧边界用「前后各吃一个非数字字符再原样吐回」，不用后行断言 (?<!\d)：
+ * 老引擎（Safari < 16.4 等）遇到后行断言是语法错误，整包脚本会直接加载失败。
  */
 function maskPhone(text) {
     if (text.includes('*')) {
         return text;
     }
-    return text.replace(/(?<!\d)1\d{10}(?!\d)/g, phone => `${phone.slice(0, 3)}****${phone.slice(7)}`);
+    return text.replace(/(^|\D)(1\d{10})(?!\d)/g, (whole, prefix, phone) => (
+        `${prefix}${phone.slice(0, 3)}****${phone.slice(7)}`
+    ));
 }
 
 /**

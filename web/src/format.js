@@ -65,6 +65,22 @@ export function fmtClock(ts) {
 }
 
 /**
+ * 时间戳 → MM-DD（只到天），空值显示 —。
+ * 余额明细里「12-01 到期 / 重置」用；与 fmtDateTime 的日期段同一口径（短横线，不用斜杠）。
+ */
+export function fmtDay(ts) {
+    const time = toMillis(ts);
+    if (!time) {
+        return '—';
+    }
+    const parts = stampParts(time);
+    if (!parts) {
+        return '—';
+    }
+    return parts.date;
+}
+
+/**
  * 时间戳 → 12-01 09:18:03（带日期的钟点），空值显示 —。
  * 表格时间列用：流水能翻到好几天前，只给钟点分不清哪天。
  */
@@ -286,6 +302,42 @@ export function accountShort(accountId) {
     const match = text.match(/-account-([0-9a-f]+)$/i);
     const hash = match ? match[1] : text;
     return hash.slice(0, 8) || '—';
+}
+
+/**
+ * 金额 → 两位小数（¥0.00 / $12.30）。
+ * 空值与非法值一律「—」：没读到就写「—」，不拿 0 冒充。
+ */
+export function fmtMoney(value) {
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        return '—';
+    }
+    return number.toFixed(2);
+}
+
+/**
+ * 中文量级计数（亿 / 万）：12345 → 1.2万，1.2 亿 → 1.20亿。
+ * 空值与非法值「—」；0 是有效读数，写 0。
+ */
+export function fmtTokensZh(value) {
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        return '—';
+    }
+    if (number >= 100000000) {
+        return `${(number / 100000000).toFixed(2)}亿`;
+    }
+    if (number >= 10000) {
+        return `${(number / 10000).toFixed(1)}万`;
+    }
+    return String(Math.round(number));
 }
 
 /**

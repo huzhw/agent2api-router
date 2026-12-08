@@ -3,7 +3,7 @@ import AccessChip from '../components/AccessChip.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { ensureIcons } from '../icons.js';
-import { fetchCatalog } from '../api.js';
+import { fetchCatalog, fetchConfig } from '../api.js';
 import { fmtClock } from '../format.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
@@ -24,11 +24,14 @@ import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.
  * 跨接入（2026-12-08）：目录来自 fetchCatalog().providers（全部接入）。
  * 渠道名按复合键查标签表；**判定（verdictOf）与知识库一律用裸 channelId**
  * —— 知识库跨接入共享（zcode2api 反代的就是智谱官方客户端，它的 zcode 渠道吃同一份知识库）。
+ * 归类映射（routing.modelAliases）一并传入 verdictOf：模型身份判定与「模型清单 / 归类」页同一口径。
  * 接入徽标传 row.accessId（复合键自己带接入前缀，传裸 id 会恒显示 Agent2API）。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
 
 const catalog = ref({ providers: [] });
+/** 归类映射（routing.modelAliases）：模型身份判定与「模型清单 / 归类」页同一口径，读不到按内置知识库判定 */
+const aliases = ref({});
 const keyword = ref('');
 const loading = ref(false);
 const error = ref('');
@@ -36,12 +39,16 @@ const updatedAt = ref(0);
 let timer = null;
 let lastLoadAt = 0;
 
-/** 拉本地模型目录并逐条算判定。 */
+/** 拉本地模型目录与归类映射并逐条算判定（配置读不到不阻断目录展示）。 */
 async function load() {
     loading.value = true;
     try {
-        const payload = await fetchCatalog();
+        const [payload, configPayload] = await Promise.all([
+            fetchCatalog(),
+            fetchConfig().catch(() => null)
+        ]);
         catalog.value = { providers: Array.isArray(payload.providers) ? payload.providers : [] };
+        aliases.value = configPayload?.routing?.modelAliases ?? {};
         lastLoadAt = Date.now();
         updatedAt.value = lastLoadAt;
         error.value = '';
@@ -83,7 +90,7 @@ function accessIdOfProvider(provider) {
 
 /**
  * 展开成「渠道 × 模型」行，带判定与来源：官转 + 官渠三种形态进表。
- * 停用的模型也列出（置灰），核对时能看全渠道目录。
+ * 停用的模型跳过（不参与调度，核对看「模型清单」页）。
  */
 const allRows = computed(() => {
     const out = [];
@@ -105,7 +112,7 @@ const allRows = computed(() => {
             if (model.enabled === false) {
                 continue;
             }
-            const verdict = verdictOf(channelId, model.id);
+            const verdict = verdictOf(channelId, model.id, aliases.value);
             const kind = verdict.route?.verdict;
             // 官转 + 官渠三种形态（自部署 / 转售 / 未证）都进本页
             if (!KIND_TEXT[kind]) {
@@ -250,7 +257,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page rv-page">
+    <div class="account-page">
         <section class="acct-panel">
             <!-- 卡片头：标题 + 刷新 -->
             <header class="rv-head">
@@ -324,7 +331,7 @@ onBeforeUnmount(() => {
                             <th title="官转 = 有公开依据的厂牌官方直发；官渠 = 渠道官方但上游形态未证">类型</th>
                             <th>来源判定</th>
                             <th title="按厂牌官方发布口径归类：原版 / 官方量化 / 轻量档 / 未公开">精度档</th>
-                            <th title="模型评分 = 权威参考分 × (1 − 扣减率)：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%">评分扣减</th>
+                            <th title="模型评分 = 基础分（自定义分 → AIHOT 编程分 → 知识库权威分）× (1 − 扣减率)：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%">评分扣减</th>
                             <th>依据</th>
                             <th title="逐条核对 = routeMeta.js 里显式配置；渠道默认 = 只按渠道定性推出来的，没有逐条核实">判定来源</th>
                         </tr>

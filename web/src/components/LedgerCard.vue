@@ -1,6 +1,4 @@
 <script setup>
-import { computed } from 'vue';
-
 /**
  * 消耗小账卡（压缩版）。
  *
@@ -12,7 +10,11 @@ import { computed } from 'vue';
  *
  * 版面压到一屏内用：今日消耗 / 今日调用 + 累计一行。
  * 模型分布由总览的「模型用量」报表卡承担，这里不重复列。
+ *
+ * 金额与 token 一律走 format.js（全站一套口径），本文件不再自己抄一份。
  */
+import { computed } from 'vue';
+import { fmtInt, fmtMoney, fmtTokensZh } from '../format.js';
 
 const props = defineProps({
     /** 账本读数（/api/router/ledger 的 data）；null = 没读到 */
@@ -32,49 +34,37 @@ const allTime = computed(() => props.ledger?.allTime ?? null);
 /** 今天有没有调用：没有就整块写「—」，不印一串 0 */
 const hasTodayCalls = computed(() => Number(today.value?.requests) > 0);
 
-/** 今日消耗（元）：没读出成本写 null */
+/**
+ * 今日消耗（元）：没读出成本写 null（页面显示「—」），真实的 0 仍显示 ¥0.00。
+ * 后端口径：没有任何可用计价时给 null；有调用且计价为 0（免费模型）时给 0 —— 两者必须区分，
+ * 不能 Number(null)===0 把「没读到」画成 0。
+ */
 const todayCost = computed(() => {
-    const value = Number(today.value?.costCny);
-    return Number.isFinite(value) && value > 0 ? value : null;
+    const raw = today.value?.costCny;
+    if (raw === null || raw === undefined || raw === '') {
+        return null;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
 });
 
-/** 今日消耗（美元）：跟元一起显示，方便对上游账 */
+/** 今日消耗（美元）：跟元一起显示，方便对上游账；没读到写 null（页面显示「—」） */
 const todayCostUsd = computed(() => {
-    const value = Number(today.value?.costUsd);
-    return Number.isFinite(value) ? value : 0;
+    const raw = today.value?.costUsd;
+    if (raw === null || raw === undefined || raw === '') {
+        return null;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
 });
 
-/** 钱：两位小数；没读到写「—」（null / undefined / 空串 → 「—」，0 仍是 0.00） */
-function fmtCny(value) {
-    if (value === null || value === undefined || value === '') {
-        return '—';
-    }
-    const number = Number(value);
-    return Number.isFinite(number) ? number.toFixed(2) : '—';
-}
-
-/** 美元：两位小数；没读到写「—」 */
-function fmtMoney(value) {
-    if (value === null || value === undefined || value === '') {
-        return '—';
-    }
-    const number = Number(value);
-    return Number.isFinite(number) ? number.toFixed(2) : '—';
-}
-
-/** token：中文量级（亿 / 万），没读到写「—」 */
+/** token：中文量级（亿 / 万）；本卡口径是「没读到就写 —」，所以 0 也按「没读到」处理 */
 function fmtTok(value) {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0) {
         return '—';
     }
-    if (number >= 1e8) {
-        return `${(number / 1e8).toFixed(2)}亿`;
-    }
-    if (number >= 1e4) {
-        return `${(number / 1e4).toFixed(1)}万`;
-    }
-    return String(Math.round(number));
+    return fmtTokensZh(number);
 }
 
 /** 调用次数：≥1 万折「万」，其余千分位 */
@@ -86,7 +76,7 @@ function fmtCalls(value) {
     if (number >= 1e4) {
         return `${(number / 1e4).toFixed(1)}万`;
     }
-    return number.toLocaleString('zh-CN');
+    return fmtInt(number);
 }
 
 /** 缓存命中率 = 缓存 token ÷ 输入 token（先合计再相除，不对行级比率平均） */
@@ -124,11 +114,11 @@ const cardTip = computed(() => {
     if (!all) {
         return '今日消耗为网关库现算（准实时）；累计来自本机消耗台账的折叠账，这次没读到，显示「—」不是 0。';
     }
-    return `累计：调用 ${Number(all.requests || 0).toLocaleString('zh-CN')} 次 · ≈¥${fmtCny(all.costCny)}（$${fmtMoney(all.costUsd)}，历史按入账当时汇率冻结）\n`
-        + `　　　token ${Number(all.totalTokens || 0).toLocaleString('zh-CN')}`
-        + `（输入 ${Number(all.promptTokens || 0).toLocaleString('zh-CN')}`
-        + ` · 输出 ${Number(all.completionTokens || 0).toLocaleString('zh-CN')}`
-        + ` · 缓存命中 ${Number(all.cachedTokens || 0).toLocaleString('zh-CN')}）\n`
+    return `累计：调用 ${fmtInt(all.requests)} 次 · ≈¥${fmtMoney(all.costCny)}（$${fmtMoney(all.costUsd)}，历史按入账当时汇率冻结）\n`
+        + `　　　token ${fmtInt(all.totalTokens)}`
+        + `（输入 ${fmtInt(all.promptTokens)}`
+        + ` · 输出 ${fmtInt(all.completionTokens)}`
+        + ` · 缓存命中 ${fmtInt(all.cachedTokens)}）\n`
         + '今日段由网关库现算（准实时）；累计来自本机消耗台账每小时折叠的长期账，网关清台账不影响这里的累计。';
 });
 
@@ -155,9 +145,9 @@ const ledgerNote = computed(() => {
             <div class="ledger-main">
                 <em>今日消耗</em>
                 <b v-if="!hasTodayCalls || todayCost === null">—</b>
-                <b v-else>≈¥{{ fmtCny(todayCost) }}</b>
+                <b v-else>≈¥{{ fmtMoney(todayCost) }}</b>
                 <i v-if="hasTodayCalls && todayCost !== null" class="ledger-note">
-                    ${{ fmtMoney(todayCostUsd) }} · {{ fmtTok(today?.totalTokens) }} tok
+                    ${{ fmtMoney(todayCostUsd) }} · {{ fmtTokensZh(today?.totalTokens) }} tok
                 </i>
             </div>
             <div class="ledger-side">
@@ -171,7 +161,7 @@ const ledgerNote = computed(() => {
             <div class="ledger-row">
                 <em>累计</em>
                 <span class="ledger-dots"></span>
-                <b>≈¥{{ fmtCny(allTime.costCny) }}</b>
+                <b>≈¥{{ fmtMoney(allTime.costCny) }}</b>
                 <i class="ledger-note">${{ fmtMoney(allTime.costUsd) }} · {{ fmtCalls(allTime.requests) }} 次</i>
             </div>
         </div>

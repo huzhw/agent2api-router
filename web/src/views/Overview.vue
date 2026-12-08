@@ -11,6 +11,7 @@ import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, 
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
+import { providerLabel, ensureChannelMeta } from '../composables/useChannelMeta.js';
 
 /**
  * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日签到 / 消耗小账，
@@ -65,6 +66,9 @@ async function load(force = false) {
     const seq = requestSeq + 1;
     requestSeq = seq;
     loading.value = true;
+    // 手动「同步」失败的原因独立保存：后面 state 拉取成功会把 errorText 清掉，
+    // 不清这条，否则用户点「同步」失败后提示一闪就没
+    let syncError = '';
     try {
         if (force) {
             // 手动「同步」按钮：让网关把账号 / 模型 / 目录全量重拉一遍再读数。
@@ -73,7 +77,7 @@ async function load(force = false) {
             try {
                 await forceRefresh();
             } catch (e) {
-                errorText.value = `网关同步失败：${e.message || String(e)}`;
+                syncError = `网关同步失败：${e.message || String(e)}`;
             }
         }
         // 状态、今日读数、签到进度、补签状态、实时使用各拉各的：一个失败不拖垮另一个
@@ -92,11 +96,16 @@ async function load(force = false) {
             const data = stateResult.value;
             state.value = data;
             updatedAt.value = Date.now();
-            if (data.gateway.ok) {
+            if (syncError) {
+                // 同步失败优先于「网关可达」：两件事都得让人看见
+                errorText.value = syncError;
+            } else if (data.gateway.ok) {
                 errorText.value = '';
             } else {
                 errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
             }
+        } else if (syncError) {
+            errorText.value = `${syncError}；状态接口也失败了：${stateResult.reason?.message ?? stateResult.reason}`;
         } else {
             errorText.value = `接口请求失败：${stateResult.reason?.message ?? stateResult.reason}`;
         }
@@ -152,6 +161,10 @@ onMounted(() => {
     load();
     // 渠道 logo 与账号页共用同一份缓存，只拉一次
     ensureIcons();
+    // 渠道显示名（实时块里的渠道标签用）：跨页共享同一份缓存，进页刷一次
+    ensureChannelMeta().catch(() => {
+        // 渠道名读不到就先显示 id
+    });
     startPolling();
     document.addEventListener('visibilitychange', onVisibilityChange);
 });
@@ -266,7 +279,9 @@ const liveSummary = computed(() => {
         if (count > 0) {
             busy.push({
                 provider: channel.provider,
-                label: providerLabels.value.get(channel.provider) || channel.provider,
+                // 状态行是复合键（接入id::渠道id）：providerLabels 只登记了 Agent2API 那份，
+                // 别的接入走 providerLabel 的通用回落，别把原始复合键贴到页面
+                label: providerLabels.value.get(channel.provider) || providerLabel(channel.provider),
                 count
             });
         }
@@ -470,7 +485,7 @@ function callsOf(provider) {
     let title = `今日调用 ${fmtInt(requests)} 次`;
     const cost = Number(item?.costCny);
     if (Number.isFinite(cost) && cost > 0) {
-        title += ` · ≈¥${cost.toFixed(2)}`;
+        title += ` · ≈¥${fmtCny(cost)}`;
     }
     return {
         text: `今日 ${fmtInt(requests)} 次`,
@@ -737,10 +752,11 @@ const donutSegments = computed(() => {
     });
 });
 
+/** 可用率：一个号都没有时返回 null（页面写「—」），不拿 0% 冒充 */
 const availableRate = computed(() => {
     const s = summary.value;
     if (!s.accounts) {
-        return 0;
+        return null;
     }
     return Math.round((s.ok / s.accounts) * 100);
 });
@@ -871,6 +887,8 @@ const channelCards = computed(() => state.value.channels.map(channel => {
         total: totalCallsOf(channel.id),
         totalTokens: totalTokensOf(channel.id),
         checkin: checkinOf(channel.id),
+        // 续期标记与余额读数无关：没有余额读数的渠道同样可能有「到期要人工重登」的号
+        refresh: refreshOf(channel),
         busy: busyOf(channel.id),
         balanceTotal: { text: '—', muted: true, title: view.title }
     };
@@ -903,10 +921,13 @@ const accountTopShare = computed(() => topShareOf(report.value?.accounts));
 /** 模型用量卡头：前 4 名覆盖的 token 占比 */
 const modelTopShare = computed(() => topShareOf(report.value?.models));
 
-/** 元 → 两位小数；没读到写「—」 */
+/** 元 → 两位小数 + 千分位；没读到写「—」 */
 function fmtCny(value) {
     const number = Number(value);
-    return Number.isFinite(number) ? number.toFixed(2) : '—';
+    if (!Number.isFinite(number)) {
+        return '—';
+    }
+    return number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 /** 占比条宽度：以卡面第一名为满格，其余线性折算 */
@@ -1005,8 +1026,8 @@ const accountTip = computed(() => reportTipOf('accounts'));
 const modelUsageTip = computed(() => reportTipOf('models'));
 
 /** 最近变化：一行横条最多挂 3 条，完整清单在悬停里 */
-const changePreview = computed(() => state.value.recentChanges.slice(0, 3));
-const changeTitle = computed(() => state.value.recentChanges
+const changePreview = computed(() => (state.value.recentChanges ?? []).slice(0, 3));
+const changeTitle = computed(() => (state.value.recentChanges ?? [])
     .map(item => `${fmtClock(item.ts)} ${item.text}`)
     .join('\n'));
 </script>
@@ -1062,7 +1083,7 @@ const changeTitle = computed(() => state.value.recentChanges
                                     />
                                 </svg>
                                 <div class="donut-center">
-                                    <div class="donut-value">{{ availableRate }}<span>%</span></div>
+                                    <div class="donut-value">{{ availableRate === null ? '—' : availableRate }}<span v-if="availableRate !== null">%</span></div>
                                     <div class="donut-label">可用率</div>
                                 </div>
                             </div>
@@ -1304,7 +1325,7 @@ const changeTitle = computed(() => state.value.recentChanges
                     </div>
                 </div>
 
-                <div v-if="state.recentChanges.length > 0" class="change-strip" :title="changeTitle">
+                <div v-if="(state.recentChanges ?? []).length > 0" class="change-strip" :title="changeTitle">
                     <b>最近变化</b>
                     <span v-for="(item, index) in changePreview" :key="index" class="change-item">
                         <span class="change-time">{{ fmtClock(item.ts) }}</span>
@@ -1577,6 +1598,13 @@ const changeTitle = computed(() => state.value.recentChanges
 .overview-fit .ov-body .version-chip {
     padding: 3px 8px;
     font-size: 10.5px;
+}
+
+/* 路由版本胶囊的 plain 态：中性灰蓝（tone-plain 只在本页出现，样式不收进全局） */
+.overview-fit .ov-body .version-chip.tone-plain {
+    background: #f8fafc;
+    border-color: #e2e8f0;
+    color: #64748b;
 }
 
 /* 渠道卡网格：auto-fill minmax(205px) —— 1366 宽内容区约 870px 落 4 列，1920 宽约 1426px 落 6 列 */

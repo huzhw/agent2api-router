@@ -133,7 +133,7 @@ const modelRows = computed(() => {
 </script>
 
 <template>
-    <div class="account-page rules-page">
+    <div class="account-page">
         <section class="acct-panel rules-panel">
             <header class="rules-head">
                 <div class="rules-head-main">
@@ -224,12 +224,13 @@ const modelRows = computed(() => {
                             </td>
                         </tr>
                         <tr :title="`账号要过 8 项检查才算可用，一项不过就出局：
-① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信 / 401·未识别 403 长冷却 ${routing.accountHardBlockSec ?? 3600} 秒 / 403 上游繁忙软冷却 ${routing.accountCooldownSec ?? 1800} 秒 / 400 短冷却 60 秒 / 上游慢 ${routing.slowAccountCooldownSec ?? 600} 秒）⑧ 没限流；
+① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信 / 401·未识别 403 长冷却 ${routing.accountHardBlockSec ?? 3600} 秒 / 403 上游繁忙软冷却 ${routing.accountCooldownSec ?? 1800} 秒 / 上游慢 ${routing.slowAccountCooldownSec ?? 600} 秒）⑧ 没限流；
 再加第 9 项：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 10 分钟则放行）。
 选号：优先沿用当前活跃号（换号档 0，不换号），没有才从游标位置轮换挑下一个。
 换号两段式：拿锁 → 换 → 再锁 ${routing.switchLockSec ?? 1800} 秒（同渠道两次换号至少隔这么久；首次激活同样上锁）；
-同渠道失败不换号，换渠道重试（任意失败 → 该渠道另加换号锁 ${routing.callFailSwitchLockSec ?? 600} 秒，锁期内同渠道不换号；429 → 号冷却 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 10 秒）。
+同渠道失败不换号，换渠道重试（除纯客户端错误 400 / 404 / 413 / 422 外，失败后 → 该渠道另加换号锁 ${routing.callFailSwitchLockSec ?? 600} 秒，锁期内同渠道不换号；429 → 号冷却 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 ${routing.channelBackoffSec ?? 10} 秒）。
 上游慢（超过 ${routing.slowFirstByteSec ?? 60} 秒没首块 / 完整响应）→ 渠道退避 ${routing.slowChannelBackoffSec ?? 120} 秒 + 号冷却 ${routing.slowAccountCooldownSec ?? 600} 秒，换渠道重试；已开始输出的流不中断。
+400 / 404 / 413 / 422（没命中渠道专属规则的）→ 不冷却账号、不退避渠道、不加失败换号锁，上游状态码原样回客户端；唯一例外是 Agent2API 的 404 model_not_found（单号组在网关侧缺失）：按「单号组缺失」冷却该号 60 秒 + 加换号锁并重拉对账。
 每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。`">
                             <td>
                                 <div class="rules-rule-name">

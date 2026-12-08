@@ -1,11 +1,11 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
-import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
+import { fmtClock, fmtFullTime, fmtDuration, fmtInt, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
@@ -21,6 +21,8 @@ const channels = ref([]);
 const routing = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 最近一次拉取失败的原话：首轮读不到时别再摆「没有进行中的请求」误导人 */
+const error = ref('');
 /** 接入筛选：'all' = 不筛；其余是接入 id（agent2api / zcode2api / 以后新加的） */
 const accessFilter = ref('all');
 /** 每秒跳一次的时钟：锁倒计时的心跳，只驱动显示，不碰数据 */
@@ -40,13 +42,15 @@ async function pull() {
     try {
         const status = await fetchStatus();
         channels.value = Array.isArray(status.channels) ? status.channels : [];
-        // 换号锁时长跟运行参数走：status 里现成带着 routing，不用另发请求
-        if (status.routing && Number(status.routing.switchLockSec) > 0) {
+        // 在飞上限 / 换号锁时长都跟运行参数走：status 里现成带着 routing，不用另发请求
+        if (status.routing) {
             routing.value = status.routing;
         }
+        error.value = '';
         updatedAt.value = Date.now();
-    } catch {
-        // 失败保留上次数据
+    } catch (e) {
+        // 失败保留上次数据，但要让页面知道「这次没读到」，不能装作一切正常
+        error.value = e?.message || String(e);
     } finally {
         loading.value = false;
         // 无论成败都放行下一轮
@@ -114,6 +118,20 @@ const busyChannels = computed(() => {
     return allBusyChannels.value.filter(channel => accessIdOfRow(channel) === accessFilter.value);
 });
 
+/**
+ * 筛选兜底：选了某一家接入，后来它一条忙渠道都不剩（选项卡按忙渠道生成、会消失），
+ * 此时筛位不改就等于把页面锁在空态、还看不到切换按钮 —— 自动回到「全部」。
+ */
+watch(accessOptions, (options) => {
+    if (accessFilter.value === 'all') {
+        return;
+    }
+    if (options.some(option => option.id === accessFilter.value)) {
+        return;
+    }
+    accessFilter.value = 'all';
+});
+
 /** 顶部读数：活跃渠道数、进行中请求数、换号锁、暂停中的号。 */
 const stats = computed(() => {
     let inFlight = 0;
@@ -132,6 +150,12 @@ const stats = computed(() => {
 /** 换号锁时长（运行参数 switchLockSec，秒）：读不到显示「一段时间」兜底。 */
 const switchLockSec = computed(() => {
     const value = Number(routing.value?.switchLockSec);
+    return Number.isFinite(value) && value > 0 ? value : null;
+});
+
+/** 单渠道在飞上限（运行参数 maxInFlightPerChannel）：页面文案跟配置走，不写死 2。 */
+const maxInFlight = computed(() => {
+    const value = Number(routing.value?.maxInFlightPerChannel);
     return Number.isFinite(value) && value > 0 ? value : null;
 });
 
@@ -170,7 +194,6 @@ function coolingText(channel) {
  * 当前账号上行：真实账号名优先；名字查不到（刚建组未同步 / 已删除）退回 8 位短号。
  * 名字只遮夹带的手机号（跟右上角脱敏开关走），短号按 ID 口径前 2 位 + •••。
  */
-/** 当前账号列只显示一行：真实名优先，名字查不到（刚建组未同步 / 已删除）退回 8 位短号。 */
 function activeAccountLabel(channel) {
     const name = channel.activeAccountName ?? '';
     if (name) {
@@ -202,7 +225,7 @@ function coolingTitle(channel) {
         <section class="acct-panel">
             <div class="acct-toolbar live-toolbar">
                 <span class="acct-toolbar-note">
-                    每个渠道同时只用一个账号、最多处理 2 个请求；账号出错会暂停一会儿再恢复
+                    每个渠道同时只用一个账号、最多处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求；账号出错会暂停一会儿再恢复
                 </span>
                 <!-- 接入筛选：两家以上接入都有忙渠道时才出现 -->
                 <div v-if="accessOptions.length > 1" class="acct-field">
@@ -228,26 +251,30 @@ function coolingTitle(channel) {
                 </div>
             </div>
 
+            <div v-if="error" class="live-alert danger">
+                读取失败：{{ error }}{{ updatedAt ? '（下面是上次读到的数据）' : '' }}
+            </div>
+
             <!-- 顶部统计条：四个读数并排，数字用等宽数字 -->
             <div class="live-stats">
                 <div class="live-stat">
                     <div class="live-stat-label">活跃渠道</div>
-                    <div class="live-stat-value">{{ stats.channels }}</div>
+                    <div class="live-stat-value">{{ fmtInt(stats.channels) }}</div>
                     <div class="live-stat-hint">有进行中的请求 / 换号锁 / 暂停号</div>
                 </div>
                 <div class="live-stat">
                     <div class="live-stat-label">进行中的请求</div>
-                    <div class="live-stat-value">{{ stats.inFlight }}</div>
+                    <div class="live-stat-value">{{ fmtInt(stats.inFlight) }}</div>
                     <div class="live-stat-hint">全部渠道合计</div>
                 </div>
                 <div class="live-stat">
                     <div class="live-stat-label">换号稳定锁</div>
-                    <div class="live-stat-value">{{ stats.locked }}</div>
+                    <div class="live-stat-value">{{ fmtInt(stats.locked) }}</div>
                     <div class="live-stat-hint">{{ switchLockHint }}</div>
                 </div>
                 <div class="live-stat">
                     <div class="live-stat-label">暂停中的账号</div>
-                    <div class="live-stat-value">{{ stats.cooling }}</div>
+                    <div class="live-stat-value">{{ fmtInt(stats.cooling) }}</div>
                     <div class="live-stat-hint">被限流或拒绝后暂停</div>
                 </div>
             </div>
@@ -263,6 +290,13 @@ function coolingTitle(channel) {
                 </div>
             </div>
 
+            <!-- 首轮就读不到：说清是没读到，不把「读失败」画成「没有请求」 -->
+            <div v-else-if="!updatedAt && error" class="live-empty">
+                <span class="live-empty-icon"><Icon name="pulse" /></span>
+                <p>实时状态这次没读到。</p>
+                <span>看上方错误提示，点「刷新」重试。</span>
+            </div>
+
             <!-- 空态：图标 + 一句说明 -->
             <div v-else-if="busyChannels.length === 0" class="live-empty">
                 <span class="live-empty-icon"><Icon name="pulse" /></span>
@@ -275,7 +309,7 @@ function coolingTitle(channel) {
                     <div class="live-section-head">
                         <div class="live-section-title-wrap">
                             <span class="live-section-title">活跃渠道</span>
-                            <span class="live-section-sub">一个渠道一个账号 · 最多同时处理 2 个请求 · 换号锁只挡换号，不挡请求</span>
+                            <span class="live-section-sub">一个渠道一个账号 · 最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求 · 换号锁只挡换号，不挡请求</span>
                         </div>
                         <span class="live-count">{{ busyChannels.length }} 个渠道</span>
                     </div>
@@ -355,9 +389,34 @@ function coolingTitle(channel) {
 <style scoped>
 /* ── 实时状态页：统计条 + 忙渠道表（只在本页生效）── */
 
+/* 页面根：作为本页样式的作用域钩子，同时兜住窄屏收缩 */
+.live-page {
+    min-width: 0;
+}
+
 .live-toolbar {
     padding: 10px 16px;
     background: var(--panel);
+}
+
+/* 读取失败提示条：与失败台账 / 任务页同一套（浅红底 + 细边） */
+.live-alert {
+    flex: none;
+    margin: 8px 16px 0;
+    padding: 7px 10px;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .live-toolbar .btn.small {
@@ -469,30 +528,30 @@ function coolingTitle(channel) {
     min-height: 0;
 }
 
-/* 表格：列宽固定、最后一列吃掉剩余宽度（渠道名不再被拉成一条长空白带） */
+/* 表格：列宽按百分比（宽屏不拉长空白带，窄屏各列一起收，不出横条） */
 .live-table {
     width: 100%;
     table-layout: fixed;
 }
 
 .live-table col.c-ch {
-    width: 260px;
+    width: 24%;
 }
 
 .live-table col.c-acc {
-    width: 240px;
+    width: 24%;
 }
 
 .live-table col.c-doing {
-    width: 96px;
+    width: 12%;
 }
 
 .live-table col.c-lock {
-    width: 150px;
+    width: 18%;
 }
 
 .live-table col.c-rest {
-    width: auto;
+    width: 22%;
 }
 
 .live-table th {
@@ -564,16 +623,6 @@ function coolingTitle(channel) {
     white-space: nowrap;
     font-size: 12.5px;
     color: var(--text-soft);
-}
-
-.live-acct-sub {
-    margin-top: 1px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--faint);
 }
 
 /* 状态：小圆点 + 文案，颜色只表语义 */

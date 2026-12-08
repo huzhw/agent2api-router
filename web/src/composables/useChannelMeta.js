@@ -78,8 +78,10 @@ function labelKeyOf(provider) {
 
 /** 内部装载：拉 state、族表与接入层渠道清单，抽出渠道名 / 顺位 / 原始列表 / 族表；失败时保留上一次的值。 */
 async function load() {
+    // 网关状态是主数据源，但另外四个读不到都不该连坐 —— 各带 catch，一起等；
+    // state 失败时沿用上一次的渠道表（channels 不清空），页面至少还有上个业务的名字可显示
     const [state, families, accessChannels, channelOrder, access] = await Promise.all([
-        fetchState(),
+        fetchState().catch(() => null),
         // 族表读不到（后端旧版本）不阻断：按真渠道独立处理
         fetchFamilies().catch(() => null),
         // 接入层渠道清单读不到（后端旧版本 / 刚起）不阻断：标签退回网关那一份
@@ -94,47 +96,66 @@ async function load() {
         // 只保留有 id 的行：后面按 id 查名、按顺序取配色，脏行会把位次挤乱
         accessRows.value = nextAccessRows.filter(row => row && typeof row.id === 'string' && row.id !== '');
     }
-    const nextOrderTable = {};
-    for (const row of channelOrder?.providers ?? []) {
-        if (!row?.provider) {
-            continue;
+    // 排序表读不到就保留上一次的表（拿空表覆盖会让所有页面退回默认顺序）
+    if (channelOrder) {
+        const nextOrderTable = {};
+        for (const row of channelOrder.providers ?? []) {
+            if (!row?.provider) {
+                continue;
+            }
+            nextOrderTable[String(row.provider)] = Number(row.sortNo) || 0;
         }
-        nextOrderTable[String(row.provider)] = Number(row.sortNo) || 0;
+        orderByProvider.value = nextOrderTable;
     }
-    orderByProvider.value = nextOrderTable;
-    const nextLabels = {};
-    const nextOrder = {};
-    const list = Array.isArray(state.channels) ? state.channels : [];
-    // 先铺接入层清单（两家接入都带复合键），再用网关渠道表覆盖 Agent2API 那一份：
-    // 网关表是 Agent2API 标签的权威来源，接入层那份是同一批渠道的镜像
-    for (const channel of accessChannels?.channels ?? []) {
-        if (!channel?.id) {
-            continue;
+    // 网关渠道表没读到（state 失败）：标签 / 顺位表保持上一次，不拿空表把已有显示名冲掉
+    if (state) {
+        const nextLabels = {};
+        const nextOrder = {};
+        const list = Array.isArray(state.channels) ? state.channels : [];
+        // 先铺接入层清单（两家接入都带复合键），再用网关渠道表覆盖 Agent2API 那一份：
+        // 网关表是 Agent2API 标签的权威来源，接入层那份是同一批渠道的镜像
+        for (const channel of accessChannels?.channels ?? []) {
+            if (!channel?.id) {
+                continue;
+            }
+            nextLabels[channel.id] = channel.label ?? '';
         }
-        nextLabels[channel.id] = channel.label ?? '';
+        list.forEach((channel, index) => {
+            nextLabels[`agent2api::${channel.id}`] = channel.label ?? '';
+            nextOrder[channel.id] = index;
+        });
+        labels.value = nextLabels;
+        providerOrder.value = nextOrder;
+        channels.value = list;
+    } else if (accessChannels?.channels) {
+        // 网关表没读到但接入层清单到了：至少把复合键标签更新一轮，不碰网关顺位
+        const nextLabels = { ...labels.value };
+        for (const channel of accessChannels.channels) {
+            if (!channel?.id) {
+                continue;
+            }
+            nextLabels[channel.id] = channel.label ?? '';
+        }
+        labels.value = nextLabels;
     }
-    list.forEach((channel, index) => {
-        nextLabels[`agent2api::${channel.id}`] = channel.label ?? '';
-        nextOrder[channel.id] = index;
-    });
-    labels.value = nextLabels;
-    providerOrder.value = nextOrder;
-    channels.value = list;
 
-    const nextMembers = {};
-    const nextKeyOf = {};
-    for (const family of families?.families ?? []) {
-        const members = Array.isArray(family?.members) && family.members.length > 0 ? family.members : [family?.key];
-        if (!family?.key) {
-            continue;
+    // 族表读不到也保留上一次：清空会让同族插件条目（raccoon-plugin）当场丢族、各算各的
+    if (families) {
+        const nextMembers = {};
+        const nextKeyOf = {};
+        for (const family of families.families ?? []) {
+            const members = Array.isArray(family?.members) && family.members.length > 0 ? family.members : [family?.key];
+            if (!family?.key) {
+                continue;
+            }
+            nextMembers[family.key] = members;
+            for (const id of members) {
+                nextKeyOf[id] = family.key;
+            }
         }
-        nextMembers[family.key] = members;
-        for (const id of members) {
-            nextKeyOf[id] = family.key;
-        }
+        familyMembers.value = nextMembers;
+        familyKeyOf.value = nextKeyOf;
     }
-    familyMembers.value = nextMembers;
-    familyKeyOf.value = nextKeyOf;
 }
 
 /**

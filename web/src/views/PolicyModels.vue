@@ -125,10 +125,17 @@ const rows = computed(() => {
                     capabilities: member.capabilities ?? null,
                     catalogState: member.catalogState ?? 'ok',
                     pricing: pricingOf(member.provider, member.model),
-                    accounts: 0
+                    accounts: 0,
+                    // 这个成员出现在哪几个池组里：移出 / 换模型要按池写回网关（不传 poolId 会落到第一个池）
+                    poolIds: new Set()
                 });
             }
-            map.get(key).accounts += (member.accounts ?? []).length;
+            const row = map.get(key);
+            row.accounts += (member.accounts ?? []).length;
+            const poolId = String(pool.id ?? '').trim();
+            if (poolId) {
+                row.poolIds.add(poolId);
+            }
         }
     }
     return [...map.values()]
@@ -561,8 +568,18 @@ function fixTargetOf(row) {
 }
 
 /**
- * 一键修正：先移出失效 id，再加入建议的启用 id，两步都经后端写网关池组。
- * add 失败时（例如该渠道此刻没有可用账号）这个成员会从池里消失 —— 页面重读后直接看得到，不静默。
+ * 成员要写回的池组 id：计划里带几个池就写几个；旧后端没给池 id 时退回 null
+ * （updatePoolModel 缺省取第一个池，保持老行为）。
+ */
+function poolIdsOf(row) {
+    const ids = [...(row.poolIds ?? [])].filter(Boolean);
+    return ids.length > 0 ? ids : [null];
+}
+
+/**
+ * 一键修正：先把建议的启用 id 加进它所在的每个池，再移出失效 id，两步都经后端写网关池组。
+ * 先加后移：加失败（例如该渠道此刻没有可用账号）时失效成员还在池里，不会两头落空；
+ * 加成功但移出失败的重复成员页面重读后直接看得到，不静默。
  */
 async function doFix(row) {
     const target = fixTargetOf(row);
@@ -572,25 +589,44 @@ async function doFix(row) {
     acting.value = true;
     actionError.value = '';
     try {
-        await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove' });
-        await updatePoolModel({ provider: row.provider, model: target, action: 'add' });
+        for (const poolId of poolIdsOf(row)) {
+            const base = poolId ? { poolId } : {};
+            await updatePoolModel({ provider: row.provider, model: target, action: 'add', ...base });
+            await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove', ...base });
+        }
     } catch (e) {
         actionError.value = e.message || String(e);
     } finally {
+        // 中途失败也可能已经动过某个池：一律重读计划，页面以网关真实状态为准
         await pullAll();
         acting.value = false;
     }
 }
 
 async function doRemove(row) {
+    if (!window.confirm(`确定从网关池组里移出 ${row.provider} / ${row.model}？\n移出后会连带清掉它的单号通道，调度立即不再使用；未保存的规格改动不受影响。`)) {
+        return;
+    }
     acting.value = true;
     actionError.value = '';
     try {
-        await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove' });
-        await pullAll();
+        let removed = 0;
+        for (const poolId of poolIdsOf(row)) {
+            const base = poolId ? { poolId } : {};
+            const result = await updatePoolModel({ provider: row.provider, model: row.model, action: 'remove', ...base });
+            if (result.changed !== false) {
+                removed += 1;
+            }
+        }
+        // 每个池都回「池里没有这个模型」：多半刚被别处移出，重读计划即可，不当成失败
+        if (removed === 0) {
+            actionError.value = '这几个池里都已经没有这个成员（可能刚在别处移出），已重读最新计划';
+        }
     } catch (e) {
         actionError.value = e.message || String(e);
     } finally {
+        // 成功 / 中途失败都重读计划：网关真实状态以重读结果为准
+        await pullAll();
         acting.value = false;
     }
 }
@@ -619,7 +655,7 @@ onMounted(() => {
                 </div>
                 <div class="pm-field">
                     <span class="pm-field-label">规格来源</span>
-                    <div class="seg pm-seg">
+                    <div class="seg">
                         <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
                         <button class="seg-btn" :class="{ active: filter === 'default' }" @click="filter = 'default'">跟随默认</button>
                         <button class="seg-btn" :class="{ active: filter === 'custom' }" @click="filter = 'custom'">自定义</button>
@@ -950,6 +986,10 @@ onMounted(() => {
 <style scoped>
 /* ── 能力档位页视觉：白底卡片 + 紧凑数据表 ─────────────────
    令牌统一取 styles.css 的 :root；本页只做版式，不改取数 / 保存逻辑。 */
+
+.pm-panel {
+    min-width: 0;
+}
 
 /* 左栏渠道列表：与模型清单页同一套选中态 */
 .pm-page :deep(.chan-rail-head) {

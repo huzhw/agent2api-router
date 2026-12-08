@@ -40,6 +40,11 @@ const notice = ref('');
  */
 const pendingKeys = ref(new Set());
 let timer = null;
+/**
+ * 手动触发成功后会 await pull()，定时轮询也可能同时在飞：慢的旧响应回来得晚会把新台账盖掉。
+ * 用序号只接受最新一轮的结果。
+ */
+let requestSeq = 0;
 
 /** 筛选条件：关键词 + 任务类型 + 运行状态，三者取交集 */
 const keyword = ref('');
@@ -235,17 +240,28 @@ function clampPage() {
 }
 
 async function pull() {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     error.value = '';
     try {
         const statePayload = await fetchState();
+        // 已经有更新的一轮在跑 / 已跑完 → 丢弃本轮结果
+        if (seq !== requestSeq) {
+            return;
+        }
         tasks.value = Array.isArray(statePayload.tasks) ? statePayload.tasks : [];
         updatedAt.value = Date.now();
         clampPage();
     } catch (e) {
+        if (seq !== requestSeq) {
+            return;
+        }
         error.value = e.message || String(e);
     } finally {
-        loading.value = false;
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -329,10 +345,16 @@ function fmtInterval(sec) {
         return `${value} 秒`;
     }
     if (value < 3600) {
-        return `${Math.round(value / 60)} 分钟`;
+        // 四舍五入到 60 分钟时进位成 1 小时，不写「60 分钟」这种别扭读数
+        const minutes = Math.round(value / 60);
+        if (minutes >= 60) {
+            return '1 小时';
+        }
+        return `${minutes} 分钟`;
     }
     const hours = Math.floor(value / 3600);
-    const minutes = Math.round((value % 3600) / 60);
+    // 分位向下取整：7199 秒是 1 小时 59 分，不能四舍五入成「1 小时 60 分」
+    const minutes = Math.floor((value % 3600) / 60);
     if (minutes === 0) {
         return `${hours} 小时`;
     }
@@ -415,6 +437,13 @@ function fmtInterval(sec) {
                         <span class="sk sk-num"></span>
                         <span class="sk sk-result"></span>
                     </div>
+                </div>
+
+                <!-- 首次就读不到：说明是没读到，不把「读失败」画成「任务还没跑」 -->
+                <div v-else-if="!updatedAt && error" class="tk-empty">
+                    <span class="tk-empty-icon"><Icon name="clock" /></span>
+                    <p>任务台账这次没读到</p>
+                    <span>看上方错误提示，点「刷新」重试。</span>
                 </div>
 
                 <!-- 空态：图标 + 说明 -->
@@ -529,6 +558,14 @@ function fmtInterval(sec) {
     font-variant-numeric: tabular-nums;
 }
 
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* ── 提示条 ───────────────────────────────────────────── */
 .tk-alert {
     margin: 8px 14px 0;
@@ -616,7 +653,6 @@ function fmtInterval(sec) {
 
 .tk-table {
     width: 100%;
-    min-width: 960px;
     table-layout: fixed;
     border-collapse: collapse;
 }

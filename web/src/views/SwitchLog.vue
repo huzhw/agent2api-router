@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -34,6 +34,8 @@ const causeFilter = ref('all');
 const accessFilter = ref('all');
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 最近一次拉取失败的原话：首轮读不到时别再摆「没有换号记录」误导人 */
+const error = ref('');
 /** 当前打开的决策弹窗（null = 关闭） */
 const active = ref(null);
 /** 弹窗里展开明细的分组键（c-渠道原因 / m-条目原因 / fail 错误全文） */
@@ -52,9 +54,11 @@ async function pull() {
     try {
         const payload = await fetchSwitches(100);
         switches.value = Array.isArray(payload.switches) ? payload.switches : [];
+        error.value = '';
         updatedAt.value = Date.now();
-    } catch {
-        // 失败保留上次数据
+    } catch (e) {
+        // 失败保留上次数据，同时把失败原因显出来
+        error.value = e?.message || String(e);
     } finally {
         loading.value = false;
         // 无论成败都放行下一轮
@@ -378,6 +382,20 @@ const stats = computed(() => {
     return { total: list.length, active: activeCount, failure, activate, channels };
 });
 
+/**
+ * 接入筛选兜底：筛选项按当前 100 条流水里的接入生成，某一家整段滚出环后选项卡会消失，
+ * 筛位却还停在它上面 —— 自动回到「全部」，不让页面锁在空态。
+ */
+watch(accessOptions, (options) => {
+    if (accessFilter.value === 'all') {
+        return;
+    }
+    if (options.some(option => option.id === accessFilter.value)) {
+        return;
+    }
+    accessFilter.value = 'all';
+});
+
 /** ESC 关弹窗（只在弹窗开着时生效）。 */
 function onKeydown(event) {
     if (event.key === 'Escape' && active.value) {
@@ -452,6 +470,10 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
+            <div v-if="error" class="sw-alert danger">
+                读取失败：{{ error }}{{ updatedAt ? '（下面是上次读到的数据）' : '' }}
+            </div>
+
             <!-- 顶部读数条：四个数并排 -->
             <div class="sw-stats">
                 <div class="sw-stat">
@@ -485,6 +507,13 @@ onBeforeUnmount(() => {
                     <span class="sk sk-swap"></span>
                     <span class="sk sk-reason"></span>
                 </div>
+            </div>
+
+            <!-- 首轮就读不到：说清是没读到，不把「读失败」画成「没有换号」 -->
+            <div v-else-if="!updatedAt && error" class="sw-empty">
+                <span class="sw-empty-icon"><Icon name="swap" /></span>
+                <p>换号流水这次没读到。</p>
+                <span>看上方错误提示，点「刷新」重试。</span>
             </div>
 
             <!-- 空态：图标 + 一句说明 -->
@@ -541,7 +570,7 @@ onBeforeUnmount(() => {
                                         <span class="sw-cell-sub">{{ tierNumbers(event) }}</span>
                                     </td>
                                     <td>
-                                        <span class="sw-cell-main" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
+                                        <span class="sw-cell-main" :title="event.fromAccount ? maskAccount(event.fromAccount) : ''">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
                                         <span class="sw-cell-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
                                         <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="sw-cell-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
                                     </td>
@@ -737,9 +766,34 @@ onBeforeUnmount(() => {
 <style scoped>
 /* ── 换号监控页：事件表 + 决策弹窗（只在本页生效）── */
 
+/* 页面根：作为本页样式的作用域钩子，同时兜住窄屏收缩 */
+.sw-page {
+    min-width: 0;
+}
+
 .sw-toolbar {
     padding: 10px 16px;
     background: var(--panel);
+}
+
+/* 读取失败提示条：与失败台账 / 任务页同一套（浅红底 + 细边） */
+.sw-alert {
+    flex: none;
+    margin: 8px 16px 0;
+    padding: 7px 10px;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .sw-toolbar .btn.small,
@@ -802,9 +856,9 @@ onBeforeUnmount(() => {
     overflow: hidden;
 }
 
-/* 表格：11.5 表头 / 12.5 正文 / 细分隔线；宽表只在卡片内横滚 */
+/* 表格：11.5 表头 / 12.5 正文 / 细分隔线；列宽走 styles.css 的百分比，窄屏各列一起收 */
 .sw-log-table {
-    min-width: 980px;
+    width: 100%;
     table-layout: fixed;
 }
 
@@ -1080,6 +1134,11 @@ onBeforeUnmount(() => {
 /* ── 决策弹窗：浅色面板分层，不做卡片套卡片 ── */
 .sw-modal {
     border-radius: var(--radius);
+}
+
+/* 弹窗内区块：块间留白由 .sw-modal-body 的 gap 负责，这里只兜住窄屏收缩 */
+.sw-block {
+    min-width: 0;
 }
 
 .sw-modal-head {

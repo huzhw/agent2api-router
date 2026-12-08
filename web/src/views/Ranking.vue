@@ -6,6 +6,7 @@ import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
 import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
+import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import AccessChip from '../components/AccessChip.vue';
 
@@ -168,22 +169,17 @@ function routeClass(route) {
     return route === 'direct' ? 'info' : 'muted';
 }
 
-/** 来源类型悬停说明。 */
+/**
+ * 来源类型悬停说明：扣减比例取自 shared/routeMeta.js 的 ROUTE_PENALTY_RATE，
+ * 与后端 channelOrder.js 的模型评分同一份表（基础分 × (1 − 扣减率)）。
+ */
 function routeTitle(route) {
     const text = routeText(route);
-    if (route === 'direct') {
+    const rate = ROUTE_PENALTY_RATE[route] ?? ROUTE_PENALTY_RATE.unknown;
+    if (rate === 0) {
         return `${text}：厂牌官方直转，模型评分不扣分`;
     }
-    if (route === 'selfhost') {
-        return `${text}：官方自有算力部署开源权重，模型评分 -3`;
-    }
-    if (route === 'resale') {
-        return `${text}：官方渠道转售第三方额度 / 权重，模型评分 -5`;
-    }
-    if (route === 'platform') {
-        return `${text}：渠道官方但上游形态未证，模型评分 -5`;
-    }
-    return `${text}：权重来源无法确认，模型评分 -10`;
+    return `${text}：模型评分按基础分扣 ${Math.round(rate * 100)}%`;
 }
 
 /** 实测健康分是否已有有效样本（非中性兜底分）。 */
@@ -196,7 +192,11 @@ function observedText(value) {
     if (!hasObservedScore(value)) {
         return '—';
     }
-    return Number(value.score).toFixed(1);
+    const score = Number(value.score);
+    if (!Number.isFinite(score)) {
+        return '—';
+    }
+    return score.toFixed(1);
 }
 
 /** 实测健康分胶囊色系：80 分以上绿、50 分以上蓝、低于 50 警告黄。 */
@@ -467,9 +467,9 @@ function specTitle(row) {
                                     </td>
                                     <td>
                                         <div class="plan-ch">
-                                            <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider)" :size="20" :radius="5" />
+                                            <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider, { withAccess: false })" :size="20" :radius="5" />
                                             <div class="rk-ch-text">
-                                                <span class="account-name" :title="providerLabel(row.provider)">{{ providerLabel(row.provider) }}</span>
+                                                <span class="account-name" :title="providerLabel(row.provider, { withAccess: false })">{{ providerLabel(row.provider, { withAccess: false }) }}</span>
                                                 <AccessChip :access-id="accessIdOfRow(row)" />
                                                 <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                             </div>

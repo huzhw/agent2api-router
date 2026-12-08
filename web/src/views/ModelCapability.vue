@@ -50,7 +50,6 @@ const keyword = ref('');
 
 const {
     routing,
-    original,
     saving,
     error,
     savedAt,
@@ -594,6 +593,9 @@ function removeTitle(info) {
 async function removeMember(m) {
     if (!canRemoveMember(m)) {
         memberError.value = '该接入的池成员由它自己管理，不能从这里移出';
+        return;
+    }
+    if (!window.confirm(`确定从网关池组里移出 ${m.channelId} / ${m.model}？\n移出后会连带清掉它的单号通道，直写网关、不走本页草稿保存。`)) {
         return;
     }
     removing.value = memberKey(m);

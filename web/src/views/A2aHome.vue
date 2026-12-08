@@ -16,17 +16,39 @@ const loading = ref(false);
 const saving = ref(false);
 const error = ref('');
 const notice = ref('');
+/**
+ * 配置版本号（乐观锁）：保存开关时必须带回去，
+ * 否则别处并发保存会被整份覆盖（后端不带 revision 就跳过版本比对）。
+ */
+const revision = ref(null);
 let timer = null;
+/**
+ * 轮询与保存后的回读会叠起来：慢的旧响应回来得晚会把新读数盖掉。
+ * 用序号只接受最新一轮的结果。
+ */
+let requestSeq = 0;
 
 async function pull() {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     error.value = '';
     try {
-        access.value = await fetchAccess();
+        const payload = await fetchAccess();
+        if (seq !== requestSeq) {
+            return;
+        }
+        access.value = payload;
+        revision.value = typeof payload?.revision === 'number' ? payload.revision : null;
     } catch (e) {
+        if (seq !== requestSeq) {
+            return;
+        }
         error.value = e.message || String(e);
     } finally {
-        loading.value = false;
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -36,11 +58,17 @@ async function toggle() {
     error.value = '';
     notice.value = '';
     try {
-        await saveAccess({ agent2api: { enabled: !current } });
+        await saveAccess({ agent2api: { enabled: !current } }, revision.value);
         notice.value = `Agent2API 已${current ? '停用' : '启用'}`;
         await pull();
     } catch (e) {
-        error.value = e.message || String(e);
+        if (e.status === 409) {
+            // 别人先改了配置：重新读一遍再让人点，不覆盖对方（pull 会清空错误，提示要放在它后面）
+            await pull();
+            error.value = '配置已被别处修改，已重新读取，请确认后再点一次';
+        } else {
+            error.value = e.message || String(e);
+        }
     } finally {
         saving.value = false;
     }

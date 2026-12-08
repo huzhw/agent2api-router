@@ -93,7 +93,7 @@ const stats = computed(() => {
 </script>
 
 <template>
-    <div class="account-page pools-page">
+    <div class="account-page">
         <section class="acct-panel pools-panel">
             <header class="pools-head">
                 <div class="pools-head-main">
@@ -184,7 +184,7 @@ const stats = computed(() => {
                         <tbody>
                             <tr v-for="member in pool.members" :key="member.id">
                                 <td>
-                                    <span class="pools-name" :title="providerLabel(member.provider)">{{ providerLabel(member.provider) }}</span>
+                                    <span class="pools-name" :title="providerLabel(member.provider, { withAccess: false })">{{ providerLabel(member.provider, { withAccess: false }) }}</span>
                                     <AccessChip :access-id="accessIdOfRow(member)" />
                                     <span class="pools-sub" :title="member.provider">{{ member.provider }}</span>
                                 </td>

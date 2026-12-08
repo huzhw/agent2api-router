@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { NInput, NInputNumber } from 'naive-ui';
 import Icon from '../components/Icon.vue';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
@@ -43,6 +43,15 @@ const stats = computed(() => {
 /** 页面内输入 / 下拉统一 30px 高（naive small 默认 28px，只改本页主题变量） */
 const controlTheme = { heightSmall: '30px' };
 
+/** 前端校验提示（与 useRoutingConfig 的 error 分开，避免把「至少要留一条」画成「保存失败」） */
+const notice = ref('');
+
+/**
+ * 已有多少模型在「能力档位」页人工指定了规格序号（后端存的是 1 起的数组下标）：
+ * 上移 / 下移 / 删除会改变这些序号的指向，页面上要提醒先去核对。
+ */
+const pinnedCount = computed(() => Object.keys(routing.value.modelTiers ?? {}).length);
+
 /** 加一条规格：默认给 1M / 60K，页面里可以直接改。 */
 function addTier() {
     if (!Array.isArray(routing.value.tiers)) {
@@ -60,9 +69,10 @@ function addTier() {
 
 function removeTier(index) {
     if (routing.value.tiers.length <= 1) {
-        error.value = '至少要保留一条规格';
+        notice.value = '至少要保留一条规格';
         return;
     }
+    notice.value = '';
     routing.value.tiers.splice(index, 1);
 }
 
@@ -78,29 +88,36 @@ function moveTier(index, offset) {
 
 /** 保存前先做前端校验，别把 0 或空规格发到后端。 */
 async function doSave() {
+    notice.value = '';
     const tiers = routing.value.tiers ?? [];
     if (tiers.length === 0) {
-        error.value = '至少要保留一条规格';
+        notice.value = '至少要保留一条规格';
         return;
     }
     for (let index = 0; index < tiers.length; index += 1) {
         if (!(Number(tiers[index].context) > 0)) {
-            error.value = `第 ${index + 1} 条规格的「上下文窗口」必须大于 0`;
+            notice.value = `第 ${index + 1} 条规格的「上下文窗口」必须大于 0`;
             return;
         }
         if (!(Number(tiers[index].output) > 0)) {
-            error.value = `第 ${index + 1} 条规格的「最大输出 Token」必须大于 0`;
+            notice.value = `第 ${index + 1} 条规格的「最大输出 Token」必须大于 0`;
             return;
         }
     }
     await save();
 }
 
-onMounted(refresh);
+/** 刷新：重读数据库里的当前值，并清掉上一次的输入提示。 */
+async function reload() {
+    notice.value = '';
+    await refresh();
+}
+
+onMounted(reload);
 </script>
 
 <template>
-    <div class="account-page pt-page">
+    <div class="account-page">
         <section class="acct-panel pt-panel">
             <div class="pt-toolbar">
                 <span class="pt-toolbar-note" title="从上往下就是优先顺序；每次请求选第一条够用的规格">
@@ -109,7 +126,7 @@ onMounted(refresh);
                 <div class="pt-toolbar-actions">
                     <span v-if="savedAt" class="pt-note">已保存 · {{ fmtClock(savedAt) }}</span>
                     <span class="pt-note">配置版本 {{ db?.revision ?? '—' }}</span>
-                    <button class="btn small" :disabled="loading" @click="refresh">刷新</button>
+                    <button class="btn small" :disabled="loading" @click="reload">刷新</button>
                     <button class="btn small primary" @click="addTier">加一条规格</button>
                 </div>
             </div>
@@ -118,6 +135,11 @@ onMounted(refresh);
                 数据库不可用，当前使用本地文件配置；保存会失败，等数据库恢复后点「刷新」再改。
             </div>
             <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
+            <div v-if="notice" class="plan-notice danger">{{ notice }}</div>
+            <div v-if="pinnedCount > 0" class="plan-notice info">
+                已有 {{ pinnedCount }} 个模型在「能力档位」页人工指定了规格序号；上移 / 下移 / 删除规格会改变这些序号的指向
+                （删到越界时该指定退回自动），改完请回「能力档位」核对。
+            </div>
 
             <div class="pt-stats">
                 <div v-for="item in stats" :key="item.label" class="pt-stat">
@@ -160,7 +182,7 @@ onMounted(refresh);
                         <col class="pt-c-label" />
                         <col class="pt-c-ctx" />
                         <col class="pt-c-out" />
-                        <col class="pt-c-enter" />
+                        <col />
                         <col class="pt-c-op" />
                     </colgroup>
                     <thead>

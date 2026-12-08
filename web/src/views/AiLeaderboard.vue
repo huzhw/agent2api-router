@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
-import { fetchAiLeaderboardPage, fetchCatalog } from '../api.js';
+import { fetchAiLeaderboardPage, fetchCatalog, fetchConfig } from '../api.js';
 import { fmtClock } from '../format.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
 import SimplePager from '../components/SimplePager.vue';
@@ -15,7 +15,8 @@ import Icon from '../components/Icon.vue';
  *
  * 跨接入（2026-12-08）：池成员来自全部接入（fetchCatalog().pools）。
  * 高亮仍是**纯模型名匹配**（口径甲）：榜单是模型级榜单，不按接入拆列；
- * 归类口径的家族名按裸渠道 id 查知识库（知识库跨接入共享）。
+ * 归类口径的家族名按裸渠道 id 查知识库（知识库跨接入共享），
+ * 并套用架构师的归类映射（routing.modelAliases），与「模型归类」页同一口径。
  */
 const PAGE_SIZE = 20;
 
@@ -26,7 +27,7 @@ const loading = ref(false);
 const error = ref('');
 const keyword = ref('');
 const scope = ref('cn');
-const meta = ref({ updatedText: '', fetchedAt: 0, lastError: '', running: false });
+const meta = ref({ updatedText: '', fetchedAt: 0 });
 
 /** 池内模型家族的归一化名字集合：命中的榜单项高亮。 */
 const poolKeys = ref(new Set());
@@ -43,17 +44,23 @@ function inPool(row) {
 
 /**
  * 读池成员（跨接入），按归类口径收集家族名；失败就当作空池（不高亮）。
- * 家族名 / 版本名按**裸渠道 id** 查知识库（知识库跨接入共享，复合键查不到）。
+ * 家族名 / 版本名按**裸渠道 id** 查知识库（知识库跨接入共享，复合键查不到）；
+ * 归类映射（routing.modelAliases）一并传入 resolveModelGroup —— 架构师配了归类后，
+ * 这里的「在池」高亮与「模型归类」页保持同一口径。
  */
 async function loadPoolKeys() {
     try {
-        const payload = await fetchCatalog();
+        const [payload, configPayload] = await Promise.all([
+            fetchCatalog(),
+            fetchConfig().catch(() => null)
+        ]);
+        const aliases = configPayload?.routing?.modelAliases ?? {};
         const keys = new Set();
         for (const pool of payload?.pools ?? []) {
             for (const member of pool.members ?? []) {
                 // 裸渠道 id：目录行自带 channelId；缺了回落复合键剥前缀
                 const channelId = memberChannelId(member);
-                const resolved = resolveModelGroup(channelId, member.model);
+                const resolved = resolveModelGroup(channelId, member.model, aliases);
                 for (const candidate of [resolved?.meta?.version, resolved?.key, member.model]) {
                     const key = nameKey(candidate);
                     if (key) {
@@ -121,7 +128,14 @@ function priceText(value) {
 
 const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 
+/**
+ * 请求序号：连续翻页 / 改搜索词 / 切范围时会有多份请求在飞，
+ * 只认最后发出的那一份，先发后到的旧响应不覆盖新结果。
+ */
+let loadSeq = 0;
+
 async function load() {
+    const seq = ++loadSeq;
     loading.value = true;
     error.value = '';
     try {
@@ -131,27 +145,33 @@ async function load() {
             q: keyword.value.trim(),
             scope: scope.value
         });
+        // 已被更新的请求取代：这份响应丢弃，不写状态
+        if (seq !== loadSeq) {
+            return;
+        }
         rows.value = Array.isArray(payload?.rows) ? payload.rows : [];
         total.value = Number(payload?.total || 0);
         meta.value = {
             updatedText: payload?.updatedText || '',
-            fetchedAt: Number(payload?.fetchedAt || 0),
-            lastError: payload?.lastError || '',
-            running: payload?.running === true
+            fetchedAt: Number(payload?.fetchedAt || 0)
         };
-        // 页码被筛选条件挤到范围外：夹回有效范围再取一次
+        // 页码被筛选条件挤到范围外：夹回有效范围（page 的 watch 会重取一次）
         if (page.value > pages.value && pages.value >= 1) {
             page.value = pages.value;
-            await load();
             return;
         }
         if (payload?.lastError) {
             error.value = payload.lastError;
         }
     } catch (e) {
-        error.value = e.message || String(e);
+        // 过期的失败也不覆盖新请求的状态
+        if (seq === loadSeq) {
+            error.value = e.message || String(e);
+        }
     } finally {
-        loading.value = false;
+        if (seq === loadSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -181,6 +201,14 @@ watch(page, () => {
 onMounted(() => {
     load();
     loadPoolKeys();
+});
+
+onBeforeUnmount(() => {
+    // 离开页面时清掉还在等 300ms 的搜索防抖，避免卸载后触发 load 写状态
+    if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+    }
 });
 </script>
 

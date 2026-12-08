@@ -7,7 +7,7 @@ import ModelCapability from './ModelCapability.vue';
 </script>
 
 <template>
-    <ModelCapability mode="alias" class="alias-page" />
+    <ModelCapability mode="alias" />
 </template>
 
 <style scoped>

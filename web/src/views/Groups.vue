@@ -305,9 +305,34 @@ const searchPlaceholder = computed(() => {
     return '组 id / 对外 model / 渠道 / 模型 / 账号…';
 });
 
-const detailJson = computed(() => (
-    detail.value?.group ? JSON.stringify(detail.value.group, null, 2) : ''
-));
+/**
+ * 详情弹窗里的「组体（只读）」JSON：组体本身带账号 id（members[].accounts）、
+ * 组描述里也写着账号 id（「单号组：<账号id>」）。这里按全局脱敏开关把两处一起遮掉，
+ * 否则详情弹窗会绕过右上角的脱敏开关把完整账号 id 露出来。
+ */
+const detailJson = computed(() => {
+    if (!detail.value?.group) {
+        return '';
+    }
+    const clone = JSON.parse(JSON.stringify(detail.value.group));
+    const rawIds = new Set();
+    for (const member of clone.members ?? []) {
+        if (!Array.isArray(member.accounts)) {
+            continue;
+        }
+        member.accounts = member.accounts.map(accountId => {
+            rawIds.add(String(accountId));
+            return maskAccount(accountId);
+        });
+    }
+    if (typeof clone.description === 'string' && rawIds.size > 0) {
+        // 描述里的账号 id 逐条替换成脱敏后的写法（关掉脱敏时 maskAccount 原样返回）
+        for (const accountId of rawIds) {
+            clone.description = clone.description.split(accountId).join(maskAccount(accountId));
+        }
+    }
+    return JSON.stringify(clone, null, 2);
+});
 
 /* ── 清理多余单号组：弹窗确认后写网关（唯一一个会写网关的动作） ─────────── */
 
@@ -345,7 +370,7 @@ async function doClean() {
 </script>
 
 <template>
-    <div class="account-page page-with-rail groups-page">
+    <div class="account-page page-with-rail">
         <ChannelRail :items="railItems" />
         <section class="acct-panel groups-panel">
             <header class="groups-head">
@@ -574,7 +599,7 @@ async function doClean() {
                                 <tbody>
                                     <tr v-for="item in filteredStale" :key="item.account">
                                         <td>
-                                            <span class="groups-name">{{ providerLabel(item.provider) }}</span>
+                                            <span class="groups-name">{{ providerLabel(item.provider, { withAccess: false }) }}</span>
                                             <AccessChip :access-id="accessIdOfRow(item)" />
                                             <span class="groups-account-sub">{{ item.provider }}</span>
                                         </td>

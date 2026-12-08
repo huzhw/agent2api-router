@@ -296,11 +296,12 @@ async function pull() {
             accessKnown.value = true;
             accessRow.value = list.find(item => item && item.id === props.accessId) ?? null;
         }
-        if (accessPayload?.revision !== undefined) {
-            revision.value = accessPayload.revision;
-        }
-        // 有未保存的勾选时不动草稿，别把用户的编辑冲掉
+        // 有未保存的勾选时不动草稿，也别刷新版本号 —— 草稿是旧值、版本号却已最新的话，
+        // 保存时不会 409，会直接把别处刚改过的启用名单覆盖掉。重置草稿时两者一起对齐。
         if (!dirty.value) {
+            if (accessPayload?.revision !== undefined) {
+                revision.value = accessPayload.revision;
+            }
             resetDraft();
         }
         pulledAt.value = Date.now();

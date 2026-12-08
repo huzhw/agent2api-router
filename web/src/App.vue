@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
@@ -293,7 +293,11 @@ function buildAccessBusiness(key, data) {
  * 读不到就写「已启用」，不拿未知冒充不通。
  */
 function accessHintOf(key, data) {
-    if (!data || data.enabled !== true) {
+    // 读数还没到（data 为 null）= 状态未知，不能写成「已停用」—— 那是把未知当结论
+    if (!data) {
+        return '状态未知（读数还没到）';
+    }
+    if (data.enabled !== true) {
         return '已停用';
     }
     if (key === 'agent2api') {
@@ -548,6 +552,35 @@ const VIEW_META = {
 const LEGACY_VIEW_IDS = { capability: 'score' };
 
 /**
+ * 只做入口、自己不渲染页面的菜单项 → 它默认打开的子页 id。
+ * 深链直接写成入口 id（#route/knowledge、#agent2api/modelstd）时落到第一个子页。
+ */
+const ENTRY_TABS = {
+    knowledge: 'tiers',
+    modelstd: 'mapping'
+};
+
+/**
+ * 深链里的页面 id → 真正渲染的视图 id。
+ * 菜单里有「入口项」自己不渲染页面，靠 tab 指向第一个子页（如 knowledge → tiers、
+ * modelstd → mapping）；深链写成这些入口 id 时也要落到子页，不能掉回总览。
+ *
+ * @param {string} id 深链里的页面 id
+ * @returns {string|null} 可渲染的视图 id；不是合法页面返回 null
+ */
+function resolveViewId(id) {
+    const legacy = LEGACY_VIEW_IDS[id] ?? id;
+    if (Object.prototype.hasOwnProperty.call(VIEWS, legacy)) {
+        return legacy;
+    }
+    const tab = ENTRY_TABS[legacy];
+    if (tab && Object.prototype.hasOwnProperty.call(VIEWS, tab)) {
+        return tab;
+    }
+    return null;
+}
+
+/**
  * 当前页签：支持地址栏 hash 深链。
  *
  * 深链写法：`#<业务key>/<页面id>`（例：#workbuddy/acc-models、#agent2api/a2a-home、#route/requests）——
@@ -559,21 +592,17 @@ const LEGACY_VIEW_IDS = { capability: 'score' };
  */
 function parseHash() {
     const raw = String(window.location.hash || '').replace(/^#\/?/, '');
-    const slash = raw.indexOf('/');
+    // hash 里可能带查询串（脱敏强制模式 `#/requests?mask=1`，见 mask.js）：路径段只取问号前
+    const queryAt = raw.indexOf('?');
+    const path = queryAt >= 0 ? raw.slice(0, queryAt) : raw;
+    const slash = path.indexOf('/');
     if (slash > 0) {
-        const business = raw.slice(0, slash);
-        const viewRaw = raw.slice(slash + 1);
-        const view = LEGACY_VIEW_IDS[viewRaw] ?? viewRaw;
-        return {
-            business,
-            view: Object.prototype.hasOwnProperty.call(VIEWS, view) ? view : 'overview'
-        };
+        const business = path.slice(0, slash);
+        const view = resolveViewId(path.slice(slash + 1));
+        return { business, view: view ?? 'overview' };
     }
-    const view = LEGACY_VIEW_IDS[raw] ?? raw;
-    return {
-        business: '',
-        view: Object.prototype.hasOwnProperty.call(VIEWS, view) ? view : 'overview'
-    };
+    const view = resolveViewId(path);
+    return { business: '', view: view ?? 'overview' };
 }
 
 /** 深链里指定的业务：等接入清单拿到后再落（业务块是动态生成的） */
@@ -654,7 +683,8 @@ provide('shellVersions', { iterVersion, gatewayUpdate });
 async function loadShell() {
     try {
         const state = await fetchState();
-        gateway.value = state.gateway;
+        // 后端固定会回 gateway 读数；缺字段时按「不可达」记，不拿旧值冒充在线
+        gateway.value = state?.gateway ?? { ok: false, baseUrl: '', lastError: '读数里没有 gateway 字段' };
         statusAt.value = Date.now();
     } catch (error) {
         gateway.value = { ok: false, baseUrl: gateway.value.baseUrl, lastError: error.message };
@@ -727,6 +757,22 @@ function reloadPage() {
     window.location.reload();
 }
 
+/**
+ * 网关发布页地址：只放行 http(s)。
+ * pageUrl 来自网关自己的更新接口（/api/update/status），不是用户输入；但万一上游回
+ * `javascript:` 之类协议，拼进 href 就成了脚本执行面 —— 这里按白名单挡掉，退回 `#`。
+ */
+const gatewayUpdateHref = computed(() => {
+    const text = String(gatewayUpdate.value.pageUrl ?? '').trim();
+    if (!text) {
+        return '#';
+    }
+    if (!/^https?:\/\//i.test(text)) {
+        return '#';
+    }
+    return text;
+});
+
 onMounted(() => {
     // 外壳先把共享渠道 / 接入元信息拉起来：深链直进某一页时，页面里的接入显示名才不会回落成接入 id
     ensureChannelMeta();
@@ -777,11 +823,26 @@ function onHashChange() {
     if (view !== activeView.value) {
         activeView.value = view;
     }
-    if (business) {
-        hashBusiness.value = business;
-        if (businesses.value.some(item => item.key === business)) {
-            activeBusinessKey.value = business;
-        }
+    // 深链意图以地址栏为准：有业务段就记下来（通用页 genericAccessId 靠它落对家），
+    // 没有业务段必须清空 —— 否则「先深链进过某接入，再手动改地址回无业务段页面」
+    // 会让 30 秒后的菜单刷新按旧意图把人拽回那家接入。
+    hashBusiness.value = business;
+    if (business && businesses.value.some(item => item.key === business)) {
+        activeBusinessKey.value = business;
+    }
+}
+
+/** 切换业务：落到该业务第一个页面（设置 / 模型知识库这类多子页入口落到第一子页） */
+function switchBusiness(key) {
+    const business = businesses.value.find(item => item.key === key);
+    const firstId = navCommonOf(key)[0]?.ids?.[0];
+    const first = ITEM_BY_ID.value.get(firstId) ?? business?.groups?.[0]?.items?.[0];
+    activeBusinessKey.value = key;
+    // 手动点顶部子系统 = 旧深链意图已消费，清掉：否则 30 秒后的菜单刷新
+    // （watch businesses）会按旧意图把用户刚切过去的业务拉回深链那家
+    hashBusiness.value = '';
+    if (first) {
+        activeView.value = first.tab || first.id;
     }
 }
 
@@ -832,31 +893,6 @@ for (const tab of MODEL_STD_TABS) {
 // 各接入共用页面不写死归属：落在当前业务上（props 里现给接入 id）
 for (const id of GENERIC_ACCESS_VIEW_IDS) {
     VIEW_BUSINESS.delete(id);
-}
-
-/** 分区键：业务 + 分区名，全局唯一（不同业务都有「概览」） */
-function sectionKeyOf(businessKey, title) {
-    return `${businessKey}::${title}`;
-}
-
-/** 页面 id → 所属业务 + 所属分区，深链直进时也能落在正确的双列位置 */
-const VIEW_SECTION = new Map();
-for (const business of STATIC_BUSINESSES) {
-    for (const group of business.groups) {
-        for (const item of group.items) {
-            VIEW_SECTION.set(item.id, {
-                businessKey: business.key,
-                sectionKey: sectionKeyOf(business.key, group.title)
-            });
-        }
-    }
-}
-VIEW_SECTION.set('access-registry', { businessKey: 'route', sectionKey: sectionKeyOf('route', '设置') });
-for (const tab of SETTING_TABS) {
-    VIEW_SECTION.set(tab.id, { businessKey: 'route', sectionKey: sectionKeyOf('route', '设置') });
-}
-for (const tab of MODEL_STD_TABS) {
-    VIEW_SECTION.set(tab.id, { businessKey: 'agent2api', sectionKey: sectionKeyOf('agent2api', '模型') });
 }
 
 /**
@@ -944,11 +980,16 @@ const NAV_SUBMENUS = {
 
 const activeBusinessKey = ref(VIEW_BUSINESS.get(activeView.value) ?? 'route');
 
-// 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
+// 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash。
+// 用 replaceState 而不是 pushState：换页不进历史栈，浏览器后退键不会把人一路拽回旧页。
 // （必须放在 activeBusinessKey 声明之后：watch 的来源在注册时就会求值，早于声明会 TDZ 白屏）
 watch([activeView, activeBusinessKey], ([view, business]) => {
-    const next = `#${business}/${view}`;
-    if (String(window.location.hash || '') !== next) {
+    // 保留 hash 上的查询串（强制脱敏 ?mask=1）：地址复制给别人也要带得上
+    const current = String(window.location.hash || '');
+    const queryAt = current.indexOf('?');
+    const query = queryAt >= 0 ? current.slice(queryAt) : '';
+    const next = `#${business}/${view}${query}`;
+    if (current !== next) {
         history.replaceState(null, '', next);
     }
 });
@@ -1062,17 +1103,40 @@ const activeSectionTitle = computed(() => areaMenu.value?.label ?? activeCommonG
 
 const navOpen = ref(false);
 
+/**
+ * 内容区滚动容器：切页时把滚动位置复位到顶部。
+ * 不复位的话，从一屏长表格切到另一页会停在半截（新页内容从中间开始显示），
+ * 看着像「页面丢了上半部分」。
+ */
+const mainBody = ref(null);
+
+watch(activeView, async () => {
+    await nextTick();
+    const node = mainBody.value;
+    if (node && typeof node.scrollTo === 'function') {
+        node.scrollTo({ top: 0 });
+    }
+});
+
 // 页面切走时同步业务；族导航卡片不靠状态开关 —— 当前页属于哪个族，卡片就自动出哪张
 watch(activeView, (view) => {
+    // 地址栏带了业务段（#agent2api/accounts）时以地址栏为准，不再按页面 id 反查业务：
+    // 同一个页面 id 可能挂在多家业务下（共用页、跨业务入口），反查会把用户从深链指定的那家
+    // 拉回另一家 —— 表现为「过一会自己跳到别的子系统」。
+    const wanted = hashBusiness.value;
+    if (wanted && businesses.value.some(item => item.key === wanted)) {
+        return;
+    }
     const business = VIEW_BUSINESS.get(view);
     if (business) {
         activeBusinessKey.value = business;
     }
 }, { immediate: true });
 
-/** 点常用页 */
+/** 点常用页（窄屏导航是抽屉：选完就收起来，别挡着页面） */
 function selectPage(item) {
     activeView.value = item.tab || item.id;
+    navOpen.value = false;
 }
 
 /** 点族入口：直接进这一族的第一个页面（子页在内容区左侧的导航卡片里切） */
@@ -1081,22 +1145,12 @@ function openArea(menu) {
     if (first) {
         activeView.value = first;
     }
+    navOpen.value = false;
 }
 
 /** 族入口是否处于激活态：当前页在不在这一族里 */
 function isAreaActive(menu) {
     return (menu.ids ?? []).includes(activeView.value);
-}
-
-/** 切换业务：落到该业务第一个页面（设置 / 模型知识库这类多子页入口落到第一子页） */
-function switchBusiness(key) {
-    const business = businesses.value.find(item => item.key === key);
-    const firstId = navCommonOf(key)[0]?.ids?.[0];
-    const first = ITEM_BY_ID.value.get(firstId) ?? business?.groups?.[0]?.items?.[0];
-    activeBusinessKey.value = key;
-    if (first) {
-        activeView.value = first.tab || first.id;
-    }
 }
 
 /** 顶部业务标签的短名：左右两列已经写明「接入 · 某某」，顶部只留业务名 */
@@ -1143,13 +1197,6 @@ const viewMeta = computed(() => {
         return { title: `模型配置中心 · ${meta.title}`, subtitle: meta.subtitle };
     }
     return meta;
-});
-
-const statusPillText = computed(() => {
-    if (!gateway.value.ok) {
-        return '网关不可达';
-    }
-    return `网关正常 · ${fmtClock(statusAt.value)}`;
 });
 
 const configSourceText = computed(() => (configSource.value === 'mysql' ? '配置：数据库' : '配置：本地文件'));
@@ -1354,8 +1401,11 @@ const maskToggleTip = computed(() => {
                 <main class="main" :class="{ 'main-fit': activeView === 'overview' || activeView === 'a2a-overview', 'main-tall': FIT_LIST_IDS.has(activeView) }">
                 <div class="main-page">
                 <header class="topbar">
+                    <!-- 页面头压成一行：面包屑 · 标题 · 说明（说明过长省略，悬停看全文） -->
                     <div>
-                        <div class="page-crumb">{{ activeBusiness.label }} <span>/</span> {{ activeSectionTitle }}</div>
+                        <div class="page-crumb" :title="`${activeBusiness.label} / ${activeSectionTitle}`">
+                            {{ activeBusiness.label }} <span>/</span> {{ activeSectionTitle }}
+                        </div>
                         <h1>{{ viewMeta.title }}</h1>
                         <p class="sub" :title="viewMeta.subtitle">{{ viewMeta.subtitle }}</p>
                     </div>
@@ -1385,7 +1435,7 @@ const maskToggleTip = computed(() => {
                         <a
                             v-if="gatewayUpdate.hasUpdate && activeView !== 'overview'"
                             class="update-chip warn"
-                            :href="gatewayUpdate.pageUrl || '#'"
+                            :href="gatewayUpdateHref"
                             target="_blank"
                             rel="noopener noreferrer"
                             :title="`网关有新版本 ${gatewayUpdate.latestVersion}（当前 ${gatewayUpdate.currentVersion}）· 点击打开发布页`"
@@ -1396,7 +1446,7 @@ const maskToggleTip = computed(() => {
                         <!-- 脱敏开关在全局顶栏右上角；仓库入口与网关状态在左栏左下角 -->
                     </div>
                 </header>
-                <div class="main-body" :class="{ 'has-areanav': areaMenu }">
+                <div class="main-body" ref="mainBody" :class="{ 'has-areanav': areaMenu }">
                 <!-- 族导航卡片（第三套菜单在内容区里）：页面头下面，只和页面主体并排 -->
                 <aside v-if="areaMenu" class="areanav">
                     <div class="areanav-card">
@@ -1430,7 +1480,10 @@ const maskToggleTip = computed(() => {
                     </div>
                 </aside>
                 <div class="main-content">
-                <component :is="VIEWS[activeView]" v-bind="activeViewProps" />
+                <!-- key 带业务与接入：通用页（acc-*）在两家接入间切换时组件是同一个，
+                     只换 accessId prop 而不重新挂载，页面里的 onMounted 拉数就不会重跑，
+                     结果是「切了接入还显示上一家的数据」。带上 key 强制重挂载。 -->
+                <component :is="VIEWS[activeView]" :key="`${activeBusinessKey}::${activeView}::${activeViewProps.accessId ?? ''}`" v-bind="activeViewProps" />
                 </div>
                 </div>
                 </div>

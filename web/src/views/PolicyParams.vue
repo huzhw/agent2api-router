@@ -32,13 +32,16 @@ const GROUPS = [
             { key: 'accountCooldownJitterPct', label: '暂停时长加多少百分比抖动', hint: '只对配置兜底值生效，上游给了精确恢复时间就不抖；避免多个号在同一秒一起解禁', min: 0, step: 5 },
             { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个渠道在下面窗口内累计撞满这么多次 429（不区分账号），说明这条渠道结构性不够用，锁号并把渠道一起退避；0 = 不升级', min: 0, step: 1 },
             { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: '在这个窗口内数 429 次数；默认 1 小时', min: 60, step: 60 },
-            { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: '撞满升级就锁这么久；默认 6 小时', min: 60, step: 600 },
+            { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: '撞满升级就锁这么久；默认 4 小时（14400 秒）', min: 60, step: 600 },
             { key: 'rateLimitEscalateChannelBackoffSec', label: '限流升级后锁渠道多久（秒）', hint: '撞满升级时整条渠道一起退避：换同渠道其它号只是换个号撞同一堵墙；0 = 不锁渠道', min: 0, step: 600 },
             { key: 'accountCooldownMinSec', label: '最短暂停多少秒', hint: '再短的冷却也不低于这个值', min: 0, step: 1 },
             { key: 'permanentBlockSec', label: '账号永久失效后隔离多少秒', hint: '上游说「没有有效套餐 / 凭证无效 / 封禁」时隔离这么久', min: 0, step: 600 },
             { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用；撞上的那单换渠道重试', min: 0, step: 60 },
             { key: 'routeEmptyRetrySec', label: '模型条目临时排除多少秒', hint: '组内没有可用成员时只关这个渠道上的这个模型，不连带整条渠道', min: 0, step: 10 },
             { key: 'regionBlockSec', label: '区域限制的条目排除多少秒', hint: '上游明说「这个模型在这个地区不给用」时，只关这个渠道上的这个模型并换渠道重试；不锁号（同渠道换号出口地区一样）。默认 6 小时，可改短', min: 0, step: 600 },
+            { key: 'accountModelExcludeSec', label: '号×模型权限受限排除多少秒', hint: '上游明说「这个号没这个模型的权限」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；默认 1 天', min: 0, step: 600 },
+            { key: 'contextCapSec', label: '上下文上限保留多少秒', hint: '上游报「参数 / 上下文不兼容」且请求较大时，记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求绕过它；默认 6 小时', min: 0, step: 600 },
+            { key: 'visionBlockSec', label: '图片能力屏蔽多少秒', hint: '带图请求撞上「图片上传失败 / 不支持图片输入」后，只屏蔽该渠道（或该条目）的图片能力，纯文本照常；默认 1 小时', min: 0, step: 600 },
             { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴', min: 0, step: 0.05, precision: 2 },
             { key: 'retryBudgetWindowSec', label: '重试预算统计窗口（秒）', hint: '按这个窗口统计请求数与重试数', min: 1, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
@@ -166,7 +169,7 @@ const stats = computed(() => ([
     { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' },
     { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '个请求 / 渠道' },
     { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—',
-        hint: isDurationField('accountCooldownSec') ? `秒 · ${fmtSecondsHuman(routing.value.accountCooldownSec).replace('= ', '≈ ')}` : '秒' },
+        hint: `秒 · ${fmtSecondsHuman(routing.value.accountCooldownSec).replace('= ', '≈ ')}` },
     { label: '换大规格门槛', value: routing.value.tierUpgradeContext ?? '—', hint: 'token' }
 ]));
 
@@ -174,7 +177,7 @@ onMounted(refresh);
 </script>
 
 <template>
-    <div class="account-page pp-page">
+    <div class="account-page">
         <section class="acct-panel pp-panel">
             <div class="pp-toolbar">
                 <span class="pp-toolbar-note" title="改完点「保存」立即生效，不用重启；参数存在数据库里">

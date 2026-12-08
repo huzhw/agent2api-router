@@ -87,6 +87,22 @@ function applyConfig(payload) {
 /** 有未保存修改吗？ */
 const dirty = computed(() => snapshot.value !== '' && JSON.stringify(normalizedPayload()) !== snapshot.value);
 
+/**
+ * 放弃本地改动、按服务端最新配置重载（409 后用它恢复）。
+ * 409 时表单与版本号都是旧的一对：只刷版本号会留下「表单旧值 + 新版本号」，
+ * 下次保存就静默覆盖别人的改动 —— 必须两者一起重载。
+ */
+async function reloadFromServer() {
+    if (!window.confirm('放弃当前未保存的区间改动，按服务端最新配置重载？')) {
+        return;
+    }
+    // 先把本地表单形状对齐服务端，dirty 变 false，pull 才会真正 applyConfig
+    snapshot.value = JSON.stringify(normalizedPayload());
+    error.value = '';
+    notice.value = '';
+    await pull();
+}
+
 /** 补齐渠道行：接口里新出现的渠道先给空编辑态（不影响脏检查 —— 空行不参与比较）。 */
 function ensureRows(payload) {
     for (const row of payload?.providers ?? []) {
@@ -120,10 +136,11 @@ async function pull() {
         if (rotating.value && payload?.running !== true) {
             rotating.value = false;
         }
-        // 版本号每次都刷新（保存走同一套乐观锁）；表单只在没改动时跟随重载
-        revision.value = payload?.db?.revision ?? null;
+        // 版本号与表单必须同进同退：有未保存改动时只补新渠道行，版本号保持旧值 ——
+        // 无条件刷新会让乐观锁失效（别人改过配置后本页表单还是旧值、版本号却已最新，保存不报 409 直接覆盖）。
         if (!dirty.value) {
             applyConfig(payload);
+            revision.value = payload?.db?.revision ?? null;
         } else {
             ensureRows(payload);
         }
@@ -392,7 +409,7 @@ async function save() {
             rotating.value = true;
         }
     } catch (e) {
-        error.value = e.status === 409 ? '别处已经改过配置，点「刷新」拿最新值再改' : (e.message || String(e));
+        error.value = e.status === 409 ? '别处已经改过配置：点「放弃改动重载」按服务端最新配置重载后再改' : (e.message || String(e));
     } finally {
         saving.value = false;
     }
@@ -401,6 +418,9 @@ async function save() {
 /**
  * 停用 / 启用（2026-12-06）：只翻 enabled 一个字段保存，其余配置原样。
  * 停用只停定时轮换 —— 网关账号上已写入的阈值不会自动清，要清干净点「还原网关阈值」。
+ *
+ * 有未保存的区间改动时不允许直接切换：这个按钮保存的是服务端旧配置（不含表单里的编辑），
+ * 切完再 pull 就会把没保存的区间改动静默冲掉。要先保存或先放弃改动。
  */
 async function toggleEnabled() {
     if (saving.value) {
@@ -408,6 +428,10 @@ async function toggleEnabled() {
     }
     error.value = '';
     notice.value = '';
+    if (dirty.value) {
+        error.value = '有未保存的区间改动：先点「保存」，或点「放弃改动重载」再来切换开关';
+        return;
+    }
     const current = status.value?.config ?? {};
     const enabled = current.enabled === true;
     if (!enabled && Object.keys(current.providers ?? {}).length === 0) {
@@ -419,7 +443,6 @@ async function toggleEnabled() {
         error.value = '配置版本号还没读到，先点「刷新」再操作';
         return;
     }
-    const action = enabled ? '停用' : '启用';
     saving.value = true;
     try {
         const saved = await saveReserveConfig(next, revision.value);
@@ -431,7 +454,7 @@ async function toggleEnabled() {
             ? '已停用：定时轮换不再跑，网关上已写入的阈值保持原样；要清干净点「还原网关阈值」'
             : '已启用：到点自动轮换（也可点「立即轮换」马上写）';
     } catch (e) {
-        error.value = e.status === 409 ? '别处已经改过配置，点「刷新」拿最新值再操作' : (e.message || String(e));
+        error.value = e.status === 409 ? '别处已经改过配置：点「放弃改动重载」按服务端最新配置重载后再操作' : (e.message || String(e));
     } finally {
         saving.value = false;
     }
@@ -444,6 +467,10 @@ async function toggleEnabled() {
 const resetting = ref(false);
 async function resetGateway() {
     if (resetting.value) {
+        return;
+    }
+    // 二次确认：这个动作会对每个账号逐个写网关（移除余额跳过组），误点代价大
+    if (!window.confirm('逐号移除保留积分写进网关的余额跳过组（账号回到网关自己的缺省）？\n会按顺序对全部账号各写一次网关，期间请勿关闭页面。')) {
         return;
     }
     error.value = '';
@@ -473,6 +500,13 @@ const restoreResult = ref(null);
 async function restoreDefaults(dryRun) {
     if (restoring.value) {
         return;
+    }
+    // 真写网关（dryRun=false）要二次确认：逐号写限制器组，误点会改掉一批账号的网关配置
+    if (dryRun !== true) {
+        const pending = restoreResult.value?.wouldWrite ?? 0;
+        if (!window.confirm(`把预览清单里的 ${pending} 个号逐个写回「余额 < 1 → 跳过」？\n会按顺序对每个号各写一次网关，期间请勿关闭页面。`)) {
+            return;
+        }
     }
     error.value = '';
     notice.value = '';
@@ -505,6 +539,10 @@ async function rotate(force) {
     if (rotating.value) {
         return;
     }
+    // 强制重跑会按今天的取值逐号重写网关：确认一次，避免误点
+    if (force === true && !window.confirm('强制重跑今天？会对每个账号逐个重写今天的余额阈值（取值按日期固定，值没变就不重复写）。')) {
+        return;
+    }
     error.value = '';
     notice.value = '';
     rotating.value = true;
@@ -525,9 +563,6 @@ const refreshNote = computed(() => {
     return runningNow ? '轮换中 · 每 5 秒刷新' : '每 60 秒刷新';
 });
 
-/** 保存后重载时不要再覆盖表单（同一份配置，避免闪烁）。 */
-let applyingRemote = false;
-
 onMounted(() => {
     stopped = false;
     pull();
@@ -545,7 +580,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="reserve-page">
         <!-- 控制台：开关 + 轮换时刻 + 今日概览 -->
-        <section class="rs-card rs-console">
+        <section class="rs-card">
             <div class="rs-console-top">
                 <div class="rs-switch">
                     <NSwitch v-model:value="form.enabled" :disabled="saving" />
@@ -568,6 +603,9 @@ onBeforeUnmount(() => {
                 <div class="rs-actions-group">
                     <span class="refresh-note">{{ refreshNote }} · {{ fmtClock(nowMs) }}</span>
                     <button class="btn small" @click="toggleAll">{{ allCollapsed ? '展开全部' : '折叠全部' }}</button>
+                    <button v-if="dirty" class="btn small" :disabled="loading" title="放弃本页未保存的区间改动，按服务端最新配置重载" @click="reloadFromServer">
+                        放弃改动重载
+                    </button>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
                 <i class="rs-actions-sep"></i>
@@ -661,7 +699,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- 渠道区间配置 -->
-        <section class="rs-card rs-groups">
+        <section class="rs-card">
             <div class="rs-groups-head">
                 <div>
                     <div class="rs-groups-title">渠道区间</div>
@@ -674,7 +712,7 @@ onBeforeUnmount(() => {
 
             <div class="rs-config-scroll">
                 <!-- 配置表头：渠道区间与今日进度同一行读 -->
-                <div class="rs-config-head rs-grid">
+                <div class="rs-config-head">
                     <span>渠道</span>
                     <span class="ta-right">账号</span>
                     <span class="ta-right">余额范围</span>
@@ -706,7 +744,7 @@ onBeforeUnmount(() => {
                         class="rs-group"
                         :style="providerTint(row.provider)"
                     >
-                        <div class="rs-config-row rs-grid">
+                        <div class="rs-config-row">
                             <div class="rs-channel-cell" @click="toggleChannel(row.provider)">
                                 <span class="rs-rank" :class="{ muted: !row.rank }">{{ row.rank ? `#${row.rank}` : '—' }}</span>
                                 <span class="rs-logo">
@@ -1273,17 +1311,28 @@ onBeforeUnmount(() => {
     overflow: hidden;
 }
 
-.rs-band {
+/* 卡头渠道格：排名 + logo + 名称纵向两行（名称行再分「名字 / id / 族」） */
+.rs-channel-cell {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 9px 12px;
+    gap: 8px;
+    min-width: 0;
     cursor: pointer;
-    transition: background 0.15s ease;
 }
 
-.rs-band:hover {
-    background: #FAFBFC;
+.rs-channel-text {
+    min-width: 0;
+    flex: 1;
+}
+
+.rs-channel-sub {
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
 }
 
 .rs-rank {
@@ -1315,11 +1364,6 @@ onBeforeUnmount(() => {
     border: 1px solid hsl(var(--ch-h), 42%, 90%);
     border-radius: var(--radius-xs);
     background: hsl(var(--ch-h), 60%, 97%);
-}
-
-.rs-band-main {
-    min-width: 0;
-    flex: 1;
 }
 
 .rs-band-top {
@@ -1364,46 +1408,9 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 }
 
-.rs-band-meta {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    margin-top: 3px;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    font-size: 11.5px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-}
-
-.rs-meta-sep {
-    width: 1px;
-    height: 10px;
-    flex: 0 0 1px;
-    background: var(--line-strong);
-}
-
 .rs-plan-value {
     color: var(--brand);
     font-weight: 600;
-}
-
-.rs-family-members {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--faint);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-}
-
-.rs-band-right {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
 }
 
 .rs-result-line {
@@ -1484,28 +1491,6 @@ onBeforeUnmount(() => {
 }
 
 /* ── 区间编辑行 ───────────────────────────────────────── */
-.rs-config {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 8px 12px;
-    border-top: 1px solid var(--line);
-    background: var(--surface-2);
-}
-
-.rs-config-label {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text-soft);
-}
-
-.rs-config-inputs {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
 .rs-config-tilde {
     color: var(--faint);
     font-size: 12px;
@@ -1544,20 +1529,21 @@ onBeforeUnmount(() => {
     border-collapse: collapse;
 }
 
+/* 逐号表列宽一律百分比：宽屏不把「说明」拉成一条长空白带，窄屏也不出横条 */
 .rs-table col.col-account {
-    width: 300px;
+    width: 26%;
 }
 
 .rs-table col.col-balance {
-    width: 150px;
+    width: 14%;
 }
 
 .rs-table col.col-threshold {
-    width: 110px;
+    width: 10%;
 }
 
 .rs-table col.col-result {
-    width: 104px;
+    width: 10%;
 }
 
 .rs-table col.col-note {
@@ -1623,6 +1609,13 @@ onBeforeUnmount(() => {
 
 .rs-account-cell {
     overflow: hidden;
+}
+
+.rs-sub-item {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .rs-acct-name {
@@ -1702,6 +1695,21 @@ onBeforeUnmount(() => {
     padding: 10px 12px;
 }
 
+/* 配置行里不可编辑的读数格：单行省略，数字列右对齐（与表头同一口径） */
+.rs-cell {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--text-soft);
+}
+
+.rs-num-cell {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
 .rs-config-cell {
     display: flex;
     align-items: center;
@@ -1717,6 +1725,26 @@ onBeforeUnmount(() => {
     color: var(--faint);
 }
 
+/* 展开后的逐号区：与配置行之间一条细线，内容左右留白与行内一致 */
+.rs-detail {
+    border-top: 1px solid var(--line);
+    padding: 0 12px 10px;
+}
+
+.rs-config-note {
+    padding: 8px 0 6px;
+}
+
+/* 配置区横向滚动容器：八列有最小宽度，窄屏在卡片内横滚而不是撑破页面 */
+.rs-config-scroll {
+    overflow-x: auto;
+}
+
+/* 没有今日结果时的占位：淡灰，不抢视线 */
+.rs-result-none {
+    color: var(--faint);
+}
+
 @media (max-width: 1280px) {
     .rs-stats {
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1726,8 +1754,9 @@ onBeforeUnmount(() => {
         border-left: none;
     }
 
+    /* 窄屏把账号列收窄一点，给说明列留出可读宽度（都用百分比） */
     .rs-table col.col-account {
-        width: 240px;
+        width: 24%;
     }
 }
 </style>

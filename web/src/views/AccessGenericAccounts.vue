@@ -425,6 +425,14 @@ onBeforeUnmount(() => {
                 <span class="ax-empty-title">正在读取账号…</span>
                 <span class="ax-empty-text">第一次拉取 /api/router/access/accounts，稍等片刻。</span>
             </div>
+            <!-- 接入清单没读到 ≠ 接入没登记：fetchAccess 失败被吞掉了，别乱扣「没有登记」的帽子 -->
+            <div v-else-if="!accessKnown" class="ax-empty">
+                <span class="ax-empty-title">接入清单没读到</span>
+                <span class="ax-empty-text">
+                    接口返回里没有接入清单（后端旧版本，或刚才那次刷新失败）。点右上角「刷新」重试；
+                    一直读不到先去「定时任务」页看接入同步那一行的报错。
+                </span>
+            </div>
             <div v-else-if="!exists" class="ax-empty">
                 <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
                 <span class="ax-empty-text">

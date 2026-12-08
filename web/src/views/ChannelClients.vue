@@ -49,7 +49,7 @@ function channelLabel(row) {
 </script>
 
 <template>
-    <div class="account-page cc-page">
+    <div class="account-page">
         <section class="acct-panel">
             <!-- 卡片头：标题 + 刷新 -->
             <header class="cc-head">
@@ -110,11 +110,11 @@ function channelLabel(row) {
                         </div>
                         <div class="cc-field">
                             <dt>配套身份头</dt>
-                            <dd class="cc-text">{{ row.extra || '—' }}</dd>
+                            <dd>{{ row.extra || '—' }}</dd>
                         </div>
                         <div class="cc-field">
                             <dt>备注</dt>
-                            <dd class="cc-text cc-note-text">{{ row.note || '—' }}</dd>
+                            <dd class="cc-note-text">{{ row.note || '—' }}</dd>
                         </div>
                     </dl>
                 </article>

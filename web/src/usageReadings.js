@@ -5,8 +5,10 @@
  * `accounts-usage-windows-data.ts`），只做面板余额列需要的部分：
  * 逐字段探测（不按渠道硬编码），百分比与绝对值分开，快照类明细不当作积分包。
  *
- * 这里全部是纯函数：后端只负责透传 usage 白名单字段，展示口径只在本文件一处。
+ * 这里全部是纯函数：后端只负责透传 usage 白名单字段；数字与时间的展示口径
+ * 统一走 format.js（全站一套），余额读取规则只在本文件一处。
  */
+import { fmtAmount, fmtDay, fmtFullTime } from './format.js';
 
 /** 数值字段 → number 或 null（空串、非数字都算「不知道」，不落成 0）。 */
 export function usageNumberOrNull(value) {
@@ -367,7 +369,7 @@ export function usageDetailLines(usage) {
         }
         const expireAt = usageNumberOrNull(pack.expireAt ?? pack.resetsAt);
         if (expireAt !== null) {
-            viewParts.push(`${formatDay(expireAt)} ${pack.resetsAt !== undefined && pack.expireAt === undefined ? '重置' : '到期'}`);
+            viewParts.push(`${fmtDay(expireAt)} ${pack.resetsAt !== undefined && pack.expireAt === undefined ? '重置' : '到期'}`);
         }
         lines.push({
             name: String(pack.name || '积分'),
@@ -484,54 +486,16 @@ export function usageTitleOf(usage) {
         lines.unshift('读数已过期（账号的余额查询配置变过，需要网关重新查询）');
     }
     if (usage.lastSuccessAt) {
-        lines.push(`上次成功查询：${formatFullTime(usage.lastSuccessAt)}`);
+        lines.push(`上次成功查询：${fmtFullTime(usage.lastSuccessAt)}`);
     }
     return lines.join('\n') || '没有可读的积分明细';
 }
 
-/* ─── 数字与时间格式（与 format.js 同口径，避免循环依赖） ─── */
+/* ─── 数字与时间格式：统一走 format.js（全站一套口径，别在这里再抄一份） ─── */
 
-/** 数字格式化：整数不带小数、小数留 1~2 位，超大缩写亿/万（与 format.js 同口径，避免循环依赖）。 */
-export function fmtNumber(value) {
-    if (value === null || value === undefined || value === '') {
-        return '—';
-    }
-    const number = Number(value);
-    if (!Number.isFinite(number)) {
-        return '—';
-    }
-    if (number >= 100000000) {
-        return `${(number / 100000000).toFixed(1).replace(/\.0$/, '')}亿`;
-    }
-    if (number >= 10000) {
-        return `${(number / 10000).toFixed(1).replace(/\.0$/, '')}万`;
-    }
-    if (Number.isInteger(number)) {
-        return String(number);
-    }
-    return number.toFixed(2).replace(/\.?0+$/, '');
-}
-
-function toMillis(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number) || number <= 0) {
-        return 0;
-    }
-    return number < 1e12 ? number * 1000 : number;
-}
-
-function formatDay(value) {
-    const time = toMillis(value);
-    if (!time) {
-        return '—';
-    }
-    return new Date(time).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-}
-
-function formatFullTime(value) {
-    const time = toMillis(value);
-    if (!time) {
-        return '—';
-    }
-    return new Date(time).toLocaleString('zh-CN', { hour12: false });
-}
+/**
+ * 数字格式化：整数不带小数、小数留 1~2 位，超大缩写亿/万。
+ * 就是 format.fmtAmount 的旧名别名：调用点（usageWindowView / usageSummary 等）不动，
+ * 口径要调只改 format.js 一处。
+ */
+export const fmtNumber = fmtAmount;

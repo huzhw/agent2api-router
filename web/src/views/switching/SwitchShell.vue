@@ -74,7 +74,7 @@ function go(id) {
             </div>
 
             <div class="acct-footer">
-                <span v-if="flow" class="footer-note">完整顺序：定需求 → 渠道候选 10 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
+                <span v-if="flow" class="footer-note">完整顺序：定需求 → 渠道候选 11 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
                 <span class="footer-note">只读说明页 · 数字去「运行参数」页改，改完点刷新即见</span>
             </div>
         </section>

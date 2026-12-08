@@ -106,18 +106,20 @@ function toggleCollapsed() {
 }
 
 onMounted(() => {
-    window.addEventListener('scroll', onScroll, { passive: true });
+    // 滚动容器不是 window：新外壳的内容区（.main-body）自己滚，body 是 overflow:hidden。
+    // scroll 事件不冒泡，window 上的普通监听收不到内容区的滚动 —— 用捕获阶段监听兜住。
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
     window.addEventListener('resize', onScroll, { passive: true });
     syncActive();
 });
 
 onBeforeUnmount(() => {
-    window.removeEventListener('scroll', onScroll);
+    window.removeEventListener('scroll', onScroll, { capture: true });
     window.removeEventListener('resize', onScroll);
 });
 
-// 渠道清单变了（筛选后数量增减）→ 重新算一次高亮
-watch(() => props.items.length, () => {
+// 渠道清单变了（筛选后增删）→ 重新算一次高亮；只看条目内容，同长度换一批也能跟着更新
+watch(() => props.items.map(item => item.id).join('|'), () => {
     syncActive();
 });
 </script>

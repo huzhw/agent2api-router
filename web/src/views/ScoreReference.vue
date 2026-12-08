@@ -7,7 +7,7 @@ import ModelCapability from './ModelCapability.vue';
 </script>
 
 <template>
-    <ModelCapability mode="score" class="score-page" />
+    <ModelCapability mode="score" />
 </template>
 
 <style scoped>

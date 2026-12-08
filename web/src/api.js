@@ -47,6 +47,23 @@ export function saveAuthToken(token) {
  */
 const DEFAULT_TIMEOUT_MS = 30000;
 
+/**
+ * 请求超时信号：优先 AbortSignal.timeout（Chrome 103+ / Firefox 100+ / Safari 16+）；
+ * 老浏览器没有这个静态方法时退回 AbortController + setTimeout，不让整页请求直接抛 TypeError。
+ * 两条路径都返回同一个形状的 signal（带 aborted / reason），调用方无需分支。
+ *
+ * @param {number} ms 超时毫秒（已夹过下限）
+ * @returns {AbortSignal} 超时即中止的信号
+ */
+function timeoutSignalOf(ms) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        return AbortSignal.timeout(ms);
+    }
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException(`Timeout after ${ms}ms`, 'TimeoutError')), ms);
+    return controller.signal;
+}
+
 async function requestJson(url, options = {}) {
     const token = readAuthToken();
     const headers = { ...options.headers };
@@ -55,15 +72,15 @@ async function requestJson(url, options = {}) {
     }
     // 调用方可传 timeoutMs 覆盖默认值；自己带了 signal 时以调用方为准
     const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...rest } = options;
-    const timeoutSignal = AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
-    const signal = callerSignal ?? timeoutSignal;
+    const effectiveTimeoutMs = Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS);
+    const signal = callerSignal ?? timeoutSignalOf(effectiveTimeoutMs);
     let response;
     try {
         response = await fetch(url, { cache: 'no-store', ...rest, headers, signal });
     } catch (e) {
         // 超时统一翻成人话：TimeoutError / AbortError 不暴露给页面
         if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
-            const error = new Error(`请求超时（${Math.round(Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 1000)} 秒没响应）`);
+            const error = new Error(`请求超时（${Math.round(effectiveTimeoutMs / 1000)} 秒没响应）`);
             error.status = 0;
             error.timeout = true;
             throw error;

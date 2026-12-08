@@ -5,8 +5,8 @@ import { fmtDuration } from '../../format.js';
 import { FIXED_FAILURE_SEC, GROUP_SNAPSHOT_STALE_SEC } from '../../../../shared/failureDurations.js';
 
 /**
- * 换号规则 · 第 2 环「渠道候选」：10 关门禁 + 单号 11 项检查。
- * 1–4、9–10 关淘汰模型条目，5–8 关淘汰整条渠道。
+ * 换号规则 · 第 2 环「渠道候选」：11 关门禁 + 单号 11 项检查。
+ * 1–4、9–11 关淘汰模型条目，5–8 关淘汰整条渠道。
  */
 const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 </script>
@@ -14,7 +14,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 <template>
     <SwitchShell
         :stage="2"
-        lead="第 2 环 · 渠道候选：10 关全过才有票"
+        lead="第 2 环 · 渠道候选：11 关全过才有票"
         :updated-at="updatedAt"
         :loading="loading"
         @refresh="refreshLocal"
@@ -23,8 +23,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
             <div class="plan-sw-card" :title="stageTitles.stage2">
                 <div class="plan-sw-head">
                     <div>
-                        <div class="plan-sw-title">渠道候选：10 关全过才有票</div>
-                        <div class="plan-sw-sub">1–4、9–10 关淘汰模型条目 · 5–8 关淘汰整条渠道</div>
+                        <div class="plan-sw-title">渠道候选：11 关全过才有票</div>
+                        <div class="plan-sw-sub">1–4、9–11 关淘汰模型条目 · 5–8 关淘汰整条渠道</div>
                     </div>
                 </div>
                 <table class="plan-table plan-switch-table gate-table">
@@ -99,6 +99,12 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr class="row-entry">
                             <td><span class="gate-no">10</span></td>
+                            <td>工具够（只挡带工具请求）</td>
+                            <td>人工三态（跟随目录 / 支持 / 不支持）优先于目录声明；目录标「不支持工具调用」的条目跳过；账号被上游标过「不支持工具」的逐号过滤（见下面第 ⑨ 项）</td>
+                            <td>淘汰该模型条目（不带工具的请求不看这关）</td>
+                        </tr>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">11</span></td>
                             <td>上下文够</td>
                             <td>请求估算 ≤ min(目录声明, 人工上限 <code>contextLimits</code>, 自动上限 <code>ctxcap</code>)；超了跳过该条目</td>
                             <td>淘汰该模型条目（小请求照常）</td>
@@ -160,8 +166,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>⑧ 没被限制</td>
-                            <td>没被网关标受限、余额没低于阈值</td>
-                            <td>网关 listLimited / 余额低于阈值（停用、重登、过期在前面的门已拦）</td>
+                            <td>没被网关标受限、余额没低于阈值（余额读数 ≤ 0 且读数新鲜也算拦下）</td>
+                            <td>网关 listLimited / 余额低于阈值 / 余额归零（停用、重登、过期在前面的门已拦）</td>
                         </tr>
                         <tr>
                             <td>⑨ 工具特性</td>
@@ -175,8 +181,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>⑪ 号×模型权限</td>
-                            <td>这个号没被标「没这个模型的权限」</td>
-                            <td>上游报过「该号没这个模型的权限」（如豆包工作），只挡这个号在这个模型上的服务，同号其他模型照常用</td>
+                            <td>这个号没被标「没这个模型的权限」；也没被网关限制器按模型拦下</td>
+                            <td>上游报过「该号没这个模型的权限」（如豆包工作），或网关限制器只对这一个模型命中（如 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）—— 都只挡这个号在这个模型上的服务，同号其他模型照常用</td>
                         </tr>
                     </tbody>
                 </table>
@@ -192,7 +198,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 </template>
 
 <style scoped>
-/* ── 第 2 环：10 关门禁 + 11 项账号检查（白卡 / 左 2px 语义条，只在本页生效）── */
+/* ── 第 2 环：11 关门禁 + 11 项账号检查（白卡 / 左 2px 语义条，只在本页生效）── */
 
 .plan-sw-flow {
     padding: 12px 14px 14px;

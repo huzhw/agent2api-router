@@ -10,7 +10,7 @@ import SimplePager from '../components/SimplePager.vue';
 
 /**
  * 定时任务日志页（只读）：后台定时任务失败记录。
- * 数据落 MySQL 的 router_task_fail 表，跨重启可查；一次取最近 500 条，本地搜索 + 分页。
+ * 数据落 MySQL 的 router_task_fail 表，跨重启可查；一次取最近 200 条，本地搜索 + 分页。
  * 每 30 秒自动刷新；刷新后页码自动夹回有效范围。
  *
  * 多接入（2026-12-08）：每行带 accessId（历史行后端兜底成 'agent2api'），
@@ -18,6 +18,8 @@ import SimplePager from '../components/SimplePager.vue';
  */
 const REFRESH_MS = 30000;
 const PAGE_SIZE = 20;
+/** 接口每次最多回 200 条（后端 limit 夹取上限），页面按这个上限取与说明 */
+const FETCH_LIMIT = 200;
 
 const fails = ref([]);
 const keyword = ref('');
@@ -44,6 +46,11 @@ const accessOptions = computed(() => {
     return options;
 });
 let timer = null;
+/**
+ * 切接入筛选会立刻重拉，定时轮询也可能同时在飞：慢的旧响应回来得晚会把新筛的数据盖掉。
+ * 用序号只接受最新一轮的结果。
+ */
+let requestSeq = 0;
 
 /** 搜索后的失败行：同时匹配任务名与失败原话。 */
 const filtered = computed(() => {
@@ -77,12 +84,19 @@ watch(accessFilter, () => {
 });
 
 async function pull() {
+    const seq = requestSeq + 1;
+    requestSeq = seq;
     loading.value = true;
     error.value = '';
     try {
         // 'all' 是页面自己的「不筛」哨兵值，接口只认空串表示全部
         const accessId = accessFilter.value === 'all' ? '' : accessFilter.value;
-        fails.value = await fetchTaskFails(500, accessId);
+        const rows = await fetchTaskFails(FETCH_LIMIT, accessId);
+        // 已经有更新的一轮在跑 / 已跑完 → 丢弃本轮结果（否则会显示另一家接入的行）
+        if (seq !== requestSeq) {
+            return;
+        }
+        fails.value = rows;
         // 记住出现过的接入：切到某一家后选项表不会塌成一项，随时能切回「全部」
         const next = new Set(knownAccessIds.value);
         for (const fail of fails.value) {
@@ -92,9 +106,14 @@ async function pull() {
         updatedAt.value = Date.now();
         clampPage();
     } catch (e) {
+        if (seq !== requestSeq) {
+            return;
+        }
         error.value = e.message || String(e);
     } finally {
-        loading.value = false;
+        if (seq === requestSeq) {
+            loading.value = false;
+        }
     }
 }
 
@@ -135,7 +154,7 @@ onBeforeUnmount(() => {
                     />
                 </div>
                 <span class="tl-toolbar-note">
-                    失败写数据库 router_task_fail 表 · 同一错误连着失败只记一条 · 新的在前 · 只显示最近 500 条
+                    失败写数据库 router_task_fail 表 · 同一错误连着失败只记一条 · 新的在前 · 只显示最近 200 条
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -227,6 +246,14 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     color: var(--muted);
     font-size: 11.5px;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* 接入下拉：比搜索框窄一点，只放一枚接入名 */

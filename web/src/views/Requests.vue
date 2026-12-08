@@ -36,6 +36,8 @@ const accessFilter = ref('all');
 const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 最近一次拉取失败的原话：首轮读不到时别再摆「没有匹配的请求」误导人 */
+const error = ref('');
 let timer = null;
 
 let pullInFlight = false;
@@ -51,10 +53,12 @@ async function pull() {
         // 内存环形最多留 200 条：一次取全量，本地分页
         const flow = await fetchRequests(200);
         requests.value = Array.isArray(flow.requests) ? flow.requests : [];
+        error.value = '';
         updatedAt.value = Date.now();
         clampPage();
-    } catch {
-        // 失败保留上次数据
+    } catch (e) {
+        // 失败保留上次数据，同时把失败原因显出来（页面上也不至于把旧数据当成实时）
+        error.value = e?.message || String(e);
     } finally {
         loading.value = false;
         // 无论成败都放行下一轮
@@ -83,8 +87,18 @@ function outcome(request) {
     return request.error ? '失败' : '—';
 }
 
+/**
+ * 未知状态（没有状态码也没有错误原文）用中性灰：不是成功，也不能算失败。
+ * 其余：2xx 绿色，其它红色。
+ */
 function outcomeClass(request) {
-    return isSuccess(request) ? 'ok' : 'danger';
+    if (isSuccess(request)) {
+        return 'ok';
+    }
+    if (!(request.status > 0) && !request.error) {
+        return 'muted';
+    }
+    return 'danger';
 }
 
 /**
@@ -177,6 +191,20 @@ watch([keyword, filter, accessFilter], () => {
     page.value = 1;
 });
 
+/**
+ * 接入筛选兜底：筛选项按当前流水里的接入生成，选了某一家之后它的记录全部滚出 200 条环，
+ * 选项卡和整条筛选栏都会消失、筛位却还停在它上面 —— 自动回到「全部」。
+ */
+watch(accessOptions, (options) => {
+    if (accessFilter.value === 'all') {
+        return;
+    }
+    if (options.some(option => option.id === accessFilter.value)) {
+        return;
+    }
+    accessFilter.value = 'all';
+});
+
 /** 顶部读数：本次显示的条数、成功率、平均耗时、token 合计。 */
 const stats = computed(() => {
     const list = filteredRequests.value;
@@ -187,12 +215,26 @@ const stats = computed(() => {
         .filter(isSuccess)
         .filter(item => Number.isFinite(item.durationMs))
         .map(item => item.durationMs);
-    const tokens = list.reduce((sum, item) => sum + (Number(item.totalTokens) || 0), 0);
+    // token 合计：一条读数都没有时给 null（页面写「—」），不拿 0 冒充「上游没回 usage」
+    let tokens = 0;
+    let hasTokens = false;
+    for (const item of list) {
+        const raw = item.totalTokens;
+        if (raw === null || raw === undefined || raw === '') {
+            continue;
+        }
+        const value = Number(raw);
+        if (!Number.isFinite(value)) {
+            continue;
+        }
+        tokens += value;
+        hasTokens = true;
+    }
     const avgDuration = durations.length > 0
         ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length)
         : null;
     const rate = list.length > 0 ? Math.round((success / list.length) * 100) : null;
-    return { total: list.length, success, rate, avgDuration, tokens };
+    return { total: list.length, success, rate, avgDuration, tokens: hasTokens ? tokens : null };
 });
 
 /** 首字 / 耗时合并列的悬停提示：两段原始毫秒都带上，不丢读数。 */
@@ -279,6 +321,10 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
+            <div v-if="error" class="req-alert danger">
+                读取失败：{{ error }}{{ updatedAt ? '（下面是上次读到的数据）' : '' }}
+            </div>
+
             <!-- 读数条：四个数一行，用竖线分隔，不再各占一张卡 -->
             <div class="req-metrics">
                 <div class="req-metric">
@@ -313,6 +359,13 @@ onBeforeUnmount(() => {
                     <span class="sk sk-num"></span>
                     <span class="sk sk-num"></span>
                 </div>
+            </div>
+
+            <!-- 首轮就读不到：说清是没读到，不把「读失败」画成「没有请求」 -->
+            <div v-else-if="!updatedAt && error" class="req-empty fit-empty">
+                <span class="req-empty-icon"><Icon name="flow" /></span>
+                <p>请求流水这次没读到</p>
+                <span>看上方错误提示，点「刷新」重试。</span>
             </div>
 
             <!-- 空态：图标 + 说明 -->
@@ -428,6 +481,26 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* 读取失败提示条：与失败台账 / 任务页同一套（浅红底 + 细边） */
+.req-alert {
+    flex: none;
+    margin: 8px 14px 0;
+    padding: 7px 10px;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 页脚说明：单行省略，长文案不把卡片撑出横向滚动 */
+.footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* naive 输入框默认 28px（small）：通过组件主题变量拉到 30px */
@@ -672,6 +745,11 @@ onBeforeUnmount(() => {
 
 .req-state.danger {
     color: var(--danger);
+}
+
+/* 状态未知（既没状态码也没错误原文）：中性灰，不当失败报红 */
+.req-state.muted {
+    color: var(--faint);
 }
 
 /* 耗时列：总耗时在上、首字在下，右对齐 */

@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- 加接入的做法：页面只说明，不提供表单（地址与密钥只能改配置文件） -->
-        <section class="ax-panel ax-guide">
+        <section class="ax-panel">
             <header class="ax-guide-head">
                 <span class="ax-guide-title">加一个新接入要做什么</span>
                 <span class="ax-guide-note">这里不做「新增接入」表单：地址与密钥按红线只能改配置文件</span>

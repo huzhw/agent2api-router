@@ -97,6 +97,65 @@ function applyConfig(config) {
     sameChannelGapMax.value = secToMin(form.value.sameChannelGapMaxSec);
 }
 
+/**
+ * 表单当前值的归一形状（只含会被保存的字段）。
+ * 同渠道间隔在界面上是「分钟」，比较时也按分钟：秒→分→秒 往返会丢精度
+ * （存 1850 秒 → 显示 31 分 → 折回 1860 秒），按秒比会永远判成「有改动」。
+ */
+function normalizedForm() {
+    const conf = form.value;
+    if (!conf) {
+        return null;
+    }
+    return {
+        enabled: conf.enabled === true,
+        gapSecMin: Number(conf.gapSecMin) || 0,
+        gapSecMax: Number(conf.gapSecMax) || 0,
+        sameChannelGapMin: Number(sameChannelGapMin.value) || 0,
+        sameChannelGapMax: Number(sameChannelGapMax.value) || 0,
+        maxAttempts: Number(conf.maxAttempts) || 0,
+        retryGapMin: Number(conf.retryGapMin) || 0,
+        boot: {
+            enabled: conf.boot?.enabled === true,
+            startTime: String(conf.boot?.startTime ?? '')
+        },
+        skipProviders: (Array.isArray(conf.skipProviders) ? conf.skipProviders.map(String) : []).sort()
+    };
+}
+
+/** 服务端配置 → 与 normalizedForm 同形状（同渠道间隔同样折成分钟再比）。 */
+function normalizedConfig(config) {
+    const conf = config ?? {};
+    const base = emptyForm();
+    const merged = { ...base, ...conf, boot: { ...base.boot, ...(conf.boot ?? {}) } };
+    return {
+        enabled: merged.enabled === true,
+        gapSecMin: Number(merged.gapSecMin) || 0,
+        gapSecMax: Number(merged.gapSecMax) || 0,
+        sameChannelGapMin: secToMin(merged.sameChannelGapMinSec) ?? 0,
+        sameChannelGapMax: secToMin(merged.sameChannelGapMaxSec) ?? 0,
+        maxAttempts: Number(merged.maxAttempts) || 0,
+        retryGapMin: Number(merged.retryGapMin) || 0,
+        boot: {
+            enabled: merged.boot?.enabled === true,
+            startTime: String(merged.boot?.startTime ?? '')
+        },
+        skipProviders: (Array.isArray(merged.skipProviders) ? merged.skipProviders.map(String) : []).sort()
+    };
+}
+
+/** 有未保存改动吗？没有改动时轮询才跟着服务端重载表单与版本号。 */
+const formDirty = computed(() => {
+    if (!form.value) {
+        return false;
+    }
+    const saved = status.value?.config;
+    if (!saved) {
+        return false;
+    }
+    return JSON.stringify(normalizedForm()) !== JSON.stringify(normalizedConfig(saved));
+});
+
 async function pull() {
     loading.value = true;
     error.value = '';
@@ -104,12 +163,12 @@ async function pull() {
         const payload = await fetchMakeupStatus();
         status.value = payload;
         nowMs.value = Date.now();
-        if (!form.value) {
+        // 表单与版本号必须同进同退：有未保存改动时两样都留旧值，保存才会按旧版本号拿到 409。
+        // 无条件刷新版本号会让乐观锁失效 —— 别人改过配置后本页表单还是旧值，保存直接覆盖掉。
+        if (!form.value || !formDirty.value) {
             applyConfig(payload?.config);
+            revision.value = payload?.db?.revision ?? null;
         }
-        // 版本号每次都刷新：签到保存与其它配置页同一套乐观锁。
-        // 首次装载也必须有值 —— 传 null 会跳过版本比对，整份覆盖别人的修改且无 409
-        revision.value = payload?.db?.revision ?? null;
     } catch (e) {
         error.value = e.message || String(e);
     } finally {
@@ -118,6 +177,21 @@ async function pull() {
     // 网关读数单独拉：它们挂了不该把本服务状态一起拖成错误
     await pullGateway(false);
     await pullCenter();
+}
+
+/**
+ * 放弃本地改动、按服务端最新配置重载表单（409 后用它恢复）。
+ * 409 时表单与版本号都是旧的一对，只刷版本号会留下「表单旧值 + 新版本号」，
+ * 下次保存会静默覆盖别人的改动 —— 必须两者一起重载。
+ */
+async function reloadFromServer() {
+    if (!window.confirm('放弃当前未保存的改动，按服务端最新配置重载？')) {
+        return;
+    }
+    form.value = null;
+    error.value = '';
+    notice.value = '';
+    await pull();
 }
 
 /**
@@ -144,9 +218,14 @@ async function pullGateway(force) {
     }
 }
 
+/**
+ * 保存签到配置。
+ *
+ * @returns {Promise<boolean>} true = 存上了；false = 没存上（错误已写进 error）
+ */
 async function save() {
     if (!form.value) {
-        return;
+        return false;
     }
     saving.value = true;
     error.value = '';
@@ -164,12 +243,14 @@ async function save() {
         status.value = await fetchMakeupStatus();
         applyConfig(status.value?.config);
         notice.value = '已保存，立即生效';
+        return true;
     } catch (e) {
         if (e.status === 409) {
-            error.value = '别处已经改过配置，刷新页面拿最新值再改';
+            error.value = '别处已经改过配置：点右上「刷新」会放弃本页改动、按服务端最新配置重载';
         } else {
             error.value = e.message || String(e);
         }
+        return false;
     } finally {
         saving.value = false;
     }
@@ -337,8 +418,40 @@ function setScopeDraft(row, participate) {
 }
 
 /**
+ * 切换某个渠道族是否参与签到：关 = 加入排除名单（存族键），
+ * 开 = 从名单里删掉所有会命中该族的条目（含同源基名的写法，如 zcode 与 zcode-plugin）。
+ *
+ * 名单归一口径与后端一致（shared/checkinScope.js 的 resolveSkipFamilies / isProviderSkipped）：
+ * 族键相同算命中，同源基名相同也算命中。
+ */
+function toggleFamily(row, participate) {
+    if (!form.value) {
+        return;
+    }
+    const list = Array.isArray(form.value.skipProviders) ? [...form.value.skipProviders] : [];
+    const base = providerBaseKey(row.key);
+    const kept = list.filter(entry => {
+        const id = String(entry ?? '').trim();
+        if (!id) {
+            return false;
+        }
+        if (id === row.key || row.members.includes(id)) {
+            return false;
+        }
+        return providerBaseKey(id) !== base;
+    });
+    if (!participate) {
+        kept.push(row.key);
+    }
+    form.value.skipProviders = kept;
+}
+
+/**
  * 弹窗「保存并关闭」：草稿写回表单（沿用 toggleFamily 的名单归一逻辑），
  * 再走一遍现有保存（乐观锁），成功后关闭弹窗并刷新读数。
+ *
+ * 保存失败（409 / 网络）时弹窗不关：改动已写进表单，关掉会让人以为存上了；
+ * 留着弹窗 + 顶部错误条，用户能看到失败原因并决定重试或放弃。
  */
 async function saveScopeModal() {
     if (!form.value) {
@@ -347,8 +460,12 @@ async function saveScopeModal() {
     for (const row of familyRows.value) {
         toggleFamily(row, scopeDraft.value[row.key] !== false);
     }
+    const ok = await save();
+    // 没存上就把弹窗留着：改动已写进表单，关掉会让人以为存上了
+    if (!ok) {
+        return;
+    }
     scopeOpen.value = false;
-    await save();
     await pullCenter();
 }
 
@@ -418,6 +535,9 @@ onBeforeUnmount(() => {
             <span class="mk-toolbar-note">签到由 Router 自己执行；网关的定时签到已停用</span>
             <div class="mk-toolbar-actions">
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
+                <button v-if="formDirty" class="btn small" :disabled="loading" title="放弃本页未保存的改动，按服务端最新配置重载" @click="reloadFromServer">
+                    放弃改动重载
+                </button>
                 <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 <button class="btn small primary" :disabled="running" @click="runNow">
                     {{ running ? `${runningRound}进行中…` : '立即签到' }}
@@ -615,7 +735,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 签到范围：只展示，改范围在弹窗 -->
-        <section class="mk-card mk-scope">
+        <section class="mk-card">
             <div class="mk-card-head">
                 <div>
                     <div class="mk-card-title">签到范围</div>
@@ -652,14 +772,17 @@ onBeforeUnmount(() => {
 
         <!-- 保存条：固定在页脚右侧 -->
         <div v-if="form" class="mk-savebar">
-            <span class="mk-savebar-text">改完上面的参数点这里保存，立即生效</span>
-            <button class="btn small primary" :disabled="saving" @click="save">
+            <span class="mk-savebar-text">
+                <template v-if="formDirty">有未保存的参数改动，保存后立即生效</template>
+                <template v-else>当前参数已保存；「立即签到」不等定时</template>
+            </span>
+            <button class="btn small primary" :disabled="saving || !formDirty" @click="save">
                 {{ saving ? '保存中…' : '保存' }}
             </button>
         </div>
 
         <!-- 防风控机制：把「为什么不会乱签」写清楚 -->
-        <section class="mk-card mk-guard">
+        <section class="mk-card">
             <div class="mk-card-head">
                 <div>
                     <div class="mk-card-title">防风控机制</div>

@@ -50,10 +50,10 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     </thead>
                     <tbody>
                         <tr class="row-chan">
-                            <td>任意失败（通用）</td>
+                            <td>会罚渠道的失败（通用）</td>
                             <td>该渠道换号锁</td>
                             <td class="num">{{ eff.failLock }} 秒（独立于账号锁）</td>
-                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的</td>
+                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的。豁免（不加这把锁，见对应行）：400 / 404 这类纯客户端错误、403 区域限制、403 号×模型权限受限、网关 503 限制器拦下</td>
                         </tr>
                         <tr class="row-acct">
                             <td>429（限流 / 额度不足）</td>
@@ -107,7 +107,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>400 / 404（未命中渠道规则）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>不重试、不冷却账号，但失败换号锁 {{ eff.failLock }} 秒照加；把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit / codearts）的 4xx 按「渠道专属失败」页处理</td>
+                            <td>不重试、不冷却账号，<b>也不加失败换号锁</b>（纯客户端错误不罚渠道），把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit / codearts）的 4xx 按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-chan">
                             <td>route_empty 且能力未声明</td>
@@ -172,7 +172,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     </tbody>
                 </table>
                 <div class="plan-notice info">
-                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / zcode2api）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
                 <table class="plan-table plan-switch-table">
@@ -193,7 +193,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效 / qwenwork 上游拒绝 / zcode2api 模型不可用的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
@@ -205,7 +205,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>并发被抢</td>
-                            <td>选好渠道去抢并发名额，没抢到等 20 毫秒重新选路，不计入重试次数；连续 50 次抢不到回 429</td>
+                            <td>选好渠道去抢并发名额没抢到：回排队队尾（先进先出）等下一次，不计入重试次数；不排队策略或已到排队上限直接回 429。换号抢锁抢不到：等 20 毫秒重选，连续 50 次抢不到回 429</td>
                         </tr>
                         <tr>
                             <td>重试预算</td>

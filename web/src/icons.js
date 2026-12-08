@@ -53,14 +53,22 @@ export function presetMap() {
 
 /**
  * 某个渠道最终的 logo 地址：网关图标优先，其次本地预置图标，都没有返回空串。
+ *
+ * @param {string} provider 裸渠道 id
+ * @param {string} presetKey 自定义渠道的预置图标键（不带扩展名；带扩展名时原样用）
+ * @param {'png'|'svg'} [ext] 预置图标的扩展名：本地目录两种都有，png 缺图时组件会再试 svg
  */
-export function logoSource(provider, presetKey) {
+export function logoSource(provider, presetKey, ext = 'png') {
     const direct = icons.value[provider];
     if (direct) {
         return direct;
     }
-    if (presetKey) {
-        return `/provider-icons/${presetKey}.png`;
+    if (!presetKey) {
+        return '';
     }
-    return '';
+    // 键本身带扩展名（网关个别家这么给）：原样用，不再拼后缀
+    if (/\.(png|svg|webp|jpg|jpeg)$/i.test(presetKey)) {
+        return `/provider-icons/${presetKey}`;
+    }
+    return `/provider-icons/${presetKey}.${ext}`;
 }

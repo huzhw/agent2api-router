@@ -29,7 +29,6 @@ import { ensureIcons } from '../icons.js';
 const REFRESH_MS = 60000;
 
 const entries = ref([]);
-const config = ref({ visionBlockSec: 3600 });
 const revision = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
@@ -115,7 +114,6 @@ async function pull(reloadConfig = false) {
     try {
         const payload = await fetchVision();
         entries.value = Array.isArray(payload.entries) ? payload.entries : [];
-        config.value = { ...config.value, ...(payload.config ?? {}) };
         if (reloadConfig) {
             const cfg = await fetchConfig();
             applyConfig(cfg?.routing ?? {});
@@ -553,11 +551,11 @@ async function reloadConfig() {
                         </colgroup>
                         <thead>
                             <tr class="vis-thead-group">
-                                <th rowspan="2" class="vis-th-model">模型</th>
-                                <th colspan="3" class="vis-th-group vis-th-start">视觉</th>
-                                <th colspan="3" class="vis-th-group vis-th-start">上下文上限</th>
-                                <th colspan="3" class="vis-th-group vis-th-start">工具调用</th>
-                                <th rowspan="2" class="vis-th-verdict">结论</th>
+                                <th rowspan="2">模型</th>
+                                <th colspan="3" class="vis-th-start">视觉</th>
+                                <th colspan="3" class="vis-th-start">上下文上限</th>
+                                <th colspan="3" class="vis-th-start">工具调用</th>
+                                <th rowspan="2">结论</th>
                             </tr>
                             <tr class="vis-thead-sub">
                                 <th class="vis-th-start">默认</th>

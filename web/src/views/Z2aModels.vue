@@ -5,8 +5,9 @@ import { fetchAccess, fetchZcode2apiPool } from '../api.js';
 /**
  * zcode2api 模型目录（只读）：它对外暴露哪些模型、每个模型背后有多少号能接。
  *
- * 模型清单来自它自己的库（账号 capabilities 汇总），跟网关的模型目录不是同一份；
- * 网关那边 `custom-f688e6114da7` 只登记了它愿意转发的子集。
+ * 模型清单来自它自己的库（账号 capabilities 汇总），跟网关的模型目录不是同一份：
+ * 网关里为它登记的自定义提供商只挂了它愿意转发的子集。
+ * 这里的模型 id 大小写敏感，调用时按原样传给 zcode2api（网关按精确匹配转发）。
  */
 const REFRESH_MS = 30000;
 

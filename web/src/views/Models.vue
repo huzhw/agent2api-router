@@ -18,7 +18,7 @@ import { CHANNEL_TOP_LEVELS, levelOrderOf, topLevelOf } from '../../../shared/re
  * （GLM官方（智谱）），依据是渠道转发形态（channelMeta.relay）+ 公开资料，非实测；
  * 官方规格与版本映射在 modelMeta.js，只在悬停出现。两层知识库分层不混写。
  * 版面与账号页同一套：一张卡片、工具栏在卡片内、整页滚动。
- * 本页刷新：每 3 小时自动拉一次（切页不重复请求），也可手动点刷新。
+ * 本页刷新：进页拉一次 router 本地目录，之后每 3 小时自动刷一次；也可手动点刷新 / 同步。
  * token 用粗显示（fmtTokensCoarse），目录是浏览清单，整数更好扫读。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
@@ -57,10 +57,19 @@ async function pullAliases() {
 
 /**
  * 拉 router 本地目录并记录时间（不访问网关）。
+ * 目录形状缺失时保留上一份 / 初始值，别把模板里的 counts 打成 undefined。
  */
 async function pullFromRouter() {
     const payload = await fetchModels();
-    catalog.value = payload.catalog;
+    const next = payload?.catalog;
+    if (next && Array.isArray(next.providers)) {
+        catalog.value = {
+            ...next,
+            counts: next.counts ?? { total: 0, enabled: 0, disabled: 0 },
+            pricing: next.pricing ?? { currency: 'cny', fxRate: null },
+            reasoningLevels: Array.isArray(next.reasoningLevels) ? next.reasoningLevels : []
+        };
+    }
     lastLoadAt = Date.now();
     updatedAt.value = lastLoadAt;
 }

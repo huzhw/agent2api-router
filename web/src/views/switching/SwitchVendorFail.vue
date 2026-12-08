@@ -1,12 +1,12 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import SwitchShell from './SwitchShell.vue';
 import { useSwitchRules } from './useSwitchRules.js';
 import { fmtDuration } from '../../format.js';
 import { fetchExternalInflight } from '../../api.js';
 import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } from '../../../../shared/failureDurations.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../../../shared/externalInflight.js';
-import { PROVIDER_FAILURE_RULES } from '../../../../server/src/providerFailureRules.js';
+import { PROVIDER_FAILURE_RULES, ZCODE2API_MODEL_EXCLUDE_SEC, ZCODE2API_AUTH_LOCK_SEC } from '../../../../server/src/providerFailureRules.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
 import AccessChip from '../../components/AccessChip.vue';
 
@@ -27,8 +27,13 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 /**
  * 外部并发闸的实时读数（只读）：受闸渠道的上游入口当前在飞几路、上限几路。
  * 读不到就不显示数字，只保留规则说明。
+ *
+ * 页面开着时按 5 秒跟一轮（后端自己每秒刷一次读数）：只在挂载时读一次的话，
+ * 页面上的「进行中」会一直停在进页那一刻，跟旁边「读数每秒刷新」的说明对不上。
  */
 const gate = ref(null);
+const GATE_REFRESH_MS = 5000;
+let gateTimer = null;
 
 async function loadGate() {
     try {
@@ -37,6 +42,18 @@ async function loadGate() {
         gate.value = null;
     }
 }
+
+onMounted(() => {
+    loadGate();
+    gateTimer = setInterval(loadGate, GATE_REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (gateTimer) {
+        clearInterval(gateTimer);
+        gateTimer = null;
+    }
+});
 
 /** 入口读数文案：有新鲜读数写「在飞 x / 上限 y」，否则写「暂无读数（放行）」。 */
 function gateReading(target) {
@@ -47,14 +64,22 @@ function gateReading(target) {
     return `进行中 ${live.inflight} / 上限 ${live.maxConcurrent}`;
 }
 
-/** 入口在飞数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。 */
+/**
+ * 入口在飞数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。
+ * 上限比 reserve 还小时算出来是负数（如上限 2、要留 2 路 → -1），
+ * 那说明这条渠道永远发不出去，写成「0 路」会误导成「空着就能发」，单独说清。
+ */
 function gateThreshold(target) {
     const live = (gate.value?.targets ?? []).find(item => item.provider === target.provider);
     const max = Number(live?.maxConcurrent);
     if (!Number.isFinite(max) || max <= 0) {
         return '—';
     }
-    return `${max - 1 - target.reserve} 路`;
+    const allowed = max - 1 - target.reserve;
+    if (allowed < 0) {
+        return '0 路（上限还不够留够预留）';
+    }
+    return `${allowed} 路`;
 }
 
 /**
@@ -178,6 +203,24 @@ const ROW_TEXT = {
         lock: () => `号冷却 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock * 1000)} / 条目排除 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude * 1000)}（固定值）`,
         impact: () => '网关把上游策略性拒绝包成通用 403，实测同一天多个不同账号都撞它、同渠道另一个号照常——不是凭证失效；只歇该号与该条目、不退避整条渠道、不加失败换号锁，本单换渠道重试，客户端拿到正常回答',
         rowClass: 'row-acct'
+    },
+    /**
+     * zcode2api 接入的两条（2026-12-08 从适配器搬进规则表）。
+     * 这两条都声明 punishChannel=false：只处理本接入自己的问题，不退避整条渠道、不加失败换号锁。
+     */
+    'zcode2api-model-unavailable': {
+        how: 'zcode2api 模型不可用（404，错误码或文案含 unsupported_model / model_not_allowed / model not found，不分大小写）',
+        who: '该「渠道 × 模型」条目',
+        lock: () => `排除 ${fmtDuration(ZCODE2API_MODEL_EXCLUDE_SEC * 1000)}（固定值）`,
+        impact: () => '上游不认这个模型（没上架 / 没权限），不是客户端参数错也不是号坏：不锁号、不退避渠道、不加失败换号锁，只把这个条目挡一段时间，本单换渠道重试，客户端拿到正常回答',
+        rowClass: 'row-chan'
+    },
+    'zcode2api-key-denied': {
+        how: 'zcode2api 专用 key / 账号凭证被拒（401 / 403，无额外识别条件）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(ZCODE2API_AUTH_LOCK_SEC * 1000)}（固定值）`,
+        impact: () => '专用 key 或账号凭证被拒：只冷却该号，不退避渠道（同渠道别的号照常）、不加失败换号锁；本单换渠道重试，错误不透传给客户端',
+        rowClass: 'row-acct'
     }
 };
 
@@ -226,12 +269,21 @@ function fallbackRow(rule) {
     if (decision.modelExcludeSec) {
         parts.push(`条目排除 ${fmtDuration(decision.modelExcludeSec * 1000)}`);
     }
-    // 歇谁 / 行色按「退不退避渠道」分两种业务含义，逐支写，不拼三元
+    if (decision.accountModelExcludeSec) {
+        parts.push(`号×模型排除 ${fmtDuration(decision.accountModelExcludeSec * 1000)}`);
+    }
+    // 歇谁 / 行色按「罚不罚渠道」分两种业务含义，逐支写，不拼三元。
+    // 行色要与 SwitchFail 页的图例同义：红 = 只歇该号，橙 = 歇整条渠道（含只排除条目）。
+    // 判据是「有没有渠道级惩罚」而不是单看 punishChannel —— 只排除条目的规则通常写
+    // punishChannel=false，但它确实挡住了整条渠道上的这一条，按橙行标才对得上影响面。
+    const punishesChannel = decision.punishChannel !== false
+        || Boolean(decision.channelBackoffSec)
+        || Boolean(decision.modelExcludeSec);
     let who = '该号';
-    let rowClass = 'row-chan';
-    if (decision.punishChannel === false) {
-        who = '该号（不退避渠道）';
-        rowClass = 'row-acct';
+    let rowClass = 'row-acct';
+    if (punishesChannel) {
+        who = decision.punishChannel === false ? '该「渠道 × 模型」条目（不退避整条渠道）' : '该号 + 整条渠道';
+        rowClass = 'row-chan';
     }
     return {
         key: rule.id,
@@ -330,7 +382,6 @@ onMounted(() => {
     ensureChannelMeta().catch(() => {
         // 显示名读不到就显示 provider id
     });
-    loadGate();
 });
 
 /** 回通用失败页：改 hash，由 App.vue 的 hashchange 切页。 */
@@ -353,7 +404,7 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类，加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">渠道按名识别（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / zcode2api），加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
                 </div>
                 <div class="plan-sw-legend">
@@ -418,7 +469,7 @@ function goFailure() {
                         入口进行中不超过 <b>{{ gateThreshold(target) }}</b> 才发（发出去之后仍给入口的其它调用方留 {{ target.reserve }} 路）；
                         超过就只跳过这一次、不写冷却，下一个请求重新看。
                     </div>
-                    读数每秒刷新一次；读不到或读数过期一律放行，真被入口拒掉再按上一行的规则退避。
+                    后端每秒刷新读数、本页每 5 秒跟一轮；读不到或读数过期一律放行，真被入口拒掉再按上一行的规则退避。
                 </div>
                 <div class="plan-sw-cap">与通用规则的关系</div>
                 <div class="plan-notice info">

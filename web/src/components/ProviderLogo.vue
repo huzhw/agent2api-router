@@ -1,12 +1,12 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { logoSource, presetMap } from '../icons.js';
 import { providerHue } from '../providerTint.js';
 
 /**
  * 提供商 logo：三档来源。
  * 1. 网关图标（data URL 或已补绝对路径的网关静态图）；
- * 2. 自定义渠道：按 presetKey 映射到本地 /provider-icons/<键>.png（如 sensenova）；
+ * 2. 自定义渠道：按 presetKey 映射到本地 /provider-icons/<键>.png，缺 png 再试 .svg（如 sensenova）；
  * 3. 都没有（或加载失败）：首字母色块，同一家永远同色。
  *
  * 尺寸由调用方通过 `size` 与 `radius` 控制，字号随尺寸等比缩放。
@@ -19,6 +19,8 @@ const props = defineProps({
 });
 
 const presets = presetMap();
+/** 预置图标两轮尝试：先 png，缺图再试 svg；都失败才落首字母块 */
+const presetExt = ref('png');
 const failed = ref(false);
 
 /** 多接入后 provider 可能是 `接入id::渠道id`：图标与配色仍按接入内的渠道 id 查 */
@@ -31,11 +33,28 @@ const baseProvider = computed(() => {
     return text.slice(index + 2);
 });
 
+const presetKey = computed(() => String(presets.value[baseProvider.value] ?? ''));
+
 const source = computed(() => {
     if (failed.value) {
         return '';
     }
-    return logoSource(baseProvider.value, presets.value[baseProvider.value] || '');
+    return logoSource(baseProvider.value, presetKey.value, presetExt.value);
+});
+
+/** 图加载失败：预置图标还有 svg 版本就再试一次，否则落首字母块 */
+function onImageError() {
+    if (presetKey.value && presetExt.value === 'png') {
+        presetExt.value = 'svg';
+        return;
+    }
+    failed.value = true;
+}
+
+// 组件可能被复用（列表翻页 / 换渠道）：provider 变了要重置失败状态，否则一直显示首字母
+watch(() => props.provider, () => {
+    presetExt.value = 'png';
+    failed.value = false;
 });
 
 const initial = computed(() => (
@@ -64,7 +83,7 @@ const letterFontSize = computed(() => `${Math.max(9, Math.round(props.size * 0.5
 
 <template>
     <span class="provider-logo" :style="boxStyle">
-        <img v-if="source" :src="source" alt="" loading="lazy" @error="failed = true" />
+        <img v-if="source" :src="source" alt="" loading="lazy" @error="onImageError" />
         <span v-else class="provider-logo-txt" :style="{ ...letterStyle, fontSize: letterFontSize }">{{ initial }}</span>
     </span>
 </template>

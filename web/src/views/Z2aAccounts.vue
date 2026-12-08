@@ -32,6 +32,36 @@ async function pull() {
 const accounts = computed(() => Array.isArray(pool.value?.accounts) ? pool.value.accounts : []);
 const disabled = computed(() => pool.value?.enabled === false);
 
+/**
+ * 状态 → 中文 + 徽章色。状态词是契约层的固定词表（active / limited / disabled / expired /
+ * relogin / unverified / unknown），认不出的原样显示、配色走中性 —— 不猜业务含义。
+ */
+function statusMeta(status) {
+    const value = String(status ?? '').toLowerCase();
+    if (value === 'active') {
+        return { text: '正常', cls: 'ok' };
+    }
+    if (value === 'limited') {
+        return { text: '限流中', cls: 'warn' };
+    }
+    if (value === 'expired') {
+        return { text: '已过期', cls: 'warn' };
+    }
+    if (value === 'relogin') {
+        return { text: '要重登', cls: 'warn' };
+    }
+    if (value === 'disabled') {
+        return { text: '已停用', cls: 'muted' };
+    }
+    if (value === 'unverified') {
+        return { text: '未验证', cls: 'muted' };
+    }
+    if (value === '') {
+        return { text: '未知', cls: 'muted' };
+    }
+    return { text: value, cls: 'muted' };
+}
+
 /** 冷却剩余：有过期时间才显示，否则给空串 */
 function cooldownText(until) {
     if (!until) {
@@ -155,9 +185,9 @@ onBeforeUnmount(() => {
                             <td>
                                 <span
                                     class="z2a-pill"
-                                    :class="{ ok: row.status === 'active', warn: row.status === 'limited' || row.status === 'cooling', muted: row.status === 'disabled' || row.status === 'relogin' }"
+                                    :class="statusMeta(row.status).cls"
                                 >
-                                    <i class="z2a-dot"></i>{{ row.status || '未知' }}
+                                    <i class="z2a-dot"></i>{{ statusMeta(row.status).text }}
                                 </span>
                             </td>
                             <td class="cell-capability" :title="(row.capabilities || []).join(' / ') || '—'">
@@ -352,6 +382,11 @@ onBeforeUnmount(() => {
 
 /* 账号列：单行省略，title 里带完整值 */
 .cell-account {
+    min-width: 0;
+}
+
+/* 能力列：可能列多个模型，单行省略，完整值在 title */
+.cell-capability {
     min-width: 0;
 }
 
