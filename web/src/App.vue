@@ -141,7 +141,7 @@ const STATIC_BUSINESSES = [
                 title: '日志',
                 items: [
                     { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
-                    { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
+                    { id: 'iterlog', label: '更新日志', icon: 'list', hint: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' }
                 ]
             },
             {
@@ -524,7 +524,7 @@ const VIEW_META = {
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
     makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
-    iterlog: { title: '更新日志', subtitle: '每次提交自动叠迭代版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' },
+    iterlog: { title: '更新日志', subtitle: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' },
     'a2a-home': { title: '接入总览 · Agent2API', subtitle: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },

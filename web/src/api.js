@@ -495,32 +495,15 @@ export async function restoreReserveDefaults({ dryRun = true, providers = null }
 }
 
 /**
- * 更新日志（迭代版本）：版本清单 + 当前版本号。
- * 后端库不可用时回 503，页面提示数据库不可用。
+ * 更新日志：版本清单 + 当前版本号 + 格式问题清单（后端只读解析仓库根 CHANGELOG.md）。
  */
 export async function fetchIterLog() {
     return requestJson('/api/router/iterlog');
 }
 
-/** 轻量版本号：顶栏轮询「有新版本」用，只读后端内存。 */
+/** 轻量版本号：顶栏轮询「有新版本」用。 */
 export async function fetchIterVersion() {
     return requestJson('/api/router/iterlog/version');
-}
-
-/** 手动立即收录：与每天 12:00 的定时收录同一套逻辑。 */
-export async function syncIterLog() {
-    return requestJson('/api/router/iterlog/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}'
-    });
-}
-
-/** 删除一条迭代记录（误录整理用）。 */
-export async function deleteIterLog(id) {
-    return requestJson(`/api/router/iterlog/${id}`, {
-        method: 'DELETE'
-    });
 }
 
 /**

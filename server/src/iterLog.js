@@ -1,411 +1,195 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DATA_DIR } from './config.js';
 
 /**
- * 更新日志（迭代版本）：管理台「更新日志」页的数据源。
+ * 更新日志：管理台「更新日志」页的数据源。
  *
- * 做法与日报管家一致：
- * - 表 router_iter_log 存每个版本的发布日期、条目与来源提交；
- * - 每天 12:00（北京时间）读一次 .git/logs/HEAD，把基线之后的新提交合并成一条版本记录，
- *   版本号按 v1.x 自动递增；
- * - 首次运行只记基线、不回溯历史（否则一上来会把全部既有提交叠成一条巨型记录）；
- * - 页面上可手动「立即收录」，也可删除误录记录。
+ * 唯一真源是仓库根的 CHANGELOG.md —— 它由 scripts/gen-changelog.mjs 在构建时从 git 提交记录
+ * 自动生成、跟代码一起提交。本模块只读解析它：不写库、不写文件、不起定时器，
+ * 所以别的部署实例 clone 下来看到的是同一份更新记录，不依赖本机的 git 基线与 MySQL 表。
  *
- * 表落在 daily_panel 库、router_ 前缀内，符合「Router 只写 router_* 表」的边界。
+ * 文件格式（生成器保证，解析器按这个口径校验）：
+ *   ## v2.0 · 2026-12-08
+ *   ### 新功能
+ *   - 提交标题（短hash）
+ *   ### 修复
+ *   - 提交标题（短hash）
+ *
+ * 读法：按文件修改时间缓存，文件被重新生成（构建 / 拉代码）后下一次读自动重载，不用重启服务。
  */
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** 仓库根：server/src → server → 仓库根 */
 const REPO_ROOT = path.resolve(__dirname, '../..');
-/** 收录基线（已收到哪个提交）：独立小文件，不进 git */
-const SYNC_HEAD_FILE = path.join(DATA_DIR, '.iterSyncHead');
+/** 更新日志文件：仓库根 CHANGELOG.md */
+const CHANGELOG_FILE = path.join(REPO_ROOT, 'CHANGELOG.md');
 
-/** 调度 tick：每 15 分钟看一次到没到 12 点 */
-const TICK_MS = 15 * 60 * 1000;
-/** 每天几点自动收录（北京时间，24 小时制） */
-const RUN_HOUR = 12;
-/** 北京时区偏移（毫秒） */
-const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-const CREATE_SQL = `CREATE TABLE IF NOT EXISTS router_iter_log (
-    id BIGINT UNSIGNED AUTO_INCREMENT COMMENT '主键',
-    version VARCHAR(32) NOT NULL COMMENT '迭代版本号，如 v1.2',
-    release_date DATE NOT NULL COMMENT '发布日期',
-    items TEXT NOT NULL COMMENT '本次迭代条目（换行分隔）',
-    note VARCHAR(255) DEFAULT NULL COMMENT '备注',
-    source_commit VARCHAR(40) DEFAULT NULL COMMENT '自动收录来源提交 hash',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    PRIMARY KEY (id),
-    KEY idx_router_iter_version (version),
-    KEY idx_router_iter_commit (source_commit)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='迭代记录表'`;
-
-/** 补零：2 位数字。 */
-function pad2(value) {
-    return String(value).padStart(2, '0');
-}
-
-/** 北京时间的「日期 + 小时」，定时判断用（不依赖本机时区设置）。 */
-function beijingClock() {
-    const bj = new Date(Date.now() + BEIJING_OFFSET_MS);
-    return {
-        date: `${bj.getUTCFullYear()}-${pad2(bj.getUTCMonth() + 1)}-${pad2(bj.getUTCDate())}`,
-        hour: bj.getUTCHours()
-    };
-}
-
-/** 下一次计划时刻（毫秒）：北京时间的 12:00，今天没过算今天，过了算明天。 */
-function nextRunAt() {
-    const now = Date.now();
-    const bj = new Date(now + BEIJING_OFFSET_MS);
-    const todayRun = Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate(), RUN_HOUR) - BEIJING_OFFSET_MS;
-    if (now < todayRun) {
-        return todayRun;
-    }
-    return todayRun + 24 * 60 * 60 * 1000;
-}
+/** 版本段标题：`## v2.0 · 2026-12-08` */
+const SECTION_HEADING = /^##\s+(v\d+\.\d+)\s+·\s+(\d{4}-\d{2}-\d{2})\s*$/;
+/** 小节标题：`### 新功能` */
+const GROUP_HEADING = /^###\s+(.+?)\s*$/;
+/** 条目行：`- 标题（短hash）` */
+const ITEM_LINE = /^-\s+(.+)$/;
+/** 条目末尾的短 hash（7~40 位十六进制，全角括号） */
+const ITEM_HASH = /^(.*?)（([0-9a-f]{7,40})）$/;
 
 /**
- * 解析 .git/logs/HEAD 的 reflog。
- * 每行格式：旧 hash 新 hash 姓名 <邮箱> 时间戳 时区<TAB>操作说明。
- * 只保留 commit 操作（commit / commit (initial) / commit (amend) / commit (merge)）：
- * checkout / reset / merge 等操作行不是一次提交，收进版本清单只会制造噪音。
+ * 解析 CHANGELOG.md。
  *
- * @param {string} text reflog 文件内容
- * @returns {{hash: string, subject: string}[]} 按时间旧→新
+ * 口径：文档标题（`# `）、生成说明（`>`）、空行都跳过；版本段标题必须是 `## vX.Y · YYYY-MM-DD`；
+ * 条目必须落在某个版本段的某个小节里。认不出的行不静默吞掉，记成 errors 带回页面，由页面指明第几行。
+ *
+ * @param {string} text 文件内容
+ * @returns {{sections: {version: string, date: string, groups: {name: string, items: {text: string, hash: string}[]}[], count: number}[], errors: {line: number, message: string}[]}}
  */
-export function parseReflog(text) {
-    const entries = [];
-    for (const line of String(text ?? '').split('\n')) {
-        if (!line.trim()) {
+export function parseChangelog(text) {
+    const sections = [];
+    const errors = [];
+    let current = null;
+    let currentGroup = null;
+    const lines = String(text ?? '').split(/\r?\n/);
+
+    for (let index = 0; index < lines.length; index += 1) {
+        const lineNo = index + 1;
+        const line = lines[index].trim();
+        if (!line) {
             continue;
         }
-        const tab = line.indexOf('\t');
-        if (tab < 0) {
+        // 文档标题与生成说明：不是版本内容
+        if (line.startsWith('# ') || line.startsWith('>')) {
             continue;
         }
-        const meta = line.slice(0, tab).split(' ');
-        // 第 2 列是本次操作后的提交 hash；格式不对的行直接跳过
-        if (meta.length < 2 || !/^[0-9a-f]{40}$/.test(meta[1])) {
+
+        const heading = line.match(SECTION_HEADING);
+        if (heading) {
+            current = { version: heading[1], date: heading[2], groups: [], count: 0 };
+            currentGroup = null;
+            sections.push(current);
             continue;
         }
-        const message = line.slice(tab + 1).trim();
-        const match = message.match(/^commit(?: \((?:initial|amend|merge)\))?:\s*(.+)$/);
-        if (!match) {
+        const group = line.match(GROUP_HEADING);
+        if (group) {
+            if (current === null) {
+                errors.push({ line: lineNo, message: '小节出现在任何版本段之前' });
+                continue;
+            }
+            currentGroup = { name: group[1], items: [] };
+            current.groups.push(currentGroup);
             continue;
         }
-        const subject = match[1].trim();
-        if (subject) {
-            entries.push({ hash: meta[1], subject });
+        if (line.startsWith('##')) {
+            errors.push({ line: lineNo, message: '版本段标题应为 `## vX.Y · YYYY-MM-DD`' });
+            current = null;
+            currentGroup = null;
+            continue;
         }
+
+        const item = line.match(ITEM_LINE);
+        if (item) {
+            if (current === null) {
+                errors.push({ line: lineNo, message: '条目出现在任何版本段之前' });
+                continue;
+            }
+            if (currentGroup === null) {
+                errors.push({ line: lineNo, message: '条目出现在任何小节之前（应先写 `### 新功能` / `### 修复` / `### 其他`）' });
+                continue;
+            }
+            const body = item[1].trim();
+            const withHash = body.match(ITEM_HASH);
+            if (withHash) {
+                currentGroup.items.push({ text: withHash[1].trim(), hash: withHash[2] });
+            } else {
+                // 手写条目没带 hash 也收下，页面只是不显示来源提交
+                currentGroup.items.push({ text: body, hash: '' });
+            }
+            current.count += 1;
+            continue;
+        }
+
+        errors.push({ line: lineNo, message: '认不出的内容（应为版本段标题、小节标题或 `- 条目`）' });
     }
-    return entries;
+
+    return { sections, errors };
 }
 
 /**
- * 取基线之后的新提交。
- * - 基线为空 → null：首次运行，调用方只记基线、不回溯；
- * - 基线不在 reflog 里（rebase / 删过 data 目录）→ 'baseline-lost'：调用方只重置基线，
- *   绝不退化成「全部重收」（那样一次会把所有历史提交叠成一条）。
+ * 创建更新日志模块（只读）。
  *
- * @param {{hash: string}[]} entries
- * @param {string} baseline
- * @returns {{hash: string, subject: string}[]|null|'baseline-lost'}
- */
-export function sliceFresh(entries, baseline) {
-    const head = String(baseline ?? '').trim();
-    if (!head) {
-        return null;
-    }
-    const startIndex = entries.findIndex(entry => entry.hash === head);
-    if (startIndex < 0) {
-        return 'baseline-lost';
-    }
-    return entries.slice(startIndex + 1);
-}
-
-/**
- * 从现有版本清单算下一个版本号：只认 v1.x，取最大 minor + 1。
- * 空清单返回 v1.0；删除过最新记录也不会撞号（按最大值算，不按最新一条算）。
- *
- * @param {string[]} versions
- * @returns {string}
- */
-export function nextVersionFrom(versions) {
-    let maxMinor = -1;
-    for (const version of versions) {
-        const match = String(version ?? '').match(/^v1\.(\d+)$/);
-        if (!match) {
-            continue;
-        }
-        maxMinor = Math.max(maxMinor, Number(match[1]));
-    }
-    return `v1.${maxMinor + 1}`;
-}
-
-/**
- * 创建更新日志模块。
- *
- * @param {object} options
- * @param {object} options.routingStore 路由配置存储：借用它的 MySQL 连接池，不另建连接
+ * @param {object} [options]
  * @param {(scope: string, message: string) => void} [options.logLine] 日志函数
  */
-export function createIterLog({ routingStore, logLine = () => {} }) {
-    const pool = routingStore.pool;
+export function createIterLog({ logLine = () => {} } = {}) {
+    /** 解析缓存：按文件修改时间判断要不要重读；文件缺失时 missing=true */
+    let cache = { mtimeMs: -1, missing: true, parsed: { sections: [], errors: [] } };
 
-    /** 内存里的最新版本号：healthz / 侧栏 / 更新提示都读它，不反复查库 */
-    let latestVersion = '';
-    /** 收录互斥：定时与手动同时触发时，第二个直接返回「正在收录」 */
-    let syncing = false;
-    /** 定时器 */
-    let timer = null;
-    /** 当天已自动收录的日期（北京时间），防一天跑多次 */
-    let lastRunDate = '';
-    /** 最近一次收录结果，给「定时任务」页看 */
-    let lastAt = 0;
-    let lastOk = null;
-    let lastError = '';
-    let lastResult = '';
-
-    /** 建表：重复执行无副作用；库晚恢复时 sync 会再调一次自愈。 */
-    async function ensureTable() {
-        await pool.query(CREATE_SQL);
+    /** 读文件（必要时重解析）并返回缓存。文件缺失 / 读失败都不抛，交给页面提示。 */
+    function read() {
+        let stat = null;
+        try {
+            stat = fs.statSync(CHANGELOG_FILE);
+        } catch {
+            // 还没跑过构建（文件没生成）或仓库不完整：按空处理
+            if (!cache.missing) {
+                cache = { mtimeMs: -1, missing: true, parsed: { sections: [], errors: [] } };
+            }
+            return cache;
+        }
+        if (!cache.missing && stat.mtimeMs === cache.mtimeMs) {
+            return cache;
+        }
+        let text = '';
+        try {
+            text = fs.readFileSync(CHANGELOG_FILE, 'utf8');
+        } catch {
+            // 读失败（权限 / 被占用）：沿用上一份内容，不把页面清空
+            return cache;
+        }
+        cache = { mtimeMs: stat.mtimeMs, missing: false, parsed: parseChangelog(text) };
+        return cache;
     }
 
-    /** 读当前最新版本号（没有记录返回空串）。 */
-    async function readLatestVersion() {
-        const [rows] = await pool.query(
-            'SELECT version FROM router_iter_log ORDER BY release_date DESC, id DESC LIMIT 1'
-        );
-        if (rows.length === 0) {
+    /** 当前版本号（最新一段的版本号）；没有内容返回空串。healthz / 侧栏 / 顶栏都读它。 */
+    function latest() {
+        const state = read();
+        const first = state.parsed.sections[0];
+        if (!first) {
             return '';
         }
-        return String(rows[0].version);
+        return first.version;
     }
 
-    /** 首次建表时写一条起始记录，页面不至于空白。 */
-    async function seedIfEmpty() {
-        const [rows] = await pool.query('SELECT COUNT(*) AS n FROM router_iter_log');
-        if (Number(rows[0]?.n ?? 0) > 0) {
-            return false;
-        }
-        const items = [
-            '更新日志模块上线',
-            '自动收录 git 提交并叠版本',
-            '侧栏版本号与更新提示'
-        ].join('\n');
-        await pool.query(
-            'INSERT INTO router_iter_log (version, release_date, items, note) VALUES (?, ?, ?, ?)',
-            ['v1.0', beijingClock().date, items, '起始版本（历史提交不回溯）']
-        );
-        return true;
-    }
-
-    /** 初始化：建表、补起始记录、把最新版本读进内存。库不可用时抛错，由调用方决定降级。 */
-    async function init() {
-        await ensureTable();
-        await seedIfEmpty();
-        latestVersion = await readLatestVersion();
-        return latestVersion;
-    }
-
-    /** 列表：版本倒序，附带拆好的条目数组（前端直接渲染）。 */
-    async function list() {
-        const [rows] = await pool.query(
-            `SELECT id, version, DATE_FORMAT(release_date, '%Y-%m-%d') AS release_date, items, note,
-                    source_commit, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS created_at
-             FROM router_iter_log ORDER BY release_date DESC, id DESC`
-        );
-        return rows.map(row => ({
-            ...row,
-            itemList: String(row.items ?? '').split('\n').map(item => item.trim()).filter(Boolean)
+    /** 版本清单：最新在前，每段带日期、小节（名称 + 条目）与条目总数。 */
+    function list() {
+        const state = read();
+        return state.parsed.sections.map(section => ({
+            version: section.version,
+            date: section.date,
+            groups: section.groups,
+            count: section.count
         }));
     }
 
-    /** 删除一条记录（误录整理用）；删完刷新内存版本号。 */
-    async function remove(id) {
-        const [result] = await pool.query('DELETE FROM router_iter_log WHERE id = ?', [Number(id)]);
-        latestVersion = await readLatestVersion();
-        return { ok: result.affectedRows > 0, deleted: result.affectedRows };
-    }
-
-    /** 读收录基线（已收到哪个提交）。 */
-    function readSyncHead() {
-        try {
-            if (!fs.existsSync(SYNC_HEAD_FILE)) {
-                return '';
-            }
-            return fs.readFileSync(SYNC_HEAD_FILE, 'utf8').trim();
-        } catch {
-            return '';
+    /** 要给页面看的问题清单：文件缺失或格式跑偏（带行号）。没有问题返回空数组。 */
+    function problems() {
+        const state = read();
+        if (state.missing) {
+            return [{ line: 0, message: '仓库根没有 CHANGELOG.md：在 web 目录跑一次 npm run build 即可生成' }];
         }
+        return state.parsed.errors;
     }
 
-    /** 写收录基线；写不进去只影响下次是否重收，不挡收录流程。 */
-    function writeSyncHead(hash) {
-        try {
-            fs.writeFileSync(SYNC_HEAD_FILE, hash, 'utf8');
-        } catch {
-            // 忽略：基线写失败最多导致下次重复检查同一批提交
+    /** 启动时读一次并记日志（只记一条，后续重载不刷日志）。 */
+    function init() {
+        const version = latest();
+        const state = read();
+        if (state.missing) {
+            logLine('iter', '更新日志未载入：仓库根没有 CHANGELOG.md（跑一次 npm run build 生成）');
+            return version;
         }
+        logLine('iter', `更新日志已载入，当前版本 ${version || '（空）'}，共 ${state.parsed.sections.length} 个版本`);
+        return version;
     }
 
-    /**
-     * 自动收录：把基线之后的新提交合并成一条版本记录。
-     * 幂等：基线推进后同一批提交不会重放；并发调用由 syncing 锁挡回。
-     */
-    async function sync() {
-        if (syncing) {
-            return { ok: true, added: 0, reason: 'running' };
-        }
-        syncing = true;
-        try {
-            await ensureTable();
-            const logFile = path.join(REPO_ROOT, '.git', 'logs', 'HEAD');
-            if (!fs.existsSync(logFile)) {
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = '没有 git 仓库，跳过收录';
-                return { ok: true, added: 0, reason: 'no-git' };
-            }
-            const entries = parseReflog(fs.readFileSync(logFile, 'utf8'));
-            if (entries.length === 0) {
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = 'reflog 里没有提交记录';
-                return { ok: true, added: 0, reason: 'no-git' };
-            }
-
-            const head = entries[entries.length - 1].hash;
-            const baseline = readSyncHead();
-            if (!baseline) {
-                // 首次：只记基线不回溯，避免把全部历史提交一次叠成一条
-                writeSyncHead(head);
-                latestVersion = await readLatestVersion();
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = '首次收录，已记基线（历史提交不回溯）';
-                return { ok: true, added: 0, reason: 'first-baseline' };
-            }
-
-            const fresh = sliceFresh(entries, baseline);
-            if (fresh === 'baseline-lost') {
-                // rebase / 删过 data 目录：只重置基线，绝不重收全部历史
-                writeSyncHead(head);
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = '收录基线丢失，已重置（不回溯历史）';
-                return { ok: true, added: 0, reason: 'baseline-lost' };
-            }
-            if (fresh.length === 0) {
-                writeSyncHead(head);
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = '没有新提交';
-                return { ok: true, added: 0, reason: 'up-to-date' };
-            }
-
-            const [versionRows] = await pool.query(
-                'SELECT version FROM router_iter_log ORDER BY id DESC LIMIT 500'
-            );
-            const version = nextVersionFrom(versionRows.map(row => row.version));
-            const items = fresh.map(entry => entry.subject).filter(Boolean).join('\n');
-            const note = `自动收录 ${fresh.length} 提交（${head.slice(0, 7)}）`;
-            // 幂等兜底：库里已经有这个 head 的收录记录（上次 INSERT 成功但基线文件没写成），
-            // 说明这批提交已经叠过版本 —— 只补写基线，不再插第二条。
-            // 基线文件与 MySQL 不在一个事务里，靠 source_commit 唯一性来防重更可靠。
-            const [existing] = await pool.query(
-                'SELECT version FROM router_iter_log WHERE source_commit = ? LIMIT 1',
-                [head]
-            );
-            if (existing.length > 0) {
-                writeSyncHead(head);
-                latestVersion = await readLatestVersion();
-                lastAt = Date.now();
-                lastOk = true;
-                lastResult = `这批提交已收录过（${existing[0].version}），只补基线`;
-                return { ok: true, added: 0, version: existing[0].version, reason: 'already-recorded' };
-            }
-            await pool.query(
-                `INSERT INTO router_iter_log (version, release_date, items, note, source_commit)
-                 VALUES (?, ?, ?, ?, ?)`,
-                [version, beijingClock().date, items, note, head]
-            );
-            writeSyncHead(head);
-            latestVersion = version;
-            lastAt = Date.now();
-            lastOk = true;
-            lastResult = `已收录 ${fresh.length} 个提交 → ${version}`;
-            logLine('iter', `更新日志已叠版本 ${version}（${fresh.length} 个提交）`);
-            return { ok: true, added: 1, version, reason: 'added' };
-        } catch (error) {
-            lastAt = Date.now();
-            lastOk = false;
-            lastError = String(error?.message ?? error);
-            lastResult = `收录失败：${lastError}`;
-            logLine('iter', `更新日志收录失败：${lastError}`);
-            return { ok: false, added: 0, message: lastError };
-        } finally {
-            syncing = false;
-        }
-    }
-
-    /** 定时 tick：每天 12:00 后跑一次，跨天重置。 */
-    function tick() {
-        const clock = beijingClock();
-        if (clock.hour < RUN_HOUR) {
-            return;
-        }
-        if (lastRunDate === clock.date) {
-            return;
-        }
-        sync().then((result) => {
-            if (result?.ok) {
-                lastRunDate = clock.date;
-            }
-        }).catch(() => {
-            // sync 内部已兜错，这里只防未捕获的 Promise
-        });
-    }
-
-    /** 启动：先收一次（首次只记基线），之后每 15 分钟看一眼到没到 12 点。 */
-    function start() {
-        if (timer) {
-            return;
-        }
-        sync().catch(() => {});
-        timer = setInterval(tick, TICK_MS);
-        timer.unref?.();
-    }
-
-    /** 停止定时器（测试 / 优雅关闭用）。 */
-    function stop() {
-        if (timer) {
-            clearInterval(timer);
-            timer = null;
-        }
-    }
-
-    /** 当前内存版本号（healthz / 侧栏 / 更新提示读这个）。 */
-    function latest() {
-        return latestVersion;
-    }
-
-    /** 「定时任务」页的任务行数据。 */
-    function status() {
-        return {
-            version: latestVersion,
-            lastAt,
-            lastOk,
-            lastError,
-            lastResult,
-            /** 正在收录（页面「立即跑」按钮置灰用；定时与手动共用同一把锁） */
-            running: syncing,
-            nextAt: nextRunAt()
-        };
-    }
-
-    return { init, start, stop, list, sync, remove, latest, status };
+    return { init, list, latest, problems };
 }

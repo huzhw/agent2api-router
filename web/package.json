@@ -6,7 +6,7 @@
     "description": "Agent2API Router 管理台前端",
     "scripts": {
         "dev": "vite",
-        "build": "vite build"
+        "build": "node ../scripts/gen-changelog.mjs && vite build"
     },
     "dependencies": {
         "naive-ui": "^2.40.1",

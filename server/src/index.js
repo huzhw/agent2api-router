@@ -361,8 +361,8 @@ const gatewayReserve = createGatewayReserve({
 const aihotLeaderboard = createAihotLeaderboard({ logLine, pool: routingStore.pool });
 // 网关签到自动守卫：Router 全包签到，自动停掉网关主轮与补签轮，并每 5 分钟巡检
 const gatewayCheckinSwitch = createGatewayCheckinSwitch({ config, logLine });
-// 更新日志（迭代版本）：每天 12:00 把 git 新提交叠成一条版本记录；页面可手动收录
-const iterLog = createIterLog({ routingStore, logLine });
+// 更新日志：只读解析仓库根的 CHANGELOG.md（构建时由 scripts/gen-changelog.mjs 从 git 提交记录生成）
+const iterLog = createIterLog({ logLine });
 // 上游更新检测：给各自 clone 部署的实例提示「上游有新代码」，与本地版本提示分开
 const updateCheck = createUpdateCheck({ config, logLine });
 // 网关版本：只读网关自己的软件更新结果（GET /api/update/status），有新版本时顶栏提示
@@ -438,17 +438,8 @@ checkinMakeup.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
 gatewayReserve.start();
 aihotLeaderboard.start();
-// 更新日志：先建表 / 补起始记录，再开定时；库不可用也不阻塞启动，后续收录会自愈
-iterLog.init()
-    .then((version) => {
-        logLine('iter', `更新日志已载入，当前版本 ${version || '（空）'}`);
-    })
-    .catch((error) => {
-        logLine('iter', `更新日志初始化失败（库不可用？）：${error.message}`);
-    })
-    .finally(() => {
-        iterLog.start();
-    });
+// 更新日志：启动读一次 CHANGELOG.md 并记日志；之后每次读都按文件修改时间自动重载，不用重启
+iterLog.init();
 updateCheck.start();
 gatewayUpdate.start();
 // 消耗账本：开机补账（距上次同步超 55 分钟才补）+ 每小时第 8 分同步 + 失败退避重试
@@ -609,7 +600,7 @@ if (hasWebDist) {
 app.get('/healthz', async () => ({
     ok: true,
     service: 'agent2api-router',
-    // 迭代版本：与侧栏 / 更新提示同一份内存值；库还没载入时给占位，不阻塞健康检查
+    // 迭代版本：与侧栏 / 更新提示同一份读数；CHANGELOG.md 还没生成时给占位，不阻塞健康检查
     version: iterLog.latest() || 'v0.0'
 }));
 
@@ -849,30 +840,6 @@ function aihotTaskRow() {
 }
 
 /**
- * 更新日志任务的台账行：每天 12:00 自动收录，页面手动「立即收录」走同一套逻辑。
- */
-function iterTaskRow() {
-    const status = iterLog.status();
-    return {
-        label: '更新日志',
-        desc: 'git 提交自动叠迭代版本',
-        descDetail: '每天 12:00（北京时间）读 .git/logs/HEAD，把基线之后的新提交合并成一条版本记录；也可在「更新日志」页手动收录',
-        source: '.git/logs/HEAD',
-        /** 任务类型：读本地 git 日志叠版本记录，不碰网关 */
-        kind: '记录',
-        intervalSec: 24 * 60 * 60,
-        lastAt: status.lastAt,
-        lastMs: null,
-        lastOk: status.lastOk,
-        lastDetail: status.lastResult || status.lastError,
-        nextAt: status.nextAt,
-        /** 正在跑（页面「立即跑」按钮置灰用） */
-        running: status.running === true,
-        runs: []
-    };
-}
-
-/**
  * 消耗账本同步的任务台账行：每小时第 8 分自动同步，页面可手动补一轮。
  */
 function ledgerTaskRow() {
@@ -952,13 +919,6 @@ function ledgerZcode2apiTaskRow() {
  */
 const MANUAL_TASK_RUNNERS = {
     'router::AIHOT 榜单': () => aihotLeaderboard.runNow(),
-    'router::更新日志': async () => {
-        const result = await iterLog.sync();
-        if (result?.reason === 'running') {
-            return { ok: false, reason: 'running' };
-        }
-        return { ok: result?.ok === true, reason: 'done' };
-    },
     'router::上游更新检测': () => updateCheck.runNow(),
     'agent2api::网关版本': () => gatewayUpdate.runNow(),
     'agent2api::消耗账本同步': async () => {
@@ -1111,7 +1071,6 @@ app.get('/api/router/state', async () => ({
     tasks: [
         ...registry.state.tasks,
         withTaskScope(aihotTaskRow()),
-        withTaskScope(iterTaskRow()),
         withTaskScope(updateCheck.task()),
         withTaskScope(gatewayUpdate.task(), { accessId: 'agent2api' }),
         withTaskScope(ledgerTaskRow(), { accessId: 'agent2api' }),
@@ -3060,43 +3019,19 @@ app.put('/api/router/reserve/config', async (request, reply) => {
 });
 
 /**
- * 更新日志（迭代版本）：列表 + 当前版本号。
- * 库不可用时回 503，页面提示「数据库不可用」；代理与其它页面不受影响。
+ * 更新日志：版本清单 + 当前版本号 + 格式问题清单（只读解析仓库根 CHANGELOG.md）。
+ * 文件缺失或格式跑偏不报 503，problems 里带行号给页面提示；代理与其它页面不受影响。
  */
-app.get('/api/router/iterlog', async (request, reply) => {
-    try {
-        return { version: iterLog.latest(), list: await iterLog.list() };
-    } catch (error) {
-        reply.code(503).send({ error: error.message });
-    }
-});
+app.get('/api/router/iterlog', async () => ({
+    version: iterLog.latest(),
+    list: iterLog.list(),
+    problems: iterLog.problems()
+}));
 
 /**
- * 轻量版本接口：顶栏「有新版本」轮询用，只读内存，不查库。
+ * 轻量版本接口：顶栏「有新版本」轮询用。
  */
 app.get('/api/router/iterlog/version', async () => ({ version: iterLog.latest() }));
-
-/**
- * 手动立即收录：与每天 12:00 的定时收录同一套逻辑；正在收录时回「running」。
- */
-app.post('/api/router/iterlog/sync', async () => iterLog.sync());
-
-/**
- * 删除一条迭代记录（误录整理用）。
- */
-app.delete('/api/router/iterlog/:id', async (request, reply) => {
-    // id 校验：非正整数直接 400，不让 NaN 进 SQL（mysql2 会抛绑定错误透出 500）
-    const id = Number(request.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-        reply.code(400).send({ error: 'id 必须是正整数' });
-        return;
-    }
-    try {
-        return await iterLog.remove(id);
-    } catch (error) {
-        reply.code(500).send({ error: String(error?.message || error) });
-    }
-});
 
 /**
  * 上游更新检测（只读）：其他 clone 部署的实例据此知道该拉代码了。
