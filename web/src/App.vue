@@ -904,8 +904,9 @@ for (const id of GENERIC_ACCESS_VIEW_IDS) {
 const NAV_COMMON = {
     route: [
         { title: '核心运行', ids: ['overview', 'live', 'locks', 'switchlog', 'ranking'] },
-        { title: '任务', ids: ['tasks', 'tasklogs'] },
-        { title: '模型', ids: ['knowledge'] }
+        { title: '任务', ids: ['tasks', 'tasklogs'] }
+        // 「模型知识库」不再放常用页：第三套族的入口（NAV_SUBMENUS.route 的 knowledge）
+        // 已经承载它，两处都写会在左栏出现两个同名入口。
     ],
     agent2api: [
         { title: '核心运行', ids: ['a2a-home', 'a2a-overview', 'accounts', 'models'] },
