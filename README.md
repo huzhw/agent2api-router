@@ -26,23 +26,73 @@
         │ baseURL = http://127.0.0.1:18796
         ▼
 Agent2API Router（Node + Fastify，18796）
-  ├─ 选渠道 → 选活跃号 → 选规格 → 选模型条目
+  ├─ AccessHub：多接入合并成一份统一拓扑（渠道键 = 接入::渠道）
+  │    ├─ agent2api 接入：Agent2API 网关（默认 18795）
+  │    │    └─ 出站 model = acct-* 单号组
+  │    └─ zcode2api 接入：zcode2api 网关（18798 / 控制台 18799）
+  │         └─ 出站 model = 真实模型 id，Authorization = 每号专用 key
+  ├─ 选渠道 → 选活跃号 → 选规格 → 选模型条目（算法与单接入时一致）
   ├─ 策略：MySQL router_*（唯一真源）
   ├─ 惩罚状态：Redis a2a:router:*（写穿 + 启动恢复）
   ├─ 流水：server/data/*.jsonl（7 天滚动）
   └─ 管理台：Vue 3 构建产物，同端口托管
-        │ Authorization: Bearer <网关 Key>，model = acct-* 单号组
         ▼
-Agent2API 网关（默认 127.0.0.1:18795）
+各接入上游（Agent2API 网关 / zcode2api 网关）
         ▼
 各渠道上游
 ```
+
+### 接入层（多反代）
+
+Router 不再只接一个网关：每个上游是一个「接入」，由适配器翻译成统一拓扑。
+
+| 接入 | 形态 | 单号控制 | Router 写操作 |
+|---|---|---|---|
+| `agent2api` | 多渠道反代网关 | `acct-*` 单号组 | 建 / 改 / 清单号组、池成员、签到、限制器阈值 |
+| `zcode2api` | 单渠道反代（ZCode 一家） | 每号一组 + 每组一把专用 key | 建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组 |
+| `workbuddy`（显示名 Workbuddy2API） | 面板池入口（WorkBuddy 一家，选号在面板） | 不能定号：伪账号 `wbhub-pool` 代表整条渠道 | 无（零网关写操作）；模型启用名单在「模型目录」页勾选保存 |
+
+- 统一键：调度状态、流水、锁与冷却按 `接入id::渠道id` 命名；渠道排序表也按复合键收所有接入的渠道。
+- 请求流水与换号流水每行带 `accessId`（从复合键剥出；旧裸键留空，页面按 Agent2API 兜底），
+  管理台「请求流水 / 实时状态 / 换号监控」可按接入筛选，非 Agent2API 的行带接入徽标。
+- 渠道标签按复合键存取（`GET /api/router/access/channels`）：两家接入有同名渠道时不会串成同一家的标签。
+- **各接入独立成账**：Agent2API 读网关 `requests` 折进 `agent2api_usage_daily / _row`；
+  zcode2api 读它自己的 `usage_log` 折进 `zcode2api_usage_daily / _row`（它没有计价，账里不出成本）。
+  `/api/router/ledger*` 用 `?access=zcode2api` 分流，缺省仍是 Agent2API（日报管家面板的转发不带参数，行为不变）。
+- **总览各看各的**：路由中心总览是跨接入的（各家规模 / 健康 / 运行态 + 各读各账的今日调用 + 跨接入渠道概览，
+  `GET /api/router/overview-router`）；Agent2API 的签到 / 消耗 / 报表在它自己的「账与签到」页；
+  zcode2api 的用量在它自己的接入总览页（`GET /api/router/access/zcode2api/brief`）。
+- **失败分级按接入隔离**：通用 HTTP 分级（429 / 5xx / 超时 / 网络）所有接入一致；
+  渠道专属规则表每条带 `access`（`agent2api` / `zcode2api` / `*` 通配，通配排数组末尾），
+  `matchProviderRule` 先找本接入专属、再找通配；`GET /api/router/locks/rules?access=` 按接入出规则目录。
+  失败时长不按接入拆（全局一份真源），语义差异用规则表里的固定值表达。
+- **知识库是公共的**：渠道来源 / 官方性 / 精度档按裸渠道 id 查 `shared/*Meta`，所有接入共用 ——
+  zcode2api 反代的就是智谱官方客户端，它的 `zcode` 渠道照吃知识库的 `zcode` 条目（判定官转）。
+  调度排名、模型评分对所有接入一视同仁；没定价的接入参考价显示「未定价」。
+  跨接入目录 `GET /api/router/catalog` 给公共知识库页面用：展示用复合键，**查知识库与存配置一律用裸渠道 id**
+  （复合键写进配置不报错但静默失效，还会被失效归类清理删掉）。
+- **定时任务按接入**：任务行带 `accessId` / `scope` / `key` / `manual`；手动触发认 `key`（`接入id::任务名`）；
+  失败台账带 `access_id`（历史行读数时按 Agent2API 兜底）。路由中心看全部（按接入分块），每家接入另有只看自己的页面。
+- **加一个独立反代只做两件事**：① 写一个适配器（照 `server/src/access/contract.js`）并在
+  `server/src/access/registry.js` 登记一行工厂；② 在 `routing.access.<接入id>` 写 `{ kind, enabled, params }`
+  （kind 缺省 = 接入 id）。内核不改；类型没登记或建失败只记日志、跳过这一家。
+  管理台按 `GET /api/router/access` 的 `list` 动态生成业务块，没专属页面的接入走通用模板；
+  第三类接入的 `params` 一律不出后端（只回 `enabled` + `kind`）。
+- 对外模型 id 不变（仍是一个统一代理模型），客户端不需要改配置。
+- **workbuddy 接入走面板给 Router 单独开的不兜底入口** `/wbhub-router`：与 DSH 用的 `/wbhub/v1` 同池、同 4 路闸、同记账，但池里没号 / 4 路满 / 账号闸拒时如实回错、不打回 Router（否则会成 Router → 面板 → Router 回环）。选号、粘性锁号、透明换号全在面板，Router 这边只有一个伪账号；不进 Router 账本（面板自己记账）。
+  余额是**池整体积分**（面板 `/wbhub/v1/usage`）：整体积分 ≤ 0 且读数新鲜时整条渠道不参与选路（与 Agent2API 同一判据）；
+  逐号 × 模型 24h 额度窗口与逐号积分只读展示在「账号与额度」页（选号与额度判定都在面板）。
+- 停用一个接入后，它的渠道立即从候选里消失；已经在飞的请求跑完为止。
+- zcode2api 接入默认关闭；打开后 Router 接管它的账号分组做单号隔离，管理密码只从
+  `adminPasswordFile` 读、只换会话 token，key 明文只在内存缓存。**不写它的 SQLite**。
+- `manageAccounts=false` 时 zcode2api 只观测、不建组不建 key，也不会参与选路
+  （没有专用 key 就无法保证单号，不能退回整池转发）。
 
 一次请求：
 
 1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（能力位取池成员交集）。
 2. Router 按请求上下文与输出需求选规格档，再按渠道顺位、健康分、官方性、成本、粘性、在飞选渠道，取该渠道当前活跃号。
-3. 请求改写成该（渠道、模型、账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
+3. 由对应接入的适配器解析出站目标：Agent2API 改写成 `acct-*` 单号组；zcode2api 用该账号的专用 key + 真实模型 id。两种方式都保证组内只有一个号。
 4. 上游响应原样回传；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
 5. 没有可用渠道 → 先进先出排队；超时或队列满 → 429 + `Retry-After`。
 
@@ -50,6 +100,7 @@ Agent2API 网关（默认 127.0.0.1:18795）
 
 - Node.js 22.5+（需要内置 `node:sqlite`）
 - Agent2API 网关（默认 18795）；账号、令牌刷新、插件、签到归它管
+- zcode2api 网关（可选，默认 18798 / 控制台 18799）；账号与额度在它自己的 SQLite，Router 只读
 - MySQL 5.7+ / 8.x（路由策略唯一真源；首次启动自动建表，库需先存在）
 - Redis（可选；不配则惩罚状态只存内存，重启丢失）
 - 现代浏览器（管理台）
@@ -117,16 +168,21 @@ nssm start agent2api-router
 
 ## 管理台
 
-主侧栏四组：
+导航分三层：**顶部业务菜单 → 左侧单列树（分区 → 页面）→ 内容区**。
 
-- 模型总览：总览 / 账号与余额 / 模型清单明细 / 模型配置中心 / 调度排名
-- 运行监控：实时状态 / 锁与冷却 / 换号监控
-- 系统维护：每日签到 / 定时任务 / 设置
-- 运行日志：请求流水 / 定时任务日志 / 每日签到日志 / 变更记录 / 更新日志
-
-「模型配置中心」二级导航：能力档位 / 能力补录 / 模型归类 / 排行榜补录 / 规格档位 / 权重来源 / AIHOT模型排行榜 / 模型网关通道。
-
-「设置」二级导航：调度参数 / 调度规则 / 换号规则与失败（五环总览、定需求、渠道候选、挑模型排序、定号换号、失败重试、渠道专属失败）/ 参考与系统。
+- 顶部：路由中心 / 各接入（按 `/api/router/access` 返回的接入清单动态生成，加一个网关不用改前端），切换后左树只显示该业务的菜单；右上角是脱敏开关。
+- 路由中心：运行（总览 / 实时状态 / 锁与冷却 / 换号监控 / 调度排名）、任务（定时任务 / 定时任务日志，全部任务按接入分块）、模型（模型知识库：规格档位 / 权重来源 / AIHOT模型排行榜 / 能力补录 / 模型归类 / 排行榜补录，**跨所有接入共用**）、日志（请求流水 / 更新日志）、设置（运行参数 / 路由规则 / 五环总览 / 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试 / 渠道专属失败 / 渠道客户端 / 接入登记 / 服务设置）。总览是**跨接入**的，不混任何一家的账。
+- Agent2API：概览（接入总览 / 账与签到 / 账号与余额 / 模型清单明细）、模型（模型配置中心：能力档位 / 模型网关通道 / 模型池成员 / 渠道族）、运营（每日签到 / 签到日志 / 定时任务 / 变更记录）、失败（失败规则）；保留积分已停用，左栏不展示，`#/reserve` 深链仍可进页面。
+- Zcode2API：概览（接入总览 / 账号池 / 额度明细 / 模型目录 / 接入参数）、运营（定时任务）、失败（失败规则）。
+- 没有专属页面的新接入走通用模板：接入总览 / 账号与额度 / 模型目录 / 接入参数 / 定时任务 / 失败规则（数据来自接入层合并视图）。
+- **第三套菜单在内容区里**：左栏的族入口（策略与设置 / 日志与诊断 / 模型知识库 / 模型与能力 / 运行日志）带图标和条数、无箭头，
+  点进去直接到这一族的第一个页面；页面头下面是这一族的导航卡片（分组色点 + 条数 + 搜索，3 项起才出搜索框），
+  只压页面主体、不动页面头。所有族同一套卡片样式。
+- 地址栏深链带业务：`#<业务key>/<页面id>`（例：`#workbuddy/acc-models`、`#route/requests`）；旧的单段写法（`#requests`）继续兼容。
+- 左下角「仓库入口」与「接入登记」页的「上游仓库」列按接入显示它自己的上游仓库。
+- 页面头压成一行：面包屑 · 标题 · 说明并排，说明太长省略号、悬停看全文。
+- 左栏左下角：仓库入口（按业务）+ 上游状态（路由中心 / Agent2API 看 Agent2API 网关，各接入看自己的健康读数；读不到写「状态未知」，不冒充在线）。
+- ≤1024px 时左树收进抽屉。
 
 总览页渠道卡：每张写「今日 N 次」与「累计 N 次 · M tok」两行。累计取本机消耗账本（已折叠的日/月账 + 今天活水，永久累计），
 与总览读数同一个 30 秒缓存一起下发，不新增查询；账本没读到写「—」，不拿 0 冒充。
@@ -149,11 +205,12 @@ nssm start agent2api-router
 
 ### 迭代版本与更新提示
 
-- 每次提交后，每天 12:00（北京时间）自动把基线之后的 git 新提交合并成一条迭代版本（v1.x）；也可在「更新日志」页点「立即收录」。
-- 迭代记录落 MySQL `router_iter_log`，基线文件 `server/data/.iterSyncHead` 不进 git；首次运行只记基线、不回溯历史。
+- 更新日志的唯一真源是仓库根 `CHANGELOG.md`：`scripts/gen-changelog.mjs` 从 `git log` 全量生成（按日期分组成版本段，每条提交一行），`cd web && npm run build` 时先跑一次，跟代码一起提交。
+- 版本号按时间正序编，每个日期段一个版本；主版本由脚本里的分界常量决定（2026-12-08 起 v2.x，之前的历史 v1.x）。内容完全由提交记录决定，重跑幂等；Router 只读解析该文件，不写库、不起定时器。
+- 段内按「新功能 / 修复 / 其他」分小节：先认提交标题前缀（`feat:` / `fix:` / `docs:` …），没前缀按关键词归类（修复优先）；关键词表在 `scripts/gen-changelog.mjs` 顶部，误判了改表重跑即可。
 - 顶栏两种提示分开：页面加载后服务端叠了新版本 → 「有新版本 · 刷新」；上游仓库有新代码 → 「上游有新代码 · 拉取后重启」。
 - 网关版本：每 30 分钟读一次网关 `GET /api/update/status`（只读网关缓存，不主动出网）；有新版时顶栏提示「网关有新版本」，点击去发布页。
-- 更新步骤：`git pull` → `cd web && npm install && npm run build` → 重启 Router。
+- 更新步骤：`git pull` → `cd web && npm install && npm run build` → 重启 Router（build 会先重新生成 `CHANGELOG.md`，有变化要随代码一起提交）。
 
 ## 接口
 
@@ -166,23 +223,27 @@ nssm start agent2api-router
 管理（`/api/router/*`，以只读为主）：
 
 - `GET /api/router/state`：状态快照
-- `GET /api/router/overview-brief`：总览读数（30 秒缓存）
+- `GET /api/router/overview-router`：路由中心总览（跨接入：各家规模 / 健康 / 运行态 + 各读各账的今日调用 + 跨接入渠道概览）
+- `GET /api/router/overview-brief`：Agent2API 的总览读数（30 秒缓存；签到 / 消耗 / 报表，页面在 Agent2API「账与签到」）
 - `GET/PUT /api/router/config`：配置读写
 - `GET /api/router/status` / `metrics` / `locks`：运行状态、指标、锁与冷却
-- `GET /api/router/requests` / `switches`：请求流水、换号流水
+- `GET /api/router/requests` / `switches`：请求流水、换号流水（每行带 `accessId`）
+- `GET/PUT /api/router/access`：接入开关与只读观测（健康 / 规模）；`GET /api/router/access/zcode2api`：
+  zcode2api 账号池与按模型额度；`GET /api/router/access/zcode2api/brief`：它自己那本账的用量 + 额度；
+  `GET /api/router/access/channels`：各接入渠道清单（复合键 + 标签）
 - `GET /api/router/makeup/status` / `POST /api/router/makeup/run`：补签状态与手动补签
 - `GET /api/router/reserve/status` / `PUT /api/router/reserve/config` / `POST /api/router/reserve/rotate`：
   保留积分状态、保存渠道区间、手动轮换（`force` 重跑今天）
-- `GET /api/router/iterlog` / `version` / `POST sync` / `DELETE :id`：更新日志、当前版本、手动收录、删除记录
+- `GET /api/router/iterlog` / `version`：更新日志（只读解析仓库根 `CHANGELOG.md`：版本清单（每段带小节）/ 当前版本 / 格式问题）与当前版本号
 - `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
 - `POST /api/router/tasks/run`：手动触发一个定时任务（body `{label}`，与「定时任务」页的行名一致）；
   同一任务正在跑回 409，结果照常记进任务台账
-- `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）
-- `GET /api/router/ledger/monthly`：请求汇总（当月逐日 + 往月每月）
-- `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）
+- `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）；`?access=zcode2api` 读 zcode2api 那本（无计价）
+- `GET /api/router/ledger/monthly`：请求汇总（当月逐日 + 往月每月）；同样支持 `?access=`
+- `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）；同样支持 `?access=`
 - `GET /api/router/ledger/status` / `POST /api/router/ledger/sync`：账本与归档状态、手动补一轮
-  （body `{sync: 'ledger' | 'archive'}`，正在跑回 409）
+  （body `{sync: 'ledger' | 'archive'}`，正在跑回 409；`access: 'zcode2api'` 走 zcode2api 那本）
 
 完整清单见 `server/src/index.js`。
 
@@ -217,7 +278,9 @@ nssm start agent2api-router
 
 ### 外部并发闸
 
-渠道上游是别的号池入口时（当前是 WorkBuddy Hub 渠道，上游是面板 `/wbhub/v1`，入口并发总闸 4 路），同一份额度还有别的调用方在用，Router 只看自己的在飞数不知道入口已经满了。
+渠道上游是别的号池入口时（面板的 WorkBuddy 池入口，入口并发总闸 4 路），同一份额度还有别的调用方在用（DSH 的 `wbhub-pool` 段也打这个入口），Router 只看自己的在飞数不知道入口已经满了。
+
+过渡期闸目标两条：旧的自定义提供商渠道 `custom-4d3e7712d39c`（走 Agent2API 网关）与新的 workbuddy 接入渠道 `wbhub`，上游是同一个面板入口、读同一份在飞数；网关侧删掉自定义提供商后，前一条一并删掉。
 
 - **预检**：后台每秒刷新入口在飞数，选路时同步读快照；发出去之后仍给入口其它调用方留够路数才放行，否则只跳过这一次、不写冷却（满载是「此刻忙」，冷却会把渠道长时间白摘）。
 - **读不到就放行**：没读数、读数过期、返回体缺字段一律放行，不因监控读不到把渠道停掉。
@@ -268,6 +331,7 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 - 仓库不含密码或 Key；`server/config.json`、`server/data/`、`memory-ai/` 已 gitignore。
 - 网关 SQLite 库只读，不保存账号凭证。
 - 对网关只写：`a2a-acct-*` 单号组（建 / 改 / 清多余）、池组成员名单、单号签到接口、账号余额限制器阈值（只改余额跳过组的 threshold，其余条件组原样带回）、补回网关缺省余额规则（只给「网关缺省本来就含余额跳过」的渠道补一条 `余额 < 1 → 跳过`，其余条件组原样带回）；另由「网关签到自动守卫」整条回写签到条目，只翻 `enabled` / `retryTime` 两个字段（停网关主轮与补签轮）。
+- 对 zcode2api 只写：建 `a2a-acct-*` 分组、建 `a2a-acct-*` 专用 key、把账号 `group_id` 移到对应分组（带 `expected_group_id` 乐观锁）；不写它的 SQLite、不碰 `status` / `label`、不调用它的账号启停接口。
 - 对外暴露前先开 `auth`，按需改监听地址与反代域名。
 
 ## 文档
@@ -305,4 +369,4 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 
 未指定。如需复用或分发，请先联系作者。
 
-最后修改：2026-12-07
+最后修改：2026-12-08
