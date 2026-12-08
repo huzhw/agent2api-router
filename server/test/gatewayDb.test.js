@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { usdCnyRate, toCny, sumSpeed } from '../src/gatewayDb.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { usdCnyRate, toCny, sumSpeed, createGatewayDb } from '../src/gatewayDb.js';
 
 /**
  * 账本共用换算口径：汇率读取、美元折人民币、聚合速度。
@@ -32,4 +36,30 @@ test('聚合速度：两笔合计相除，任一位 0 给 null（不拿 0 冒充
     assert.equal(sumSpeed(0, 1000), null);
     assert.equal(sumSpeed(2000, 0), null);
     assert.equal(sumSpeed(null, null), null);
+});
+
+test('网关库只读入口：库不存在时抛错给调用方降级，不返回空表冒充', () => {
+    const gateway = createGatewayDb({ config: { gateway: { dbFile: 'C:/__no_such_gateway_db__/agent2api.db' } } });
+    assert.throws(() => gateway.withDb(() => 'x'), /网关库不存在/);
+});
+
+test('网关库只读入口：用完立刻关句柄（不长期占着文件锁）', () => {
+    // 长句柄会让网关重建 / 从备份恢复 agent2api.db 时被文件锁挡住（Windows 实测 EBUSY），
+    // 这里用一个临时库验证：withDb 返回后句柄已经关掉，库文件可被再次独占打开。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gwdb-'));
+    const file = path.join(dir, 'agent2api.db');
+    try {
+        const seed = new DatabaseSync(file);
+        seed.exec('CREATE TABLE requests (row_id INTEGER PRIMARY KEY, ts INTEGER)');
+        seed.close();
+        const gateway = createGatewayDb({ config: { gateway: { dbFile: file } } });
+        assert.equal(gateway.withDb((db) => db.prepare('SELECT COUNT(*) c FROM requests').get().c), 0);
+        // 句柄已关：能拿到独占写句柄（长句柄开着时这里会 SQLITE_BUSY）
+        const again = new DatabaseSync(file);
+        again.exec('INSERT INTO requests (ts) VALUES (1)');
+        again.close();
+        assert.equal(gateway.withDb((db) => db.prepare('SELECT COUNT(*) c FROM requests').get().c), 1);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -29,6 +29,13 @@ const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 /** 明细保留天数：超过就删（日聚合已经落账，明细不需要再折） */
 const ROW_KEEP_DAYS = 3;
 
+/**
+ * 明细搬运水位的状态键（agent2api_state）：值 {rowId, at}，只涨不降。
+ * 不能只认明细表里的 MAX(row_id)：保留期清理会把表清空，MAX 退回 0，
+ * 下一轮又会从 usage_log 最老的行重新搬（详见 syncNow 里的说明）。
+ */
+const ROW_WATERMARK_KEY = 'ledger_zcode2api_watermark';
+
 /** 本地日 YYYY-MM-DD */
 function fmtDate(value) {
     const d = value instanceof Date ? value : new Date(value);
@@ -45,6 +52,15 @@ function fmtDateTime(value) {
     const mi = String(d.getMinutes()).padStart(2, '0');
     const ss = String(d.getSeconds()).padStart(2, '0');
     return `${fmtDate(d)} ${hh}:${mi}:${ss}`;
+}
+
+/** 时间值（Date / 字符串）→ 毫秒；无效返回 0（比较首末时刻用，不能比字符串） */
+function timeOf(value) {
+    if (!value) {
+        return 0;
+    }
+    const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : 0;
 }
 
 /**
@@ -174,8 +190,10 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
                     continue;
                 }
                 const old = oldMap.get(`${row.date}|${row.model}`);
-                // 源库被清过的那天比账本小：保留旧行不动（账本只增不减）
-                if (old && row.requests < old.requests && row.totalTokens < old.totalTokens) {
+                // 源库被清过的那天比账本小：保留旧行不动（账本只增不减）。
+                // 两个量纲必须用「或」：任一项比账本小就不覆盖 —— 原来写的是「与」，
+                // 请求数降了但 token 涨了就会照写，那一天在账本里的请求数会缩小。
+                if (old && (row.requests < old.requests || row.totalTokens < old.totalTokens)) {
                     kept += 1;
                     continue;
                 }
@@ -196,11 +214,33 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
                 upserted += 1;
             }
 
-            // 明细增量：按 row_id 水位搬
+            // 明细增量：按 row_id 水位搬。水位落 agent2api_state（只涨不降）：
+            // 明细表里超过保留期的行会被删掉，表被清空后 MAX(row_id) 会退回 0 —— 只认表内 MAX 的话，
+            // 下一轮会从 usage_log 最老的行重新搬，搬进来又被当轮清理删掉，水位永远停在 0，
+            // 新明细再也进不来（requestArchive 的明细水位踩过同一个坑，靠「水位只涨不降」挡住）。
+            // 表内 MAX 仍取一次：库从备份恢复 / 状态键丢了时，表里可能有比状态键更新的行。
+            const storedWatermark = Number((await getState(ROW_WATERMARK_KEY))?.rowId) || 0;
             const watermarkRow = await q('SELECT COALESCE(MAX(row_id), 0) AS m FROM zcode2api_usage_row');
-            const watermark = Number(watermarkRow[0]?.m) || 0;
-            const fresh = source.usageRows({ afterId: watermark, limit: 1000 });
+            let watermark = Math.max(storedWatermark, Number(watermarkRow[0]?.m) || 0);
+            let fresh = source.usageRows({ afterId: watermark, limit: 1000 });
+            // 源库重建（zcode2api 自己的库被重建 / 从备份恢复）后 usage_log.id 从 1 重来，
+            // 水位停在旧高位就永远等不到新行 —— 明细归档静默停摆。判据与 requestArchive 同款：
+            // 本轮没搬到任何行 + 源库最大 id 反而小于水位 → 水位归零重导（row_id 同号幂等覆盖，不会双计）。
+            if (fresh.length === 0 && watermark > 0) {
+                let sourceMax = 0;
+                try {
+                    sourceMax = source.maxUsageId();
+                } catch {
+                    // 检测失败不打断同步（下一轮再判），按原水位继续
+                }
+                if (sourceMax > 0 && sourceMax < watermark) {
+                    logLine('zcode2api', `usage_log id 回退（水位 ${watermark} > 源库最大 ${sourceMax}），疑似源库重建，水位归零重导`);
+                    watermark = 0;
+                    fresh = source.usageRows({ afterId: 0, limit: 1000 });
+                }
+            }
             let archived = 0;
+            let lastRowId = watermark;
             for (const row of fresh) {
                 const ok = row.status === 'success' ? 1 : 0;
                 await x(`INSERT INTO zcode2api_usage_row
@@ -211,7 +251,12 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
                 [row.id, row.ts, fmtDate(new Date(row.ts)), PROVIDER_ID, row.accountId, row.model, ok ? 200 : 0, ok,
                     row.promptTokens, row.completionTokens, row.cachedTokens, row.totalTokens,
                     row.ttftMs, row.totalMs, String(row.errorMessage || row.errorCode || '').slice(0, 255)]);
+                lastRowId = Math.max(lastRowId, Number(row.id) || 0);
                 archived += 1;
+            }
+            if (fresh.length > 0) {
+                // 本轮回写水位：下次从这批最后一行的 id 继续（不取表内 MAX，理由见上）
+                await setState(ROW_WATERMARK_KEY, { rowId: lastRowId, at: fmtDateTime(now) });
             }
 
             // 过期明细直接删：日聚合已经落账，不需要再折
@@ -267,10 +312,15 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
             item.totalTokens += Number(row.totalTokens) || 0;
             item.genMsSum += Number(row.genMsSum) || 0;
             item.genCompletion += Number(row.genCompletion) || 0;
-            if (!item.firstAt || String(row.firstAt) < String(item.firstAt)) {
+            // first_at / last_at 用时刻比大小，不能比字符串：
+            // 驱动回来的是 Date 对象，String(date) 是「Wed Dec 03 2026 …」这种英文月份串，
+            // 按字典序比会把「Dec」当成比「Nov」小，月的首末时刻会挑错。
+            const firstMs = timeOf(row.firstAt);
+            const lastMs = timeOf(row.lastAt);
+            if (firstMs > 0 && (!timeOf(item.firstAt) || firstMs < timeOf(item.firstAt))) {
                 item.firstAt = row.firstAt;
             }
-            if (!item.lastAt || String(row.lastAt) > String(item.lastAt)) {
+            if (lastMs > 0 && (!timeOf(item.lastAt) || lastMs > timeOf(item.lastAt))) {
                 item.lastAt = row.lastAt;
             }
             bucket.models.set(model, item);
@@ -320,8 +370,19 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
                 COALESCE(SUM(cached_tokens),0) cachedTokens, COALESCE(SUM(total_tokens),0) totalTokens
             FROM zcode2api_usage_row GROUP BY account ORDER BY totalTokens DESC`);
         const providers = await q(`SELECT provider, ${sumCols} FROM zcode2api_usage_daily GROUP BY provider`);
-        const range = (await q(`SELECT DATE_FORMAT(MIN(stat_date), '%Y-%m-%d') dmin, DATE_FORMAT(MAX(stat_date), '%Y-%m-%d') dmax,
-                COUNT(DISTINCT stat_date) days FROM zcode2api_usage_daily WHERE period = 'day'`))[0] ?? {};
+        // 起用日 / 有账天数要覆盖「已折叠的月」，不能只看 day 行：
+        // 月折叠会把两个月前的 day 行删掉，那时 MIN(stat_date)、COUNT(DISTINCT stat_date)
+        // 都会往回收（起用日跳到本月、天数归零），页面「起用 X · N 天」就失真。
+        // 起用日取 MIN(first_at)（月行的 first_at 是该月最早一次调用），
+        // 天数 = day 行 distinct 日期数 + 各月 stat_days 之和（月行按维度存，先按月取 MAX 再求和）。
+        const range = (await q(`SELECT
+                DATE_FORMAT(MIN(first_at), '%Y-%m-%d') dmin,
+                (SELECT COUNT(DISTINCT stat_date) FROM zcode2api_usage_daily WHERE period = 'day') dayCount,
+                (SELECT COALESCE(SUM(t.d), 0) FROM (
+                    SELECT MAX(stat_days) AS d FROM zcode2api_usage_daily
+                     WHERE period = 'month' GROUP BY DATE_FORMAT(stat_date, '%Y-%m')
+                 ) t) monthDays
+            FROM zcode2api_usage_daily`))[0] ?? {};
         const shape = (row) => ({
             requests: Number(row?.requests) || 0,
             ok: Number(row?.okc) || 0,
@@ -340,7 +401,11 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
             /** 这家没有计价：页面据此不画成本 */
             priced: false,
             today: { date: today, ...shape(todayRow) },
-            allTime: { ...shape(allRow), since: range.dmin ?? null, days: Number(range.days) || 0 },
+            allTime: {
+                ...shape(allRow),
+                since: range.dmin ?? null,
+                days: (Number(range.dayCount) || 0) + (Number(range.monthDays) || 0)
+            },
             models: models.map(row => ({ model: String(row.model || ''), ...shape(row) })),
             accounts: accounts.map(row => ({ account: String(row.account || ''), ...shape(row) })),
             providers: providers.map(row => ({ provider: String(row.provider || ''), ...shape(row) })),
@@ -350,22 +415,69 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
 
     /**
      * 请求汇总：当月逐日 + 往月每月。
+     * 往月每月里「上月」还没有月行（月折叠的切点是上月 1 号，上月的日行还在表里），
+     * 这里用上月的日行现合成一行补上 —— 否则上月在「当月逐日 + 往月每月」里整段消失。
      *
      * @returns {Promise<object>} 汇总
      */
     async function monthly() {
         await ensureTables();
-        const today = fmtDate(new Date());
+        const now = new Date();
+        const today = fmtDate(now);
         const monthStart = `${today.slice(0, 7)}-01`;
-        const days = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') d, SUM(requests) requests, SUM(ok_count) okc,
+        const lastMonthStart = fmtDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+        const lastMonthKey = lastMonthStart.slice(0, 7);
+        const dayRows = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') d, SUM(requests) requests, SUM(ok_count) okc,
                 SUM(total_tokens) tokens, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
                 SUM(cached_tokens) cachedTokens, MIN(first_at) firstAt, MAX(last_at) lastAt
             FROM zcode2api_usage_daily WHERE period = 'day' AND stat_date >= ?
-            GROUP BY d ORDER BY d`, [monthStart]);
+            GROUP BY d ORDER BY d`, [lastMonthStart]);
         const months = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m') m, SUM(requests) requests, SUM(ok_count) okc,
                 SUM(total_tokens) tokens, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
                 SUM(cached_tokens) cachedTokens, MIN(first_at) firstAt, MAX(last_at) lastAt, MAX(stat_days) days
             FROM zcode2api_usage_daily WHERE period = 'month' GROUP BY m ORDER BY m`);
+        const monthList = months.map(row => ({
+            month: String(row.m),
+            requests: Number(row.requests) || 0,
+            ok: Number(row.okc) || 0,
+            tokens: Number(row.tokens) || 0,
+            promptTokens: Number(row.promptTokens) || 0,
+            completionTokens: Number(row.completionTokens) || 0,
+            cachedTokens: Number(row.cachedTokens) || 0,
+            days: Number(row.days) || 0,
+            firstAt: row.firstAt ?? null,
+            lastAt: row.lastAt ?? null
+        }));
+        // 上月：还没折成月行（切点是上月 1 号），用上月的日行现合成一行；
+        // 已有同月月行时不合成，避免重复计。
+        if (!monthList.some(item => item.month === lastMonthKey)) {
+            const acc = { requests: 0, ok: 0, tokens: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, days: 0, firstAt: null, lastAt: null };
+            for (const row of dayRows) {
+                if (String(row.d) >= monthStart) {
+                    continue;
+                }
+                acc.requests += Number(row.requests) || 0;
+                acc.ok += Number(row.okc) || 0;
+                acc.tokens += Number(row.tokens) || 0;
+                acc.promptTokens += Number(row.promptTokens) || 0;
+                acc.completionTokens += Number(row.completionTokens) || 0;
+                acc.cachedTokens += Number(row.cachedTokens) || 0;
+                acc.days += 1;
+                // 首末时刻按时刻比，不能比字符串（见 foldMonthly 里的同一条说明）
+                const firstMs = timeOf(row.firstAt);
+                const lastMs = timeOf(row.lastAt);
+                if (firstMs > 0 && (!timeOf(acc.firstAt) || firstMs < timeOf(acc.firstAt))) {
+                    acc.firstAt = row.firstAt;
+                }
+                if (lastMs > 0 && (!timeOf(acc.lastAt) || lastMs > timeOf(acc.lastAt))) {
+                    acc.lastAt = row.lastAt;
+                }
+            }
+            if (acc.days > 0) {
+                monthList.push({ month: lastMonthKey, ...acc });
+            }
+        }
+        const days = dayRows.filter(row => String(row.d) >= monthStart);
         return {
             ok: true,
             access: 'zcode2api',
@@ -381,18 +493,7 @@ export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }
                 firstAt: row.firstAt ?? null,
                 lastAt: row.lastAt ?? null
             })),
-            months: months.map(row => ({
-                month: String(row.m),
-                requests: Number(row.requests) || 0,
-                ok: Number(row.okc) || 0,
-                tokens: Number(row.tokens) || 0,
-                promptTokens: Number(row.promptTokens) || 0,
-                completionTokens: Number(row.completionTokens) || 0,
-                cachedTokens: Number(row.cachedTokens) || 0,
-                days: Number(row.days) || 0,
-                firstAt: row.firstAt ?? null,
-                lastAt: row.lastAt ?? null
-            }))
+            months: monthList
         };
     }
 

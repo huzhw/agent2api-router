@@ -28,6 +28,11 @@ test('纯判定：读数不完整一律放行，不拿缺数当满载', () => {
     assert.equal(decideExternalInflight({ inflight: 3 }), null);
     assert.equal(decideExternalInflight({ inflight: 'x', maxConcurrent: 4 }), null);
     assert.equal(decideExternalInflight({ inflight: 3, maxConcurrent: 0 }), null);
+    // null / 空串不是 0：Number(null) === 0 会被算成「在飞 0」，上限小时反而误拦
+    assert.equal(decideExternalInflight({ inflight: null, maxConcurrent: 1 }), null, '在飞未知不能当 0');
+    assert.equal(decideExternalInflight({ inflight: '', maxConcurrent: 1 }), null, '在飞空串不能当 0');
+    assert.equal(decideExternalInflight({ inflight: 0, maxConcurrent: null }), null, '上限未知不能当 0');
+    assert.equal(decideExternalInflight({ inflight: 0, maxConcurrent: '' }), null, '上限空串不能当 0');
 });
 
 test('闸目标：只有登记的渠道受闸', () => {

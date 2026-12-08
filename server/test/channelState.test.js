@@ -415,6 +415,63 @@ test('渠道族：恢复按族键落位，旧裸渠道键在族表下自动归�
     assert.equal(state.accountCooldownUntil('raccoon', 'acct-2'), now + 60000);
 });
 
+/**
+ * 同族多条 act 键（线上实况：族键 agent2api::raccoon 与历史裸成员键 raccoon-plugin 并存，
+ * 且记的是不同的号）恢复必须确定性择优 —— 族键条目赢。
+ * 原来按输入顺序「后到者覆盖」，谁后扫到谁赢，活跃号会回退到旧版本写的号。
+ */
+test('渠道族：恢复同族多条活跃号时，族键条目优先于成员键条目（顺序无关）', () => {
+    const now = Date.now();
+    // 顺序一：族键在后
+    const first = familyState();
+    first.restoreFromPersistence([
+        { kind: 'act', parts: ['raccoon-plugin'], value: 'acct-plugin' },
+        { kind: 'act', parts: ['raccoon'], value: 'acct-main' }
+    ], now);
+    assert.equal(first.stateOf('raccoon').activeAccountId, 'acct-main', '族键条目赢');
+    // 顺序二（对调）：同样族键赢 —— 不依赖 SCAN 顺序
+    const second = familyState();
+    second.restoreFromPersistence([
+        { kind: 'act', parts: ['raccoon'], value: 'acct-main' },
+        { kind: 'act', parts: ['raccoon-plugin'], value: 'acct-plugin' }
+    ], now);
+    assert.equal(second.stateOf('raccoon').activeAccountId, 'acct-main', '顺序对调结果一致');
+    // 没有族键条目时（族键键过期被清）：成员键仍能恢复，不丢活跃号
+    const third = familyState();
+    third.restoreFromPersistence([
+        { kind: 'act', parts: ['raccoon-plugin'], value: 'acct-plugin' }
+    ], now);
+    assert.equal(third.stateOf('raccoon').activeAccountId, 'acct-plugin', '只有成员键时照常恢复');
+    // 已删账号的条目不参与择优：族键条目被判不存在时用成员键那条
+    const fourth = familyState();
+    fourth.restoreFromPersistence([
+        { kind: 'act', parts: ['raccoon-plugin'], value: 'acct-plugin' },
+        { kind: 'act', parts: ['raccoon'], value: 'acct-deleted' }
+    ], now, { accountExists: (provider, accountId) => accountId !== 'acct-deleted' });
+    assert.equal(fourth.stateOf('raccoon').activeAccountId, 'acct-plugin', '已删账号不参选');
+});
+
+/**
+ * 族键改名（主渠道被删、只剩插件条目）：旧族键上的状态要搬到新族键。
+ * 不搬的后果：幸存条目从头开始（多一次激活、冷却失效重复撞上游），旧键还留成幽灵渠道行。
+ * 线上实况：officeace / raccoon 主渠道被删后，插件条目的活跃号与冷却都丢过。
+ */
+test('渠道族：主渠道被删导致族键改名时，旧族键状态搬到新族键', () => {
+    const state = familyState();
+    const now = Date.now();
+    state.activate('raccoon-plugin', 'acct-1', now);
+    state.cooldownAccount('raccoon-plugin', 'acct-2', 600, '429 限流', now);
+    state.excludeModel('raccoon-plugin', 'glm-5.3-flash', 600, 'route_empty', now);
+
+    // 主渠道 raccoon 被删，族键改成 raccoon-plugin
+    state.setFamilyMap(new Map([['raccoon-plugin', ['raccoon-plugin']]]));
+
+    assert.equal(state.stateOf('raccoon-plugin').activeAccountId, 'acct-1', '活跃号跟着搬到新族键');
+    assert.ok(state.accountCooldownUntil('raccoon-plugin', 'acct-2') > 0, '账号冷却跟着搬');
+    assert.equal(state.isModelExcluded('raccoon-plugin', 'glm-5.3-flash'), true, '条目排除跟着搬');
+    assert.deepEqual(state.snapshot().map(row => row.provider), ['raccoon-plugin'], '旧族键不留幽灵行');
+});
+
 test('换号中止：beginSwitch 后 abortSwitch 必须把 switching 清掉（否则渠道永久不可用）', () => {
     const state = createChannelState({ routing: { switchLockSec: 20 } });
     const now = Date.now();

@@ -40,9 +40,6 @@ import {
  * 排序键的实现（打分、尝试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
  */
 
-export { capabilityScoreOf, officialnessOf };
-
-
 /**
  * 「渠道 + 账号」排除键：本单重试时用来记住哪些号已经试过且不该再试。
  * 只做单次请求内的排除，不进 Redis、不影响其他请求与其他请求的号。
@@ -83,6 +80,22 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }
 
     /**
+     * 取「对象序列化后的字符数」，用来估上下文大小。
+     *
+     * 请求体是外部输入：tool_calls.arguments / tools[].function 能被塞成几十万层嵌套对象，
+     * JSON.stringify 碰到这种结构会爆栈抛 RangeError（2026-12-08 审查实测复现），
+     * 整个 /v1/chat/completions 处理直接 500。序列化失败时按 0 记（宁可低估也别崩），
+     * 真实大小交给上游报错与上下文上限学习兜底。
+     */
+    function jsonLengthOf(value) {
+        try {
+            return String(JSON.stringify(value ?? '')).length;
+        } catch {
+            return 0;
+        }
+    }
+
+    /**
      * 估算本轮上下文 token：消息文本按 estimateCharsPerToken 折算（默认 1.5，宁多勿少）。
      * tools 定义与 assistant.tool_calls 参数也是真发给上游的内容（工具重、消息短的会话
      * 靠消息文本会明显低估），按「每个数组元素 ≈ 一条消息」粗算进来。
@@ -104,13 +117,13 @@ export function createScheduler({ config, channelState, registry, metrics = null
             const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
             for (const call of toolCalls) {
                 // 累加长度而不是拼字符串：+= 字符串会把 chars 变成字符串，除法出 NaN
-                chars += String(JSON.stringify(call?.function?.arguments ?? call?.function ?? call ?? '')).length;
+                chars += jsonLengthOf(call?.function?.arguments ?? call?.function ?? call ?? '');
             }
             chars += 8;
         }
         if (Array.isArray(body?.tools)) {
             for (const tool of body.tools) {
-                chars += String(JSON.stringify(tool?.function ?? tool ?? '')).length;
+                chars += jsonLengthOf(tool?.function ?? tool ?? '');
             }
             chars += 8;
         }
@@ -164,16 +177,35 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }
 
     /**
-     * 档位：上下文 >200K 一律按 1M 档起步（200K 升级线），否则 300K 档起步；
-     * 输出超过最高档（300K）返回 null，由模型选择兜底挑最大输出的条目。
+     * 档位：上下文超过升级线（默认 200K）按「表内最大上下文档」起步，否则按「表内最小上下文档」；
+     * 输出超过最高档输出返回 null，由模型选择兜底挑最大输出的条目。
+     *
+     * 两头都取档位表自己的值（min / max，不假设数组顺序）：原来最大档硬编码 1000000、
+     * 最小档硬编码 300000，自定义档位表（比如只配一条 500K/64K）在「上下文超过升级线」时
+     * 永远匹配不到任何档 → 返回 null，档位门槛整条失效，128K 上下文的成员也会接 300K 的请求。
      */
     function tierFor(contextTokens, outputTokens) {
         const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
-        const contextNeed = contextTokens > Number(routing.tierUpgradeContext ?? 200000)
-            ? (tiers.length > 1 ? tiers[tiers.length - 1].context : 1000000)
-            : (tiers[0]?.context ?? 300000);
+        const contexts = tiers
+            .map(tier => Number(tier?.context))
+            .filter(value => Number.isFinite(value) && value > 0);
+        if (contexts.length === 0) {
+            return null;
+        }
+        // 起步档的上下文线还要盖住本轮实际上下文：只按「升级线」决定起步档时，
+        // 升级线被配到比表内最小档上下文更大（如升级线 500K、最小档 250K）会出现
+        // 400K 的请求按最小档 250K 起步、档位门槛判定通过（memberTier >= 1），
+        // 于是 250K 上下文的模型接下 400K 请求 —— 上游只能回参数/上下文错误。
+        // 取「升级线起步档」与「实际上下文」的较大者；实际上下文超过表内最大档时仍按最大档起步
+        // （保留原来的兜底语义，不让超长请求把档位门槛整条关掉）。
+        const upgradeNeed = contextTokens > Number(routing.tierUpgradeContext ?? 200000)
+            ? Math.max(...contexts)
+            : Math.min(...contexts);
+        const requested = Number(contextTokens);
+        const cappedRequested = Number.isFinite(requested) ? Math.min(requested, Math.max(...contexts)) : 0;
+        const contextNeed = Math.max(upgradeNeed, cappedRequested);
         for (const tier of tiers) {
-            if (tier.context >= contextNeed && tier.output >= outputTokens) {
+            if (Number(tier?.context) >= contextNeed && Number(tier?.output) >= outputTokens) {
                 return tier;
             }
         }

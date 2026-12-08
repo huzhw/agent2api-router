@@ -35,6 +35,10 @@ export function needsDisable(entry) {
  * 构造停用 payload：保留条目所有业务字段，只翻 enabled / retryTime 两个开关。
  * 网关 upsert 不是局部补丁，time / providers 必填，所以必须整条回写。
  *
+ * timeEnd 为空时**不带这个键**（而不是带空串）：网关把「给了 timeEnd」当强校验，
+ * 空串会被 `normalize_time` 判成非法时刻、整条保存 400 —— 那这条条目就永远停不掉，
+ * 网关自己的主轮照跑（正是本模块要防的）。不带键时网关按存量区间推导，语义不变。
+ *
  * @param {object} entry GET /api/checkin-schedules 返回的原始条目
  * @returns {object} 可直接 POST 的完整条目
  */
@@ -44,12 +48,11 @@ export function disabledSchedulePayload(entry) {
     if (!time || providers.length === 0) {
         throw new Error(`签到条目 ${entry?.id ?? '(未知)'} 缺少 time / providers，拒绝回写`);
     }
-    return {
+    const payload = {
         id: String(entry.id ?? ''),
         label: String(entry.label ?? ''),
         enabled: false,
         time,
-        timeEnd: String(entry.timeEnd ?? ''),
         providers,
         providerTimes: entry.providerTimes && typeof entry.providerTimes === 'object'
             ? { ...entry.providerTimes }
@@ -58,6 +61,11 @@ export function disabledSchedulePayload(entry) {
         retryGapMinutes: Number.isFinite(Number(entry.retryGapMinutes)) ? Number(entry.retryGapMinutes) : 10,
         retryLimit: Number.isFinite(Number(entry.retryLimit)) ? Number(entry.retryLimit) : 3
     };
+    const timeEnd = String(entry.timeEnd ?? '').trim();
+    if (timeEnd) {
+        payload.timeEnd = timeEnd;
+    }
+    return payload;
 }
 
 /** 把原始条目折成页面摘要。 */
@@ -139,6 +147,8 @@ export function createGatewayCheckinSwitch({ config, logLine = () => {}, client 
         }
         enforcePending = (async () => {
             let changed = 0;
+            /** 单条失败原因：不中断整轮，最后汇总成 lastError */
+            const failures = [];
             try {
                 const before = await readRaw();
                 const entries = Array.isArray(before.schedules) ? before.schedules : [];
@@ -146,17 +156,27 @@ export function createGatewayCheckinSwitch({ config, logLine = () => {}, client 
                     if (!needsDisable(entry)) {
                         continue;
                     }
-                    const payload = disabledSchedulePayload(entry);
-                    await gateway.saveCheckinSchedule(payload);
-                    changed += 1;
-                    logLine('makeup', `已停用网关签到条目 ${entry.id ?? '(未知)'}（主轮关 / 补签关）`);
+                    // 逐条兜住异常：一条条目缺 time / providers 或网关单条写失败时，
+                    // 原来会整轮跳出、后面的条目一条都停不掉 —— 而网关主轮只要有一条
+                    // 还开着就照跑（同秒连打正是本模块要防的）。现在只记这条的失败，
+                    // 其余条目继续停，最后由回读核对统一判定整轮是否成功。
+                    try {
+                        const payload = disabledSchedulePayload(entry);
+                        await gateway.saveCheckinSchedule(payload);
+                        changed += 1;
+                        logLine('makeup', `已停用网关签到条目 ${entry.id ?? '(未知)'}（主轮关 / 补签关）`);
+                    } catch (error) {
+                        failures.push(`条目 ${entry?.id ?? '(未知)'}：${String(error?.message ?? error)}`);
+                    }
                 }
                 // 写后回读核对：任何一条没停掉都视为失败，下个周期再试
                 const after = await readRaw();
                 const verified = (Array.isArray(after.schedules) ? after.schedules : [])
                     .every(entry => entry.enabled === false && !retryRoundOpen(entry));
                 if (!verified) {
-                    throw new Error('回读核对失败：网关仍有签到条目未停用');
+                    // 把逐条失败原因一并带出来，页面能看出是「哪条写不进去」而不是只有一句笼统的话
+                    const detail = failures.length > 0 ? `：${failures.join('；')}` : '';
+                    throw new Error(`回读核对失败：网关仍有签到条目未停用${detail}`);
                 }
                 const fresh = await read();
                 state = {

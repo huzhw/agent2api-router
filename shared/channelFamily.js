@@ -47,13 +47,35 @@ export function channelFamiliesOf(providerIds, hints = null) {
         families.set(id, [id]);
     }
 
+    /**
+     * host 现在所属的族键：host 是族键就返回自己，否则找包含它的族，都没有返回 null。
+     *
+     * ② 插件包分组与 ① 显示名分组可能重叠——同一个渠道先被 ① 并进别的族后，
+     * families.get(host) 是 undefined，直接 push 会抛 TypeError（已复现）。
+     */
+    function hostFamilyKey(host) {
+        if (families.has(host)) {
+            return host;
+        }
+        for (const [key, members] of families) {
+            if (members.includes(host)) {
+                return key;
+            }
+        }
+        return null;
+    }
+
     /** 把 members 里的渠道并进 host 族（只并真实存在且还没被并走的） */
     function mergeInto(host, members) {
+        const target = hostFamilyKey(host);
+        if (target === null) {
+            return;
+        }
         for (const member of members) {
-            if (!present.has(member) || member === host || !families.has(member)) {
+            if (!present.has(member) || member === target || !families.has(member)) {
                 continue;
             }
-            families.get(host).push(member);
+            families.get(target).push(member);
             families.delete(member);
         }
     }
@@ -117,19 +139,10 @@ export function channelFamiliesOf(providerIds, hints = null) {
                 break;
             }
             const base = normalized(id.slice(0, -suffix.length));
-            // base 归一后必须是某渠道 id 的开头（doubao-work → doubao ≈ doubaowork 的前缀），
-            // 该渠道仍是族键且不带判族后缀。同前缀多渠道取归一键最短者（最接近 base 本名）。
-            let host = null;
-            for (const [key, candidate] of byNorm) {
-                if ((key === base || key.startsWith(base))
-                    && families.has(candidate)
-                    && !FAMILY_SUFFIXES.some(s => candidate.toLowerCase().endsWith(s))) {
-                    if (host === null || key.length < normalized(host).length) {
-                        host = candidate;
-                    }
-                }
-            }
-            if (!host) {
+            // base 归一后必须是真实存在的渠道 id（精确匹配）。不做前缀匹配——
+            // 前缀匹配会把 foo-plugin 并进 foobar 的族，违反「base 不存在的带后缀条目独立成族」。
+            const host = byNorm.get(base);
+            if (!host || !families.has(host) || FAMILY_SUFFIXES.some(s => host.toLowerCase().endsWith(s))) {
                 continue;
             }
             families.get(host).push(id);

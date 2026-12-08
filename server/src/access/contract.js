@@ -104,7 +104,8 @@ export function normalizeAccount(raw) {
         return null;
     }
     const statusText = textOf(raw?.status).toLowerCase();
-    const status = ACCOUNT_STATUS.has(statusText) ? statusText : (statusText ? 'unknown' : 'unknown');
+    // 白名单外的状态词统一按 unknown：未知状态一律不判可路由（routable 要求 active）
+    const status = ACCOUNT_STATUS.has(statusText) ? statusText : 'unknown';
     const quotas = arrayOf(raw?.quotas).map(bucket => ({
         model: textOf(bucket?.model),
         remaining: numberOrNull(bucket?.remaining),

@@ -26,9 +26,6 @@ import { logLine as defaultLogLine } from './config.js';
  * 网关清它的，账本不缩 —— 与 WorkBuddy「hub 清台账不影响面板累计」同一条红线。
  */
 
-/** 任务键（页面手动补搬与状态展示用） */
-export const ARCHIVE_SYNC_TASK = 'a2a_rows_sync';
-
 /** 增量一批最多读多少行：首轮全量回填可能几万行，分批读不整包塞内存 */
 const READ_BATCH = 2000;
 /** 入库一批多值 INSERT 的行数 */
@@ -84,8 +81,19 @@ function fmtDateTime(value) {
 
 /** 单天（YYYY-MM-DD）校验；无效回 null */
 function dayKey(date) {
-    const ms = new Date(String(date ?? '')).getTime();
-    return Number.isFinite(ms) ? fmtDate(ms) : null;
+    const text = String(date ?? '').trim();
+    // 只认 YYYY-MM-DD 的写法，再按年月日显式构造本地日。
+    // 不能用 new Date('2026-12-08')：那是按 UTC 零点解析的，本机时区为负时会退到前一天。
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+        return null;
+    }
+    const [year, month, day] = text.split('-').map(Number);
+    const d = new Date(year, month - 1, day);
+    // 反查一遍：2026-02-31 这种「格式对但日子不存在」的输入要让 Date 归一后的年月日回到原值
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+        return null;
+    }
+    return fmtDate(d);
 }
 
 /** 渠道显示名：与日报管家同一份简称（shared/channelMeta.js 的 shortLabelOf） */
@@ -103,7 +111,7 @@ function providerLabel(provider) {
  * @param {Function} [options.logLine] 日志函数（测试可注入）
  */
 export function createRequestArchive({ config, pool, ledger, logLine = defaultLogLine }) {
-    const gateway = createGatewayDb({ config, logLine });
+    const gateway = createGatewayDb({ config });
     /** 自动搬运间隔（分钟，0 = 停用自动轮）：config.archive.syncMin */
     const rawSyncMin = Number(config.archive?.syncMin ?? DEFAULT_SYNC_MIN);
     const syncMin = Number.isFinite(rawSyncMin) ? Math.max(0, Math.round(rawSyncMin)) : DEFAULT_SYNC_MIN;
@@ -210,6 +218,12 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         const doc = await readState('archive_watermark');
         const value = Number(doc?.rowId);
         return Number.isFinite(value) && value > 0 ? value : 0;
+    }
+
+    /** 归档表现存最大 row_id（状态键丢失时兜底用） */
+    async function readArchiveMaxRowId() {
+        const rows = await q('SELECT COALESCE(MAX(row_id), 0) AS m FROM agent2api_usage_row');
+        return Number(rows[0]?.m) || 0;
     }
 
     // ── 从网关库读瘦字段 ────────────────────────────────────────────────────
@@ -340,11 +354,15 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             // 回扫：在途行原地更新，水位外的旧行也要覆盖一遍（token 后来才有值）
             const recent = readGatewayRecent();
             const rescanned = await upsertRows(recent);
-            // 水位 = 本轮实际搬到的最大 row_id（cursor），不取归档表 MAX(row_id)：
-            // 折叠会把旧明细删掉，删空后 MAX 回退成 0，下一轮就把网关库里现存全部行重搬一遍，
-            // 已折叠的日子在请求日志页反复「复活」（审查 P1-8）。只涨不降兜底。
-            const maxRow = await q('SELECT COALESCE(MAX(row_id), 0) AS m FROM agent2api_usage_row');
-            const watermark = Math.max(cursor, Number(maxRow[0]?.m) || 0);
+            // 水位 = 本轮实际搬到的最大 row_id（cursor），不掺归档表 MAX(row_id)：
+            // ① 折叠会把旧明细删掉，删空后归档表 MAX 回退成 0 —— 掺进来等于水位倒退，
+            //    下一轮把网关库里现存全部行重搬一遍，已折叠的日子在请求日志页反复「复活」（审查 P1-8）；
+            // ② 网关库清库重建后 row_id 从 1 重来，归档表里旧库留下的高 row_id 会把水位钉在高位，
+            //    于是每轮都「增量 0 行 → 判定回退 → 从头重导」，白扫整张网关表；
+            //    而且从头重导时新库的 row_id 会盖掉归档表里旧库同号的行，两代数据混在一张表里。
+            // 状态键丢了（首次部署 / 手工清过 agent2api_state）时才用归档表 MAX 兜底，
+            // 免得已有明细被整库重搬一遍。
+            const watermark = from > 0 ? cursor : Math.max(cursor, await readArchiveMaxRowId());
             await writeState('archive_watermark', { rowId: watermark, at: startedAt });
             const message = `增量 ${moved} 行（水位 ${from} → ${watermark}） · 回扫 ${rescanned} 行`;
             await writeState('archive_last_sync', { at: fmtDateTime(new Date()), ok: true, error: null, trigger, message, watermark });
@@ -397,15 +415,36 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             return { ok: true, message: `没有超过 ${keep} 天的明细，不用折` };
         }
         const rate = usdCnyRate(config);
-        let foldedDates = 0;
+        // 已经折进月行的月份：这些月份里更早的日行已被月折叠删掉、数已进月行，
+        // 再按明细补一条日行 → 下一轮月折叠会把同一批调用**再加一遍**（重复计费）。
+        // 保留天数调大（>1 个月）时会踩到，默认 3 天时碰不到，但守卫要常备。
+        const monthKeys = new Set();
+        try {
+            const monthRows = await q(
+                `SELECT DISTINCT DATE_FORMAT(stat_date, '%Y-%m') m FROM agent2api_usage_daily WHERE period = 'month'`);
+            for (const row of monthRows ?? []) {
+                monthKeys.add(String(row.m));
+            }
+        } catch {
+            // 月表还查不到：按「没有月行」处理（安全方向：照常补日行，月折叠会去重）
+        }
+        let foldedCells = 0;
         let deleted = 0;
         for (const row of dates) {
             const d = String(row.d);
-            const has = await q(
-                `SELECT COUNT(*) AS c FROM agent2api_usage_daily WHERE period = 'day' AND stat_date = ?`, [d]);
-            if (!Number(has[0]?.c)) {
-                // 那天账本还没记过（比如服务那几天没跑）：从明细折一份补上，生产口径（在途 / 测试行不算）
-                await x(`INSERT IGNORE INTO agent2api_usage_daily
+            // 该日期所在月份已经有月行 → 这一天的数已在月行里，不能再补日行（否则重复计）
+            const monthKey = d.slice(0, 7);
+            if (monthKeys.has(monthKey)) {
+                const del = await x('DELETE FROM agent2api_usage_row WHERE stat_date = ?', [d]);
+                deleted += del.affectedRows || 0;
+                continue;
+            }
+            // 从明细折一份进日账，只补账本里还没有的格（period + 日期 + 渠道 + 上游模型 是主键，
+            // INSERT IGNORE 天然去重），生产口径：在途 / 测试行不算。
+            // 原来先查「这天有没有任何日行」再决定折不折 —— 判断粒度是「天」：
+            // 账本那天只要有任意一格（比如只有 A 渠道），缺的 B 渠道就不会补，
+            // 随后明细被删掉，B 那部分调用就从账上消失。按格 IGNORE 补才不漏。
+            const inserted = await x(`INSERT IGNORE INTO agent2api_usage_daily
         (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
          prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
          gen_ms_sum, gen_completion, first_at, last_at, stat_days)
@@ -426,8 +465,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         WHERE stat_date = ? AND status != 0 AND is_test = 0
         GROUP BY provider, COALESCE(upstream_model, '')`,
                 [d, rate, d]);
-                foldedDates += 1;
-            }
+            foldedCells += Number(inserted.affectedRows) || 0;
             const del = await x('DELETE FROM agent2api_usage_row WHERE stat_date = ?', [d]);
             deleted += del.affectedRows || 0;
         }
@@ -442,7 +480,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         } catch {
             // 月折叠失败不挡本轮明细清理；下一轮账本同步会再折
         }
-        const message = `折叠 ${dates.length} 天（补账 ${foldedDates} 天） · 删明细 ${deleted} 行（保留最近 ${keep} 天）`;
+        const message = `折叠 ${dates.length} 天（补记 ${foldedCells} 格） · 删明细 ${deleted} 行（保留最近 ${keep} 天）`;
         logLine('archive', `明细折叠：${message}`);
         return { ok: true, message };
     }
@@ -476,9 +514,10 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
             cacheCreation: Number(row.cacheCreation) || null,
             costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
-            // 用账本里冻结的 cost_cny（按入账当时汇率），不用当前汇率重算 ——
-            // 改汇率后历史行的元数不能跟着漂（红线：cost_cny 入账冻结）
-            costCny: row.costCny === null || row.costCny === undefined ? null : Number(row.costCny),
+            // 明细表只存 cost_usd，没有 cost_cny 列（表结构见 ensureArchiveTable），所以这里只能按
+            // 当前汇率折算。明细最长留 3 天，与「入账冻结」的偏差可忽略；合计块（sum.costCny）
+            // 也用同一把尺，行值与合计对得上。已折叠的日汇总行另有入账时冻结的 cost_cny（见 foldedRowToItem）。
+            costCny: toCny(row.costUsd, rate),
             credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
             clientReasoning: row.clientReasoning || null, upstreamReasoning: row.upstreamReasoning || null,
             isTest: Number(row.isTest) === 1
@@ -504,7 +543,10 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
             cacheCreation: null,
             costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
-            costCny: toCny(row.costUsd, rate),
+            // 用日汇总里入账当时冻结的 cost_cny（查询已带出 d.cost_cny）：与段内合计
+            // （folded.sum.costCny）同一口径，改过汇率后单行与合计不会一个按旧汇率、一个按新汇率。
+            // 只有老行没存 cost_cny 时才按当前汇率现折。
+            costCny: row.costCny === null || row.costCny === undefined ? toCny(row.costUsd, rate) : Number(row.costCny),
             credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
             clientReasoning: null, upstreamReasoning: null,
             isTest: false,

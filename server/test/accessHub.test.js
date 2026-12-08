@@ -251,6 +251,53 @@ test('快照先成功后失败：沿用上一份成功快照，接入不从选�
     assert.equal(hub.accessInfo()[0].error, '');
 });
 
+test('适配器 snapshot 返回 Promise（异步适配器写错）：当失败处理，保留上一份而不是覆盖成空', () => {
+    // 契约要求 snapshot() 同步返回。返回 Promise 时 normalizeSnapshot 会把它当普通对象
+    // 归一成空快照，还被记成本轮成功覆盖上一份 —— 整家接入静默消失。hub 现在显式拒绝。
+    const hub = createAccessHub();
+    const adapter = fakeAdapter({ id: 'agent2api', ...sampleTopology('a') });
+    hub.register(adapter);
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 2);
+    adapter.snapshot = () => Promise.resolve(sampleTopology('a'));
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 2, '异步快照不能把上一份冲掉');
+    assert.match(hub.accessInfo()[0].error, /同步返回/);
+});
+
+test('注册同 id 新适配器：清掉上一版的成功快照，不拿旧拓扑兜底', () => {
+    // 热重载会用同 id 重新 register。上一版的 lastGood 若留着，新版第一次快照失败
+    // 会「沿用」上一版的渠道 / 账号 / 池组，选路按已经换掉的上游拓扑派单。
+    const hub = createAccessHub();
+    hub.register(fakeAdapter({ id: 'agent2api', ...sampleTopology('a') }));
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 2);
+    const replacement = fakeAdapter({ id: 'agent2api', channels: [], accounts: [], models: [], pools: [] });
+    replacement.snapshot = () => {
+        throw new Error('新版还没准备好');
+    };
+    hub.register(replacement);
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 0, '不能沿用上一版适配器的快照');
+    assert.match(hub.accessInfo()[0].error, /新版还没准备好/);
+});
+
+test('注销接入：缓存一并清掉，重新注册后不沿用已注销那家的拓扑', () => {
+    const hub = createAccessHub();
+    hub.register(fakeAdapter({ id: 'agent2api', ...sampleTopology('a') }));
+    hub.refresh();
+    assert.equal(hub.unregister('agent2api'), true);
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 0);
+    const reborn = fakeAdapter({ id: 'agent2api' });
+    reborn.snapshot = () => {
+        throw new Error('重启失败');
+    };
+    hub.register(reborn);
+    hub.refresh();
+    assert.equal(hub.snapshot().summary.channels, 0);
+});
+
 test('同步一轮：调用适配器 sync 后刷新视图', async () => {
     let synced = 0;
     const hub = createAccessHub();

@@ -284,14 +284,37 @@ test('失效归类：目录为空时一条不动', () => {
     assert.deepEqual(result.aliases, aliases);
 });
 
-test('失效归类：渠道不在目录里时仍会删该渠道的精确条（由调用方的完整性闸门把关）', () => {
-    // pruneStaleAliases 是纯函数：它只认传入的目录。渠道缺失 → 精确条删。
-    // 防误删的责任在 registry：目录不完整时整轮不调它（modelCatalogComplete=false）。
-    // 这条测试固化这个契约，防止有人把闸门挪走后又忘了。
+test('失效归类：渠道不在本目录里时保留（可能是别的接入的渠道，不误删）', () => {
+    // pruneStaleAliases 只拿到 Agent2API 的目录；归类映射按裸渠道 id 跨接入共享
+    // （workbuddy 的 wbhub 不在这里的目录里）。光凭本目录判「渠道已消失」会把别家接入的
+    // 合法配置当垃圾删掉（每 30 分钟一轮、落库不可逆），所以渠道不在目录里一律保留，
+    // 页面「失效映射」区可见、可手工清。
     const providers = [providerOf('a', [{ id: 'm1' }])];
     const aliases = { 'a|m1': 'm1', 'custom-x|m9': 'm9' };
     const result = pruneStaleAliases({ aliases, providers });
-    assert.deepEqual(result.removed, ['custom-x|m9']);
+    assert.deepEqual(result.removed, []);
+    assert.deepEqual(result.aliases, aliases);
+});
+
+test('失效归类：拿到全量目录（含其它接入）后，渠道确已消失才删精确条', () => {
+    // 调用方把全量目录一并传进来时守旧口径：渠道在名单里、模型不在 → 删；
+    // 同名渠道（agent2api 的 zcode / zcode2api 的 zcode）取并集，不互相覆盖。
+    const providers = [providerOf('a', [{ id: 'm1' }]), providerOf('zcode', [{ id: 'glm-a' }])];
+    const extraProviders = [providerOf('zcode', [{ id: 'glm-b' }]), providerOf('wbhub', [{ id: 'm9' }])];
+    const aliases = {
+        'a|m1': 'm1',
+        'a|gone-model': 'gone',
+        'zcode|glm-b': 'glm-b',
+        'wbhub|m9': 'm9',
+        'wbhub|gone-model': 'gone'
+    };
+    const result = pruneStaleAliases({ aliases, providers, extraProviders });
+    assert.deepEqual(result.removed.sort(), ['a|gone-model', 'wbhub|gone-model']);
+    assert.deepEqual(result.aliases, {
+        'a|m1': 'm1',
+        'zcode|glm-b': 'glm-b',
+        'wbhub|m9': 'm9'
+    });
 });
 
 /* ═══ 自定义渠道的模型启停清理（纯函数）═══ */
@@ -470,9 +493,15 @@ test('池成员目录状态：目录为空 → unknown（数据不足不判死�
     assert.equal(memberCatalogState('codar', 'kimi-k3.1-pro'), 'unknown');
 });
 
-test('池成员目录状态：模型 id 按全等比，大小写不同即算查无', () => {
+test('池成员目录状态：模型 id 大小写不敏感（与 poolKey / isSamePoolMember 同一口径）', () => {
+    // 网关目录写 GLM-5.3-Flash、池组写 glm-5.3-flash 是同一模型（网关出现过大小写变体）。
+    // 原来按全等比会判「查无」，连续两轮目录就把活成员当死成员自动摘出池、连带删单号组；
+    // 现在与 add / remove / auto-add 的池成员比较统一按小写比，不再误摘。
     const providers = [{ id: 'codar', models: [{ id: 'kimi-k3.1-pro', enabled: true }] }];
-    assert.equal(memberCatalogState('codar', 'Kimi-K3.1-Pro', providers), 'missing');
+    assert.equal(memberCatalogState('codar', 'Kimi-K3.1-Pro', providers), 'ok');
+    assert.equal(memberCatalogState('CODAR', 'kimi-k3.1-pro', providers), 'ok');
+    // 真不存在的模型仍然是 missing
+    assert.equal(memberCatalogState('codar', 'glm-5.3-flash', providers), 'missing');
 });
 
 test('死成员判定：查无与已停用都算死，正常与目录未就绪不算', () => {

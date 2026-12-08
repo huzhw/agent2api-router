@@ -73,6 +73,16 @@ export function createAccessHub({ logLine = () => {} } = {}) {
      */
     function register(adapter) {
         assertAdapter(adapter);
+        // 同 id 重复注册（配置里两个条目写成同一个 kind、适配器又按固定 id 建）时后者覆盖前者：
+        // 不提示的话，被覆盖那家的开关 / 连接参数全被另一条配置接管，页面看起来「配了却没生效」。
+        if (adapters.has(adapter.id) && adapters.get(adapter.id) !== adapter) {
+            logLine('access', `接入 ${adapter.id} 重复注册，后注册的覆盖先注册的（检查 routing.access 里是否有多条用了同一个 kind）`);
+        }
+        // 同 id 覆盖（热重载）时把上一份缓存清掉：上一版适配器的成功快照 / 错误读数
+        // 不能留给新版用 —— 新版第一次快照失败会「沿用」上一版的账号与池组，
+        // 选路会按已经换掉的上游拓扑派单。
+        lastGood.delete(adapter.id);
+        errors.delete(adapter.id);
         adapters.set(adapter.id, adapter);
         return api;
     }
@@ -84,6 +94,9 @@ export function createAccessHub({ logLine = () => {} } = {}) {
      * @returns {boolean} true = 确实删掉了
      */
     function unregister(accessId) {
+        // 缓存一起清：留着的话，同名接入重新注册后快照失败会沿用已注销那家的拓扑
+        lastGood.delete(accessId);
+        errors.delete(accessId);
         return adapters.delete(accessId);
     }
 
@@ -136,6 +149,12 @@ export function createAccessHub({ logLine = () => {} } = {}) {
             } else {
                 try {
                     const raw = adapter.snapshot();
+                    // 契约要求 snapshot() 同步返回：异步适配器会让 normalizeSnapshot 把 Promise
+                    // 当普通对象吞成「空快照」，随后还被记成本轮成功、覆盖上一份好快照 ——
+                    // 整家接入会静默从选路里消失。这里显式拒绝，走失败分支保留上一份。
+                    if (raw && typeof raw.then === 'function') {
+                        throw new Error('snapshot() 必须是同步返回（不允许返回 Promise）');
+                    }
                     snapshot = normalizeSnapshot(raw, meta);
                     lastGood.set(adapter.id, snapshot);
                     errors.delete(adapter.id);

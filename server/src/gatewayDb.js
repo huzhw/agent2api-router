@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { expandHome, logLine as defaultLogLine } from './config.js';
+import { expandHome } from './config.js';
 
 /**
  * 网关 SQLite（agent2api.db）只读访问与账本共用口径。
@@ -29,14 +29,14 @@ export const GEN_COMP_SQL = `SUM(CASE WHEN ${GEN_COND} THEN completion_tokens EL
 
 /**
  * 创建网关库只读入口。
+ * 只抛错、不在本模块记日志：读失败怎么降级（重试 / 写「—」）由调用方决定，
+ * 日志也在调用方那里按自己的节流规则记（原来这里另有一套 logLine 入参，实际没人用）。
  *
  * @param {object} options
  * @param {object} options.config 运行时配置（读 gateway.dbFile）
- * @param {Function} [options.logLine] 日志函数（测试可注入）
  */
-export function createGatewayDb({ config, logLine = defaultLogLine }) {
+export function createGatewayDb({ config }) {
     const dbFile = expandHome(config.gateway?.dbFile ?? '~/.agent2api/agent2api.db');
-    let lastLoggedError = '';
 
     /**
      * 以只读方式打开、执行、关闭。库不存在 / 被锁 / SQL 出错都抛给调用方，
@@ -61,28 +61,7 @@ export function createGatewayDb({ config, logLine = defaultLogLine }) {
         }
     }
 
-    /**
-     * 只读容错包装：读失败返回 null，并把同一个错误只记一条日志（网关升级 / 重启时会短暂失败）。
-     *
-     * @param {string} scope 日志前缀
-     * @param {(db: DatabaseSync) => any} fn 查询
-     */
-    function readOrNull(scope, fn) {
-        try {
-            const result = withDb(fn);
-            lastLoggedError = '';
-            return result;
-        } catch (error) {
-            const message = String(error?.message ?? error);
-            if (message !== lastLoggedError) {
-                lastLoggedError = message;
-                logLine(scope, `网关库只读失败：${message}`);
-            }
-            return null;
-        }
-    }
-
-    return { withDb, readOrNull, dbFile };
+    return { withDb, dbFile };
 }
 
 /**

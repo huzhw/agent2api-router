@@ -41,7 +41,11 @@ export function levelOrderOf(gatewayLevels = []) {
  */
 export function topLevelOf(provider, levels = [], gatewayLevels = []) {
     const declared = (Array.isArray(levels) ? levels : []).filter(level => typeof level === 'string' && level);
-    const override = CHANNEL_TOP_LEVELS[String(provider ?? '')];
+    // hasOwn 判存在：CHANNEL_TOP_LEVELS 是普通对象，provider 取 'constructor' 这类原型键会命中原型函数
+    const key = String(provider ?? '');
+    const override = Object.prototype.hasOwnProperty.call(CHANNEL_TOP_LEVELS, key)
+        ? CHANNEL_TOP_LEVELS[key]
+        : null;
     if (override && declared.includes(override)) {
         return override;
     }

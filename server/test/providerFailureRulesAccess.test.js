@@ -260,8 +260,13 @@ test('buildLockRules：zcode2api 出自己两条 + 通用规则，不出 Agent2A
     // 资格门是选路阶段的通用门，对每个接入都出
     assert.ok(gateKeys.length > 0);
     assert.ok(gateKeys.includes('disabled'));
-    // 只有 Agent2API 网关才有的资格门字段不出给别的接入
-    for (const key of ['noCredentials', 'needsRelogin', 'gatewayCooling', 'limiterModelBlocked']) {
+    // 账号读数门（缺凭证 / 要重登 / 上游冷却）是内核门卫 channelState.accountBlockReason
+    // 统一判的，不分接入；zcode2api 的 mapAccount 会按 status='relogin' 置 needsRelogin，
+    // 这几道门对它真实生效，所以规则页要出。只有 Agent2API 网关的限制器模型门仍是它专属。
+    for (const key of ['noCredentials', 'needsRelogin', 'gatewayCooling']) {
+        assert.ok(gateKeys.includes(key), `zcode2api 的账号读数门 ${key} 真实生效，规则页必须出`);
+    }
+    for (const key of ['limiterModelBlocked']) {
         assert.equal(gateKeys.includes(key), false, `zcode2api 不应看到 Agent2API 专属资格门 ${key}`);
     }
 });

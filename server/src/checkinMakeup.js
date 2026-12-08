@@ -362,7 +362,9 @@ export function buildMakeupPlan(accounts, settings, startMs, random = Math.rando
         if (Number.isFinite(notBefore) && notBefore > at) {
             at = notBefore;
         }
-        // 上限封顶：排不下的号留给下一轮 / 次日主轮，不再往上限之后堆
+        // 上限封顶：排不下的号留给下一轮 / 次日主轮，不再往上限之后堆。
+        // at 沿 previousAt 单调不减（每个号都 max 上一个号的时刻），所以这里 break 与
+        // 逐个 continue 等价；用 break 顺带把「被剪掉的条数」一次算出来。
         if (at > limitAt) {
             cappedCount = ordered.length - plan.length;
             break;
@@ -589,8 +591,6 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
     let mainRoundStart = null;
     /** 每家渠道的平台自带窗口时刻（分钟）：buildProviderStartTimes 算；表里没有 = 该渠道无平台约束 */
     let providerStartTimes = new Map();
-    /** 最近一次网关账号总数（todayEligible）；用于「网关账号还没加载完」判定 */
-    let gatewayAccountTotal = 0;
     /** 网关窗口上次真读的时刻（毫秒）；0 = 还没读过 */
     let mainRoundReadAt = 0;
 
@@ -653,19 +653,75 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
     }
 
     /**
+     * 今天这一轮的记账本（rounds 里按轮各记一份，互不吞并）；不是今天的返回 null。
+     *
+     * 为什么必须按日期取：rounds 是「当天」的进度，跨天之后它属于昨天。而 tick() 正是用
+     * roundFinished 判「今天这轮跑完了吗」——以前这里不看日期，读到的还是昨天留下的
+     * finishedAt，于是主轮 / 复检轮 / 晚场轮在跨天之后永远被判成「今天已跑完」，
+     * 进程不重启就整天一个号都不签（run() 里那段跨天重置要等第一次 kick 才执行，
+     * 而 kick 恰恰被这道判断挡住了，形成死锁）。按日期取之后，跨天第一次 tick 就能
+     * 正常 kick，交给 run() 重置进度。
+     *
+     * @param {string} round boot / makeup / evening / manual
+     * @returns {object|null}
+     */
+    function roundBookOf(round) {
+        if (state.date !== beijingClock().date) {
+            return null;
+        }
+        const book = state.rounds?.[round];
+        if (!book || typeof book !== 'object') {
+            return null;
+        }
+        return book;
+    }
+
+    /**
      * 某轮今天跑完了吗。按轮分开记：主轮跑完不影响复检轮，反之亦然。
      *
      * @param {string} round boot / makeup
      */
     function roundFinished(round) {
-        const book = state.rounds?.[round];
+        const book = roundBookOf(round);
         return Boolean(book && book.finishedAt);
     }
 
     /** 某轮今天是否已开始过（中断续跑用）。 */
     function roundStarted(round) {
-        const book = state.rounds?.[round];
+        const book = roundBookOf(round);
         return Boolean(book && book.startedAt);
+    }
+
+    /**
+     * 跨天把进度整份换成新的一天（清空 items / rounds），返回是否换过天。
+     *
+     * 为什么要单独抽出来：`state.date` 原先只在 `run()` 里推进，而 tick() 靠
+     * roundFinished 判到点（现在它按日期取，跨天会判成「没跑过」），于是跨天之后
+     * 页面在当天第一轮开跑之前会一直拿着**昨天的 items** 当今天的进度展示
+     * （`today.date` 也还是昨天）。这里在每次 status() / tick() 入口先对一次日期，
+     * 跨天就把展示与统计一起归零，页面不会出现「今天已签 47 个」这种假读数。
+     * 只清内存与落盘，不碰网关。
+     *
+     * **有一轮在跑时不清**：run() 的队列里握着 item 对象的引用，这时换掉 state.items
+     * 会让那些号从进度里消失（队列照打、页面看不到）。跨天时跑着的那一轮本身会把
+     * state.date 写成它开跑那天；等它收尾后的下一次 tick / status 再归零即可。
+     */
+    function rolloverDay() {
+        if (running) {
+            return false;
+        }
+        const today = beijingClock().date;
+        if (state.date === today) {
+            return false;
+        }
+        // state.date 为空 = 本次进程还没跑过任何一轮（开关关着 / 刚启动没读到当天文件），
+        // 没有旧进度要清，只记日期、不落盘（免得每次启动都写一个空进度文件）
+        const hadState = state.date !== '';
+        state = { date: today, trigger: '', startedAt: 0, finishedAt: null, stopped: false, items: [], lastError: '', rounds: {} };
+        if (hadState) {
+            persist();
+        }
+        return true;
     }
 
     /** 落盘：只留当天进度；写失败只记日志，不影响补签。 */
@@ -796,6 +852,8 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
      * 顺带清一次被排除渠道的进度：排除名单改完，页面立即生效（不等下一轮）。
      */
     async function status() {
+        // 跨天先归零：否则在当天第一轮开跑之前，页面一直拿昨天的 items 当今天展示
+        rolloverDay();
         await refreshMainRound();
         const pruned = pruneSkippedItems();
         if (pruned > 0) {
@@ -857,7 +915,9 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                     provider: item.provider ?? '',
                     at: Number(item.at ?? 0),
                     status: item.status ?? 'waiting',
-                    attempts: Number(item.attempts ?? 0),
+                    // 页面这一列是「这个号今天一共重试了几次」：主轮/复检与晚场各自记账
+                    // （预算互不占用），展示时合并成一个数，不新增响应字段。
+                    attempts: Number(item.attempts ?? 0) + Number(item.eveningAttempts ?? 0),
                     /** 失败分级：permanent / manualOnly / verify / retry；空 = 没失败过 */
                     retryPolicy: item.retryPolicy ?? '',
                     round: item.round ?? '',
@@ -979,14 +1039,37 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         return removed;
     }
 
-    /** 同渠道下一号的最早时刻：与该渠道最近一个未完成号的时刻至少隔开同渠道最小间隔。 */
+    /**
+     * 同渠道下一号的最早时刻：与该渠道最近一个未完成号的时刻至少隔开同渠道最小间隔。
+     *
+     * 「同渠道」按**渠道族**比（与排期口径一致）：trae 与 trae-cn 是同一家上游，
+     * 只按真渠道 id 比的话，trae 的重试不会看到 trae-cn 已排的时刻 —— 两个同族号
+     * 的重试会背靠背打同一家上游（风控抓的正是这种连打）。familyKeyOf 没注入时
+     * 退回真渠道 id，独立渠道行为不变。
+     */
     function nextAtForSameChannel(provider, baseMs) {
         const settingsNow = settings();
+        const familyOf = (id) => {
+            const text = String(id ?? '');
+            if (typeof familyKeyOf !== 'function') {
+                return text;
+            }
+            const key = familyKeyOf(text);
+            return key || text;
+        };
+        const targetFamily = familyOf(provider);
         let latest = 0;
         for (const item of state.items) {
-            if (item?.provider === provider && item.status !== 'done') {
-                latest = Math.max(latest, Number(item.at ?? 0));
+            if (!item?.provider) {
+                continue;
             }
+            if (item.status === 'done') {
+                continue;
+            }
+            if (familyOf(item.provider) !== targetFamily) {
+                continue;
+            }
+            latest = Math.max(latest, Number(item.at ?? 0));
         }
         if (latest === 0) {
             return baseMs;
@@ -1014,10 +1097,24 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
             const result = await client.checkinAccount(item.id, CHECKIN_TIMEOUT_MS);
             const rows = Array.isArray(result?.results) ? result.results : [];
             const row = rows.find(candidate => candidate?.id === item.id) ?? rows[0] ?? null;
-            if (Number(result?.succeeded ?? 0) > 0 || row?.claim?.success === true) {
-                return { ok: true, message: row?.claim?.msg ?? row?.message ?? '' };
+            const claim = row?.claim ?? null;
+            // 成功判据与网关自己的「今天已完成」判定同源（core::billing::checkin 的
+            // checkin_completed_today）：真领到（success）、上游说今天已领过（alreadyCompleted）、
+            // outcome 是 claimed / done 都算签上。
+            // 网关的 succeeded 计数正常情况下已经覆盖这几种，这里再按单行判一次是为了
+            // 不把「这个号今天到底签上没有」押在网关那个聚合计数上：单号调用时
+            // results 只有一行，逐行判定与聚合计数应当一致，不一致时以行为准。
+            // outcome 只认 claimed / done 两个枚举（与网关同源）；inactive / ineligible
+            // 这类「此刻没得领」不算成功，交上层按失败分级处理（可能判 retry 稍后再试）。
+            const outcome = String(claim?.outcome ?? '');
+            if (Number(result?.succeeded ?? 0) > 0
+                || claim?.success === true
+                || claim?.alreadyCompleted === true
+                || outcome === 'claimed'
+                || outcome === 'done') {
+                return { ok: true, message: claim?.msg ?? row?.message ?? '' };
             }
-            const message = row?.error || row?.claim?.msg || (Array.isArray(result?.failed) ? result.failed[0] : '') || '未领取';
+            const message = row?.error || claim?.msg || (Array.isArray(result?.failed) ? result.failed[0] : '') || '未领取';
             return { ok: false, message: String(message).slice(0, 160) };
         } catch (error) {
             return { ok: false, message: String(error?.message ?? error).slice(0, 160) };
@@ -1059,7 +1156,6 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         await refreshMainRound(true);
         // accounts 用 let：晚场轮要在取到名单后收窄成「Trae 的 manualOnly 号」
         let { accounts, total, signedIds } = await fetchUnsignedAccounts();
-        gatewayAccountTotal = total;
         // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
         // 不这么判的话，08:00 刚起来会被当成「今天都已签到」直接把这一轮标成跑完。
         if (total === 0 && accounts.length === 0) {
@@ -1151,6 +1247,9 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                 status: 'waiting',
                 // 当天累计（跨轮继承）：换了轮次也不清零，避免同一个号一天被反复打
                 attempts: Number(old?.attempts ?? 0),
+                // 晚场自己的计数（不占主轮的 maxAttempts 预算）：重启续跑时同样要带回来，
+                // 否则晚场中途重启一次，同一个号就又多了 2 次补试机会
+                eveningAttempts: Number(old?.eveningAttempts ?? 0),
                 // 上一轮的失败分级一并带过来：永久失败 / 要求人工的号不该因为换轮就复活
                 retryPolicy: old?.retryPolicy ?? '',
                 round: trigger,
@@ -1225,11 +1324,18 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                 // 结果，只会白烧上游的耐心（2026-12-03 实测 lobsterai 被同一个问题打了 17 次）
                 const verdict = classifyCheckinFailure(outcome.message);
                 item.retryPolicy = verdict.policy;
-                const retries = Number(item.attempts ?? 0);
-                // 晚场轮用自己的预算（EVENING_MAX_ATTEMPTS，小时级错峰已由同渠道间隔保证）；
+                // 晚场轮用自己的预算（EVENING_MAX_ATTEMPTS）：模块头与常量注释都写明
+                // 「晚场自己的计数，不占主轮的 maxAttempts 预算」。原来这里直接拿跨轮累计的
+                // item.attempts 去比 EVENING_MAX_ATTEMPTS —— 主轮已经把 2 次重试用掉的
+                // manualOnly 号一进晚场就判「已到晚场重试上限」，补试 0 次，晚场等于没开；
+                // 而没在主轮重试过的号却能补 2 次，同一天的号待遇不一致。
+                // 现在晚场单独记 eveningAttempts（跨天随 state 一起重置），互不占预算。
                 // 晚场里再遇 manualOnly（上游仍拒绝）不再标 manualOnly 死锁 —— 晚场翻不了案
                 // 就真停手，标回 failed 等次日主轮，retryPolicy 留空让明天重新分级。
                 const isEvening = trigger === 'evening';
+                const retries = isEvening
+                    ? Number(item.eveningAttempts ?? 0)
+                    : Number(item.attempts ?? 0);
                 const attemptLimit = isEvening ? EVENING_MAX_ATTEMPTS : current.maxAttempts;
                 if (verdict.policy === 'permanent' || (!isEvening && verdict.policy === 'manualOnly') || verdict.policy === 'verify') {
                     // verify：多半已经签上了、只是核对不到，按已签收尾，别重打
@@ -1237,7 +1343,12 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                     item.message = verdict.label ? `${outcome.message}（${verdict.label}）` : outcome.message;
                     logLine('makeup', `${label}${verdict.policy === 'verify' ? '按已签收尾' : '停止重试'}：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                 } else if (retries < attemptLimit) {
-                    item.attempts = retries + 1;
+                    const attemptNo = retries + 1;
+                    if (isEvening) {
+                        item.eveningAttempts = attemptNo;
+                    } else {
+                        item.attempts = attemptNo;
+                    }
                     item.status = 'waiting';
                     item.message = outcome.message;
                     item.at = nextRetryAt(item.provider, Date.now());
@@ -1247,7 +1358,7 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                         logLine('makeup', `${label}失败（重试点超过截止，留给网关主轮）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                     } else {
                         queue.push(item);
-                        logLine('makeup', `${label}失败待重试（第 ${item.attempts} 次）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
+                        logLine('makeup', `${label}失败待重试（第 ${attemptNo} 次）：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
                     }
                 } else {
                     item.status = 'failed';
@@ -1307,6 +1418,9 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         if (!current.enabled || running) {
             return;
         }
+        // 跨天先归零：否则昨天跑完的轮次会被 roundFinished 判成「今天已跑完」
+        // （roundBookOf 已按日期挡了一层，这里把展示与统计也一起换成新的一天）
+        rolloverDay();
         await refreshMainRound(true);
         const clock = beijingClock();
         const now = Date.now();

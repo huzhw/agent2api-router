@@ -54,6 +54,18 @@ test('错误体解析：JSON 与纯文本', () => {
     assert.equal(parseErrorBody('{"broken":'), null);
 });
 
+test('错误体解析：{"error":"一句话"} 的字符串写法也要能取到 message', () => {
+    // OpenAI 兼容上游常见的简写：error 直接是字符串。原来 message 取到空串，
+    // 按文案认的规则（永久失效 / 繁忙 / 特性限制 / 渠道专属文案）在这类错误体上全部失效。
+    assert.deepEqual(
+        parseErrorBody('{"error":"没有有效套餐"}'),
+        { code: '', type: '', message: '没有有效套餐', credentialScope: '', upstreamCode: null }
+    );
+    const decision = classifyFailure({ status: 403, bodyText: '{"error":"没有有效套餐"}', routing });
+    assert.equal(decision.kind, 'permanent', '字符串 error 里的「没有有效套餐」也要按永久失效处理');
+    assert.equal(decision.retryable, false);
+});
+
 test('429 用上游给的精确恢复时间，不加抖动', () => {
     const at = Date.now() + 600000;
     const decision = classifyFailure({
@@ -436,6 +448,29 @@ test('重试预算：前三次放行，超限拦住，窗口滚动后恢复', ()
     assert.equal(budget.allowed(now), false);
     // 窗口滑过之后旧事件过期，预算恢复
     assert.equal(budget.allowed(now + 2000), true);
+});
+
+test('重试预算：比例配 0 = 紧急停重试，不再保底放 3 次', () => {
+    // 管理台「重试占比上限」min=0；配 0 的语义是立刻停重试（readParams 的注释同口径）。
+    // 原来 allowed() 一律 max(minRetries, …)，ratio=0 仍会放行 3 次，紧急开关不生效。
+    const budget = createRetryBudget({
+        ratio: 0.2,
+        windowMs: 60000,
+        minRetries: 3,
+        readParams: () => ({ ratio: 0, windowMs: 60000 })
+    });
+    const now = 1000000;
+    budget.record(false, now);
+    assert.equal(budget.allowed(now), false, 'ratio=0 时一个重试都不放行');
+    // 改成非 0 后（热生效）按 max(3, 总数×比例) 放行
+    const live = createRetryBudget({
+        ratio: 0.2,
+        windowMs: 60000,
+        minRetries: 3,
+        readParams: () => ({ ratio: 0.2, windowMs: 60000 })
+    });
+    live.record(false, now);
+    assert.equal(live.allowed(now), true);
 });
 
 test('恢复时间解析：毫秒、秒、相对秒数都能认', () => {

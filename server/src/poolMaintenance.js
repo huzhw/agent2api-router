@@ -89,7 +89,11 @@ export function isAccountPersistent(account, now = Date.now()) {
  *   - 'missing'：目录里查无此模型（渠道改名 / 下架）；
  *   - 'unknown'：目录还没同步出来（清单为空），调用方整轮不计数。
  *
- * 比对口径与死成员扫描的旧口径一致：渠道 id、模型 id 都按字符串全等比。
+ * 比对口径与 add / remove / auto-add 的池成员比较（poolKey、isSamePoolMember）一致：
+ * 渠道 id、模型 id 都按**小写**比。原来这里按全等比，网关目录写 GLM-5.3-Flash、池组写
+ * glm-5.3-flash 时（同一模型，网关出现过大小写变体）会被判成「查无」→ 连续两轮目录
+ * 就把活成员当死成员自动摘出池、连带删掉单号组；大小写不敏感后与其余口径统一。
+ *
  * 目录里的 enabled 是归一化后的布尔值（网关侧模型开关），false = 已停用。
  *
  * @param {string} provider  渠道 id
@@ -100,11 +104,13 @@ export function memberCatalogState(provider, model, providers = []) {
     if (!Array.isArray(providers) || providers.length === 0) {
         return 'unknown';
     }
-    const channel = providers.find(item => String(item?.id ?? '') === String(provider));
+    const providerId = String(provider ?? '').toLowerCase();
+    const modelId = String(model ?? '').toLowerCase();
+    const channel = providers.find(item => String(item?.id ?? '').toLowerCase() === providerId);
     if (!channel || !Array.isArray(channel.models)) {
         return 'missing';
     }
-    const found = channel.models.find(item => String(item?.id ?? '') === String(model));
+    const found = channel.models.find(item => String(item?.id ?? '').toLowerCase() === modelId);
     if (!found) {
         return 'missing';
     }
@@ -250,27 +256,43 @@ export function pickAutoAddCandidates({ providers = [], pools = [], accounts = [
 
 /**
  * 清失效归类：modelAliases 里指向目录已不存在模型的条目。
- * - 精确条 provider|model：渠道不在目录里 / 模型不在该渠道清单 → 删；
+ * - 精确条 provider|model：**渠道在目录里、模型不在该渠道清单** → 删；
+ *   渠道不在目录里 → 保留（见下）；
  * - 通配条 *|model：所有渠道都没有这个模型才删（给未来渠道预留的不动）；
  * - 目录为空（没同步完）→ 原样返回，一条不动。
+ *
+ * 为什么「渠道不在目录里」不删：归类映射按**裸渠道 id**跨接入共享（workbuddy 的 `wbhub`、
+ * zcode2api 独有的渠道不在 Agent2API 的目录里），光凭 Agent2API 目录判「已消失」会把这些
+ * **合法配置**当垃圾删掉，且每 30 分钟一轮、落库不可逆。宁可留一条失效条（页面「失效映射」
+ * 区可见、可手工清），不误删别家接入的配置。要恢复「渠道删了也清」的旧口径，
+ * 调用方把全量目录（含其它接入）一并传进来即可。
  *
  * 键与值的口径与 routingStore.normalizeModelAliases 一致：模型部分按 normalizeModelId 归一。
  *
  * @param {object} input
- * @param {object} input.aliases   当前归类映射（config.routing.modelAliases）
- * @param {Array}  input.providers 模型目录
+ * @param {object} input.aliases        当前归类映射（config.routing.modelAliases）
+ * @param {Array}  input.providers      模型目录
+ * @param {Array}  [input.extraProviders] 其它接入的目录（同形）；给了才按「渠道确已消失」删
  * @returns {{ aliases: object, removed: string[] }}
  */
-export function pruneStaleAliases({ aliases = {}, providers = [] } = {}) {
+export function pruneStaleAliases({ aliases = {}, providers = [], extraProviders = null } = {}) {
     const aliasMap = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases : {};
     const modelsByProvider = new Map();
     const allModels = new Set();
-    for (const provider of providers ?? []) {
+    // 本目录与其它接入目录合并：同名渠道（agent2api 的 zcode / zcode2api 的 zcode）取并集，不覆盖
+    const catalogs = [
+        ...(Array.isArray(providers) ? providers : []),
+        ...(Array.isArray(extraProviders) ? extraProviders : [])
+    ];
+    for (const provider of catalogs) {
         const providerId = String(provider?.id ?? '').trim().toLowerCase();
         if (!providerId) {
             continue;
         }
-        const models = new Set();
+        if (!modelsByProvider.has(providerId)) {
+            modelsByProvider.set(providerId, new Set());
+        }
+        const models = modelsByProvider.get(providerId);
         for (const model of provider.models ?? []) {
             const key = normalizeModelId(model?.id);
             if (!key) {
@@ -279,7 +301,6 @@ export function pruneStaleAliases({ aliases = {}, providers = [] } = {}) {
             models.add(key);
             allModels.add(key);
         }
-        modelsByProvider.set(providerId, models);
     }
     // 目录没同步完：不动，避免把整张映射表清空
     if (modelsByProvider.size === 0) {
@@ -308,7 +329,12 @@ export function pruneStaleAliases({ aliases = {}, providers = [] } = {}) {
             continue;
         }
         const models = modelsByProvider.get(provider);
-        if (models && models.has(model)) {
+        if (!models) {
+            // 渠道不在本目录里：可能是已删除的渠道，也可能是别的接入的渠道 —— 保留
+            next[key] = value;
+            continue;
+        }
+        if (models.has(model)) {
             next[key] = value;
         } else {
             removed.push(key);

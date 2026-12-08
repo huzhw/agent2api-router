@@ -136,9 +136,15 @@ function asHours(seconds) {
 
 /**
  * 秒数转「N 分钟」：短时长的规则原因文案用。
+ * 不足 1 分钟的按秒写：原实现一律 Math.round(秒/60)，30 秒被写成「1 分钟」，
+ * 页面与换号流水里的原因和实际退避（如外部并发闸起步 30 秒）对不上。
  */
 function asMinutes(seconds) {
-    return `${Math.round(Number(seconds) / 60)} 分钟`;
+    const value = Math.round(Number(seconds));
+    if (!Number.isFinite(value) || value < 60) {
+        return `${Number.isFinite(value) ? value : 0} 秒`;
+    }
+    return `${Math.round(value / 60)} 分钟`;
 }
 
 /**

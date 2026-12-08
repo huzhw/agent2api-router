@@ -210,7 +210,9 @@ export function lookupChannelMeta(providerId) {
     if (!key) {
         return null;
     }
-    const direct = CHANNELS[key] ?? null;
+    // hasOwn 判存在：CHANNELS 是普通对象，key 取 'constructor' 这类原型键会命中原型上的
+    // 函数（truthy），被当成渠道条目返回，下游 channel.upstream / relay 全是 undefined。
+    const direct = Object.prototype.hasOwnProperty.call(CHANNELS, key) ? CHANNELS[key] : null;
     if (direct) {
         return direct;
     }
@@ -219,7 +221,8 @@ export function lookupChannelMeta(providerId) {
         if (!lower.endsWith(suffix)) {
             continue;
         }
-        const base = CHANNELS[lower.slice(0, -suffix.length)] ?? null;
+        const baseKey = lower.slice(0, -suffix.length);
+        const base = Object.prototype.hasOwnProperty.call(CHANNELS, baseKey) ? CHANNELS[baseKey] : null;
         if (base) {
             return base;
         }
@@ -270,5 +273,8 @@ export function shortLabelOf(providerId) {
     if (!key) {
         return '未知';
     }
-    return PROVIDER_SHORT_LABELS[key] ?? key;
+    // hasOwn 判存在：普通对象查表不能吃原型键（constructor 会返回原型函数，不是字符串）
+    return Object.prototype.hasOwnProperty.call(PROVIDER_SHORT_LABELS, key)
+        ? PROVIDER_SHORT_LABELS[key]
+        : key;
 }

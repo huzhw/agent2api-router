@@ -42,6 +42,20 @@ export function targetOf(provider) {
 }
 
 /**
+ * 读数归一：null / undefined / 空串视为「没读到」，返回 null；其余转数字（非有限数也返回 null）。
+ *
+ * @param {unknown} value 原始读数
+ * @returns {number|null} 数字或 null
+ */
+function numberOrNull(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+/**
  * 判定这次发不发。
  *
  * @param {object|null} snapshot 入口读数 { inflight, maxConcurrent }
@@ -50,9 +64,11 @@ export function targetOf(provider) {
  * @returns {null|{ reason: string }} null = 放行；否则返回不发的原因（写进选路决策快照）
  */
 export function decideExternalInflight(snapshot, { reserve = EXTERNAL_INFLIGHT_POLICY.reserve } = {}) {
-    const inflight = Number(snapshot?.inflight);
-    const max = Number(snapshot?.maxConcurrent);
-    if (!Number.isFinite(inflight) || !Number.isFinite(max) || max <= 0) {
+    // 先判空再转数字：Number(null) === 0、Number('') === 0，直接转会把手里的空字段
+    // 当成「在飞 0」，入口上限小时反而可能算出「满了」而误拦 —— 与「读数不完整一律放行」相反。
+    const inflight = numberOrNull(snapshot?.inflight);
+    const max = numberOrNull(snapshot?.maxConcurrent);
+    if (inflight === null || max === null || max <= 0) {
         return null;
     }
     if (inflight + 1 + reserve <= max) {

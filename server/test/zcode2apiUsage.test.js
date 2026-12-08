@@ -39,6 +39,8 @@ function makeDb() {
     insert.run(1, 'r1', base, 'acc_a', 'bigmodel', 'GLM-5.4', 'max', 1, 1, 'success', null, null, 800, 1800, 100, 20, 120, 10);
     insert.run(2, 'r2', base + 1000, 'acc_a', 'bigmodel', 'GLM-5.4', 'max', 0, 1, 'incomplete', 'upstream_output_limit', '已达输出上限', 300, 900, 50, 5, 55, 40);
     insert.run(3, 'r3', base + 2000, 'acc_b', 'bigmodel', 'GLM-5.3-Flash', 'low', 1, 2, 'success', null, null, null, null, 10, 0, 10, 0);
+    // 首字比整次还长（时钟回拨 / 量错）：差值会是负数，不能计进生成耗时合计
+    insert.run(4, 'r4', base + 3000, 'acc_a', 'bigmodel', 'GLM-5.4', 'max', 1, 1, 'success', null, null, 5000, 1000, 10, 7, 17, 0);
     db.close();
     return { dir, file };
 }
@@ -61,7 +63,7 @@ test('zcode2api 用量明细：按 id 增量、字段口径对齐账本', () => 
         assert.equal(first[1].errorCode, 'upstream_output_limit');
 
         const rest = reader.usageRows({ afterId: 2, limit: 10 });
-        assert.equal(rest.length, 1, '按上次水位增量');
+        assert.equal(rest.length, 2, '按上次水位增量');
         assert.equal(rest[0].id, 3);
         assert.equal(rest[0].ttftMs, null, '没读到首字就保持 null，不能折成 0');
     } finally {
@@ -76,13 +78,14 @@ test('zcode2api 日聚合：按日 × 模型，成功数与生成耗时口径', 
         const rows = reader.usageDaily({ sinceTs: 0 });
         assert.equal(rows.length, 2, '两个模型各一行');
         const glm54 = rows.find(row => row.model === 'GLM-5.4');
-        assert.equal(glm54.requests, 2);
-        assert.equal(glm54.okCount, 1, 'incomplete 不算成功');
-        assert.equal(glm54.promptTokens, 150);
-        assert.equal(glm54.completionTokens, 25);
-        assert.equal(glm54.totalTokens, 175);
+        assert.equal(glm54.requests, 3);
+        assert.equal(glm54.okCount, 2, 'incomplete 不算成功');
+        assert.equal(glm54.promptTokens, 160);
+        assert.equal(glm54.completionTokens, 32);
+        assert.equal(glm54.totalTokens, 192);
         assert.equal(glm54.cachedTokens, 50);
-        // 生成耗时只算两读数齐全且有输出的行：第 1 条 1800-800=1000ms，第 2 条 900-300=600ms
+        // 生成耗时只算两读数齐全、整次大于首字且有输出的行：
+        // 第 1 条 1800-800=1000ms，第 2 条 900-300=600ms；第 4 条首字(5000) > 整次(1000) 不计（否则会倒扣）
         assert.equal(glm54.genMsSum, 1600);
         assert.equal(glm54.genCompletion, 25);
 

@@ -691,3 +691,72 @@ test('错误文案脱敏：Bearer 短 token 与 api_key / x-api-key 字段值都
     assert.equal(masked.includes('abcd1234efgh'), false);
     assert.ok(masked.includes('Bearer ••••'));
 });
+
+/**
+ * /v1/models 兜底（2026-12-08）：
+ * publicModels 是 Agent2API 注册表从网关同步来的池条目；网关没起 / 还没同步完时它是空的。
+ * 池里有别的接入的成员时（复合键非 agent2api），那些成员照样能接活 → 按下发成员目录兜底；
+ * 池里全是 Agent2API 成员又没同步到 publicModels，说明网关本身没好，仍回空清单。
+ */
+test('/v1/models：池里有别的接入成员时按成员目录兜底下发', async () => {
+    const { registerProxy } = await import('../src/proxy.js');
+    const { app, handlers } = fakeApp();
+    const accessHub = {
+        getPools: () => [{
+            id: 'zcode2api::zcode-pool',
+            members: [{ provider: 'zcode2api::zcode', channelId: 'zcode', model: 'glm-5.3-flash' }]
+        }],
+        snapshot: () => ({
+            accounts: [],
+            modelCatalog: {
+                providers: [{
+                    id: 'zcode2api::zcode',
+                    models: [{
+                        id: 'glm-5.3-flash',
+                        provider: 'zcode2api::zcode',
+                        supportsImages: false,
+                        supportsToolCall: true,
+                        supportsReasoning: true
+                    }]
+                }]
+            }
+        })
+    };
+    registerProxy({
+        app,
+        config: { routing: {}, gateway: { baseUrl: 'http://127.0.0.1:1' } },
+        registry: { getPools: () => [], state: { accounts: [], publicModels: [] } },
+        scheduler: { select: () => null },
+        channelState: { isVisionBlocked: () => false },
+        store: { record() {} },
+        switchLog: { record() {} },
+        waitQueue: { depth: () => 0, notifyOne() {}, wait: async () => {} },
+        accessHub
+    });
+
+    const payload = await handlers['GET /v1/models']();
+    assert.equal(payload.data.length, 1, '别的接入有成员就要下发统一代理模型');
+    assert.equal(payload.data[0].supports_tool_call, true, '工具位按成员目录（camelCase）算');
+    assert.equal(payload.data[0].supports_reasoning, true, '推理位按成员目录（camelCase）算');
+    assert.equal(payload.data[0].source_model, '', '没有池条目时不瞎报 source_model');
+
+    // 池里全是 Agent2API 成员 + publicModels 空 = 网关还没同步完 → 仍回空清单（不误导客户端）
+    const gatewayOnly = {
+        getPools: () => [{
+            id: 'agent2api::pool',
+            members: [{ provider: 'agent2api::raccoon', channelId: 'raccoon', model: 'glm-5.3-flash' }]
+        }],
+        snapshot: () => ({
+            accounts: [],
+            modelCatalog: {
+                providers: [{
+                    id: 'agent2api::raccoon',
+                    models: [{ id: 'glm-5.3-flash', provider: 'agent2api::raccoon', supportsToolCall: true }]
+                }]
+            }
+        })
+    };
+    const emptyProxy = await registerTestProxy({ accessHub: gatewayOnly });
+    const empty = await emptyProxy.handlers['GET /v1/models']();
+    assert.deepEqual(empty, { object: 'list', data: [] }, '网关没同步完时不下发模型');
+});

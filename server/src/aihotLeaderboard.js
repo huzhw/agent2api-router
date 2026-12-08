@@ -301,12 +301,29 @@ async function fetchAllBoards(logLine) {
     };
 }
 
-/** 详情页地址 → Markdown 地址。 */
+/**
+ * 详情页地址 → Markdown 地址。
+ *
+ * 链接来自第三方榜单页（外部输入，不可信）：只允许 https://aihot.news/ 本站地址。
+ * 原来直接拼 `.md` 就 fetch —— 榜单页被投毒 / 被接管时写一个 `http://127.0.0.1:xxxx/…`
+ * 或内网地址，Router 会拿着服务进程的身份去 GET 它（SSRF，响应里的「说明」行还会落库展示）。
+ * 相对路径按榜单站点解析；非本站 / 非 https 一律返回空串（调用方跳过这一条）。
+ */
 function detailMdUrl(url) {
     if (!url) {
         return '';
     }
-    return url.endsWith('.md') ? url : `${url}.md`;
+    let parsed = null;
+    try {
+        parsed = new URL(String(url), SOURCE_URLS.overall);
+    } catch {
+        return '';
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'aihot.news') {
+        return '';
+    }
+    const target = parsed.toString();
+    return target.endsWith('.md') ? target : `${target}.md`;
 }
 
 /**
@@ -344,9 +361,13 @@ async function loadCachedPrices(pool) {
  * 单个失败只空这个模型，不拖垮整轮；解析出空价格也按失败重试一次。
  */
 async function fetchDetailPrices(rows, cached, logLine) {
-    const targets = rows.filter((row) => row.url).slice(0, DETAIL_LIMIT);
+    // 地址先过 detailMdUrl 白名单：非本站的链接直接跳过，不去 fetch（防 SSRF）
+    const targets = rows
+        .map(row => ({ row, url: detailMdUrl(row.url) }))
+        .filter(item => item.url)
+        .slice(0, DETAIL_LIMIT);
     const prices = new Map();
-    for (const row of targets) {
+    for (const { row, url } of targets) {
         // 价格原文没变、缓存命中价也还在：直接复用，省一次请求
         const old = cached.get(nameKeyOf(row.model));
         if (old && old.priceText === String(row.price || '') && old.cache != null) {
@@ -356,7 +377,7 @@ async function fetchDetailPrices(rows, cached, logLine) {
         let parsed = null;
         for (let attempt = 0; attempt <= DETAIL_RETRY; attempt++) {
             try {
-                const text = await fetchMarkdown(detailMdUrl(row.url));
+                const text = await fetchMarkdown(url);
                 const candidate = parseDetailPrice(text);
                 // 连输入/输出都没解析出来 = 拿到的不是正常详情页（多半被限流），重试
                 if (candidate.input !== null || candidate.output !== null || candidate.cache !== null) {

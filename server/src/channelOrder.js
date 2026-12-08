@@ -15,9 +15,6 @@ import { aihotCodingOf } from './aihotLeaderboard.js';
  * 比例表在 shared/routeMeta.js，前端「权重来源」页共用同一份。
  */
 
-/** 允许的渠道优先顺序：capAsc = 渠道内最小模型上下文/输出规格小的先试；capDesc = 不按规格分批、直接按模型评分降序（老口径，可一键回退）。 */
-export const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
-
 /**
  * 模型基础评分：人工配置（键 = 归一化模型 id / 知识库条目键 / 家族前缀，长键优先）
  * 优先；没配再看知识库权威分（bench），都没有返回 null（归「其他」组）。
@@ -252,7 +249,13 @@ export function compareChannelCandidates(left, right, ctx = {}) {
         }
     }
     if (left.sticky !== right.sticky) {
-        return left.sticky - right.sticky;
+        // 粘性档：0 活跃号直连 / 1 首次激活 / 2 换号，越小越先。
+        // null = 「本轮暂不可选」（调度排序页冠军表会传 null 表示不可服务）。
+        // 直接相减会让 null 被当成 0（null - 1 === -1），不可选的渠道反而排到可服务的前面；
+        // 这里把非数字档压到最后，页面冠军表的名次才与「谁真能接活」一致。
+        const leftSticky = Number.isFinite(left.sticky) ? left.sticky : Number.MAX_SAFE_INTEGER;
+        const rightSticky = Number.isFinite(right.sticky) ? right.sticky : Number.MAX_SAFE_INTEGER;
+        return leftSticky - rightSticky;
     }
     if (left.inFlight !== right.inFlight) {
         return left.inFlight - right.inFlight;

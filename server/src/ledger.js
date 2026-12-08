@@ -90,7 +90,7 @@ function timeOf(value) {
  * @param {Function} [options.logLine] 日志函数（测试可注入）
  */
 export function createLedger({ config, pool, logLine = defaultLogLine }) {
-    const gateway = createGatewayDb({ config, logLine });
+    const gateway = createGatewayDb({ config });
     /** 每小时第几分同步（config.ledger.syncMinute，默认 8） */
     const rawMinute = Number(config.ledger?.syncMinute ?? DEFAULT_SYNC_MINUTE);
     const syncMinute = Number.isFinite(rawMinute)
@@ -254,14 +254,36 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         // stat_date 必须 DATE_FORMAT 取：驱动回来的是 Date 对象，直接 String() 会变成
         // "Sun Nov 29 2026 ..." 与这里的 "2026-11-29" 对不上，键全对不中。
         const oldRows = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') stat_date, provider, upstream_model,
-      requests, total_tokens
+      requests, total_tokens, cost_usd, cost_cny
     FROM agent2api_usage_daily WHERE period = 'day'`);
         const oldMap = new Map();
         for (const row of oldRows) {
             oldMap.set(`${String(row.stat_date)}|${String(row.provider || '')}|${String(row.upstream_model || '')}`, {
+                date: String(row.stat_date),
                 requests: Number(row.requests) || 0,
-                totalTokens: Number(row.total_tokens) || 0
+                totalTokens: Number(row.total_tokens) || 0,
+                costUsd: Number(row.cost_usd) || 0,
+                costCny: Number(row.cost_cny) || 0
             });
+        }
+        // 某一天各格用过的汇率：同一天的格子入账时用的是同一个汇率（当天同步那一刻的
+        // routing.usdCny），取当天各格「隐含汇率（cost_cny ÷ cost_usd）」的最大值作当天口径 ——
+        // 下面的漂移只会把隐含汇率**压低**，所以最大值不会被污染，可用来修回已漂移的格。
+        // 金额太小的格不参与：cost_cny 只有 6 位小数，微额格的隐含汇率会被取整放大
+        // （如 cost_usd 5e-7 → cost_cny 4e-6，隐含 8.0），拿它当当天汇率会把别的格算高。
+        // 已知边界：一天之内改过 routing.usdCny 时，当天存在两个真汇率，取最大值会给
+        // 低汇率那部分格的「新增美元」略微高估（量级 = 汇率变动幅度 × 新增金额），可接受。
+        const MIN_RATE_SAMPLE_USD = 0.01;
+        const dayRate = new Map();
+        for (const info of oldMap.values()) {
+            if (info.costUsd < MIN_RATE_SAMPLE_USD || info.costCny <= 0) {
+                continue;
+            }
+            const implied = info.costCny / info.costUsd;
+            const current = dayRate.get(info.date) ?? 0;
+            if (implied > current) {
+                dayRate.set(info.date, implied);
+            }
         }
         let upserted = 0;
         let inserted = 0;
@@ -314,20 +336,48 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     const rawTok = Number(row.rawTokens) || 0;
                     const prodReq = Number(row.requests) || 0;
                     const prodTok = Number(row.totalTokens) || 0;
+                    const prodUsd = Number(row.costUsd) || 0;
+                    // 成本也只增不减（与请求数同一守卫）：网关后到的请求会把它抬高（正常）；
+                    // 网关回收 / 修正计价把它压低时不写回 —— 否则美元降了、冻结的人民币降不了，
+                    // 两列会互相打架。「今天」那一行不受此限（每轮整行覆盖，收盘才定格）。
+                    const nextUsd = Math.max(prodUsd, old.costUsd);
+                    // cost_cny 的口径：这一格的**汇率冻结在入账那天**，之后调汇率不重算历史
+                    // （原注释的红线：同一个月里不能出现两种汇率）。
+                    // 但金额必须跟着 cost_usd 走 —— 原来这条 UPDATE 根本不带 cost_cny，
+                    // 于是「当天 23:08 写的部分日账」在 00:08 转历史日时把 cost_usd 更新到全天最终值、
+                    // cost_cny 却留在半天的旧值上，累计人民币系统性少算
+                    // （现网实证：2026-12-07 minimax-code 一格 cost_usd 7.191962 / cost_cny 50.018617，
+                    //  隐含汇率 6.95 而不是 7.1；全表合计少算 2.61 元）。
+                    // 修法：用**当天这一整天的冻结汇率**重算本格元数。当天汇率取各格隐含汇率的
+                    // 最大值（漂移只会把隐含汇率压低，最大值不受污染；同一天本就只有一个汇率），
+                    // 只往上修不往下压，历史不会因为后来改汇率而缩水。
+                    // 当天还没可靠汇率（美元读数全为 0）时，退化成只给新增部分按当前汇率折算。
+                    const impliedRate = old.costUsd > 0 && old.costCny > 0 ? old.costCny / old.costUsd : 0;
+                    const dayFrozenRate = dayRate.get(d) ?? 0;
+                    const deltaUsd = nextUsd - old.costUsd;
+                    let costCny = old.costCny;
+                    if (dayFrozenRate > 0) {
+                        const expected = toCny(nextUsd, dayFrozenRate);
+                        if (expected !== null && expected > costCny) {
+                            costCny = expected;
+                        }
+                    } else if (deltaUsd > 0) {
+                        const fallbackRate = impliedRate > 0 ? impliedRate : rate;
+                        costCny = Math.round((old.costCny + deltaUsd * fallbackRate) * 1e6) / 1e6;
+                    }
                     if (prodReq < old.requests || prodTok < old.totalTokens || rawReq < old.requests || rawTok < old.totalTokens) {
                         kept += 1; // 生产口径变小或网关清库 → 保留旧行，账本不缩小
-                    } else if (prodReq !== old.requests || prodTok !== old.totalTokens) {
-                        // cost_cny 不改写：它按**入账当时的汇率**冻结（红线），改汇率后不能让
-                        // 同一个月里出现两种汇率；这里只更新 cost_usd 与量纲字段。
+                    } else if (prodReq !== old.requests || prodTok !== old.totalTokens
+                        || nextUsd !== old.costUsd || Math.abs(costCny - old.costCny) > 1e-4) {
                         // params 顺序：okc / costMissing / prompt / completion / cached / total /
                         // credit / costUsd / costCny / genMsSum / genCompletion / firstAt / lastAt
                         await x(`UPDATE agent2api_usage_daily SET
             requests = ?, ok_count = ?, cost_missing_count = ?, prompt_tokens = ?, completion_tokens = ?,
-            cached_tokens = ?, total_tokens = ?, credit = ?, cost_usd = ?,
+            cached_tokens = ?, total_tokens = ?, credit = ?, cost_usd = ?, cost_cny = ?,
             gen_ms_sum = ?, gen_completion = ?, first_at = ?, last_at = ?
             WHERE period = 'day' AND stat_date = ? AND provider = ? AND upstream_model = ?`,
                         [prodReq, params[0], params[1], params[2], params[3], params[4], params[5],
-                            params[6], params[7], params[9], params[10], params[11], params[12],
+                            params[6], nextUsd, costCny, params[9], params[10], params[11], params[12],
                             d, String(row.provider || ''), String(row.upstream_model || '')]);
                         updated += 1;
                     }
@@ -873,14 +923,16 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         let lastSyncAt = null;
         let lastError = null;
         try {
+            // 起用日：月行的 stat_date 是当月 1 号，直接取会把起用日提前到月初，
+            // 所以月行这一段改用该月最早一次调用的 first_at。
             const dayRow = (await q(`SELECT
         (SELECT MIN(DATE_FORMAT(stat_date, '%Y-%m-%d')) FROM agent2api_usage_daily WHERE period = 'day') AS dmin,
-        (SELECT MIN(DATE_FORMAT(stat_date, '%Y-%m-%d')) FROM agent2api_usage_daily WHERE period = 'month') AS mmin,
+        (SELECT DATE_FORMAT(MIN(first_at), '%Y-%m-%d') FROM agent2api_usage_daily WHERE period = 'month') AS mmin,
         (SELECT COUNT(DISTINCT stat_date) FROM agent2api_usage_daily WHERE period = 'day') AS ddays,
         (SELECT COUNT(DISTINCT stat_date) FROM agent2api_usage_daily WHERE period = 'day' AND stat_date = ?) AS todayIn,
-        (SELECT COUNT(*) FROM (
-           SELECT DATE_FORMAT(stat_date, '%Y-%m') m, MAX(stat_days) d
-             FROM agent2api_usage_daily WHERE period = 'month' GROUP BY m
+        (SELECT COALESCE(SUM(t.d), 0) FROM (
+           SELECT MAX(stat_days) AS d
+             FROM agent2api_usage_daily WHERE period = 'month' GROUP BY DATE_FORMAT(stat_date, '%Y-%m')
          ) t) AS mdays`, [today]))[0] || {};
             let gatewayMin = null;
             try {
@@ -890,11 +942,11 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             }
             const candidates = [dayRow.dmin, dayRow.mmin, gatewayMin].filter(Boolean).map(String);
             firstDay = candidates.length ? candidates.sort()[0] : null;
-            // 有账天数 = day 行日数 + month 行天数（三段不重叠）+ 今天（有调用且还没进账本时才 +1）
+            // 有账天数 = day 行的 distinct 日期数 + 已折叠月各自的有账天数 + 今天（有调用且还没进账本时才 +1）。
+            // 月行按维度存，stat_days 是维度内天数；跨维度 SUM 会把 10 天算成几百天，
+            // 所以先按「月」取 MAX 再求各月之和。注意不能写成 COUNT(*) 数月份：
+            // 那样一个有过 20 天调用的月份只算 1 天，「用了 N 天」会在第一次月折叠后大幅少算。
             const todayHasCalls = Boolean(live && Number(live.requests) > 0);
-            // 有账天数 = day 行 distinct 日期数 + 每个已折叠月的「该月有账天数」取 MAX
-            // （月行按维度存，stat_days 是维度内天数；跨维度 SUM 会把 10 天算成几百天）。
-            // 月行的 days 是该月有账的 distinct 日期数，同月各维度一致，取 MAX 即该月天数。
             days = (Number(dayRow.ddays) || 0) + (Number(dayRow.mdays) || 0)
                 + (todayHasCalls && !Number(dayRow.todayIn) ? 1 : 0);
             const stateRow = (await q(`SELECT v FROM agent2api_state WHERE k = ?`, ['ledger_last_sync']))[0];
@@ -952,13 +1004,20 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     /**
      * 汇总视图数据源（两源合并）：账本（month 行 = 往月每月；day 行 = 当月逐日）
      * + 网关库今天现算（活水覆盖今天行）。
-     * 「当月逐日、往月每月」口径不变，上月日行留在表里供近 30 天查询、不上卡。
+     * 「当月逐日、往月每月」口径：往月每月一行（往月里已折成月行的直接用月行，
+     * 还没折的上月用它的日行现合成一行），当月逐日一行。
      */
     async function readMonthlyMerged() {
         await ensureLedgerTable();
         const rate = usdCnyRate(config);
         const today = fmtDate(new Date());
         const monthStart = `${today.slice(0, 7)}-01`;
+        // 上月 1 号：月折叠的切点（foldMonthly 折的是「上月 1 号之前」的日行），
+        // 所以上月的日行还在表里、还没有对应的月行 —— 汇总视图要自己把它合成一行，
+        // 否则上月在「当月逐日 + 往月每月」里整段消失（既不是日行、也没有月行）。
+        const now = new Date();
+        const lastMonthStart = fmtDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+        const lastMonthKey = lastMonthStart.slice(0, 7);
         // 往月每月：month 行跨维度（渠道 × 模型）聚到月
         // days 用 MAX：月行按维度存，该月有账天数各维度一致（同月都跑过的维度值相同），
         // 跨维度 SUM 会把「10 天」算成几百天（2026-12-06 修）。
@@ -968,14 +1027,14 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
       SUM(gen_ms_sum) genMsSum, SUM(gen_completion) genCompletion,
       MIN(first_at) firstAt, MAX(last_at) lastAt,
       MAX(stat_days) days
-    FROM agent2api_usage_daily WHERE period = 'month' GROUP BY m`);
-        // 当月逐日：day 行（今天那行是同步快照，稍后被活水覆盖）
+    FROM agent2api_usage_daily WHERE period = 'month' GROUP BY m ORDER BY m`);
+        // 日行：上月 1 号起（当月逐日 + 上月合成月行要用）；今天那行是同步快照，稍后被活水覆盖
         const dayRows = await q(`SELECT stat_date d,
       SUM(requests) requests, SUM(ok_count) okc, SUM(total_tokens) tokens,
       SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(credit) credit,
       SUM(gen_ms_sum) genMsSum, SUM(gen_completion) genCompletion,
       MIN(first_at) firstAt, MAX(last_at) lastAt
-    FROM agent2api_usage_daily WHERE period = 'day' AND stat_date >= ? GROUP BY stat_date`, [monthStart]);
+    FROM agent2api_usage_daily WHERE period = 'day' AND stat_date >= ? GROUP BY stat_date ORDER BY stat_date`, [lastMonthStart]);
         // 活水：今天网关库现算（准实时）；读不到就沿用账本今天快照，并带原因
         let liveError = null;
         let liveRow = null;
@@ -1004,18 +1063,79 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             firstD: row.firstAt ? fmtDate(row.firstAt) : null,
             lastD: row.lastAt ? fmtDate(row.lastAt) : null
         }));
-        const dayOut = dayRows.map((row) => ({
-            kind: 'day',
-            label: fmtDate(row.d),
-            date: fmtDate(row.d),
-            requests: Number(row.requests) || 0,
-            okc: Number(row.okc) || 0,
-            tokens: Number(row.tokens) || 0,
-            costUsd: Number(row.costUsd) || 0,
-            costCny: Number(row.costCny) || 0,
-            credit: Number(row.credit) || 0,
-            speedTokS: sumSpeed(row.genMsSum, row.genCompletion)
-        })).filter((row) => row.date !== today); // 今天的面板快照行丢弃，由活水顶上
+        // 上月：还没折成月行（折叠切点是上月 1 号），这里用上月的日行现合成一行。
+        // 已经有月行的月份不合成 —— 那样会与月行重复计一遍。
+        const lastMonthHasRow = monthOut.some((row) => row.month === lastMonthKey);
+        const dayOut = [];
+        const lastMonthAcc = {
+            requests: 0, okc: 0, tokens: 0, costUsd: 0, costCny: 0, credit: 0,
+            genMsSum: 0, genCompletion: 0, days: 0, firstD: null, lastD: null
+        };
+        for (const row of dayRows) {
+            const date = fmtDate(row.d);
+            if (date < monthStart) {
+                // 上月之前的日行：只属于「上个月」，别的更早日子不会出现在这里（查询下限就是上月 1 号）；
+                // 归属到上月那一行（已有月行时忽略，避免与月行重复计）。
+                if (lastMonthHasRow) {
+                    continue;
+                }
+                lastMonthAcc.requests += Number(row.requests) || 0;
+                lastMonthAcc.okc += Number(row.okc) || 0;
+                lastMonthAcc.tokens += Number(row.tokens) || 0;
+                lastMonthAcc.costUsd += Number(row.costUsd) || 0;
+                lastMonthAcc.costCny += Number(row.costCny) || 0;
+                lastMonthAcc.credit += Number(row.credit) || 0;
+                lastMonthAcc.genMsSum += Number(row.genMsSum) || 0;
+                lastMonthAcc.genCompletion += Number(row.genCompletion) || 0;
+                lastMonthAcc.days += 1;
+                const first = row.firstAt ? fmtDate(row.firstAt) : null;
+                const last = row.lastAt ? fmtDate(row.lastAt) : null;
+                if (first && (!lastMonthAcc.firstD || first < lastMonthAcc.firstD)) {
+                    lastMonthAcc.firstD = first;
+                }
+                if (last && (!lastMonthAcc.lastD || last > lastMonthAcc.lastD)) {
+                    lastMonthAcc.lastD = last;
+                }
+                continue;
+            }
+            if (date === today) {
+                // 今天的面板快照行：活水读到了（且有调用）就丢掉，由活水顶上，避免同一天算两遍；
+                // 活水没读到 / 读到 0 时保留这一行 —— 否则「今天」会在汇总里整天消失
+                // （网关库读不到、或网关清了当天台账但账本还记着那段调用）。
+                if (liveRow && Number(liveRow.requests) > 0) {
+                    continue;
+                }
+            }
+            dayOut.push({
+                kind: 'day',
+                label: date,
+                date,
+                requests: Number(row.requests) || 0,
+                okc: Number(row.okc) || 0,
+                tokens: Number(row.tokens) || 0,
+                costUsd: Number(row.costUsd) || 0,
+                costCny: Number(row.costCny) || 0,
+                credit: Number(row.credit) || 0,
+                speedTokS: sumSpeed(row.genMsSum, row.genCompletion)
+            });
+        }
+        if (!lastMonthHasRow && lastMonthAcc.days > 0) {
+            monthOut.push({
+                kind: 'month',
+                label: lastMonthKey,
+                month: lastMonthKey,
+                requests: lastMonthAcc.requests,
+                okc: lastMonthAcc.okc,
+                tokens: lastMonthAcc.tokens,
+                costUsd: lastMonthAcc.costUsd,
+                costCny: lastMonthAcc.costCny,
+                credit: lastMonthAcc.credit,
+                speedTokS: sumSpeed(lastMonthAcc.genMsSum, lastMonthAcc.genCompletion),
+                days: lastMonthAcc.days,
+                firstD: lastMonthAcc.firstD,
+                lastD: lastMonthAcc.lastD
+            });
+        }
         if (liveRow && Number(liveRow.requests) > 0) {
             dayOut.push({
                 kind: 'day',

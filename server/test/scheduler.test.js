@@ -817,3 +817,58 @@ test('复合键：计价与 registry 委托用复合键，知识库相关仍按�
     assert.ok(seen.group.length > 0 && seen.group.every(key => key === provider), '单号组就绪按复合键问 registry');
     assert.ok(seen.routable.every(key => key === provider), '可路由判定拿到的账号 provider 是复合键');
 });
+
+test('自定义档位表：档位两头取表自己的值，不再写死 1M / 300K', () => {
+    // 原实现「上下文超过升级线」时把 contextNeed 定成写死的 1000000：
+    // 自定义档位表（只有一条 500K/64K）永远匹配不到 → tierFor 返回 null →
+    // 档位硬门槛整条失效（memberTier >= 0 恒真），128K 上下文的成员也接 300K 大请求。
+    const { scheduler } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tiers: [{ id: 'only', label: '唯一档', context: 500000, output: 64000 }] }
+    });
+    const small = scheduler.tierFor(10000, 1000);
+    assert.equal(small?.id, 'only', '小请求落唯一档');
+    const big = scheduler.tierFor(300000, 1000);
+    assert.equal(big?.id, 'only', '超过升级线的请求也按表内最大档起步，不返回 null');
+    // 输出超过表内最大输出 → null（调用方兜底挑最大输出的条目），口径不变
+    assert.equal(scheduler.tierFor(10000, 100000), null);
+});
+
+test('自定义升级线高于最小档上下文：起步档必须盖住本轮实际上下文', () => {
+    // 升级线配成 500K、最小档只有 250K 上下文时，400K 的请求不能按最小档起步：
+    // 否则档位门槛 memberTier >= 1 会放行 250K 上下文的模型去接 400K 请求。
+    const { scheduler } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: {
+            tierUpgradeContext: 500000,
+            tiers: [
+                { id: 'small', label: '小档', context: 250000, output: 30000 },
+                { id: 'big', label: '大档', context: 1000000, output: 300000 }
+            ]
+        }
+    });
+    assert.equal(scheduler.tierFor(100000, 1000)?.id, 'small', '远小于最小档的请求仍按最小档');
+    assert.equal(scheduler.tierFor(400000, 1000)?.id, 'big', '超过最小档上下文的请求必须按大档起步');
+    // 超过表内最大档上下文：仍按最大档起步（与原来「超长请求压到最大档」的语义一致）
+    assert.equal(scheduler.tierFor(2000000, 1000)?.id, 'big', '超长请求压到表内最大档，不返回 null');
+});
+
+test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输入）', () => {
+    // 原实现直接 JSON.stringify 客户端传来的对象；深嵌套结构会抛 RangeError，
+    // 整个 /v1/chat/completions 处理 500。包 try/catch 后按 0 记（低估不崩）。
+    const { scheduler } = setup({ members: [memberOf('a', 'm1', 'acc1')] });
+    let deep = { v: 1 };
+    for (let index = 0; index < 20000; index += 1) {
+        deep = { n: deep };
+    }
+    const tokens = scheduler.estimateContextTokens({
+        messages: [{ role: 'assistant', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: deep } }] }],
+        tools: [{ type: 'function', function: { name: 'g', parameters: deep } }]
+    });
+    assert.ok(Number.isFinite(tokens) && tokens >= 0, `估算结果是有限数，实际：${tokens}`);
+    // 正常参数的估算不受影响
+    const plain = scheduler.estimateContextTokens({
+        messages: [{ role: 'assistant', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: '{"q":"x"}' } }] }]
+    });
+    assert.ok(plain > 0, `正常参数仍按长度估算，实际：${plain}`);
+});

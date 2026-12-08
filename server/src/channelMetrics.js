@@ -21,11 +21,11 @@ import { expandHome, logLine } from './config.js';
 /** 只看 Router 自己的流量：对外模型 id 统一是 acct- 前缀 */
 const ROUTER_CLIENT_PREFIX = 'acct-';
 
-    /** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
-    const POLL_LIMIT = 1000;
+/** 单次增量最多拉多少行（防一次拉太多把事件循环占住） */
+const POLL_LIMIT = 1000;
 
-    /** 连续多少轮零行才去核对游标（正常闲时也可能几轮没流量，别一两次就动手） */
-    const EMPTY_ROLLS_BEFORE_RESET = 3;
+/** 连续多少轮零行才去核对游标（正常闲时也可能几轮没流量，别一两次就动手） */
+const EMPTY_ROLLS_BEFORE_RESET = 3;
 
 /**
  * 客户端原因的失败状态（不记渠道健康分）：

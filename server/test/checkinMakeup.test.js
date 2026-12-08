@@ -207,6 +207,42 @@ test('排计划：空名单与缺字段账号安全跳过', () => {
     assert.equal(plan[0].id, 'ok1');
 });
 
+// ── 同渠道间隔按「渠道族」算（AGENTS 1.7：trae-cn 与 trae 是同一家上游）──
+// 背景：只按真渠道 id 算的话，trae 与 trae-cn（同族）的号会背靠背打同一家上游，
+// 正是风控抓的连打模式。familyKeyOf 由 index.js 注入（裸渠道 id 的族表）。
+
+test('排计划：familyKeyOf 注入后同族两个渠道的号守同一个间隔', () => {
+    const accounts = [
+        { id: 't1', name: 'T1', provider: 'trae' },
+        { id: 't2', name: 'T2', provider: 'trae-cn' }
+    ];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const start = beijingTimeMs('2026-12-01', '16:30');
+    const familyOf = (provider) => (provider === 'trae' || provider === 'trae-cn' ? 'trae' : provider);
+    const plan = buildMakeupPlan(
+        accounts, settings, start, deterministicRandom(),
+        beijingTimeMs('2026-12-01', '00:00'), null, null, familyOf
+    );
+    assert.equal(plan.length, 2);
+    // 两个号渠道 id 不同、但同族 —— 间隔必须按同渠道算（1800 秒）
+    assert.equal(plan[1].at - plan[0].at, 1800 * 1000, '同族两个渠道被排成了背靠背');
+});
+
+test('排计划：seed 里按成员渠道记的时刻也归到族上（重启续跑不漏间隔）', () => {
+    const accounts = [{ id: 't2', provider: 'trae-cn' }];
+    const settings = { gapSecMin: 0, gapSecMax: 0, sameChannelGapMinSec: 1800, sameChannelGapMaxSec: 1800 };
+    const start = beijingTimeMs('2026-12-01', '16:30');
+    const familyOf = (provider) => (provider === 'trae' || provider === 'trae-cn' ? 'trae' : provider);
+    // 16:30 时同族主渠道刚签过（16:29）
+    const seed = new Map([['trae', beijingTimeMs('2026-12-01', '16:29')]]);
+    const plan = buildMakeupPlan(
+        accounts, settings, start, deterministicRandom(),
+        beijingTimeMs('2026-12-01', '00:00'), null, seed, familyOf
+    );
+    assert.equal(plan.length, 1);
+    assert.ok(plan[0].at - beijingTimeMs('2026-12-01', '16:29') >= 1800 * 1000, '同族 seed 没有生效');
+});
+
 test('补签配置校验：非法值回落默认，写反的区间对调（time 不再是配置项，忽略多余键）', () => {
     const normalized = normalizeCheckinMakeup({
         enabled: true,
@@ -573,4 +609,22 @@ test('对账：对账后永久失败标记被清掉（已签就不该再拦着�
     reconcileSignedItems(items, new Set(['a1']));
     assert.equal(items[0].retryPolicy, '');
     assert.equal(items[0].status, 'done');
+});
+
+// ── 晚场预算与主轮预算互不占用 ──────────────────────────────
+// 背景：模块头写明「晚场自己的计数，不占主轮的 maxAttempts 预算」。原来 run() 里
+// 晚场直接拿跨轮累计的 attempts 去比 EVENING_MAX_ATTEMPTS，主轮已用满 2 次的
+// manualOnly 号一进晚场就判「已到晚场重试上限」，补试 0 次（晚场等于没开）。
+
+test('重试预算：晚场与主轮各记各的，manualOnly 号进晚场不会被主轮用掉的次数拦住', () => {
+    // shouldRetryAccount 只判「能不能进队」：manualOnly + evening 放行（与预算无关）
+    const usedUpByBoot = { status: 'failed', attempts: 2, retryPolicy: 'manualOnly' };
+    assert.equal(
+        shouldRetryAccount(usedUpByBoot, { trigger: 'evening', maxAttempts: 2 }),
+        true,
+        '晚场必须放行这类号（预算在 run() 里按 eveningAttempts 单独算）'
+    );
+    // 主轮/复检仍然拦住（上游明确要求人工，自动轮不重打）
+    assert.equal(shouldRetryAccount(usedUpByBoot, { trigger: 'boot', maxAttempts: 2 }), false);
+    assert.equal(shouldRetryAccount(usedUpByBoot, { trigger: 'makeup', maxAttempts: 2 }), false);
 });

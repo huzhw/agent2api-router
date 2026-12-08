@@ -155,10 +155,17 @@ export function createGatewayClient(config) {
          *
          * 网关的限制器是整组替换语义：调用方必须把当前整组原样带回、只改要改的阈值，
          * 漏一个条件组就等于把它清掉。只由「保留积分」任务与页面手动触发调用。
+         *
+         * 入参不是数组时**拒绝发送**：原来会回落成 `[]`，而空组会把网关缺省余额规则
+         * 永久关掉（记录里物化 `limiterGroups: []` + lowBalance: off，之后余额 0 的号
+         * 照常派单），这是不可逆的网关侧损坏。调用方传错类型是它自己的 bug，宁可不写。
          */
         async updateAccountLimiterGroups(id, limiterGroups) {
+            if (!Array.isArray(limiterGroups)) {
+                throw new Error('limiterGroups 必须是数组（空数组会永久关掉网关缺省余额规则，拒绝写入）');
+            }
             return patchJson(`/api/accounts/${encodeURIComponent(String(id ?? ''))}`, {
-                limiterGroups: Array.isArray(limiterGroups) ? limiterGroups : []
+                limiterGroups
             });
         },
         /**

@@ -112,35 +112,6 @@ export function createZcode2apiDb({ config, logLine = defaultLogLine }) {
         }
     }
 
-    /** 按模型聚合：同一模型跨账号的剩余额度合计（页面「额度明细」与选路共用口径） */
-    function quotaByModel() {
-        const map = new Map();
-        for (const account of accounts()) {
-            for (const bucket of account.quotas) {
-                const model = bucket.model || (bucket.capabilities[0] || '').replace(/^model:/, '');
-                if (!model) {
-                    continue;
-                }
-                const current = map.get(model) ?? { model, remaining: null, used: null, total: null, expiresAt: null, accounts: 0 };
-                if (bucket.remaining !== null) {
-                    current.remaining = (current.remaining ?? 0) + bucket.remaining;
-                }
-                if (bucket.used !== null) {
-                    current.used = (current.used ?? 0) + bucket.used;
-                }
-                if (bucket.total !== null) {
-                    current.total = (current.total ?? 0) + bucket.total;
-                }
-                current.expiresAt = current.expiresAt === null || (bucket.expiresAt !== null && bucket.expiresAt < current.expiresAt)
-                    ? bucket.expiresAt
-                    : current.expiresAt;
-                current.accounts += 1;
-                map.set(model, current);
-            }
-        }
-        return [...map.values()].sort((a, b) => a.model.localeCompare(b.model));
-    }
-
     /**
      * usage_log 明细（按 id 增量）：瘦字段，给 zcode2api 自己的明细归档用。
      * ts 是毫秒；status 是它自己的词（success / incomplete / error…），不是 HTTP 码。
@@ -185,6 +156,8 @@ export function createZcode2apiDb({ config, logLine = defaultLogLine }) {
     /**
      * usage_log 日聚合（本地日 × 模型）：给 zcode2api 自己的账本折叠用。
      * 生成耗时口径与 Agent2API 账本一致：整次 − 首字，只累计两读数齐全且有输出的行。
+     * 另加一道「整次 > 首字」：时钟回拨 / 量错时 total_ms < ttft_ms，差值是负数，
+     * 会计进 genMsSum 把速度合计拖小（Agent2API 那边本来就有这道判据）。
      *
      * @param {{sinceTs?: number}} [options] sinceTs=毫秒下限（缺省全表）
      * @returns {Array<object>} 聚合行
@@ -199,9 +172,11 @@ export function createZcode2apiDb({ config, logLine = defaultLogLine }) {
                     SUM(COALESCE(tokens_out, 0)) completionTokens,
                     SUM(COALESCE(cache_read, 0)) cachedTokens,
                     SUM(COALESCE(tokens_total, 0)) totalTokens,
-                    SUM(CASE WHEN ttft_ms IS NOT NULL AND total_ms IS NOT NULL AND COALESCE(tokens_out, 0) > 0
+                    SUM(CASE WHEN ttft_ms IS NOT NULL AND total_ms IS NOT NULL AND total_ms > ttft_ms
+                             AND COALESCE(tokens_out, 0) > 0
                              THEN (total_ms - ttft_ms) ELSE 0 END) genMsSum,
-                    SUM(CASE WHEN ttft_ms IS NOT NULL AND total_ms IS NOT NULL AND COALESCE(tokens_out, 0) > 0
+                    SUM(CASE WHEN ttft_ms IS NOT NULL AND total_ms IS NOT NULL AND total_ms > ttft_ms
+                             AND COALESCE(tokens_out, 0) > 0
                              THEN tokens_out ELSE 0 END) genCompletion,
                     MIN(ts) firstTs, MAX(ts) lastTs
                FROM usage_log
@@ -225,5 +200,16 @@ export function createZcode2apiDb({ config, logLine = defaultLogLine }) {
         }));
     }
 
-    return { accounts, quotaByModel, usageRows, usageDaily };
+    /**
+     * usage_log 当前最大 id（0 = 表里还没数据）。
+     * 账本的水位回退检测用它：源库重建后 id 会从 1 重来，水位得跟着归零。
+     *
+     * @returns {number}
+     */
+    function maxUsageId() {
+        const row = withDb((db) => db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM usage_log').get());
+        return Number(row?.m) || 0;
+    }
+
+    return { accounts, usageRows, usageDaily, maxUsageId };
 }

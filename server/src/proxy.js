@@ -38,6 +38,22 @@ const PUBLIC_MAX_INPUT_TOKENS = 1000000;
 const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
 
 /**
+ * SSE 首块之后的流空闲上限（毫秒）：上游超过这么久没有新块就 abort，给客户端补一条 SSE 错误事件。
+ *
+ * 不读 routing.streamIdleTimeoutSec：routing 的键白名单由 config.js 的 DEFAULTS.routing 派生，
+ * 那里没有这个键，读出来永远是 undefined（等于写死 300 秒），留着会让人以为页面能改。
+ * 要变成可配参数，得先在 DEFAULTS.routing 里加键（跨分片），这里再改回读配置。
+ */
+const STREAM_IDLE_TIMEOUT_MS = 300 * 1000;
+
+/**
+ * 客户端声明的 model / 回显到错误文案与流水的最大长度。
+ * model 来自请求体，可以塞几十 MB 的超长串；原样进错误响应、请求流水内存环形（200 条）
+ * 与 JSONL 会把进程内存顶起来，这里统一截断（真实模型 id 远短于 200 字符）。
+ */
+const CLIENT_MODEL_MAX_LEN = 200;
+
+/**
  * 网关对「acct-* 单号组 id 找不到」回 404 model_not_found（不回落全局路由）。
  * 这不是客户端错，是 router 侧单号组缺失：按「冷却该号 + 换渠道重试」处理。
  */
@@ -148,6 +164,33 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     const routing = config.routing ?? {};
 
     /**
+     * 整数参数取值：库不可用降级到 config.json 时可能是手填的非数字。
+     * 只把「非数字」回落缺省，0 原样保留 —— 0 在这几个参数上有明确语义
+     * （maxInFlightPerChannel=0 = 一个都不接、queueMaxDepthPerChannel=0 = 队列立即满），
+     * 不能悄悄改成别的值把「关掉」变成「打开」。
+     */
+    function intOr(value, fallback) {
+        const num = Number(value);
+        if (!Number.isFinite(num) || num < 0) {
+            return fallback;
+        }
+        return Math.floor(num);
+    }
+
+    /**
+     * 秒数参数取值：0 是合法值（如慢检测关掉、渠道不退避），只挡非数字。
+     * 直接 Math.max(0, NaN) 得 NaN，喂给 setTimeout 会当 0 立即触发——
+     * 慢检测被配成非数字时每个请求都会被「秒判超时」，比回落缺省坏得多。
+     */
+    function seconds(value, fallback) {
+        const num = Number(value);
+        if (!Number.isFinite(num) || num < 0) {
+            return fallback;
+        }
+        return num;
+    }
+
+    /**
      * 池组来源：接入层启用时用 hub 合并视图（成员 provider 是 `接入id::渠道id` 复合键），
      * 否则沿用 Agent2API 注册表（单测与未接接入层的部署）。
      */
@@ -176,14 +219,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 重试预算：滑动窗口里重试数不超过总请求数的比例，超了不再重试。
      * 上游整体抖动时，每个请求都换渠道重试会把负载放大数倍，反而把上游压死。
      * 参数现读（readParams）：管理台热改 ratio / windowMs 立即生效，不用重启。
+     *
+     * 数值兜底：库不可用降级到 config.json 时可能读到非数字。ratio=NaN 会让
+     * `Math.max(3, NaN)` 得 NaN，`retries < NaN` 恒 false → 所有重试都被 429 拦死；
+     * windowMs=NaN 会让窗口永不过期（events 无限增长）。两处都必须给合法缺省。
      */
+    function retryBudgetParams() {
+        const ratio = Number(routing.retryBudgetRatio ?? 0.2);
+        return {
+            ratio: Number.isFinite(ratio) && ratio >= 0 ? ratio : 0.2,
+            windowMs: seconds(routing.retryBudgetWindowSec, ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000
+        };
+    }
     const retryBudget = createRetryBudget({
-        ratio: Number(routing.retryBudgetRatio ?? 0.2),
-        windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000,
-        readParams: () => ({
-            ratio: Number(routing.retryBudgetRatio ?? 0.2),
-            windowMs: Number(routing.retryBudgetWindowSec ?? ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec) * 1000
-        })
+        ...retryBudgetParams(),
+        readParams: retryBudgetParams
     });
 
     /** 能力未声明这类目录问题排除久一点：模型目录 3 小时一轮，期间重试也白搭 */
@@ -253,7 +303,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (shouldPunishChannel(decision) && decision.kind !== 'modelRestricted') {
             channelState.lockSwitch(
                 picked.provider,
-                Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
+                seconds(routing.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
                 '调用失败锁换号'
             );
         }
@@ -264,8 +314,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.kind === 'rateLimit') {
             const strike = channelState.noteRateLimit(picked.provider);
             if (strike.escalated) {
-                const blockSec = Number(routing.rateLimitEscalateBlockSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
-                const channelSec = Number(routing.rateLimitEscalateChannelBackoffSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
+                const blockSec = seconds(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
+                const channelSec = seconds(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
                 // 锁的是「当前这个号」，但计数是渠道级的（第 1 次可能是别的号撞的）——
                 // 原因文案写明「代渠道受罚」，运维看得出这是渠道级判断落到号上
                 const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流（代渠道受罚）`;
@@ -301,8 +351,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             channelState.blockFeature(picked.provider, picked.accountId, decision.featureBlock, decision.featureBlockSec, reason);
         }
         if (decision.modelExcludeSec !== null) {
-            const seconds = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
-            channelState.excludeModel(picked.provider, picked.model, seconds, reason);
+            // 变量别叫 seconds：同名的配置取值帮手在同一个闭包里，局部遮蔽容易看走眼
+            const excludeSec = decision.capabilityUnknown ? CAPABILITY_EXCLUDE_SEC : decision.modelExcludeSec;
+            channelState.excludeModel(picked.provider, picked.model, excludeSec, reason);
         }
         // 号 × 模型排除：只挡这个号在这个模型上的服务，同号其他模型、同渠道其他号照常
         if (decision.accountModelExcludeSec !== null) {
@@ -343,7 +394,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     function sendUpstreamError(reply, status, bodyText) {
         const parsed = parseErrorBody(bodyText);
         const message = maskPhoneInText(parsed?.message || bodyText || '上游错误');
-        const code = parsed?.code || `upstream_${status}`;
+        // code 也来自上游：同样截断，避免异常长的字段把响应体撑大
+        const code = String(parsed?.code || `upstream_${status}`).slice(0, 80);
         let httpStatus = 502;
         if (status >= 400 && status <= 599) {
             httpStatus = status;
@@ -517,30 +569,50 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
         const list = (Array.isArray(registry.state?.publicModels) ? registry.state.publicModels : [])
             .filter(entry => entry && entry.id);
-        if (list.length === 0) {
-            return { object: 'list', data: [] };
-        }
-        const every = (key) => list.every(entry => entry?.[key] === true);
-        const baseName = String(list[0].name || '').replace(/^1M/, '').trim();
 
         // 成员能力自算：把池组成员逐个按「渠道 × 模型」查目录。
         // 一个成员都查不到 = 目录没同步完 / 名单对不上 → 回落旧口径。
         // 池列表与成员目录同源（接入层用 hub 的复合键池组，否则用注册表池组）。
         const memberEntries = [];
+        /** 池里是否有「不靠 Agent2API 网关目录」的成员（其它接入的复合键） */
+        let hasOtherAccessMember = false;
         for (const pool of poolsOf()) {
             for (const member of pool.members ?? []) {
+                const memberAccess = accessIdOf(member.provider);
+                if (memberAccess && memberAccess !== 'agent2api') {
+                    hasOtherAccessMember = true;
+                }
                 const entry = memberCatalogEntryOf(member.provider, member.model);
                 if (entry) {
                     memberEntries.push(entry);
                 }
             }
         }
+        // 何时回落成员目录：publicModels 只是 Agent2API 注册表从网关同步来的池条目，
+        // 网关没起 / 还没同步完时它是空的 —— 但只有「池里有别的接入的成员」时才能确认
+        // 这不是「一个候选都没有」：其它接入（zcode2api 等）照样能接活。
+        // 池里全是 Agent2API 成员、publicModels 又空，说明网关本身还没同步完，
+        // 照旧回空清单（客户端拿到模型后只会全 429）。
+        const fallbackToMembers = list.length === 0 && hasOtherAccessMember && memberEntries.length > 0;
+        if (list.length === 0 && !fallbackToMembers) {
+            return { object: 'list', data: [] };
+        }
+        // 能力位字段名两套：网关下发的池条目是 snake_case，成员目录是契约的 camelCase（能力位已摊到顶层）。
+        const everyOf = (gatewayKey, memberKey) => {
+            if (!fallbackToMembers) {
+                return list.every(entry => entry?.[gatewayKey] === true);
+            }
+            return memberEntries.every(entry => entry?.[memberKey] === true);
+        };
+        // 名称沿用池条目（去掉开头的 1M）；兜底路径没有池条目，留空让下面回落统一 id
+        const baseName = list.length > 0 ? String(list[0].name || '').replace(/^1M/, '').trim() : '';
+
         // 人工标「有视觉」的渠道：先把目录的 false 提升为 true，再算并集；
         // 人工标「无视觉」/ 运行时屏蔽的成员不参与并集。
         const visionEntries = memberEntries.map(entry => (
             visionManualOf(entry?.provider) === 'on' ? { ...entry, supportsImages: true } : entry
         ));
-        const { images, toolCall } = publicModelCapabilities(visionEntries, list[0], entry => (
+        const { images, toolCall } = publicModelCapabilities(visionEntries, list[0] ?? null, entry => (
             visionManualOf(entry.provider) !== 'off'
             && !channelState.isVisionBlocked(String(entry.provider ?? ''), String(entry.id ?? ''))
         ), entry => toolUsableOf(entry));
@@ -555,13 +627,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 owned_by: 'routing-group',
                 routing_group: true,
                 is_default: true,
-                source_model: String(list[0].id || ''),
+                source_model: String(list[0]?.id || ''),
                 max_input_tokens: PUBLIC_MAX_INPUT_TOKENS,
                 max_output_tokens: PUBLIC_MAX_OUTPUT_TOKENS,
                 supports_images: images,
-                supports_reasoning: every('supports_reasoning'),
+                supports_reasoning: everyOf('supports_reasoning', 'supportsReasoning'),
                 supports_tool_call: toolCall,
-                supports_video: every('supports_video'),
+                supports_video: everyOf('supports_video', 'supportsVideo'),
                 input_modalities: ['text', ...(images ? ['image'] : [])]
             }]
         };
@@ -569,11 +641,24 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
 
     app.post('/v1/chat/completions', async (request, reply) => {
         const body = request.body ?? {};
-        const poolModel = String(body?.model ?? '');
+        // 请求体必须是 JSON 对象：Fastify 会把数组 / 字符串 / 数字也解析成 body，
+        // 原样透传给上游只会换回一句看不懂的上游 400，还白占一次在飞位与一次账号调用。
+        // 这里直接按客户端错误回 400（OpenAI 兼容形状），不罚渠道、不重试。
+        if (typeof body !== 'object' || Array.isArray(body)) {
+            return reply.code(400).send({
+                error: {
+                    message: '请求体必须是 JSON 对象（chat/completions 的 body）',
+                    type: 'invalid_request_error',
+                    code: 'invalid_body'
+                }
+            });
+        }
+        // model 来自客户端：错误文案、换号流水、请求流水内存环形都带它，超长串会把内存与日志顶起来
+        const poolModel = String(body?.model ?? '').slice(0, CLIENT_MODEL_MAX_LEN);
         // 本轮是否带图：选出站渠道时已经筛过视觉，失败分类还要用它区分「图片能力失败」和普通 5xx
         const needsImages = requestNeedsImages(body);
-        const deadline = Date.now() + Number(routing.queueTimeoutSec ?? ROUTING_DURATION_DEFAULTS.queueTimeoutSec) * 1000;
-        const maxAttempts = Math.max(1, Number(routing.proxyAttempts ?? 3));
+        const deadline = Date.now() + seconds(routing.queueTimeoutSec, ROUTING_DURATION_DEFAULTS.queueTimeoutSec) * 1000;
+        const maxAttempts = Math.max(1, intOr(routing.proxyAttempts, 3));
         const requestId = newRequestId();
         let attempt = 0;
         let lastError = null;
@@ -600,7 +685,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 try {
                     await waitQueue.wait({
                         timeoutMs: Math.max(1, deadline - Date.now()),
-                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                        maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
                     });
                     wokeOnce = true;
                 } catch (error) {
@@ -623,7 +708,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 try {
                     await waitQueue.wait({
                         timeoutMs: Math.max(1, deadline - Date.now()),
-                        maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                        maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
                     });
                     wokeOnce = true;
                 } catch (error) {
@@ -657,7 +742,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     channelState.completeSwitch(picked.provider, picked.accountId);
                     switchingBegun = false;
                 }
-                if (!channelState.tryAcquire(picked.provider, Number(routing.maxInFlightPerChannel ?? 2))) {
+                if (!channelState.tryAcquire(picked.provider, intOr(routing.maxInFlightPerChannel, 2))) {
                     // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
                     // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
                     if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
@@ -666,11 +751,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     try {
                         await waitQueue.wait({
                             timeoutMs: Math.max(1, deadline - Date.now()),
-                            maxDepth: Number(routing.queueMaxDepthPerChannel ?? 20)
+                            maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
                         });
                         wokeOnce = true;
                     } catch (error) {
-                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                        // 与另外两处排队失败同口径：服务关闭回 503，其余（队列满 / 超时）回 429。
+                        // 原来这里硬编码 429，服务正在停止时也回「排队超时」，客户端会误以为稍后重试就行。
+                        const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
+                        return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                     }
                     continue;
                 }
@@ -691,7 +779,37 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (event) {
                     switchLog.record(event);
                 }
-                const outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages });
+                const attemptStarted = Date.now();
+                let outcome;
+                try {
+                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages });
+                } catch (error) {
+                    // 转发里的未预期异常（适配器解析、凭据读取、序列化等）不能裸抛给 Fastify：
+                    // 默认错误处理会把原始 message 回给客户端，里面可能带本机路径（如凭据文件 ENOENT）。
+                    // 本地日志留全量（含堆栈），客户端只看固定文案；这次尝试也要落一条流水，审计不能凭空少一行。
+                    logLine('proxy', `第 ${attempt + 1} 次转发异常：${error?.stack || error?.message || error}`);
+                    store.record(attemptRecord({
+                        started: attemptStarted,
+                        body,
+                        picked,
+                        attempt,
+                        status: 0,
+                        error: '转发异常（详见服务日志）',
+                        requestId,
+                        switchEvent: event
+                    }));
+                    if (reply.sent) {
+                        // 响应已经开始写（含 SSE hijack）：不能再写也不能换渠道重试；
+                        // 兜底把 raw 收尾，避免 hijack 后抛错让客户端一直等一条永不结束的流。
+                        try {
+                            reply.raw.end();
+                        } catch {
+                            // 已经结束 / socket 已销毁
+                        }
+                        return;
+                    }
+                    outcome = { handled: false, error: '转发异常（详见服务日志）', status: 0 };
+                }
                 // 这一轮真的发出去了：空转计数归零，重试配额重新算
                 spins = 0;
                 if (outcome.handled) {
@@ -866,7 +984,6 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             switchEvent,
             ...extra
         }));
-        const poolModel = String(body?.model ?? '');
         // 出站目标：接入层启用时由 hub 按复合键分派（Agent2API = 单号组，zcode2api = 每号一 key）；
         // 解析不到与「单号组缺失」同款处置：短冷却该号、记流水、换渠道重试。
         // 没有 hub（单测 / 未接接入层）时走原来的 Agent2API 单号组直连路径。
@@ -899,7 +1016,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
         }
         const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
-        const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? ROUTING_DURATION_DEFAULTS.slowFirstByteSec)) * 1000;
+        const slowFirstByteMs = seconds(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec) * 1000;
         const controller = new AbortController();
         let slowHit = false;
         let slowTimer = null;
@@ -1005,10 +1122,25 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
 
         if (!response.ok) {
+            const status = response.status;
+            // 错误体也要在首字超时约束内读完：bodyTimeout 已关（见 FORWARD_DISPATCHER），
+            // 网关回了错误头却不发完正文（半开连接）时，原来「先清定时器再读 text()」
+            // 会永远等下去，在飞位被占死。定时器与 close 监听留到读完再摘。
+            const text = await response.text().catch(() => '');
             clearSlowTimer();
             reply.raw.off('close', onClose);
-            const text = await response.text().catch(() => '');
-            const status = response.status;
+            if (clientGone) {
+                // 读错误体期间客户端断开：别再换渠道重试（上游这一单已经出过结果，够了）。
+                // status 记 0 与其它「客户端断开」路径同口径（页面按状态码判成功，不能记成上游 5xx）
+                record({ status: 0, error: '客户端断开' });
+                return { handled: true };
+            }
+            if (slowHit && text === '') {
+                // 错误体被首字超时中断（abort 后 text() 以空串收场）：上游这轮已经算「不健康」，
+                // 按 timeout 退避渠道 + 冷却号，别只按状态码给个短退避。
+                // 只在正文没读到时要这个分支：正文完整拿到说明只是读得慢，错误码本身仍有诊断价值。
+                return bodyFailure(`上游响应超时（超过 ${slowFirstByteMs / 1000} 秒）`);
+            }
             // 网关对「组 id 找不到」回 404 model_not_found，不回落全局路由：
             // 这不是客户端错，是单号组缺失（对账间隙被删 / 快照过期没拦住）——
             // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
@@ -1020,13 +1152,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 失败后独立加换号锁：同渠道不换号，本单和后续请求都换其他渠道
                 channelState.lockSwitch(
                     picked.provider,
-                    Number(routing.callFailSwitchLockSec ?? ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
+                    seconds(routing.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
                     '调用失败锁换号'
                 );
                 record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
-                // 只有 Agent2API 有单号组对账；registry 换接 hub 后不保证带这个方法
+                // 只有 Agent2API 有单号组对账；registry 换接 hub 后不保证带这个方法。
+                // 失败要留一条日志：原来静默吞掉，对账一直失败时无从察觉（每次缺组都在这里重拉）
                 if (typeof registry.syncRoutingGroups === 'function') {
-                    registry.syncRoutingGroups().catch(() => {});
+                    registry.syncRoutingGroups().catch(error => {
+                        logLine('proxy', `缺组后重拉单号组失败：${error?.message || String(error)}`);
+                    });
                 }
                 return {
                     handled: false,
@@ -1137,6 +1272,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
          */
         const streamClosed = () => clientGone || raw.destroyed || raw.writableEnded || Boolean(raw.socket?.destroyed);
         if (streamClosed()) {
+            // 客户端在排队 / 选路期间就断了（那时 close 监听还没挂上，事件已经错过）：
+            // 首块已经拿到、上游还在继续生成，不 abort 的话整条流会白跑完（白烧账号额度）。
+            controller.abort();
             reply.raw.off('close', onClose);
             record({ status: 0, error: '客户端断开' });
             return { handled: true };
@@ -1156,9 +1294,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let chunk = firstChunk;
         // 流空闲计时器（审查 P1-2）：bodyTimeout 关掉后首块没有任何上限，上游半开连接
         // （LB 静默丢连接 / 上游 OOM）会让 read() 永远 pending，在飞位被无限占用。
-        // 每收到一块重置；空闲超过 streamIdleTimeoutSec（默认 300 秒）abort 上游，
+        // 每收到一块重置；空闲超过 STREAM_IDLE_TIMEOUT_MS 就 abort 上游，
         // 客户端已收到流（hijack 已发生），补一条 SSE 错误事件让客户端知道流断了。
-        const streamIdleMs = Math.max(30, Number(routing.streamIdleTimeoutSec ?? 300)) * 1000;
+        const streamIdleMs = STREAM_IDLE_TIMEOUT_MS;
         let idleTimer = setTimeout(() => {
             streamError = new Error(`流空闲超过 ${Math.round(streamIdleMs / 1000)} 秒（上游半开连接）`);
             controller.abort();
@@ -1304,7 +1442,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     function attemptRecord({ started, body, picked, attempt, status, error = null, requestId = null, switchEvent = null, ...rest }) {
         return {
-            poolModel: String(body?.model ?? ''),
+            // 与 handler 同口径截断：客户端传来的超长 model 串不能原样进内存环形 / 落盘
+            poolModel: String(body?.model ?? '').slice(0, CLIENT_MODEL_MAX_LEN),
             requestId,
             /** 接入 id：从复合渠道键剥出来，页面按接入筛选 / 标徽标用；旧裸键为空串 */
             accessId: accessIdOf(picked.provider),

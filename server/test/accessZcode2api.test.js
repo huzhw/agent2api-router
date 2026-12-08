@@ -530,6 +530,40 @@ test('quota 缺失：snapshot 标 routable=true，但该号不进池（余额未
     assert.ok(member.maxTier > 0);
 });
 
+test('额度未知（remaining_units 缺字段 → null）：不折成 0 判死，按未知放行进池', () => {
+    // zcode2apiDb 读 last_balance 时，缺 remaining_units 会保留 null（未知）。
+    // 适配器原来 numberOrNull 把 null 折成 0：账号被判「额度用尽」从池里剔掉、余额显示 0。
+    const adapter = createZcode2apiAdapter({
+        config: baseConfig(),
+        dbReader: {
+            accounts: () => [
+                {
+                    id: 'acc_aaaaaaaa11112222',
+                    label: 'A',
+                    family: 'bigmodel',
+                    status: 'active',
+                    capabilities: ['glm-5.4'],
+                    quotas: [{ model: 'glm-5.4', remaining: null, used: null, total: null, expiresAt: null }],
+                    lastOkAt: null,
+                    cardExpiresAt: null,
+                    cooldownUntil: null,
+                    failStreak: 0,
+                    lastError: ''
+                }
+            ]
+        },
+        logLine: () => {},
+        readFileImpl: () => 'test-password'
+    });
+    const snapshot = adapter.snapshot();
+    const account = snapshot.accounts[0];
+    assert.equal(account.balance.remaining, null, '余额未知保持 null，不拿 0 冒充');
+    assert.equal(account.quotas[0].remaining, null);
+    assert.equal(account.routable, true, '未知额度不能判成「额度用尽」');
+    const member = snapshot.pools[0].members.find(item => item.model === 'glm-5.4');
+    assert.deepEqual(member.accounts, ['acc_aaaaaaaa11112222'], '未知额度按未知放行进池');
+});
+
 test('接入开关：enabled() 实时读配置，能力位符合契约', () => {
     const config = baseConfig({ enabled: false });
     const adapter = createZcode2apiAdapter({
@@ -552,6 +586,22 @@ test('接入开关：enabled() 实时读配置，能力位符合契约', () => {
     assert.equal(adapter.id, 'zcode2api');
     assert.equal(adapter.kind, 'zcode2api');
     assert.equal(adapter.label, 'zcode2api');
+});
+
+test('单号组规划：key 的 enabled 是 SQLite 整数（1/0）也要认停用', () => {
+    // zcode2api 管理端把 enabled 存成 0/1（实测 2026-12-08），不是 JSON 布尔。
+    // 原来只判 `=== false`，被禁用的 key 会被当可用复用，单号隔离静默失效。
+    const accountId = 'acc_1111111122223333';
+    const name = groupNameOf(accountId);
+    const planWith = enabled => planIsolation({
+        accounts: [{ id: accountId, family: 'bigmodel', group_id: 'g_existing' }],
+        groups: [{ id: 'g_existing', name, family_filter: 'bigmodel', enabled: 1 }],
+        keys: [{ id: 'key_existing', name, group_order: ['g_existing'], enabled }]
+    });
+    assert.equal(planWith(0).accounts[0].blocked, true, 'enabled=0 必须判停用');
+    assert.equal(planWith('0').accounts[0].blocked, true, 'enabled="0" 也判停用');
+    assert.equal(planWith(1).accounts[0].blocked, false, 'enabled=1 是启用');
+    assert.equal(planWith(true).accounts[0].blocked, false, '布尔 true 照旧启用');
 });
 
 test('单号组规划：账号 id 后缀、建组 / 建 key / 移号清单', () => {
@@ -661,6 +711,114 @@ test('单号组执行：blocked 的条目不建组 / 不移号 / 不取 secret',
     assert.equal(server.state.calls.getSecret, 0);
     assert.equal(groups.secretOf(accountId), '');
     assert.ok(result.executed.failures.some(item => item.action === 'keyMismatch'));
+});
+
+test('单号组执行：key 被禁用时失败清单写「已禁用」，不一律写成 group_order', async () => {
+    // 原来执行阶段把所有 blocked 的原因都写成「group_order 与目标分组不一致」，
+    // 实际可能是 key 被禁用 / 组里还有别的号 —— 排查的人会被带偏。
+    const accountId = 'acc_1111111122223333';
+    const name = groupNameOf(accountId);
+    const server = createFakeServer({
+        accounts: [{ id: accountId, label: 'A', family: 'bigmodel', status: 'active', group_id: 'g_existing' }],
+        groups: [{ id: 'g_existing', name, family_filter: 'bigmodel' }],
+        keys: [{ id: 'key_existing', name, group_order: JSON.stringify(['g_existing']), enabled: 0 }]
+    });
+    const groups = createGroupsForServer(server);
+    const result = await groups.ensureIsolation();
+    const failure = result.executed.failures.find(item => item.action === 'keyMismatch');
+    assert.ok(failure);
+    assert.match(failure.message, /已禁用/);
+    assert.equal(failure.message.includes('group_order'), false);
+    assert.equal(server.state.calls.getSecret, 0, '被拦下不能去取 secret');
+    assert.equal(groups.secretOf(accountId), '');
+});
+
+test('单号组执行：key 中途被禁用时丢掉上一轮缓存的明文（不能继续拿它打）', async () => {
+    // key 在控制台被禁用 / 组里混进别的号之后，旧明文留在内存里 isTargetReady 仍为 true，
+    // 调度器会一直选这个号，直到每单都被上游 401。本轮判定 blocked 就必须把明文清掉。
+    const accountId = 'acc_1111111122223333';
+    const name = groupNameOf(accountId);
+    let keyEnabled = 1;
+    const groups = createZcode2apiGroups({
+        admin: adminStub({
+            listGroups: async () => [{ id: 'g_1', name, family_filter: 'bigmodel' }],
+            listKeys: async () => [{ id: 'key_1', name, group_order: JSON.stringify(['g_1']), enabled: keyEnabled }]
+        })
+    });
+    const accounts = [{ id: accountId, family: 'bigmodel', group_id: 'g_1' }];
+    await groups.ensureIsolation({ accounts });
+    assert.equal(groups.secretOf(accountId), 'sec_backfilled');
+    // 控制台把 key 禁用
+    keyEnabled = 0;
+    const second = await groups.ensureIsolation({ accounts });
+    assert.ok(second.executed.failures.some(item => item.action === 'keyMismatch'));
+    assert.equal(groups.secretOf(accountId), '', '被禁用后不能继续用旧明文');
+    assert.equal(groups.isUnrecoverable(accountId), false);
+});
+
+/**
+ * 造一个最小管理端桩：只返回 plan 需要的清单，写操作按需覆盖。
+ *
+ * @param {object} [overrides] 覆盖任意方法
+ * @returns {object} admin
+ */
+function adminStub(overrides = {}) {
+    return {
+        listAccounts: async () => [],
+        listGroups: async () => [],
+        listKeys: async () => [],
+        createGroup: async () => ({ id: 'g_new' }),
+        createKey: async () => ({ id: 'key_new', secret: 'sec_new' }),
+        updateAccountGroup: async () => ({ ok: true }),
+        getKeySecret: async () => ({ secret: 'sec_backfilled' }),
+        ...overrides
+    };
+}
+
+test('单号组执行：移号失败不缓存 key 明文（没进组不算就绪）', async () => {
+    // key 的 group_order 只含单号组；账号没进组就用它发请求，网关侧候选池是空的。
+    // 原顺序先缓存 secret 再移号，移号失败（409 group_conflict）后 isTargetReady 仍为 true，
+    // 调度器会一直选这个号、请求一直失败。
+    const accountId = 'acc_aaaaaaaa11112222';
+    const groups = createZcode2apiGroups({
+        admin: adminStub({
+            updateAccountGroup: async () => {
+                throw new Error('group_conflict');
+            }
+        })
+    });
+    const result = await groups.ensureIsolation({
+        accounts: [{ id: accountId, family: 'bigmodel', group_id: null }]
+    });
+    assert.equal(result.executed.keys.length, 1);
+    assert.ok(result.executed.failures.some(item => item.action === 'moveAccount'));
+    assert.equal(groups.secretOf(accountId), '', '移号失败不能把 key 当成就绪');
+});
+
+test('单号组执行：移号成功后才缓存 key 明文；移号失败要把旧 secret 丢掉', async () => {
+    const accountId = 'acc_aaaaaaaa11112222';
+    const name = groupNameOf(accountId);
+    let failMove = false;
+    const groups = createZcode2apiGroups({
+        admin: adminStub({
+            listGroups: async () => [{ id: 'g_1', name, family_filter: 'bigmodel' }],
+            listKeys: async () => [{ id: 'key_1', name, group_order: JSON.stringify(['g_1']), enabled: 1 }],
+            updateAccountGroup: async () => {
+                if (failMove) {
+                    throw new Error('group_conflict');
+                }
+            }
+        })
+    });
+    const accounts = [{ id: accountId, family: 'bigmodel', group_id: 'g_1' }];
+    // 账号已在目标组：老 key 走 /secret 回填
+    await groups.ensureIsolation({ accounts });
+    assert.equal(groups.secretOf(accountId), 'sec_backfilled');
+    // 账号被外部挪出单号组 → 本轮要移回去；移号失败时旧的 secret 必须失效
+    failMove = true;
+    const second = await groups.ensureIsolation({ accounts: [{ id: accountId, family: 'bigmodel', group_id: 'g_other' }] });
+    assert.ok(second.executed.failures.some(item => item.action === 'moveAccount'));
+    assert.equal(groups.secretOf(accountId), '', '移号失败要丢掉上一轮的 secret');
 });
 
 test('单号组规划：accountFamilies 白名单只处理命中 family 的账号', () => {
@@ -804,6 +962,32 @@ test('resolveTarget：sync 前 key 未就绪，sync 后返回网关地址与专�
     assert.equal(after.outboundModel, 'glm-5.4');
 });
 
+test('sync 单飞：并发触发只跑一轮（不并发建同名组 / 抢改分组）', async () => {
+    // 开机同步、定时同步、保存接入后的补同步三处都会调 sync。并发跑两份时，
+    // 第二份会拿同一份旧清单去建同名组 / key（409 duplicate_name），还会用同一个
+    // expected_group_id 抢改账号分组（409 group_conflict），日志里冒出一批假失败。
+    const accountId = 'acc_aaaaaaaa11112222';
+    const server = createFakeServer({
+        accounts: [
+            { id: accountId, label: 'A', family: 'bigmodel', status: 'active', group_id: null, capabilities: '["glm-5.4"]', last_balance: null }
+        ]
+    });
+    const adapter = createZcode2apiAdapter({
+        config: baseConfig({ manageAccounts: true }),
+        dbReader: { accounts: () => sampleAccounts() },
+        fetchImpl: server.fetchImpl,
+        logLine: () => {},
+        readFileImpl: () => 'test-password'
+    });
+    await Promise.all([adapter.sync('boot'), adapter.sync('interval'), adapter.sync('access')]);
+    assert.equal(server.state.calls.listAccounts, 1, '并发三次只查一轮账号清单');
+    assert.equal(server.state.calls.createGroup, 1, '只建一个组');
+    assert.equal(server.state.calls.createKey, 1, '只建一把 key');
+    // 单飞不代表下次不跑：跑完再调一次，能重新进同步（这时已经幂等，零写操作）
+    await adapter.sync('again');
+    assert.equal(server.state.calls.listAccounts, 2, '上一轮跑完后可以再跑一轮');
+});
+
 test('模型与账号查询：isModelEnabled / isAccountRoutable / isAccountModelBlocked / entryPricing / classifyError', () => {
     const adapter = createZcode2apiAdapter({
         config: baseConfig(),
@@ -856,6 +1040,56 @@ test('快照容错：库读失败返回空账号并标 health，同一错误只�
     assert.equal(logs.filter(line => line.includes('账号快照读取失败')).length, 1);
 });
 
+test('快照容错：先成功后读库失败，沿用上一份账号 / 模型 / 池组（不清空选路）', () => {
+    // hub 的合并口径是「适配器 snapshot 抛错才保留上一份」。适配器自己吞掉读库错误、
+    // 回空账号时，hub 会当成本轮成功覆盖上一份 → 一次 SQLite 短暂读失败就让整家接入
+    // 从选路里消失一轮。这里验证适配器自己兜住：只把 health 标失败，拓扑原样带回。
+    let fail = false;
+    const rows = [{
+        id: 'acc_aaaaaaaa11112222',
+        label: 'A',
+        family: 'bigmodel',
+        status: 'active',
+        capabilities: ['glm-5.4'],
+        quotas: [{ model: 'glm-5.4', remaining: 100, used: 0, total: 100, expiresAt: null }],
+        lastOkAt: null,
+        cardExpiresAt: null,
+        cooldownUntil: null,
+        failStreak: 0,
+        lastError: ''
+    }];
+    let calls = 0;
+    const adapter = createZcode2apiAdapter({
+        config: baseConfig(),
+        dbReader: {
+            accounts() {
+                calls += 1;
+                if (fail) {
+                    throw new Error('database is locked');
+                }
+                return rows;
+            }
+        },
+        logLine: () => {},
+        readFileImpl: () => 'test-password'
+    });
+    const good = adapter.snapshot();
+    assert.equal(good.accounts.length, 1);
+    assert.equal(good.health.ok, true);
+    fail = true;
+    const degraded = adapter.snapshot(true);
+    assert.equal(calls, 2);
+    assert.equal(degraded.health.ok, false);
+    assert.equal(degraded.health.detail, 'database is locked');
+    assert.equal(degraded.accounts.length, 1, '账号要沿用上一份，不能清空');
+    assert.equal(degraded.pools[0].members[0].accounts.length, 1, '池成员也要沿用');
+    // 恢复后照旧读库
+    fail = false;
+    const recovered = adapter.snapshot(true);
+    assert.equal(recovered.health.ok, true);
+    assert.equal(recovered.accounts.length, 1);
+});
+
 test('管理接口错误脱敏：错误信息不带密码或 secret 正文', async () => {
     const fetchImpl = async () => jsonResponse(500, {
         error: 'boom',
@@ -876,4 +1110,28 @@ test('管理接口错误脱敏：错误信息不带密码或 secret 正文', asy
             return true;
         }
     );
+});
+
+test('管理密码文件读失败：错误文案不带本机路径（路径只进日志）', async () => {
+    // 这条 Error 会被上层带进 HTTP 响应 / 页面；密码文件路径暴露本机目录布局。
+    // 与 publicAccessOf 只回「配没配」同口径：对外只说读失败，路径写日志。
+    const logs = [];
+    const admin = createZcode2apiAdmin({
+        settings: { adminUrl: 'http://127.0.0.1:18799', adminPasswordFile: 'D:\\secret\\admin-password.txt' },
+        fetchImpl: async () => jsonResponse(200, { token: 't' }),
+        readFileImpl: () => {
+            throw new Error('ENOENT: open D:\\secret\\admin-password.txt');
+        },
+        logLine: (scope, message) => logs.push(`${scope}:${message}`)
+    });
+    await assert.rejects(
+        () => admin.login(),
+        (error) => {
+            assert.equal(error.message.includes('admin-password'), false, '错误文案不能带路径');
+            assert.equal(error.message.includes('D:\\secret'), false);
+            assert.match(error.message, /管理密码文件读取失败/);
+            return true;
+        }
+    );
+    assert.ok(logs.some(line => line.includes('admin-password')), '路径要进日志，排查用');
 });

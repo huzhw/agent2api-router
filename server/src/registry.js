@@ -225,7 +225,7 @@ export function planTaskTrigger(keyOrLabel, { getRunner, isRunning, accessId = R
     return { reason: 'started', label, entry };
 }
 
-export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null } = {}) {
+export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
 
@@ -445,6 +445,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
 
     /**
      * 账号当前冷却截止时刻：取各冷却源的最大值（与网关 routing.rs 的判定口径一致）。
+     *
+     * 到期时刻统一按毫秒收口（shared/timeUnits.js）：网关个别渠道给 10 位秒（Trae 实见），
+     * 不收口会被当成 1970 年 → 冷却判定失效，冷却中的号照常被派单。
      */
     function cooldownUntil(raw) {
         const candidates = [
@@ -460,7 +463,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         const now = Date.now();
         let max = 0;
         for (const value of candidates) {
-            const resetAt = numeric(value);
+            const resetAt = toEpochMs(value);
             if (resetAt > now && resetAt > max) {
                 max = resetAt;
             }
@@ -2889,7 +2892,20 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (!modelCatalogComplete) {
             return '模型目录不完整（自定义渠道读取失败），本轮只读不删，跳过清理';
         }
-        const aliasPrune = pruneStaleAliases({ aliases: config.routing?.modelAliases ?? {}, providers });
+        // 跨接入目录（可选依赖）：拿到别的接入的「渠道 × 模型」后，清理才能区分
+        // 「渠道真删了」与「这个渠道属于别的接入」；拿不到就按保守口径只清本目录里
+        // 模型真消失的条目（poolMaintenance.pruneStaleAliases 的注释有完整口径）。
+        let extraProviders = null;
+        if (typeof extraCatalogProviders === 'function') {
+            try {
+                const list = extraCatalogProviders();
+                extraProviders = Array.isArray(list) ? list : null;
+            } catch {
+                // 别的接入目录读不到：退回保守口径，不因此中断清理
+                extraProviders = null;
+            }
+        }
+        const aliasPrune = pruneStaleAliases({ aliases: config.routing?.modelAliases ?? {}, providers, extraProviders });
         if (aliasPrune.removed.length > 0 && routingStore) {
             const before = { ...(config.routing?.modelAliases ?? {}) };
             config.routing.modelAliases = aliasPrune.aliases;
@@ -3180,7 +3196,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             ['池自动维护', 'poolAutoIntervalSec', autoMaintainPools, true,
                 '自动加新模型、清失效归类',
                 'Agent2API 模型目录 + 路由组',
-                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全且支持思考、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万；排除名单 sync.poolAutoExclude）；同时清掉 modelAliases 里指向已消失模型的条目（精确条按渠道，通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」',
+                '每轮按模型目录挑「启用、非图片、渠道有持久可用账号、不在任何池、规格齐全且支持思考、价格不超上限」的模型自动加进第一个池（每轮上限 sync.poolAutoMaxPerRun，默认 5；sync.poolAutoAdd=false 关闭自动加；价格上限 sync.modelMaxPricePerM，默认 10 元/百万；排除名单 sync.poolAutoExclude）；同时清掉 modelAliases 里指向已消失模型的条目（精确条只在渠道仍在目录、模型已消失时删；渠道不在目录里一律保留——归类映射按裸渠道 id 跨接入共享，别家接入的渠道不在本目录里；通配条所有渠道都没有才删）。加模型会连带补建单号组，动作都写「变更记录」',
                 '自动维护'],
             ['模型映射等级', 'modelReasoningIntervalSec', syncModelReasoning, true,
                 '启用中的映射设成各自最高推理等级',

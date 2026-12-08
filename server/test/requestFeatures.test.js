@@ -46,3 +46,16 @@ test('图片检测：content 里嵌套一层数组也能认出来', () => {
     assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] }), true);
     assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [[{ type: 'text', text: 'hi' }]] }] }), false);
 });
+
+test('图片检测：极深嵌套不爆栈（外部输入，原来是递归）', () => {
+    // 原实现是递归扫 content；JSON.parse 能解析几十万层嵌套数组，
+    // 递归会抛 RangeError，整个请求 500。改成迭代 + 深度上限后按「不是图片块」收尾。
+    const depth = 200000;
+    let content = [{ type: 'text', text: 'hi' }];
+    for (let index = 0; index < depth; index += 1) {
+        content = [content];
+    }
+    assert.equal(requestNeedsImages({ messages: [{ role: 'user', content }] }), false);
+    // 浅层嵌套里的图片块仍然认得出（深度上限不误伤正常写法）
+    assert.equal(requestNeedsImages({ messages: [{ role: 'user', content: [[{ type: 'image_url', image_url: { url: 'x' } }]] }] }), true);
+});

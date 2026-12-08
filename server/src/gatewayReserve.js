@@ -148,10 +148,19 @@ function shuffle(list, random) {
 }
 
 /**
+ * 每天取值最多枚举多少个整数：区间上限是 MAX_THRESHOLD（100 万），
+ * 真按 0–1000000 展开就是一百万个元素的数组，`status()` 每次轮询（页面几秒一次）
+ * 都要重算一遍 —— 白吃 CPU 与内存。超过这个数改成「按种子逐号取样」：
+ * 同一天同一批号结果依然固定，区间那么大本来也用不着洗牌去重。
+ */
+const MAX_ENUMERATED_VALUES = 4096;
+
+/**
  * 算出某渠道今天每个号的阈值（按账号 id 排序，同一天同一批号结果固定）。
  *
  * 区间里至少有 1 个整数时按整数取；区间窄到没有整数（如 0.2~0.8）时取中点。
- * 先把整数区间洗牌再按顺序分配，同渠道内尽量不重复。
+ * 先把整数区间洗牌再按顺序分配，同渠道内尽量不重复；区间大到枚举不值当
+ * （见 MAX_ENUMERATED_VALUES）时逐号取样，不再展开整个区间。
  *
  * @param {string} dateText 北京时间日期 YYYY-MM-DD
  * @param {string} provider 渠道 id
@@ -177,6 +186,14 @@ export function dailyThresholds(dateText, provider, accounts, rule) {
         return result;
     }
     const random = mulberry32(hashSeed(`${dateText}|${provider}`));
+    const span = high - low + 1;
+    if (span > MAX_ENUMERATED_VALUES) {
+        // 区间大到不必枚举：逐号按种子取一个整数（纯函数，同一天重跑结果一致）
+        for (const account of ordered) {
+            result.set(String(account.id), low + Math.floor(random() * span));
+        }
+        return result;
+    }
     const values = [];
     for (let value = low; value <= high; value += 1) {
         values.push(value);
@@ -438,7 +455,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         try {
             const text = fs.readFileSync(stateFile, 'utf8');
             const parsed = JSON.parse(text);
-            if (!parsed || typeof parsed !== 'object') {
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                 return emptyState();
             }
             return {
@@ -514,6 +531,27 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             plan.set(famKey, spreadValues(stable, rule));
         }
         return plan;
+    }
+
+    /**
+     * 配置里的区间按**渠道族**归并：族键 → 区间。
+     *
+     * 为什么不能直接 conf.providers[族键]：配置里可能留着历史成员键（如 raccoon-plugin），
+     * 而同族的号归在主渠道键（raccoon）下 —— 直接按族键查会取不到，页面显示「未配置」
+     * 而轮换实际在跑。归并口径与 planForToday 一致：同族多条时第一条赢（按插入序）。
+     *
+     * @param {object} conf 归一化后的保留积分配置
+     * @returns {Map<string, {min:number,max:number}>} 族键 → 区间
+     */
+    function rulesByFamily(conf) {
+        const byFamily = new Map();
+        for (const [provider, rule] of Object.entries(conf?.providers ?? {})) {
+            const famKey = fam(provider);
+            if (!byFamily.has(famKey)) {
+                byFamily.set(famKey, rule);
+            }
+        }
+        return byFamily;
     }
 
     /**
@@ -922,7 +960,10 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         }
         const indexOf = provider => (orderIndex.has(provider) ? orderIndex.get(provider) : Number.MAX_SAFE_INTEGER);
         const providers = [];
-        const names = new Set([...Object.keys(conf.providers).map(fam), ...byProvider.keys()]);
+        // 配置区间按族归并（历史成员键 raccoon-plugin 与主渠道 raccoon 归到同一个族键），
+        // 下面按族键取；只直接查 conf.providers[族键] 会在「配置写的是成员键」时取不到
+        const familyRules = rulesByFamily(conf);
+        const names = new Set([...familyRules.keys(), ...byProvider.keys()]);
         const orderedNames = [...names].sort((left, right) => {
             const leftIndex = indexOf(fam(left));
             const rightIndex = indexOf(fam(right));
@@ -933,10 +974,11 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         });
         for (const provider of orderedNames) {
             const providerAccounts = byProvider.get(provider) ?? [];
-            // 规则键与计划键都已归族：按族键取。配置里可能留有历史成员键（如 raccoon-plugin），
-            // 取规则时把配置键也归族 —— 否则卡片显示「未配置」而轮换实际在跑
-            const rule = conf.providers[provider] ?? conf.providers[fam(provider)] ?? null;
-            const values = plan.get(provider) ?? null;
+            // 规则键与计划键都已归族：按族键取（familyRules 已把历史成员键归并到族键，
+            // planForToday 也是按族键写），否则配置写成员键时卡片显示「未配置」而轮换在跑
+            const famKey = fam(provider);
+            const rule = familyRules.get(famKey) ?? null;
+            const values = plan.get(famKey) ?? null;
             const units = new Set();
             const balances = [];
             let willSkip = 0;

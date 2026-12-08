@@ -62,6 +62,29 @@ test('buildChannelOrderRows：空输入返回空数组', () => {
     assert.deepEqual(buildChannelOrderRows(null), []);
 });
 
+/**
+ * 官方顺序缺省（registry 传 officialRank: null）必须垫底。
+ * 原来直接 Number(null) === 0 且 isFinite(0) 为真，缺省变成「官方第 0 名」，
+ * 在调用数 / token 都相同的平局里插到最前面。
+ */
+test('buildChannelOrderRows：官方顺序缺省（null）按垫底算，不插队', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'ranked', requests: 0, tokens: 0, officialRank: 5 },
+        { provider: 'missing', requests: 0, tokens: 0, officialRank: null },
+        { provider: 'last', requests: 0, tokens: 0, officialRank: 9 }
+    ]);
+    assert.deepEqual(rows.map(row => row.provider), ['ranked', 'last', 'missing']);
+});
+
+test('buildChannelOrderRows：族内成员一个缺省官方顺序，不把整族的顺序拉成缺省', () => {
+    const rows = buildChannelOrderRows([
+        { provider: 'fam', requests: 0, tokens: 0, officialRank: 5 },
+        { provider: 'fam', requests: 0, tokens: 0, officialRank: null }
+    ]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].provider, 'fam');
+});
+
 test('渠道排序按族聚合：插件条目调用数合计进族行，独立渠道不变', () => {
     const families = channelFamiliesOf(['raccoon', 'raccoon-plugin', 'autoclaw']);
     const fam = (id) => familyKeyOf(id, families);

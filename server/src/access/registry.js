@@ -23,11 +23,29 @@ const ACCESS_FACTORIES = Object.freeze({
 /**
  * 这个类型有没有登记适配器。
  *
+ * 只看登记表自己的键：ACCESS_FACTORIES 是普通对象，`ACCESS_FACTORIES['constructor']`
+ * / `['toString']` 会从 Object.prototype 上摸到函数，被误判成「已登记」——
+ * 配置里 kind 写错成这些名字时，注册阶段会抛出一个跟真实原因无关的错。
+ *
  * @param {string} kind 接入类型
  * @returns {boolean} true = 已登记
  */
 export function hasAccessFactory(kind) {
-    return typeof ACCESS_FACTORIES[String(kind ?? '')] === 'function';
+    return typeof factoryOf(kind) === 'function';
+}
+
+/**
+ * 取类型对应的工厂；只认登记表自有键（不沿原型链）。
+ *
+ * @param {string} kind 接入类型
+ * @returns {Function|undefined} 工厂函数
+ */
+function factoryOf(kind) {
+    const key = String(kind ?? '');
+    if (!Object.prototype.hasOwnProperty.call(ACCESS_FACTORIES, key)) {
+        return undefined;
+    }
+    return ACCESS_FACTORIES[key];
 }
 
 /**
@@ -48,7 +66,7 @@ export function knownAccessKinds() {
  * @throws {Error} 类型未登记时抛出
  */
 export function createAccessAdapter(kind, deps) {
-    const factory = ACCESS_FACTORIES[String(kind ?? '')];
+    const factory = factoryOf(kind);
     if (typeof factory !== 'function') {
         throw new Error(`接入类型未登记适配器：${String(kind ?? '')}`);
     }

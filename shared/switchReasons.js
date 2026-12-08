@@ -16,6 +16,9 @@ export const BLOCK_REASONS = {
     expired: '已过期',
     gatewayCooling: '网关侧冷却中',
     localCooldown: '本侧冷却中（429 / 鉴权失败 / 超时）',
+    // 网关限制器 503 后本单记住的「渠道|账号」：只对这一单跳过，不锁号、不退避渠道，
+    // 换号流水 / 决策快照会带这个码，页面要能翻成人话（原来落到原始英文码）
+    excludedThisRequest: '本单已在此号上被网关限制器拦下（本单换号，不锁号）',
     notRoutable: '账号受限（网关标记不可取用）',
     noGroup: '单号组未就绪',
     featureBlocked: '账号不支持工具调用（上游限制）',

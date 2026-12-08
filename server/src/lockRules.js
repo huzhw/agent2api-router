@@ -137,6 +137,12 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const slowFirstByteSec = num(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec);
     const switchLockSec = num(routing.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec);
     const callFailSwitchLockSec = num(routing.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec);
+    // 外部并发闸的归属接入：跟闸目标（shared/externalInflight.js 的 target.access）走，别写死
+    // Agent2API —— 过渡期的自定义提供商渠道已从网关删除，现在唯一的闸目标是 workbuddy 接入
+    // 的池入口渠道 wbhub；写死会让规则页把这条挂到永远不会命中它的接入下。
+    // 目标跨多个接入时按通配出（每家接入的规则页都能看到这条通用说明）。
+    const inflightAccesses = [...new Set(EXTERNAL_INFLIGHT_TARGETS.map(target => String(target.access ?? ACCESS_AGENT2API)))];
+    const inflightAccess = inflightAccesses.length === 1 ? inflightAccesses[0] : ACCESS_WILDCARD;
 
     return [
         {
@@ -146,8 +152,11 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             trigger: '上游 429 限流；402 余额或积分耗尽',
             scope: '账号',
             action: '冷却该号并换号重试，到期自动解冻',
+            // 两个分支口径不同，文案必须分开写：429 的短上游时间多是网关自己兜底的 60 秒，
+            // 不足配置值时改按配置值冷却；402 的上游 reset_at 是真实恢复时刻，按它冷却（只保下限）。
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
-                + '上游给的时间不短于兜底值才采用（不抖动）；更短视为网关兜底（常见 60 秒），按兜底值冷却',
+                + '429 上游给的时间不短于兜底值才采用（不抖动），更短视为网关兜底（常见 60 秒）按兜底值冷却；'
+                + '402 上游给了恢复时间就直接采用（不抖动，只保下限）',
             params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
             source: 'failurePolicy.js · rateLimit / quota'
         },
@@ -421,7 +430,8 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
         },
         {
             key: 'externalInflight',
-            access: ACCESS_AGENT2API,
+            // 归属接入跟闸目标走（见 inflightAccess 的说明），不写死 Agent2API
+            access: inflightAccess,
             label: '入口并发已满（外部并发闸）',
             trigger: `上游是别的号池入口的渠道（${EXTERNAL_INFLIGHT_TARGETS.map(target => target.label).join(' / ')}）返回 503`
                 + `，业务码或文案含「${PANEL_INFLIGHT_CODE}」（入口的并发总闸已满）`,
@@ -512,25 +522,31 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
         },
         {
             key: 'noCredentials',
-            access: ACCESS_AGENT2API,
+            // 通配：这是内核门卫（channelState.accountBlockReason），不分接入地判
+            // `hasCredentials === false`；契约层（access/contract.js 的 normalizeAccount）
+            // 也对所有接入统一归一这个字段。原来标成 Agent2API 专属，别的接入的规则页
+            // 看不到这道门（当前只有 Agent2API 会报 false，但门本身不是它专属的）。
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.noCredentials,
-            trigger: '网关返回 hasCredentials = false',
+            trigger: '账号读数 hasCredentials = false（接入自报缺凭证）',
             scope: '账号',
-            action: '不参与选路；到网关补凭证',
+            action: '不参与选路；到对应接入补凭证',
             current: '人工处理',
             params: [],
             source: 'channelState.js · accountBlockReason'
         },
         {
             key: 'needsRelogin',
-            access: ACCESS_AGENT2API,
+            // 通配：同上；zcode2api 的 mapAccount 会把 status='relogin' / 'web_only' 置成
+            // needsRelogin=true，这道门对它真实生效。
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.needsRelogin,
-            trigger: '网关返回 needsRelogin = true（令牌失效 / 登录态过期）',
+            trigger: '账号读数 needsRelogin = true（令牌失效 / 登录态过期）',
             scope: '账号',
-            action: '不参与选路；到网关重新登录',
+            action: '不参与选路；到对应接入重新登录',
             current: '人工处理',
             params: [],
-            source: 'registry.js · categorize'
+            source: 'channelState.js · accountBlockReason'
         },
         {
             key: 'expired',
@@ -545,12 +561,13 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
         },
         {
             key: 'gatewayCooling',
-            access: ACCESS_AGENT2API,
+            // 通配：coolingUntil 也是契约层对所有接入统一归一的字段，门卫不分接入地拦
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.gatewayCooling,
-            trigger: '网关给出的 coolingUntil 还没到（网关自己判的冷却）',
+            trigger: '账号读数 coolingUntil 还没到（上游网关 / 接入自己判的冷却）',
             scope: '账号',
             action: '不参与选路，到期自动解冻',
-            current: '时长由网关决定（页面「网关受限」行显示解锁时刻）',
+            current: '时长由上游决定（页面「网关受限」行显示解锁时刻）',
             params: [],
             source: 'channelState.js · accountBlockReason'
         },
@@ -636,10 +653,13 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'modelExcluded',
             access: ACCESS_WILDCARD,
             label: REJECT_REASONS.modelExcluded,
-            trigger: '条目被 route_empty 临时排除（见惩罚型锁 · 条目排除）',
+            // 条目排除不止 route_empty 一个来源：区域限制、Trae 传输失败、qwenwork 拒绝访问、
+            // CodeArts 内容拒答、zcode2api 模型不可用都走同一个 isModelExcluded 表。
+            // 原文只写 route_empty，规则页会把「为什么这个条目不见了」指错源头。
+            trigger: '条目被临时排除（route_empty / 区域限制 / 渠道专属规则，见惩罚型锁 · 条目排除）',
             scope: '渠道 × 模型',
             action: '排除期内不选它，到期自动恢复',
-            current: '默认 60 秒，可配 routeEmptyRetrySec',
+            current: 'route_empty 默认 60 秒（可配 routeEmptyRetrySec）；其它来源按各自规则里的固定值',
             params: ['routeEmptyRetrySec'],
             source: 'channelState.js · isModelExcluded'
         },

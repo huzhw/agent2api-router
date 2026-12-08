@@ -13,6 +13,9 @@ import path from 'node:path';
  * 写盘失败不影响主流程（吞异常）：转发比记账重要。
  */
 export function createJsonlStore({ prefix, keep = 200, keepDays = 7, dir }) {
+    // 环形上限来自配置（requestLogKeep / switchLogKeep）：非数字 / 0 / 负数会让
+    // `recent.length > keep` 永远不成立（内存无上限）或把环形一次清空；这里统一收成合法正整数
+    const recentLimit = Number.isFinite(Number(keep)) && Number(keep) > 0 ? Math.floor(Number(keep)) : 200;
     const recent = [];
     /** 上次清理的日期（YYYYMMDD）：同一天只在第一次记录时扫目录 */
     let lastPruneDay = '';
@@ -58,8 +61,8 @@ export function createJsonlStore({ prefix, keep = 200, keepDays = 7, dir }) {
         const now = new Date();
         const line = { ts: Date.now(), ...entry };
         recent.unshift(line);
-        if (recent.length > keep) {
-            recent.length = keep;
+        if (recent.length > recentLimit) {
+            recent.length = recentLimit;
         }
         try {
             fs.appendFileSync(fileFor(now), `${JSON.stringify(line)}\n`);
@@ -77,10 +80,16 @@ export function createJsonlStore({ prefix, keep = 200, keepDays = 7, dir }) {
 
     /**
      * 取最近若干条（新 → 旧），条数受内存环形上限约束。
+     *
+     * limit 多来自查询串（`?limit=abc`）：非法 / 非正数统一按缺省 50 条，
+     * 不能直接进 Math.min —— NaN 会让 slice(0, NaN) 返回空数组，页面看起来像「一条流水都没有」。
      */
     function recentEntries(limit = 50) {
-        return recent.slice(0, Math.max(1, Math.min(limit, keep)));
+        const wanted = Number(limit);
+        // 有限数沿用旧口径（最少 1 条、最多环形上限）；非数字（NaN / Infinity）才回落缺省 50
+        const size = Number.isFinite(wanted) ? Math.max(1, Math.floor(wanted)) : 50;
+        return recent.slice(0, Math.min(size, recentLimit));
     }
 
-    return { record, recentEntries, fileFor };
+    return { record, recentEntries };
 }

@@ -84,9 +84,14 @@ function parseLockValue(raw) {
 /**
  * 键名片段编码：provider / 账号 / 模型可能带冒号、反斜杠、中文，统一 encodeURIComponent
  * 防止片段自带分隔符导致串键。
+ *
+ * toWellFormed 兜底：上游目录里的模型 id / 账号名可能带孤立代理字符（JSON 里的 "\ud800"），
+ * 直接 encodeURIComponent 会抛 URIError。写穿是 fire-and-forget 的钩子，异常会从
+ * channelState 的失败处理（那里没有 try）穿透出去 —— 一次受控的上游失败就变成未捕获异常。
+ * toWellFormed 把孤立代理换成 U+FFFD 再编码，正常字符串完全不受影响。
  */
 function encodePart(part) {
-    return encodeURIComponent(String(part));
+    return encodeURIComponent(String(part).toWellFormed());
 }
 
 /**
@@ -125,7 +130,18 @@ export function parseKey(key) {
 export function createStatePersistence({ redis, logLine }) {
     const cfg = redis ?? {};
     const enabled = cfg.enabled !== false;
-    const keyPrefix = String(cfg.keyPrefix ?? 'a2a:router:');
+    /**
+     * 键前缀：空值回落默认 a2a:router:。
+     * 原来直接 String(cfg.keyPrefix ?? 'a2a:router:') —— 配成空串 / 空白时前缀就是空，
+     * 后果有两个：① SCAN MATCH '*' 会把共享实例上别的系统的键全扫一遍（红线是只碰 a2a:router:），
+     * ② 写穿键落到裸键名上，与本机其它程序撞名。空值一律当「没配」。
+     */
+    const configuredPrefix = String(cfg.keyPrefix ?? '').trim();
+    const keyPrefix = configuredPrefix || 'a2a:router:';
+    const prefixWasBlank = cfg.keyPrefix !== undefined && cfg.keyPrefix !== null && !configuredPrefix;
+    if (enabled && prefixWasBlank) {
+        logLine('state', `Redis keyPrefix 配成空值，已回落默认 ${keyPrefix}（空前缀会扫到共享实例上别的系统的键）`);
+    }
     let client = null;
     /** 已知断开 = true（连接就绪后翻转 false）；初值乐观：就绪前的写尝试失败也会被吞掉，不丢主流程 */
     let degraded = false;

@@ -83,3 +83,17 @@ test('token 比较：错 token / 空 token / 非 Bearer 一律拒绝', () => {
     assert.equal(check('POST', '/api/router/config', { authorization: '' }), false);
     assert.equal(check('POST', '/api/router/config', { authorization: 'secret-token' }), false);
 });
+
+/**
+ * 多字节 header 回归（2026-12-08）：
+ * 原来先比字符串长度（字符数）再 timingSafeEqual；「字符数与 token 相同、字节数不同」
+ * 的 Authorization（如 'Bearer sécret-token'）会让 timingSafeEqual 抛 RangeError，
+ * onRequest 钩子里退化成 500 而不是 401 —— 未授权请求也能打出一条 500 日志。
+ * 现在按字节长度比较，必须稳定返回 false 且不抛。
+ */
+test('token 比较：字符数相同但字节数不同的 header 不抛错，按拒绝处理', () => {
+    const check = createAuthChecker(enabled);
+    // 'Bearer secret-token' 与 'Bearer sécret-token' 字符数相同（19），字节数 19 vs 20
+    assert.doesNotThrow(() => check('POST', '/v1/chat/completions', { authorization: 'Bearer sécret-token' }));
+    assert.equal(check('POST', '/v1/chat/completions', { authorization: 'Bearer sécret-token' }), false);
+});

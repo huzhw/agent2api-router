@@ -612,12 +612,17 @@ export function createAuthChecker(config) {
         if (!openApi && !manageWrite) {
             return true;
         }
-        // token 用常数时间比较（先比长度防长度探针；HTTP 计时攻击收益低，防御成本也低）
+        // token 用常数时间比较。先比**字节长度**再比内容：字符串长度相同不代表字节长度相同
+        //（同一字符数带多字节字符，如 'Bearer aöc'），Buffer 长度不等时 timingSafeEqual
+        // 会抛 RangeError（实测），onRequest 钩子里会退化成 500 而不是 401。
+        // 长度比较本身也把长度探针挡在常数时间比较之外。
         const provided = String(headers?.['authorization'] ?? '');
-        if (provided.length !== expected.length) {
+        const providedBuffer = Buffer.from(provided);
+        const expectedBuffer = Buffer.from(expected);
+        if (providedBuffer.length !== expectedBuffer.length) {
             return false;
         }
-        return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+        return timingSafeEqual(providedBuffer, expectedBuffer);
     };
 }
 

@@ -442,3 +442,86 @@ test('workbuddy：今日用量读面板的用量概览（读不到回 null，不
     await settle();
     assert.equal(await broken.usageToday(), null);
 });
+
+test('workbuddy：后台刷新抛出意料外异常时自己兜住，不变成 unhandledRejection', async () => {
+    // refresh 是 `void refresh()` 发起的，没人接它的 Promise。原来没有 catch：
+    // buildSnapshot 之类抛出意料外异常（如 tiers 配置形状不对）会变成 unhandledRejection，
+    // Node 默认直接终止进程 —— 一条渠道的目录解析问题会拖垮整个 Router。
+    const logs = [];
+    const unhandled = [];
+    const onUnhandled = (error) => {
+        unhandled.push(error);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+        const config = {
+            routing: {
+                access: { workbuddy: { kind: 'workbuddy', enabled: true, params: { apiKeyFile: '/fake/panel-key' } } }
+            }
+        };
+        // 让 buildSnapshot 里的规格档位读取抛两次（try 里一次 + 它自己的 catch 里一次）：
+        // 第二次没人接，正好落到 refresh 的最外层 catch。之后恢复正常，快照仍能出。
+        let tiersReads = 0;
+        Object.defineProperty(config.routing, 'tiers', {
+            get() {
+                tiersReads += 1;
+                if (tiersReads <= 2) {
+                    throw new Error('规格档位配置读取失败');
+                }
+                return undefined;
+            }
+        });
+        const adapter = createWorkbuddyAdapter({
+            config,
+            accessId: 'workbuddy',
+            fetchImpl: async (url) => {
+                if (String(url).endsWith('/v1/models')) {
+                    return jsonResponse(200, MODEL_LIST);
+                }
+                return jsonResponse(200, { ok: true, rows: [], credits: [] });
+            },
+            readFileImpl: () => 'panel-gateway-key',
+            logLine: (scope, message) => logs.push(`${scope}:${message}`),
+            env: {}
+        });
+        // 注册后立刻刷一次，等它落地
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(unhandled.length, 0, '后台刷新异常不能被抛成 unhandledRejection');
+        assert.ok(logs.some(line => line.includes('后台刷新异常')), '异常要记一条日志');
+        assert.equal(adapter.snapshot().accounts.length, 1, '快照仍可返回（伪账号照旧）');
+    } finally {
+        process.off('unhandledRejection', onUnhandled);
+    }
+});
+
+test('workbuddy：密钥文件读失败只记一次日志，读成功（哪怕是空文件）后能重新记', async () => {
+    // isTargetReady / resolveTarget 在选路热路径上反复读密钥文件；文件没配好时
+    // 原来每个请求都写一条日志。同一失败只记一次，但读成功后要清标记。
+    const logs = [];
+    let mode = 'fail';
+    const adapter = createWorkbuddyAdapter({
+        config: { routing: { access: { workbuddy: { kind: 'workbuddy', enabled: true, params: { apiKeyFile: '/fake/panel-key' } } } } },
+        accessId: 'workbuddy',
+        fetchImpl: async () => jsonResponse(200, MODEL_LIST),
+        readFileImpl: () => {
+            if (mode === 'fail') {
+                throw new Error('ENOENT: no such file');
+            }
+            // 文件存在但内容是空：读成功、key 仍为空，下一次还会继续读文件
+            return '';
+        },
+        logLine: (scope, message) => logs.push(`${scope}:${message}`),
+        env: {}
+    });
+    adapter.isTargetReady('wbhub');
+    adapter.isTargetReady('wbhub');
+    adapter.isTargetReady('wbhub');
+    assert.equal(logs.filter(line => line.includes('读取密钥文件失败')).length, 1, '同一失败只记一次');
+    // 文件修好（空内容也算读成功）：清掉去重标记
+    mode = 'ok';
+    assert.equal(adapter.isTargetReady('wbhub'), false, '空 key 仍不算就绪');
+    // 再坏一次：要能重新记日志
+    mode = 'fail';
+    adapter.isTargetReady('wbhub');
+    assert.equal(logs.filter(line => line.includes('读取密钥文件失败')).length, 2, '读成功后再次失败要重新记');
+});

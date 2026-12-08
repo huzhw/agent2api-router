@@ -69,3 +69,36 @@ test('对外脱敏：其它接入只回 enabled + kind，params 里的地址与�
     assert.equal(JSON.stringify(publicAccess).includes('secret'), false);
     assert.equal(JSON.stringify(publicAccess).includes('19000'), false);
 });
+
+test('网关客户端：limiterGroups 不是数组时拒绝写入，绝不回落成空组', async () => {
+    // 写空 limiterGroups 会把网关缺省余额规则永久关掉（记录里物化空组，之后余额 0 的号照常派单）。
+    // 原来非数组会回落成 []，调用方传错类型就等于在网关侧造成不可逆损坏；现在直接抛错不发送。
+    const { createGatewayClient } = await import('../src/gatewayClient.js');
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), body: init?.body });
+        return {
+            ok: true,
+            status: 200,
+            async text() {
+                return JSON.stringify({ success: true, data: {} });
+            },
+            async json() {
+                return { success: true, data: {} };
+            }
+        };
+    };
+    try {
+        const client = createGatewayClient({ gateway: { baseUrl: 'http://127.0.0.1:18795' }, sync: { requestTimeoutMs: 1000 } });
+        await assert.rejects(() => client.updateAccountLimiterGroups('acc-1', null), /必须是数组/);
+        await assert.rejects(() => client.updateAccountLimiterGroups('acc-1', { groups: [] }), /必须是数组/);
+        assert.equal(calls.length, 0, '类型不对时一个请求都不该发出去');
+        // 正常数组照旧发（空数组是调用方的显式意图，放行）
+        await client.updateAccountLimiterGroups('acc-1', []);
+        assert.equal(calls.length, 1);
+        assert.equal(JSON.parse(calls[0].body).limiterGroups.length, 0);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});

@@ -911,7 +911,8 @@ export function weightClassOf(meta, vendor = '') {
 
 // 给条目补上厂牌归属（查不到归属留空串，展示层回退到通用写法）；key = 条目键，模型评分配置按键匹配
 function withVendor(entry, key) {
-    const vendor = VENDORS[key] ?? '';
+    // VENDORS 是普通对象：原型键（constructor / toString）会命中原型上的函数，必须 hasOwn 判
+    const vendor = Object.prototype.hasOwnProperty.call(VENDORS, key) ? VENDORS[key] : '';
     return { ...entry, key, vendor, weight: weightClassOf(entry, vendor) };
 }
 
@@ -1146,7 +1147,12 @@ export function lookupModelMeta(id) {
     if (!normalized) {
         return null;
     }
-    const exactKey = EXACT_MAP[normalized];
+    // 用 hasOwn 判存在：EXACT_MAP 是普通对象，normalized 取 'constructor' / 'toString' 这类
+    // 原型键时 EXACT_MAP[normalized] 会返回原型上的函数（truthy），随后函数被当成条目键
+    // 一路带进 resolveModelGroup 的 key（实测 group.key 变成 Object 函数），归类 / 评分全乱。
+    const exactKey = Object.prototype.hasOwnProperty.call(EXACT_MAP, normalized)
+        ? EXACT_MAP[normalized]
+        : '';
     if (exactKey) {
         return withVendor(ENTRIES[exactKey], exactKey);
     }
@@ -1197,6 +1203,9 @@ export function resolveModelGroup(provider, model, aliases = {}) {
 
 /** 归类命中：架构师断言生效，只认知识库条目键精确命中，不回退前缀猜测。 */
 function aliasResolved(target) {
-    const meta = ENTRIES[target] ? withVendor(ENTRIES[target], target) : null;
+    // hasOwn 判存在：ENTRIES 是普通对象，target 取 'constructor' 这类原型键会命中原型函数
+    const meta = Object.prototype.hasOwnProperty.call(ENTRIES, target)
+        ? withVendor(ENTRIES[target], target)
+        : null;
     return { key: target, meta };
 }

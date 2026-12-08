@@ -529,3 +529,56 @@ test('补回网关缺省余额规则：写入时逐号补「余额 < 1 → 跳�
     assert.deepEqual(writes, ['d1'], '开着时没写任何号');
     fs.rmSync(stateFile, { force: true });
 });
+
+test('每日取值：大区间（0–1000000）不展开枚举，仍落在区间内且同一天结果固定', () => {
+    // 区间枚举上限 4096：真按 0–1000000 展开是一百万元素数组，
+    // status() 每次页面轮询都要重算一遍 —— 白吃 CPU/内存。
+    const accounts = ['a', 'b', 'c'].map(id => ({ id }));
+    const rule = { min: 0, max: 1000000 };
+    const started = Date.now();
+    const first = dailyThresholds('2026-12-04', 'officeace', accounts, rule);
+    const elapsed = Date.now() - started;
+    const again = dailyThresholds('2026-12-04', 'officeace', accounts, rule);
+    assert.deepEqual([...first.entries()], [...again.entries()], '同一天重算结果必须一致');
+    for (const value of first.values()) {
+        assert.ok(Number.isInteger(value) && value >= 0 && value <= 1000000, `超出区间：${value}`);
+    }
+    assert.ok(elapsed < 200, `大区间取值耗时 ${elapsed}ms，应远低于枚举全量`);
+});
+
+test('页面快照：配置只写历史成员键（raccoon-plugin）时，族卡片也要显示规则', () => {
+    // 归并口径与轮换一致：planForToday 把配置键按 fam() 归族后建计划，
+    // 页面取规则必须走同一张表 —— 原来直接查 conf.providers[族键]，
+    // 配置写成员键时查不到，卡片显示「未配置」而轮换实际在跑。
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-member-key-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'r1', provider: 'raccoon', balance: { remaining: 50, unlimited: false, unit: '积分' } },
+        { id: 'r2', provider: 'raccoon-plugin', balance: { remaining: 50, unlimited: false, unit: '积分' } }
+    ];
+    const reserve = createGatewayReserve({
+        config: {
+            routing: {
+                gatewayReserve: { enabled: true, dailyAt: '04:10', providers: { 'raccoon-plugin': { min: 10, max: 20 } } }
+            }
+        },
+        client: { async accounts() { return { accounts: [] }; }, async updateAccountLimiterGroups() { throw new Error('不该写'); } },
+        accounts: () => accounts,
+        providerOrder: () => ['raccoon'],
+        logLine: () => {},
+        stateFile,
+        familyKeyOf: (p) => (p === 'raccoon' || p === 'raccoon-plugin' ? 'raccoon' : p),
+        familyMembers: (key) => (key === 'raccoon' ? ['raccoon', 'raccoon-plugin'] : [key])
+    });
+    try {
+        const status = reserve.status();
+        assert.equal(status.providers.length, 1, '同族只应出一行');
+        const row = status.providers[0];
+        assert.equal(row.provider, 'raccoon', '展示键用族键');
+        assert.deepEqual(row.rule, { min: 10, max: 20 }, '成员键配置也必须显示为已配置');
+        assert.ok(Array.isArray(row.thresholds) && row.thresholds.length > 0, '计划阈值也要在（轮换按族生效）');
+        assert.equal(row.accountCount, 2);
+    } finally {
+        fs.rmSync(stateFile, { force: true });
+        fs.rmSync(`${stateFile}.tmp`, { force: true });
+    }
+});

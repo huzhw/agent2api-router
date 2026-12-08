@@ -30,6 +30,24 @@ const TABLE_DDL = `CREATE TABLE IF NOT EXISTS router_channel_order (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`;
 
 /**
+ * 官方顺序归一：网关没给这个渠道排位时（registry 传 null）按「缺省垫底」处理。
+ *
+ * 不能直接 Number() —— Number(null) === 0 且 Number.isFinite(0) 为真，
+ * 缺省会变成「官方第 0 名」，反而排到所有渠道最前面（同调用数 / 同 token 的平局里插队）。
+ */
+function officialRankOf(raw) {
+    const value = raw?.officialRank;
+    if (value === null || value === undefined || value === '') {
+        return Number.MAX_SAFE_INTEGER;
+    }
+    const rank = Number(value);
+    if (!Number.isFinite(rank)) {
+        return Number.MAX_SAFE_INTEGER;
+    }
+    return rank;
+}
+
+/**
  * 纯排序：把「渠道 → 累计调用 / token」编成带 sort_no 的行。
  *
  * 排序键：requests 降序 → tokens 降序 → officialRank 升序（网关官方顺序，缺省垫底）
@@ -61,12 +79,12 @@ export function buildChannelOrderRows(entries, familyKeyOf = null, aliasOf = nul
             provider,
             requests: 0,
             tokens: 0,
-            officialRank: Number.isFinite(Number(raw?.officialRank)) ? Number(raw.officialRank) : Number.MAX_SAFE_INTEGER
+            officialRank: officialRankOf(raw)
         };
         current.requests += Math.max(0, Number(raw?.requests) || 0);
         current.tokens += Math.max(0, Number(raw?.tokens) || 0);
-        const official = Number(raw?.officialRank);
-        if (Number.isFinite(official) && official < current.officialRank) {
+        const official = officialRankOf(raw);
+        if (official < current.officialRank) {
             current.officialRank = official;
         }
         merged.set(provider, current);

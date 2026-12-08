@@ -244,12 +244,17 @@ export function summarizeUsage(rows, rate) {
         completionTokens: 0
     };
     const providers = [];
+    // 有成本读数的渠道数：一条计价请求都没有时，成本合计要写 null（未知），不能写 0
+    let pricedProviders = 0;
     for (const row of Array.isArray(rows) ? rows : []) {
         const provider = String(row?.provider ?? '');
         if (!provider) {
             continue;
         }
         const costUsd = row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd);
+        if (costUsd !== null) {
+            pricedProviders += 1;
+        }
         const item = {
             provider,
             requests: Number(row.requests) || 0,
@@ -271,8 +276,10 @@ export function summarizeUsage(rows, rate) {
     }
     providers.sort((left, right) => right.requests - left.requests
         || left.provider.localeCompare(right.provider));
-    // 一条计价请求都没有（或汇率读不到）时写 null，不把「没读到」画成 0
-    if (providers.length === 0) {
+    // 一条计价请求都没有（渠道行 cost 全为 null）时成本合计写 null，不把「没读到」画成 0：
+    // 原来只判 providers.length === 0，于是「有请求但都没算出成本」会显示 ¥0.00（假数）。
+    // 真有成本 0 的渠道（免费模型，cost_usd = 0）不算未定价，照常给 0。
+    if (providers.length === 0 || pricedProviders === 0) {
         today.costUsd = null;
         today.costCny = null;
     } else {
@@ -517,46 +524,38 @@ export function summarizeDailyReport(rows, rate, aliases = {}, accountProviders 
  */
 export function createOverviewBrief({ config, pool = null }) {
     const dbFile = expandHome(config.gateway.dbFile);
-    let db = null;
     let lastLoggedError = '';
 
-    /** 关闭句柄：读失败后下次重新打开，避免一直用坏连接。 */
-    function closeQuietly() {
-        if (!db) {
-            return;
-        }
-        try {
-            db.close();
-        } catch {
-            // 关闭失败忽略
-        }
-        db = null;
-    }
-
-    function open() {
-        if (db) {
-            return db;
-        }
-        db = new DatabaseSync(dbFile, { readOnly: true });
-        return db;
-    }
-
-    /** 统一只读入口：库不存在 / 读失败都返回 null，调用方写「—」。 */
+    /**
+     * 统一只读入口：库不存在 / 读失败都返回 null，调用方写「—」。
+     *
+     * 每次调用单独打开再关闭（与 gatewayDb 同一规矩）：网关在 Windows 上会把只读句柄
+     * 变成一个文件锁，长句柄开着时网关重建 / 从备份恢复 agent2api.db 会 EBUSY 删不掉
+     * （node:sqlite 实测：只读句柄未关时 unlink 报 EBUSY；WAL 下不影响它自己的写入，
+     *  也不会读到旧快照，问题只在文件被占用）。
+     */
     function read(run) {
+        if (!fs.existsSync(dbFile)) {
+            return null;
+        }
+        let handle = null;
         try {
-            if (!fs.existsSync(dbFile)) {
-                return null;
-            }
-            const result = run(open());
+            handle = new DatabaseSync(dbFile, { readOnly: true });
+            const result = run(handle);
             lastLoggedError = '';
             return result;
         } catch (error) {
-            closeQuietly();
             if (error.message !== lastLoggedError) {
                 lastLoggedError = error.message;
                 logLine('overview', `总览读数只读失败：${error.message}`);
             }
             return null;
+        } finally {
+            try {
+                handle?.close();
+            } catch {
+                // 关不掉不影响查询结果
+            }
         }
     }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createChannelState } from '../src/channelState.js';
-import { buildKey, parseKey, KINDS } from '../src/statePersistence.js';
+import { buildKey, parseKey, KINDS, createStatePersistence } from '../src/statePersistence.js';
 
 /** 测试用路由参数 */
 const config = { routing: { switchLockSec: 20, rateLimitEscalateWindowSec: 3600 } };
@@ -26,6 +26,35 @@ test('键解析：片段带非法百分号编码只丢这一条，不抛错连�
     // 手工塞进 Redis 的坏键（%E4%B8 是不完整编码）不该让 SCAN 恢复整体中断
     assert.equal(parseKey('cool:bad%E4%B8:acc'), null);
     assert.equal(parseKey('cool:ok%20provider:acc')?.parts[0], 'ok provider');
+});
+
+/**
+ * 键片段带孤立代理字符（JSON 里的 "\ud800"，上游目录 / 账号名可能有）时不能抛 URIError。
+ * encodeURIComponent 对孤立代理直接抛错，而写穿是 fire-and-forget 的钩子，
+ * 异常会从 channelState 的失败处理（那里没有 try）穿透成未捕获异常。
+ */
+test('键编码：孤立代理字符不抛错，编成 U+FFFD 而不是让写穿炸掉', () => {
+    const key = buildKey(KINDS.ACCOUNT_COOLDOWN, ['p', 'acct-\uD800']);
+    assert.equal(typeof key, 'string');
+    assert.deepEqual(parseKey(key)?.parts, ['p', 'acct-\uFFFD']);
+});
+
+/**
+ * keyPrefix 配成空值时回落默认前缀。
+ * 空前缀会让 SCAN MATCH '*' 扫到共享实例上别的系统的键（红线是只碰 a2a:router:），
+ * 写穿键也会落到裸键名上与本机其它程序撞名。
+ */
+test('前缀兜底：keyPrefix 空值 / 空白回落 a2a:router:，正常值原样用', () => {
+    const logs = [];
+    const logLine = (scope, message) => logs.push(message);
+    // 不建真实连接：enabled=false 时只读 info()，不会 new Redis
+    const blank = createStatePersistence({ redis: { enabled: false, keyPrefix: '' }, logLine });
+    assert.equal(blank.info().keyPrefix, 'a2a:router:');
+    const spaces = createStatePersistence({ redis: { enabled: false, keyPrefix: '   ' }, logLine });
+    assert.equal(spaces.info().keyPrefix, 'a2a:router:');
+    const custom = createStatePersistence({ redis: { enabled: false, keyPrefix: 'x:y:' }, logLine });
+    assert.equal(custom.info().keyPrefix, 'x:y:', '正常值原样保留');
+    assert.equal(custom.info().mode, 'disabled');
 });
 
 test('恢复：过期条目丢弃、未过期灌回、同键取更晚', () => {

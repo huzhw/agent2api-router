@@ -562,7 +562,16 @@ if (config.auth?.enabled === true && !authEnabled) {
 if (authEnabled) {
     const authOk = createAuthChecker(config);
     app.addHook('onRequest', async (request, reply) => {
-        if (authOk(request.method, request.raw.url ?? '', request.headers)) {
+        // 鉴权判定本身抛错时按「未授权」处理（fail-closed）：钩子里裸抛会退化成 500，
+        // 而且每个请求都抛一遍。判定逻辑已按字节长度收口，这里只是兜底，不让任何异常把门打开。
+        let allowed = false;
+        try {
+            allowed = authOk(request.method, request.raw.url ?? '', request.headers);
+        } catch (error) {
+            logLine('startup', `鉴权判定异常，按未授权处理：${error?.message || String(error)}`);
+            allowed = false;
+        }
+        if (allowed) {
             return;
         }
         reply.code(401).send({
@@ -588,6 +597,84 @@ app.addHook('onSend', async (request, reply, payload) => {
     reply.header('content-security-policy', "frame-ancestors 'none'");
     reply.header('x-content-type-options', 'nosniff');
     return payload;
+});
+
+/**
+ * 把错误文案里的本机路径遮成占位符（对外响应共用）。
+ *
+ * 底层异常常把路径写进 message（`ENOENT: open 'C:\Users\x\.dsh\.credentials.yaml'`、
+ * `D:\tools\zcode2api\data\admin-password.txt`）。路径本身是内部信息：暴露了目录布局、
+ * 用户名、配置文件名。这里只遮路径形态的片段，其余原文保留 —— 管理台的业务错话
+ * （「这家没有可用账号：raccoon」）不能被抹掉，否则排查全靠猜。
+ *
+ * @param {unknown} value 原始文案
+ * @returns {string} 遮过路径的文案
+ */
+function redactInternalText(value) {
+    return String(value ?? '')
+        // Windows 绝对路径（C:\a\b、D:/a/b）；遇到引号 / 空白即止。
+        // 前置断言排除「http://」这类协议前缀（p:/ 也长得像盘符），后置断言排除双斜杠 ——
+        // 否则错误里的 URL 会被误遮成 htt<本机路径>，排查信息全丢。
+        .replace(/(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/](?![\\/])[^\s'"，。；）]*/g, '<本机路径>')
+        // 类 Unix 绝对路径里的敏感目录（家目录、配置目录）；目录名后必须紧跟分隔符，
+        // 免得把「/variable」这类普通词也遮掉
+        .replace(/(?:~\/|\/(?:home|Users|root|etc|var|opt|mnt)\/)\S*/g, '<本机路径>')
+        // Bearer / api_key 形态的值（错误体回显鉴权头时）
+        .replace(/(Bearer\s+)\S+/gi, '$1••••')
+        .replace(/((?:api[_-]?key|x-api-key)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1••••');
+}
+
+/**
+ * 统一错误出口（替代 Fastify 默认处理器）。
+ *
+ * 默认处理器把 error.message 原样回给客户端，底层异常（凭据读取 / 适配器解析 / 数据库连接）
+ * 的 message 常带本机绝对路径（实测：ENOENT 的 500 响应体里带着凭据文件全路径），
+ * 等于从 HTTP 响应泄露内部信息。
+ *
+ * 这里不把 message 整段换成通用文案：管理台大量写接口用「抛 Error 带业务原因」的写法
+ * （如「这家没有可用账号：raccoon」「池组不存在：xxx」），换掉就没法排查了。
+ * 改为**就地脱敏**：绝对路径与密钥形态的值替换成占位符，其余原文保留；堆栈只进本地日志。
+ * 响应体沿用 Fastify 默认的顶层形状 { statusCode, error, message }：前端 requestJson
+ * 与面板转发都按顶层 message 取错话。
+ * SSE 直通路径已经 hijack 过 reply（reply.sent=true），此时不能再写响应。
+ */
+app.setErrorHandler((error, request, reply) => {
+    // reply.sent 只看 hijack / writableEnded；响应头已经发出（流式中）时再写体会抛
+    // ERR_HTTP_HEADERS_SENT，两层都要判。
+    if (reply.sent || reply.raw.headersSent) {
+        // 响应已经开始 / 已经写完（含 SSE hijack）：不能再写响应体，只记日志。
+        // 头已发但还没结束（流式中抛错）时主动断掉连接，别让客户端挂在半截流上等不到 EOF
+        // —— Fastify 自己的兜底也是这么做的（reply.raw.destroy(error)）。
+        logLine('error', `${request.method} ${request.raw.url ?? ''} 响应已开始后才出错：${error?.stack || error?.message || String(error)}`);
+        if (!reply.raw.writableEnded) {
+            try {
+                reply.raw.destroy();
+            } catch {
+                // socket 已销毁
+            }
+        }
+        return;
+    }
+    const rawStatus = Number(error?.statusCode);
+    const status = Number.isFinite(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+    if (status >= 500) {
+        // 堆栈只进 router.log（排查用），响应体只带脱敏后的原因
+        logLine('error', `${request.method} ${request.raw.url ?? ''} 处理失败：${error?.stack || error?.message || String(error)}`);
+        reply.code(status).send({
+            statusCode: status,
+            code: String(error?.code ?? 'internal_error').slice(0, 80),
+            error: 'Internal Server Error',
+            message: redactInternalText(error?.message ?? '服务内部错误').slice(0, 200)
+        });
+        return;
+    }
+    // 4xx 是请求本身的问题（JSON 不合法 / 体过大等），保留状态码与简短原因（截断防撑大响应）
+    reply.code(status).send({
+        statusCode: status,
+        code: String(error?.code ?? 'bad_request').slice(0, 80),
+        error: String(error?.error ?? 'Bad Request').slice(0, 80),
+        message: redactInternalText(error?.message ?? '请求不合法').slice(0, 200)
+    });
 });
 
 if (hasWebDist) {
@@ -661,6 +748,10 @@ async function hiddenTaskRows() {
     // 逐接入一行：周期同步在这家接入上的结果（建单号组 / 专用 key / 账号归组）
     for (const row of accessHub.accessInfo()) {
         const syncedAt = Number(row.syncedAt) || 0;
+        // 「立即跑」只在适配器真有 sync 方法时给：agent2api 的同步走 registry 自己的任务，
+        // 这一行原来也带按钮，点下去必然 400「没有这个任务」（MANUAL_TASK_RUNNERS 只认 sync）
+        const adapter = accessHub.adapterOf(row.id);
+        const canSyncManually = Boolean(adapter) && typeof adapter.sync === 'function';
         rows.push(withTaskScope({
             label: '接入同步',
             desc: `${row.label} 的周期同步（单号组 / 专用 key / 账号归组）`,
@@ -676,7 +767,7 @@ async function hiddenTaskRows() {
             nextAt: syncedAt > 0 ? syncedAt + accessJobs.sync.intervalSec * 1000 : 0,
             running: false,
             runs: []
-        }, { accessId: row.id }));
+        }, { accessId: row.id, manual: canSyncManually }));
     }
 
     // 网关签到守卫：读数有缓存（不 force 不会每次打网关）
@@ -992,7 +1083,9 @@ app.post('/api/router/tasks/run', async (request, reply) => {
         }
     }
     let result;
-    if (MANUAL_TASK_RUNNERS[key]) {
+    // 只认自己的键：直接用 MANUAL_TASK_RUNNERS[key] 判存在时，key 传 'constructor' / 'toString'
+    // 会命中 Object.prototype 上的函数（被当成任务调用，还回一个假的 ok=true）。
+    if (Object.hasOwn(MANUAL_TASK_RUNNERS, key)) {
         result = await MANUAL_TASK_RUNNERS[key]();
     } else if (key.endsWith('::接入同步')) {
         const accessId = key.slice(0, key.indexOf('::'));
@@ -1076,7 +1169,9 @@ app.get('/api/router/state', async () => ({
         withTaskScope(ledgerTaskRow(), { accessId: 'agent2api' }),
         withTaskScope(archiveTaskRow(), { accessId: 'agent2api' }),
         withTaskScope(ledgerZcode2apiTaskRow(), { accessId: 'zcode2api' }),
-        ...(await hiddenTaskRows())
+        // 隐藏作业行走 15 秒缓存：本接口被外壳与多个页面轮询，里面的签到读数会打网关。
+        // 原来直接调 hiddenTaskRows()（缓存函数写了却没人用），每次轮询都重新算一遍。
+        ...(await hiddenTaskRowsCached())
     ],
     recentChanges: registry.state.recentChanges
 }));

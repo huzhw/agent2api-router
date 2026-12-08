@@ -53,12 +53,20 @@ function textOf(value) {
 }
 
 /**
- * 数字归一：非有限数返回 null（未知不拿 0 冒充）。
+ * 数字归一：null / undefined / 空串与「非有限数」都返回 null（未知不拿 0 冒充）。
+ *
+ * 为什么必须先判空：`Number(null) === 0`、`Number('') === 0`，直接转会把「没读到的额度」
+ * 写成 0 —— 账号被判「额度用尽」从池里剔掉、余额列显示 0，和契约层
+ * `contract.numberOrNull` 的口径就不一致了。`last_balance` 里 remaining_units 缺省时
+ * zcode2apiDb 已经归一成 null，这里再折成 0 相当于把「未查询」当「已用尽」。
  *
  * @param {unknown} value 待转换值
  * @returns {number|null} 数字或 null
  */
 function numberOrNull(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
     const number = Number(value);
     if (!Number.isFinite(number)) {
         return null;
@@ -346,6 +354,11 @@ function balanceOf(buckets, at) {
 /**
  * 可路由判定：status active 且至少一个桶 remaining>0；没有桶时按 active。
  *
+ * 桶在但读数全是 null（remaining_units 缺字段）算「余额未知」，与没有桶同档放行 ——
+ * 与 buildPools 的口径一致（那里也是 remaining=null 放行，真没额度由上游 429 + 冷却兜底）。
+ * 原来这里只认 remaining>0，未知会被判成「额度用尽」，号永远选不上、页面余额又显示 0，
+ * 两条口径互相打架。只有明确读到 <=0 才判死。
+ *
  * @param {string} status 契约状态
  * @param {Array} buckets 桶列表
  * @returns {boolean} true = 可路由
@@ -354,15 +367,18 @@ function routableOf(status, buckets) {
     if (status !== 'active') {
         return false;
     }
-    if (buckets.length === 0) {
-        return true;
-    }
+    let known = false;
     for (const bucket of buckets) {
-        if (bucket.remaining !== null && bucket.remaining > 0) {
+        if (bucket.remaining === null) {
+            continue;
+        }
+        known = true;
+        if (bucket.remaining > 0) {
             return true;
         }
     }
-    return false;
+    // 一个读数都没拿到 = 未知，按 active 放行；拿到读数但全 <=0 才判死
+    return !known;
 }
 
 /**
@@ -632,9 +648,17 @@ export function createZcode2apiAdapter({
     let lastSyncError = '';
     /** 最近一次失败清单签名：失败内容没变就不再刷日志 */
     let lastFailureSignature = '';
+    /** 正在跑的同步（单飞）：开机 / 定时 / 改接入开关三处都会触发，不能并发出两份建组请求 */
+    let syncing = null;
 
     /**
-     * 组装快照；库读失败不抛错，用空账号 + health 标记。
+     * 组装快照；库读失败不抛错，沿用上一份成功快照（从未成功过才用空账号 + health 标记）。
+     *
+     * 为什么要沿用：hub 的合并口径是「适配器 snapshot 抛错才保留上一份成功快照」。
+     * 适配器自己吞掉读库错误、回一份空账号，hub 会把它当成本轮成功、覆盖掉上一份，
+     * 结果一次 SQLite 短暂读失败（database is locked 之类）就让 zcode2api 的全部账号
+     * 从选路里消失一轮。这里自己兜住：读库失败且有上一份成功快照时，账号 / 模型 / 池组
+     * 原样带回，只把 health 标成失败（页面能看到错误，选路不受瞬时抖动影响）。
      *
      * @param {boolean} [force] true = 跳过缓存现读一次（测试 / 手动刷新用）
      * @returns {object} 契约 v1 快照（未归一）
@@ -651,8 +675,10 @@ export function createZcode2apiAdapter({
             rows = currentReader().accounts();
         } catch (error) {
             errorText = messageOf(error);
-            rows = [];
+            rows = null;
         }
+        // rows === null 表示这次读库失败（与「读到空清单」区分：空清单是上游真的没号）
+        const readFailed = rows === null;
         if (!Array.isArray(rows)) {
             rows = [];
         }
@@ -663,6 +689,17 @@ export function createZcode2apiAdapter({
             }
         } else {
             lastDbError = '';
+        }
+        // 读库失败且以前成功过：沿用上一份账号 / 模型 / 池组，只换 health 与读数时刻。
+        // syncedAt 保留上一次成功读库的时间（数据真实年龄），别写成 now 假装刚同步过。
+        if (readFailed && lastSnapshot) {
+            const carried = {
+                ...lastSnapshot,
+                health: { ok: false, version: '', detail: errorText, checkedAt: now }
+            };
+            lastSnapshot = carried;
+            lastSnapshotAt = now;
+            return carried;
         }
         const accounts = [];
         for (const row of rows) {
@@ -841,6 +878,11 @@ export function createZcode2apiAdapter({
     /**
      * 同步单号组：建组 / 建 key / 移号全部幂等，失败只记日志不抛。
      *
+     * 单飞：开机同步、定时同步、`PUT /api/router/access` 保存后的补同步三处都会调进来。
+     * 并发跑两份 ensureIsolation 时，第二份会拿同一份旧清单去建同名组 / key（409 duplicate_name），
+     * 还会用同一个 expected_group_id 抢改账号分组（409 group_conflict），日志里冒出一批假失败。
+     * 正在跑就直接返回同一个 Promise，让调用方等这一轮结果。
+     *
      * @param {string} [reason] 触发原因
      * @returns {Promise<void>} 完成
      */
@@ -852,7 +894,24 @@ export function createZcode2apiAdapter({
         if (current.manageAccounts !== true) {
             return;
         }
+        if (syncing) {
+            return syncing;
+        }
         const accountFamilies = Array.isArray(current.accountFamilies) ? current.accountFamilies : [];
+        syncing = runSync(reason, accountFamilies).finally(() => {
+            syncing = null;
+        });
+        return syncing;
+    }
+
+    /**
+     * 同步主体：建组 / 建 key / 移号（由 sync 单飞调度）。
+     *
+     * @param {string} reason 触发原因
+     * @param {string[]} accountFamilies family 白名单
+     * @returns {Promise<void>} 完成
+     */
+    async function runSync(reason, accountFamilies) {
         try {
             const result = await groups.ensureIsolation({ accountFamilies });
             lastSyncError = '';

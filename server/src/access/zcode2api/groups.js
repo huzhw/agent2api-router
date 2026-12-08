@@ -149,6 +149,26 @@ function parseGroupOrder(value) {
 }
 
 /**
+ * 管理端布尔字段归一：zcode2api 的 `/api/keys` / `/api/groups` 把 enabled 存成 SQLite 整数
+ * （`1` / `0`，实测 2026-12-08 读它自己的库与接口都是 number），不是 JSON 布尔。
+ * 直接写 `enabled === false` 永远不成立 → 已禁用的 key 会被当成可用、复用后照样转发，
+ * 隔离静默失效。这里把 0 / false / '0' / 'false' 统一判成「已停用」。
+ *
+ * @param {unknown} value 原始 enabled 值
+ * @returns {boolean} true = 明确停用
+ */
+function isDisabled(value) {
+    if (value === false || value === 0) {
+        return true;
+    }
+    if (typeof value === 'string') {
+        const text = value.trim().toLowerCase();
+        return text === '0' || text === 'false';
+    }
+    return false;
+}
+
+/**
  * 纯规划：输入账号 / 现有组 / 现有 key，输出要做的事（不写任何东西）。
  *
  * @param {object} input
@@ -234,26 +254,33 @@ export function planIsolation({ accounts = [], groups = [], keys = [], accountFa
          * 任一条不满足就标 blocked：本轮不建、不取 secret、不移号，等人清理。
          */
         let keyBlocked = false;
+        /** 被拦下的具体原因：执行阶段写失败清单用它，别把所有 blocked 都写成「group_order 不一致」 */
+        let blockReason = '';
         if (existingGroup && groupId) {
             const others = (accountsByGroup.get(groupId) ?? []).filter(id => id !== accountId);
             if (others.length > 0) {
                 keyBlocked = true;
+                blockReason = `分组里还有其它账号 ${others.join(',')}`;
                 issues.push(`分组 ${groupName} 里还有其它账号 ${others.join(',')}，跳过该号（需人工清理）`);
             }
         }
         if (existingKey) {
             if (!groupId) {
                 keyBlocked = true;
+                blockReason = 'key 已存在但目标分组缺失';
                 issues.push(`密钥 ${groupName} 已存在但目标分组缺失，跳过该号（需人工清理）`);
             } else {
                 const order = parseGroupOrder(existingKey.group_order);
                 if (order.length !== 1 || order[0] !== groupId) {
                     keyBlocked = true;
+                    // 多个原因叠加时用「；」连起来，日志里能一次看全
+                    blockReason = blockReason ? `${blockReason}；group_order 不恰好指向目标分组` : 'group_order 不恰好指向目标分组';
                     issues.push(`密钥 ${groupName} 的 group_order 不恰好指向目标分组 ${groupId}，跳过该号（需人工清理）`);
                 }
             }
-            if (existingKey.enabled === false) {
+            if (isDisabled(existingKey.enabled)) {
                 keyBlocked = true;
+                blockReason = blockReason ? `${blockReason}；密钥已禁用` : '密钥已禁用';
                 issues.push(`密钥 ${groupName} 已禁用，跳过该号（需人工启用）`);
             }
         }
@@ -270,16 +297,22 @@ export function planIsolation({ accounts = [], groups = [], keys = [], accountFa
             createKey,
             moveAccount,
             /** true = 已有 key 不可靠：本轮不建、不取 secret、不移号，避免隔离静默失效 */
-            blocked: keyBlocked
+            blocked: keyBlocked,
+            /** 被拦下的原因（空串 = 没被拦）：执行阶段写失败清单用 */
+            blockedReason: keyBlocked ? blockReason : ''
         });
-        if (createGroup) {
-            createGroups.push({ name: groupName, familyFilter });
-        }
-        if (createKey) {
-            createKeys.push({ name: groupName, groupName, groupId: groupValue });
-        }
-        if (moveAccount) {
-            moves.push({ accountId, fromGroupId: fromGroupValue, toGroupId: groupValue, toGroupName: groupName });
+        // 计划里只列真正会执行的动作：blocked 的号执行阶段直接跳过（等人工清理），
+        // 原来照样把建组 / 建 key / 移号列进计划，dryRun 预览会显示一堆不会发生的事。
+        if (!keyBlocked) {
+            if (createGroup) {
+                createGroups.push({ name: groupName, familyFilter });
+            }
+            if (createKey) {
+                createKeys.push({ name: groupName, groupName, groupId: groupValue });
+            }
+            if (moveAccount) {
+                moves.push({ accountId, fromGroupId: fromGroupValue, toGroupId: groupValue, toGroupName: groupName });
+            }
         }
     }
     return { accounts: entries, createGroups, createKeys, moves, issues };
@@ -325,10 +358,12 @@ export function createZcode2apiGroups({ admin, logLine = () => {} } = {}) {
         return unrecoverable.has(textOf(accountId));
     }
 
-    /** 清空内存 key（停用 / 测试用） */
+    /** 清空内存 key（停用 / 改管理端配置后重建 / 测试用） */
     function clearSecrets() {
         secrets.clear();
         unrecoverable.clear();
+        // 失败去重表也一起清：换过管理端之后同一把 key 的失败要能重新记日志
+        secretFailureLogged.clear();
     }
 
     /**
@@ -450,11 +485,15 @@ export function createZcode2apiGroups({ admin, logLine = () => {} } = {}) {
         // 串行执行：建组 → 建 key（或取回旧 key 明文）→ 移号，一号失败不影响后面的号
         for (const entry of plan.accounts) {
             if (entry.blocked) {
-                // 已有 key 指向不明：不建、不移、不取 secret，保持该号未就绪，等人工清理
+                // 已有 key 指向不明：不建、不移、不取 secret，保持该号未就绪，等人工清理。
+                // 原因用 plan 里记下的那条：可能是 group_order 不一致、key 被禁用、组里还有别的号。
+                // 上一轮缓存的明文也要丢掉：key 在控制台被禁用 / 组里混进别的号之后，
+                // 旧明文留在内存里 isTargetReady 仍为 true，调度器会拿它一直打，直到每单都 401。
+                secrets.delete(entry.accountId);
                 executed.failures.push({
                     accountId: entry.accountId,
                     action: 'keyMismatch',
-                    message: `密钥 ${entry.keyName} 的 group_order 与目标分组不一致`
+                    message: `密钥 ${entry.keyName} 不可用：${entry.blockedReason || 'group_order 与目标分组不一致'}`
                 });
                 continue;
             }
@@ -476,6 +515,8 @@ export function createZcode2apiGroups({ admin, logLine = () => {} } = {}) {
                 }
             }
             let keyId = entry.keyId;
+            /** 本轮新建 key 时管理端回的明文：等账号真的进了单号组再进内存缓存 */
+            let freshSecret = '';
             if (!keyId) {
                 try {
                     const created = await admin.createKey({
@@ -488,24 +529,33 @@ export function createZcode2apiGroups({ admin, logLine = () => {} } = {}) {
                     if (!keyId) {
                         throw new Error('建 key 未返回 id');
                     }
-                    if (created?.secret) {
-                        secrets.set(entry.accountId, created.secret);
-                    }
+                    freshSecret = textOf(created?.secret);
                     executed.keys.push({ accountId: entry.accountId, keyName: entry.keyName, keyId });
                 } catch (error) {
                     executed.failures.push({ accountId: entry.accountId, action: 'createKey', message: messageOf(error) });
                     continue;
                 }
             }
-            // 重启后内存缓存为空：老 key 必须回填明文；不可恢复的只记一次日志
-            await hydrateSecret(entry, keyId, executed);
+            // 先把账号挪进单号组，再把 key 明文放进内存缓存：
+            // key 的 group_order 只含这个组，账号没进组时用它发请求，网关侧候选池是空的。
+            // 原顺序相反（先缓存 secret 再移号），移号失败（409 group_conflict 等）时
+            // isTargetReady 仍为 true，调度器会一直选这个号、请求一直失败。
             if (entry.moveAccount) {
                 try {
                     await admin.updateAccountGroup(entry.accountId, groupId, entry.fromGroupId);
                     executed.moves.push({ accountId: entry.accountId, fromGroupId: entry.fromGroupId, toGroupId: groupId });
                 } catch (error) {
                     executed.failures.push({ accountId: entry.accountId, action: 'moveAccount', message: messageOf(error) });
+                    // 没进组就不算就绪：旧 secret（如果有）也要一起丢掉，等下一轮移号成功再回填
+                    secrets.delete(entry.accountId);
+                    continue;
                 }
+            }
+            if (freshSecret) {
+                secrets.set(entry.accountId, freshSecret);
+            } else {
+                // 重启后内存缓存为空：老 key 必须回填明文；不可恢复的只记一次日志
+                await hydrateSecret(entry, keyId, executed);
             }
         }
         return { dryRun: false, ...plan, executed };

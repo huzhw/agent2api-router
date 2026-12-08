@@ -88,3 +88,18 @@ test('显示名桥接：label 不同名的不误并（商汤日日新 vs 小浣�
     assert.equal(familyKeyOf('custom-0495a81e3d68', families), 'custom-0495a81e3d68');
     assert.equal(familyKeyOf('raccoon-plugin', families), 'raccoon');
 });
+
+test('插件包分组的族键已被别的分组并走：跟到现有族，不抛 TypeError', () => {
+    // ① 先把 b 并进 a；② 的分组又以 b 为族键（b 已不是族键）——旧实现 families.get(b) 为
+    // undefined，push 直接抛 TypeError（已复现）。现在跟到 b 所属的族 a。
+    const families = channelFamiliesOf(['a', 'b', 'c-plugin'], {
+        pluginGroups: [['a', 'b'], ['b', 'c-plugin']]
+    });
+    assert.equal(dump(families), 'a=a+b+c-plugin');
+});
+
+test('名称亲和精确匹配 base：base 不存在时不被前缀渠道吞并', () => {
+    // 「base 不存在的带后缀条目独立成族」：foo 不存在，foobar 不能被当成 foo 的族
+    assert.equal(dump(channelFamiliesOf(['foobar', 'foo-plugin'])), 'foo-plugin=foo-plugin | foobar=foobar');
+    assert.equal(dump(channelFamiliesOf(['traexyz', 'trae-cn'])), 'trae-cn=trae-cn | traexyz=traexyz');
+});

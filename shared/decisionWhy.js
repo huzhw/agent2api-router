@@ -65,7 +65,8 @@ function explainPicked(picked, all, labelOf) {
     if (obs && sameTier.length > 0) {
         const prefix = tier ? `${tier}，同档 ${sameTier.length} 家里` : `同档 ${sameTier.length} 家里`;
         return `${prefix}它的${obs}`;
-    }    if (tier) {
+    }
+    if (tier) {
         return `${tier}，同档 ${sameTier.length} 家里它排最前`;
     }
     return `${name} 是可用候选里排最前的一个`;

@@ -154,18 +154,3 @@ export function publicAccessOf(input) {
     }
     return result;
 }
-
-/**
- * 对外展示用的掩码：只回尾 6 位，绝不把明文 key 送进前端接口。
- * 空值回空串（页面显示「未配置」）。
- */
-export function maskSecret(secret) {
-    const text = String(secret ?? '').trim();
-    if (!text) {
-        return '';
-    }
-    if (text.length <= 10) {
-        return '••••';
-    }
-    return `${text.slice(0, 4)}••••${text.slice(-6)}`;
-}

@@ -185,6 +185,8 @@ export function createWorkbuddyAdapter({
     let lastError = '';
     let currentKeyValue = '';
     let refreshing = null;
+    /** 最近一次读密钥文件的失败信息（同一失败只记一次日志，选路热路径不刷屏） */
+    let lastKeyError = '';
 
     /** 本接入的连接参数（`routing.access.<接入id>.params`；没配就空对象） */
     function settingsOf() {
@@ -235,9 +237,18 @@ export function createWorkbuddyAdapter({
         const file = textOf(settings.apiKeyFile);
         if (file) {
             try {
-                return textOf(readFileImpl(file, 'utf8'));
+                const text = textOf(readFileImpl(file, 'utf8'));
+                // 读成功后清掉去重标记：文件修好后再坏，同一个错误要能重新记一条日志
+                lastKeyError = '';
+                return text;
             } catch (error) {
-                logLine('workbuddy', `读取密钥文件失败：${messageOf(error)}`);
+                // 同一失败只记一次：isTargetReady / resolveTarget 在选路热路径上会反复调到这里，
+                // 文件没配好时原来每请求都写一条日志（还会同步读盘一次）。
+                const message = messageOf(error);
+                if (message !== lastKeyError) {
+                    lastKeyError = message;
+                    logLine('workbuddy', `读取密钥文件失败：${message}`);
+                }
                 return '';
             }
         }
@@ -424,7 +435,8 @@ export function createWorkbuddyAdapter({
             capabilities: model.capabilities,
             maxTier: maxTierOf(model.capabilities, tiers),
             gatewayOrder: 0
-        }));        return {
+        }));
+        return {
             syncedAt: now,
             health,
             channels: [
@@ -527,7 +539,14 @@ export function createWorkbuddyAdapter({
             // 余额 / 逐号读数变了也要重出一份快照（伪账号的 balance / routable / meta 跟着变）
             lastSnapshot = buildSnapshot(lastModels, now, lastSnapshot.health);
             lastSnapshotAt = now;
-        })().finally(() => {
+        })().catch(error => {
+            // 后台刷新是 `void refresh()` 发起的，没人接它：这里必须自己兜住。
+            // 原来没有 catch —— 只要 buildSnapshot / 后续几步抛出意料外的异常
+            // （比如 tiers 配置形状不对），就会变成 unhandledRejection，
+            // Node 默认直接终止进程，一条渠道的目录解析问题会拖垮整个 Router。
+            lastError = messageOf(error);
+            logLine('workbuddy', `后台刷新异常：${lastError}`);
+        }).finally(() => {
             refreshing = null;
         });
         return refreshing;

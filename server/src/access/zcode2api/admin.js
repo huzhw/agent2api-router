@@ -145,8 +145,12 @@ export function createZcode2apiAdmin({
         let text = '';
         try {
             text = String(readFileImpl(passwordFile, 'utf8'));
-        } catch {
-            throw httpError(`zcode2api 管理密码文件读取失败：${passwordFile}`);
+        } catch (error) {
+            // 错误文案里不带路径：这条 Error 可能被上层带进 HTTP 响应 / 页面，
+            // 密码文件路径暴露的是本机目录布局（与 publicAccessOf 只回「配没配」同口径）。
+            // 路径只写进日志，排查够用。
+            logLine('zcode2api', `管理密码文件读取失败：${passwordFile}（${error?.message || error}）`);
+            throw httpError('zcode2api 管理密码文件读取失败（路径见日志）');
         }
         const password = text.replace(/^\uFEFF/, '').trim();
         if (!password) {
@@ -177,26 +181,34 @@ export function createZcode2apiAdmin({
             headers.authorization = `Bearer ${requestToken}`;
         }
         let response = null;
+        let data = null;
         try {
             const init = { method, headers, signal: controller.signal };
             if (body !== undefined) {
                 init.body = JSON.stringify(body);
             }
             response = await fetchImpl(url, init);
+            // 正文读取也要在 5 秒超时内：原来 finally 里立刻 clearTimeout，
+            // 上游回了响应头却卡住正文时 response.json() 会无限等，把串行的单号组
+            // 同步整轮拖死。把解析放进 try 里，超时由同一个 AbortController 打断。
+            try {
+                data = await response.json();
+            } catch (error) {
+                if (controller.signal.aborted) {
+                    throw error;
+                }
+                data = null;
+            }
         } catch (error) {
             // 脱敏：不透传底层 message（可能带 URL / 内部细节）
-            if (error?.name === 'AbortError') {
+            // 先看 signal 再看 error.name：正文读到一半被 5 秒定时器打断时，
+            // 底层抛的不一定是 AbortError（undici 可能抛 TypeError），按 name 判会误报「连接失败」。
+            if (controller.signal.aborted || error?.name === 'AbortError') {
                 throw httpError(`zcode2api 管理接口 ${method} ${path} 超时（5 秒）`);
             }
             throw httpError(`zcode2api 管理接口 ${method} ${path} 连接失败`);
         } finally {
             clearTimeout(timer);
-        }
-        let data = null;
-        try {
-            data = await response.json();
-        } catch {
-            data = null;
         }
         if (!response.ok) {
             const code = errorCodeOf(data);

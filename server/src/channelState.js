@@ -144,8 +144,57 @@ export function createChannelState(config, persistence = null) {
 
     /** 灌族表（index.js 在账号同步后调用；families = channelFamiliesOf 的返回）。 */
     function setFamilyMap(families) {
+        // 旧族表要留着：主渠道被删、族键从 raccoon 改成 raccoon-plugin 时，
+        // 只有旧族表知道「哪些成员原属这一族」，据此把旧族键上的状态搬过去
+        const previous = familyMap;
         familyMap = families instanceof Map ? families : new Map();
-        rekeyChannelsToFamilies();
+        rekeyChannelsToFamilies(previous);
+    }
+
+    /**
+     * 族键改名：旧族键在新族表里既不是族键也不是任何族的成员（主渠道被删、只剩插件条目），
+     * 它下面的状态得跟着搬到幸存成员的新族键 —— 否则活跃号 / 冷却全落在孤儿键上，
+     * 幸存条目从头开始（多一次激活、已在冷却的号被重复撞），页面上还会多出幽灵渠道行。
+     *
+     * 判定口径：
+     * - 旧族键还活着（仍是族键或成员）→ 不算改名，由常规 rekey 处理；
+     * - 旧族成员里还活着的，它们的族键就是迁移目标；**目标必须唯一**（歧义不搬，宁可留孤儿）；
+     * - 新族表为空（启动首轮还没同步出渠道）→ 不判定谁死了，什么都不搬，避免误清全部状态。
+     *
+     * @returns {Map<string,string>} 旧族键 → 新族键
+     */
+    function retiredFamilyRenames(previousFamilies) {
+        const renames = new Map();
+        if (!(previousFamilies instanceof Map) || previousFamilies.size === 0 || familyMap.size === 0) {
+            return renames;
+        }
+        // 新族表下还活着的渠道（族键 + 全部成员）
+        const live = new Set();
+        for (const [key, members] of familyMap) {
+            live.add(key);
+            for (const member of members ?? []) {
+                live.add(member);
+            }
+        }
+        for (const [oldKey, members] of previousFamilies) {
+            if (live.has(oldKey)) {
+                continue;
+            }
+            const targets = new Set();
+            for (const member of members ?? []) {
+                if (!live.has(member)) {
+                    continue; // 这个成员也一起没了
+                }
+                const fam = familyKey(member);
+                if (fam && fam !== oldKey) {
+                    targets.add(fam);
+                }
+            }
+            if (targets.size === 1) {
+                renames.set(oldKey, [...targets][0]);
+            }
+        }
+        return renames;
     }
 
     /**
@@ -153,10 +202,16 @@ export function createChannelState(config, persistence = null) {
      * 活跃号 / 冷却落在裸渠道键上；族表灌入后 stateOf 全部落到族键，裸键就成了
      * 读不到的孤儿 —— 活跃号丢要重新激活、冷却丢会重复撞上游。族表每次变化时把
      * 旧键状态搬进族键后清掉，之后不再残留。
+     *
+     * 同一次调用里还处理「族键改名」（retiredFamilyRenames）：主渠道被删后族键换人，
+     * 旧族键下的状态按改名表搬到新族键。
      */
-    function rekeyChannelsToFamilies() {
+    function rekeyChannelsToFamilies(previousFamilies = null) {
+        const renames = retiredFamilyRenames(previousFamilies);
+        /** 统一解析：先看族键改名表，再走当前族表（改名表优先，旧族键已不在当前族表里） */
+        const resolve = (provider) => renames.get(provider) ?? familyKey(provider);
         for (const [key, state] of [...channels]) {
-            const fam = familyKey(key);
+            const fam = resolve(key);
             if (fam === key) {
                 continue;
             }
@@ -193,37 +248,39 @@ export function createChannelState(config, persistence = null) {
         }
         // 429 升级计数与五张旁注表同样按族键重排（读侧全过 familyKey，旧键留着就是幽灵）
         const maxOf = (left, right) => Math.max(Number(left) || 0, Number(right) || 0);
-        rekeyMap(rateLimitStrikes, (value, existing) => [...new Set([...existing, ...value])].sort((l, r) => l - r));
-        rekeyMap(cooldownMeta);
-        rekeyMap(featureMeta);
-        rekeyMap(modelMeta);
-        rekeyMap(visionMeta);
-        rekeyMap(accountModelMeta);
-        rekeyMap(modelExclusions, maxOf);
-        rekeyMap(accountModelExclusions, maxOf);
-        rekeyMap(visionBlocks, maxOf);
+        rekeyMap(rateLimitStrikes, (value, existing) => [...new Set([...existing, ...value])].sort((l, r) => l - r), resolve);
+        rekeyMap(cooldownMeta, null, resolve);
+        rekeyMap(featureMeta, null, resolve);
+        rekeyMap(modelMeta, null, resolve);
+        rekeyMap(visionMeta, null, resolve);
+        rekeyMap(accountModelMeta, null, resolve);
+        rekeyMap(modelExclusions, maxOf, resolve);
+        rekeyMap(accountModelExclusions, maxOf, resolve);
+        rekeyMap(visionBlocks, maxOf, resolve);
         // 上下文上限：只收紧不放宽 —— 已有更严且未过期的保留更严那条
         rekeyMap(contextCaps, (value, existing) => (
             existing && existing.until > Date.now() && existing.tokens <= value.tokens ? existing : value
-        ));
+        ), resolve);
         rekeyMap(featureBlocks, (value, existing) => {
             const merged = { ...existing };
             for (const [feature, until] of Object.entries(value)) {
                 merged[feature] = maxOf(merged[feature], until);
             }
             return merged;
-        });
+        }, resolve);
     }
 
     /**
      * 键首段（provider）归一到族键并合并：`<provider>[\u0000<其余>]` → `<族键>[\u0000<其余>]`，
      * 同键已存在时按 mergeOf(旧值, 已有值) 合并（默认保留已有）；合并完旧键删除。
+     *
+     * @param {Function} [resolve] 首段归一函数（缺省 familyKey；族键改名时由调用方注入改名表）
      */
-    function rekeyMap(map, mergeOf = null) {
+    function rekeyMap(map, mergeOf = null, resolve = familyKey) {
         for (const [key, value] of [...map]) {
             const cut = key.indexOf('\u0000');
             const head = cut < 0 ? key : key.slice(0, cut);
-            const fam = familyKey(head);
+            const fam = resolve(head);
             if (fam === head) {
                 continue;
             }
@@ -827,12 +884,24 @@ export function createChannelState(config, persistence = null) {
             return 0;
         };
         const reasonOf = (value) => (value && typeof value === 'object' && typeof value.reason === 'string' ? value.reason : '');
-        // 第一遍只收活跃号：换号锁得挂在恢复出来的号上，锁先到没处挂
+        /**
+         * 第一遍只收活跃号：换号锁得挂在恢复出来的号上，锁先到没处挂。
+         *
+         * 同一族可能同时有多条 act 键：当前版本写穿只写族键（act:agent2api::raccoon），
+         * 但历史版本写过裸族键（act:raccoon）与裸成员键（act:raccoon-plugin），线上实测
+         * 这些旧键还在、且与族成员键记的是**不同的号**（raccoon 的号 vs raccoon-plugin 的号）。
+         * 原来按 SCAN 顺序「后到者覆盖」，同一族的活跃号取决于扫描顺序 —— 每次重启可能不同，
+         * 族内成员看到的活跃号也会跟着变（首轮请求白撞一次 / 多换一次号）。
+         *
+         * 改成确定性择优：族键条目（当前口径的唯一写入口）优先，其次按 provider、账号 id
+         * 字典序定序 —— 不依赖 SCAN 顺序，重启结果可复现。
+         */
+        const activeCandidates = new Map();
         for (const entry of list) {
             if (entry.kind !== 'act') {
                 continue;
             }
-            const [provider] = entry.parts ?? [];
+            const provider = entry.parts?.[0];
             const accountId = entry.value;
             if (!provider || typeof accountId !== 'string' || accountId === '') {
                 continue;
@@ -840,9 +909,27 @@ export function createChannelState(config, persistence = null) {
             if (accountExists && accountExists(provider, accountId) === false) {
                 continue;
             }
-            const state = stateOf(provider);
-            if (state.activeAccountId !== accountId) {
-                state.activeAccountId = accountId;
+            const fam = familyKey(provider);
+            const rank = familyKey(provider) === provider ? 0 : 1;
+            const current = activeCandidates.get(fam);
+            if (!current) {
+                activeCandidates.set(fam, { accountId, rank, provider });
+                continue;
+            }
+            // 已有更好的候选（族键条目，或同权重下字典序更小的）就不被覆盖
+            if (current.rank < rank) {
+                continue;
+            }
+            if (current.rank === rank && (current.provider < provider
+                || (current.provider === provider && current.accountId <= accountId))) {
+                continue;
+            }
+            activeCandidates.set(fam, { accountId, rank, provider });
+        }
+        for (const [fam, picked] of activeCandidates) {
+            const state = stateOf(fam);
+            if (state.activeAccountId !== picked.accountId) {
+                state.activeAccountId = picked.accountId;
                 restored += 1;
             }
         }

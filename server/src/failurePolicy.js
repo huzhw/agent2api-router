@@ -207,7 +207,14 @@ export function isVisionFailure({ code = '', message = '' } = {}) {
 
 /**
  * 解析上游错误体（网关可能返回 JSON，也可能是纯文本）。
- * 解析失败返回 null，由调用方按状态码兜底。
+ *
+ * 只解析 JSON：纯文本 / HTML 正文一律返回 null，由调用方按状态码兜底。
+ * 不把任意文本当 message 参与关键词匹配 —— 反向代理的 HTML 错误页、上游的长段说明
+ * 里可能碰巧出现「不支持工具」「封禁」这类词，照它分类会误锁号。
+ *
+ * `{"error":"一句话"}`（OpenAI 兼容上游常见写法）单独兜住：error 是字符串时把它当 message。
+ * 原来 inner 落回顶层对象、message 取到空串，按文案认的规则（永久失效 / 繁忙 / 特性限制等）
+ * 在这类错误体上整批失效。
  */
 export function parseErrorBody(text) {
     if (typeof text !== 'string') {
@@ -222,6 +229,8 @@ export function parseErrorBody(text) {
         if (!parsed || typeof parsed !== 'object') {
             return null;
         }
+        // error 是字符串的写法：把这句话当 message（见上方说明）
+        const stringError = typeof parsed.error === 'string' ? parsed.error : '';
         const inner = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
         // upstream_code 是插件透传的上游业务码（如 LobsterAI 40302），
         // 字段名可能是 upstream_code / upstreamCode；数字或数字字符串都认。
@@ -235,12 +244,13 @@ export function parseErrorBody(text) {
                 upstreamCode = parsedCode;
             }
         }
+        const innerMessage = typeof inner.message === 'string' ? inner.message : '';
         return {
             code: typeof inner.code === 'string' ? inner.code : '',
             // type 与 code 分开取：网关自身 401 走 type（invalid_api_key），
             // 上游渠道错误走 code（插件业务码）；两层都要，判鉴权归属时先看这两处。
             type: typeof inner.type === 'string' ? inner.type : '',
-            message: typeof inner.message === 'string' ? inner.message : '',
+            message: innerMessage !== '' ? innerMessage : stringError,
             // 凭证作用域：gateway 输出的字段名是 credential_scope（插件协议里可能是 camelCase）。
             // provider / model 表示坏的是共享凭证，同渠道换号也会撞同一堵墙。
             credentialScope: readCredentialScope(inner),
@@ -541,7 +551,8 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
-    // 402（余额 / 积分耗尽）：与 429 同法——上游给了恢复时间就按它冷却，没给走兜底值。
+    // 402（余额 / 积分耗尽）：上游给了恢复时间就直接采用（不套 429 那道「不足配置值就改按兜底」的
+    // 闸——402 的 reset_at 是真实配额恢复时刻，可能比兜底短），没给走兜底值（抖动 + 下限）。
     // 不冷却的话对账间隙内 Router 会反复选中空号白费重试（dumate points_exceeded 实测带 reset_at）。
     if (status === 402) {
         return decision({
@@ -760,6 +771,21 @@ export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 
         return { ratio, windowMs };
     }
 
+    /**
+     * 比例兜到 0–1：超 1 按 1（不放大预算）；负数 / 非数字按 0（停止重试）。
+     * 负数宁可当「紧急停重试」处理也不回落到缺省值 —— 配置事故时少重试比多打上游安全。
+     */
+    function safeRatio(value) {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+            return 0;
+        }
+        if (parsed > 1) {
+            return 1;
+        }
+        return parsed;
+    }
+
     /** 丢掉窗口外的事件。 */
     function prune(now) {
         const start = now - params().windowMs;
@@ -780,6 +806,10 @@ export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 
 
     /**
      * 现在还能不能再重试：窗口内重试数 < max(最少重试数, 总请求数 × 比例)。
+     *
+     * 比例为 0 表示「完全停重试」（管理台的紧急开关）：直接拦，不保底最少 3 次 ——
+     * 原来无脑 max(minRetries, …)，把 ratio=0 顶回 3，管理员想立刻止血时运行中的
+     * 预算器不认账（readParams 只改了配置，allowed 这边还留着保底）。
      */
     function allowed(now = Date.now()) {
         prune(now);
@@ -791,7 +821,11 @@ export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 
                 retries += 1;
             }
         }
-        const budget = Math.max(minRetries, Math.floor(total * params().ratio));
+        const ratio = safeRatio(params().ratio);
+        if (ratio === 0) {
+            return false;
+        }
+        const budget = Math.max(minRetries, Math.floor(total * ratio));
         return retries < budget;
     }
 

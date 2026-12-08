@@ -140,6 +140,25 @@ test('今日用量：一条计价请求都没有时总额写 null，不是 0', (
     assert.deepEqual(summary.providers, []);
 });
 
+test('今日用量：有请求但都没算出成本时总额写 null，不写 0 冒充', () => {
+    // 上游没算出成本的渠道 cost_usd 是 NULL —— 合计是「未知」，不是「花了 0 元」
+    const summary = summarizeUsage([
+        { provider: 'doubaowork', requests: 3, costUsd: null, totalTokens: 120, promptTokens: 100, cachedTokens: 0, completionTokens: 20 }
+    ], 7.1);
+    assert.equal(summary.today.requests, 3);
+    assert.equal(summary.today.costUsd, null);
+    assert.equal(summary.today.costCny, null);
+    assert.equal(summary.providers[0].costUsd, null);
+});
+
+test('今日用量：真 0 成本（免费模型）照常给 0，不当未知', () => {
+    const summary = summarizeUsage([
+        { provider: 'free-model', requests: 1, costUsd: 0, totalTokens: 10, promptTokens: 10, cachedTokens: 0, completionTokens: 0 }
+    ], 7.1);
+    assert.equal(summary.today.costUsd, 0);
+    assert.equal(summary.today.costCny, 0);
+});
+
 test('日界：本机自然日 00:00 起，跨度正好 24 小时', () => {
     const now = new Date(2026, 11, 2, 10, 16, 3).getTime();
     const [start, end] = localDayRange(now);
