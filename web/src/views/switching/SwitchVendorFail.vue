@@ -7,12 +7,21 @@ import { fetchExternalInflight } from '../../api.js';
 import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } from '../../../../shared/failureDurations.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../../../shared/externalInflight.js';
 import { PROVIDER_FAILURE_RULES } from '../../../../server/src/providerFailureRules.js';
-import { ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
+import AccessChip from '../../components/AccessChip.vue';
 
 /**
  * 换号规则 · 渠道专属失败：按渠道识别的失败，怎么认、歇谁、歇多久、影响面。
  * 通用分级（429 / 401 / 403 / 5xx / 慢响应等）留在「失败重试」页，本页只写各渠道的专属规则。
+ *
+ * 多接入（2026-12-08）：规则表每条带 access 字段（'agent2api' / 'zcode2api' / '*' 通配），
+ * 页面按接入分组展示 —— 同一家上游在不同接入里可能吃不同的规则。
  */
+const props = defineProps({
+    /** 只看这个接入的规则（'agent2api' / 'zcode2api'…）；空 = 全部，按接入分组 */
+    accessId: { type: String, default: '' }
+});
+
 const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 
 /**
@@ -35,7 +44,7 @@ function gateReading(target) {
     if (!live || !live.fresh) {
         return '暂无读数（放行）';
     }
-    return `在飞 ${live.inflight} / 上限 ${live.maxConcurrent}`;
+    return `进行中 ${live.inflight} / 上限 ${live.maxConcurrent}`;
 }
 
 /** 入口在飞数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。 */
@@ -79,6 +88,244 @@ function coverageOf(provider) {
     return head + '（族：' + ids.join(' / ') + '）';
 }
 
+/**
+ * 规则所属接入：规则表的 access 字段（'agent2api' / 'zcode2api' / '*' 通配）。
+ * 没写 access 的历史条目按 Agent2API 算 —— 这张表本来就是网关那家的规则。
+ */
+function accessOfRule(rule) {
+    return String(rule.access ?? 'agent2api');
+}
+
+/**
+ * 每条规则的展示文案：规则表只给识别条件与处置参数，页面负责翻成人话。
+ * 键是规则 id；表里新增规则时没有文案也能渲染（下面 fallbackRow 兜住，不丢行）。
+ * lock / impact 里用到运行时配置（eff.*）的，做成函数，配置改了页面刷新即跟上。
+ */
+const ROW_TEXT = {
+    'lobsterai-credit-40301': {
+        how: 'LobsterAI 额度码 40301（错误体 upstream_code）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiCreditLock * 1000)}（固定值）`,
+        impact: () => `账号对该模型无权益 / 积分耗尽（跑爆积分后撞它，签到补分后同号即恢复）；只歇该号、不退避渠道，本单换渠道重试；失败换号锁 ${fmtDuration(eff.value.failLock * 1000)} 秒内同渠道不换号，到期后自动改用同渠道其它号`,
+        rowClass: 'row-acct'
+    },
+    'lobsterai-risk-40302': {
+        how: 'LobsterAI 风控码 40302（错误体 upstream_code）',
+        who: '该号 + 整渠道',
+        lock: () => `号锁 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000)} / 渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)}`,
+        impact: () => `上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)} 后坏号仍在冷却、自动改用同渠道其它号`,
+        rowClass: 'row-acct'
+    },
+    'loomy-upstream-bad-request': {
+        how: 'Loomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）',
+        who: '该号 + 整渠道',
+        lock: () => `号锁 ${fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000)} / 渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)}（固定值）`,
+        impact: () => `插件判定请求参数不兼容、要求换 provider；本单换渠道重试，客户端拿到正常回答；冻结期间整条 Loomy 不接新单，${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)} 后坏号仍在冷却、自动改用同渠道其它号`,
+        rowClass: 'row-acct'
+    },
+    'trae-transport-502': {
+        how: 'Trae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）',
+        who: '该「渠道 × 模型」条目',
+        lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000)}（固定值）`,
+        impact: () => '插件判定连接或服务异常；只挡这一条，同渠道其它模型照常；本单换渠道重试',
+        rowClass: 'row-chan'
+    },
+    'tabbit-tools-budget': {
+        how: 'Tabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）',
+        who: '该「渠道 × 模型」条目',
+        lock: () => `大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记 ${fmtDuration(eff.value.contextCap * 1000)} 上下文上限`,
+        impact: () => '本单换渠道重试；后续同样大的请求绕开该条目，小请求照常',
+        rowClass: 'row-chan'
+    },
+    'codearts-body-limit': {
+        how: 'CodeArts 请求体超上限（400，codearts_invalid_input / 文案「CodeArts 请求约 N MiB，超过上游 10 MiB 上限」）',
+        who: '该「渠道 × 模型」条目',
+        lock: () => `大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记 ${fmtDuration(eff.value.contextCap * 1000)} 上下文上限`,
+        impact: () => '插件转发前自查请求体超过上游 10 MiB 硬上限（只属于 CodeArts 一家，accio 64 MiB、deepseek-web 32 MiB 都更宽）；本单换渠道重试；后续同样大的请求绕开该条目，小请求照常',
+        rowClass: 'row-chan'
+    },
+    'codearts-content-refused': {
+        how: 'CodeArts 内容审核拒答（400 / 403，content_filter / codearts_content_blocked / 正文含「InferHub.ModelArts.81011」/「内容策略终止」）',
+        who: '该「渠道 × 模型」条目',
+        lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000)}（固定值）`,
+        impact: () => `上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，${fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000)} 后该条目自动恢复，不误伤后续正常内容`,
+        rowClass: 'row-chan'
+    },
+    'codearts-credit-exhausted': {
+        how: 'CodeArts 账号积分耗尽（400 / 403，正文含「TM.00001050」/「credits have been exhausted」）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.codeartsCreditLock * 1000)}（固定值）`,
+        impact: () => '账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中',
+        rowClass: 'row-acct'
+    },
+    'officeace-auth-invalid': {
+        how: 'OfficeAce AppKey 偶发失效（401，正文含「APIG.1009」/「AppKey or AppSecret is invalid」）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.officeaceAuthLock * 1000)}（固定值）`,
+        impact: () => '华为 MaaS 回 AppKey / AppSecret 无效，但实测同号撞完 401 一分钟后又能 200——是上游鉴权偶发拒绝，不是凭证永久失效；只歇该号一小段、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答',
+        rowClass: 'row-acct'
+    },
+    'officeace-maas-not-linked': {
+        how: 'OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked / 文案「还没有接入华为云 MaaS」）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.officeaceMaasLock * 1000)}（固定值）`,
+        impact: () => '账号能登录但凭据里没有 modelAppKey，要到 OfficeAce 客户端完成一次「接入华为云 MaaS 模型」；这是账号配置缺口、与请求内容无关，只歇该号一段时间、本单换渠道重试，接入后下一轮同步自动恢复',
+        rowClass: 'row-acct'
+    },
+    'qwenwork-upstream-refused': {
+        how: 'qwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）',
+        who: '该号 + 该「渠道 × 模型」条目',
+        lock: () => `号冷却 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock * 1000)} / 条目排除 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude * 1000)}（固定值）`,
+        impact: () => '网关把上游策略性拒绝包成通用 403，实测同一天多个不同账号都撞它、同渠道另一个号照常——不是凭证失效；只歇该号与该条目、不退避整条渠道、不加失败换号锁，本单换渠道重试，客户端拿到正常回答',
+        rowClass: 'row-acct'
+    }
+};
+
+// 外部并发闸的规则也在规则表里（id = inflight-limit-<provider>），文案按闸目标动态生成
+for (const target of EXTERNAL_INFLIGHT_TARGETS) {
+    ROW_TEXT[`inflight-limit-${target.provider}`] = {
+        how: `${target.label} 入口并发已满（503，业务码或文案含「${PANEL_INFLIGHT_CODE}」）`,
+        who: '整条渠道（不锁号）',
+        lock: () => `退避 ${fmtDuration(EXTERNAL_INFLIGHT_POLICY.backoffSec * 1000)} 起步；${Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60)} 分钟内连续 ${EXTERNAL_INFLIGHT_POLICY.escalateCount} 次升到 ${fmtDuration(EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec * 1000)}`,
+        impact: () => '渠道上游是别的号池入口，入口的并发总闸满了——是「此刻忙」不是号坏；不锁号，退避整条渠道，本单换渠道重试，客户端拿到正常回答',
+        rowClass: 'row-chan'
+    };
+}
+
+/**
+ * 不属于规则表、但页面上要交代的一行：Trae 签到风控拒绝。
+ * 它走签到链路、不参与模型转发，所以规则表里没有；挂到 Trae 所在的接入组里。
+ */
+const EXTRA_ROWS = [
+    {
+        key: 'trae-checkin-refuse',
+        accessId: 'agent2api',
+        provider: 'trae',
+        how: 'Trae 签到「暂时拒绝，请稍后手动重试」（每日签到链路，不是模型转发失败）',
+        coverage: '—',
+        who: '不锁号 / 不锁渠道',
+        lock: () => '当天主轮与复检不再打；晚场（19:00–22:00）限 2 次补试',
+        impact: () => '风控粘性拒绝：白天连打连拒、晚间放行（网关流水实证跨 0 点资格刷新，不是滚动 24h 窗口）；当晚翻不了案留次日主轮重新分级，账号本身不受影响',
+        rowClass: 'row-acct'
+    }
+];
+
+/**
+ * 规则表里没有文案的规则（以后新增的）：按识别条件 + 处置参数渲染一行，
+ * 宁可字段少也不丢规则 —— 页面少一行比说错一行更糟。
+ */
+function fallbackRow(rule) {
+    const decision = rule.decision ?? {};
+    const parts = [];
+    if (decision.accountCooldownSec) {
+        parts.push(`号冷却 ${fmtDuration(decision.accountCooldownSec * 1000)}`);
+    }
+    if (decision.channelBackoffSec) {
+        parts.push(`渠道退避 ${fmtDuration(decision.channelBackoffSec * 1000)}`);
+    }
+    if (decision.modelExcludeSec) {
+        parts.push(`条目排除 ${fmtDuration(decision.modelExcludeSec * 1000)}`);
+    }
+    // 歇谁 / 行色按「退不退避渠道」分两种业务含义，逐支写，不拼三元
+    let who = '该号';
+    let rowClass = 'row-chan';
+    if (decision.punishChannel === false) {
+        who = '该号（不退避渠道）';
+        rowClass = 'row-acct';
+    }
+    return {
+        key: rule.id,
+        accessId: accessOfRule(rule),
+        provider: rule.provider,
+        how: rule.label,
+        coverage: coverageOf(rule.provider),
+        who,
+        lock: () => (parts.length > 0 ? parts.join(' / ') : '—'),
+        impact: () => (decision.reason ? String(decision.reason) : '—'),
+        rowClass
+    };
+}
+
+/** 规则 id → 展示行（文案表里有就用，没有就兜底），并按接入分组 */
+const ruleGroups = computed(() => {
+    const byAccess = new Map();
+    for (const rule of PROVIDER_FAILURE_RULES) {
+        const access = accessOfRule(rule);
+        const text = ROW_TEXT[rule.id];
+        const row = text
+            ? {
+                key: rule.id,
+                accessId: access,
+                provider: rule.provider,
+                how: text.how,
+                coverage: coverageOf(rule.provider),
+                who: text.who,
+                lock: text.lock,
+                impact: text.impact,
+                rowClass: text.rowClass
+            }
+            : fallbackRow(rule);
+        if (!byAccess.has(access)) {
+            byAccess.set(access, []);
+        }
+        byAccess.get(access).push(row);
+    }
+    // 不属于规则表的补充行：挂到同接入、同 provider 的组末尾（组不存在就补一组）
+    for (const extra of EXTRA_ROWS) {
+        if (!byAccess.has(extra.accessId)) {
+            byAccess.set(extra.accessId, []);
+        }
+        byAccess.get(extra.accessId).push(extra);
+    }
+
+    const groups = [];
+    for (const [access, rows] of byAccess) {
+        if (access === '*') {
+            continue;
+        }
+        groups.push({
+            key: access,
+            kind: 'access',
+            accessId: access,
+            // 块名由 AccessChip 显示，title 留空不重复写一遍
+            title: '',
+            rows
+        });
+    }
+    // 通用规则（access='*'）单独一组，永远排最后
+    const universal = byAccess.get('*');
+    if (universal) {
+        groups.push({ key: '*', kind: 'any', accessId: '', title: '所有接入都吃这些规则', rows: universal });
+    }
+    return groups;
+});
+
+/**
+ * 页面实际展示的分组：
+ *  - 传了 accessId：只显示「本接入 + 通用」两组，别的接入的规则不占位置（那是别家的口径）；
+ *  - 没传：每家接入一组 + 通用一组。
+ */
+const shownGroups = computed(() => {
+    const wanted = props.accessId;
+    if (!wanted) {
+        return ruleGroups.value;
+    }
+    return ruleGroups.value.filter((group) => group.kind === 'any' || group.accessId === wanted);
+});
+
+/**
+ * 是否显示接入块标题：
+ * 只有一组且是「通用」（后端旧版本、规则都不带 access）时不显示 —— 一个标题占一行纯属噪音；
+ * 其余情况都显示，让人知道这一块属于哪家。
+ */
+const showGroupHead = computed(() => {
+    const groups = shownGroups.value;
+    if (groups.length > 1) {
+        return true;
+    }
+    return groups.length === 1 && groups[0].accessId !== '';
+});
+
 onMounted(() => {
     ensureChannelMeta().catch(() => {
         // 显示名读不到就显示 provider id
@@ -106,13 +353,8 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类，加入口并发已满 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">LobsterAI / Loomy / Trae / Tabbit / CodeArts 五类，加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
-                </div>
-                <div class="plan-sw-exit">
-                    <span class="plan-sw-exit-label">出口</span>
-                    <span class="sw-chip ok">命中渠道规则 → 按本页锁号 / 退避 / 排除条目</span>
-                    <span class="sw-chip info">没命中 → 回「失败重试」页按通用分级</span>
                 </div>
                 <div class="plan-sw-legend">
                     <span class="plan-sw-exit-label">行色</span>
@@ -121,6 +363,7 @@ function goFailure() {
                 </div>
                 <table class="plan-table plan-switch-table">
                     <colgroup>
+                        <col class="c-access" />
                         <col class="c-what" />
                         <col class="c-cover" />
                         <col class="c-how" />
@@ -129,6 +372,7 @@ function goFailure() {
                     </colgroup>
                     <thead>
                         <tr>
+                            <th>接入</th>
                             <th>怎么认（上游返回）</th>
                             <th>覆盖渠道（按族）</th>
                             <th>歇谁</th>
@@ -137,103 +381,41 @@ function goFailure() {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr class="row-acct">
-                            <td>LobsterAI 额度码 40301（错误体 upstream_code）</td>
-                            <td class="vendor-cover">{{ coverageOf('lobsterai') }}</td>
-                            <td>该号</td>
-                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiCreditLock * 1000) }}（固定值）</td>
-                            <td>账号对该模型无权益 / 积分耗尽（跑爆积分后撞它，签到补分后同号即恢复）；只歇该号、不退避渠道，本单换渠道重试；失败换号锁 {{ fmtDuration(eff.failLock * 1000) }} 秒内同渠道不换号，到期后自动改用同渠道其它号</td>
+                        <!-- 空态：本接入没有专属规则也没通用规则时给一句人话 -->
+                        <tr v-if="shownGroups.length === 0">
+                            <td colspan="6" class="vendor-empty">这个接入没有专属规则，也没有通用规则；失败全部走「失败重试」页的通用分级</td>
                         </tr>
-                        <tr class="row-acct">
-                            <td>LobsterAI 风控码 40302（错误体 upstream_code）</td>
-                            <td class="vendor-cover">{{ coverageOf('lobsterai') }}</td>
-                            <td>该号 + 整渠道</td>
-                            <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }}</td>
-                            <td>上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>Loomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）</td>
-                            <td class="vendor-cover">{{ coverageOf('loomy') }}</td>
-                            <td>该号 + 整渠道</td>
-                            <td class="num">号锁 {{ fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000) }} / 渠道退避 {{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }}（固定值）</td>
-                            <td>插件判定请求参数不兼容、要求换 provider；本单换渠道重试，客户端拿到正常回答；冻结期间整条 Loomy 不接新单，{{ fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000) }} 后坏号仍在冷却、自动改用同渠道其它号</td>
-                        </tr>
-                        <tr class="row-chan">
-                            <td>Trae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）</td>
-                            <td class="vendor-cover">{{ coverageOf('trae') }}</td>
-                            <td>该「渠道 × 模型」条目</td>
-                            <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000) }}（固定值）</td>
-                            <td>插件判定连接或服务异常；只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>Trae 签到「暂时拒绝，请稍后手动重试」（每日签到链路，不是模型转发失败）</td>
-                            <td>不锁号 / 不锁渠道</td>
-                            <td class="num">当天主轮与复检不再打；晚场（19:00–22:00）限 2 次补试</td>
-                            <td>风控粘性拒绝：白天连打连拒、晚间放行（网关流水实证跨 0 点资格刷新，不是滚动 24h 窗口）；当晚翻不了案留次日主轮重新分级，账号本身不受影响</td>
-                        </tr>
-                        <tr class="row-chan">
-                            <td>Tabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）</td>
-                            <td class="vendor-cover">{{ coverageOf('tabbit') }}</td>
-                            <td>该「渠道 × 模型」条目</td>
-                            <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
-                            <td>本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
-                        </tr>
-                        <tr class="row-chan">
-                            <td>CodeArts 请求体超上限（400，codearts_invalid_input / 文案「CodeArts 请求约 N MiB，超过上游 10 MiB 上限」）</td>
-                            <td class="vendor-cover">{{ coverageOf('codearts') }}</td>
-                            <td>该「渠道 × 模型」条目</td>
-                            <td class="num">大请求（估算 ≥ {{ CONTEXT_CAP_MIN_TOKENS / 10000 }} 万 token）记 {{ fmtDuration(eff.contextCap * 1000) }} 上下文上限</td>
-                            <td>插件转发前自查请求体超过上游 10 MiB 硬上限（只属于 CodeArts 一家，accio 64 MiB、deepseek-web 32 MiB 都更宽）；本单换渠道重试；后续同样大的请求绕开该条目，小请求照常</td>
-                        </tr>
-                        <tr class="row-chan">
-                            <td>CodeArts 内容审核拒答（400 / 403，content_filter / codearts_content_blocked / 正文含「InferHub.ModelArts.81011」/「内容策略终止」）</td>
-                            <td class="vendor-cover">{{ coverageOf('codearts') }}</td>
-                            <td>该「渠道 × 模型」条目</td>
-                            <td class="num">排除 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }}（固定值）</td>
-                            <td>上游内容审核判「不该回答」，内容触发与号无关——不锁号（同渠道换号只会再废一个号）、不退避渠道；本单换渠道重试，{{ fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000) }} 后该条目自动恢复，不误伤后续正常内容</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>CodeArts 账号积分耗尽（400 / 403，正文含「TM.00001050」/「credits have been exhausted」）</td>
-                            <td class="vendor-cover">{{ coverageOf('codearts') }}</td>
-                            <td>该号</td>
-                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.codeartsCreditLock * 1000) }}（固定值）</td>
-                            <td>账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>OfficeAce AppKey 偶发失效（401，正文含「APIG.1009」/「AppKey or AppSecret is invalid」）</td>
-                            <td class="vendor-cover">{{ coverageOf('officeace') }}</td>
-                            <td>该号</td>
-                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.officeaceAuthLock * 1000) }}（固定值）</td>
-                            <td>华为 MaaS 回 AppKey / AppSecret 无效，但实测同号撞完 401 一分钟后又能 200——是上游鉴权偶发拒绝，不是凭证永久失效；只歇该号一小段、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked / 文案「还没有接入华为云 MaaS」）</td>
-                            <td class="vendor-cover">{{ coverageOf('officeace') }}</td>
-                            <td>该号</td>
-                            <td class="num">冷却 {{ fmtDuration(FIXED_FAILURE_SEC.officeaceMaasLock * 1000) }}（固定值）</td>
-                            <td>账号能登录但凭据里没有 modelAppKey，要到 OfficeAce 客户端完成一次「接入华为云 MaaS 模型」；这是账号配置缺口、与请求内容无关，只歇该号一段时间、本单换渠道重试，接入后下一轮同步自动恢复</td>
-                        </tr>
-                        <tr class="row-acct">
-                            <td>qwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）</td>
-                            <td class="vendor-cover">{{ coverageOf('qwenwork') }}</td>
-                            <td>该号 + 该「渠道 × 模型」条目</td>
-                            <td class="num">号冷却 {{ fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock * 1000) }} / 条目排除 {{ fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude * 1000) }}（固定值）</td>
-                            <td>网关把上游策略性拒绝包成通用 403，实测同一天多个不同账号都撞它、同渠道另一个号照常——不是凭证失效；只歇该号与该条目、不退避整条渠道、不加失败换号锁，本单换渠道重试，客户端拿到正常回答</td>
-                        </tr>
-                        <tr v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider" class="row-chan">
-                            <td>{{ target.label }} 入口并发已满（503，业务码或文案含「{{ PANEL_INFLIGHT_CODE }}」）</td>
-                            <td class="vendor-cover">{{ coverageOf(target.provider) }}</td>
-                            <td>整条渠道（不锁号）</td>
-                            <td class="num">退避 {{ fmtDuration(EXTERNAL_INFLIGHT_POLICY.backoffSec * 1000) }} 起步；{{ Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60) }} 分钟内连续 {{ EXTERNAL_INFLIGHT_POLICY.escalateCount }} 次升到 {{ fmtDuration(EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec * 1000) }}</td>
-                            <td>渠道上游是别的号池入口，入口的并发总闸满了——是「此刻忙」不是号坏；不锁号，退避整条渠道，本单换渠道重试，客户端拿到正常回答</td>
-                        </tr>
+                        <!-- 按接入分组：每组一张小表头（接入 + 规则条数），组内逐条规则；只有一组时不插表头 -->
+                        <template v-for="group in shownGroups" :key="group.key">
+                            <tr v-if="showGroupHead" class="vendor-group-row">
+                                <td colspan="6">
+                                    <div class="vendor-group-head">
+                                        <AccessChip v-if="group.accessId" :access-id="group.accessId" />
+                                        <span v-else class="vendor-group-tag">通用</span>
+                                        <span v-if="group.title" class="vendor-group-name">{{ group.title }}</span>
+                                        <span class="vendor-group-count">{{ group.rows.length }} 条规则</span>
+                                    </div>
+                                </td>
+                            </tr>
+                            <tr v-for="row in group.rows" :key="row.key" :class="row.rowClass">
+                                <td class="vendor-access">
+                                    <span v-if="row.accessId === '*'" class="vendor-any" title="所有接入都吃这条规则">所有接入</span>
+                                    <AccessChip v-else :access-id="accessIdOfRow({ accessId: row.accessId })" />
+                                </td>
+                                <td>{{ row.how }}</td>
+                                <td class="vendor-cover" :title="row.coverage">{{ row.coverage }}</td>
+                                <td>{{ row.who }}</td>
+                                <td class="num">{{ row.lock() }}</td>
+                                <td>{{ row.impact() }}</td>
+                            </tr>
+                        </template>
                     </tbody>
                 </table>
                 <div class="plan-sw-cap">发之前先看：外部并发闸</div>
                 <div class="plan-notice info">
                     <div v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider">
                         {{ providerLabel(target.provider) || target.label }} 的上游入口当前 <b>{{ gateReading(target) }}</b>。
-                        入口在飞不超过 <b>{{ gateThreshold(target) }}</b> 才发（发出去之后仍给入口的其它调用方留 {{ target.reserve }} 路）；
+                        入口进行中不超过 <b>{{ gateThreshold(target) }}</b> 才发（发出去之后仍给入口的其它调用方留 {{ target.reserve }} 路）；
                         超过就只跳过这一次、不写冷却，下一个请求重新看。
                     </div>
                     读数每秒刷新一次；读不到或读数过期一律放行，真被入口拒掉再按上一行的规则退避。
@@ -243,7 +425,12 @@ function goFailure() {
                     先按渠道专属识别（错误码 / 文案 / 渠道 id），命中就按上表处理；没命中再回「失败重试」页按 429 / 401 / 403 / 5xx / 慢响应等通用分级处理。
                     渠道专属规则不改变通用重试上限与重试预算。
                     <br />按渠道族命中：规则表里的渠道是族键，同一家上游的插件条目（<code>&lt;base&gt;-plugin</code> / <code>&lt;base&gt;-cn</code>，如 <code>trae-cn</code>、<code>codearts-plugin</code>）同样吃这条规则，
-                    「覆盖渠道」列已按族列出；同族共享惩罚状态（单活跃号 / 在飞 / 退避 / 换号锁 / 条目排除），一处撞规则全族生效。
+                    「覆盖渠道」列已按族列出；同族共享惩罚状态（单活跃号 / 进行中 / 退避 / 换号锁 / 条目排除），一处撞规则全族生效。
+                </div>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">命中渠道规则 → 按本页锁号 / 退避 / 排除条目</span>
+                    <span class="sw-chip info">没命中 → 回「失败重试」页按通用分级</span>
                 </div>
                 <div class="plan-sw-more">
                     <button class="btn small" type="button" @click="goFailure">← 回「失败重试」页看通用分级</button>
@@ -252,3 +439,322 @@ function goFailure() {
         </div>
     </SwitchShell>
 </template>
+
+<style scoped>
+/* ── 渠道专属失败：按渠道的失败表（白卡 / 左 2px 语义条 / 轻底说明，只在本页生效）── */
+
+.plan-sw-flow {
+    padding: 12px 14px 14px;
+}
+
+.plan-sw-card {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.plan-sw-head {
+    padding: 14px 16px 10px;
+}
+
+.plan-sw-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.plan-sw-sub {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.plan-sw-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0 16px 10px;
+}
+
+.plan-sw-exit-label {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.plan-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.plan-table th {
+    position: static;
+    height: 34px;
+    padding: 0 12px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.plan-table.plan-switch-table td {
+    height: 40px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.6;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.plan-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.plan-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.plan-table.plan-switch-table td:first-child {
+    color: var(--text);
+    font-weight: 500;
+}
+
+.plan-table.plan-switch-table td.num {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 接入列：只放一枚小胶囊，窄一点；列宽在页面内定义（styles.css 里没有这一列） */
+.plan-switch-table col.c-access {
+    width: 96px;
+}
+
+.plan-table.plan-switch-table td.vendor-access {
+    white-space: nowrap;
+}
+
+/* 通用规则（access='*'）：没有具体接入，用中性小字代替徽标 */
+.vendor-any {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+/* 空态行：本接入一条规则都没有 */
+.plan-table.plan-switch-table td.vendor-empty {
+    padding: 18px 12px;
+    color: var(--muted);
+    font-size: 12px;
+    text-align: center;
+}
+
+/* 接入分组标题行：浅底分隔带，横跨整表 */
+.plan-table.plan-switch-table tbody tr.vendor-group-row td {
+    height: 30px;
+    padding: 0 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+}
+
+.plan-table.plan-switch-table tbody tr.vendor-group-row:hover td {
+    background: var(--surface-2);
+}
+
+.vendor-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.vendor-group-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.vendor-group-name {
+    flex: none;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.vendor-group-count {
+    flex: none;
+    color: var(--faint);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 覆盖渠道列：族名 + 成员 id 可能很长，单行省略，悬停看全量 */
+.plan-table.plan-switch-table td.vendor-cover {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* 行语义只留左 2px 色条：红 = 歇该号，橙 = 歇整渠道 / 条目 */
+.plan-switch-table tr.row-acct td {
+    background: transparent;
+}
+
+.plan-switch-table tr.row-chan td {
+    background: transparent;
+}
+
+.plan-switch-table tr.row-acct:hover td,
+.plan-switch-table tr.row-chan:hover td {
+    background: #FAFBFC;
+}
+
+.plan-switch-table tr.row-acct td:first-child {
+    box-shadow: inset 2px 0 0 #f87171;
+}
+
+.plan-switch-table tr.row-chan td:first-child {
+    box-shadow: inset 2px 0 0 #fbbf24;
+}
+
+/* 页内说明与分节标题 */
+.plan-notice.info {
+    margin: 12px 16px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--info);
+    border-radius: var(--radius-sm);
+    background: var(--info-soft);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.7;
+}
+
+.plan-notice.info b {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.plan-notice.info code {
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 11px;
+}
+
+.plan-sw-cap {
+    margin: 0;
+    padding: 12px 16px 6px;
+    border-top: 1px solid var(--line);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.plan-sw-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+/* 出口与行色标签：细胶囊 + 小圆点，不用大色块 */
+.sw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sw-chip::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.75;
+}
+
+.sw-chip.ok {
+    border-color: #bbf7d0;
+    background: #fbfefc;
+    color: #047857;
+}
+
+.sw-chip.info {
+    border-color: #bfdbfe;
+    background: #fafcff;
+    color: #1d4ed8;
+}
+
+.sw-chip.danger {
+    border-color: #fecaca;
+    background: #fffafa;
+    color: #b91c1c;
+}
+
+.sw-chip.warn {
+    border-color: #fde68a;
+    background: #fffdf7;
+    color: #b45309;
+}
+
+.plan-sw-more {
+    margin: 0;
+    padding: 12px 16px 14px;
+    border-top: 1px solid var(--line);
+}
+</style>

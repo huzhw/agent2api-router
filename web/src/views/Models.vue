@@ -4,7 +4,6 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
-import { providerTint } from '../providerTint.js';
 import { fetchModels, forceRefresh, fetchConfig } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
@@ -311,6 +310,34 @@ function channelBadgeTitle(provider) {
     lines.push('', `渠道情报截至 ${VERIFIED_AT}，公开资料调研口径`);
     return lines.join('\n');
 }
+
+/**
+ * 渠道徽标的胶囊配色：有问题清单用警示色，没有用信息色。
+ * 只影响视觉，不参与任何判定。
+ */
+function channelBadgeClass(provider) {
+    const meta = channelMetaOf(provider);
+    if (!meta) {
+        return '';
+    }
+    if (meta.issues.length > 0) {
+        return 'warn';
+    }
+    return 'info';
+}
+
+/**
+ * 当前状态筛选的中文名：空态提示里说清「现在是哪个筛选没有结果」。
+ */
+const filterLabel = computed(() => {
+    if (filter.value === 'enabled') {
+        return '仅启用';
+    }
+    if (filter.value === 'disabled') {
+        return '仅停用';
+    }
+    return '全部';
+});
 </script>
 
 <template>
@@ -347,42 +374,40 @@ function channelBadgeTitle(provider) {
                 </div>
             </div>
 
-            <div v-if="filteredProviders.length === 0" class="empty acct-empty">没有匹配的模型</div>
+            <div v-if="filteredProviders.length === 0" class="models-state">
+                <span class="models-state-title">没有匹配的模型</span>
+                <span class="models-state-text">当前筛选（{{ filterLabel }}）下没有结果，换个关键词或切回「全部」。</span>
+            </div>
 
-            <div v-else class="acct-scroll">
+            <div v-else class="acct-scroll models-scroll">
                 <section
                     v-for="provider in filteredProviders"
                     :key="provider.id"
-                    class="channel-section channel-tinted"
+                    class="models-group"
                     :data-channel-id="provider.id"
-                    :style="providerTint(provider.id)"
                 >
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <ProviderLogo :provider="provider.id" :label="provider.label" :size="24" :radius="6" />
-                            <div>
-                                <div class="channel-name">{{ provider.label }}</div>
-                                <div class="channel-id">{{ provider.id }}</div>
+                    <header class="models-group-head">
+                        <div class="models-group-ident">
+                            <ProviderLogo :provider="provider.id" :label="provider.label" :size="22" :radius="5" />
+                            <div class="models-group-text">
+                                <span class="models-group-name">{{ provider.label }}</span>
+                                <span class="models-group-id" :title="provider.id">{{ provider.id }}</span>
                             </div>
                         </div>
-                        <div class="channel-counts">
+                        <div class="models-group-badges">
                             <span
                                 v-if="channelMetaOf(provider)"
-                                class="chip channel-badge"
-                                :class="{ warn: channelMetaOf(provider).issues.length > 0 }"
+                                class="pill"
+                                :class="channelBadgeClass(provider)"
                                 :title="channelBadgeTitle(provider)"
                             >
-                                <i class="chip-dot"></i>{{ channelMetaOf(provider).label }}
+                                {{ channelMetaOf(provider).label }}
                             </span>
-                            <span v-if="provider.custom" class="chip info" title="自定义提供商：模型清单来自网关的自定义渠道记录">
-                                <i class="chip-dot"></i>自定义
-                            </span>
-                            <span class="chip status ok"><i class="chip-dot"></i>启用 {{ provider.displayCounts.enabled }}</span>
-                            <span v-if="provider.displayCounts.disabled" class="chip status muted">
-                                <i class="chip-dot"></i>停用 {{ provider.displayCounts.disabled }}
-                            </span>
+                            <span v-if="provider.custom" class="pill muted" title="自定义提供商：模型清单来自网关的自定义渠道记录">自定义</span>
+                            <span class="pill ok">启用 {{ provider.displayCounts.enabled }}</span>
+                            <span v-if="provider.displayCounts.disabled" class="pill muted">停用 {{ provider.displayCounts.disabled }}</span>
                         </div>
-                    </div>
+                    </header>
                     <table class="models-table">
                         <colgroup>
                             <col class="c-model" />
@@ -403,9 +428,9 @@ function channelBadgeTitle(provider) {
                                 <th title="精度档：按厂牌官方发布口径归类，回答「是不是满血」。原版 = 官方发布格式；官方量化 = INT4/INT8/W8A8 等；轻量档 = Flash/Turbo/Lite/highspeed；未公开 = 查不到口径">精度档</th>
                                 <th>类型</th>
                                 <th>状态</th>
-                                <th>上下文窗口</th>
-                                <th>最大输出 Token</th>
-                                <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
+                                <th class="num" title="该模型可接收的最大上下文 token 数">上下文窗口</th>
+                                <th class="num" title="该模型单次最多输出的 token 数">最大输出 Token</th>
+                                <th class="num" title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                 <th>思考等级</th>
                                 <th>支持能力</th>
                             </tr>
@@ -414,12 +439,13 @@ function channelBadgeTitle(provider) {
                             <tr
                                 v-for="model in provider.displayModels"
                                 :key="model.id"
+                                class="models-row"
                                 :class="{ 'row-disabled': !model.enabled }"
                             >
-                                <td>
+                                <td class="cell-model">
                                     <div class="model-cell">
-                                        <span class="account-name model-name" :title="model.name">{{ model.name }}</span>
-                                        <span class="account-sub model-id" :title="model.id">{{ model.id }}</span>
+                                        <span class="model-title" :title="model.name">{{ model.name }}</span>
+                                        <span class="model-sub" :title="model.id">{{ model.id }}</span>
                                     </div>
                                 </td>
                                 <td class="meta-cell" :title="precisionTitle(provider, model)">
@@ -427,19 +453,19 @@ function channelBadgeTitle(provider) {
                                     <span class="meta-sub">{{ model.basisLine }}</span>
                                 </td>
                                 <td>
-                                    <span class="chip" :class="weightChip(model.weight)">
-                                        <i class="chip-dot"></i>{{ model.weight }}
+                                    <span class="pill" :class="weightChip(model.weight)">
+                                        {{ model.weight }}
                                     </span>
                                 </td>
-                                <td>{{ model.kind === 'image' ? '图像' : '对话' }}</td>
+                                <td class="cell-kind">{{ model.kind === 'image' ? '图像' : '对话' }}</td>
                                 <td>
-                                    <span class="chip status" :class="model.enabled ? 'ok' : 'muted'">
-                                        <i class="chip-dot"></i>{{ model.enabled ? '启用' : '停用' }}
+                                    <span class="pill" :class="model.enabled ? 'ok' : 'muted'">
+                                        {{ model.enabled ? '启用' : '停用' }}
                                     </span>
                                 </td>
                                 <td class="num">{{ fmtTokensCoarse(model.maxInputTokens) }}</td>
                                 <td class="num">{{ fmtTokensCoarse(model.maxOutputTokens) }}</td>
-                                <td class="cost-cell" :title="costTitle(model.pricing, catalogPricing)">
+                                <td class="num cost-cell" :title="costTitle(model.pricing, catalogPricing)">
                                     <template v-if="model.pricing && model.pricing.priced">
                                         <span class="cost-text">{{ priceText(model.pricing.input, model.pricing, catalogPricing) }} / {{ priceText(model.pricing.output, model.pricing, catalogPricing) }}</span>
                                         <span class="cost-source">{{ sourceLabel(model.pricing.source) }}</span>
@@ -516,3 +542,372 @@ function channelBadgeTitle(provider) {
         </div>
     </div>
 </template>
+
+<style scoped>
+/* ── 模型清单视觉：渠道分组头 + 模型行，数字右对齐 ──────────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改筛选 / 取数逻辑。 */
+
+/* 左栏渠道列表：渠道名 + 计数紧凑列表，选中品牌浅底 + 左侧 2px 指示条 */
+.account-page :deep(.chan-rail-head) {
+    padding: 9px 8px 9px 12px;
+    background: var(--panel);
+}
+
+.account-page :deep(.chan-rail-title) {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--faint);
+}
+
+.account-page :deep(.chan-rail-list) {
+    padding: 5px;
+}
+
+.account-page :deep(.chan-rail-item) {
+    position: relative;
+    gap: 7px;
+    padding: 6px 8px 6px 10px;
+    border-radius: var(--radius-xs);
+    color: var(--text-soft);
+    font-size: 12.5px;
+}
+
+.account-page :deep(.chan-rail-item:hover) {
+    background: var(--surface-2);
+}
+
+.account-page :deep(.chan-rail-item.active) {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
+}
+
+.account-page :deep(.chan-rail-item.active::before) {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 5px;
+    bottom: 5px;
+    width: 2px;
+    border-radius: 99px;
+    background: var(--brand);
+}
+
+.account-page :deep(.chan-rail-count) {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.account-page :deep(.chan-rail-item.active .chan-rail-count) {
+    color: var(--brand);
+}
+
+/* 工具栏 */
+.acct-toolbar {
+    gap: 10px 14px;
+    padding: 10px 12px;
+    background: var(--panel);
+}
+
+.acct-field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.acct-toolbar-note {
+    font-size: 12px;
+}
+
+/* 渠道分组卡：白底 1px 描边 10px 圆角，组与组之间 10px 间隔 */
+.models-scroll {
+    padding: 10px 12px 0;
+}
+
+.models-group {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    margin-bottom: 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.models-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.models-group-ident {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
+
+.models-group-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.models-group-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.models-group-id {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.models-group-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 细胶囊：1px 描边 + 浅底，字号 10.5–11，比圆点徽章更安静 */
+.pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: 99px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.pill.ok {
+    border-color: #bbf7d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.pill.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.pill.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.pill.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #0369a1;
+}
+
+.pill.muted {
+    border-color: var(--line);
+    background: #f1f3f8;
+    color: var(--muted);
+}
+
+/* 表头 11.5px / 600 次要色；正文 12.5px；行高约 40px */
+.models-group .models-table thead th {
+    position: static;
+    padding: 8px 8px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    border-top: none;
+    border-bottom: 1px solid var(--line);
+}
+
+.models-group .models-table th.num {
+    text-align: right;
+}
+
+.models-row td {
+    padding: 4px 8px;
+    font-size: 12.5px;
+    border-bottom: 1px solid #f2f4f7;
+    vertical-align: middle;
+}
+
+.models-group .models-row:hover td {
+    background: #fafbfc;
+}
+
+.models-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.models-row.row-disabled td {
+    color: #9aa3b5;
+}
+
+/* 模型名两行：大名 12.5px / 600，id 小字等宽，各自省略 */
+.cell-model {
+    min-width: 0;
+}
+
+.model-title {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.model-sub {
+    display: block;
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.models-row.row-disabled .model-title {
+    color: #8b94a7;
+}
+
+/* 来源判定：主行 12px、依据 10.5px，两行都省略 */
+.meta-main {
+    font-size: 12px;
+    line-height: 1.3;
+}
+
+.meta-sub {
+    margin-top: 1px;
+    font-size: 10.5px;
+}
+
+/* 类型列左对齐不抢眼 */
+.cell-kind {
+    color: var(--text-soft);
+}
+
+/* 成本：单价等宽、来源小字 */
+.cost-text {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+}
+
+.cost-source {
+    font-size: 10.5px;
+}
+
+/* 思考等级胶囊：细一号，选中品牌浅底 */
+.level-line {
+    gap: 3px;
+}
+
+.level-opt {
+    padding: 1px 6px;
+    border-radius: 99px;
+    font-size: 10.5px;
+}
+
+/* 能力徽标：细胶囊，开为浅绿、关为浅灰 */
+.cap-cell {
+    gap: 3px;
+}
+
+.cap {
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    color: var(--faint);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.cap.on {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+/* 空态：居中说明 + 下一步提示 */
+.models-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin: 12px;
+    padding: 44px 16px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--panel);
+    text-align: center;
+}
+
+.models-state-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.models-state-text {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* 弹层与页脚 */
+.acct-modal {
+    border-radius: var(--radius);
+    padding: 16px;
+}
+
+.acct-modal-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.acct-modal-sub {
+    font-size: 12px;
+}
+
+.level-rules-table th {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.level-rules-table td {
+    font-size: 12.5px;
+}
+
+.acct-footer {
+    padding: 8px 12px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+}
+</style>

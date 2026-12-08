@@ -726,3 +726,94 @@ test('限制器按模型拦下：registry 没这个方法时照常放行（向�
     const { scheduler, pools, accounts } = setup({ members: [memberOf('a', 'm1', 'acc1')] });
     assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, 'a');
 });
+
+/**
+ * 复合键（接入层）：hub 给的成员 provider 是 `接入id::渠道id`。
+ * 调度状态（活跃号 / 在飞 / 冷却 / 换号锁）必须落在复合键上；
+ * 模型评分、实测健康分、官方性、模型归类、人工名单、上下文上限按裸渠道 id 查
+ * （适配器内部与配置 / 知识库都只认裸 id）。
+ */
+test('复合键：状态落在复合键上，实测健康分与模型归类按裸渠道调用', () => {
+    const seen = [];
+    const metrics = {
+        scoreOf(provider, model) {
+            seen.push(`${provider}|${model}`);
+            return { score: 50, neutral: true, ttftMs: null, successRate: null, samples: 0 };
+        }
+    };
+    const provider = 'agent2api::racoon';
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf(provider, 'm1', 'acc1')],
+        metrics,
+        routing: { modelAliases: { 'racoon|m1': 'glm-5.3-flash' } }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, provider, '选中的渠道仍是复合键');
+    assert.equal(picked?.accountId, 'acc1');
+    assert.equal(picked?.trace?.candidates?.[0]?.groupKey, 'glm-5.3-flash', '模型归类按裸渠道命中映射');
+    assert.ok(seen.length > 0, '实测健康分应被调用');
+    assert.ok(
+        seen.every(item => item.startsWith('racoon|')),
+        `实测健康分要按裸渠道查，实际：${seen.join(',')}`
+    );
+
+    // 首次激活后活跃号写在复合键上；裸渠道上不该有同一份状态
+    channelState.activate(provider, 'acc1');
+    assert.equal(channelState.stateOf(provider).activeAccountId, 'acc1', '活跃号按复合键记');
+    assert.equal(channelState.stateOf('racoon').activeAccountId, null, '裸渠道不是状态键');
+    // 第二次选路沿用复合键上的活跃号（粘性直用）
+    const again = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(again?.score, 0, '活跃号在复合键上，第二次应走粘性直用');
+});
+
+test('复合键：外部并发闸按裸渠道 id 查目标', () => {
+    const seen = [];
+    const externalInflight = {
+        check(provider) {
+            seen.push(provider);
+            return null;
+        }
+    };
+    const provider = 'agent2api::custom-4d3e7712d39c';
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf(provider, 'm1', 'acc1')],
+        externalInflight
+    });
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, provider);
+    assert.deepEqual(seen, ['custom-4d3e7712d39c'], '闸目标按裸渠道 id 配');
+});
+
+test('复合键：计价与 registry 委托用复合键，知识库相关仍按裸渠道', () => {
+    const provider = 'agent2api::racoon';
+    const seen = { enabled: [], pricing: [], group: [], routable: [] };
+    const registry = {
+        isModelEnabled: (key, model) => {
+            seen.enabled.push(key);
+            return true;
+        },
+        isAccountRoutable: (account) => {
+            seen.routable.push(account?.provider);
+            return true;
+        },
+        hasAcctGroup: (key) => {
+            seen.group.push(key);
+            return true;
+        },
+        entryPricing: (key) => {
+            seen.pricing.push(key);
+            return null;
+        },
+        catalogPricing: () => null
+    };
+    const config = { routing: routingOf({ maxPricePerMTokens: 10 }) };
+    const channelState = createChannelState(config);
+    const scheduler = createScheduler({ config, channelState, registry });
+    const pools = [poolOf('p1', [memberOf(provider, 'm1', 'acc1')])];
+    const accounts = [accountOf(provider, 'acc1')];
+
+    assert.equal(scheduler.select({ pools, accounts, body: bodyOf() })?.provider, provider);
+    assert.ok(seen.enabled.length > 0 && seen.enabled.every(key => key === provider), '模型启停按复合键问 registry');
+    assert.ok(seen.pricing.length > 0 && seen.pricing.every(key => key === provider), '计价按复合键问 registry');
+    assert.ok(seen.group.length > 0 && seen.group.every(key => key === provider), '单号组就绪按复合键问 registry');
+    assert.ok(seen.routable.every(key => key === provider), '可路由判定拿到的账号 provider 是复合键');
+});

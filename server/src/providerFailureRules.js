@@ -9,9 +9,13 @@
  * - 规则里的 decision 与 failurePolicy 的 decision 同构，proxy 的落地逻辑不用改。
  *
  * 匹配口径：
+ * - access 是接入隔离键：写具体接入 id 表示只对该接入生效，写 '*' 表示所有接入通用；
+ *   先按数组顺序找本接入专属规则，都没命中再按数组顺序找通配规则（通配一律放数组末尾）；
  * - statuses 写了就必须命中其一（不写表示不限状态码）；
  * - 识别条件 codes / codeSuffix / messageIncludes / upstreamCodes 之间是 OR：
  *   有错误码就认码，插件没给码时认文案（trae 部分 502 就没有 code）；
+ *   一条识别条件都不写的规则只按状态码认（zcode2api 的 401 / 403）；
+ *   messageIncludes 默认区分大小写，规则写 ignoreCase=true 才不分；
  * - 同一渠道多条规则按数组顺序，先命中先返回。
  */
 
@@ -101,6 +105,28 @@ export const OFFICEACE_AUTH_INVALID_WORDS = ['AppKey or AppSecret is invalid'];
 export const OFFICEACE_MAAS_NOT_LINKED_CODE = 'MaaSNotLinked';
 export const OFFICEACE_MAAS_NOT_LINKED_WORD = '还没有接入华为云 MaaS';
 
+/** 规则归属通配：写 '*' 表示这条规则对所有接入通用（必须排在数组末尾，见 matchProviderRuleIn） */
+export const ACCESS_WILDCARD = '*';
+
+/** 规则归属缺省接入：本机主力网关 Agent2API（规则表里绝大多数渠道属于它） */
+export const ACCESS_AGENT2API = 'agent2api';
+
+/** 规则归属：zcode2api 接入（单渠道反代 ZCode，渠道 id 固定 zcode） */
+export const ACCESS_ZCODE2API = 'zcode2api';
+
+/**
+ * zcode2api 模型不可用的条目排除时长：上游回 404「不认识 / 不允许这个模型」时，
+ * 只把这个「渠道 × 模型」条目排除 60 秒，本单换渠道重试。
+ * 与 Agent2API 的 route_empty 排除同值，但两边是各自接入的固定口径，不互相引用。
+ */
+export const ZCODE2API_MODEL_EXCLUDE_SEC = 60;
+
+/**
+ * zcode2api 专用 key / 账号凭证被拒的号冷却时长：401 / 403 时只冷却该号 10 分钟，
+ * 渠道不退避（同渠道别的号照常），本单换渠道重试。
+ */
+export const ZCODE2API_AUTH_LOCK_SEC = 600;
+
 /**
  * 秒数转「N 小时」：规则原因文案跟着固定值走，改 shared 里的时长不用再改这里。
  */
@@ -119,10 +145,16 @@ function asMinutes(seconds) {
  * 规则表：新增渠道怪癖往这里加一条，不再改 failurePolicy 的 if / else。
  * decision 字段与 failurePolicy.decision() 同构；learnContextCap=true 表示
  * 大请求失败时顺手记一条该条目的上下文上限（由 failurePolicy 统一计算）。
+ *
+ * 每条都必须显式写 access（接入 id 或通配 '*'）：
+ * - 不写会按缺省 agent2api 处理，别靠缺省值——同名的 zcode 渠道分属两家接入，
+ *   漏写就会让 zcode2api 的失败吃 Agent2API 的规则（反之亦然）；
+ * - 通配规则一律放数组末尾，匹配器先扫本接入专属规则，再扫通配。
  */
 export const PROVIDER_FAILURE_RULES = [
     {
         id: 'lobsterai-credit-40301',
+        access: ACCESS_AGENT2API,
         provider: 'lobsterai',
         label: 'LobsterAI 额度码 40301',
         match: { upstreamCodes: [LOBSTERAI_CREDIT_CODE] },
@@ -138,6 +170,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'lobsterai-risk-40302',
+        access: ACCESS_AGENT2API,
         provider: 'lobsterai',
         label: 'LobsterAI 风控码 40302',
         match: { upstreamCodes: [LOBSTERAI_RISK_CODE] },
@@ -152,6 +185,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'loomy-upstream-bad-request',
+        access: ACCESS_AGENT2API,
         provider: 'loomy',
         label: 'Loomy 上游 4xx（请求参数不兼容）',
         match: { statuses: LOOMY_BAD_STATUSES, codeSuffix: '_upstream' },
@@ -166,6 +200,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'tabbit-tools-budget',
+        access: ACCESS_AGENT2API,
         provider: 'tabbit',
         label: 'Tabbit 工具声明超网页输入预算',
         match: {
@@ -182,6 +217,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'codearts-body-limit',
+        access: ACCESS_AGENT2API,
         provider: 'codearts',
         label: 'CodeArts 请求体超上游 10 MiB 上限',
         match: { codes: [CODEARTS_INVALID_INPUT_CODE] },
@@ -194,6 +230,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'codearts-content-refused',
+        access: ACCESS_AGENT2API,
         provider: 'codearts',
         label: 'CodeArts 内容审核拒答（81011）',
         match: {
@@ -215,6 +252,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'codearts-credit-exhausted',
+        access: ACCESS_AGENT2API,
         provider: 'codearts',
         label: 'CodeArts 账号积分耗尽（TM.00001050）',
         match: {
@@ -235,6 +273,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'officeace-auth-invalid',
+        access: ACCESS_AGENT2API,
         provider: 'officeace',
         label: 'OfficeAce AppKey 失效（APIG.1009）',
         match: {
@@ -254,6 +293,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'officeace-maas-not-linked',
+        access: ACCESS_AGENT2API,
         provider: 'officeace',
         label: 'OfficeAce 未接入华为云 MaaS（MaaSNotLinked）',
         match: {
@@ -274,6 +314,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'trae-transport-502',
+        access: ACCESS_AGENT2API,
         provider: 'trae',
         label: 'Trae 传输失败',
         match: {
@@ -290,6 +331,7 @@ export const PROVIDER_FAILURE_RULES = [
     },
     {
         id: 'qwenwork-upstream-refused',
+        access: ACCESS_AGENT2API,
         provider: 'qwenwork',
         label: 'qwenwork 上游拒绝访问（403）',
         match: {
@@ -310,10 +352,62 @@ export const PROVIDER_FAILURE_RULES = [
                 + `、该条目排除 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}，本单换渠道重试）`
         }
     },
+    /**
+     * zcode2api 接入的两条失败语义（2026-12-08 从适配器 classifyError 搬进规则表）：
+     * 规则表是唯一真源，适配器只保留规则表表达不了的东西。
+     * provider 写裸渠道 id 'zcode'（规则表按族键匹配），必须显式写 access='zcode2api' ——
+     * Agent2API 也有同名 zcode 渠道，漏写就会被那边命中。
+     */
+    {
+        id: 'zcode2api-model-unavailable',
+        access: ACCESS_ZCODE2API,
+        provider: 'zcode',
+        label: 'zcode2api 模型不可用（404）',
+        match: {
+            statuses: [404],
+            // 上游把「不认识 / 不允许这个模型」放在错误码或文案里，四种写法都认；
+            // model_not_found 是它的下划线形态（与 model not found 是两个不同子串，两个都要写）。
+            // ignoreCase：搬表前适配器是整段正文小写后做子串匹配，这里保持同样的不分大小写口径
+            ignoreCase: true,
+            messageIncludes: ['unsupported_model', 'model_not_allowed', 'model not found', 'model_not_found']
+        },
+        decision: {
+            kind: 'routeEmptyOther',
+            retryable: true,
+            // 不是客户端参数错：只把这个「渠道 × 模型」条目排除 60 秒，本单换渠道重试。
+            // 不透传：透传会让客户端拿到 404 直接失败，而换个渠道 / 换个模型本来能接
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: ZCODE2API_MODEL_EXCLUDE_SEC,
+            punishChannel: false,
+            passthrough: false,
+            reason: `zcode2api 模型不可用（条目排除 ${ZCODE2API_MODEL_EXCLUDE_SEC} 秒，换渠道重试）`
+        }
+    },
+    {
+        id: 'zcode2api-key-denied',
+        access: ACCESS_ZCODE2API,
+        provider: 'zcode',
+        label: 'zcode2api 专用 key / 账号凭证被拒（401 / 403）',
+        match: { statuses: [401, 403] },
+        decision: {
+            kind: 'auth',
+            retryable: true,
+            // 专用 key 或账号凭证被拒：只冷却该号 10 分钟，渠道不退避（同渠道别的号照常）、
+            // 不罚渠道换号锁；本单换渠道重试。不透传，客户端拿到的是可重试的失败
+            accountCooldownSec: ZCODE2API_AUTH_LOCK_SEC,
+            channelBackoffSec: null,
+            punishChannel: false,
+            passthrough: false,
+            reason: 'zcode2api 专用 key / 账号凭证被拒（冷却该号，换渠道重试）'
+        }
+    },
     // 入口并发已满：渠道上游是别的号池入口（面板 /wbhub/v1），入口的并发总闸满了。
-    // 渠道 id 跟着 shared/externalInflight.js 的闸目标走，两边不会各写一个 id。
+    // 渠道 id 跟着 shared/externalInflight.js 的闸目标走，两边不会各写一个 id；
+    // 归属接入也跟闸目标走（过渡期旧的自定义提供商渠道属 agent2api，新的池入口渠道属 workbuddy）。
     ...EXTERNAL_INFLIGHT_TARGETS.map(target => ({
         id: `inflight-limit-${target.provider}`,
+        access: String(target.access ?? ACCESS_AGENT2API),
         provider: target.provider,
         label: `${target.label} 入口并发已满`,
         match: {
@@ -336,19 +430,55 @@ export const PROVIDER_FAILURE_RULES = [
 ];
 
 /**
- * 按渠道 + 状态码 + 错误码 / 文案匹配一条规则。
+ * 按接入 + 渠道 + 状态码 + 错误码 / 文案匹配一条规则。
  * 返回命中的规则对象（含 decision），没命中返回 null。
  *
+ * 两轮匹配（2026-12-08 起）：
+ * 1. 先按数组顺序找本接入专属规则（rule.access === accessId）；
+ * 2. 都没命中再按数组顺序找通配规则（rule.access === '*'）。
+ * 这样接入专属规则永远优先于通配，通配只做兜底（通配规则必须放数组末尾，方便人读）。
+ *
  * @param {object} input
- * @param {string} input.provider     渠道 id
+ * @param {string} input.provider     渠道 id（规则表按族键匹配）
  * @param {number} input.status       HTTP 状态码（0 表示没拿到响应）
  * @param {string} input.code         错误体里的 code
  * @param {string} input.message      错误体里的 message
  * @param {number|null} input.upstreamCode 插件透传的上游业务码
+ * @param {string} input.accessId     接入 id（缺省 agent2api）；规则按接入隔离
+ * @param {object[]} [input.rules]    规则表（缺省用模块内的 PROVIDER_FAILURE_RULES；单测可传合成表）
  */
-export function matchProviderRule({ provider = '', status = 0, code = '', message = '', upstreamCode = null } = {}) {
+export function matchProviderRule({ provider = '', status = 0, code = '', message = '', upstreamCode = null, accessId = 'agent2api', rules = PROVIDER_FAILURE_RULES } = {}) {
+    const wantAccess = String(accessId || ACCESS_AGENT2API);
+    // 第一轮：本接入专属规则
+    const own = matchProviderRuleIn({ provider, status, code, message, upstreamCode, access: wantAccess, rules });
+    if (own) {
+        return own;
+    }
+    // 第二轮：通配规则（所有接入通用），只在本接入没专属命中时兜底
+    return matchProviderRuleIn({ provider, status, code, message, upstreamCode, access: ACCESS_WILDCARD, rules });
+}
+
+/**
+ * 在规则表里按「接入归属 + 渠道族 + 状态码 + 识别条件」扫一遍，先命中先返回。
+ * 抽出来是为了让 matchProviderRule 能做「专属优先、通配兜底」两轮，而不复制匹配逻辑。
+ *
+ * @param {object} input
+ * @param {string} input.provider     渠道 id
+ * @param {number} input.status       HTTP 状态码
+ * @param {string} input.code         错误码
+ * @param {string} input.message      错误文案
+ * @param {number|null} input.upstreamCode 上游业务码
+ * @param {string} input.access       本轮只认这个接入归属（具体接入 id 或 '*'）
+ * @param {object[]} input.rules      规则表
+ * @returns {object|null} 命中的规则或 null
+ */
+function matchProviderRuleIn({ provider = '', status = 0, code = '', message = '', upstreamCode = null, access = ACCESS_AGENT2API, rules = PROVIDER_FAILURE_RULES } = {}) {
     const text = `${code} ${message}`;
-    for (const rule of PROVIDER_FAILURE_RULES) {
+    for (const rule of rules) {
+        // 规则按接入隔离：本轮只认指定归属的规则，别的接入的规则一律跳过
+        if (String(rule.access) !== String(access)) {
+            continue;
+        }
         // 渠道专属规则按「族」命中：规则表里的 provider 是族键（主渠道 id），
         // 同家上游的插件条目（<base>-plugin / <base>-cn，与 shared/channelFamily.js 同一对后缀）
         // 同样吃这条规则 —— 同一上游的风控码 / 传输失败，换个条目名不该漏判成通用分支。
@@ -361,10 +491,22 @@ export function matchProviderRule({ provider = '', status = 0, code = '', messag
         if (Array.isArray(match.statuses) && !match.statuses.includes(Number(status))) {
             continue;
         }
-        // 识别条件是 OR：错误码 / 码后缀 / 文案 / 上游业务码，任一命中即可
+        // 一条识别条件都没写：只按状态码认（如 zcode2api 的 401 / 403 —— 该接入下
+        // 401 / 403 本身就代表专用 key / 账号凭证被拒，不需要再认码或文案）
+        const hasIdentification = Array.isArray(match.codes)
+            || typeof match.codeSuffix === 'string'
+            || Array.isArray(match.messageIncludes)
+            || Array.isArray(match.upstreamCodes);
+        if (!hasIdentification) {
+            return rule;
+        }
+        // 识别条件是 OR：错误码 / 码后缀 / 文案 / 上游业务码，任一命中即可。
+        // ignoreCase：该规则要求文案不分大小写（zcode2api 搬表前就是整段正文小写后匹配）
+        const matchText = match.ignoreCase === true ? text.toLowerCase() : text;
+        const includedWords = Array.isArray(match.messageIncludes) ? match.messageIncludes : [];
         const identified = (Array.isArray(match.codes) && match.codes.includes(code))
             || (typeof match.codeSuffix === 'string' && code.endsWith(match.codeSuffix))
-            || (Array.isArray(match.messageIncludes) && match.messageIncludes.some(word => text.includes(word)))
+            || includedWords.some(word => matchText.includes(match.ignoreCase === true ? String(word).toLowerCase() : word))
             || (Array.isArray(match.upstreamCodes) && upstreamCode !== null && match.upstreamCodes.includes(Number(upstreamCode)));
         if (!identified) {
             continue;

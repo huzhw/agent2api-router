@@ -27,13 +27,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         <div class="plan-sw-sub">1–4、9–10 关淘汰模型条目 · 5–8 关淘汰整条渠道</div>
                     </div>
                 </div>
-                <div class="plan-sw-exit">
-                    <span class="plan-sw-exit-label">出口</span>
-                    <span class="sw-chip ok">有票的渠道 → 进第 3 环</span>
-                    <span class="sw-chip danger">任一关不过 → 条目 / 整渠道出局</span>
-                    <span class="sw-chip info">全场没票 → 第 5 环的排队 / 429 兜底</span>
-                </div>
-                <table class="plan-table plan-switch-table">
+                <table class="plan-table plan-switch-table gate-table">
                     <colgroup>
                         <col class="c-gear" />
                         <col class="c-gate" />
@@ -49,71 +43,73 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                     </thead>
                     <tbody>
-                        <tr>
-                            <td>1</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">1</span></td>
                             <td>档位够</td>
                             <td>模型池号（人工指定优先，没指定按能力自动定档）≥ 这个请求要的档；档位装不下时不卡这关</td>
                             <td>淘汰该模型条目</td>
                         </tr>
-                        <tr>
-                            <td>2</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">2</span></td>
                             <td>没停用</td>
                             <td>「模型清单明细」里这个模型不是「已停用」（目录还没同步时放行）</td>
                             <td>淘汰该模型条目</td>
                         </tr>
-                        <tr>
-                            <td>3</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">3</span></td>
                             <td>条目没被排除</td>
                             <td>不在「route_empty 后临时排除」期（能力未声明 {{ fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000) }}，其它原因 {{ fmtDuration(eff.routeEmptyRetry * 1000) }}）；每百万 token 价没超上限</td>
                             <td>淘汰该模型条目（同渠道其它模型照常）</td>
                         </tr>
-                        <tr>
-                            <td>4</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">4</span></td>
                             <td>有号可用</td>
                             <td>该「渠道×模型」下至少 1 个账号过 11 项检查（拆开看在下面）</td>
                             <td>淘汰该模型条目；条目全灭 → 渠道没票</td>
                         </tr>
-                        <tr>
-                            <td>5</td>
+                        <tr class="row-channel">
+                            <td><span class="gate-no">5</span></td>
                             <td>并发没满</td>
                             <td>渠道进行中 &lt; {{ eff.maxInFlight }}（跨池跨模型合计）</td>
                             <td>整渠道出局</td>
                         </tr>
-                        <tr>
-                            <td>6</td>
+                        <tr class="row-channel">
+                            <td><span class="gate-no">6</span></td>
                             <td>没在换号</td>
                             <td>渠道此刻没有换号在进行（换号互斥）</td>
                             <td>整渠道出局</td>
                         </tr>
-                        <tr>
-                            <td>7</td>
+                        <tr class="row-channel">
+                            <td><span class="gate-no">7</span></td>
                             <td>渠道没冷却</td>
                             <td>5xx / 连不上上游 / 返回非 JSON 的退避（{{ eff.backoff }} 秒）已到期</td>
                             <td>整渠道出局</td>
                         </tr>
-                        <tr>
-                            <td>8</td>
+                        <tr class="row-channel">
+                            <td><span class="gate-no">8</span></td>
                             <td>换号档放行</td>
                             <td>三选一：活跃号能接这个请求 / 渠道还没活跃号 / 进行中清零且换号锁空闲</td>
                             <td>整渠道出局（活跃号接不了这个请求且进行中没清零时，宁可整渠道不接，也不硬换号）</td>
                         </tr>
-                        <tr>
-                            <td>9</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">9</span></td>
                             <td>视觉够（只挡带图请求）</td>
                             <td>人工三态（跟随目录 / 有 / 无）优先于目录声明；运行时图片屏蔽（<code>novis</code>）始终优先；「能力补录」页可改人工值</td>
                             <td>淘汰该模型条目（纯文本请求不看这关）</td>
                         </tr>
-                        <tr>
-                            <td>10</td>
+                        <tr class="row-entry">
+                            <td><span class="gate-no">10</span></td>
                             <td>上下文够</td>
                             <td>请求估算 ≤ min(目录声明, 人工上限 <code>contextLimits</code>, 自动上限 <code>ctxcap</code>)；超了跳过该条目</td>
                             <td>淘汰该模型条目（小请求照常）</td>
                         </tr>
                     </tbody>
                 </table>
-                <div class="plan-sw-cap">第 4 关拆开看：账号上岗前过 11 项检查（10 项账号检查 + 单号组就绪）· 一项不过该号就被过滤掉，条目里还有别的号就继续</div>
-                <div class="plan-sw-more">
-                <table class="plan-table plan-switch-table">
+                <div class="plan-sw-section">
+                    <span class="plan-sw-section-title">第 4 关拆开看：账号上岗前过 11 项检查</span>
+                    <span class="plan-sw-section-sub">10 项账号检查 + 单号组就绪 · 一项不过该号就被过滤掉，条目里还有别的号就继续</span>
+                </div>
+                <table class="plan-table plan-switch-table check-table">
                     <colgroup>
                         <col class="c-gate" />
                         <col class="c-check" />
@@ -184,8 +180,219 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                     </tbody>
                 </table>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">有票的渠道 → 进第 3 环</span>
+                    <span class="sw-chip danger">任一关不过 → 条目 / 整渠道出局</span>
+                    <span class="sw-chip info">全场没票 → 第 5 环的排队 / 429 兜底</span>
                 </div>
             </div>
         </div>
     </SwitchShell>
 </template>
+
+<style scoped>
+/* ── 第 2 环：10 关门禁 + 11 项账号检查（白卡 / 左 2px 语义条，只在本页生效）── */
+
+.plan-sw-flow {
+    padding: 12px 14px 14px;
+}
+
+.plan-sw-card {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.plan-sw-head {
+    padding: 14px 16px 10px;
+}
+
+.plan-sw-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.plan-sw-sub {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.plan-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.plan-table th {
+    position: static;
+    height: 34px;
+    padding: 0 12px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.plan-table.plan-switch-table td {
+    height: 40px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.6;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.plan-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.plan-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.plan-table.plan-switch-table td:first-child {
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* 关卡序号：细边小圆胶囊 */
+.gate-no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 行语义：浅蓝 = 淘汰模型条目，浅黄 = 淘汰整条渠道（只在首列画 2px 色条） */
+.gate-table tbody tr.row-entry td:first-child {
+    box-shadow: inset 2px 0 0 #93c5fd;
+}
+
+.gate-table tbody tr.row-channel td:first-child {
+    box-shadow: inset 2px 0 0 #fcd34d;
+}
+
+.check-table td:first-child {
+    white-space: nowrap;
+}
+
+/* 两段表之间的分节说明 */
+.plan-sw-section {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 12px 16px 8px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.plan-sw-section-title {
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.plan-sw-section-sub {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.plan-sw-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.plan-sw-exit-label {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+/* 出口标签：细胶囊 + 小圆点 */
+.sw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sw-chip::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.75;
+}
+
+.sw-chip.ok {
+    border-color: #bbf7d0;
+    background: #fbfefc;
+    color: #047857;
+}
+
+.sw-chip.danger {
+    border-color: #fecaca;
+    background: #fffafa;
+    color: #b91c1c;
+}
+
+.sw-chip.info {
+    border-color: #bfdbfe;
+    background: #fafcff;
+    color: #1d4ed8;
+}
+
+code {
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+}
+</style>

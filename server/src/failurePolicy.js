@@ -420,8 +420,13 @@ export function withJitter(seconds, pct) {
  * @param {number} input.contextTokens 本轮上下文估算（token）：参数不兼容时用来自学上下文上限
  * @returns {object} 决策对象，字段见文件头
  */
-export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '', needsImages = false, contextTokens = 0 }) {
+export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '', needsImages = false, contextTokens = 0, accessId = 'agent2api' }) {
     const now = Date.now();
+    /**
+     * 这次失败来自哪个接入：Agent2API 专属的判定（网关自身 Key 失效、route_empty、
+     * 网关限制器拦下、渠道专属规则表）只对 agent2api 生效；别的接入走自己的 classifyError。
+     */
+    const isAgent2api = String(accessId || 'agent2api') === 'agent2api';
     const body = parseErrorBody(bodyText);
     const code = body?.code ?? '';
     const type = body?.type ?? '';
@@ -479,7 +484,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
 
     // 渠道专属规则：先于通用分类匹配（LobsterAI 40301 额度 / 40302 风控、loomy 上游 4xx、tabbit 工具预算、trae 传输失败、codearts 请求体上限 / 内容审核拒答 / 积分耗尽）。
     // 命中即返回，后续通用分支不再参与；规则表见 providerFailureRules.js。
-    const providerRule = matchProviderRule({ provider, status, code, message, upstreamCode });
+    const providerRule = matchProviderRule({ provider, status, code, message, upstreamCode, accessId });
     if (providerRule) {
         const input = { ...providerRule.decision };
         // 大请求撞上「工具 / 输入预算」这类容量问题：顺手记一条该条目的上下文上限，
@@ -549,7 +554,8 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     if (status === 401) {
         // 网关自己的 Key 坏了：换哪个上游号都是同一个 401，不重试、原样回客户端。
         // 账号锁保持原口径（这个号没接住这次请求），但不去烧其他号。
-        if (isGatewayAuthFailure({ code, type, message, credentialScope })) {
+        // 只对 Agent2API 成立：别的接入的 401 是它自己的 key / 账号凭证，交给它的 classifyError。
+        if (isAgent2api && isGatewayAuthFailure({ code, type, message, credentialScope })) {
             return decision({
                 kind: 'auth',
                 retryable: false,
@@ -634,8 +640,8 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
-    // 网关把「组内没有可用成员」包装成 503 + route_empty
-    if (status === 503 && code === 'route_empty') {
+    // 网关把「组内没有可用成员」包装成 503 + route_empty（Agent2API 网关的说法）
+    if (isAgent2api && status === 503 && code === 'route_empty') {
         const capability = CAPABILITY_WORDS.some(word => message.includes(word));
         if (capability) {
             return decision({
@@ -657,7 +663,8 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     // 这不是渠道故障：同渠道别的号、别的渠道照常可用。不锁号、不退避整条渠道、不排除条目、
     // 不加失败换号锁，本单换渠道重试。余额耗尽的号本侧已有余额闸先挡，这里兜住
     // Token 限额与读数过期放行的漏网情况。整包文本一起认，错误体形状变了也拦得住。
-    if (status === 503 && (message.includes(GATEWAY_LIMITER_BLOCKED_MARKER)
+    // 只对 Agent2API 成立（网关限制器是它的机制）。
+    if (isAgent2api && status === 503 && (message.includes(GATEWAY_LIMITER_BLOCKED_MARKER)
         || String(bodyText ?? '').includes(GATEWAY_LIMITER_BLOCKED_MARKER))) {
         return decision({
             kind: 'gatewayLimiterBlocked',

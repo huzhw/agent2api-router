@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from '../components/Icon.vue';
 import { fetchConfig, fetchState, readAuthToken, saveAuthToken } from '../api.js';
 import { fmtClock, fmtDuration } from '../format.js';
 
@@ -117,163 +118,710 @@ function syncPeriodTitle(key) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page st-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
-                <span class="muted-text acct-toolbar-note">
+            <!-- 工具条：页面说明 + 手动刷新 -->
+            <div class="st-toolbar">
+                <span class="st-toolbar-note">
                     这里只做展示；改端口 / 网关地址 / 同步频率要改 server/config.json 并重启服务
                 </span>
-                <div class="acct-toolbar-actions">
+                <div class="st-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
-            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
+            <!-- 错误态：明确原因与重试方式 -->
+            <div v-if="error" class="st-alert danger" role="alert">
+                <span class="st-alert-title">读取失败</span>
+                <span class="st-alert-text">{{ error }}</span>
+                <span class="st-alert-hint">页面每 30 秒自动重试，也可以点右上角「刷新」。</span>
+            </div>
 
-            <div class="settings-grid">
-                <section class="channel-section settings-card">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">库</div>
-                            <div>
-                                <div class="channel-name">配置来源</div>
-                                <div class="channel-id">路由策略以 MySQL 为唯一真源</div>
-                            </div>
+            <!-- 首轮加载：骨架卡 -->
+            <div v-if="!config && loading" class="st-skeleton" aria-hidden="true">
+                <div v-for="row in 3" :key="row" class="st-skeleton-card">
+                    <span class="sk sk-title"></span>
+                    <span class="sk sk-line"></span>
+                    <span class="sk sk-line short"></span>
+                </div>
+            </div>
+
+            <!-- 空态：读不到配置时给明确提示，不留空白 -->
+            <div v-else-if="!config" class="st-empty">
+                <span class="st-empty-title">暂无配置数据</span>
+                <span class="st-empty-note">服务端还没有返回配置，点右上角「刷新」重试。</span>
+            </div>
+
+            <div v-else class="st-grid">
+                <!-- 配置来源 -->
+                <section class="st-card">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="settings" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">配置来源</div>
+                            <div class="st-card-sub">路由策略以 MySQL 为唯一真源</div>
                         </div>
-                        <div class="channel-counts">
-                            <span class="chip status" :class="source === '数据库' ? 'ok' : 'danger'">
-                                <i class="chip-dot"></i>{{ source }}
-                            </span>
-                        </div>
+                        <span v-if="source === '数据库'" class="st-state ok">
+                            <i class="chip-dot"></i>数据库
+                        </span>
+                        <span v-else class="st-state danger">
+                            <i class="chip-dot"></i>本地文件
+                        </span>
                     </div>
-                    <dl class="kv-list">
-                        <div class="kv-row"><dt>数据库</dt><dd>{{ db.host || '—' }} / {{ db.database || '—' }}</dd></div>
-                        <div class="kv-row"><dt>连接状态</dt><dd>{{ db.connected ? '可达' : '不可达' }}</dd></div>
-                        <div class="kv-row"><dt>配置版本</dt><dd>{{ db.revision ?? '—' }}</dd></div>
-                        <div class="kv-row"><dt>最后保存</dt><dd>{{ db.updatedAt || '—' }}</dd></div>
+                    <dl class="st-kv">
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">配置版本</span>
+                                <span class="st-row-hint">每次保存递增，用于冲突校验</span>
+                            </dt>
+                            <dd class="st-row-value st-mono">{{ db.revision ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">最后保存</span>
+                                <span class="st-row-hint">最近一次写入数据库的时间</span>
+                            </dt>
+                            <dd class="st-row-value st-mono">{{ db.updatedAt ?? '—' }}</dd>
+                        </div>
                     </dl>
-                    <div v-if="source !== '数据库'" class="plan-notice danger settings-note">
+                    <div v-if="source !== '数据库'" class="st-note danger">
                         数据库不可用，当前在跑本地文件配置；恢复后打开任意配置页会自动切回数据库。
                     </div>
                 </section>
 
-                <section class="channel-section settings-card">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">网</div>
-                            <div>
-                                <div class="channel-name">网关</div>
-                                <div class="channel-id">上游 Agent2API 地址与凭据来源</div>
-                            </div>
-                        </div>
-                        <div class="channel-counts">
-                            <span class="chip status" :class="state?.gateway?.ok ? 'ok' : 'danger'">
-                                <i class="chip-dot"></i>{{ state?.gateway?.ok ? '可达' : '不可达' }}
-                            </span>
+                <!-- 数据库 -->
+                <section class="st-card">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="server" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">数据库</div>
+                            <div class="st-card-sub">路由配置与账本的落地库</div>
                         </div>
                     </div>
-                    <dl class="kv-list">
-                        <div class="kv-row"><dt>地址</dt><dd>{{ gateway.baseUrl || '—' }}</dd></div>
-                        <div class="kv-row"><dt>密钥文件</dt><dd>{{ gateway.apiKeyFile || '—' }}</dd></div>
-                        <div class="kv-row"><dt>网关数据库</dt><dd>{{ gateway.dbFile || '—' }}</dd></div>
-                        <div class="kv-row"><dt>最近错误</dt><dd>{{ state?.gateway?.lastError || '—' }}</dd></div>
-                    </dl>
-                </section>
-
-                <section class="channel-section settings-card">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">听</div>
-                            <div>
-                                <div class="channel-name">服务监听</div>
-                                <div class="channel-id">客户端 baseURL 指向这里</div>
-                            </div>
+                    <dl class="st-kv">
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">地址</span>
+                                <span class="st-row-hint">MySQL 主机地址</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="db.host ?? ''">{{ db.host ?? '—' }}</dd>
                         </div>
-                    </div>
-                    <dl class="kv-list">
-                        <div class="kv-row"><dt>地址</dt><dd>{{ listen.host || '—' }}</dd></div>
-                        <div class="kv-row"><dt>端口</dt><dd>{{ listen.port ?? '—' }}</dd></div>
-                        <div class="kv-row"><dt>服务名</dt><dd>agent2api-router</dd></div>
-                    </dl>
-                </section>
-
-                <section class="channel-section settings-card">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">钥</div>
-                            <div>
-                                <div class="channel-name">对外鉴权</div>
-                                <div class="channel-id">config.auth.enabled=true 时接口要求 Bearer token</div>
-                            </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">库名</span>
+                                <span class="st-row-hint">路由策略与账本所在的库</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="db.database ?? ''">{{ db.database ?? '—' }}</dd>
                         </div>
-                    </div>
-                    <dl class="kv-list">
-                        <div class="kv-row">
-                            <dt>本机 token<span class="kv-hint">只存这台浏览器的 localStorage，不进 git 不进库</span></dt>
-                            <dd>
-                                <div class="auth-token-row">
-                                    <input
-                                        v-model="authToken"
-                                        class="auth-token-input"
-                                        type="password"
-                                        autocomplete="off"
-                                        placeholder="鉴权关着时留空即可"
-                                    />
-                                    <button class="btn small" @click="saveAuth">保存</button>
-                                    <span v-if="authSaved" class="chip status ok"><i class="chip-dot"></i>已保存</span>
-                                </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">连接状态</span>
+                                <span class="st-row-hint">后台连接池最近一次探活结果</span>
+                            </dt>
+                            <dd class="st-row-value">
+                                <span v-if="db.connected === true" class="st-dot-text ok"><i class="chip-dot"></i>可达</span>
+                                <span v-else-if="db.connected === false" class="st-dot-text danger"><i class="chip-dot"></i>不可达</span>
+                                <span v-else class="st-dot-text idle"><i class="chip-dot"></i>未查询</span>
                             </dd>
                         </div>
                     </dl>
-                    <div class="plan-notice settings-note">
+                </section>
+
+                <!-- 网关 -->
+                <section class="st-card st-card-wide">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="channels" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">网关</div>
+                            <div class="st-card-sub">上游 Agent2API 地址与凭据来源</div>
+                        </div>
+                        <span v-if="state?.gateway?.ok === true" class="st-state ok">
+                            <i class="chip-dot"></i>可达
+                        </span>
+                        <span v-else-if="state?.gateway" class="st-state danger">
+                            <i class="chip-dot"></i>不可达
+                        </span>
+                        <span v-else class="st-state idle">
+                            <i class="chip-dot"></i>未查询
+                        </span>
+                    </div>
+                    <dl class="st-kv">
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">地址</span>
+                                <span class="st-row-hint">网关 HTTP 入口，客户端模型请求最终转到这里</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="gateway.baseUrl ?? ''">{{ gateway.baseUrl ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">密钥文件</span>
+                                <span class="st-row-hint">网关 API Key 的本机存放位置（只读）</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="gateway.apiKeyFile ?? ''">{{ gateway.apiKeyFile ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">网关数据库</span>
+                                <span class="st-row-hint">网关 SQLite 文件，Router 只读不写</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="gateway.dbFile ?? ''">{{ gateway.dbFile ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">最近错误</span>
+                                <span class="st-row-hint">网关探活或同步失败时的最后一条报错</span>
+                            </dt>
+                            <dd class="st-row-value st-ellipsis" :title="state?.gateway?.lastError ?? ''">{{ state?.gateway?.lastError ?? '—' }}</dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <!-- 服务监听 -->
+                <section class="st-card">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="pulse" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">服务监听</div>
+                            <div class="st-card-sub">客户端 baseURL 指向这里</div>
+                        </div>
+                    </div>
+                    <dl class="st-kv">
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">地址</span>
+                                <span class="st-row-hint">Router 绑定的网卡地址</span>
+                            </dt>
+                            <dd class="st-row-value st-mono st-ellipsis" :title="listen.host ?? ''">{{ listen.host ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">端口</span>
+                                <span class="st-row-hint">客户端 baseURL 里的端口号</span>
+                            </dt>
+                            <dd class="st-row-value st-mono">{{ listen.port ?? '—' }}</dd>
+                        </div>
+                        <div class="st-row">
+                            <dt>
+                                <span class="st-row-label">服务名</span>
+                                <span class="st-row-hint">NSSM 托管的 Windows 服务名</span>
+                            </dt>
+                            <dd class="st-row-value st-mono">agent2api-router</dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <!-- 对外鉴权 -->
+                <section class="st-card">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="policy" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">对外鉴权</div>
+                            <div class="st-card-sub">config.auth.enabled=true 时接口要求 Bearer token</div>
+                        </div>
+                    </div>
+                    <div class="st-auth-row">
+                        <label class="st-auth-label" for="st-auth-token">
+                            <span class="st-row-label">本机 token</span>
+                            <span class="st-row-hint">只存这台浏览器的 localStorage，不进 git 不进库</span>
+                        </label>
+                        <div class="st-auth-input-wrap">
+                            <input
+                                id="st-auth-token"
+                                v-model="authToken"
+                                class="st-auth-input"
+                                type="password"
+                                autocomplete="off"
+                                placeholder="鉴权关着时留空即可"
+                            />
+                            <span v-if="authSaved" class="st-state ok" role="status">
+                                <i class="chip-dot"></i>已保存
+                            </span>
+                        </div>
+                    </div>
+                    <div class="st-note">
                         服务端 token 在 server/config.json 的 auth 段（改后重启）；这里填同一个值，
                         管理台全部接口自动带上，不填则只在鉴权关闭时能用写接口。
                     </div>
                 </section>
 
-                <section class="channel-section settings-card">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">同</div>
-                            <div>
-                                <div class="channel-name">同步频率</div>
-                                <div class="channel-id">多久回网关重拉一次各类数据</div>
-                            </div>
+                <!-- 同步频率：一行一参数 -->
+                <section class="st-card st-card-wide">
+                    <div class="st-card-head">
+                        <span class="st-card-icon"><Icon name="clock" /></span>
+                        <div class="st-card-head-text">
+                            <div class="st-card-title">同步频率</div>
+                            <div class="st-card-sub">多久回网关重拉一次各类数据</div>
                         </div>
                     </div>
-                    <dl class="kv-list">
-                        <div v-for="row in syncRows" :key="row.key" class="kv-row">
-                            <dt>{{ row.label }}<span class="kv-hint">{{ row.hint }}</span></dt>
-                            <dd :title="syncPeriodTitle(row.key)">{{ syncPeriodText(row.key) }}</dd>
+                    <dl class="st-kv">
+                        <div v-for="row in syncRows" :key="row.key" class="st-row">
+                            <dt>
+                                <span class="st-row-label">{{ row.label }}</span>
+                                <span class="st-row-hint">{{ row.hint }}</span>
+                            </dt>
+                            <dd class="st-row-value st-mono" :title="syncPeriodTitle(row.key)">{{ syncPeriodText(row.key) }}</dd>
                         </div>
                     </dl>
                 </section>
             </div>
 
-            <div class="acct-footer">
-                <span class="footer-note">只读 · 端口和网关地址改本地配置文件后重启 · 鉴权 token 存本机浏览器</span>
-                <span class="footer-note">路由策略在「运行参数 / 规格档位 / 模型池」页改</span>
+            <!-- 保存条：只作用于本机 token -->
+            <div class="st-savebar">
+                <span class="st-savebar-text">本机 token 只存这台浏览器；改完点右侧保存</span>
+                <button class="btn small primary" @click="saveAuth">保存</button>
+            </div>
+
+            <div class="st-footer">
+                <span>只读 · 端口和网关地址改本地配置文件后重启 · 鉴权 token 存本机浏览器</span>
+                <span>路由策略在「运行参数 / 规格档位 / 模型池」页改</span>
             </div>
         </section>
     </div>
 </template>
 
 <style scoped>
-/* 鉴权 token 行：输入框与保存按钮同行，宽度吃满卡片 */
-.auth-token-row {
+/* ── 页面骨架 / 工具条 ───────────────────────────────── */
+.st-page {
+    display: flex;
+    flex-direction: column;
+}
+
+.st-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.st-toolbar-note {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.st-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* ── 错误态 / 空态 ───────────────────────────────────── */
+.st-alert {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 10px 14px 0;
+    padding: 8px 12px;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+.st-alert-title {
+    font-weight: 600;
+}
+
+.st-alert-text {
+    min-width: 0;
+    word-break: break-all;
+}
+
+.st-alert-hint {
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.st-empty {
+    margin: 14px;
+    padding: 36px 16px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 10px;
+    background: var(--panel);
+    text-align: center;
+}
+
+.st-empty-title {
+    display: block;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.st-empty-note {
+    display: block;
+    margin-top: 6px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+/* ── 卡片网格 ────────────────────────────────────────── */
+.st-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px;
+    padding: 12px 14px;
+}
+
+.st-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+.st-card-wide {
+    grid-column: 1 / -1;
+}
+
+/* ── 卡片头：13px / 600 标题 + 12px 说明 ─────────────── */
+.st-card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.st-card-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    color: var(--muted);
+}
+
+.st-card-icon :deep(.nav-icon) {
+    width: 14px;
+    height: 14px;
+    opacity: 1;
+}
+
+.st-card-head-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.st-card-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.st-card-sub {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+/* ── 状态：细胶囊 + 圆点 ─────────────────────────────── */
+.st-state {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.st-state.ok {
+    border-color: #a7f3d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.st-state.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.st-state.idle {
+    border-color: var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+}
+
+/* 行内状态：圆点 + 文字，不占胶囊宽度 */
+.st-dot-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.st-dot-text.ok {
+    color: var(--ok);
+}
+
+.st-dot-text.danger {
+    color: var(--danger);
+}
+
+.st-dot-text.idle {
+    color: var(--muted);
+    font-weight: 400;
+}
+
+/* ── 参数行：一行一参数，标签 / 说明 / 值 ─────────────── */
+.st-kv {
+    margin: 0;
+    padding: 0;
+}
+
+.st-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 40px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--line);
+}
+
+.st-row:first-child {
+    border-top: none;
+}
+
+.st-row dt {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.st-row-label {
+    display: block;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.st-row-hint {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+.st-row-value {
+    flex: 0 1 auto;
+    max-width: 62%;
+    min-width: 0;
+    margin: 0;
+    padding-top: 1px;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.st-mono {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+}
+
+.st-ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.st-note {
+    padding: 9px 14px 11px;
+    border-top: 1px dashed var(--line);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.st-note.danger {
+    border-top-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+/* ── 对外鉴权 ────────────────────────────────────────── */
+.st-auth-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+}
+
+.st-auth-label {
+    flex: 0 0 136px;
+    min-width: 0;
+}
+
+.st-auth-input-wrap {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
 }
 
-.auth-token-input {
+.st-auth-input {
     flex: 1;
     min-width: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--border, #d0d7de);
-    border-radius: 6px;
-    font-size: 13px;
-    font-family: monospace;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-xs);
+    background: var(--panel);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.st-auth-input:focus {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+}
+
+/* ── 保存条 / 页脚 ───────────────────────────────────── */
+.st-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.st-savebar-text {
+    margin-right: auto;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.st-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 10px 10px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* ── 骨架 ────────────────────────────────────────────── */
+.st-skeleton {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px 14px;
+}
+
+.st-skeleton-card {
+    min-height: 140px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: st-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-title {
+    width: 96px;
+    height: 12px;
+}
+
+.sk-line {
+    width: 100%;
+}
+
+.sk-line.short {
+    width: 62%;
+}
+
+@keyframes st-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+@media (max-width: 1100px) {
+    .st-grid,
+    .st-skeleton {
+        grid-template-columns: 1fr;
+    }
+
+    .st-card-wide {
+        grid-column: auto;
+    }
+}
+
+@media (max-width: 760px) {
+    .st-row {
+        gap: 14px;
+    }
+
+    .st-row-value {
+        max-width: 55%;
+    }
+
+    .st-auth-row {
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .st-auth-label {
+        flex-basis: auto;
+    }
 }
 </style>

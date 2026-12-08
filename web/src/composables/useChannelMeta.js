@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { fetchState, fetchFamilies } from '../api.js';
+import { fetchState, fetchFamilies, fetchAccessChannels, fetchChannelOrder, fetchAccess } from '../api.js';
 
 /**
  * 渠道元信息共享层：显示名（labels）、渠道顺位（providerOrder）、原始渠道列表、渠道族。
@@ -16,28 +16,105 @@ import { fetchState, fetchFamilies } from '../api.js';
  * 页面不用各自踩坑（族键本身是主渠道 id，多数情况直接命中；主渠道已删只剩插件条目的族
  * 回落成员 id）。
  *
+ * 标签按复合键存（接入id::渠道id）：两家接入可能有同名渠道（agent2api::zcode 与
+ * zcode2api::zcode），按裸渠道 id 存会让另一家显示成这一家的标签。
+ *
  * label 与顺位很少变，仍保持「每次进页刷新一次」的老节奏：改名后切一次页就能看到。
+ *
+ * 接入表（2026-12-08 起）：接入显示名不再写死两家，由 GET /api/router/access 的 list 下发；
+ * 随 load() 一起拉，**失败不阻断**渠道元信息（沿用上一次成功的那份，没有就回落内置两家）。
+ * 接入在表里的顺序同时决定徽标配色（同一位永远同色），见 AccessChip.vue。
  */
 const labels = ref({});
 const providerOrder = ref({});
+/** 渠道排序表：复合键 / 裸 id → sort_no（所有接入的渠道先后都认它） */
+const orderByProvider = ref({});
 const channels = ref([]);
 /** 族键 → 成员渠道 id 列表；渠道 id → 族键 */
 const familyMembers = ref({});
 const familyKeyOf = ref({});
+/** 接口下发的接入表（原样保存 list；顺序即徽标配色位次） */
+const accessRows = ref([]);
 let loading = null;
 
-/** 内部装载：拉 state 与族表，抽出渠道名 / 顺位 / 原始列表 / 族表；失败时保留上一次的值。 */
+/** 接口还没返回 / 读失败时的内置回落：只认当前已有的两家 */
+const ACCESS_FALLBACK_LABELS = {
+    agent2api: 'Agent2API',
+    zcode2api: 'zcode2api'
+};
+
+/**
+ * 拆接入复合键：`agent2api::raccoon` → { accessId, channelId }；旧裸键 accessId 为空。
+ * status / locks / 流水里的 provider 是多接入后的复合键，展示层统一在这里剥前缀。
+ */
+function splitProvider(provider) {
+    const text = String(provider ?? '');
+    const index = text.indexOf('::');
+    if (index <= 0) {
+        return { accessId: '', channelId: text };
+    }
+    return { accessId: text.slice(0, index), channelId: text.slice(index + 2) };
+}
+
+/** 把裸渠道族键还原成该接入的复合键；旧裸键原样返回。 */
+function withAccess(accessId, id) {
+    if (accessId) {
+        return `${accessId}::${id}`;
+    }
+    return id;
+}
+
+/**
+ * 标签表的键：复合键原样用；旧裸键（网关接口与历史流水里的裸渠道 id）按 Agent2API 归一。
+ * 裸键只可能是 Agent2API 的渠道 —— 别的接入一律走复合键，不会串到同名渠道的标签上。
+ */
+function labelKeyOf(provider) {
+    const { accessId, channelId } = splitProvider(provider);
+    if (accessId) {
+        return provider;
+    }
+    return `agent2api::${channelId}`;
+}
+
+/** 内部装载：拉 state、族表与接入层渠道清单，抽出渠道名 / 顺位 / 原始列表 / 族表；失败时保留上一次的值。 */
 async function load() {
-    const [state, families] = await Promise.all([
+    const [state, families, accessChannels, channelOrder, access] = await Promise.all([
         fetchState(),
         // 族表读不到（后端旧版本）不阻断：按真渠道独立处理
-        fetchFamilies().catch(() => null)
+        fetchFamilies().catch(() => null),
+        // 接入层渠道清单读不到（后端旧版本 / 刚起）不阻断：标签退回网关那一份
+        fetchAccessChannels().catch(() => null),
+        // 渠道排序表读不到不阻断：顺位退回网关渠道顺序
+        fetchChannelOrder().catch(() => null),
+        // 接入表读不到不阻断：接入名沿用上一次成功的那份，再没有就回落内置两家
+        fetchAccess().catch(() => null)
     ]);
+    const nextAccessRows = Array.isArray(access?.list) ? access.list : null;
+    if (nextAccessRows) {
+        // 只保留有 id 的行：后面按 id 查名、按顺序取配色，脏行会把位次挤乱
+        accessRows.value = nextAccessRows.filter(row => row && typeof row.id === 'string' && row.id !== '');
+    }
+    const nextOrderTable = {};
+    for (const row of channelOrder?.providers ?? []) {
+        if (!row?.provider) {
+            continue;
+        }
+        nextOrderTable[String(row.provider)] = Number(row.sortNo) || 0;
+    }
+    orderByProvider.value = nextOrderTable;
     const nextLabels = {};
     const nextOrder = {};
     const list = Array.isArray(state.channels) ? state.channels : [];
+    // 先铺接入层清单（两家接入都带复合键），再用网关渠道表覆盖 Agent2API 那一份：
+    // 网关表是 Agent2API 标签的权威来源，接入层那份是同一批渠道的镜像
+    for (const channel of accessChannels?.channels ?? []) {
+        if (!channel?.id) {
+            continue;
+        }
+        nextLabels[channel.id] = channel.label ?? '';
+    }
     list.forEach((channel, index) => {
-        nextLabels[channel.id] = channel.label;
+        nextLabels[`agent2api::${channel.id}`] = channel.label ?? '';
         nextOrder[channel.id] = index;
     });
     labels.value = nextLabels;
@@ -76,58 +153,170 @@ export function ensureChannelMeta() {
 /**
  * 渠道 id → 族键（认不出的原样返回）；族表没载入时原样返回。
  * 页面拿族键行的数据（status / locks）做匹配时用它归一。
+ *
+ * 族表（/api/router/families）只有 Agent2API 的裸渠道族；别的接入的渠道一律自己成族 ——
+ * 否则 `zcode2api::zcode` 会按裸 id `zcode` 挂到 Agent2API 的 zcode 族上，
+ * 两个接入的调度状态会互相串。
  */
 export function providerFamily(provider) {
-    const id = String(provider ?? '');
-    return familyKeyOf.value[id] || id;
+    const { accessId, channelId } = splitProvider(provider);
+    if (accessId && accessId !== 'agent2api') {
+        return provider;
+    }
+    const family = familyKeyOf.value[channelId] || channelId;
+    return withAccess(accessId, family);
 }
 
-/** 族键 → 成员渠道 id 列表（单成员族 = 独立渠道）；读不到返回 [自己]。 */
+/** 族键 → 成员渠道 id 列表（单成员族 = 独立渠道）；读不到返回 [自己]。族回落同样只对 Agent2API 生效。 */
 export function familyMembersOf(provider) {
-    const id = String(provider ?? '');
-    const key = familyKeyOf.value[id] || id;
-    return familyMembers.value[key] ?? [id];
+    const { accessId, channelId } = splitProvider(provider);
+    if (accessId && accessId !== 'agent2api') {
+        return [provider];
+    }
+    const key = familyKeyOf.value[channelId] || channelId;
+    const members = familyMembers.value[key] ?? [channelId];
+    return members.map(member => withAccess(accessId, member));
 }
 
 /**
- * 渠道显示名：网关 label 优先，读不到回落 provider id，再兜底 —。
- * 族键（status / locks 下发的行键）查不到时回落族内第一个有 label 的成员。
+ * 渠道显示名：标签表（按复合键）优先，族内成员回落，再回落渠道 id，最后兜底 —。
+ * 非 Agent2API 接入默认追加接入名，避免两家同名渠道在页面上混成一行；
+ * 页面自己带接入徽标时传 { withAccess: false }，别让文字和徽标重复一遍。
+ *
+ * @param {string} provider 复合键或旧裸渠道 id
+ * @param {{withAccess?: boolean}} [options] withAccess=false 时不追加接入名
+ * @returns {string} 显示名
  */
-export function providerLabel(provider) {
-    const id = String(provider ?? '');
-    const direct = labels.value[id];
-    if (direct) {
-        return direct;
-    }
-    for (const member of familyMembersOf(id)) {
-        if (labels.value[member]) {
-            return labels.value[member];
+export function providerLabel(provider, options = {}) {
+    const { accessId, channelId } = splitProvider(provider);
+    let text = labels.value[labelKeyOf(provider)] ?? '';
+    if (!text) {
+        for (const member of familyMembersOf(provider)) {
+            const value = labels.value[labelKeyOf(member)] ?? '';
+            if (value) {
+                text = value;
+                break;
+            }
         }
     }
-    return id || '—';
+    if (!text) {
+        text = channelId;
+    }
+    if (!text) {
+        text = '—';
+    }
+    if (accessId && accessId !== 'agent2api' && options.withAccess !== false) {
+        // 追加接入名：优先接口下发的 label，没登记就用接入 id（绝不写死某一家）
+        return `${text}（${accessLabelOf(accessId)}）`;
+    }
+    return text;
 }
 
 /**
- * 渠道顺位：与账号页 / 模型清单页同一口径（渠道排序表的 sort_no，服务端排好下发的顺序），
- * 不在表里的排最后。族键查不到时回落族内成员顺位取最小（主渠道已删只剩插件条目的族）。
+ * 接入显示名：页面徽标与筛选用。
+ * 顺序：接口下发的接入表 → 内置两家 → 接入 id 本身（没登记的接入直接显示 id）。
+ *
+ * @param {string} accessId 接入 id
+ * @returns {string} 显示名
+ */
+export function accessLabelOf(accessId) {
+    const id = String(accessId ?? '').trim();
+    if (!id) {
+        return 'Agent2API';
+    }
+    for (const row of accessRows.value) {
+        if (row.id !== id) {
+            continue;
+        }
+        const label = typeof row.label === 'string' ? row.label.trim() : '';
+        if (label) {
+            return label;
+        }
+        break;
+    }
+    return ACCESS_FALLBACK_LABELS[id] ?? id;
+}
+
+/**
+ * 接入在接入表里的位次（0 起）：徽标配色按它取色，同一位永远同色。
+ * 表里没有这个接入（旧后端 / 还没拉到）时回落内置顺序 agent2api=0、zcode2api=1；
+ * 再没有就返回 -1，由调用方按「未知接入」给中性色。
+ *
+ * @param {string} accessId 接入 id
+ * @returns {number} 位次；-1 表示表里与内置表里都没有
+ */
+export function accessIndexOf(accessId) {
+    const id = String(accessId ?? '').trim();
+    if (!id) {
+        return 0;
+    }
+    const index = accessRows.value.findIndex(row => row.id === id);
+    if (index >= 0) {
+        return index;
+    }
+    const fallbackOrder = ['agent2api', 'zcode2api'];
+    const fallbackIndex = fallbackOrder.indexOf(id);
+    if (fallbackIndex >= 0) {
+        return fallbackIndex;
+    }
+    return -1;
+}
+
+/**
+ * 一条流水 / 状态行属于哪个接入。
+ *
+ * 新流水行自带 accessId 字段；7 天滚动里的旧行没有这个字段，按复合键前缀推；
+ * 裸渠道 id（网关接口与旧流水）一律算 Agent2API —— 别的接入只会用复合键。
+ *
+ * @param {{accessId?: string, provider?: string}} row 流水 / 状态行
+ * @returns {string} 接入 id
+ */
+export function accessIdOfRow(row) {
+    const fromField = String(row?.accessId ?? '').trim();
+    if (fromField) {
+        return fromField;
+    }
+    const { accessId } = splitProvider(row?.provider);
+    if (accessId) {
+        return accessId;
+    }
+    return 'agent2api';
+}
+
+/**
+ * 渠道顺位：先认渠道排序表的 sort_no（所有接入共用一张表，zcode2api 的渠道也在里面）；
+ * 表里没有再按网关渠道顺序（Agent2API 专属），再没有就排最后。
  */
 export function providerRank(provider) {
-    const id = String(provider ?? '');
-    const rank = providerOrder.value[id];
+    const { accessId, channelId } = splitProvider(provider);
+    // 排序表一行一族：渠道本身没有行时按族键查（主渠道已删、只剩插件条目的族）
+    const family = familyKeyOf.value[channelId] || channelId;
+    const fromTable = orderByProvider.value[provider]
+        ?? orderByProvider.value[channelId]
+        ?? orderByProvider.value[withAccess(accessId, family)];
+    if (Number.isInteger(fromTable) && fromTable > 0) {
+        return fromTable;
+    }
+    const rank = providerOrder.value[channelId];
     if (Number.isInteger(rank)) {
         return rank;
     }
     let best = Number.MAX_SAFE_INTEGER;
-    for (const member of familyMembersOf(id)) {
-        const value = providerOrder.value[member];
+    for (const member of familyMembersOf(provider)) {
+        const { channelId: memberId } = splitProvider(member);
+        const value = providerOrder.value[memberId];
         if (Number.isInteger(value) && value < best) {
             best = value;
         }
+    }
+    // 非 Agent2API 接入的渠道不在网关排序表里：统一排到最后
+    if (accessId && accessId !== 'agent2api') {
+        return Number.MAX_SAFE_INTEGER;
     }
     return best;
 }
 
 /** 暴露共享状态给需要的页面（只读使用；别直接改里面的数组）。 */
 export function useChannelMeta() {
-    return { labels, providerOrder, channels, familyMembers, ensureChannelMeta };
+    return { labels, providerOrder, channels, familyMembers, accessRows, ensureChannelMeta };
 }

@@ -15,6 +15,7 @@ import { createUpdateCheck } from './updateCheck.js';
 import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedger } from './ledger.js';
+import { createLedgerZcode2api } from './ledgerZcode2api.js';
 import { resolveProviderAliases, historyMembersByFamily } from './channelHistory.js';
 import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
@@ -24,6 +25,9 @@ import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { createScheduler } from './scheduler.js';
 import { createExternalInflight } from './externalInflight.js';
+import { publicAccessOf } from './access.js';
+import { createAccessHub } from './access/hub.js';
+import { createAccessAdapter, hasAccessFactory } from './access/registry.js';
 import {
     capabilityScoreOf,
     capabilityPenaltyOf,
@@ -36,8 +40,9 @@ import {
 import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
+import { accessIdOf, channelKeyOf, isCompositeChannelKey, rawChannelIdOf, splitChannelKey } from '../../shared/accessKey.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
-import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
+import { familyKeyOf } from '../../shared/channelFamily.js';
 import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
@@ -67,14 +72,54 @@ try {
 }
 
 /**
+ * 对外返回的路由配置：access 块统一脱敏后再出后端。
+ *
+ * 管理密码文件路径、密钥这类本机敏感项不能进任何 HTTP 响应（含 GET /api/router/config
+ * 与各个保存接口的回执）；页面只需知道开关与连接参数。
+ *
+ * @returns {object} 脱敏后的 routing
+ */
+function publicRouting() {
+    return { ...config.routing, access: publicAccessOf(config.routing.access) };
+}
+
+/**
+ * 某家接入的模型启用名单（`routing.access.<id>.params.models`）：名单里的启用、名单外标停用，
+ * 空数组 = 全启用。只回模型 id，不回地址 / 密钥类参数。
+ *
+ * @param {string} accessId 接入 id
+ * @returns {string[]} 启用名单
+ */
+function enabledModelsOfAccess(accessId) {
+    const params = config.routing?.access?.[accessId]?.params;
+    if (!params || !Array.isArray(params.models)) {
+        return [];
+    }
+    return params.models.map(item => String(item ?? '').trim()).filter(Boolean);
+}
+
+/**
  * 任务失败台账保留期清理：启动清一次，之后每 24 小时清一次。
  * 保留天数走 routing.taskFailKeepDays（0 = 不清理）；库不可用时 pruning 静默返回 0。
+ * 运行状态记进 pruneJob：任务页要显示它上次跑没跑成（原来只有日志）。
  */
+const pruneJob = { lastAt: 0, lastOk: null, lastDetail: '' };
 async function pruneTaskFails() {
     const days = Number(config.routing.taskFailKeepDays ?? 30);
-    const removed = await routingStore.pruneTaskFails(days);
-    if (removed > 0) {
-        logLine('config', `任务失败台账已清理 ${removed} 条（保留 ${days} 天）`);
+    try {
+        const removed = await routingStore.pruneTaskFails(days);
+        pruneJob.lastAt = Date.now();
+        pruneJob.lastOk = true;
+        pruneJob.lastDetail = removed > 0 ? `已清理 ${removed} 条（保留 ${days} 天）` : '';
+        if (removed > 0) {
+            logLine('config', `任务失败台账已清理 ${removed} 条（保留 ${days} 天）`);
+        }
+    } catch (error) {
+        const message = error?.message || String(error);
+        pruneJob.lastAt = Date.now();
+        pruneJob.lastOk = false;
+        pruneJob.lastDetail = message;
+        logLine('config', `任务失败台账清理失败：${message}`);
     }
 }
 pruneTaskFails();
@@ -88,8 +133,36 @@ const channelRank = createChannelRank({ pool: routingStore.pool, logLine });
 const registry = createRegistry(config, {
     routingStore,
     channelRank,
-    // 排序数据源 = 消耗账本（历史折叠账 + 今天活水），30 分钟一轮；读不到就沿用表里上一份
-    readChannelTotals: () => ledger.ledgerBrief(),
+    // 排序数据源 = 两本账各自的每渠道累计（30 分钟一轮）；读不到就沿用表里上一份
+    readChannelTotals: async () => {
+        const brief = await ledger.ledgerBrief();
+        const providers = Array.isArray(brief?.providers) ? [...brief.providers] : [];
+        // zcode2api 那本：渠道带复合键写进排序表（provider VARCHAR(64) 放得下）
+        try {
+            const z2a = await ledgerZcode2api.brief();
+            for (const item of z2a.providers ?? []) {
+                if (!item.provider) {
+                    continue;
+                }
+                providers.push({
+                    provider: channelKeyOf('zcode2api', item.provider),
+                    requests: item.requests,
+                    tokens: item.totalTokens
+                });
+            }
+            // 还没调用过的其它接入渠道也登记成 0 次（不插队，垫底）；Agent2API 的由注册表自己补
+            const known = new Set(providers.map(item => String(item.provider)));
+            for (const channel of accessHub.snapshot().channels) {
+                if (channel.accessId === 'agent2api' || known.has(channel.id)) {
+                    continue;
+                }
+                providers.push({ provider: channel.id, requests: 0, tokens: 0 });
+            }
+        } catch {
+            // zcode2api 账本读不到：只按 Agent2API 那本排，不影响现有顺序
+        }
+        return { ...brief, providers };
+    },
     persistenceHooks: {
         /** 账号同步成功时续期活跃号键（statePersistence 内部按小时节流） */
         refreshActiveAccounts: () => persistence.refreshActiveAccounts(
@@ -98,30 +171,121 @@ const registry = createRegistry(config, {
                 .map(channel => ({ provider: channel.provider, accountId: channel.activeAccountId }))
         ),
         /**
-         * 账号同步成功后重算渠道族并灌入 channelState（2026-12-06 起）：
+         * 账号同步成功后重算统一接入拓扑：hub 合并两家快照，再把复合键族表灌进 channelState。
          * 同家上游的插件条目（raccoon / raccoon-plugin、trae / trae-cn）共享调度状态。
-         * 族表随账号清单自动更新：新加 xx-plugin 渠道下一轮同步自动归族，不用改代码。
          */
-        refreshChannelFamilies: () => {
-            const ids = new Set(registry.state.accounts.map(account => account.provider));
-            const labels = new Map();
-            for (const channel of registry.state.channels ?? []) {
-                ids.add(channel.id);
-                labels.set(channel.id, channel.label ?? '');
-            }
-            // 显示名桥接：插件条目 id 与主渠道命名可以完全不同构（doubao-work vs
-            // doubaowork），靠网关 label 去掉「· Magpie」后缀比对归族
-            const families = channelFamiliesOf([...ids], { labels });
-            channelState.setFamilyMap(families);
-        }
+        refreshChannelFamilies: () => refreshAccessHub()
     }
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
+
+/**
+ * 接入注册表：按 routing.access 里配的接入逐个建适配器（类型 → 工厂登记在 access/registry.js）。
+ * 加一个独立反代只写适配器 + 配置，这里不用改；类型没登记或建失败的只记日志、跳过这一家。
+ */
+const accessHub = createAccessHub({ logLine });
+for (const [accessId, entry] of Object.entries(config.routing?.access ?? {})) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        continue;
+    }
+    const kind = typeof entry.kind === 'string' && entry.kind.trim() ? entry.kind.trim() : accessId;
+    if (!hasAccessFactory(kind)) {
+        logLine('access', `接入 ${accessId} 的类型 ${kind} 没有登记适配器，跳过`);
+        continue;
+    }
+    try {
+        accessHub.register(createAccessAdapter(kind, { config, registry, logLine, accessId }));
+    } catch (error) {
+        logLine('access', `接入 ${accessId}（${kind}）注册失败：${error?.message || error}`);
+    }
+}
+
+/**
+ * 接入层两个后台作业的运行状态（原来失败只进日志文件，管理台「定时任务」页看不到）：
+ * - topology：接入拓扑合并（每 5 秒把各接入快照合成一份内核视图）；
+ * - sync：接入周期同步（默认 30 秒，逐个调适配器的 sync：建单号组 / 建专用 key / 账号归组）。
+ * 逐接入的同步结果不在这里：那份在 accessHub.accessInfo() 的 error / syncedAt 里，任务行按接入各出一行。
+ */
+const accessJobs = {
+    topology: { lastAt: 0, lastOk: null, lastDetail: '', intervalSec: 5 },
+    sync: { lastAt: 0, lastOk: null, lastDetail: '', intervalSec: 30 }
+};
+
+/**
+ * 刷新 hub 并同步族表：族表版本没变就不重复 rekey（channelState.setFamilyMap 会搬家状态）。
+ * 失败不往上抛（定时器里抛会变成未处理异常），记进 accessJobs 供任务页显示。
+ */
+let accessFamilyVersion = '';
+function refreshAccessHub() {
+    try {
+        accessHub.refresh();
+        const families = accessHub.familyMap();
+        const version = [...families.entries()]
+            .map(([key, members]) => `${key}:${[...members].sort().join(',')}`)
+            .sort()
+            .join('|');
+        if (version !== accessFamilyVersion) {
+            accessFamilyVersion = version;
+            channelState.setFamilyMap(families);
+        }
+        accessJobs.topology.lastAt = Date.now();
+        accessJobs.topology.lastOk = true;
+        accessJobs.topology.lastDetail = '';
+    } catch (error) {
+        const message = error?.message || String(error);
+        accessJobs.topology.lastAt = Date.now();
+        accessJobs.topology.lastOk = false;
+        accessJobs.topology.lastDetail = message;
+        logLine('access', `接入拓扑合并失败：${message}`);
+    }
+}
+
+/**
+ * Agent2API 专属功能（签到 / 保留积分 / 渠道族页）仍按裸渠道 id 工作：
+ * hub 的族表是复合键，这里剥掉接入前缀还原一份。
+ *
+ * @returns {Map<string, string[]>} 裸渠道族表
+ */
+function agent2apiFamilyMap() {
+    const prefix = 'agent2api::';
+    const map = new Map();
+    for (const [key, members] of accessHub.familyMap()) {
+        if (!key.startsWith(prefix)) {
+            continue;
+        }
+        map.set(
+            key.slice(prefix.length),
+            members.map(member => (member.startsWith(prefix) ? member.slice(prefix.length) : member))
+        );
+    }
+    return map;
+}
+
+/**
+ * 账号 id → 展示名。
+ *
+ * 先铺接入层合并视图（zcode2api 等其它接入的号只在那边有），再用网关账号表覆盖一遍：
+ * Agent2API 的号以网关归一后的名字为准（同一批号，hub 那份字段更少）。
+ * 每次调用现建、不缓存 —— 账号同步完立刻生效；查不到的号不进表，调用方回退短 id。
+ *
+ * @returns {Map<string, string>} 账号 id → 账号名
+ */
+function accountNameMap() {
+    const names = new Map();
+    for (const account of accessHub.snapshot().accounts ?? []) {
+        names.set(account.id, account.name ?? '');
+    }
+    for (const account of registry.state.accounts ?? []) {
+        names.set(account.id, account.name ?? '');
+    }
+    return names;
+}
+
 // 外部并发闸：渠道上游是别的号池入口时，后台读入口在飞数，选路前先看它满没满
 const externalInflight = createExternalInflight({ config, logLine });
 externalInflight.start();
-const scheduler = createScheduler({ config, channelState, registry, metrics, externalInflight });
+const scheduler = createScheduler({ config, channelState, registry: accessHub, metrics, externalInflight });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
 
@@ -144,8 +308,9 @@ function currentFamilyMap() {
 const makeupClient = createGatewayClient(config);
 const checkinMakeup = createCheckinMakeup({
     config,
-    // 签到错峰按族算间隔：同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟
-    familyKeyOf: (provider) => familyKeyOf(provider, currentFamilyMap()),
+    // 签到错峰按族算间隔：同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟。
+    // 签到是 Agent2API 专属，族表用裸渠道 id（hub 族表是复合键）
+    familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
     client: {
         /** 读签到中心聚合快照（径只带当前 Key；Key 不落地） */
         async checkinCenter() {
@@ -184,9 +349,10 @@ const gatewayReserve = createGatewayReserve({
     accounts: () => registry.state.accounts,
     // 渠道顺位跟「账号与余额」页同一份：累计调用降序，未读到调用数的按网关序垫底
     providerOrder: () => (registry.state.channels ?? []).map(channel => channel.id),
-    // 保留积分按族算：配置写主渠道，同族插件条目自动继承同一档区间（页面按族分组）
-    familyKeyOf: (provider) => familyKeyOf(provider, currentFamilyMap()),
-    familyMembers: (key) => currentFamilyMap().get(key) ?? [key],
+    // 保留积分按族算：配置写主渠道，同族插件条目自动继承同一档区间（页面按族分组）。
+    // 保留积分是 Agent2API 专属，族表用裸渠道 id
+    familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    familyMembers: (key) => agent2apiFamilyMap().get(key) ?? [key],
     // 插件申报的缺省限制器：还原 / 补回缺省余额规则时按它判断「这家缺省本来有没有余额跳过」
     providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
@@ -211,11 +377,61 @@ const overviewBrief = createOverviewBrief({ config, pool: routingStore.pool });
 // 只读网关库，写只写 daily_panel 库自己的三张表（同库不同表，不碰面板的表）。
 const ledger = createLedger({ config, pool: routingStore.pool });
 const requestArchive = createRequestArchive({ config, pool: routingStore.pool, ledger });
+// zcode2api 自己一本账（读它自己的 usage_log，没计价）：与 Agent2API 那本完全分开
+const ledgerZcode2api = createLedgerZcode2api({ config, pool: routingStore.pool });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
 metrics.start();
 registry.start();
+// 接入拓扑：先合一次（此时 registry 还没同步，下一轮定时会补齐），之后每 5 秒刷新合并视图
+refreshAccessHub();
+setInterval(refreshAccessHub, 5000).unref();
+// 单号组同步（zcode2api）：开机先跑一轮建组/建 key/回填 secret，之后每 30 秒幂等补一轮
+async function syncAccesses(reason) {
+    try {
+        await accessHub.syncAll(reason);
+        accessJobs.sync.lastAt = Date.now();
+        accessJobs.sync.lastOk = true;
+        accessJobs.sync.lastDetail = '';
+    } catch (error) {
+        const message = error?.message || String(error);
+        accessJobs.sync.lastAt = Date.now();
+        accessJobs.sync.lastOk = false;
+        accessJobs.sync.lastDetail = message;
+        throw error;
+    }
+    refreshAccessHub();
+}
+syncAccesses('boot').catch(error => {
+    logLine('access', `接入开机同步失败：${error?.message || String(error)}`);
+});
+/**
+ * 接入周期同步：间隔取 zcode2api.syncIntervalSec（默认 30 秒，最小 5 秒）。
+ * 用递归 setTimeout 而不是 setInterval：管理台改周期后下一轮自动生效，不用重启。
+ */
+function accessSyncDelayMs() {
+    const seconds = Number(config.routing?.access?.zcode2api?.syncIntervalSec);
+    if (Number.isFinite(seconds) && seconds >= 5) {
+        accessJobs.sync.intervalSec = Math.round(seconds);
+        return Math.round(seconds * 1000);
+    }
+    accessJobs.sync.intervalSec = 30;
+    return 30000;
+}
+function scheduleAccessSync() {
+    const timer = setTimeout(() => {
+        syncAccesses('interval')
+            .catch(error => {
+                logLine('access', `接入周期同步失败：${error?.message || String(error)}`);
+            })
+            .finally(() => {
+                scheduleAccessSync();
+            });
+    }, accessSyncDelayMs());
+    timer.unref();
+}
+scheduleAccessSync();
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
@@ -239,6 +455,8 @@ gatewayUpdate.start();
 ledger.start();
 // 明细归档：每 10 分钟搬一轮增量 + 每天 04:10 折叠清理；启动 15 秒后先补一轮
 requestArchive.start();
+// zcode2api 账本：开机一轮 + 每 10 分钟一轮（它用量小，不需要每小时）
+ledgerZcode2api.start();
 
 // 启动恢复：把 Redis 里还没过期的惩罚状态灌回内存（Redis 不可用时按空状态启动，不阻塞服务）。
 // 活跃号按首轮同步到的账号清单校验：账号已删（清单里有别的号、偏偏没有它）就号与锁整对丢弃；
@@ -247,19 +465,39 @@ requestArchive.start();
 // 校验放宽成「族内任一渠道有这个号」——族键 raccoon 收到号 x，raccoon / raccoon-plugin 里
 // 任何一个账号清单有 x 都算存在；独立渠道族键 = 渠道 id，行为与原来一致。
 const restoredState = await persistence.restore(channelState, {
+    /**
+     * 旧 Redis 键的 provider 是裸渠道 id：统一映射到 agent2api 接入的复合键。
+     * 已经是复合键的原样保留（zcode2api 的键重启时直接恢复）。
+     */
+    mapProvider: (provider) => {
+        if (isCompositeChannelKey(provider)) {
+            return provider;
+        }
+        // 空 / 非法旧键不阻断整轮恢复：原样交回，让恢复逻辑按不认识的状态处理
+        try {
+            return channelKeyOf('agent2api', provider);
+        } catch {
+            return provider;
+        }
+    },
     accountExists: (provider, accountId) => {
-        const accounts = registry.state.accounts;
+        const { accessId } = splitChannelKey(provider);
+        const owner = accessId || 'agent2api';
+        // 只看该接入自己的账号：另一家接入的账号先同步完不代表这一家也同步完了，
+        // 拿全局清单判会把还没加载完的接入整批活跃号误杀
+        const accounts = accessHub.snapshot().accounts.filter(account => account.accessId === owner);
         if (accounts.length === 0) {
             return true;
         }
         const memberIds = new Set([provider]);
-        for (const family of channelState.familyMapSnapshot()) {
-            if (family.key === provider) {
-                for (const id of family.members) {
-                    memberIds.add(id);
-                }
-                break;
+        for (const [key, members] of accessHub.familyMap()) {
+            if (key !== provider) {
+                continue;
             }
+            for (const id of members) {
+                memberIds.add(id);
+            }
+            break;
         }
         return accounts.some(account => memberIds.has(account.provider) && account.id === accountId);
     }
@@ -379,6 +617,216 @@ app.get('/healthz', async () => ({
  * AIHOT 榜单任务的台账行：它不是网关同步任务（独立定时器），
  * 这里拼进 state.tasks，让「定时任务」页能看见运行结果与下次时刻。
  */
+/**
+ * 给任务行补接入维度：accessId（路由级为 null）、scope（'access' | 'router'）、
+ * key（全局唯一，页面行 key 与手动触发都用它）、manual（false = 没有「立即跑」入口）。
+ *
+ * 拆成多家多份后任务名会重名（每接入一行「接入同步」），所以触发与行 key 一律认 key，不认 label。
+ *
+ * @param {object} row 原始任务行（label / desc / … / runs）
+ * @param {{accessId?: string|null, manual?: boolean}} [scope] 归属与手动入口
+ * @returns {object} 补齐后的任务行
+ */
+function withTaskScope(row, { accessId = null, manual = true } = {}) {
+    return {
+        ...row,
+        accessId,
+        scope: accessId ? 'access' : 'router',
+        key: `${accessId ?? 'router'}::${row.label}`,
+        manual
+    };
+}
+
+/**
+ * 原来没上报的后台作业（失败只进日志文件，管理台「定时任务」页看不到），现在补成任务行：
+ * - 接入层：拓扑合并（路由级）+ 逐接入的周期同步结果；
+ * - Agent2API：网关签到守卫、每日签到、保留积分轮换；
+ * - 路由级：实测健康分、外部并发闸刷新、失败台账清理。
+ *
+ * 排队节拍器不列：它是常驻节拍、没有成败语义，当任务看只会误导。
+ *
+ * @returns {Promise<object[]>} 任务行
+ */
+async function hiddenTaskRows() {
+    const rows = [];
+
+    rows.push(withTaskScope({
+        label: '接入拓扑合并',
+        desc: '把各接入的账号 / 渠道 / 模型 / 池合成一份内核视图',
+        descDetail: '每 5 秒把各适配器的快照合并一次（渠道展开成复合键、跨接入重名账号剔除）；'
+            + '某个接入快照读取失败时沿用它上一份成功快照，不让整块接入从选路里消失',
+        source: '各接入适配器快照',
+        kind: '数据同步',
+        intervalSec: accessJobs.topology.intervalSec,
+        lastAt: accessJobs.topology.lastAt,
+        lastMs: null,
+        lastOk: accessJobs.topology.lastOk,
+        lastDetail: accessJobs.topology.lastDetail,
+        nextAt: accessJobs.topology.lastAt > 0 ? accessJobs.topology.lastAt + accessJobs.topology.intervalSec * 1000 : 0,
+        running: false,
+        runs: []
+    }, { manual: false }));
+
+    // 逐接入一行：周期同步在这家接入上的结果（建单号组 / 专用 key / 账号归组）
+    for (const row of accessHub.accessInfo()) {
+        const syncedAt = Number(row.syncedAt) || 0;
+        rows.push(withTaskScope({
+            label: '接入同步',
+            desc: `${row.label} 的周期同步（单号组 / 专用 key / 账号归组）`,
+            descDetail: '由接入周期同步统一触发：建 a2a-acct-* 组与专用 key、把账号移到该组（带乐观锁）、回填 key 明文；'
+                + '全部幂等，失败只记日志不抛',
+            source: `${row.label} 管理接口`,
+            kind: '自动维护',
+            intervalSec: accessJobs.sync.intervalSec,
+            lastAt: syncedAt,
+            lastMs: null,
+            lastOk: row.error ? false : (syncedAt > 0 ? true : null),
+            lastDetail: row.error || '',
+            nextAt: syncedAt > 0 ? syncedAt + accessJobs.sync.intervalSec * 1000 : 0,
+            running: false,
+            runs: []
+        }, { accessId: row.id }));
+    }
+
+    // 网关签到守卫：读数有缓存（不 force 不会每次打网关）
+    try {
+        const guard = await gatewayCheckinSwitch.status(false);
+        rows.push(withTaskScope({
+            label: '网关签到守卫',
+            desc: '把网关自己的两类自动签到停掉（主轮与补签轮）',
+            descDetail: '每 5 分钟巡检网关签到条目：enabled 置 false（停主轮）、retryTime 置空（停补签轮）；'
+                + '整条回读只翻这两个字段再回写，缺 time / providers 的条目拒绝回写；网关界面改回来 5 分钟内会被再次停掉',
+            source: '网关 /api/checkin-schedules',
+            kind: '自动维护',
+            intervalSec: 300,
+            lastAt: Number(guard.at) || 0,
+            lastMs: null,
+            lastOk: guard.at ? guard.ok === true : null,
+            lastDetail: guard.error || '',
+            nextAt: guard.at ? Number(guard.at) + 300 * 1000 : 0,
+            running: false,
+            runs: []
+        }, { accessId: 'agent2api' }));
+    } catch (error) {
+        logLine('tasks', `读取网关签到守卫状态失败：${error?.message || String(error)}`);
+    }
+
+    // Router 签到三轮：status() 内部对网关窗口读数有缓存
+    try {
+        const makeup = await checkinMakeup.status();
+        rows.push(withTaskScope({
+            label: '每日签到',
+            desc: 'Router 全天错峰签到（主轮 / 复检轮 / 晚场轮）',
+            descDetail: '主轮从 boot.startTime 起全天错峰到 23:30；复检轮在网关原窗口结束后 30 分钟捡漏；'
+                + '晚场轮 19:00–22:00 只补 Trae。一次一个号、串行错峰，失败按回执分级',
+            source: '网关签到中心 + 单号签到接口',
+            kind: '自动维护',
+            intervalSec: 60,
+            lastAt: 0,
+            lastMs: null,
+            lastOk: makeup.lastError ? false : null,
+            lastDetail: makeup.lastError || '',
+            nextAt: Number(makeup.nextRunAt) || 0,
+            running: makeup.running === true,
+            runs: []
+        }, { accessId: 'agent2api' }));
+    } catch (error) {
+        logLine('tasks', `读取每日签到状态失败：${error?.message || String(error)}`);
+    }
+
+    // 保留积分轮换（已停用时只停轮换，任务行照常显示方便核对；不调 status()：它会重建逐号清单，页面上不需要）
+    rows.push(withTaskScope({
+        label: '保留积分轮换',
+        desc: '按渠道每天轮换网关的余额跳过阈值',
+        descDetail: '每天 04:10 起逐号串行写网关账号的余额限制器阈值（只改「账号级 / 余额 / 小于 / 跳过」那一组），'
+            + '写完回读核对；功能停用时只停轮换，已写的阈值要点「还原网关阈值」才清',
+        source: '网关 /api/accounts/{id}',
+        kind: '自动维护',
+        intervalSec: 60,
+        lastAt: 0,
+        lastMs: null,
+        lastOk: null,
+        lastDetail: '',
+        nextAt: 0,
+        running: false,
+        runs: []
+    }, { accessId: 'agent2api' }));
+
+    // 实测健康分：常驻轮询网关库，没有手动入口
+    const metricsInfo = metrics.info();
+    const metricsIntervalSec = Math.max(5, Number(config.routing?.metricsRefreshSec ?? 30));
+    rows.push(withTaskScope({
+        label: '实测健康分',
+        desc: '按渠道 × 模型统计实测首字 / 输出耗时，供调度排序用',
+        descDetail: `每 ${metricsIntervalSec} 秒增量读一次网关库 requests；`
+            + `样本 ${metricsInfo.entries} 条，半衰期 ${metricsInfo.halfLifeSec} 秒，低于 ${metricsInfo.minSamples} 条不计入`,
+        source: '网关库 requests（只读）',
+        kind: '数据同步',
+        intervalSec: metricsIntervalSec,
+        lastAt: Number(metricsInfo.lastPollAt) || 0,
+        lastMs: null,
+        lastOk: metricsInfo.lastPollAt ? !metricsInfo.lastError : null,
+        lastDetail: metricsInfo.lastError || '',
+        nextAt: metricsInfo.lastPollAt ? Number(metricsInfo.lastPollAt) + metricsIntervalSec * 1000 : 0,
+        running: false,
+        runs: []
+    }, { manual: false }));
+
+    // 外部并发闸：后台刷新上游入口在飞数，读不到就放行
+    const gate = externalInflight.status();
+    const readAt = (gate.targets ?? []).reduce((latest, target) => Math.max(latest, Number(target.readAt) || 0), 0);
+    const staleCount = (gate.targets ?? []).filter(target => !target.fresh).length;
+    rows.push(withTaskScope({
+        label: '外部并发闸刷新',
+        desc: '读上游入口的实时在飞数，选路前判断还留不留得下路',
+        descDetail: `每 ${Math.round(Number(gate.refreshMs ?? 1000) / 1000)} 秒刷新一次；读不到、读数超过 ${Math.round(Number(gate.staleMs ?? 5000) / 1000)} 秒`
+            + '没刷新成功、返回体缺字段一律放行，不因监控读不到停掉渠道',
+        source: '上游入口在飞读数接口',
+        kind: '外部检测',
+        intervalSec: Math.max(1, Math.round(Number(gate.refreshMs ?? 1000) / 1000)),
+        lastAt: readAt,
+        lastMs: null,
+        lastOk: readAt > 0 ? staleCount === 0 : null,
+        lastDetail: staleCount > 0 ? `${staleCount} 个入口读数不新鲜` : '',
+        nextAt: readAt > 0 ? readAt + Number(gate.refreshMs ?? 1000) : 0,
+        running: false,
+        runs: []
+    }, { manual: false }));
+
+    // 失败台账清理：按保留期删旧记录（手动触发会删数据，所以不给「立即跑」）
+    rows.push(withTaskScope({
+        label: '失败台账清理',
+        desc: '按保留期清掉过期的任务失败记录',
+        descDetail: `每 24 小时清一次；保留天数走 routing.taskFailKeepDays（当前 ${Number(config.routing.taskFailKeepDays ?? 30)} 天，0 = 不清理）`,
+        source: 'MySQL router_task_fail',
+        kind: '记录',
+        intervalSec: 24 * 60 * 60,
+        lastAt: pruneJob.lastAt,
+        lastMs: null,
+        lastOk: pruneJob.lastOk,
+        lastDetail: pruneJob.lastDetail,
+        nextAt: pruneJob.lastAt > 0 ? pruneJob.lastAt + 24 * 60 * 60 * 1000 : 0,
+        running: false,
+        runs: []
+    }, { manual: false }));
+
+    return rows;
+}
+
+/**
+ * 隐藏作业行的短缓存：/api/router/state 被外壳与多个页面轮询，这些读数里有要打网关的
+ * （签到窗口、网关签到条目），15 秒内复用同一份，别让轮询把网关打爆。
+ */
+let hiddenRowsCache = { at: 0, rows: [] };
+async function hiddenTaskRowsCached() {
+    if (hiddenRowsCache.rows.length > 0 && Date.now() - hiddenRowsCache.at < 15000) {
+        return hiddenRowsCache.rows;
+    }
+    const rows = await hiddenTaskRows();
+    hiddenRowsCache = { at: Date.now(), rows };
+    return rows;
+}
+
 function aihotTaskRow() {
     const status = aihotLeaderboard.status();
     return {
@@ -476,50 +924,139 @@ function archiveTaskRow() {
 }
 
 /**
- * 手动触发一个定时任务：按任务名分发到各自的跑法。
- * registry 里的同步 / 维护任务走 registry.runTaskNow（与自动跑同一条记账路径）；
- * 独立模块各有自己的 runNow / sync。
- * 只回「有没有启动」，成败看台账 —— 池自动维护这类要跑几十秒，同步等回包会让页面超时。
+ * zcode2api 账本同步的任务台账行：每 10 分钟一轮，独立一本账。
+ */
+function ledgerZcode2apiTaskRow() {
+    const status = ledgerZcode2api.status();
+    return {
+        label: 'zcode2api 账本同步',
+        desc: 'zcode2api 的 usage_log 折进它自己那本账（与 Agent2API 账本分开）',
+        descDetail: '每 10 分钟读 zcode2api 自己的 usage_log：日聚合折进 zcode2api_usage_daily（历史只增不减）、'
+            + '明细按 row_id 水位搬进 zcode2api_usage_row（留 3 天）、两个月前的日行压成月行；这家没有计价，账里不出成本',
+        source: 'zcode2api 库 usage_log（只读）',
+        kind: '台账',
+        intervalSec: status.intervalSec,
+        lastAt: status.at,
+        lastMs: null,
+        lastOk: status.ok,
+        lastDetail: status.error || '',
+        nextAt: status.at > 0 ? status.at + status.intervalSec * 1000 : null,
+        running: false,
+        runs: []
+    };
+}
+
+/**
+ * 手动触发用的跑法表：键是任务行的 key（`接入id::任务名`，路由级为 `router::任务名`）。
+ * 原来按任务名分发，拆成多家多份后会撞名（每接入一行「接入同步」），所以改按 key 分发。
  */
 const MANUAL_TASK_RUNNERS = {
-    'AIHOT 榜单': () => aihotLeaderboard.runNow(),
-    '更新日志': async () => {
+    'router::AIHOT 榜单': () => aihotLeaderboard.runNow(),
+    'router::更新日志': async () => {
         const result = await iterLog.sync();
         if (result?.reason === 'running') {
             return { ok: false, reason: 'running' };
         }
         return { ok: result?.ok === true, reason: 'done' };
     },
-    '上游更新检测': () => updateCheck.runNow(),
-    '网关版本': () => gatewayUpdate.runNow(),
-    '消耗账本同步': async () => {
+    'router::上游更新检测': () => updateCheck.runNow(),
+    'agent2api::网关版本': () => gatewayUpdate.runNow(),
+    'agent2api::消耗账本同步': async () => {
         const result = await ledger.syncNow({ trigger: 'manual' });
         if (result.skipped) {
             return { ok: false, reason: 'running' };
         }
         return { ok: result.ok === true, reason: 'done' };
     },
-    '明细归档': async () => {
+    'agent2api::明细归档': async () => {
         const result = await requestArchive.syncArchiveRows({ trigger: 'manual' });
         if (result.skipped) {
             return { ok: false, reason: 'running' };
         }
         return { ok: result.ok === true, reason: 'done' };
+    },
+    'zcode2api::zcode2api 账本同步': async () => {
+        const result = await ledgerZcode2api.syncNow('manual');
+        if (result.skipped) {
+            return { ok: false, reason: 'running' };
+        }
+        return { ok: result.ok === true, reason: 'done' };
+    },
+    'agent2api::网关签到守卫': async () => {
+        await gatewayCheckinSwitch.enforce();
+        return { ok: true, reason: 'done' };
+    },
+    'agent2api::每日签到': async () => {
+        const result = checkinMakeup.runNow();
+        if (result?.started !== true) {
+            return { ok: false, reason: result?.reason === 'running' ? 'running' : 'skipped', detail: '签到轮正在跑' };
+        }
+        return { ok: true, reason: 'started' };
+    },
+    'agent2api::保留积分轮换': async () => {
+        const result = gatewayReserve.startRotate({ trigger: 'manual' });
+        if (result.started === true) {
+            return { ok: true, reason: 'started' };
+        }
+        if (result.reason === 'running') {
+            return { ok: false, reason: 'running' };
+        }
+        if (result.reason === 'disabled') {
+            return { ok: false, reason: 'disabled' };
+        }
+        const detail = result.reason === 'todayDone'
+            ? '今天已经轮换过（要重跑请到「保留积分」页点「强制重跑今天」）'
+            : '没配任何渠道区间';
+        return { ok: false, reason: 'skipped', detail };
     }
 };
 
+/**
+ * 手动触发一个定时任务：按任务行的 key 分发（老调用方只传 label 时按任务名找唯一的 key）。
+ * registry 里的同步 / 维护任务走 registry.runTaskNow（与自动跑同一条记账路径）；
+ * 独立模块各有自己的 runNow / sync；逐接入的「接入同步」直接调那家适配器的 sync。
+ * 只回「有没有启动」，成败看台账 —— 池自动维护这类要跑几十秒，同步等回包会让页面超时。
+ */
 app.post('/api/router/tasks/run', async (request, reply) => {
-    const label = String(request.body?.label ?? '').trim();
-    if (!label) {
-        reply.code(400).send({ error: '缺少任务名 label' });
+    const raw = String(request.body?.key ?? request.body?.label ?? '').trim();
+    if (!raw) {
+        reply.code(400).send({ error: '缺少任务 key' });
         return;
     }
-    const standalone = MANUAL_TASK_RUNNERS[label];
-    const result = standalone
-        ? await standalone()
-        : await registry.runTaskNow(label);
+    let key = raw;
+    if (!raw.includes('::')) {
+        // 老调用方只传任务名：跑法表里按任务名找唯一的一条；多家同名（接入同步）必须传 key
+        const matches = Object.keys(MANUAL_TASK_RUNNERS).filter(item => item.endsWith(`::${raw}`));
+        if (matches.length === 1) {
+            key = matches[0];
+        }
+    }
+    let result;
+    if (MANUAL_TASK_RUNNERS[key]) {
+        result = await MANUAL_TASK_RUNNERS[key]();
+    } else if (key.endsWith('::接入同步')) {
+        const accessId = key.slice(0, key.indexOf('::'));
+        const adapter = accessHub.adapterOf(accessId);
+        if (!adapter || typeof adapter.sync !== 'function') {
+            reply.code(400).send({ error: `没有这个任务：${key}` });
+            return;
+        }
+        try {
+            await adapter.sync('manual');
+            refreshAccessHub();
+            result = { ok: true, reason: 'done' };
+        } catch (error) {
+            result = { ok: false, reason: 'done', detail: error?.message || String(error) };
+        }
+    } else if (key.includes('::') && !key.startsWith('agent2api::')) {
+        // registry 的任务全是 Agent2API 网关专属：别的接入的 key 不能落到它头上
+        reply.code(400).send({ error: `没有这个任务：${key}` });
+        return;
+    } else {
+        result = await registry.runTaskNow(key);
+    }
     if (result.reason === 'unknown') {
-        reply.code(400).send({ error: `没有这个任务：${label}` });
+        reply.code(400).send({ error: `没有这个任务：${key}` });
         return;
     }
     if (result.reason === 'running') {
@@ -530,8 +1067,12 @@ app.post('/api/router/tasks/run', async (request, reply) => {
         reply.code(409).send({ error: '这个任务已禁用（没找到 git.exe），跑不了' });
         return;
     }
-    logLine('tasks', `手动触发任务：${label}（${result.reason === 'started' ? '已启动' : result.ok ? '成功' : '失败'}）`);
-    return { ok: true, label, started: result.reason === 'started', lastOk: result.ok === true };
+    if (result.reason === 'skipped') {
+        reply.code(409).send({ error: `这个任务现在不用跑：${result.detail || '条件不满足'}` });
+        return;
+    }
+    logLine('tasks', `手动触发任务：${key}（${result.reason === 'started' ? '已启动' : result.ok ? '成功' : '失败'}）`);
+    return { ok: true, key, started: result.reason === 'started', lastOk: result.ok === true };
 });
 
 /**
@@ -567,7 +1108,17 @@ app.get('/api/router/state', async () => ({
     pools: registry.state.pools,
     groupPlan: registry.state.groupPlan,
     channels: registry.state.channels,
-    tasks: [...registry.state.tasks, aihotTaskRow(), iterTaskRow(), updateCheck.task(), gatewayUpdate.task(), ledgerTaskRow(), archiveTaskRow()],
+    tasks: [
+        ...registry.state.tasks,
+        withTaskScope(aihotTaskRow()),
+        withTaskScope(iterTaskRow()),
+        withTaskScope(updateCheck.task()),
+        withTaskScope(gatewayUpdate.task(), { accessId: 'agent2api' }),
+        withTaskScope(ledgerTaskRow(), { accessId: 'agent2api' }),
+        withTaskScope(archiveTaskRow(), { accessId: 'agent2api' }),
+        withTaskScope(ledgerZcode2apiTaskRow(), { accessId: 'zcode2api' }),
+        ...(await hiddenTaskRows())
+    ],
     recentChanges: registry.state.recentChanges
 }));
 
@@ -626,17 +1177,171 @@ app.get('/api/router/overview-brief', async () => readOverviewBrief(false));
 // 手动刷新（POST）：跨站无法触发（写请求受 CSRF 同源校验）
 app.post('/api/router/overview-brief/refresh', async () => readOverviewBrief(true));
 
+/**
+ * 路由中心总览（跨接入）：各接入的规模 / 健康 / 运行态 + 每接入今日调用（各读各的账）+ 跨接入渠道概览。
+ *
+ * 刻意不混任何一家的账：Agent2API 的签到 / 消耗 / 报表在它自己的接入总览页，
+ * zcode2api 的在它自己的页；这里只回答「路由现在怎么样、这次请求落在哪一家」。
+ */
+app.get('/api/router/overview-router', async () => {
+    const access = config.routing?.access ?? {};
+    const hub = accessHub.snapshot();
+    const stateRows = channelState.snapshot();
+    const infoRows = accessHub.accessInfo();
+    const [a2aBrief, z2aBrief] = await Promise.all([
+        ledger.ledgerBrief().catch(error => ({ ok: false, error: error?.message || String(error) })),
+        access.zcode2api?.enabled === true
+            ? ledgerZcode2api.brief().catch(error => ({ ok: false, error: error?.message || String(error) }))
+            : Promise.resolve(null)
+    ]);
+
+    /** 各接入的运行态：按复合键前缀归到接入 */
+    const runtime = new Map();
+    for (const row of stateRows) {
+        const id = accessIdOf(row.provider) || 'agent2api';
+        const cur = runtime.get(id) ?? { channelsWithState: 0, inflight: 0, cooling: 0, locked: 0, channelCooling: 0 };
+        cur.channelsWithState += 1;
+        cur.inflight += Number(row.inFlight) || 0;
+        cur.cooling += (row.cooldowns ?? []).length;
+        if (row.switchLocked) {
+            cur.locked += 1;
+        }
+        if (row.channelCooling) {
+            cur.channelCooling += 1;
+        }
+        runtime.set(id, cur);
+    }
+
+    /** 最近 200 条换号流水按接入计数（只作「这家最近换得勤不勤」的指示） */
+    const switchCount = new Map();
+    for (const event of switchLog.recentSwitches(200)) {
+        const id = accessIdOf(event.provider) || 'agent2api';
+        switchCount.set(id, (switchCount.get(id) ?? 0) + 1);
+    }
+
+    /** 两本账的今日读数归一成同一形状（Agent2API 用 okc，zcode2api 用 ok） */
+    const todayOf = (brief) => {
+        if (!brief || brief.ok === false || !brief.today) {
+            return null;
+        }
+        const today = brief.today;
+        const requests = Number(today.requests) || 0;
+        const ok = Number(today.okc ?? today.ok) || 0;
+        return {
+            requests,
+            ok,
+            fail: Math.max(0, requests - ok),
+            totalTokens: Number(today.totalTokens) || 0
+        };
+    };
+
+    /**
+     * 这家接入的今日调用读数：
+     * - 有自己账本的走账本（Agent2API 一本、zcode2api 一本）；
+     * - 没账本的看适配器有没有提供 `usageToday()`（如 workbuddy 读面板的用量概览）；
+     * - 都没有就回 null，页面写「—」—— 绝不能拿 Agent2API 的账冒充它的。
+     *
+     * @param {string} id 接入 id
+     * @returns {Promise<object|null>} 今日读数
+     */
+    async function todayOfAccess(id) {
+        if (id === 'agent2api') {
+            return todayOf(a2aBrief);
+        }
+        if (id === 'zcode2api') {
+            return todayOf(z2aBrief);
+        }
+        const adapter = accessHub.adapterOf(id);
+        if (!adapter || typeof adapter.usageToday !== 'function') {
+            return null;
+        }
+        try {
+            const usage = await adapter.usageToday();
+            if (!usage) {
+                return null;
+            }
+            return usage;
+        } catch (error) {
+            logLine('access', `读取接入 ${id} 的今日用量失败：${error?.message || String(error)}`);
+            return null;
+        }
+    }
+
+    const accesses = await Promise.all(infoRows.map(async row => ({
+        id: row.id,
+        label: row.label,
+        kind: row.kind,
+        enabled: row.enabled,
+        health: row.health,
+        error: row.error,
+        scale: row.scale,
+        runtime: runtime.get(row.id) ?? { channelsWithState: 0, inflight: 0, cooling: 0, locked: 0, channelCooling: 0 },
+        today: await todayOfAccess(row.id),
+        recentSwitches: switchCount.get(row.id) ?? 0
+    })));
+
+    /** 跨接入渠道概览：hub 渠道 + 运行态 + 该渠道账号数（只读，不含任何一家的账） */
+    const accountCount = new Map();
+    for (const account of hub.accounts) {
+        accountCount.set(account.provider, (accountCount.get(account.provider) ?? 0) + 1);
+    }
+    const stateByProvider = new Map(stateRows.map(row => [row.provider, row]));
+    const channels = hub.channels.map(channel => {
+        const state = stateByProvider.get(channel.id) ?? stateByProvider.get(channel.familyKey) ?? null;
+        return {
+            id: channel.id,
+            accessId: channel.accessId,
+            accessLabel: channel.accessLabel,
+            label: channel.label,
+            familyKey: channel.familyKey,
+            accounts: accountCount.get(channel.id) ?? 0,
+            inflight: Number(state?.inFlight) || 0,
+            switchLocked: state?.switchLocked === true,
+            cooling: (state?.cooldowns ?? []).length,
+            channelCooling: state?.channelCooling === true
+        };
+    });
+
+    return {
+        ok: true,
+        at: Date.now(),
+        queueDepth: waitQueue.depth(),
+        accesses,
+        channels,
+        ledgerErrors: {
+            agent2api: a2aBrief?.ok === false ? a2aBrief.error : '',
+            zcode2api: z2aBrief?.ok === false ? z2aBrief.error : ''
+        }
+    };
+});
+
 // ── 消耗账本 / 明细归档（2026-12-04 从日报管家面板搬入，读数都出自自己的两张表） ──
+
+/**
+ * 账本按接入分流：`?access=zcode2api` 读 zcode2api 自己那本（zcode2api_usage_daily / _row），
+ * 缺省仍是 Agent2API —— 日报管家面板的三个转发接口不带参数，行为不变。
+ *
+ * @param {object} request Fastify 请求
+ * @returns {boolean} true = 这次要读 zcode2api 那本
+ */
+function wantsZcode2api(request) {
+    return String(request.query?.access ?? '').trim() === 'zcode2api';
+}
 
 /**
  * 消耗小账：今日（网关库现算活水）/ 累计（两层折叠账）/ 模型分布 / 每渠道累计 / 起用日与上次同步。
  * 总览「消耗小账」卡与「日报台账」页共用这一个读数；60 秒缓存由调用方（页面轮询）控制。
  */
-app.get('/api/router/ledger', async () => ({
-    ...(await ledger.ledgerBrief()),
-    // 渠道排序表（所有页面渠道先后只认这份 sort_no）：随账本一起下发，省一次请求
-    channelOrder: { at: channelRank.updatedAt(), count: channelRank.size(), providers: channelRank.list() }
-}));
+app.get('/api/router/ledger', async (request) => {
+    if (wantsZcode2api(request)) {
+        return ledgerZcode2api.brief();
+    }
+    return {
+        ...(await ledger.ledgerBrief()),
+        // 渠道排序表（所有页面渠道先后只认这份 sort_no）：随账本一起下发，省一次请求
+        channelOrder: { at: channelRank.updatedAt(), count: channelRank.size(), providers: channelRank.list() }
+    };
+});
 
 /**
  * 渠道排序表：provider / 累计调用 / 累计 token / sort_no。
@@ -656,21 +1361,37 @@ app.get('/api/router/channel-order', async () => ({
 app.get('/api/router/ledger/status', async () => ({
     ledger: ledger.status(),
     archive: requestArchive.status(),
+    zcode2api: ledgerZcode2api.status(),
     db: routingStore.info(true)
 }));
 
 /**
  * 请求汇总：当月逐日一行、往月每月一行 —— 数据源是自己的折叠账（agent2api_usage_daily，
- * period 两层，每小时同步）+ 今天网关库现算（活水）。
+ * period 两层，每小时同步）+ 今天网关库现算（活水）。`?access=zcode2api` 读它那本。
  */
-app.get('/api/router/ledger/monthly', async () => ledger.readMonthlyMerged());
+app.get('/api/router/ledger/monthly', async (request) => {
+    if (wantsZcode2api(request)) {
+        return ledgerZcode2api.monthly();
+    }
+    return ledger.readMonthlyMerged();
+});
 
 /**
  * 逐条请求明细（读自己的归档表 agent2api_usage_row）：筛选（日期/渠道/成败/搜账号名·模型）
  * + 后端分页 + 当前筛选合计块。fold=1：明细翻到底接着翻「已折叠的日汇总」行。
  * fresh=1（「最近调用」卡头「刷新」）：先现搬一轮归档增量再回读，不等下一个归档周期。
+ * `?access=zcode2api` 读 zcode2api_usage_row（它那本没有渠道筛选与折叠行）。
  */
 app.get('/api/router/ledger/requests', async (request) => {
+    if (wantsZcode2api(request)) {
+        return ledgerZcode2api.requests({
+            page: request.query?.page,
+            pageSize: request.query?.pageSize,
+            date: request.query?.date,
+            status: request.query?.status,
+            q: request.query?.q
+        });
+    }
     return requestArchive.readRequests({
         page: request.query?.page,
         pageSize: request.query?.pageSize,
@@ -685,7 +1406,11 @@ app.get('/api/router/ledger/requests', async (request) => {
  * 手动刷新：先现搬一轮归档增量再回读（真写库）。
  * 走 POST 而非 GET：GET 可被跨站 <img> 触发，写请求受 CSRF 同源校验（审查 P2-1）。
  */
-app.post('/api/router/ledger/requests/refresh', async () => {
+app.post('/api/router/ledger/requests/refresh', async (request) => {
+    if (wantsZcode2api(request)) {
+        await ledgerZcode2api.syncNow('manual').catch(() => { /* 搬失败照旧读现有归档 */ });
+        return ledgerZcode2api.requests({});
+    }
     await requestArchive.syncArchiveRows({ trigger: 'manual' })
         .catch(() => { /* 搬失败照旧读现有归档，错误由页面读数体现 */ });
     return requestArchive.readRequests({});
@@ -694,9 +1419,18 @@ app.post('/api/router/ledger/requests/refresh', async () => {
 /**
  * 手动补一轮：账本同步（sync=ledger）与明细归档搬运（sync=archive）。
  * 页面「日报台账」卡头按钮用；正在跑时回 409（ skipped=true 不算失败）。
+ * body.access=zcode2api 时走 zcode2api 那本。
  */
 app.post('/api/router/ledger/sync', async (request, reply) => {
     const which = String(request.body?.sync ?? 'ledger');
+    if (String(request.body?.access ?? '') === 'zcode2api') {
+        const result = await ledgerZcode2api.syncNow('manual');
+        if (result.skipped) {
+            reply.code(409).send({ error: 'zcode2api 账本同步正在跑，等本轮结束' });
+            return;
+        }
+        return { ok: result.ok === true, message: result.error || '' };
+    }
     if (which === 'archive') {
         const result = await requestArchive.syncArchiveRows({ trigger: 'manual' });
         if (result.skipped) {
@@ -746,14 +1480,15 @@ app.get('/api/router/families', async () => {
     }
     const seen = new Set();
     const families = [];
-    for (const family of channelState.familyMapSnapshot()) {
-        seen.add(family.key);
+    // 这一页只展示 Agent2API 的渠道族（裸渠道 id）；复合键族表用于调度状态
+    for (const [key, members] of agent2apiFamilyMap()) {
+        seen.add(key);
         families.push({
-            key: family.key,
-            members: family.members,
-            accounts: family.members.reduce((sum, id) => sum + (accountCount.get(id) ?? 0), 0),
+            key,
+            members,
+            accounts: members.reduce((sum, id) => sum + (accountCount.get(id) ?? 0), 0),
             /** 判定依据：单成员族是「独立渠道」，多成员族是「名称亲和（<base><后缀>）」 */
-            basis: family.members.length > 1 ? '名称亲和' : '独立渠道',
+            basis: members.length > 1 ? '名称亲和' : '独立渠道',
             /** 历史成员：已删除、但账本里仍有记录的渠道 id（只读展示） */
             historyMembers: []
         });
@@ -806,54 +1541,37 @@ app.get('/api/router/models', async () => ({
 }));
 
 /**
+ * 跨接入模型目录（只读）：接入层合并视图里的渠道 × 模型 + 池成员，供「公共知识库」页面用
+ * （权重来源 / 能力补录 / 模型归类 / 排行榜补录 / AIHOT 在池高亮）。
+ *
+ * 与 /api/router/models 的区别：那个是 Agent2API 网关单家的目录（管理台「模型清单明细」页用），
+ * 这里合并所有接入，每行带 accessId 与复合键 provider，另给裸 channelId 供查知识库 / 存配置。
+ *
+ * 口径约定（红线）：**展示用复合键，保存与知识库查询用裸渠道 id** ——
+ * 复合键写进 visionEnabledProviders / contextLimits / modelAliases 不报错但静默失效，
+ * 还会被「失效归类清理」当垃圾删掉。
+ */
+app.get('/api/router/catalog', async () => {
+    const snapshot = accessHub.snapshot();
+    const catalog = snapshot.modelCatalog ?? {};
+    return {
+        at: Date.now(),
+        /** 合并视图的读数时刻：接入层每 5 秒刷新，页面可据此提示读数新旧 */
+        refreshedAt: Number(snapshot.refreshedAt) || 0,
+        pricing: catalog.pricing ?? { currency: 'cny', fxRate: null },
+        /** 网关的全局推理档位表（不是按接入的；公共页面需要时直接用，别再拉一次网关目录） */
+        reasoningLevels: registry.state.modelCatalog?.reasoningLevels ?? [],
+        providers: catalog.providers ?? [],
+        pools: snapshot.pools ?? []
+    };
+});
+
+/**
  * 外部并发闸读数（只读）：哪些渠道受闸、入口当前在飞 / 上限、读数新不新鲜。
  * 只出数值与时刻，不含入口返回的其它内容（那里带入口的网关密钥）。
  */
 app.get('/api/router/external-inflight', async () => externalInflight.status());
 
-/**
- * WorkBuddy Hub 模型清单（只读展示）：接入另一个反代的 OpenAI 兼容接口。
- * Hub 没起时返回 ok:false，页面只少这一块，不影响主表；5 秒超时。
- * 地址默认 127.0.0.1:18791，可用环境变量 WORKBUDDY_HUB_BASE 覆盖。
- * 只展示架构师指定的三个模型（id 与 hub /v1/models 对齐）。
- */
-const WORKBUDDY_HUB_BASE = process.env.WORKBUDDY_HUB_BASE ?? 'http://127.0.0.1:18791';
-const WORKBUDDY_MODEL_IDS = new Set([
-    'minimax-m3.1-flash',
-    'deepseek-v4.1-flash',
-    'glm-5.3-flash'
-]);
-
-app.get('/api/router/workbuddy-models', async () => {
-    try {
-        const response = await fetch(`${WORKBUDDY_HUB_BASE}/v1/models`, {
-            signal: AbortSignal.timeout(5000)
-        });
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-        }
-        const payload = await response.json();
-        const models = Array.isArray(payload?.data) ? payload.data : [];
-        return {
-            ok: true,
-            baseUrl: WORKBUDDY_HUB_BASE,
-            models: models
-                .filter((item) => WORKBUDDY_MODEL_IDS.has(item.id))
-                .map((item) => ({
-                    id: item.id,
-                    name: item.name ?? item.id,
-                    ownedBy: item.owned_by ?? ''
-                }))
-        };
-    } catch (error) {
-        return {
-            ok: false,
-            baseUrl: WORKBUDDY_HUB_BASE,
-            models: [],
-            error: error?.message ?? String(error)
-        };
-    }
-});
 
 /**
  * 单号组对账计划（只读）：池组名单 + 目标组明细 + 待建 / 待改 / 多出。
@@ -866,13 +1584,13 @@ app.get('/api/router/groups/plan', async () => registry.getGroupPlan());
  * 未定价返回 null（页面显示「未定价」，不拿 0 冒充）。
  */
 function rankingPriceOf(provider, model) {
-    const pricing = registry.entryPricing(provider, model);
+    const pricing = accessHub.entryPricing(provider, model);
     if (!pricing) {
         return null;
     }
     const result = estimateRequestCost({
         pricing,
-        catalogPricing: registry.catalogPricing(),
+        catalogPricing: accessHub.catalogPricing(),
         inputTokens: 1000,
         outputTokens: 1000
     });
@@ -896,12 +1614,12 @@ app.get('/api/router/ranking', async () => {
     const aliases = routing.modelAliases && typeof routing.modelAliases === 'object' && !Array.isArray(routing.modelAliases)
         ? routing.modelAliases
         : {};
-    const pools = registry.getPools();
+    const pools = accessHub.getPools();
     const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
     // 尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
     const channelOrders = computeChannelOrders(
         pools,
-        (provider, model) => registry.isModelEnabled(provider, model) !== false
+        (provider, model) => accessHub.isModelEnabled(provider, model) !== false
     );
     // 池下标：老口径（capDesc）里只在模型评分等全平后才比
     const providerOrder = new Map();
@@ -920,12 +1638,13 @@ app.get('/api/router/ranking', async () => {
             const orderInfo = channelOrders.get(member.provider);
             memberByKey.set(`${member.provider}\u0000${member.model}`, member);
             // 来源判定先取出来：模型评分与扣分小字共用同一次查询，页面口径与调度一致
-            const route = routeVerdictOf(member.provider, member.model);
-            const capScore = capabilityScoreOf(member.provider, member.model, capability, aliases);
+            const channelId = rawChannelIdOf(member.provider);
+            const route = routeVerdictOf(channelId, member.model);
+            const capScore = capabilityScoreOf(channelId, member.model, capability, aliases);
             // 来源扣分（按比例算出实际扣掉的分）：没基础分（其他组）时置空，页面不显示小字
             const capPenalty = capScore === null
                 ? null
-                : capabilityPenaltyOf(member.provider, member.model, capability, aliases);
+                : capabilityPenaltyOf(channelId, member.model, capability, aliases);
             rows.push({
                 poolId: pool.id,
                 poolName: pool.name,
@@ -935,9 +1654,9 @@ app.get('/api/router/ranking', async () => {
                 // 扣前基础分：排行页悬停要写「基础分 − 扣分 = 扣后分」，前端直接相减会有浮点尾数
                 capBase: capScore === null ? null : Math.round((capScore + capPenalty) * 10) / 10,
                 capPenalty,
-                observed: metrics.scoreOf(member.provider, member.model),
-                observedRank: observedRankOf(metrics, routing, member.provider, member.model),
-                official: officialnessOf(member.provider, member.model),
+                observed: metrics.scoreOf(channelId, member.model),
+                observedRank: observedRankOf(metrics, routing, channelId, member.model),
+                official: officialnessOf(channelId, member.model),
                 route: route,
                 pricePerMillion: rankingPriceOf(member.provider, member.model),
                 maxTier: Number(member.maxTier) || 0,
@@ -949,7 +1668,7 @@ app.get('/api/router/ranking', async () => {
                 channelMinContext: orderInfo?.minContext ?? null,
                 channelMinOutput: orderInfo?.minOutput ?? null,
                 poolOrder: Number.isInteger(order) ? order : null,
-                enabled: registry.isModelEnabled(member.provider, member.model),
+                enabled: accessHub.isModelEnabled(member.provider, member.model),
                 accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0
             });
         }
@@ -998,6 +1717,8 @@ app.get('/api/router/ranking', async () => {
     const now = Date.now();
     const champions = [];
     const seenProviders = new Set();
+    /** 族表用接入层那份（复合键）：两家接入的渠道都在里面 */
+    const hubFamilies = accessHub.familyMap();
     for (const row of rows) {
         if (!row.enabled || seenProviders.has(row.provider)) {
             continue;
@@ -1005,7 +1726,9 @@ app.get('/api/router/ranking', async () => {
         seenProviders.add(row.provider);
         const member = memberByKey.get(`${row.provider}\u0000${row.model}`);
         const accounts = Array.isArray(member?.accounts) ? member.accounts : [];
-        const state = channelState.stateOf(row.provider);
+        // channelState 的键是复合键：Agent2API 的裸渠道 id 先拼上接入前缀，其它的原样用
+        const stateKey = isCompositeChannelKey(row.provider) ? row.provider : channelKeyOf('agent2api', row.provider);
+        const state = channelState.stateOf(stateKey);
         // 粘性档与 scheduler 同口径：活跃号能服务该条目 = 0；没活跃号 = 1；
         // 活跃号接不了但渠道在飞清零且换号锁空闲 = 2；其余 = 暂不可选（null）
         let sticky = null;
@@ -1013,7 +1736,7 @@ app.get('/api/router/ranking', async () => {
             sticky = 0;
         } else if (!state.activeAccountId) {
             sticky = 1;
-        } else if (state.inFlight === 0 && !channelState.isSwitchLocked(row.provider, now)) {
+        } else if (state.inFlight === 0 && !channelState.isSwitchLocked(stateKey, now)) {
             sticky = 2;
         }
         champions.push({
@@ -1042,8 +1765,8 @@ app.get('/api/router/ranking', async () => {
              * （同族的 raccoon 与 raccoon-plugin 两行会显示同一个活跃号与在飞数），
              * 页面据此打「族」标，避免被当成数据重复
              */
-            familyKey: familyKeyOf(row.provider, currentFamilyMap()),
-            members: currentFamilyMap().get(familyKeyOf(row.provider, currentFamilyMap())) ?? [row.provider]
+            familyKey: familyKeyOf(stateKey, hubFamilies),
+            members: hubFamilies.get(familyKeyOf(stateKey, hubFamilies)) ?? [stateKey]
         });
     }
     // 跨渠道排序：与调度器共用同一个比较器（尝试顺序 → 模型评分 → 实测健康分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
@@ -1131,7 +1854,8 @@ app.get('/api/router/config', async () => {
     }
     const connected = await routingStore.ping();
     return {
-        routing: config.routing,
+        // access 里可能有管理密码文件路径等本机敏感项，出口统一脱敏
+        routing: { ...config.routing, access: publicAccessOf(config.routing.access) },
         source: configSource,
         db: routingStore.info(connected),
         gateway: {
@@ -1152,8 +1876,10 @@ app.put('/api/router/config', async (request, reply) => {
         return;
     }
 
-    // 页面按分区提交，先与内存里的当前配置合并，避免把别的分区重置成默认值
-    const merged = { ...config.routing, ...patch };
+    // 页面按分区提交，先与内存里的当前配置合并，避免把别的分区重置成默认值。
+    // access 只允许走 PUT /api/router/access 的开关入口：这里即使前端带了 access 也忽略，
+    // 否则脱敏后的 access（没有密码文件路径）会把真配置覆盖回默认值。
+    const merged = { ...config.routing, ...patch, access: config.routing.access };
     try {
         const saved = await routingStore.save(merged, body.revision);
         Object.assign(config.routing, saved.routing);
@@ -1162,7 +1888,7 @@ app.put('/api/router/config', async (request, reply) => {
         await registry.syncRoutingGroups();
         return {
             ok: true,
-            routing: config.routing,
+            routing: publicRouting(),
             source: configSource,
             db: routingStore.info(true)
         };
@@ -1180,16 +1906,397 @@ app.put('/api/router/config', async (request, reply) => {
 });
 
 /**
+ * 接入（三块业务里的「接入」层）：开关与只读观测。
+ *
+ * - GET  /api/router/access           两块接入的开关、连接参数（密钥掩码）、健康与规模读数
+ * - PUT  /api/router/access           只改开关（写 routing.access，走 routingStore 唯一真源）
+ * - GET  /api/router/access/zcode2api  zcode2api 的账号池与按模型额度（只读它的库）
+ * - GET  /api/router/access/channels   各接入的渠道清单（复合键 + 标签，页面标签按接入隔离用）
+ *
+ * 密钥永远不出明文：GET 只回掩码（前 4 + 后 6），页面「已配置 / 未配置」按它判。
+ */
+app.get('/api/router/access', async () => {
+    const access = config.routing?.access ?? {};
+    const z2a = access.zcode2api ?? {};
+    /** zcode2api 健康：网关与控制台各探一次，任一不通都算不健康（不阻塞返回） */
+    const probe = async (url, scope) => {
+        if (!url) {
+            return { ok: false, scope, error: '未配置地址' };
+        }
+        try {
+            const response = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(3000) });
+            const body = await response.json().catch(() => ({}));
+            return {
+                ok: response.ok && body?.ok === true,
+                scope,
+                version: String(body?.version ?? ''),
+                error: response.ok ? '' : `HTTP ${response.status}`
+            };
+        } catch (error) {
+            return { ok: false, scope, error: error?.message || String(error) };
+        }
+    };
+    const [gatewayHealth, adminHealth] = z2a.enabled
+        ? await Promise.all([probe(z2a.baseUrl, 'gateway'), probe(z2a.adminUrl, 'admin')])
+        : [{ ok: false, scope: 'gateway', error: '已停用' }, { ok: false, scope: 'admin', error: '已停用' }];
+    /** zcode2api 规模读数：取 hub 合并视图里该接入的快照；读不到就标 error，不拿 0 冒充 */
+    let zcode2apiPool = null;
+    if (z2a.enabled) {
+        const row = accessHub.accessInfo().find(item => item.id === 'zcode2api');
+        const accounts = accessHub.snapshot().accounts.filter(item => item.accessId === 'zcode2api');
+        zcode2apiPool = {
+            accounts: row ? row.scale.accounts : null,
+            active: row ? accounts.filter(item => item.routable).length : null,
+            models: row ? row.scale.models : null,
+            error: row?.error ?? (row ? '' : '接入快照还没合并')
+        };
+    }
+    return {
+        /** 配置版本：页面改开关时带它做乐观锁（不带会被别人的并发保存覆盖） */
+        revision: routingStore.info().revision,
+        agent2api: {
+            enabled: access.agent2api?.enabled === true,
+            /** 网关规模：账号 / 渠道 / 模型数取本地已同步快照，不额外打网关 */
+            accounts: (registry.state.accounts ?? []).length,
+            channels: (registry.state.channels ?? []).length,
+            models: (registry.state.modelCatalog?.providers ?? []).reduce((sum, item) => sum + (item.counts?.total ?? 0), 0),
+            gatewayOk: registry.state.gatewayOk === true,
+            lastSyncAt: registry.state.lastSyncAt ?? null
+        },
+        zcode2api: {
+            enabled: z2a.enabled === true,
+            baseUrl: z2a.baseUrl ?? '',
+            adminUrl: z2a.adminUrl ?? '',
+            dbFile: z2a.dbFile ?? '',
+            manageAccounts: z2a.manageAccounts === true,
+            accountFamilies: Array.isArray(z2a.accountFamilies) ? z2a.accountFamilies : [],
+            syncIntervalSec: Number(z2a.syncIntervalSec) || 0,
+            /** 只回「配没配」，密码文件路径不出后端 */
+            adminPasswordConfigured: Boolean(z2a.adminPasswordFile),
+            health: { gateway: gatewayHealth, admin: adminHealth },
+            pool: zcode2apiPool
+        },
+        /**
+         * 通用接入清单（任意家数）：来自接入层已注册适配器的读数，含类型 / 能力位 / 健康 / 规模 / 问题。
+         * 上面两个具名键是给现有两家专属页面用的；新加的接入只出现在这里，由通用页面与接入登记页消费。
+         */
+        list: accessHub.accessInfo().map(row => ({
+            ...row,
+            /** 模型启用名单（空数组 = 全启用）；给「模型目录」页的勾选与接入登记页展示用 */
+            models: enabledModelsOfAccess(row.id)
+        })),
+        /** 各接入的连接参数（已脱敏：密码文件路径与密钥不出后端） */
+        config: publicAccessOf(config.routing.access)
+    };
+});
+
+app.put('/api/router/access', async (request, reply) => {
+    const body = request.body ?? {};
+    const patch = body.access;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：access 必须是对象' });
+        return;
+    }
+    /**
+     * 这个入口只允许改开关：
+     * - 地址 / 库路径 / 密码文件路径属于本机连接参数，改它们会把管理密码发到任意地址，
+     *   只能改配置文件后重启；
+     * - 深合并保住未提交的字段，避免页面只发 enabled 时把 manageAccounts 等复位成默认值。
+     */
+    const next = {};
+    for (const [key, value] of Object.entries(config.routing.access ?? {})) {
+        next[key] = { ...(value && typeof value === 'object' && !Array.isArray(value) ? value : {}) };
+    }
+    for (const key of Object.keys(next)) {
+        const value = patch[key];
+        if (value === undefined) {
+            continue;
+        }
+        if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.enabled !== 'boolean') {
+            reply.code(400).send({ error: `配置格式不对：access.${key}.enabled 必须是布尔` });
+            return;
+        }
+        next[key].enabled = value.enabled;
+    }
+    const merged = { ...config.routing, access: next };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        // 开关立即生效：先重算合并视图（停用的接入马上从候选里消失），再异步补一轮单号组
+        refreshAccessHub();
+        syncAccesses('config').catch(error => {
+            logLine('access', `接入开关保存后的同步失败：${error?.message || String(error)}`);
+        });
+        const summary = Object.entries(saved.routing.access ?? {})
+            .map(([key, value]) => `${key} ${value?.enabled ? '启用' : '停用'}`)
+            .join(' · ');
+        logLine('access', `接入开关已保存：${summary}`);
+        return { ok: true, access: publicAccessOf(saved.routing.access), revision: saved.revision };
+    } catch (error) {
+        if (error.code === 'REVISION_CONFLICT') {
+            reply.code(409).send({ error: error.message });
+            return;
+        }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
+
+/**
+ * 通用接入账号读数（只读接入层合并视图里某个接入的号）：给没有专属页面的接入用。
+ * 额度口径 = 适配器上报的账号余额 / 按模型额度桶；remaining=null 是「未查询」，页面写「—」不拿 0 冒充。
+ *
+ * @query access 接入 id（缺省 agent2api）
+ */
+app.get('/api/router/access/accounts', async (request) => {
+    const accessId = String(request.query?.access ?? 'agent2api').trim() || 'agent2api';
+    const snapshot = accessHub.snapshot();
+    const row = accessHub.accessInfo().find(item => item.id === accessId);
+    const accounts = (snapshot.accounts ?? []).filter(item => item.accessId === accessId);
+    return {
+        accessId,
+        at: Number(snapshot.refreshedAt) || 0,
+        /** 接入没登记 / 快照还没合并 / 该接入同步报错：页面按这句话提示，不白屏 */
+        error: row ? (row.error ?? '') : '接入快照还没合并，或这个接入没登记',
+        accounts: accounts.map(account => ({
+            id: account.id,
+            accessId,
+            provider: account.provider,
+            channelId: account.channelId,
+            name: account.name ?? '',
+            status: account.status,
+            enabled: account.enabled === true,
+            routable: account.routable === true,
+            needsRelogin: account.needsRelogin === true,
+            expiresAt: account.expiresAt ?? 0,
+            coolingUntil: account.coolingUntil ?? 0,
+            balance: account.balance ?? null,
+            quotas: account.quotas ?? [],
+            /** 适配器附加的只读读数（如 workbuddy 的逐号额度窗口 / 逐号积分），页面按需展示 */
+            meta: account.meta ?? {}
+        }))
+    };
+});
+
+/**
+ * 改某家接入的模型启用名单（`routing.access.<id>.params.models`）：
+ * 名单里的启用、名单外的仍列在目录里但标停用、留空 = 全启用。
+ *
+ * 只接受模型 id 数组，不碰地址 / 密钥文件路径等连接参数（那些只能改配置文件）；
+ * agent2api / zcode2api 的模型启停在它们自己的网关 / 控制台里配，不走这个入口。
+ */
+app.put('/api/router/access/models', async (request, reply) => {
+    const body = request.body ?? {};
+    const accessId = String(body.access ?? '').trim();
+    const models = body.models;
+    if (!accessId || !Object.prototype.hasOwnProperty.call(config.routing.access ?? {}, accessId)) {
+        reply.code(404).send({ error: `没有这个接入：${accessId || '（空）'}` });
+        return;
+    }
+    if (accessId === 'agent2api' || accessId === 'zcode2api') {
+        reply.code(400).send({ error: '这两家的模型启停在它们自己的网关 / 控制台里配，不走这个入口' });
+        return;
+    }
+    if (!Array.isArray(models)) {
+        reply.code(400).send({ error: '配置格式不对：models 必须是字符串数组' });
+        return;
+    }
+    const cleaned = [];
+    for (const item of models) {
+        const id = String(item ?? '').trim();
+        if (!id) {
+            continue;
+        }
+        if (id.length > 120) {
+            reply.code(400).send({ error: `模型 id 太长：${id.slice(0, 20)}…` });
+            return;
+        }
+        if (cleaned.length >= 500) {
+            reply.code(400).send({ error: '启用名单最多 500 条' });
+            return;
+        }
+        if (!cleaned.includes(id)) {
+            cleaned.push(id);
+        }
+    }
+    // 深合并：只改这一家的 params.models，其它接入与这一家的其它参数原样保留
+    const next = {};
+    for (const [key, value] of Object.entries(config.routing.access ?? {})) {
+        next[key] = { ...(value && typeof value === 'object' && !Array.isArray(value) ? value : {}) };
+    }
+    const current = next[accessId];
+    const params = current.params && typeof current.params === 'object' && !Array.isArray(current.params)
+        ? { ...current.params }
+        : {};
+    params.models = cleaned;
+    current.params = params;
+    const merged = { ...config.routing, access: next };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        // 名单下一轮快照生效：先重算合并视图
+        refreshAccessHub();
+        logLine('access', `接入 ${accessId} 的模型启用名单已保存：${cleaned.length} 条${cleaned.length === 0 ? '（空 = 全启用）' : ''}`);
+        return { ok: true, access: accessId, models: cleaned, revision: saved.revision };
+    } catch (error) {
+        if (error.code === 'REVISION_CONFLICT') {
+            reply.code(409).send({ error: error.message });
+            return;
+        }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
+
+/**
+ * zcode2api 账号池与额度明细（只读 hub 合并后的该接入快照）。
+ * 额度口径是「上游账号的剩余额度」（每号每模型），不是网关 key 的配额 —— 两者不是一回事。
+ */
+app.get('/api/router/access/zcode2api', async () => {
+    const access = config.routing?.access?.zcode2api ?? {};
+    if (access.enabled !== true) {
+        return { enabled: false, accounts: [], models: [], error: '' };
+    }
+    const row = accessHub.accessInfo().find(item => item.id === 'zcode2api');
+    if (!row) {
+        return { enabled: true, accounts: [], models: [], error: '接入快照还没合并' };
+    }
+    const snapshot = accessHub.snapshot();
+    const accounts = snapshot.accounts
+        .filter(item => item.accessId === 'zcode2api')
+        .map(item => ({ ...item, label: item.name }));
+    /** 按模型汇总额度：同一模型跨账号的剩余 / 已用 / 总量合计，到期取最早 */
+    const byModel = new Map();
+    for (const account of accounts) {
+        for (const quota of account.quotas ?? []) {
+            const key = String(quota.model).toLowerCase();
+            const current = byModel.get(key) ?? {
+                model: quota.model,
+                remaining: null,
+                used: null,
+                total: null,
+                expiresAt: null,
+                accounts: 0
+            };
+            // 额度未知保持 null，不能折成 0（页面会显示「剩余 0」，误导成额度用尽）
+            if (Number.isFinite(Number(quota.remaining))) {
+                current.remaining = (current.remaining ?? 0) + Number(quota.remaining);
+            }
+            if (Number.isFinite(Number(quota.used))) {
+                current.used = (current.used ?? 0) + Number(quota.used);
+            }
+            if (Number.isFinite(Number(quota.total))) {
+                current.total = (current.total ?? 0) + Number(quota.total);
+            }
+            if (quota.expiresAt) {
+                if (current.expiresAt === null || quota.expiresAt < current.expiresAt) {
+                    current.expiresAt = quota.expiresAt;
+                }
+            }
+            current.accounts += 1;
+            byModel.set(key, current);
+        }
+    }
+    const models = [...byModel.values()].sort((left, right) => left.model.localeCompare(right.model));
+    return {
+        enabled: true,
+        accounts,
+        models,
+        error: row.error || '',
+        syncedAt: row.syncedAt || 0
+    };
+});
+
+/**
+ * zcode2api 接入总览读数（Zcode2API 子系统「接入总览」用）：
+ * 它自己那本账的小账（今日 / 累计 / 模型分布 / 账号分布）+ 按模型额度 + 同步状态。
+ * 成本一律不出（这家没有计价）。
+ */
+app.get('/api/router/access/zcode2api/brief', async () => {
+    const access = config.routing?.access?.zcode2api ?? {};
+    if (access.enabled !== true) {
+        return { enabled: false, ledger: null, quota: [], error: '' };
+    }
+    const ledger = await ledgerZcode2api.brief().catch(error => ({ ok: false, error: error?.message || String(error) }));
+    let quota = [];
+    let quotaError = '';
+    try {
+        const snapshot = accessHub.snapshot();
+        const accounts = snapshot.accounts.filter(item => item.accessId === 'zcode2api');
+        const byModel = new Map();
+        for (const account of accounts) {
+            for (const bucket of account.quotas ?? []) {
+                const key = String(bucket.model || '').toLowerCase();
+                if (!key) {
+                    continue;
+                }
+                const current = byModel.get(key) ?? { model: bucket.model, remaining: null, used: null, total: null, accounts: 0 };
+                if (Number.isFinite(Number(bucket.remaining))) {
+                    current.remaining = (current.remaining ?? 0) + Number(bucket.remaining);
+                }
+                if (Number.isFinite(Number(bucket.used))) {
+                    current.used = (current.used ?? 0) + Number(bucket.used);
+                }
+                if (Number.isFinite(Number(bucket.total))) {
+                    current.total = (current.total ?? 0) + Number(bucket.total);
+                }
+                current.accounts += 1;
+                byModel.set(key, current);
+            }
+        }
+        quota = [...byModel.values()].sort((left, right) => String(left.model).localeCompare(String(right.model)));
+    } catch (error) {
+        quotaError = error?.message || String(error);
+    }
+    return {
+        enabled: true,
+        ledger,
+        quota,
+        quotaError,
+        sync: ledgerZcode2api.status(),
+        error: ''
+    };
+});
+
+/**
+ * 接入层渠道清单（只读）：每个接入的渠道带复合键、标签与族键。
+ *
+ * 前端渠道标签按复合键存取用这份 —— 两家接入可能有同名渠道（agent2api::zcode 与
+ * zcode2api::zcode），标签按裸渠道 id 存会串台。纯读 hub 合并视图：不碰网关、不做探活。
+ */
+app.get('/api/router/access/channels', async () => {
+    const snapshot = accessHub.snapshot();
+    return {
+        at: snapshot.refreshedAt,
+        channels: snapshot.channels.map(channel => ({
+            id: channel.id,
+            accessId: channel.accessId,
+            channelId: channel.channelId,
+            label: channel.label,
+            accessLabel: channel.accessLabel,
+            familyKey: channel.familyKey
+        }))
+    };
+});
+
+/**
  * 运行时状态：各渠道活跃号、在飞、换号锁、冷却表 + 路由参数。
  *
  * 活跃号与冷却号原本只带 id，管理台「当前账号」列只能显示 8 位短号；
- * 这里按账号表拼一次真实账号名一起下发（账号表接口 170KB 级，不能让 5 秒轮询去拉）。
+ * 这里按账号表拼一次真实账号名一起下发（账号表接口 170KB 级，不能让 5 秒轮询去拉），
+ * 网关账号表里没有的号（zcode2api 等其它接入）从接入层合并视图补。
  */
 app.get('/api/router/status', async () => {
     /** 账号 id → 账号名：每次请求重建一次，账号同步完立刻生效，不缓存旧名 */
-    const accountNames = new Map(
-        (registry.state.accounts ?? []).map(account => [account.id, account.name ?? ''])
-    );
+    const accountNames = accountNameMap();
 
     /**
      * 取账号展示名：账号表里查不到（刚建组未同步 / 已删除）回空串，
@@ -1237,7 +2344,7 @@ app.get('/api/router/status', async () => {
         rebindFailures: registry.state.rebindFailures ?? [],
         queueDepth: waitQueue.depth(),
         metrics: metrics.info(),
-        routing: config.routing,
+        routing: publicRouting(),
         pools: registry.state.pools,
         publicModelsAt: registry.state.publicModelsAt
     };
@@ -1400,10 +2507,7 @@ app.get('/api/router/locks', async () => {
     }
 
     // 统一补账号名：锁里只存 accountId，页面要显示账号全称；已下线的号查不到就留空，前端回退短 id
-    const accountNames = new Map();
-    for (const account of registry.state.accounts ?? []) {
-        accountNames.set(account.id, account.name);
-    }
+    const accountNames = accountNameMap();
     // 统一补族成员：本侧惩罚的 provider 是族键（同族共享一把状态），页面要标出「族」并显示成员；
     // ⑦ 网关侧受限是真渠道 id，members 就是它自己
     const familyMap = currentFamilyMap();
@@ -1481,20 +2585,22 @@ app.get('/api/router/vision', async () => {
         }
     }
     const entries = [];
-    for (const pool of registry.getPools() ?? []) {
+    // 跨接入池：hub 合并视图里成员.provider 已是复合键、channelId 是裸渠道 id。
+    // 运行时惩罚按族键查（复合键归族），人工名单与 contextLimits 按裸渠道 id 查 —— 两者别用反。
+    for (const pool of accessHub.getPools() ?? []) {
         for (const member of pool.members ?? []) {
             const provider = String(member.provider ?? '');
             const model = String(member.model ?? '');
             if (!provider || !model) {
                 continue;
             }
-            // 运行时惩罚按族键存（channelState 归一），查表前把真渠道 id 归成族键 ——
-            // 否则插件条目（raccoon-plugin）永远查不到同族主渠道学来的图片屏蔽 / 工具标记，
-            // 页面「自动」列与调度实际行为相反。人工名单与目录仍按真渠道。
+            const channelId = String(member.channelId ?? rawChannelIdOf(provider));
+            const accessId = String(member.accessId ?? accessIdOf(provider)) || 'agent2api';
             const family = familyKeyOf(provider, familyMap);
             // 视觉：默认（目录）/ 自动（运行时屏蔽）/ 人工（有 / 无 / 跟随）
+            // 人工名单按**裸渠道 id**（知识库口径：同名渠道的多家接入共用一份标注）
             const catalogImages = member.capabilities?.supportsImages === true;
-            const manualVision = visionEnabled.has(provider) ? 'on' : (visionDisabled.has(provider) ? 'off' : null);
+            const manualVision = visionEnabled.has(channelId) ? 'on' : (visionDisabled.has(channelId) ? 'off' : null);
             const block = blockByKey.get(`${family}\u0000${model}`)
                 ?? blockByKey.get(`${family}\u0000*`)
                 ?? null;
@@ -1504,7 +2610,8 @@ app.get('/api/router/vision', async () => {
                 : (block ? false : (manualVision === 'on' ? true : catalogImages));
             // 上下文：默认（目录声明）/ 自动（ctxcap）/ 人工（contextLimits），生效取三者最小
             const declaredContext = Number(member.capabilities?.maxInputTokens) || 0;
-            const manualContext = Math.round(Number(contextLimits[`${provider}|${model}`]) || 0) || null;
+            const manualContext = Math.round(Number(contextLimits[`${channelId}|${model}`]) || 0) || null;
+            // contextCapOf 内部自己按族键归一，传复合键即可（别传裸 id：插件条目会查不到主条目的上限）
             const runtimeCap = channelState.contextCapOf(provider, model, now);
             const limits = [];
             if (declaredContext > 0) {
@@ -1518,12 +2625,16 @@ app.get('/api/router/vision', async () => {
             }
             // 工具：默认（目录声明）/ 自动（该渠道被标不支持工具的账号聚合）/ 人工（支持 / 不支持 / 跟随）
             const catalogTool = member.capabilities?.supportsToolCall === true;
-            const manualTool = toolEnabled.has(provider) ? 'on' : (toolDisabled.has(provider) ? 'off' : null);
+            const manualTool = toolEnabled.has(channelId) ? 'on' : (toolDisabled.has(channelId) ? 'off' : null);
             const toolEffective = manualTool === 'off'
                 ? false
                 : (manualTool === 'on' ? true : catalogTool);
             entries.push({
+                /** 复合键：展示与运行时查询用 */
                 provider,
+                /** 裸渠道 id：查知识库与存配置用（页面保存必须用它，不能用 provider） */
+                channelId,
+                accessId,
                 model,
                 // 兼容旧字段（视觉结论），新页面读下面的 vision / context / tool
                 catalogImages,
@@ -1585,7 +2696,10 @@ app.get('/api/router/vision', async () => {
  * 现行时长 / 阈值一律现读 config.routing（管理台保存即生效），
  * 403 关键词集合从 failurePolicy 导入，规则文案与分类实现同源。
  */
-app.get('/api/router/locks/rules', async () => buildLockRules(config.routing));
+app.get('/api/router/locks/rules', async (request) => buildLockRules(config.routing, {
+    /** 给了接入 id 就只出该接入的规则（专属 + 通用）；不给按缺省 Agent2API 出，行为与旧版一致 */
+    accessId: String(request.query?.access ?? '').trim() || undefined
+}));
 
 /**
  * 按冷却时长反推触发规则（只给升级前写入的旧锁兜底；新锁都带真实原因）：
@@ -1636,7 +2750,11 @@ function gatewayLimitedReason(reason) {
  */
 app.get('/api/router/task-fails', async (request) => ({
     // limit 夹取（1-200）：直通 SQL LIMIT，无上限会被 ?limit=999999999 全表扫
-    fails: await routingStore.recentTaskFails(Math.min(Math.max(1, Number(request.query?.limit) || 20), 200))
+    // access 给了就只看那个接入的失败记录（历史行没有接入维度，由存储层按 Agent2API 兜底）
+    fails: await routingStore.recentTaskFails(
+        Math.min(Math.max(1, Number(request.query?.limit) || 20), 200),
+        { accessId: String(request.query?.access ?? '').trim() }
+    )
 }));
 
 /**
@@ -1682,7 +2800,8 @@ function checkinScopeOf(data) {
     if (!data) {
         return data;
     }
-    const familyMap = currentFamilyMap();
+    // 签到范围是 Agent2API 专属，provider 是裸渠道 id
+    const familyMap = agent2apiFamilyMap();
     const labels = new Map((registry.state.channels ?? []).map(channel => [channel.id, channel.label || channel.id]));
     return buildCheckinScope(data, {
         skipProviders: config.routing?.checkinMakeup?.skipProviders ?? [],
@@ -1798,7 +2917,7 @@ app.put('/api/router/makeup/config', async (request, reply) => {
         logLine('config', `签到配置已保存（revision ${saved.revision}）：${makeup.enabled ? '开' : '关'} · 早间预热 ${makeup.boot?.enabled ? `${makeup.boot.startTime} 起` : '关'} · 同渠道间隔 ${makeup.sameChannelGapMinSec}–${makeup.sameChannelGapMaxSec} 秒`);
         return {
             ok: true,
-            routing: config.routing,
+            routing: publicRouting(),
             source: configSource,
             db: routingStore.info(true)
         };
@@ -1921,7 +3040,7 @@ app.put('/api/router/reserve/config', async (request, reply) => {
             : { started: false, reason: 'disabled' };
         return {
             ok: true,
-            routing: config.routing,
+            routing: publicRouting(),
             rotateStarted: rotate.started,
             rotateReason: rotate.reason ?? null,
             source: configSource,
@@ -2005,7 +3124,7 @@ app.get('/api/router/switches', async (request) => ({
 }));
 
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
-registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight });
+registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight, accessHub });
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON。
 // 用 isApiPath（解码 + 绝对形式归一）：绝对形式请求的接口路径也回 404 JSON，不吐 index.html。

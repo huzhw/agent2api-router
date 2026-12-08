@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { logLine } from './config.js';
 
 /**
  * MySQL 连接与表结构。
@@ -41,12 +42,17 @@ const TABLE_DDL = [
         updated_at DATETIME NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
+    // 任务失败台账：一行一个故障事件，按接入（access_id）+ 任务（task）区分。
+    // 多接入之后同名任务会各有一份，access_id 就是区分维度；NULL 只可能是加列之前的历史行，
+    // 读侧按 Agent2API 兜底（只读，不回写）。
     `CREATE TABLE IF NOT EXISTS router_task_fail (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         task VARCHAR(64) NOT NULL,
+        access_id VARCHAR(32) NULL COMMENT '接入 id（agent2api / zcode2api …）；NULL = 加列前的历史行',
         message VARCHAR(1000) NOT NULL,
         at DATETIME NOT NULL,
-        INDEX idx_router_task_fail (task, at)
+        INDEX idx_router_task_fail (task, at),
+        INDEX idx_router_task_fail_access (access_id, at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
     // AIHOT 榜单模型表（2026-12-07 加）：任务 13 每天抓 Markdown 榜单后整表刷新。
@@ -89,6 +95,68 @@ const TABLE_DDL = [
 ];
 
 /**
+ * 任务失败台账补「接入列」的迁移（幂等，可重复执行）。
+ *
+ * 为什么需要：`CREATE TABLE IF NOT EXISTS` 只在表不存在时建表，本机是现网库，
+ * 表早就建好了 —— 改 DDL 不会给已有表加列，读侧就会一直报 Unknown column。
+ * 所以这里按 information_schema 现查现补：缺列补列、缺索引补索引，已有的跳过。
+ *
+ * 失败只记日志、不抛错：补列是为了「新功能可用」，不能因为它把整个启动挡在门外
+ * （降级后任务失败台账写不进去，但代理与其它表照跑）。
+ *
+ * @param {object} options 依赖注入（测试传假的 query 即可，不连真库）
+ * @param {Function} options.query 形如 pool.query 的执行器，返回 [rows]
+ * @param {string} options.database 库名（information_schema 过滤用）
+ * @param {Function} [options.log] 日志函数，缺省走 config.logLine
+ * @returns {Promise<{columnAdded: boolean, indexAdded: boolean, error?: string}>} 本次实际补了什么
+ */
+export async function ensureTaskFailAccessColumn({ query, database, log = logLine } = {}) {
+    const table = 'router_task_fail';
+    const result = { columnAdded: false, indexAdded: false };
+    try {
+        // ① 列：缺 access_id 才补，放在 task 之后（与建表语句的顺序一致）
+        const [columnRows] = await query(
+            `SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+            [database, table]
+        );
+        const columnNames = new Set(
+            (columnRows ?? []).map(row => String(row?.name ?? row?.COLUMN_NAME ?? '').toLowerCase())
+        );
+        if (!columnNames.has('access_id')) {
+            await query(
+                `ALTER TABLE ${table}
+                 ADD COLUMN access_id VARCHAR(32) NULL
+                 COMMENT '接入 id（agent2api / zcode2api …）；NULL = 加列前的历史行'
+                 AFTER task`
+            );
+            result.columnAdded = true;
+            log('config', `任务失败台账已补列 access_id（${database}.${table}）`);
+        }
+
+        // ② 索引：按接入 + 时间查最近失败，缺索引会全表扫
+        const [indexRows] = await query(
+            `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+            [database, table]
+        );
+        const indexNames = new Set(
+            (indexRows ?? []).map(row => String(row?.name ?? row?.INDEX_NAME ?? '').toLowerCase())
+        );
+        if (!indexNames.has('idx_router_task_fail_access')) {
+            await query(`ALTER TABLE ${table} ADD INDEX idx_router_task_fail_access (access_id, at)`);
+            result.indexAdded = true;
+            log('config', `任务失败台账已补索引 idx_router_task_fail_access（${database}.${table}）`);
+        }
+        return result;
+    } catch (error) {
+        result.error = error.message;
+        log('config', `任务失败台账补列失败（不影响启动，台账可能写不进）：${error.message}`);
+        return result;
+    }
+}
+
+/**
  * 创建连接池。连不上不会在这里抛错（惰性连接），
  * 第一次查询（ensureSchema）才会暴露数据库不可用。
  */
@@ -106,11 +174,19 @@ export function createDb(config) {
         charset: 'utf8mb4'
     });
 
-    /** 补表：四张表都不存在时一次建齐。 */
+    /**
+     * 补表：缺的表一次建齐，再对已有表做幂等补列。
+     * 建表必须先跑：information_schema 查不到表时补列会走「列不存在」分支。
+     */
     async function ensureSchema() {
         for (const ddl of TABLE_DDL) {
             await pool.query(ddl);
         }
+        await ensureTaskFailAccessColumn({
+            query: (sql, params) => pool.query(sql, params),
+            database: dbConfig.database ?? 'daily_panel',
+            log: logLine
+        });
     }
 
     return { pool, ensureSchema };

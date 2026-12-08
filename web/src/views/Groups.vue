@@ -4,12 +4,14 @@ import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import ChannelRail from '../components/ChannelRail.vue';
+import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
 import { fmtClock, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 通道核对页（开发用，平时不用看）：
@@ -343,46 +345,18 @@ async function doClean() {
 </script>
 
 <template>
-    <div class="account-page page-with-rail">
+    <div class="account-page page-with-rail groups-page">
         <ChannelRail :items="railItems" />
-        <section class="acct-panel">
-            <div class="acct-toolbar">
-                <div class="acct-field">
-                    <span class="acct-field-label">搜索</span>
-                    <n-input
-                        v-model:value="keyword"
-                        size="small"
-                        clearable
-                        :placeholder="searchPlaceholder"
-                        class="acct-search"
-                    />
-                </div>
-                <div v-if="tab === 'groups'" class="acct-field">
-                    <span class="acct-field-label">状态</span>
-                    <div class="seg">
-                        <button class="seg-btn" :class="{ active: status === 'all' }" @click="status = 'all'">
-                            全部 <b class="seg-count">{{ plan.groups.length }}</b>
-                        </button>
-                        <button class="seg-btn" :class="{ active: status === 'create' }" @click="status = 'create'">
-                            待建 <b class="seg-count">{{ statusCounts.create }}</b>
-                        </button>
-                        <button class="seg-btn" :class="{ active: status === 'update' }" @click="status = 'update'">
-                            待改 <b class="seg-count">{{ statusCounts.update }}</b>
-                        </button>
-                        <button class="seg-btn" :class="{ active: status === 'exists' }" @click="status = 'exists'">
-                            已存在 <b class="seg-count">{{ statusCounts.exists }}</b>
-                        </button>
+        <section class="acct-panel groups-panel">
+            <header class="groups-head">
+                <div class="groups-head-main">
+                    <div class="groups-title-line">
+                        <span class="groups-title">模型网关通道</span>
+                        <span class="groups-total">显示 {{ shownGroups }} / {{ plan.desired }} 个账号通道</span>
                     </div>
+                    <p class="groups-sub">单账号通道 = 把请求锁定到具体账号 · 只读核对，只有「清理多余账号通道」会写网关</p>
                 </div>
-                <div class="acct-field">
-                    <span class="acct-field-label">视图</span>
-                    <div class="seg">
-                        <button class="seg-btn" :class="{ active: tab === 'groups' }" @click="tab = 'groups'">账号通道</button>
-                        <button class="seg-btn" :class="{ active: tab === 'stale' }" @click="tab = 'stale'">失效账号引用</button>
-                    </div>
-                </div>
-                <span class="muted-text acct-toolbar-note">{{ toolbarNote }}</span>
-                <div class="acct-toolbar-actions">
+                <div class="groups-head-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读本地核对结果，不访问网关" @click="refreshLocal">刷新</button>
                     <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池，再重读核对结果" @click="syncNow">同步</button>
@@ -394,84 +368,130 @@ async function doClean() {
                         @click="openClean"
                     >清理多余 {{ plan.extras.length }}</button>
                 </div>
+            </header>
+
+            <div class="groups-toolbar">
+                <div class="groups-field">
+                    <span class="groups-field-label">搜索</span>
+                    <n-input
+                        v-model:value="keyword"
+                        size="small"
+                        clearable
+                        :placeholder="searchPlaceholder"
+                        class="groups-search"
+                    />
+                </div>
+                <div v-if="tab === 'groups'" class="groups-field">
+                    <span class="groups-field-label">状态</span>
+                    <div class="groups-seg">
+                        <button class="groups-seg-btn" :class="{ active: status === 'all' }" @click="status = 'all'">
+                            全部 <b>{{ plan.groups.length }}</b>
+                        </button>
+                        <button class="groups-seg-btn" :class="{ active: status === 'create' }" @click="status = 'create'">
+                            待建 <b>{{ statusCounts.create }}</b>
+                        </button>
+                        <button class="groups-seg-btn" :class="{ active: status === 'update' }" @click="status = 'update'">
+                            待改 <b>{{ statusCounts.update }}</b>
+                        </button>
+                        <button class="groups-seg-btn" :class="{ active: status === 'exists' }" @click="status = 'exists'">
+                            已存在 <b>{{ statusCounts.exists }}</b>
+                        </button>
+                    </div>
+                </div>
+                <div class="groups-field">
+                    <span class="groups-field-label">视图</span>
+                    <div class="groups-seg">
+                        <button class="groups-seg-btn" :class="{ active: tab === 'groups' }" @click="tab = 'groups'">账号通道</button>
+                        <button class="groups-seg-btn" :class="{ active: tab === 'stale' }" @click="tab = 'stale'">失效账号引用</button>
+                    </div>
+                </div>
+                <span class="groups-toolbar-note">{{ toolbarNote }}</span>
             </div>
 
-            <div class="plan-summary">
-                <div class="plan-stat">
+            <div class="groups-stats">
+                <div class="groups-stat">
                     <b>{{ plan.desired }}</b>
                     <span>目标账号通道</span>
                 </div>
-                <div class="plan-stat muted">
+                <div class="groups-stat muted">
                     <b>{{ plan.existingAcct }}</b>
                     <span>现有账号通道</span>
                 </div>
-                <div class="plan-stat warn">
+                <div class="groups-stat warn">
                     <b>{{ statusCounts.create }}</b>
                     <span>待建</span>
                 </div>
-                <div class="plan-stat info">
+                <div class="groups-stat info">
                     <b>{{ statusCounts.update }}</b>
                     <span>待改</span>
                 </div>
-                <div class="plan-stat ok">
+                <div class="groups-stat ok">
                     <b>{{ statusCounts.exists }}</b>
                     <span>已存在</span>
                 </div>
-                <div class="plan-stat muted">
+                <div class="groups-stat muted">
                     <b>{{ plan.extras.length }}</b>
                     <span>多余账号通道</span>
                 </div>
-                <div class="plan-stat danger">
+                <div class="groups-stat danger">
                     <b>{{ plan.skipped.length }}</b>
                     <span>失效账号引用</span>
                 </div>
-                <div class="plan-stat">
+                <div class="groups-stat">
                     <b>{{ plan.conflicts.length }}</b>
                     <span>冲突</span>
                 </div>
-                <span class="plan-readonly">只读核对结果 · 清理多余组需弹窗确认</span>
+                <span class="groups-readonly">只读核对结果 · 清理多余组需弹窗确认</span>
             </div>
 
-            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
+            <div v-if="error" class="groups-notice danger">读取失败：{{ error }}（保留上次数据）</div>
 
-            <div class="plan-notice info">
+            <div class="groups-notice info">
                 账号通道 = 只含一个账号的通道，用来把请求锁定到具体账号；模型池 = 客户端直接使用的模型入口。
             </div>
 
-            <div v-if="!plan.at && loading" class="empty acct-empty">正在读取核对结果…</div>
+            <div v-if="!plan.at && loading" class="groups-empty">
+                <span class="groups-empty-icon"><Icon name="groups" /></span>
+                <p>正在读取核对结果…</p>
+                <span>正在向 Router 要单号组对账计划，稍等片刻</span>
+            </div>
 
             <template v-else>
                 <div v-if="tab === 'groups'">
-                    <div v-if="groupsByProvider.length === 0" class="empty acct-empty">没有匹配的账号通道</div>
-                    <div v-else class="acct-scroll">
+                    <div v-if="groupsByProvider.length === 0" class="groups-empty">
+                        <span class="groups-empty-icon"><Icon name="groups" /></span>
+                        <p>没有匹配的账号通道</p>
+                        <span>换个关键词，或把状态切回「全部」再看看</span>
+                    </div>
+                    <div v-else class="groups-scroll">
                         <section
                             v-for="provider in groupsByProvider"
                             :key="provider.id"
-                            class="channel-section channel-tinted"
+                            class="groups-channel"
                             :data-channel-id="provider.id"
                             :style="providerTint(provider.id)"
                         >
-                            <div class="channel-section-head">
-                                <div class="channel-head-left">
+                            <header class="groups-channel-head">
+                                <div class="groups-channel-ident">
                                     <ProviderLogo :provider="provider.id" :label="provider.label" :size="24" :radius="6" />
-                                    <div>
-                                        <div class="channel-name">{{ provider.label }}</div>
-                                        <div class="channel-id">{{ provider.id }}</div>
+                                    <div class="groups-channel-text">
+                                        <span class="groups-channel-name" :title="provider.label">{{ provider.label }}</span>
+                                        <span class="groups-channel-id" :title="provider.id">{{ provider.id }}</span>
                                     </div>
                                 </div>
-                                <div class="channel-counts">
-                                    <span v-if="provider.counts.exists" class="chip status ok">
-                                        <i class="chip-dot"></i>已存在 {{ provider.counts.exists }}
+                                <div class="groups-channel-badges">
+                                    <span v-if="provider.counts.exists" class="groups-pill ok">
+                                        <i class="groups-dot"></i>已存在 {{ provider.counts.exists }}
                                     </span>
-                                    <span v-if="provider.counts.create" class="chip status warn">
-                                        <i class="chip-dot"></i>待建 {{ provider.counts.create }}
+                                    <span v-if="provider.counts.create" class="groups-pill warn">
+                                        <i class="groups-dot"></i>待建 {{ provider.counts.create }}
                                     </span>
-                                    <span v-if="provider.counts.update" class="chip status info">
-                                        <i class="chip-dot"></i>待改 {{ provider.counts.update }}
+                                    <span v-if="provider.counts.update" class="groups-pill info">
+                                        <i class="groups-dot"></i>待改 {{ provider.counts.update }}
                                     </span>
                                 </div>
-                            </div>
-                            <table class="plan-table">
+                            </header>
+                            <table class="groups-table">
                                 <colgroup>
                                     <col class="c-status" />
                                     <col class="c-model" />
@@ -493,24 +513,24 @@ async function doClean() {
                                 <tbody>
                                     <tr v-for="item in provider.groups" :key="item.id">
                                         <td>
-                                            <span class="chip status" :class="statusClass(item.status)">
-                                                <i class="chip-dot"></i>{{ statusText(item.status) }}
+                                            <span class="groups-pill" :class="statusClass(item.status)">
+                                                <i class="groups-dot"></i>{{ statusText(item.status) }}
                                             </span>
                                         </td>
                                         <td>
                                             <ModelName :provider="provider.id" :model="item.model" />
                                         </td>
                                         <td>
-                                            <span class="plan-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
+                                            <span class="groups-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
                                         </td>
                                         <td>
-                                            <span class="plan-mono" :title="item.id">{{ item.id }}</span>
-                                            <span class="plan-mono plan-mono-sub" :title="item.group?.model">
+                                            <span class="groups-mono" :title="item.id">{{ item.id }}</span>
+                                            <span class="groups-mono groups-mono-sub" :title="item.group?.model">
                                                 {{ item.group?.model || '—' }}
                                             </span>
                                         </td>
                                         <td>
-                                            <span class="plan-pool" :title="poolsTitle(item)">{{ poolsText(item) }}</span>
+                                            <span class="groups-pool" :title="poolsTitle(item)">{{ poolsText(item) }}</span>
                                         </td>
                                         <td>
                                             <button class="btn small" @click="detail = item">详情</button>
@@ -523,60 +543,67 @@ async function doClean() {
                 </div>
 
                 <div v-else>
-                    <div class="plan-notice">
+                    <div class="groups-notice">
                         <b>{{ staleAccounts.length }} 个号已不在账号表</b>，还挂在 {{ plan.skipped.length }} 条池成员引用里；
                         router 检查时跳过，建议到 Agent2API 模型池里摘掉。
                     </div>
-                    <div v-if="filteredStale.length === 0" class="empty acct-empty">没有失效引用</div>
-                    <div v-else class="acct-scroll">
-                        <table class="plan-table plan-stale-table">
-                            <colgroup>
-                                <col class="c-provider" />
-                                <col class="c-account" />
-                                <col class="c-count" />
-                                <col class="c-models" />
-                                <col class="c-pools" />
-                            </colgroup>
-                            <thead>
-                                <tr>
-                                    <th>渠道</th>
-                                    <th>账号（短 id）</th>
-                                    <th>引用</th>
-                                    <th>涉及模型</th>
-                                    <th>所在池</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr v-for="item in filteredStale" :key="item.account">
-                                    <td>
-                                        <span class="account-name">{{ providerLabel(item.provider) }}</span>
-                                        <span class="account-sub">{{ item.provider }}</span>
-                                    </td>
-                                    <td>
-                                        <span class="plan-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
-                                    </td>
-                                    <td class="num">{{ item.refs }}</td>
-                                    <td :title="item.models.join('、')">
-                                        <span class="plan-clip">{{ item.models.join('、') }}</span>
-                                    </td>
-                                    <td :title="item.pools.join('、')">
-                                        <span class="plan-clip">{{ item.pools.join('、') }}</span>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
+                    <div v-if="filteredStale.length === 0" class="groups-empty">
+                        <span class="groups-empty-icon"><Icon name="groups" /></span>
+                        <p>没有失效引用</p>
+                        <span>账号表与模型池成员当前对得上</span>
+                    </div>
+                    <div v-else class="groups-scroll">
+                        <section class="groups-channel">
+                            <table class="groups-table groups-stale-table">
+                                <colgroup>
+                                    <col class="c-provider" />
+                                    <col class="c-account" />
+                                    <col class="c-count" />
+                                    <col class="c-models" />
+                                    <col class="c-pools" />
+                                </colgroup>
+                                <thead>
+                                    <tr>
+                                        <th>渠道</th>
+                                        <th>账号（短 id）</th>
+                                        <th class="num">引用</th>
+                                        <th>涉及模型</th>
+                                        <th>所在池</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="item in filteredStale" :key="item.account">
+                                        <td>
+                                            <span class="groups-name">{{ providerLabel(item.provider) }}</span>
+                                            <AccessChip :access-id="accessIdOfRow(item)" />
+                                            <span class="groups-account-sub">{{ item.provider }}</span>
+                                        </td>
+                                        <td>
+                                            <span class="groups-mono" :title="maskAccount(item.account)">{{ maskAccount(accountShort(item.account)) }}</span>
+                                        </td>
+                                        <td class="num">{{ item.refs }}</td>
+                                        <td :title="item.models.join('、')">
+                                            <span class="groups-clip">{{ item.models.join('、') }}</span>
+                                        </td>
+                                        <td :title="item.pools.join('、')">
+                                            <span class="groups-clip">{{ item.pools.join('、') }}</span>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </section>
                     </div>
                 </div>
             </template>
 
-            <div class="acct-footer">
+            <div class="acct-footer groups-footer">
                 <span class="footer-note">{{ footerNote }}</span>
                 <span class="footer-note">核对只读 · 只有「清理多余账号通道」会写网关</span>
             </div>
         </section>
 
         <div v-if="detail" class="acct-modal-mask" @click.self="detail = null">
-            <div class="acct-modal plan-detail-modal">
+            <div class="acct-modal groups-detail-modal">
                 <div class="acct-modal-head">
                     <div>
                         <div class="acct-modal-title">{{ detail.model }}</div>
@@ -586,46 +613,46 @@ async function doClean() {
                     </div>
                     <button class="btn small" @click="detail = null">关闭</button>
                 </div>
-                <dl class="acct-detail-list">
-                    <div class="acct-detail-row">
+                <dl class="groups-detail-list">
+                    <div class="groups-detail-row">
                         <dt>组 id</dt>
                         <dd>{{ detail.id }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>对外 model</dt>
                         <dd>{{ detail.group?.model || '—' }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>渠道</dt>
                         <dd>{{ detail.provider }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>上游模型</dt>
                         <dd>{{ detail.model }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>账号</dt>
-                        <dd class="plan-mono" :title="maskAccount(detail.account)">{{ maskAccount(detail.account) }}</dd>
+                        <dd class="groups-mono" :title="maskAccount(detail.account)">{{ maskAccount(detail.account) }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>涉及池</dt>
                         <dd>{{ poolsTitle(detail) }}</dd>
                     </div>
-                    <div class="acct-detail-row">
+                    <div class="groups-detail-row">
                         <dt>revision</dt>
                         <dd>{{ detail.revision || '—' }}</dd>
                     </div>
                 </dl>
-                <div class="acct-detail-usage">
-                    <div class="acct-detail-label">组体（只读）</div>
-                    <pre class="acct-detail-pre">{{ detailJson }}</pre>
+                <div class="groups-detail-usage">
+                    <div class="groups-detail-label">组体（只读）</div>
+                    <pre class="groups-detail-pre">{{ detailJson }}</pre>
                 </div>
             </div>
         </div>
 
         <!-- 清理多余单号组：先列清单后确认；执行后端会再重拉一遍，弹窗清单只是预告 -->
         <div v-if="cleanOpen" class="acct-modal-mask" @click.self="cleanOpen = false">
-            <div class="acct-modal" role="dialog" aria-label="清理多余账号通道">
+            <div class="acct-modal groups-clean-modal" role="dialog" aria-label="清理多余账号通道">
                 <div class="acct-modal-head">
                     <div>
                         <div class="acct-modal-title">清理多余账号通道</div>
@@ -636,38 +663,38 @@ async function doClean() {
                     </div>
                     <button class="btn small" @click="cleanOpen = false">关闭</button>
                 </div>
-                <div class="plan-notice" style="margin: 8px 0;">
+                <div class="groups-notice">
                     执行时后端会先回网关重拉一遍再删（弹窗里的清单只是预告，最终以执行时重算的为准）；
                     每组用执行时读到的版本删，删不掉的逐条列出原因。
                 </div>
-                <div class="acct-scroll" style="max-height: 300px;">
-                    <table class="plan-table">
+                <div class="groups-clean-scroll">
+                    <table class="groups-table groups-clean-table">
                         <thead>
                             <tr>
                                 <th>组 id</th>
                                 <th>对外 model</th>
-                                <th>revision</th>
+                                <th class="num">revision</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="item in cleanList" :key="item.id">
-                                <td><span class="plan-mono">{{ item.id }}</span></td>
-                                <td><span class="plan-mono">{{ item.model || '—' }}</span></td>
-                                <td><span class="plan-mono">{{ item.revision || '—' }}</span></td>
+                                <td><span class="groups-mono" :title="item.id">{{ item.id }}</span></td>
+                                <td><span class="groups-mono" :title="item.model || '—'">{{ item.model || '—' }}</span></td>
+                                <td class="num"><span class="groups-mono">{{ item.revision || '—' }}</span></td>
                             </tr>
                             <tr v-if="cleanList.length === 0">
-                                <td colspan="3">当前计划里没有多余组</td>
+                                <td colspan="3" class="groups-clean-empty">当前计划里没有多余组</td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
-                <div v-if="cleanResult" class="plan-notice" :class="cleanResult.failed.length > 0 ? 'danger' : 'ok'" style="margin: 8px 0;">
+                <div v-if="cleanResult" class="groups-notice" :class="cleanResult.failed.length > 0 ? 'danger' : 'ok'">
                     已删 {{ cleanResult.removed.length }} / 共 {{ cleanResult.total }}；
                     <template v-if="cleanResult.failed.length > 0">
                         失败：{{ cleanResult.failed.map(item => `${item.id}（${item.error}）`).join('；') }}
                     </template>
                 </div>
-                <div class="save-bar">
+                <div class="save-bar groups-clean-bar">
                     <div class="save-bar-text">
                         <span class="muted-text">这是本页唯一写网关的动作</span>
                     </div>
@@ -684,3 +711,649 @@ async function doClean() {
         </div>
     </div>
 </template>
+
+<style scoped>
+/* ── 模型网关通道页：白卡 + 渠道分组卡 + 紧凑表（只在本页生效） ─────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改对账 / 清理逻辑。 */
+
+.groups-panel {
+    min-width: 0;
+}
+
+/* 卡头：标题 13px/600 + 说明 12px，右侧刷新动作 */
+.groups-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.groups-head-main {
+    min-width: 0;
+}
+
+.groups-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.groups-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.groups-total {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.groups-sub {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.groups-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    padding-top: 1px;
+}
+
+/* 筛选条 */
+.groups-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.groups-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.groups-field-label {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.groups-search {
+    width: 240px;
+}
+
+.groups-toolbar-note {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* 分段按钮：细边框胶囊 */
+.groups-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+}
+
+.groups-seg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-soft);
+    font-family: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+}
+
+.groups-seg-btn b {
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.groups-seg-btn.active {
+    background: var(--panel);
+    color: var(--brand);
+    font-weight: 600;
+    box-shadow: var(--shadow);
+}
+
+.groups-seg-btn.active b {
+    color: var(--brand);
+}
+
+/* 统计条：一格一个读数，细分隔线 */
+.groups-stats {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.groups-stat {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 0 14px;
+    border-left: 1px solid var(--line);
+}
+
+.groups-stat:first-child {
+    padding-left: 0;
+    border-left: 0;
+}
+
+.groups-stat b {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+}
+
+.groups-stat span {
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.groups-stat.warn b {
+    color: var(--warn);
+}
+
+.groups-stat.info b {
+    color: #0369a1;
+}
+
+.groups-stat.ok b {
+    color: var(--ok);
+}
+
+.groups-stat.danger b {
+    color: var(--danger);
+}
+
+.groups-stat.muted b {
+    color: var(--muted);
+}
+
+.groups-readonly {
+    margin-left: auto;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 19px;
+    white-space: nowrap;
+}
+
+/* 提示条 */
+.groups-notice {
+    margin: 10px 16px 0;
+    padding: 8px 12px;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    background: var(--warn-soft);
+    color: #92400e;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.groups-notice.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.groups-notice.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #075985;
+}
+
+.groups-notice.ok {
+    border-color: #bbf7d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+/* 空态：图标 + 说明 */
+.groups-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin: 10px 16px;
+    padding: 44px 16px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--panel);
+    text-align: center;
+}
+
+.groups-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.groups-empty-icon :deep(.nav-icon) {
+    width: 20px;
+    height: 20px;
+    opacity: 1;
+}
+
+.groups-empty p {
+    margin: 0;
+    color: var(--text-soft);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.groups-empty span {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+/* 渠道分组卡：白底 + 1px var(--line) + 10px 圆角 */
+.groups-scroll {
+    padding: 10px 16px 0;
+}
+
+.groups-channel {
+    margin-bottom: 10px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.groups-channel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.groups-channel-ident {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
+
+.groups-channel-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.groups-channel-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.groups-channel-id {
+    overflow: hidden;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.groups-channel-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 细胶囊：状态 / 计数共用 */
+.groups-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 19px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.groups-pill.ok {
+    border-color: #bbf7d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.groups-pill.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.groups-pill.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #0369a1;
+}
+
+.groups-pill.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.groups-pill.muted {
+    background: #f1f3f8;
+}
+
+.groups-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+/* 表：表头 11.5/600 次要色，正文 12.5，行高 38–40，悬停 #FAFBFC */
+.groups-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+
+.groups-table th {
+    position: static;
+    height: 34px;
+    padding: 0 10px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.groups-table th.num {
+    text-align: right;
+}
+
+.groups-table td {
+    height: 39px;
+    padding: 4px 10px;
+    overflow: hidden;
+    border-bottom: 1px solid #f2f4f7;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    vertical-align: middle;
+}
+
+.groups-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.groups-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.groups-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 列宽按百分比：宽屏不再把某一列拉成一条长空白带 */
+.groups-table col.c-status {
+    width: 8%;
+}
+
+.groups-table col.c-model {
+    width: 22%;
+}
+
+.groups-table col.c-account {
+    width: 10%;
+}
+
+.groups-table col.c-group {
+    width: 40%;
+}
+
+.groups-table col.c-pools {
+    width: 13%;
+}
+
+.groups-table col.c-detail {
+    width: 7%;
+}
+
+.groups-table col.c-provider {
+    width: 22%;
+}
+
+.groups-table col.c-count {
+    width: 8%;
+}
+
+.groups-table col.c-models {
+    width: 44%;
+}
+
+.groups-stale-table col.c-pools {
+    width: 26%;
+}
+
+.groups-mono {
+    display: block;
+    overflow: hidden;
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.groups-mono-sub {
+    margin-top: 1px;
+    color: var(--faint);
+    font-size: 10.5px;
+}
+
+.groups-pool {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 0 7px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.groups-name {
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.groups-account-sub {
+    margin-left: 6px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+}
+
+.groups-clip {
+    display: block;
+    overflow: hidden;
+    color: var(--text-soft);
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 详情 / 清理弹窗：表头与行高同主表 */
+.groups-detail-modal {
+    width: min(760px, 94vw);
+    border-radius: var(--radius);
+}
+
+.groups-detail-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+    margin: 12px 0;
+}
+
+.groups-detail-row {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+}
+
+.groups-detail-row dt {
+    flex: 0 0 72px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.groups-detail-row dd {
+    flex: 1;
+    margin: 0;
+    color: var(--text);
+    font-size: 12.5px;
+    word-break: break-all;
+}
+
+.groups-detail-usage {
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.groups-detail-label {
+    color: var(--text-soft);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.groups-detail-pre {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+}
+
+.groups-clean-modal {
+    width: min(680px, 94vw);
+    border-radius: var(--radius);
+}
+
+.groups-clean-scroll {
+    max-height: 300px;
+    margin-top: 8px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+
+.groups-clean-table th {
+    position: sticky;
+    top: 0;
+}
+
+.groups-clean-table td {
+    height: 38px;
+}
+
+.groups-clean-empty {
+    color: var(--muted);
+    text-align: center;
+}
+
+.groups-clean-bar {
+    margin-top: 10px;
+    padding: 10px 0 0;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.groups-footer {
+    margin-top: 6px;
+    padding: 8px 16px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+}
+</style>

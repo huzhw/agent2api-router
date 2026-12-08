@@ -39,18 +39,24 @@ const TABLE_DDL = `CREATE TABLE IF NOT EXISTS router_channel_order (
  * 表里一行只记族键，成员的调用数合计进族行 —— 所有页面的渠道先后按族排。
  * 传 familyKeyOf 时按族归一；不传按真渠道（行为与改造前一致）。
  *
+ * 显式别名（aliasOf）：渠道换了归属（删了旧渠道、同一上游改接成新接入）时，把旧 id 的历史
+ * 并到新渠道上，避免排序表留一行「幽灵渠道」。这里不做存活性判断：目标不存活时只是把那一行改了名，
+ * 数字不变（读侧的存活性判断在 channelHistory.resolveProviderAliases）。
+ *
  * @param {Array<{provider:string, requests?:number, tokens?:number, officialRank?:number|null}>} entries
  * @param {Function} [familyKeyOf] 渠道 id → 族键
+ * @param {Function} [aliasOf] 渠道 id → 显式别名归一后的渠道 id
  * @returns {Array<{provider:string, requests:number, tokens:number, sortNo:number}>}
  */
-export function buildChannelOrderRows(entries, familyKeyOf = null) {
+export function buildChannelOrderRows(entries, familyKeyOf = null, aliasOf = null) {
     const merged = new Map();
     for (const raw of Array.isArray(entries) ? entries : []) {
         const rawProvider = String(raw?.provider ?? '');
         if (!rawProvider) {
             continue;
         }
-        const provider = typeof familyKeyOf === 'function' ? (familyKeyOf(rawProvider) || rawProvider) : rawProvider;
+        const aliased = typeof aliasOf === 'function' ? (aliasOf(rawProvider) || rawProvider) : rawProvider;
+        const provider = typeof familyKeyOf === 'function' ? (familyKeyOf(aliased) || aliased) : aliased;
         const current = merged.get(provider) || {
             provider,
             requests: 0,

@@ -6,7 +6,28 @@ import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayl
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
 import { buildChannelOrderRows } from './channelRank.js';
+import { explicitAliasOf } from './channelHistory.js';
 import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
+import { ACCESS_KEY_SEPARATOR, splitChannelKey } from '../../shared/accessKey.js';
+
+/**
+ * 本模块所有定时任务所属的接入 id：registry 里的任务全是 Agent2API 网关专属
+ * （账号 / 模型目录 / 插件 / 路由组 / 签到口径），别的接入由各自适配器与账本模块自己管。
+ * 任务行、失败台账、手动触发 key 都用它做命名空间。
+ */
+export const REGISTRY_ACCESS_ID = 'agent2api';
+
+/**
+ * 任务行 / 手动触发的全局唯一键：`接入id::任务名`。
+ * 页面当行 key，手动触发也认这个形式；同名任务拆到多家接入也不会撞。
+ *
+ * @param {string} label 任务名
+ * @param {string} [accessId] 接入 id，缺省 Agent2API
+ * @returns {string} 形如 `agent2api::账号`
+ */
+export function taskKeyOf(label, accessId = REGISTRY_ACCESS_ID) {
+    return `${accessId}${ACCESS_KEY_SEPARATOR}${String(label ?? '')}`;
+}
 
 /**
  * 账号与渠道注册表（第一层）。
@@ -108,6 +129,100 @@ export function blockedByLimiter(limiterStates) {
         }
     }
     return { accounts, models, modelKeys };
+}
+
+/**
+ * 任务行：页面表格的一行（纯函数，导出给测试）。
+ *
+ * 新加三个维度字段（2026-12-08 多接入拆分）：
+ * - `accessId`：这行属于哪个接入（本模块恒为 Agent2API）；
+ * - `scope`：`'access'` = 属于某个接入的任务，`'router'` = 路由级任务（本模块全是 access）；
+ * - `key`：`接入id::任务名`，全局唯一，页面当行 key、手动触发也认它。
+ *
+ * 其余字段与顺序保持原样（页面按既有字段渲染）。
+ *
+ * @param {string} label 任务名
+ * @param {object} book 台账（desc / intervalSec / runs / nextAt …）
+ * @param {{running?: boolean, accessId?: string}} options 运行状态与接入
+ * @returns {object} 任务行
+ */
+export function taskRowOf(label, book, { running = false, accessId = REGISTRY_ACCESS_ID } = {}) {
+    const runs = Array.isArray(book?.runs) ? book.runs : [];
+    const last = runs[0] ?? null;
+    return {
+        label,
+        /** 所属接入（多接入后同名任务各有一行，靠它区分） */
+        accessId,
+        /** 任务范围：access = 属于某个接入；router = 路由级（本模块没有这种） */
+        scope: 'access',
+        /** 全局唯一行 key：页面当行 key、手动触发用它 */
+        key: taskKeyOf(label, accessId),
+        desc: book?.desc ?? '',
+        descDetail: book?.descDetail ?? '',
+        source: book?.source ?? '',
+        /** 任务类型：数据同步 / 自动维护 / 外部检测 / 记录（页面「任务类型」列直接显示） */
+        kind: book?.kind ?? '',
+        intervalSec: book?.intervalSec,
+        lastAt: last ? last.at : 0,
+        lastMs: last ? last.ms : null,
+        lastOk: last ? last.ok : null,
+        lastDetail: last ? last.detail : '',
+        /** 下次时刻由排程器挂定时器时写入：手动触发、失败退避都能如实反映，不用「上次 + 间隔」反推 */
+        nextAt: Number(book?.nextAt) || 0,
+        /** 正在跑（手动或自动）：页面据此把「立即跑」按钮置灰 */
+        running,
+        runs
+    };
+}
+
+/**
+ * 把「手动触发传进来的字符串」解析成任务名（纯函数，导出给测试）。
+ *
+ * - `agent2api::<任务名>` → 剥出任务名（新页面按 key 触发）；
+ * - 裸任务名 → 原样返回（老调用方）；
+ * - 其它接入前缀（如 `zcode2api::账号`）→ null，不跨接入猜任务。
+ *
+ * @param {string} keyOrLabel 全局任务 key 或裸任务名
+ * @param {string} [accessId] 本模块所属接入，缺省 Agent2API
+ * @returns {string|null} 任务名；不属于本模块时 null
+ */
+export function taskLabelOf(keyOrLabel, accessId = REGISTRY_ACCESS_ID) {
+    const text = String(keyOrLabel ?? '').trim();
+    const { accessId: prefix, channelId } = splitChannelKey(text);
+    if (!prefix) {
+        return text;
+    }
+    // 带接入前缀：只有本模块自己的接入才算它的任务
+    if (prefix !== accessId) {
+        return null;
+    }
+    return channelId;
+}
+
+/**
+ * 手动触发的判定（纯函数，导出给测试）：从「传进来的字符串」到「该不该启动、启动哪个」。
+ *
+ * 只看三件事：任务名解析、跑法有没有登记、是不是正在跑；真正启动由调用方做
+ * （runTaskNow 拿到 started 才去挂 runTask）。
+ *
+ * @param {string} keyOrLabel 全局任务 key 或裸任务名
+ * @param {{getRunner: Function, isRunning: Function, accessId?: string}} deps 依赖注入
+ * @returns {{reason: 'started'|'running'|'unknown', label?: string, entry?: object}} 判定结果
+ */
+export function planTaskTrigger(keyOrLabel, { getRunner, isRunning, accessId = REGISTRY_ACCESS_ID } = {}) {
+    const label = taskLabelOf(keyOrLabel, accessId);
+    if (label === null) {
+        // 别的接入的 key：本模块没有它的任务，按找不到处理
+        return { reason: 'unknown' };
+    }
+    const entry = getRunner(label);
+    if (!entry) {
+        return { reason: 'unknown' };
+    }
+    if (isRunning(label)) {
+        return { reason: 'running' };
+    }
+    return { reason: 'started', label, entry };
 }
 
 export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null } = {}) {
@@ -1369,7 +1484,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         for (const item of state.modelCatalog.providers) {
             addKnown(item.id);
         }
-        const rows = buildChannelOrderRows([...entries.values()], fam);
+        const rows = buildChannelOrderRows([...entries.values()], fam, explicitAliasOf);
         try {
             await channelRank.replace(rows);
         } catch (failure) {
@@ -2571,20 +2686,29 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 手动触发一个任务：按名字找回跑法，与自动跑走同一条记账路径。
+     * 手动触发一个任务：按名字或全局 key 找回跑法，与自动跑走同一条记账路径。
      * 不 await 任务本身：池自动维护要跑几十秒，同步等回包会让页面 30 秒超时；
      * 这里只回「有没有启动」，成败看台账（页面轮询刷新）。
+     *
+     * 解析口径（key 与裸任务名都认）：
+     * - 传 `agent2api::<任务名>` 形式的 key → 剥出任务名再找（新页面按 key 触发，同名任务拆多家也不撞）；
+     * - 传裸任务名（老调用方 / 手工调用）→ 原样找；
+     * - 本模块的任务只属于 Agent2API，key 前缀是别的接入一律当找不到（不跨接入猜）。
+     *
+     * @param {string} keyOrLabel 全局任务 key 或裸任务名
+     * @returns {{ok: boolean, reason: 'started'|'running'|'unknown'}} 只报有没有启动
      */
-    function runTaskNow(label) {
-        const entry = taskRunners.get(label);
-        if (!entry) {
-            return { ok: false, reason: 'unknown' };
-        }
-        if (runningTasks.has(label)) {
-            return { ok: false, reason: 'running' };
+    function runTaskNow(keyOrLabel) {
+        const plan = planTaskTrigger(keyOrLabel, {
+            getRunner: (name) => taskRunners.get(name),
+            isRunning: (name) => runningTasks.has(name),
+            accessId: REGISTRY_ACCESS_ID
+        });
+        if (plan.reason !== 'started') {
+            return { ok: false, reason: plan.reason };
         }
         // runTask 的加锁是同步的（第一个 await 之前就 add），返回后立刻置灰
-        runTask(label, entry.intervalSec, entry.run).catch(() => {});
+        runTask(plan.label, plan.entry.intervalSec, plan.entry.run).catch(() => {});
         return { ok: true, reason: 'started' };
     }
 
@@ -2618,32 +2742,19 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (!routingStore) {
             return;
         }
-        await routingStore.logTaskFail(label, message);
+        // 本模块任务全归 Agent2API：台账带接入维度，别家同名任务的失败不会串到一起
+        await routingStore.logTaskFail(label, message, REGISTRY_ACCESS_ID);
     }
 
     /** 组装任务台账进 state：任务 / 间隔 / 上次 / 结果 / 下次预计，按注册顺序排。 */
     function publishTasks() {
         const list = [];
         for (const [label, book] of taskBook) {
-            const last = book.runs[0] ?? null;
-            list.push({
-                label,
-                desc: book.desc ?? '',
-                descDetail: book.descDetail ?? '',
-                source: book.source ?? '',
-                /** 任务类型：数据同步 / 自动维护 / 外部检测 / 记录（页面「任务类型」列直接显示） */
-                kind: book.kind ?? '',
-                intervalSec: book.intervalSec,
-                lastAt: last ? last.at : 0,
-                lastMs: last ? last.ms : null,
-                lastOk: last ? last.ok : null,
-                lastDetail: last ? last.detail : '',
-                /** 下次时刻由排程器挂定时器时写入：手动触发、失败退避都能如实反映，不用「上次 + 间隔」反推 */
-                nextAt: Number(book.nextAt) || 0,
-                /** 正在跑（手动或自动）：页面据此把「立即跑」按钮置灰 */
+            // 每行带接入维度与全局 key：同名任务拆到多家接入也不会撞行
+            list.push(taskRowOf(label, book, {
                 running: runningTasks.has(label),
-                runs: book.runs
-            });
+                accessId: REGISTRY_ACCESS_ID
+            }));
         }
         state.tasks = list;
     }

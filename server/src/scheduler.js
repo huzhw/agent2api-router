@@ -2,6 +2,7 @@ import { USAGE_TIERS } from './groupReconciler.js';
 import { estimateRequestCost } from './costModel.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { rawChannelIdOf } from '../../shared/accessKey.js';
 import {
     capabilityScoreOf,
     officialnessOf,
@@ -40,6 +41,7 @@ import {
  */
 
 export { capabilityScoreOf, officialnessOf };
+
 
 /**
  * 「渠道 + 账号」排除键：本单重试时用来记住哪些号已经试过且不该再试。
@@ -135,7 +137,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
             let maxP95 = 0;
             for (const pool of pools ?? []) {
                 for (const member of pool.members ?? []) {
-                    const p95 = metrics.outputP95Of(member.provider, member.model);
+                    // 实测样本按裸渠道 id 记账（流水里的渠道是接入内的渠道 id），复合键查不到样本
+                    const channelId = rawChannelIdOf(member.provider);
+                    const p95 = metrics.outputP95Of(channelId, member.model);
                     if (p95 !== null && p95 > maxP95) {
                         maxP95 = p95;
                     }
@@ -284,6 +288,10 @@ export function createScheduler({ config, channelState, registry, metrics = null
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
                 const caps = member.capabilities;
+                // 状态键与知识库键分开：channelState / 换号锁 / 冷却 / 计费 / registry 委托用复合键
+                // （接入id::渠道id），模型评分 / 实测健康分 / 官方性 / 归类 / 人工名单 / 上下文上限
+                // 这些按知识库或配置查的用裸渠道 id（适配器内部也只认裸 id）。
+                const channelId = rawChannelIdOf(member.provider);
                 const activeAccount = channelState.stateOf(member.provider).activeAccountId;
                 if (!caps) {
                     rejectMember(member.provider, member.model, 'noCapability', '成员没有能力信息', null);
@@ -295,9 +303,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 // 视觉硬门槛（只对带图请求）：人工名单三态（有 / 无 / 跟随目录）+ 运行时失败屏蔽，
                 // 任一命中就跳过这个条目；纯文本请求不走到这里。
                 if (needsImages) {
-                    const manualVision = visionEnabledProviders.has(member.provider)
+                    const manualVision = visionEnabledProviders.has(channelId)
                         ? 'on'
-                        : (visionDisabledProviders.has(member.provider) ? 'off' : null);
+                        : (visionDisabledProviders.has(channelId) ? 'off' : null);
                     if (manualVision === 'off') {
                         rejectMember(member.provider, member.model, 'visionDisabled', '渠道在人工无视觉名单里', null);
                         if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
@@ -324,9 +332,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 // 工具硬门槛（只对带工具请求）：人工三态（支持 / 不支持 / 跟随目录）优先于目录声明；
                 // 账号级的「不支持工具」标记仍由下面账号门卫逐个跳过（同渠道其它号照常可用）。
                 if (needsTools) {
-                    const manualTool = toolEnabledProviders.has(member.provider)
+                    const manualTool = toolEnabledProviders.has(channelId)
                         ? 'on'
-                        : (toolDisabledProviders.has(member.provider) ? 'off' : null);
+                        : (toolDisabledProviders.has(channelId) ? 'off' : null);
                     if (manualTool === 'off') {
                         rejectMember(member.provider, member.model, 'toolDisabled', '渠道在人工不支持工具名单里', null);
                         if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
@@ -345,7 +353,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 }
                 // 上下文上限：人工标注与运行时学习取更小的那个；只跳过超过上限的请求，小请求照常用
                 {
-                    const manualLimit = Math.round(Number(contextLimits[`${member.provider}|${member.model}`]) || 0);
+                    const manualLimit = Math.round(Number(contextLimits[`${channelId}|${member.model}`]) || 0);
                     const runtimeCap = channelState.contextCapOf(member.provider, member.model, now);
                     let contextLimit = manualLimit > 0 ? manualLimit : 0;
                     if (runtimeCap && runtimeCap.tokens > 0) {
@@ -429,7 +437,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     }
                     // 网关限制器按模型拦下了这个组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、
                     // GLM-5.4 照常）：只跳过这个组合，同号其他模型照常，不锁整号。
-                    if (registry.isAccountModelBlocked?.(accountId, member.model)) {
+                    if (registry.isAccountModelBlocked?.(accountId, member.model, member.provider)) {
                         blockedAccounts.push({ accountId, reason: 'limiterModelBlocked' });
                         continue;
                     }
@@ -493,6 +501,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
         // 渠道候选：先做粘性判定（沿用原三档语义），候选条目限定当前粘性能服务的范围
         const scored = [];
         for (const [provider, entries] of byProvider) {
+            // 裸渠道 id：入口闸、知识库（模型评分 / 官方性）、实测健康分都按它查；状态仍按复合 provider 记。
+            // 知识库是公共的：zcode2api 反代的就是智谱官方客户端，渠道来源照知识库判。
+            const channelId = rawChannelIdOf(provider);
             const state = channelState.stateOf(provider);
             const maxInFlight = Number(routing.maxInFlightPerChannel ?? 2);
             if (state.inFlight >= maxInFlight) {
@@ -502,7 +513,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
             // 外部并发闸：渠道上游是别的号池入口时，先看入口的在飞数（读的是后台刷新的快照，
             // 读不到或过期就放行）。只跳过这次、不写冷却：满载是「此刻忙」，不是渠道坏了。
             if (externalInflight) {
-                const external = externalInflight.check(provider, now);
+                const external = externalInflight.check(channelId, now);
                 if (external) {
                     rejectProvider(provider, 'externalInflightFull', external.reason);
                     continue;
@@ -555,9 +566,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 const price = costOfEntry(provider, item.model, contextTokens, outputTokens);
                 return {
                     item,
-                    cap: capabilityScoreOf(provider, item.model, capability, aliases),
-                    obs: observedScoreOf(provider, item.model),
-                    off: officialnessOf(provider, item.model),
+                    cap: capabilityScoreOf(channelId, item.model, capability, aliases),
+                    obs: observedScoreOf(channelId, item.model),
+                    off: officialnessOf(channelId, item.model),
                     cost: price === null ? null : price.cost
                 };
             });
@@ -607,7 +618,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 switchReason,
                 capScore: ranked[0].cap,
                 // 归类行键（快照审计用）：代表条目按归类映射 / 内置猜法归属的家族键，决策弹窗展示，一眼核对映射生效
-                groupKey: resolveModelGroup(provider, entry.model, aliases).key,
+                groupKey: resolveModelGroup(channelId, entry.model, aliases).key,
                 observed: ranked[0].obs,
                 observedRank: ranked[0].obs,
                 official: ranked[0].off,
@@ -672,7 +683,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 const candidate = uniqueAccounts[(cursorStart + offset) % uniqueAccounts.length];
                 const account = accountById.get(candidate);
                 if (channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account)
-                    && !registry.isAccountModelBlocked?.(candidate, picked.entry.model)
+                    && !registry.isAccountModelBlocked?.(candidate, picked.entry.model, picked.provider)
                     && !(exclude && exclude.has(channelAccountKey(picked.provider, candidate)))) {
                     accountId = candidate;
                     break;

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
 import Overview from './views/Overview.vue';
+import RouterOverview from './views/RouterOverview.vue';
 import Live from './views/Live.vue';
 import Locks from './views/Locks.vue';
 import Vision from './views/Vision.vue';
@@ -38,7 +39,20 @@ import Reserve from './views/Reserve.vue';
 import Changes from './views/Changes.vue';
 import IterLog from './views/IterLog.vue';
 import Settings from './views/Settings.vue';
-import { fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
+import A2aHome from './views/A2aHome.vue';
+import AccessRegistry from './views/AccessRegistry.vue';
+import AccessGenericHome from './views/AccessGenericHome.vue';
+import AccessGenericAccounts from './views/AccessGenericAccounts.vue';
+import AccessGenericModels from './views/AccessGenericModels.vue';
+import AccessGenericParams from './views/AccessGenericParams.vue';
+import Z2aHome from './views/Z2aHome.vue';
+import Z2aAccounts from './views/Z2aAccounts.vue';
+import Z2aQuota from './views/Z2aQuota.vue';
+import Z2aModels from './views/Z2aModels.vue';
+import Z2aSettings from './views/Z2aSettings.vue';
+import { fetchAccess, fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
+import { repoLinksOf } from './accessRepos.js';
+import { ensureChannelMeta } from './composables/useChannelMeta.js';
 import { fmtClock } from './format.js';
 import { maskForced, maskOn, toggleMask } from './mask.js';
 
@@ -65,45 +79,276 @@ const themeOverrides = {
  * 配置与参考类页面收进「设置」页的二级导航（SETTING_TABS，同网关设置页的两套菜单栏形态）。
  * 页面 id 保持稳定（地址栏 hash 深链靠它）。hint = 悬停一句话说明。
  */
-const NAV_GROUPS = [
+/**
+ * 三块业务（左侧图标栏）：Router 现在同时接两种上游，把导航按业务拆开，
+ * 每块只列自己那摊菜单——单栏塞不下 20+ 项，两列才能一眼看全。
+ *
+ * - route：路由组（Router 本体，跨接入编排）；
+ * - agent2api：接入 · Agent2API（多渠道反代网关）；
+ * - zcode2api：接入 · zcode2api（单渠道反代）。
+ *
+ * 页面 id 保持稳定（地址栏 hash 深链靠它），只是换了挂载位置。
+ * 这份数组是接口失败时的静态底稿；接口正常时接入块由 /api/router/access 动态生成（见下方 businesses）。
+ */
+/**
+ * 各接入共用的两个页面条目：同一份定义挂到每家接入的菜单里。
+ * 页面按 accessId 只看自己那摊（定时任务 / 渠道专属失败都按接入拆开了）。
+ */
+const ACCESS_TASK_ITEM = {
+    id: 'acc-tasks',
+    label: '定时任务',
+    icon: 'clock',
+    hint: '这家接入自己的后台任务：跑没跑、跑到哪一步（路由级任务在路由中心看）'
+};
+const ACCESS_RULE_ITEM = {
+    id: 'acc-rules',
+    label: '失败规则',
+    icon: 'policy',
+    hint: '这家接入的渠道专属失败：怎么认、歇谁、歇多久（通用分级在路由中心「失败重试」看）'
+};
+
+const STATIC_BUSINESSES = [
     {
-        title: '模型总览',
-        items: [
-            { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日签到与消耗 · 关键数字 · 最近变化' },
-            { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
-            { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
-            { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位 · 能力补录 · 模型归类 · 排行榜补录 · 规格档位 · 权重来源 · AIHOT模型排行榜 · 模型网关通道' },
-            { id: 'ranking', label: '调度排名', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
+        key: 'route',
+        label: '路由组',
+        mark: '路',
+        hint: 'Router 本体：跨接入选路、锁与冷却、换号、流水与设置',
+        groups: [
+            {
+                title: '运行',
+                items: [
+                    { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日签到与消耗 · 关键数字 · 最近变化' },
+                    { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
+                    { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
+                    { id: 'switchlog', label: '换号监控', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
+                    { id: 'ranking', label: '调度排名', icon: 'stack', hint: '全部渠道×模型的排序键明细与名次（只读）' }
+                ]
+            },
+            {
+                title: '任务',
+                items: [
+                    { id: 'tasks', label: '定时任务', icon: 'clock', hint: '全部后台任务：路由级一块 + 每家接入一块（按接入分组）' },
+                    { id: 'tasklogs', label: '定时任务日志', icon: 'list', hint: '定时任务失败记录：落库跨重启可查，可按接入筛选' }
+                ]
+            },
+            {
+                title: '模型',
+                items: [
+                    { id: 'knowledge', label: '模型知识库', icon: 'models', tab: 'tiers', hint: '跨所有接入的公共知识库：规格档位 · 权重来源 · AIHOT模型排行榜 · 能力补录 · 模型归类 · 排行榜补录' }
+                ]
+            },
+            {
+                title: '日志',
+                items: [
+                    { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
+                    { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
+                ]
+            },
+            {
+                title: '设置',
+                items: [
+                    { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统（含接入登记）' }
+                ]
+            }
         ]
     },
     {
-        title: '运行监控',
-        items: [
-            { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
-            { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
-            { id: 'switchlog', label: '换号监控', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' }
+        key: 'agent2api',
+        label: '接入 · Agent2API',
+        mark: 'A2',
+        hint: '多渠道反代网关：账号 / 模型 / 池组 / 签到都归它管',
+        groups: [
+            {
+                title: '概览',
+                items: [
+                    { id: 'a2a-home', label: '接入总览', icon: 'overview', hint: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
+                    { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
+                    { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
+                    { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
+                ]
+            },
+            {
+                title: '模型',
+                items: [
+                    { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位（加模型 / 移出）· 模型网关通道 · 模型池成员 · 渠道族' }
+                ]
+            },
+            {
+                title: '运营',
+                items: [
+                    { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
+                    { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
+                    { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
+                    ACCESS_TASK_ITEM,
+                    { id: 'changes', label: '变更记录', icon: 'list', hint: 'Agent2API 网关同步事件：账号状态变化 / 模型目录同步 / 首次同步' }
+                ]
+            },
+            {
+                title: '失败',
+                items: [ACCESS_RULE_ITEM]
+            }
         ]
     },
     {
-        title: '系统维护',
-        items: [
-            { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-            { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
-            { id: 'tasks', label: '定时任务', icon: 'clock', hint: '后台各定时任务跑没跑、跑到哪一步' },
-            { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统' }
-        ]
-    },
-    {
-        title: '运行日志',
-        items: [
-            { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
-            { id: 'tasklogs', label: '定时任务日志', icon: 'list', hint: '定时任务失败记录：落库跨重启可查，同一错误连续失败只记一条' },
-            { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
-            { id: 'changes', label: '变更记录', icon: 'list', hint: '账号状态变化 / 模型目录同步 / 首次同步等事件流水' },
-            { id: 'iterlog', label: '更新日志', icon: 'list', hint: '每次提交自动叠版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' }
+        key: 'zcode2api',
+        label: '接入 · Zcode2API',
+        mark: 'Z2',
+        hint: '单渠道反代：只管 ZCode 一家，号池与额度都在它自己的库里',
+        groups: [
+            {
+                title: '概览',
+                items: [
+                    { id: 'z2a-home', label: '接入总览', icon: 'overview', hint: '18798 / 18799 健康 · 号池规模 · 按模型额度 · 开关' },
+                    { id: 'z2a-accounts', label: '账号池', icon: 'channels', hint: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
+                    { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+                    { id: 'z2a-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与每模型可用号数（只读）' },
+                    { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
+                ]
+            },
+            {
+                title: '运营',
+                items: [ACCESS_TASK_ITEM]
+            },
+            {
+                title: '失败',
+                items: [ACCESS_RULE_ITEM]
+            }
         ]
     }
 ];
+
+/**
+ * 通用接入模板：没有专属页面的新接入用它（数据来自接入层合并视图）。
+ * 加一个网关只要写适配器 + 配置，不用再写前端页面。
+ */
+const GENERIC_ACCESS_BUSINESS = {
+    key: '',
+    label: '接入',
+    mark: '接',
+    hint: '这家接入没有专属页面，这里是通用读数',
+    groups: [
+        {
+            title: '概览',
+            items: [
+                { id: 'acc-home', label: '接入总览', icon: 'overview', hint: '健康 · 规模 · 最近同步 · 开关' },
+                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 到期 / 冷却 / 额度桶（只读）' },
+                { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
+                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '连接参数（脱敏）与能力位（只读）' }
+            ]
+        },
+        {
+            title: '运营',
+            items: [ACCESS_TASK_ITEM]
+        },
+        {
+            title: '失败',
+            items: [ACCESS_RULE_ITEM]
+        }
+    ]
+};
+
+/** 固定路由组：Router 本体，菜单分组不随接入接口变化 */
+const ROUTE_BUSINESS = STATIC_BUSINESSES[0];
+
+/** 接入业务的静态模板：接口成功时按 key 取模板生成，失败时整份回落到 STATIC_BUSINESSES */
+const ACCESS_TEMPLATES = {
+    agent2api: STATIC_BUSINESSES[1],
+    zcode2api: STATIC_BUSINESSES[2]
+};
+
+/** 接入 id → 固定中文名与图标标记（label 不跟接口文案跑） */
+const ACCESS_BUSINESS_META = {
+    agent2api: { label: '接入 · Agent2API', mark: 'A2' },
+    zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
+    workbuddy: { label: '接入 · Workbuddy2API', mark: 'W2' }
+};
+
+/** 接入接口快照：成功前 / 失败后都为 null，左侧菜单回落静态三块，不能白屏 */
+const accessSnapshot = ref(null);
+
+/**
+ * 组装一块接入业务：
+ * - 有专属模板的（agent2api / zcode2api）用模板 + 固定中文名；
+ * - 没专属模板的新接入用通用模板，名字取接口下发的 label（没有就用接入 id）；
+ * - hint 带启用状态与健康，图标悬停就能看出这块接入活没活。
+ */
+function buildAccessBusiness(key, data) {
+    const template = ACCESS_TEMPLATES[key] ?? GENERIC_ACCESS_BUSINESS;
+    const fixed = ACCESS_BUSINESS_META[key];
+    const label = fixed?.label ?? `接入 · ${String(data?.label ?? key)}`;
+    const mark = fixed?.mark ?? String(key).slice(0, 2).toUpperCase();
+    return {
+        ...template,
+        key,
+        label,
+        mark,
+        hint: `${accessHintOf(key, data)} · ${template.hint}`,
+        groups: template.groups
+    };
+}
+
+/**
+ * 业务栏 hint 里的健康一句话：只描述启用状态与探活结果。
+ * 两家有专属读数的老形状（网关探活 / 网关+控制台）照旧；其它接入只认接入层下发的健康与同步错误，
+ * 读不到就写「已启用」，不拿未知冒充不通。
+ */
+function accessHintOf(key, data) {
+    if (!data || data.enabled !== true) {
+        return '已停用';
+    }
+    if (key === 'agent2api') {
+        if (data.gatewayOk === true) {
+            return '已启用 · 网关正常';
+        }
+        return '已启用 · 网关不可达';
+    }
+    if (key === 'zcode2api') {
+        const gatewayOk = data.health?.gateway?.ok === true;
+        const adminOk = data.health?.admin?.ok === true;
+        if (gatewayOk && adminOk) {
+            return '已启用 · 网关 / 控制台正常';
+        }
+        const parts = [];
+        if (!gatewayOk) {
+            parts.push('网关不通');
+        }
+        if (!adminOk) {
+            parts.push('控制台不通');
+        }
+        return `已启用 · ${parts.join(' / ')}`;
+    }
+    if (data.error) {
+        return '已启用 · 同步报错';
+    }
+    if (data.health?.ok === true) {
+        return '已启用 · 健康';
+    }
+    if (Number(data.health?.checkedAt) > 0) {
+        return '已启用 · 探活不通';
+    }
+    return '已启用';
+}
+
+/**
+ * 左侧业务列表：路由组固定，接入业务按 /api/router/access 返回的 list 动态生成（任意家数）。
+ * 接口失败或还没返回时整份回落到静态三块定义（页面 id 与深链全部保留）；
+ * 新接入没有专属模板，走通用模板（接入总览 / 账号与额度 / 模型目录 / 接入参数 / 定时任务 / 失败规则）。
+ */
+const businesses = computed(() => {
+    const snapshot = accessSnapshot.value;
+    if (!snapshot) {
+        return STATIC_BUSINESSES;
+    }
+    const list = Array.isArray(snapshot.list) ? snapshot.list : [];
+    const keys = list.length > 0 ? list.map(row => row.id) : ['agent2api', 'zcode2api'];
+    const result = [ROUTE_BUSINESS];
+    for (const key of keys) {
+        // 两家有具名读数（网关探活 / 控制台探活）优先用；其它接入用 list 行
+        const row = list.find(item => item.id === key) ?? null;
+        result.push(buildAccessBusiness(key, snapshot[key] ?? row));
+    }
+    return result;
+});
 
 /**
  * 「设置」页二级导航：配置与参考类页面的第二套菜单栏（照 Agent2API 网关设置页形态）。
@@ -129,6 +374,7 @@ const SETTING_TABS = [
     { id: 'sw-fail', label: '失败重试', icon: 'clock', group: 'switching' },
     { id: 'sw-vendor-fail', label: '渠道专属失败', icon: 'policy', group: 'switching' },
     { id: 'channelclients', label: '渠道客户端', icon: 'policy', group: 'system' },
+    { id: 'access-registry', label: '接入登记', icon: 'channels', group: 'system' },
     { id: 'settings', label: '服务设置', icon: 'settings', group: 'system' }
 ];
 
@@ -139,20 +385,28 @@ const SETTING_IDS = new Set(SETTING_TABS.map((item) => item.id));
 const SW_RULE_IDS = new Set(['switching', 'sw-demand', 'sw-channel', 'sw-sort', 'sw-account', 'sw-fail', 'sw-vendor-fail']);
 
 /**
- * 「模型配置中心」页二级导航：按新渠道的配置顺序排，分「需要设置」与「只读查看」两段。
- * 顺序 = 来一个新渠道时从上到下挨个走：加模型 → 补能力 → 归家族 → 打分 → 只读核对。
- * 规格档位只读查看（页面本身仍可编辑，一般不改），表单 id 不变；各 id 的 hash 深链原样有效。
+ * 「模型配置中心」页二级导航（Agent2API 专属）：只留写网关 / 读网关路由组的四页。
+ * 公共知识库那几页（规格档位 / 权重来源 / AIHOT 榜 / 能力补录 / 模型归类 / 排行榜补录）
+ * 已挪到路由中心的「模型知识库」——它们按裸渠道 id 共享，跨所有接入。
  */
 const MODEL_STD_TABS = [
-    { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档' },
-    { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文 / 工具人工值' },
-    { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族' },
-    { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分' },
-    { id: 'tiers', label: '规格档位', icon: 'stack', group: 'readonly', hint: '只读查看：请求按上下文 / 输出规格档从小到大匹配' },
-    { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对' },
-    { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' },
+    { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档（写网关池成员）' },
     { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' },
+    { id: 'pools', label: '模型池成员', icon: 'stack', group: 'readonly', hint: '只读：各模型池的成员与可选账号' },
     { id: 'channelfamilies', label: '渠道族', icon: 'groups', group: 'readonly', hint: '只读：同家上游的插件条目归族共享调度状态（自动判定）' }
+];
+
+/**
+ * 「模型知识库」页二级导航（路由中心，跨所有接入）：按裸渠道 id / 模型名共享的知识与配置。
+ * 需要设置的排前面，只读查看的排最后。页面 id 不变，老深链（#/vision 等）原样有效。
+ */
+const KNOWLEDGE_TABS = [
+    { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文 / 工具人工值（跨接入；同名渠道共用一份标注）' },
+    { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族（跨接入）' },
+    { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分（按模型，与渠道无关）' },
+    { id: 'tiers', label: '规格档位', icon: 'stack', group: 'readonly', hint: '只读查看：请求按上下文 / 输出规格档从小到大匹配' },
+    { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对（跨接入）' },
+    { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' }
 ];
 
 /** 二级导航段题：需要设置的排前面，只读查看的排最后。 */
@@ -161,19 +415,22 @@ const MODEL_STD_GROUPS = [
     { key: 'readonly', label: '只读查看' }
 ];
 
-/** 模型评估族 id 集合：判断当前页是否由「模型评估」页二级导航承载。 */
+/** 模型评估族 id 集合：判断当前页是否由「模型配置中心」页二级导航承载。 */
 const MODEL_STD_IDS = new Set(MODEL_STD_TABS.map((item) => item.id));
+
+/** 模型知识库族 id 集合：判断当前页是否由「模型知识库」页二级导航承载。 */
+const KNOWLEDGE_IDS = new Set(KNOWLEDGE_TABS.map((item) => item.id));
 
 /**
  * 锁一屏的列表页：这些页用「表头吸顶 + 卡片内滚动 + 分页常驻卡片底」，
  * 页面本身不出滚动条（样式见 styles.css 的 .main-tall / .fit-page / .fit-scroll）。
  */
 const FIT_LIST_IDS = new Set([
-    'tasks', 'requests', 'switchlog', 'ranking', 'locks', 'live', 'changes', 'tasklogs', 'makeuplogs', 'iterlog'
+    'tasks', 'acc-tasks', 'requests', 'switchlog', 'ranking', 'locks', 'live', 'changes', 'tasklogs', 'makeuplogs', 'iterlog'
 ]);
 
 const VIEWS = {
-    overview: Overview,
+    overview: RouterOverview,
     live: Live,
     locks: Locks,
     vision: Vision,
@@ -208,25 +465,46 @@ const VIEWS = {
     reserve: Reserve,
     changes: Changes,
     iterlog: IterLog,
-    settings: Settings
+    settings: Settings,
+    'a2a-home': A2aHome,
+    'a2a-overview': Overview,
+    'access-registry': AccessRegistry,
+    'acc-home': AccessGenericHome,
+    'acc-accounts': AccessGenericAccounts,
+    'acc-models': AccessGenericModels,
+    'acc-params': AccessGenericParams,
+    'acc-tasks': Tasks,
+    'acc-rules': SwitchVendorFail,
+    'z2a-home': Z2aHome,
+    'z2a-accounts': Z2aAccounts,
+    'z2a-quota': Z2aQuota,
+    'z2a-models': Z2aModels,
+    'z2a-settings': Z2aSettings
 };
 
+/**
+ * 各接入共用的页面 id：props 带当前接入 id，页面只看自己那摊。
+ * 它们不写进 VIEW_BUSINESS（归属随当前业务走，深链直进时落在当前子系统）。
+ */
+const GENERIC_ACCESS_VIEW_IDS = new Set(['acc-home', 'acc-accounts', 'acc-models', 'acc-params', 'acc-tasks', 'acc-rules']);
+
 const VIEW_META = {
-    overview: { title: '总览', subtitle: '健康度 · 今日签到与消耗 · 渠道卡片 · 最近变化' },
+    overview: { title: '总览', subtitle: '跨接入：各家的规模 / 健康 / 运行态 + 今日调用（各读各的账）' },
+    'a2a-overview': { title: '账与签到', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
-    vision: { title: '能力补录', subtitle: '视觉 / 上下文 / 工具：默认（网关）· 自动（运行时）· 人工（可填）· 结论' },
+    vision: { title: '能力补录', subtitle: '视觉 / 上下文 / 工具：默认（网关）· 自动（运行时）· 人工（可填）· 结论（跨接入；同名渠道共用一份标注）' },
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号监控', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
-    tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格' },
+    tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格（跨接入共用一份）' },
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
-    score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型' },
-    alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效（本页不动活成员的池归属：加 / 移出去「能力档位」页；死成员行内可直接「移出池」）' },
+    score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型（按模型，跨接入共用）' },
+    alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效（跨接入；「移出池」只对 Agent2API 的行可用）' },
     ranking: { title: '调度排名', subtitle: '全部渠道×模型的排序键明细 · 尝试顺序（1 起）=按渠道内最小启用模型的上下文/输出规格档从小到大' },
-    verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示' },
+    verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示（跨接入）' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格 · 每天 12:00 同步落库 · 编程分是调度基础分的一档' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '一次请求五环总览 · 换号是其中两环' },
@@ -240,14 +518,27 @@ const VIEW_META = {
     channelfamilies: { title: '渠道族', subtitle: '同一家上游的多个插件条目归一族共享调度状态（自动判定 · 只读）' },
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用（只读核对 · 只有「清理多余账号通道」会写网关）' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
-    tasks: { title: '定时任务', subtitle: '后台各定时任务的运行情况 · 下次预计 = 上次跑完 + 间隔' },
-    tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前' },
+    tasks: { title: '定时任务', subtitle: '全部后台任务：路由级一块 + 每家接入一块 · 下次预计 = 上次跑完 + 间隔' },
+    tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
     makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
-    changes: { title: '变更记录', subtitle: '后台同步事件流水 · 新的在前 · 内存保留最近 20 条' },
+    changes: { title: '变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '每次提交自动叠迭代版本 · 每天 12:00 收录 · 上游有新代码会提示拉取' },
-    settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' }
+    settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' },
+    'a2a-home': { title: '接入总览 · Agent2API', subtitle: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
+    'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
+    'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
+    'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 到期 / 冷却 / 余额与按模型额度桶（只读）' },
+    'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
+    'acc-params': { title: '接入参数', subtitle: '通用读数：连接参数（脱敏）与能力位（只读）' },
+    'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
+    'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
+    'z2a-home': { title: '接入总览 · zcode2api', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
+    'z2a-accounts': { title: '账号池 · zcode2api', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
+    'z2a-quota': { title: '额度明细 · zcode2api', subtitle: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+    'z2a-models': { title: '模型目录 · zcode2api', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
+    'z2a-settings': { title: '接入参数 · zcode2api', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
 };
 
 /**
@@ -257,16 +548,75 @@ const VIEW_META = {
 const LEGACY_VIEW_IDS = { capability: 'score' };
 
 /**
- * 当前页签：支持地址栏 hash 深链（#requests / #models …）。
+ * 当前页签：支持地址栏 hash 深链。
+ *
+ * 深链写法：`#<业务key>/<页面id>`（例：#workbuddy/acc-models、#agent2api/a2a-home、#route/requests）——
+ * 带上业务段，复制地址给别人就是「这家接入的那一页」，不会落到当前业务上。
+ * 旧的单段写法（#requests / #acc-models / #sw-fail）继续兼容：业务按页面归属推导，通用页落在当前业务。
  * 面板请求日志页的「路由流水」按钮就是靠它直接打开到请求流水，不用先点侧栏。
+ *
+ * @returns {{business: string, view: string}} 业务 key（没写就空串）与页面 id
  */
-function viewFromHash() {
+function parseHash() {
     const raw = String(window.location.hash || '').replace(/^#\/?/, '');
-    const key = LEGACY_VIEW_IDS[raw] ?? raw;
-    return Object.prototype.hasOwnProperty.call(VIEWS, key) ? key : 'overview';
+    const slash = raw.indexOf('/');
+    if (slash > 0) {
+        const business = raw.slice(0, slash);
+        const viewRaw = raw.slice(slash + 1);
+        const view = LEGACY_VIEW_IDS[viewRaw] ?? viewRaw;
+        return {
+            business,
+            view: Object.prototype.hasOwnProperty.call(VIEWS, view) ? view : 'overview'
+        };
+    }
+    const view = LEGACY_VIEW_IDS[raw] ?? raw;
+    return {
+        business: '',
+        view: Object.prototype.hasOwnProperty.call(VIEWS, view) ? view : 'overview'
+    };
 }
 
-const activeView = ref(viewFromHash());
+/** 深链里指定的业务：等接入清单拿到后再落（业务块是动态生成的） */
+const hashBusiness = ref(parseHash().business);
+
+const activeView = ref(parseHash().view);
+
+/**
+ * 页面 props：只有路由中心总览需要回调；各接入共用页面（acc-*）的 accessId 由下面的计算属性现给。
+ */
+const VIEW_PROPS = {
+    /** 路由中心总览的「看这一家」：切到对应子系统 */
+    overview: { onOpenAccess: (key) => switchBusiness(key) }
+};
+
+/**
+ * 通用接入页要看的接入 id：当前业务就是某家接入时用它；
+ * 深链直进（#/acc-tasks）落在路由中心时退回第一家接入，不把「路由中心」当接入传下去。
+ */
+function genericAccessId() {
+    const key = activeBusinessKey.value;
+    if (key && key !== 'route') {
+        return key;
+    }
+    // 业务还没切过去（接入清单没到）时：深链里指定的业务优先，别先按「第一家接入」算一遍
+    const wanted = hashBusiness.value;
+    if (wanted && wanted !== 'route') {
+        return wanted;
+    }
+    const first = businesses.value.find(item => item.key !== 'route');
+    if (first) {
+        return first.key;
+    }
+    return 'agent2api';
+}
+
+const activeViewProps = computed(() => {
+    if (GENERIC_ACCESS_VIEW_IDS.has(activeView.value)) {
+        return { accessId: genericAccessId() };
+    }
+    return VIEW_PROPS[activeView.value] ?? {};
+});
+
 const gateway = ref({ ok: false, baseUrl: '', lastError: '尚未同步' });
 const statusAt = ref(0);
 const configSource = ref('mysql');
@@ -314,6 +664,18 @@ async function loadShell() {
         configSource.value = config.source === 'mysql' ? 'mysql' : 'file';
     } catch {
         // 接口失败不覆盖上次来源
+    }
+}
+
+/**
+ * 拉接入快照：左侧业务栏据此生成，接入块 hint 带启用状态与健康。
+ * 失败回落到静态三块定义（不是白屏）；与网关状态同一轮 30 秒刷新。
+ */
+async function loadAccess() {
+    try {
+        accessSnapshot.value = await fetchAccess();
+    } catch {
+        accessSnapshot.value = null;
     }
 }
 
@@ -366,11 +728,17 @@ function reloadPage() {
 }
 
 onMounted(() => {
+    // 外壳先把共享渠道 / 接入元信息拉起来：深链直进某一页时，页面里的接入显示名才不会回落成接入 id
+    ensureChannelMeta();
     loadShell();
+    loadAccess();
     loadVersion();
     loadUpstream();
     loadGatewayUpdate();
-    timer = setInterval(loadShell, 30000);
+    timer = setInterval(() => {
+        loadShell();
+        loadAccess();
+    }, 30000);
     versionTimer = setInterval(loadVersion, 60000);
     upstreamTimer = setInterval(loadUpstream, 30 * 60 * 1000);
     gatewayUpdateTimer = setInterval(loadGatewayUpdate, 5 * 60 * 1000);
@@ -393,23 +761,32 @@ onBeforeUnmount(() => {
     window.removeEventListener('hashchange', onHashChange);
 });
 
-// 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
-watch(activeView, (view) => {
-    const next = `#${view}`;
-    if (String(window.location.hash || '') !== next) {
-        history.replaceState(null, '', next);
+/**
+ * 深链指定的业务（#workbuddy/acc-models）：业务块按接入清单动态生成，
+ * 清单没到时这一家可能还不存在 —— 等清单到了再落，别在启动时把它判成未知。
+ */
+watch(businesses, (list) => {
+    const wanted = hashBusiness.value;
+    if (wanted && list.some(item => item.key === wanted) && activeBusinessKey.value !== wanted) {
+        activeBusinessKey.value = wanted;
     }
 });
 
 function onHashChange() {
-    const view = viewFromHash();
+    const { business, view } = parseHash();
     if (view !== activeView.value) {
         activeView.value = view;
+    }
+    if (business) {
+        hashBusiness.value = business;
+        if (businesses.value.some(item => item.key === business)) {
+            activeBusinessKey.value = business;
+        }
     }
 }
 
 /**
- * 主侧栏高亮：普通页精确匹配 id；设置族 / 模型配置中心族页面（含旧深链直进）统一让各入口亮着。
+ * 主侧栏高亮：普通页精确匹配 id；设置族 / 模型配置中心族 / 模型知识库族页面（含旧深链直进）统一让各入口亮着。
  */
 function navActive(id) {
     if (id === 'settings') {
@@ -417,6 +794,9 @@ function navActive(id) {
     }
     if (id === 'modelstd') {
         return MODEL_STD_IDS.has(activeView.value);
+    }
+    if (id === 'knowledge') {
+        return KNOWLEDGE_IDS.has(activeView.value);
     }
     return activeView.value === id;
 }
@@ -426,6 +806,316 @@ const isSettingsView = computed(() => SETTING_IDS.has(activeView.value));
 
 /** 当前页是否由「模型配置中心」页二级导航承载。 */
 const isModelStdView = computed(() => MODEL_STD_IDS.has(activeView.value));
+
+/**
+ * 当前业务的 key：由 activeView 归属推导。
+ * 深链直进（#sw-fail 等）也能落在正确业务上，不需要用户先点图标。
+ */
+const VIEW_BUSINESS = new Map();
+for (const business of STATIC_BUSINESSES) {
+    for (const group of business.groups) {
+        for (const item of group.items) {
+            VIEW_BUSINESS.set(item.id, business.key);
+        }
+    }
+}
+// 设置族与模型知识库族全部归路由组；模型配置中心族归 Agent2API 接入
+for (const tab of SETTING_TABS) {
+    VIEW_BUSINESS.set(tab.id, 'route');
+}
+for (const tab of KNOWLEDGE_TABS) {
+    VIEW_BUSINESS.set(tab.id, 'route');
+}
+for (const tab of MODEL_STD_TABS) {
+    VIEW_BUSINESS.set(tab.id, 'agent2api');
+}
+// 各接入共用页面不写死归属：落在当前业务上（props 里现给接入 id）
+for (const id of GENERIC_ACCESS_VIEW_IDS) {
+    VIEW_BUSINESS.delete(id);
+}
+
+/** 分区键：业务 + 分区名，全局唯一（不同业务都有「概览」） */
+function sectionKeyOf(businessKey, title) {
+    return `${businessKey}::${title}`;
+}
+
+/** 页面 id → 所属业务 + 所属分区，深链直进时也能落在正确的双列位置 */
+const VIEW_SECTION = new Map();
+for (const business of STATIC_BUSINESSES) {
+    for (const group of business.groups) {
+        for (const item of group.items) {
+            VIEW_SECTION.set(item.id, {
+                businessKey: business.key,
+                sectionKey: sectionKeyOf(business.key, group.title)
+            });
+        }
+    }
+}
+VIEW_SECTION.set('access-registry', { businessKey: 'route', sectionKey: sectionKeyOf('route', '设置') });
+for (const tab of SETTING_TABS) {
+    VIEW_SECTION.set(tab.id, { businessKey: 'route', sectionKey: sectionKeyOf('route', '设置') });
+}
+for (const tab of MODEL_STD_TABS) {
+    VIEW_SECTION.set(tab.id, { businessKey: 'agent2api', sectionKey: sectionKeyOf('agent2api', '模型') });
+}
+
+/**
+ * 三套菜单：
+ * 1) 顶部：子系统（路由中心 / 各接入，按 /api/router/access 动态生成）；
+ * 2) 最左：常用页面，常显；
+ * 3) 第三套：不常用页面，点击「日志与诊断 / 模型知识库 / 策略与设置 / 模型与能力」才展开。
+ */
+const NAV_COMMON = {
+    route: [
+        { title: '核心运行', ids: ['overview', 'live', 'locks', 'switchlog', 'ranking'] },
+        { title: '任务', ids: ['tasks', 'tasklogs'] },
+        { title: '模型', ids: ['knowledge'] }
+    ],
+    agent2api: [
+        { title: '核心运行', ids: ['a2a-home', 'a2a-overview', 'accounts', 'models'] },
+        // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
+        { title: '任务与配额', ids: ['makeup', 'acc-tasks'] },
+        { title: '失败', ids: ['acc-rules'] }
+    ],
+    zcode2api: [
+        { title: '核心运行', ids: ['z2a-home', 'z2a-accounts', 'z2a-quota', 'z2a-models', 'z2a-settings'] },
+        { title: '任务', ids: ['acc-tasks'] },
+        { title: '失败', ids: ['acc-rules'] }
+    ]
+};
+
+/** 没有专属菜单的接入用这份通用常用页（与 GENERIC_ACCESS_BUSINESS 的页面 id 对应） */
+const GENERIC_NAV_COMMON = [
+    { title: '核心运行', ids: ['acc-home', 'acc-accounts', 'acc-models', 'acc-params'] },
+    { title: '任务', ids: ['acc-tasks'] },
+    { title: '失败', ids: ['acc-rules'] }
+];
+
+/** 取某块业务的常用页分组：有专属定义用专属的，没有就用通用那份 */
+function navCommonOf(key) {
+    if (NAV_COMMON[key]) {
+        return NAV_COMMON[key];
+    }
+    if (key === 'route') {
+        return [];
+    }
+    return GENERIC_NAV_COMMON;
+}
+
+const NAV_SUBMENUS = {
+    route: [
+        { key: 'logs', label: '日志与诊断', icon: 'list', ids: ['requests', 'iterlog'] },
+        {
+            key: 'knowledge',
+            label: '模型知识库',
+            icon: 'models',
+            ids: KNOWLEDGE_TABS.map(tab => tab.id),
+            groups: MODEL_STD_GROUPS.map(group => ({
+                title: group.label,
+                ids: KNOWLEDGE_TABS.filter(tab => tab.group === group.key).map(tab => tab.id)
+            }))
+        },
+        {
+            key: 'settings',
+            label: '策略与设置',
+            icon: 'settings',
+            ids: SETTING_TABS.map(tab => tab.id),
+            groups: SETTING_GROUPS.map(group => ({
+                title: group.label,
+                ids: SETTING_TABS.filter(tab => tab.group === group.key).map(tab => tab.id)
+            }))
+        }
+    ],
+    agent2api: [
+        {
+            key: 'models',
+            label: '模型与能力',
+            icon: 'models',
+            ids: MODEL_STD_TABS.map(tab => tab.id),
+            groups: MODEL_STD_GROUPS.map(group => ({
+                title: group.label,
+                ids: MODEL_STD_TABS.filter(tab => tab.group === group.key).map(tab => tab.id)
+            }))
+        },
+        { key: 'logs', label: '运行日志', icon: 'list', ids: ['makeuplogs', 'changes'] }
+    ],
+    zcode2api: []
+};
+
+const activeBusinessKey = ref(VIEW_BUSINESS.get(activeView.value) ?? 'route');
+
+// 页签 ⇄ 地址栏 hash 双向同步：点侧栏换 hash，浏览器前进/后退也能切回对应页
+// （必须放在 activeBusinessKey 声明之后：watch 的来源在注册时就会求值，早于声明会 TDZ 白屏）
+watch([activeView, activeBusinessKey], ([view, business]) => {
+    const next = `#${business}/${view}`;
+    if (String(window.location.hash || '') !== next) {
+        history.replaceState(null, '', next);
+    }
+});
+const activeBusiness = computed(() => businesses.value.find(item => item.key === activeBusinessKey.value) ?? businesses.value[0]);
+
+/** 页面 id → 菜单项：业务模板 + 设置 / 模型配置中心子页都收进来 */
+const ITEM_BY_ID = computed(() => {
+    const map = new Map();
+    for (const business of businesses.value) {
+        for (const group of business.groups ?? []) {
+            for (const item of group.items ?? []) {
+                map.set(item.id, item);
+            }
+        }
+    }
+    for (const tab of SETTING_TABS) {
+        map.set(tab.id, tab);
+    }
+    for (const tab of MODEL_STD_TABS) {
+        map.set(tab.id, tab);
+    }
+    for (const tab of KNOWLEDGE_TABS) {
+        map.set(tab.id, tab);
+    }
+    return map;
+});
+
+/** 第二套菜单：当前业务的常用项，常显不折叠（没专属定义的接入用通用那份） */
+const commonGroups = computed(() => {
+    const groups = navCommonOf(activeBusinessKey.value);
+    return groups.map(group => ({
+        title: group.title,
+        items: group.ids.map(id => ITEM_BY_ID.value.get(id)).filter(Boolean)
+    }));
+});
+
+/** 第三套菜单的入口（族入口：策略与设置 / 日志与诊断 / 模型与能力 / 运行日志） */
+const submenuEntries = computed(() => NAV_SUBMENUS[activeBusinessKey.value] ?? []);
+
+/** 当前页属于哪个族：属于某个族时，内容区左侧出这张族的导航卡片（照网关设置页的「设置导航」）。 */
+const areaMenu = computed(() => submenuEntries.value.find(menu => (menu.ids ?? []).includes(activeView.value)) ?? null);
+
+/** 族导航卡片里的页面：有 groups 的按分组显示，没有的平铺 */
+const areaGroups = computed(() => {
+    const menu = areaMenu.value;
+    if (!menu) {
+        return [];
+    }
+    if (Array.isArray(menu.groups)) {
+        return menu.groups.map(group => ({
+            title: group.title,
+            items: group.ids.map(id => ITEM_BY_ID.value.get(id)).filter(Boolean)
+        }));
+    }
+    return [{ title: '', items: (menu.ids ?? []).map(id => ITEM_BY_ID.value.get(id)).filter(Boolean) }];
+});
+
+/** 卡片头右侧的规模读数：「4 个分组 · 11 项」/「2 项」。 */
+const areaMeta = computed(() => {
+    const menu = areaMenu.value;
+    if (!menu) {
+        return '';
+    }
+    const total = (menu.ids ?? []).length;
+    const groups = Array.isArray(menu.groups) ? menu.groups : [];
+    if (groups.length > 0) {
+        return `${groups.length} 个分组 · ${total} 项`;
+    }
+    return `${total} 项`;
+});
+
+/** 卡片导航的搜索词：纯前端过滤页面名，不发请求；换族时清空。 */
+const areaKeyword = ref('');
+watch(() => areaMenu.value?.key ?? '', () => {
+    areaKeyword.value = '';
+});
+
+/** 搜索后的分组：页面名 / 页面 id 命中才留，空组整组去掉。 */
+const visibleAreaGroups = computed(() => {
+    const kw = areaKeyword.value.trim().toLowerCase();
+    if (!kw) {
+        return areaGroups.value;
+    }
+    return areaGroups.value
+        .map(group => ({
+            title: group.title,
+            items: group.items.filter(item => `${item.label} ${item.id}`.toLowerCase().includes(kw))
+        }))
+        .filter(group => group.items.length > 0);
+});
+
+/** 分组色点：按分组顺序取固定色（蓝 / 绿 / 紫 / 橙 / 红 / 灰），同一位永远同色。 */
+const GROUP_DOT_COLORS = ['#3b82f6', '#22c55e', '#8b5cf6', '#f59e0b', '#ef4444', '#64748b'];
+function groupDotColor(index) {
+    return GROUP_DOT_COLORS[index % GROUP_DOT_COLORS.length];
+}
+
+/**
+ * 面包屑第三段：当前页属于某个族时显示族名（策略与设置 / 日志与诊断 / 模型与能力 / 运行日志），
+ * 否则显示常用分区名。
+ */
+const activeCommonGroup = computed(() => {
+    for (const group of commonGroups.value) {
+        if (group.items.some(item => navActive(item.id))) {
+            return group;
+        }
+    }
+    return commonGroups.value[0] ?? null;
+});
+const activeSectionTitle = computed(() => areaMenu.value?.label ?? activeCommonGroup.value?.title ?? '运行');
+
+const navOpen = ref(false);
+
+// 页面切走时同步业务；族导航卡片不靠状态开关 —— 当前页属于哪个族，卡片就自动出哪张
+watch(activeView, (view) => {
+    const business = VIEW_BUSINESS.get(view);
+    if (business) {
+        activeBusinessKey.value = business;
+    }
+}, { immediate: true });
+
+/** 点常用页 */
+function selectPage(item) {
+    activeView.value = item.tab || item.id;
+}
+
+/** 点族入口：直接进这一族的第一个页面（子页在内容区左侧的导航卡片里切） */
+function openArea(menu) {
+    const first = (menu.ids ?? [])[0];
+    if (first) {
+        activeView.value = first;
+    }
+}
+
+/** 族入口是否处于激活态：当前页在不在这一族里 */
+function isAreaActive(menu) {
+    return (menu.ids ?? []).includes(activeView.value);
+}
+
+/** 切换业务：落到该业务第一个页面（设置 / 模型知识库这类多子页入口落到第一子页） */
+function switchBusiness(key) {
+    const business = businesses.value.find(item => item.key === key);
+    const firstId = navCommonOf(key)[0]?.ids?.[0];
+    const first = ITEM_BY_ID.value.get(firstId) ?? business?.groups?.[0]?.items?.[0];
+    activeBusinessKey.value = key;
+    if (first) {
+        activeView.value = first.tab || first.id;
+    }
+}
+
+/** 顶部业务标签的短名：左右两列已经写明「接入 · 某某」，顶部只留业务名 */
+function topLabelOf(business) {
+    if (business.key === 'route') {
+        return '路由中心';
+    }
+    if (business.key === 'agent2api') {
+        return 'Agent2API';
+    }
+    if (business.key === 'zcode2api') {
+        return 'Zcode2API';
+    }
+    // 没登记固定短名的接入：去掉「接入 · 」前缀直接用业务名
+    return String(business.label ?? business.key).replace(/^接入 · /, '');
+}
+
+/** 顶部仓库入口跟着当前业务走：每家接入挂自己的上游仓库 + Router 仓库（清单见 accessRepos.js） */
+const repoLinks = computed(() => repoLinksOf(activeBusinessKey.value));
 
 const viewMeta = computed(() => {
     const meta = VIEW_META[activeView.value] ?? VIEW_META.overview;
@@ -440,7 +1130,15 @@ const viewMeta = computed(() => {
     if (SETTING_IDS.has(activeView.value) && activeView.value !== 'settings') {
         return { title: `设置 · ${meta.title}`, subtitle: meta.subtitle };
     }
-    // 模型配置中心族同理，标题带上入口名，切 tab 时知道自己在哪个菜单下
+    // 各接入共用页面：标题带上接入名，切子系统时一眼知道看的是哪一家
+    if (GENERIC_ACCESS_VIEW_IDS.has(activeView.value)) {
+        return { title: `${topLabelOf(activeBusiness.value)} · ${meta.title}`, subtitle: meta.subtitle };
+    }
+    // 模型知识库族同理带上入口名，切 tab 时知道自己在哪个菜单下
+    if (KNOWLEDGE_IDS.has(activeView.value)) {
+        return { title: `模型知识库 · ${meta.title}`, subtitle: meta.subtitle };
+    }
+    // 模型配置中心族同理
     if (MODEL_STD_IDS.has(activeView.value)) {
         return { title: `模型配置中心 · ${meta.title}`, subtitle: meta.subtitle };
     }
@@ -454,8 +1152,103 @@ const statusPillText = computed(() => {
     return `网关正常 · ${fmtClock(statusAt.value)}`;
 });
 
-const syncDotClass = computed(() => (gateway.value.ok ? 'dot ok' : 'dot err'));
 const configSourceText = computed(() => (configSource.value === 'mysql' ? '配置：数据库' : '配置：本地文件'));
+
+/**
+ * 当前业务对应的接入读数（路由中心没有接入行）：
+ * 两家有具名读数（网关探活 / 网关+控制台探活）优先用；其它接入用 list 行。
+ */
+const activeAccessRow = computed(() => {
+    const key = activeBusinessKey.value;
+    if (key === 'route') {
+        return null;
+    }
+    const snapshot = accessSnapshot.value;
+    if (!snapshot) {
+        return null;
+    }
+    if (snapshot[key]) {
+        return snapshot[key];
+    }
+    const list = Array.isArray(snapshot.list) ? snapshot.list : [];
+    return list.find(item => item.id === key) ?? null;
+});
+
+/**
+ * 左下角的上游状态：按业务说各自的上游 ——
+ * 路由中心看 Agent2API 网关探活；各接入看自己的健康读数（读不到就写「状态未知」，不冒充在线）。
+ */
+const statusText = computed(() => {
+    const key = activeBusinessKey.value;
+    // 路由中心 / Agent2API：网关在不在不影响 Router 自己跑不跑，这里只说 Router 自己的状态与读数时刻
+    if (key === 'route' || key === 'agent2api') {
+        return `Router 运行中 · ${fmtClock(statusAt.value)}`;
+    }
+    const row = activeAccessRow.value;
+    if (key === 'zcode2api') {
+        if (row?.enabled !== true) {
+            return 'zcode2api 已停用';
+        }
+        const gatewayOk = row?.health?.gateway?.ok === true;
+        const adminOk = row?.health?.admin?.ok === true;
+        if (gatewayOk && adminOk) {
+            return 'zcode2api 网关 / 控制台在线';
+        }
+        if (!gatewayOk) {
+            return 'zcode2api 网关离线';
+        }
+        return 'zcode2api 控制台离线';
+    }
+    const name = topLabelOf(activeBusiness.value);
+    if (!row) {
+        return `${name} 状态未知`;
+    }
+    if (row.enabled !== true) {
+        return `${name} 已停用`;
+    }
+    if (row.error) {
+        return `${name} 同步报错`;
+    }
+    if (row.health?.ok === true) {
+        return `${name} 在线`;
+    }
+    if (Number(row.health?.checkedAt) > 0) {
+        return `${name} 离线`;
+    }
+    return `${name} 状态未知`;
+});
+
+/** 状态点配色：在线绿、离线红；读不到 / 未知不套类（默认灰），不拿未知冒充在线也不冒充离线。 */
+const statusDotClass = computed(() => {
+    const key = activeBusinessKey.value;
+    // 路由中心 / Agent2API：页面本身就是 Router 在服务，不拿网关探活当自己的健康
+    if (key === 'route' || key === 'agent2api') {
+        return 'ok';
+    }
+    const row = activeAccessRow.value;
+    if (key === 'zcode2api') {
+        const online = row?.enabled === true
+            && row?.health?.gateway?.ok === true
+            && row?.health?.admin?.ok === true;
+        if (online) {
+            return 'ok';
+        }
+        return 'err';
+    }
+    if (!row || row.enabled !== true) {
+        return '';
+    }
+    if (row.error) {
+        return 'err';
+    }
+    if (row.health?.ok === true) {
+        return 'ok';
+    }
+    if (Number(row.health?.checkedAt) > 0) {
+        return 'err';
+    }
+    return '';
+});
 
 /** 脱敏按钮说明：强制模式解释为什么关不掉，普通模式说清当前会遮什么 */
 const maskToggleTip = computed(() => {
@@ -472,38 +1265,99 @@ const maskToggleTip = computed(() => {
 <template>
     <n-config-provider :theme-overrides="themeOverrides">
         <n-global-style />
-        <div class="shell">
-            <aside class="sidebar">
-                <div class="brand">
-                    <div class="brand-mark">A2</div>
-                    <div class="brand-text">
-                        <strong>Agent2API-Router</strong>
-                        <small>单号路由 · 调度中枢</small>
+        <div class="app-shell">
+            <header class="apptop">
+                <button class="apptop-menu" type="button" title="展开导航" @click="navOpen = !navOpen">☰</button>
+                <div class="apptop-brand">
+                    <span class="apptop-mark">A2</span>
+                    <div class="apptop-brand-text">
+                        <strong>Router</strong>
+                        <small>多接入调度中枢</small>
                     </div>
                 </div>
-                <nav class="nav">
-                    <template v-for="group in NAV_GROUPS" :key="group.title">
-                        <div class="nav-section">{{ group.title }}</div>
-                        <template v-for="item in group.items" :key="item.id">
-                            <!-- 模型评估入口带默认 tab：点进去落在二级导航的第一页 -->
-                            <button
-                                class="nav-item"
-                                :class="{ active: navActive(item.id) }"
-                                :title="item.hint"
-                                @click="activeView = item.tab || item.id"
-                            >
-                                <Icon :name="item.icon" />
-                                <span class="nav-label">{{ item.label }}</span>
-                            </button>
-                        </template>
-                    </template>
+                <nav class="apptop-tabs">
+                    <button
+                        v-for="business in businesses"
+                        :key="business.key"
+                        class="apptop-tab"
+                        :class="{ active: activeBusinessKey === business.key }"
+                        :title="business.hint"
+                        @click="switchBusiness(business.key)"
+                    >
+                        {{ topLabelOf(business) }}
+                    </button>
                 </nav>
-            </aside>
-            <main class="main" :class="{ 'main-fit': activeView === 'overview', 'main-tall': FIT_LIST_IDS.has(activeView) }">
+                <div class="apptop-status">
+                    <!-- 脱敏开关放全局顶栏右上角：任何页面都能一眼看到、一键切换 -->
+                    <button
+                        class="mask-toggle"
+                        :class="{ on: maskOn }"
+                        :disabled="maskForced"
+                        :title="maskToggleTip"
+                        @click="toggleMask"
+                    >
+                        <Icon :name="maskOn ? 'eye-off' : 'eye'" />
+                        <span>{{ maskOn ? '已脱敏' : '脱敏' }}</span>
+                    </button>
+                </div>
+            </header>
+            <div class="app-body">
+                <aside class="sidenav" :class="{ open: navOpen }">
+                    <template v-for="group in commonGroups" :key="group.title">
+                        <div class="sidenav-group">{{ group.title }}</div>
+                        <button
+                            v-for="item in group.items"
+                            :key="item.id"
+                            class="sidenav-item"
+                            :class="{ active: navActive(item.id) }"
+                            :title="item.hint"
+                            @click="selectPage(item)"
+                        >
+                            <Icon :name="item.icon" />
+                            <span class="sidenav-label">{{ item.label }}</span>
+                        </button>
+                    </template>
+                    <div v-if="submenuEntries.length > 0" class="sidenav-divider"></div>
+                    <button
+                        v-for="menu in submenuEntries"
+                        :key="menu.key"
+                        class="sidenav-item sidenav-more"
+                        :class="{ active: isAreaActive(menu) }"
+                        :title="menu.label"
+                        @click="openArea(menu)"
+                    >
+                        <Icon v-if="menu.icon" :name="menu.icon" />
+                        <span class="sidenav-label">{{ menu.label }}</span>
+                        <span class="sidenav-count">{{ menu.ids.length }}</span>
+                    </button>
+                    <!-- 左下角：仓库入口（跟当前业务走）+ 上游网关状态（按业务区分） -->
+                    <div class="sidenav-foot">
+                        <a
+                            v-for="repo in repoLinks"
+                            :key="repo.url"
+                            class="sidenav-foot-link"
+                            :href="repo.url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            :title="`${repo.label}（${repo.url}）`"
+                        >
+                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+                            <span>{{ repo.label }}</span>
+                        </a>
+                        <div class="sidenav-foot-status">
+                            <i class="sidenav-foot-dot" :class="statusDotClass"></i>
+                            <span>{{ statusText }}</span>
+                        </div>
+                        <div class="sidenav-foot-config">{{ configSourceText }}</div>
+                    </div>
+                </aside>
+                <main class="main" :class="{ 'main-fit': activeView === 'overview' || activeView === 'a2a-overview', 'main-tall': FIT_LIST_IDS.has(activeView) }">
+                <div class="main-page">
                 <header class="topbar">
                     <div>
+                        <div class="page-crumb">{{ activeBusiness.label }} <span>/</span> {{ activeSectionTitle }}</div>
                         <h1>{{ viewMeta.title }}</h1>
-                        <p class="sub">{{ viewMeta.subtitle }}</p>
+                        <p class="sub" :title="viewMeta.subtitle">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
                         <!-- 页面加载后服务端叠过版本：刷新即可拿到新前端 -->
@@ -539,91 +1393,49 @@ const maskToggleTip = computed(() => {
                             <span class="dot"></span>
                             <span>网关有新版本 {{ gatewayUpdate.latestVersion }}</span>
                         </a>
-                        <button
-                            class="mask-toggle"
-                            :class="{ on: maskOn }"
-                            :disabled="maskForced"
-                            :title="maskToggleTip"
-                            @click="toggleMask"
-                        >
-                            <Icon :name="maskOn ? 'eye-off' : 'eye'" />
-                            <span>{{ maskOn ? '已脱敏' : '脱敏' }}</span>
-                        </button>
-                        <div class="status-pill" :class="{ bad: configSource !== 'mysql' }">
-                            <span :class="configSource === 'mysql' ? 'dot ok' : 'dot err'"></span>
-                            <span>{{ configSourceText }}</span>
-                        </div>
-                        <div class="status-pill" :class="{ bad: !gateway.ok }">
-                            <span :class="syncDotClass"></span>
-                            <span>{{ statusPillText }}</span>
-                        </div>
-                        <!-- 右上角仓库入口：网关上游 + 本项目，各开新窗口 -->
-                        <a
-                            class="repo-link"
-                            href="https://github.com/aimod-cc/Agent2API"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Agent2API 网关仓库（https://github.com/aimod-cc/Agent2API）"
-                        >
-                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-                            <span>Agent2API 网关仓库</span>
-                        </a>
-                        <a
-                            class="repo-link"
-                            href="https://github.com/huzhw/agent2api-router"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Agent2API 路由仓库（https://github.com/huzhw/agent2api-router）"
-                        >
-                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-                            <span>Agent2API 路由仓库</span>
-                        </a>
+                        <!-- 脱敏开关在全局顶栏右上角；仓库入口与网关状态在左栏左下角 -->
                     </div>
                 </header>
-                <div v-if="isSettingsView" class="settings-shell">
-                    <aside class="settings-side">
-                        <template v-for="section in SETTING_GROUPS" :key="section.key">
-                            <div class="settings-group-title">{{ section.label }}</div>
+                <div class="main-body" :class="{ 'has-areanav': areaMenu }">
+                <!-- 族导航卡片（第三套菜单在内容区里）：页面头下面，只和页面主体并排 -->
+                <aside v-if="areaMenu" class="areanav">
+                    <div class="areanav-card">
+                        <div class="areanav-head">
+                            <span>{{ areaMenu.label }}</span>
+                            <span class="areanav-meta">{{ areaMeta }}</span>
+                        </div>
+                        <!-- 搜索框：项数太少搜不出什么，3 项起才出 -->
+                        <label v-if="(areaMenu.ids?.length ?? 0) > 2" class="areanav-search">
+                            <input v-model="areaKeyword" type="search" placeholder="搜索页面" />
+                        </label>
+                        <template v-for="(group, groupIndex) in visibleAreaGroups" :key="group.title || areaMenu.key">
+                            <div v-if="group.title" class="areanav-group">
+                                <i class="areanav-dot" :style="{ background: groupDotColor(groupIndex) }"></i>
+                                <span class="areanav-group-name">{{ group.title }}</span>
+                                <span class="areanav-count">{{ group.items.length }}</span>
+                            </div>
                             <button
-                                v-for="item in SETTING_TABS.filter(tab => tab.group === section.key)"
+                                v-for="item in group.items"
                                 :key="item.id"
-                                class="settings-btn"
-                                :class="{ active: activeView === item.id }"
-                                @click="activeView = item.id"
-                            >
-                                <Icon :name="item.icon" />
-                                <span>{{ item.label }}</span>
-                            </button>
-                        </template>
-                    </aside>
-                    <div class="settings-body">
-                        <component :is="VIEWS[activeView]" />
-                    </div>
-                </div>
-                <!-- 模型评估：与「设置」同形态的第二套菜单（内容区左侧竖排按钮） -->
-                <div v-else-if="isModelStdView" class="settings-shell">
-                    <aside class="settings-side">
-                        <template v-for="section in MODEL_STD_GROUPS" :key="section.key">
-                            <div class="settings-group-title">{{ section.label }}</div>
-                            <button
-                                v-for="item in MODEL_STD_TABS.filter(tab => tab.group === section.key)"
-                                :key="item.id"
-                                class="settings-btn"
-                                :class="{ active: activeView === item.id }"
+                                class="areanav-item"
+                                :class="{ active: activeView === item.id, 'is-child': group.title }"
                                 :title="item.hint"
                                 @click="activeView = item.id"
                             >
                                 <Icon :name="item.icon" />
-                                <span>{{ item.label }}</span>
+                                <span class="areanav-label">{{ item.label }}</span>
                             </button>
                         </template>
-                    </aside>
-                    <div class="settings-body">
-                        <component :is="VIEWS[activeView]" />
+                        <p v-if="visibleAreaGroups.length === 0" class="areanav-empty">没有匹配的页面</p>
                     </div>
+                </aside>
+                <div class="main-content">
+                <component :is="VIEWS[activeView]" v-bind="activeViewProps" />
                 </div>
-                <component v-else :is="VIEWS[activeView]" />
+                </div>
+                </div>
             </main>
+            </div>
         </div>
     </n-config-provider>
 </template>

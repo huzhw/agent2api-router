@@ -25,12 +25,6 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         <div class="plan-sw-sub">渠道选定后先用活跃号；接不了才激活 / 换号，换号是渠道内的最后手段</div>
                     </div>
                 </div>
-                <div class="plan-sw-exit">
-                    <span class="plan-sw-exit-label">出口</span>
-                    <span class="sw-chip ok">档 0 直连 / 档 1 激活 → 直接转发</span>
-                    <span class="sw-chip warn">档 2 换号 → 拿锁换号再上锁</span>
-                    <span class="sw-chip danger">号全不中 → 整个请求重选</span>
-                </div>
                 <table class="plan-table plan-switch-table">
                     <colgroup>
                         <col class="c-gear" />
@@ -59,7 +53,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                             <td>渠道还没有活跃号，第一次给它定号</td>
                             <td>上锁 {{ eff.lock }} 秒，防刚定就被切走</td>
                         </tr>
-                        <tr>
+                        <tr class="row-last">
                             <td><span class="plan-tier">2</span></td>
                             <td>换号（最后手段）</td>
                             <td>活跃号接不了这个请求，且渠道进行中清零、换号锁空闲</td>
@@ -94,7 +88,213 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                     </tbody>
                 </table>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">档 0 直连 / 档 1 激活 → 直接转发</span>
+                    <span class="sw-chip warn">档 2 换号 → 拿锁换号再上锁</span>
+                    <span class="sw-chip danger">号全不中 → 整个请求重选</span>
+                </div>
             </div>
         </div>
     </SwitchShell>
 </template>
+
+<style scoped>
+/* ── 第 4 环：三档选号 + 换号两段式（白卡 / 细胶囊档位，只在本页生效）── */
+
+.plan-sw-flow {
+    padding: 12px 14px 14px;
+}
+
+.plan-sw-card {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+/* 本页主角：只靠一道淡靛描边区分，不铺底色 */
+.plan-sw-card.hero {
+    border-color: #dcdcf8;
+    box-shadow: var(--shadow), inset 0 0 0 1px #eef2ff;
+}
+
+.plan-sw-head {
+    padding: 14px 16px 10px;
+}
+
+.plan-sw-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.plan-sw-sub {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.plan-sw-hero-badge {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.plan-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.plan-table th {
+    position: static;
+    height: 34px;
+    padding: 0 12px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.plan-table.plan-switch-table td {
+    height: 40px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.6;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.plan-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.plan-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.plan-table td:nth-child(2) {
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* 档位号：细边小圆胶囊 */
+.plan-tier {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 换号档（最后手段）：左 2px 琥珀色条，不整行铺色 */
+.plan-table tr.row-last td:first-child {
+    box-shadow: inset 2px 0 0 #f59e0b;
+}
+
+/* 两段式小节标题 */
+.plan-sw-cap {
+    margin: 0;
+    padding: 12px 16px 6px;
+    border-top: 1px solid var(--line);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.plan-sw-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.plan-sw-exit-label {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+/* 出口标签：细胶囊 + 小圆点 */
+.sw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sw-chip::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.75;
+}
+
+.sw-chip.ok {
+    border-color: #bbf7d0;
+    background: #fbfefc;
+    color: #047857;
+}
+
+.sw-chip.warn {
+    border-color: #fde68a;
+    background: #fffdf7;
+    color: #b45309;
+}
+
+.sw-chip.danger {
+    border-color: #fecaca;
+    background: #fffafa;
+    color: #b91c1c;
+}
+</style>

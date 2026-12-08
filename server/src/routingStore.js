@@ -1,6 +1,7 @@
 import { DEFAULTS } from './config.js';
 import { createDb } from './db.js';
 import { normalizeGatewayReserve } from './gatewayReserve.js';
+import { normalizeAccess } from './access.js';
 import { normalizeModelId } from '../../shared/modelMeta.js';
 
 /**
@@ -14,14 +15,93 @@ import { normalizeModelId } from '../../shared/modelMeta.js';
  *
  * 首次启动（router_meta 没有记录）用 config.json/默认值灌种子；
  * 之后读写都走数据库，config.json 只保留监听、网关、数据库连接等启动引导项。
+ *
+ * 另管一张任务失败台账（router_task_fail）：写入 / 查询的 SQL 口径收在下面三个
+ * 纯函数里（buildTaskFailInsert / buildRecentTaskFailsQuery / taskFailRowOf），
+ * 测试直接验口径，不用连库。
  */
+
+/**
+ * 任务失败台账的 SQL 口径（纯函数，导出给测试）。
+ *
+ * 写入：task 截 64、message 截 1000（与列宽一致，超长会让整条 INSERT 失败）；
+ * access_id 缺省存 NULL —— 只有历史行才该是 NULL，新写入一律带接入。
+ *
+ * @param {string} task 任务名
+ * @param {string} message 失败原因
+ * @param {string|null} [accessId] 接入 id
+ * @returns {{sql: string, params: Array<string|null>}} 可直接喂 pool.query 的语句与参数
+ */
+export function buildTaskFailInsert(task, message, accessId = null) {
+    let accessValue = null;
+    if (accessId !== null && accessId !== undefined) {
+        accessValue = String(accessId).slice(0, 32);
+    }
+    return {
+        sql: 'INSERT INTO router_task_fail (task, access_id, message, at) VALUES (?, ?, ?, NOW())',
+        params: [String(task ?? '').slice(0, 64), accessValue, String(message ?? '').slice(0, 1000)]
+    };
+}
+
+/**
+ * 最近失败记录的查询口径（纯函数，导出给测试）。
+ *
+ * 过滤规则（见 recentTaskFails 的注释）：不给接入 = 全部；
+ * 给 agent2api = 精确 + 历史 NULL（加列前只有 Agent2API 写这张表）；给其它接入 = 只要精确匹配。
+ *
+ * @param {number} limit 最多几条
+ * @param {{accessId?: string}} options 接入过滤
+ * @returns {{sql: string, params: Array<string|number>}} 可直接喂 pool.query 的语句与参数
+ */
+export function buildRecentTaskFailsQuery(limit = 20, { accessId } = {}) {
+    const count = Number(limit) || 20;
+    const where = [];
+    const params = [];
+    if (accessId) {
+        if (String(accessId) === 'agent2api') {
+            // 历史 NULL 行归 Agent2API（只读兜底，不回写库）
+            where.push('(access_id = ? OR access_id IS NULL)');
+            params.push('agent2api');
+        } else {
+            where.push('access_id = ?');
+            params.push(String(accessId));
+        }
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    return {
+        sql: `SELECT task, message, access_id AS accessId,
+                DATE_FORMAT(at, '%Y-%m-%d %H:%i:%s') AS at
+         FROM router_task_fail ${whereSql} ORDER BY id DESC LIMIT ?`,
+        params: [...params, count]
+    };
+}
+
+/**
+ * 库行 → 接口行（纯函数，导出给测试）：库里 NULL 的 access_id 对外按 Agent2API 报。
+ * 只读兜底：这里绝不回写库（历史行保持 NULL，方便日后区分）。
+ *
+ * @param {object} row 查询返回的一行
+ * @returns {{task: string, message: string, at: string, accessId: string}} 接口行
+ */
+export function taskFailRowOf(row) {
+    let accessId = 'agent2api';
+    if (row?.accessId) {
+        accessId = String(row.accessId);
+    }
+    return {
+        task: row?.task,
+        message: row?.message,
+        at: row?.at,
+        accessId
+    };
+}
 
 /**
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access'];
 
 /**
  * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
@@ -144,6 +224,7 @@ export function normalizeRouting(input) {
     routing.toolEnabledProviders = normalizeProviderList(source.toolEnabledProviders);
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
+    routing.access = normalizeAccess(source.access);
     return routing;
 }
 
@@ -647,32 +728,41 @@ export function createRoutingStore(config) {
     /**
      * 定时任务失败落库：一行一个故障事件（同任务同错误连续失败由调用方去重）。
      * 数据库不可用时静默放弃——router.log 里已有记录，别把任务循环带挂。
+     *
+     * @param {string} task 任务名（截 64 字符）
+     * @param {string} message 失败原因（截 1000 字符）
+     * @param {string|null} accessId 接入 id；null 存 NULL（只有历史行才该是 NULL）
      */
-    async function logTaskFail(task, message) {
+    async function logTaskFail(task, message, accessId = null) {
         try {
-            await db.pool.query(
-                'INSERT INTO router_task_fail (task, message, at) VALUES (?, ?, NOW())',
-                [String(task ?? '').slice(0, 64), String(message ?? '').slice(0, 1000)]
-            );
+            // SQL 与截断口径收在 buildTaskFailInsert 里，测试直接验它，不用连库
+            const { sql, params } = buildTaskFailInsert(task, message, accessId);
+            await db.pool.query(sql, params);
             return true;
         } catch {
             return false;
         }
     }
 
-    /** 最近的任务失败记录（设置页「定时任务」区块展示用），新的在前。 */
-    async function recentTaskFails(limit = 20) {
+    /**
+     * 最近的任务失败记录（设置页「定时任务」区块展示用），新的在前。
+     *
+     * 过滤口径：
+     * - 不给 accessId → 全部接入（含历史 NULL 行）；
+     * - 给 agent2api → 精确匹配 + 历史 NULL 行（加列之前只有 Agent2API 写这张表，
+     *   NULL 行按 Agent2API 兜底；**只读兜底，不回写库**）；
+     * - 给其它接入 → 只要精确匹配，NULL 行不归它。
+     *
+     * @param {number} limit 最多返回几条
+     * @param {{accessId?: string}} options 接入过滤
+     * @returns {Promise<Array<{task: string, message: string, at: string, accessId: string}>>}
+     */
+    async function recentTaskFails(limit = 20, { accessId } = {}) {
         try {
-            const [rows] = await db.pool.query(
-                `SELECT task, message, DATE_FORMAT(at, '%Y-%m-%d %H:%i:%s') AS at
-                 FROM router_task_fail ORDER BY id DESC LIMIT ?`,
-                [Number(limit) || 20]
-            );
-            return rows.map(row => ({
-                task: row.task,
-                message: row.message,
-                at: row.at
-            }));
+            // WHERE 口径收在 buildRecentTaskFailsQuery 里（纯函数，测试直接验）
+            const { sql, params } = buildRecentTaskFailsQuery(limit, { accessId });
+            const [rows] = await db.pool.query(sql, params);
+            return rows.map(taskFailRowOf);
         } catch {
             return [];
         }

@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from '../components/Icon.vue';
 import { fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 锁与冷却页（只读）：谁被锁了、哪一类锁、还剩多久。
@@ -97,6 +99,52 @@ function closeRules() {
 const shownRulesGroup = computed(() => (
     rulesGroups.value.find(group => group.key === rulesGroupKey.value) ?? null
 ));
+
+/**
+ * 当前分组里的规则再按接入分块（2026-12-08）：
+ * 规则可能带 access 字段（'agent2api' / 'zcode2api' / '*'），没带的是所有接入通用的规则。
+ * 分组顺序按规则在目录里的先后（后端目录本来就把同接入的规则排在一起），
+ * 「通用」一块永远排最后 —— 它是兜底口径，先看专属的。
+ */
+const shownRulesByAccess = computed(() => {
+    const rules = shownRulesGroup.value?.rules ?? [];
+    const byAccess = new Map();
+    for (const rule of rules) {
+        // 规则没写 access（或写空）= 通用；写 '*' 也按通用展示
+        const raw = String(rule.access ?? '').trim();
+        const key = raw === '' || raw === '*' ? '*' : raw;
+        if (!byAccess.has(key)) {
+            byAccess.set(key, []);
+        }
+        byAccess.get(key).push(rule);
+    }
+    const blocks = [];
+    for (const [key, items] of byAccess) {
+        if (key === '*') {
+            continue;
+        }
+        // 块名由 AccessChip 显示，title 留空不重复
+        blocks.push({ key, accessId: key, title: '', rules: items });
+    }
+    const universal = byAccess.get('*');
+    if (universal) {
+        blocks.push({ key: '*', accessId: '', title: '所有接入都吃这些规则', rules: universal });
+    }
+    return blocks;
+});
+
+/**
+ * 是否显示接入块标题：
+ * 只有一块且是「通用」（后端旧版本、规则不带 access）时不显示 —— 满屏只有一个标题纯属噪音；
+ * 其余情况都显示，好让人知道这一块属于哪家。
+ */
+const showRuleBlockHead = computed(() => {
+    const blocks = shownRulesByAccess.value;
+    if (blocks.length > 1) {
+        return true;
+    }
+    return blocks.length === 1 && blocks[0].accessId !== '';
+});
 
 onMounted(() => {
     pull();
@@ -199,10 +247,10 @@ function remainingRatio(lock) {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page locks-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
-                <span class="muted-text acct-toolbar-note">
+            <div class="acct-toolbar locks-toolbar">
+                <span class="acct-toolbar-note">
                     本侧十类锁 + 网关侧受限，一页看全；原因随锁一起记录，带「（推断）」的是升级前的旧锁（缺原因），排障以请求流水为准
                 </span>
                 <div class="acct-toolbar-actions">
@@ -215,7 +263,7 @@ function remainingRatio(lock) {
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
 
             <!-- 类型胶囊：点哪类筛哪类，再点一次取消 -->
-            <div class="locks-filter">
+            <div class="locks-filter main-filter">
                 <button
                     class="locks-chip"
                     :class="{ active: filterType === '' }"
@@ -231,80 +279,94 @@ function remainingRatio(lock) {
                 >{{ def.label }} {{ counts[def.key] ?? 0 }}</button>
             </div>
 
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">锁</div>
-                        <div>
-                            <div class="channel-name">当前生效的锁与冷却</div>
-                            <div class="channel-id">解锁倒计时按秒自走；刷新数据每 30 秒一次</div>
-                        </div>
-                    </div>
-                    <div class="channel-counts">
-                        <span class="chip status info"><i class="chip-dot"></i>{{ shownLocks.length }} 条</span>
-                    </div>
+            <div class="locks-section-head">
+                <div class="locks-title-wrap">
+                    <span class="locks-title">当前生效的锁与冷却</span>
+                    <span class="locks-sub">解锁倒计时按秒自走；刷新数据每 30 秒一次</span>
                 </div>
+                <span class="locks-count">{{ shownLocks.length }} 条</span>
+            </div>
 
-                <div v-if="shownLocks.length === 0" class="locks-empty fit-empty">
-                    当前没有任何锁，所有渠道全量在岗。
+            <!-- 首轮加载：骨架块 -->
+            <div v-if="!at && loading" class="locks-skeleton" aria-hidden="true">
+                <div v-for="row in 6" :key="row" class="locks-skeleton-row">
+                    <span class="sk sk-type"></span>
+                    <span class="sk sk-channel"></span>
+                    <span class="sk sk-subject"></span>
+                    <span class="sk sk-cause"></span>
+                    <span class="sk sk-remain"></span>
                 </div>
+            </div>
 
-                <div v-else class="fit-scroll">
-                    <table class="plan-table locks-table">
-                        <colgroup>
-                            <col class="l-type" />
-                            <col class="l-channel" />
-                            <col class="l-subject" />
-                            <col class="l-cause" />
-                            <col class="l-remain" />
-                            <col class="l-until" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th>锁类型</th>
-                                <th>渠道</th>
-                                <th>账号 / 模型</th>
-                                <th>原因</th>
-                                <th>剩余</th>
-                                <th>解锁时刻</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="(lock, index) in shownLocks" :key="`${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}-${index}`">
-                                <td>
-                                    <span class="locks-badge" :class="`tone-${typeDef(lock.type).tone}`" :title="typeDef(lock.type).hint">
-                                        {{ typeDef(lock.type).label }}
-                                    </span>
-                                </td>
-                                <td class="mono locks-channel" :title="providerLabel(lock.provider) || lock.provider">
-                                    {{ providerLabel(lock.provider) || lock.provider }}
+            <!-- 空态：图标 + 一句说明 -->
+            <div v-else-if="shownLocks.length === 0" class="locks-empty locks-empty-main">
+                <span class="locks-empty-icon"><Icon name="clock" /></span>
+                <p>当前没有任何锁，所有渠道全量在岗。</p>
+            </div>
+
+            <div v-else class="fit-scroll locks-scroll">
+                <table class="plan-table locks-table">
+                    <colgroup>
+                        <col class="l-type" />
+                        <col class="l-channel" />
+                        <col class="l-subject" />
+                        <col class="l-cause" />
+                        <col class="l-remain" />
+                        <col class="l-until" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>锁类型</th>
+                            <th>渠道</th>
+                            <th>账号 / 模型</th>
+                            <th>原因</th>
+                            <th>剩余</th>
+                            <th>解锁时刻</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(lock, index) in shownLocks" :key="`${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}-${index}`">
+                            <td>
+                                <span class="locks-badge" :class="`tone-${typeDef(lock.type).tone}`" :title="typeDef(lock.type).hint">
+                                    {{ typeDef(lock.type).label }}
+                                </span>
+                            </td>
+                            <td class="mono locks-channel" :title="providerLabel(lock.provider) || lock.provider">
+                                <div class="locks-channel-inner">
+                                    <span class="locks-channel-text">{{ providerLabel(lock.provider) || lock.provider }}</span>
+                                    <AccessChip :access-id="accessIdOfRow(lock)" />
                                     <span
                                         v-if="(lock.members?.length ?? 1) > 1"
                                         class="locks-family"
                                         :title="'同家上游的插件条目归一族共享调度状态：' + (lock.members || []).join('、')"
                                     >＋族</span>
-                                </td>
-                                <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
-                                <td class="locks-cause">
-                                    {{ lock.reason }}
+                                </div>
+                            </td>
+                            <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
+                            <td
+                                class="locks-cause"
+                                :title="lock.reason + (lock.inferred ? '（推断）' : '') + (lock.type === 'rateLimitStrikes' ? ` ${lock.strikes}/${lock.threshold}` : '')"
+                            >
+                                <div class="locks-cause-inner">
+                                    <span class="locks-cause-text">{{ lock.reason }}</span>
                                     <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
                                     <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }}</span>
-                                </td>
-                                <td class="locks-remain">
-                                    <template v-if="remainingRatio(lock) !== null">
-                                        <div class="locks-bar"><div class="locks-bar-fill" :style="{ width: `${Math.round(remainingRatio(lock) * 100)}%` }"></div></div>
-                                        <span>{{ countdownText(lock) }}</span>
-                                    </template>
-                                    <template v-else>
-                                        <span>{{ countdownText(lock) }}</span>
-                                    </template>
-                                </td>
-                                <td class="mono">{{ lock.until ? fmtFullTime(lock.until) : '—' }}</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </section>
+                                </div>
+                            </td>
+                            <td class="locks-remain">
+                                <template v-if="remainingRatio(lock) !== null">
+                                    <div class="locks-bar"><div class="locks-bar-fill" :style="{ width: `${Math.round(remainingRatio(lock) * 100)}%` }"></div></div>
+                                    <span class="locks-countdown">{{ countdownText(lock) }}</span>
+                                </template>
+                                <template v-else>
+                                    <span class="locks-countdown">{{ countdownText(lock) }}</span>
+                                </template>
+                            </td>
+                            <td class="mono locks-until" :title="lock.until ? fmtFullTime(lock.until) : '没有固定解锁时刻'">{{ lock.until ? fmtFullTime(lock.until) : '—' }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </section>
 
         <!-- 上锁规则弹窗：惩罚型锁（有期限）+ 资格门（号不能用）两组，现行值读运行配置 -->
@@ -359,26 +421,39 @@ function remainingRatio(lock) {
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="rule in shownRulesGroup.rules" :key="rule.key">
-                                <td class="locks-rules-label">
-                                    {{ rule.label }}
-                                    <div class="locks-rules-source">{{ rule.source }}</div>
-                                </td>
-                                <td class="mono">{{ rule.scope }}</td>
-                                <td>{{ rule.trigger }}</td>
-                                <td>{{ rule.action }}</td>
-                                <td>
-                                    <div>{{ rule.current }}</div>
-                                    <div v-if="rule.params.length > 0" class="locks-rules-params">
-                                        <span
-                                            v-for="param in rule.params"
-                                            :key="param"
-                                            class="locks-rules-param"
-                                            title="可在「运行参数」页修改"
-                                        >{{ param }}</span>
-                                    </div>
-                                </td>
-                            </tr>
+                            <!-- 按接入分块：每块一条标题带，块内逐条规则（只有一块时不插标题） -->
+                            <template v-for="block in shownRulesByAccess" :key="block.key">
+                                <tr v-if="showRuleBlockHead" class="locks-rule-group-row">
+                                    <td colspan="5">
+                                        <div class="locks-rule-group-head">
+                                            <AccessChip v-if="block.accessId" :access-id="block.accessId" />
+                                            <span v-else class="locks-rule-group-tag">通用</span>
+                                            <span v-if="block.title" class="locks-rule-group-name">{{ block.title }}</span>
+                                            <span class="locks-rule-group-count">{{ block.rules.length }} 条规则</span>
+                                        </div>
+                                    </td>
+                                </tr>
+                                <tr v-for="rule in block.rules" :key="rule.key">
+                                    <td class="locks-rules-label">
+                                        {{ rule.label }}
+                                        <div class="locks-rules-source">{{ rule.source }}</div>
+                                    </td>
+                                    <td class="mono">{{ rule.scope }}</td>
+                                    <td>{{ rule.trigger }}</td>
+                                    <td>{{ rule.action }}</td>
+                                    <td>
+                                        <div>{{ rule.current }}</div>
+                                        <div v-if="rule.params.length > 0" class="locks-rules-params">
+                                            <span
+                                                v-for="param in rule.params"
+                                                :key="param"
+                                                class="locks-rules-param"
+                                                title="可在「运行参数」页修改"
+                                            >{{ param }}</span>
+                                        </div>
+                                    </td>
+                                </tr>
+                            </template>
                         </tbody>
                     </table>
                 </template>
@@ -386,3 +461,503 @@ function remainingRatio(lock) {
         </div>
     </div>
 </template>
+
+<style scoped>
+/* ── 锁与冷却页：统一表 + 细胶囊 + 等宽倒计时（只在本页生效）── */
+
+.locks-toolbar {
+    padding: 10px 16px;
+    background: var(--panel);
+}
+
+.locks-toolbar .btn.small {
+    height: 28px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+}
+
+.locks-filter.main-filter {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 10px 16px 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.locks-chip {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 24px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.locks-chip:hover {
+    background: var(--surface-2);
+    border-color: var(--line-strong);
+}
+
+.locks-chip.active {
+    background: var(--brand-soft);
+    border-color: #c7d2fe;
+    color: var(--brand);
+    font-weight: 600;
+}
+
+.locks-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px 8px;
+    flex-shrink: 0;
+}
+
+.locks-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.locks-title {
+    flex: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.locks-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.locks-count {
+    flex: none;
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 表格容器：横条只可能落在表内，页面本身不出横向滚动 */
+.locks-scroll {
+    flex: 1;
+    min-height: 0;
+    margin: 0 16px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    overflow: auto;
+}
+
+.locks-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.locks-scroll .locks-table col.l-type {
+    width: 11%;
+}
+
+.locks-scroll .locks-table col.l-channel {
+    width: 15%;
+}
+
+.locks-scroll .locks-table col.l-subject {
+    width: 17%;
+}
+
+/* 原因列是主文本：给足宽度，剩余 / 解锁时刻两列只放时间，不必那么宽 */
+.locks-scroll .locks-table col.l-cause {
+    width: 27%;
+}
+
+.locks-scroll .locks-table col.l-remain {
+    width: 14%;
+}
+
+.locks-scroll .locks-table col.l-until {
+    width: 16%;
+}
+
+.locks-table th {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.locks-table td {
+    height: 40px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.locks-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.locks-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+/* 剩余 / 解锁时刻两列是数字读数，右对齐 */
+.locks-table th:nth-child(5),
+.locks-table td:nth-child(5),
+.locks-table th:nth-child(6),
+.locks-table td:nth-child(6) {
+    text-align: right;
+}
+
+/* 锁类型：细边框胶囊，颜色只表语义 */
+.locks-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.locks-badge.tone-danger {
+    background: var(--danger-soft);
+    border-color: #fecaca;
+    color: var(--danger);
+}
+
+.locks-badge.tone-warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.locks-badge.tone-info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.locks-badge.tone-muted {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+.locks-channel {
+    font-family: var(--font-ui);
+}
+
+.locks-channel-inner {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.locks-channel-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.locks-family {
+    margin-left: 5px;
+    padding: 0 5px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 9.5px;
+    line-height: 15px;
+    white-space: nowrap;
+}
+
+.locks-subject {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+}
+
+/* 原因列：长文本省略 + title，尾部小标（推断 / 429 计数）不参与截断 */
+.locks-cause {
+    color: var(--text-soft);
+}
+
+.locks-cause-inner {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.locks-cause-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.locks-inferred {
+    flex: none;
+    color: var(--faint);
+    font-size: 10.5px;
+}
+
+.locks-strikes {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid #fed7aa;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.locks-remain {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.locks-bar {
+    display: inline-block;
+    vertical-align: middle;
+    width: 40px;
+    height: 3px;
+    margin-right: 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    overflow: hidden;
+}
+
+.locks-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--brand);
+}
+
+.locks-countdown {
+    display: inline-block;
+    vertical-align: middle;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-soft);
+}
+
+.locks-until {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+}
+
+/* 空态 */
+.locks-empty-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 0;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.locks-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.locks-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.locks-empty-main p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+/* 首轮骨架 */
+.locks-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.locks-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: locks-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-type {
+    width: 72px;
+}
+
+.sk-channel {
+    width: 110px;
+}
+
+.sk-subject {
+    width: 150px;
+}
+
+.sk-cause {
+    flex: 1;
+}
+
+.sk-remain {
+    width: 90px;
+}
+
+@keyframes locks-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+/* 上锁规则弹窗：沿用页面同样的表头 / 行高语言 */
+.locks-rules-modal .btn.small {
+    height: 28px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+}
+
+.locks-rules-tabs {
+    margin: 12px 0 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.locks-rules-table th {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+}
+
+.locks-rules-table td {
+    font-size: 12px;
+    color: var(--text-soft);
+    line-height: 1.55;
+}
+
+/* ── 规则弹窗的接入分块标题行 ─────────────────────────── */
+.locks-rules-table tbody tr.locks-rule-group-row td {
+    height: 30px;
+    padding: 0 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+}
+
+.locks-rules-table tbody tr.locks-rule-group-row:hover td {
+    background: var(--surface-2);
+}
+
+.locks-rule-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* 通用块没有具体接入，用中性小胶囊占位 */
+.locks-rule-group-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.locks-rule-group-name {
+    flex: none;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.locks-rule-group-count {
+    flex: none;
+    color: var(--faint);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+</style>

@@ -21,11 +21,21 @@ const props = defineProps({
 const presets = presetMap();
 const failed = ref(false);
 
+/** 多接入后 provider 可能是 `接入id::渠道id`：图标与配色仍按接入内的渠道 id 查 */
+const baseProvider = computed(() => {
+    const text = String(props.provider ?? '');
+    const index = text.indexOf('::');
+    if (index <= 0) {
+        return text;
+    }
+    return text.slice(index + 2);
+});
+
 const source = computed(() => {
     if (failed.value) {
         return '';
     }
-    return logoSource(props.provider, presets.value[props.provider] || '');
+    return logoSource(baseProvider.value, presets.value[baseProvider.value] || '');
 });
 
 const initial = computed(() => (
@@ -36,7 +46,7 @@ const initial = computed(() => (
  * 首字母色块：复用渠道配色的色相，和同渠道卡片底色保持一致，同一家永远同色。
  */
 const letterStyle = computed(() => {
-    const hue = providerHue(props.provider);
+    const hue = providerHue(baseProvider.value);
     return {
         background: `hsl(${hue}, 62%, 92%)`,
         color: `hsl(${hue}, 48%, 34%)`

@@ -52,9 +52,116 @@ function go(id) {
                     <span class="sw-overview-title">{{ card.title }}</span>
                 </span>
                 <span class="sw-overview-sub">{{ card.sub }}</span>
-                <span class="sw-overview-exit">{{ card.exit }}</span>
+                <span class="sw-overview-exit">
+                    <span class="sw-overview-exit-label">出口</span>
+                    {{ card.exit }}
+                </span>
                 <span class="sw-overview-enter">进入 →</span>
             </button>
         </div>
     </SwitchShell>
 </template>
+
+<style scoped>
+/* ── 五环总览：说明条 + 阶段入口卡（白卡 / 细胶囊，只在本页生效）── */
+
+.plan-notice.info {
+    margin: 12px 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--brand);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+.plan-notice.info b {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.sw-overview-grid {
+    padding: 0 14px 14px;
+    gap: 12px;
+}
+
+.sw-overview-card {
+    gap: 7px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sw-overview-card:hover {
+    border-color: #c7d2fe;
+    box-shadow: var(--shadow-pop);
+}
+
+.sw-overview-head {
+    gap: 9px;
+}
+
+.sw-overview-no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.sw-overview-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.sw-overview-sub {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.sw-overview-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+    color: var(--text-soft);
+    font-size: 11.5px;
+}
+
+.sw-overview-exit-label {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.sw-overview-enter {
+    margin-top: auto;
+    padding-top: 6px;
+    color: var(--brand);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+</style>

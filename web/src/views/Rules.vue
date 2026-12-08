@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchConfig, fetchGroupPlan, forceRefresh } from '../api.js';
 import { fmtTokens, fmtClock } from '../format.js';
@@ -132,31 +133,66 @@ const modelRows = computed(() => {
 </script>
 
 <template>
-    <div class="account-page">
-        <section class="acct-panel">
-            <div class="acct-toolbar">
-                <div class="acct-field">
-                    <span class="acct-field-label">搜索</span>
+    <div class="account-page rules-page">
+        <section class="acct-panel rules-panel">
+            <header class="rules-head">
+                <div class="rules-head-main">
+                    <div class="rules-title-line">
+                        <span class="rules-title">路由规则</span>
+                        <span class="rules-count">{{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型</span>
+                    </div>
+                    <p class="rules-sub">一次请求按「先选渠道 → 再选账号 → 定规格 → 挑模型」走 · 只读说明页，工程细节在「通道核对」页</p>
+                </div>
+                <div class="rules-head-actions">
+                    <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" title="重读本后台的规则数据" @click="refreshLocal">刷新</button>
+                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池和模型评分" @click="syncNow">同步</button>
+                </div>
+            </header>
+
+            <div class="rules-toolbar">
+                <div class="rules-field">
+                    <span class="rules-field-label">搜索</span>
                     <n-input
                         v-model:value="keyword"
                         size="small"
                         clearable
                         placeholder="渠道 / 模型…"
-                        class="acct-search"
+                        class="rules-search"
                     />
                 </div>
-                <span class="muted-text acct-toolbar-note">
-                    尝试顺序 → 模型评分 → 实测健康分 → 官方来源 → 选号 → 定规格 · 共 {{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型
+                <span class="rules-toolbar-note">
+                    尝试顺序 → 模型评分 → 实测健康分 → 官方来源 → 选号 → 定规格
                 </span>
-                <div class="acct-toolbar-actions">
-                    <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
-                    <button class="btn small" :disabled="loading" title="重读本后台的规则数据" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="回 Agent2API 网关重拉模型池和模型评分" @click="syncNow">同步</button>
-                </div>
             </div>
 
-            <div class="plan-steps">
-                <div class="plan-step" title="选路排序从主到次：
+            <!-- 规则总览：规则名 → 判定条件 → 处置结果，条件 / 结果一律细胶囊 -->
+            <section class="rules-card">
+                <header class="rules-card-head">
+                    <div class="rules-card-ident">
+                        <span class="rules-badge">则</span>
+                        <div class="rules-card-text">
+                            <span class="rules-card-title">选路四步</span>
+                            <span class="rules-card-desc" title="按顺序执行：上一一步选出候选，交给下一步继续筛；悬停规则名看完整口径与去哪核对">规则名 → 判定条件 → 处置结果 · 悬停规则名看完整口径与去哪核对</span>
+                        </div>
+                    </div>
+                    <span class="rules-pill">4 步</span>
+                </header>
+                <table class="rules-table rules-rule-table">
+                    <colgroup>
+                        <col class="c-name" />
+                        <col class="c-cond" />
+                        <col class="c-result" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>规则名</th>
+                            <th>判定条件</th>
+                            <th>处置结果</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr :title="`选路排序从主到次：
 ① 尝试顺序（1 起）：看「调度排名」页「尝试顺序」列——按渠道内最小启用模型的上下文 / 输出规格档从小到大编号；小规格先试，大规格留兜底；同档并列；
 ② 模型评分：看「调度排名」页「模型评分」列（官转不扣，中转站按来源比例扣 5%–15%），高的优先；
 ③ 实测健康分：看「调度排名」页「实测健康分」列，近半衰期窗口的成功率与首字延迟，高的优先；样本不足按中性分；
@@ -164,78 +200,143 @@ const modelRows = computed(() => {
 ⑤ 换号档：看「调度排名」页「换号档」列（活跃号直连 0 > 首次激活 1 > 换号 2，组内平局防反复换号）；
 ⑥ 进行中平局：看「调度排名」页「进行中 / 最久没服务」列，再平按渠道名。
 口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（直接按模型评分高的先上）。
-先踢掉的：并发满（每渠道 {{ routing.maxInFlightPerChannel ?? '—' }} 个）、正在换号、失败冷却中的渠道。
-另有三道能力门槛：⑨ 视觉够（只挡带图请求，人工三态 > 目录声明，运行时失败优先）、⑩ 工具够（只挡带工具请求，人工三态 > 目录声明，运行时账号标记逐号跳过）、⑪ 上下文够（请求估算超过 min(目录声明, 人工上限, 自动上限) 就跳过）；人工值在「能力补录」页改。">
-                    <span class="plan-step-num">1</span>
-                    <div>
-                        <b>先选渠道</b>
-                        <span>按「尝试顺序 → 模型评分 → 实测健康分 → 官方来源」排 · 每个键去哪看，悬停有完整指向</span>
-                    </div>
-                </div>
-                <div class="plan-step" title="账号要过 8 项检查才算可用，一项不过就出局：
-① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 {{ routing.accountCooldownSec ?? 1800 }} 秒，上游时间更短不采信 / 401·未识别 403 长冷却 {{ routing.accountHardBlockSec ?? 3600 }} 秒 / 403 上游繁忙软冷却 {{ routing.accountCooldownSec ?? 1800 }} 秒 / 400 短冷却 60 秒 / 上游慢 {{ routing.slowAccountCooldownSec ?? 600 }} 秒）⑧ 没限流；
+先踢掉的：并发满（每渠道 ${routing.maxInFlightPerChannel ?? '—'} 个）、正在换号、失败冷却中的渠道。
+另有三道能力门槛：⑨ 视觉够（只挡带图请求，人工三态 > 目录声明，运行时失败优先）、⑩ 工具够（只挡带工具请求，人工三态 > 目录声明，运行时账号标记逐号跳过）、⑪ 上下文够（请求估算超过 min(目录声明, 人工上限, 自动上限) 就跳过）；人工值在「能力补录」页改。`">
+                            <td>
+                                <div class="rules-rule-name">
+                                    <span class="rules-step-no">1</span>
+                                    <div class="rules-rule-text">
+                                        <b>先选渠道</b>
+                                        <span>按「尝试顺序 → 模型评分 → 实测健康分 → 官方来源」排</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="rules-caps">
+                                    <span class="rules-cap">尝试顺序</span>
+                                    <span class="rules-cap">模型评分</span>
+                                    <span class="rules-cap">实测健康分</span>
+                                    <span class="rules-cap">官方来源</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="rules-cap result">取第一顺位渠道</span>
+                            </td>
+                        </tr>
+                        <tr :title="`账号要过 8 项检查才算可用，一项不过就出局：
+① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信 / 401·未识别 403 长冷却 ${routing.accountHardBlockSec ?? 3600} 秒 / 403 上游繁忙软冷却 ${routing.accountCooldownSec ?? 1800} 秒 / 400 短冷却 60 秒 / 上游慢 ${routing.slowAccountCooldownSec ?? 600} 秒）⑧ 没限流；
 再加第 9 项：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 10 分钟则放行）。
 选号：优先沿用当前活跃号（换号档 0，不换号），没有才从游标位置轮换挑下一个。
-换号两段式：拿锁 → 换 → 再锁 {{ routing.switchLockSec ?? 1800 }} 秒（同渠道两次换号至少隔这么久；首次激活同样上锁）；
-同渠道失败不换号，换渠道重试（任意失败 → 该渠道另加换号锁 {{ routing.callFailSwitchLockSec ?? 600 }} 秒，锁期内同渠道不换号；429 → 号冷却 {{ routing.accountCooldownSec ?? 1800 }} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 10 秒）。
-上游慢（超过 {{ routing.slowFirstByteSec ?? 60 }} 秒没首块 / 完整响应）→ 渠道退避 {{ routing.slowChannelBackoffSec ?? 120 }} 秒 + 号冷却 {{ routing.slowAccountCooldownSec ?? 600 }} 秒，换渠道重试；已开始输出的流不中断。
-每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。">
-                    <span class="plan-step-num">2</span>
-                    <div>
-                        <b>再选账号</b>
-                        <span>8 项检查全过才算可用（启用 / 凭证 / 没重登 / 没过期 / 双侧冷却 / 没限流）+ 单号组就绪 · 悬停看全部检查项与换号规矩</span>
-                    </div>
-                </div>
-                <div class="plan-step" title="档位只做硬门槛，不参与挑模型：
-请求越小越先用小规格；上下文超过 {{ fmtTokens(routing.tierUpgradeContext) }} 必须 ≥1M 档，输出超过最高档才兜底挑最大输出的模型。">
-                    <span class="plan-step-num">3</span>
-                    <div>
-                        <b>定规格</b>
-                        <span>请求越小越先用小规格 · 超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 才换更大的规格</span>
-                    </div>
-                </div>
-                <div class="plan-step" title="渠道内挑模型：
+换号两段式：拿锁 → 换 → 再锁 ${routing.switchLockSec ?? 1800} 秒（同渠道两次换号至少隔这么久；首次激活同样上锁）；
+同渠道失败不换号，换渠道重试（任意失败 → 该渠道另加换号锁 ${routing.callFailSwitchLockSec ?? 600} 秒，锁期内同渠道不换号；429 → 号冷却 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 10 秒）。
+上游慢（超过 ${routing.slowFirstByteSec ?? 60} 秒没首块 / 完整响应）→ 渠道退避 ${routing.slowChannelBackoffSec ?? 120} 秒 + 号冷却 ${routing.slowAccountCooldownSec ?? 600} 秒，换渠道重试；已开始输出的流不中断。
+每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。`">
+                            <td>
+                                <div class="rules-rule-name">
+                                    <span class="rules-step-no">2</span>
+                                    <div class="rules-rule-text">
+                                        <b>再选账号</b>
+                                        <span>8 项检查全过才算可用 + 单号组就绪</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="rules-caps">
+                                    <span class="rules-cap">账号存在</span>
+                                    <span class="rules-cap">启用</span>
+                                    <span class="rules-cap">有凭证</span>
+                                    <span class="rules-cap">没要重登</span>
+                                    <span class="rules-cap">没过期</span>
+                                    <span class="rules-cap">双侧没冷却</span>
+                                    <span class="rules-cap">没限流</span>
+                                    <span class="rules-cap">单号组就绪</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="rules-cap result">优先沿用活跃号</span>
+                            </td>
+                        </tr>
+                        <tr :title="`档位只做硬门槛，不参与挑模型：
+请求越小越先用小规格；上下文超过 ${fmtTokens(routing.tierUpgradeContext)} 必须 ≥1M 档，输出超过最高档才兜底挑最大输出的模型。`">
+                            <td>
+                                <div class="rules-rule-name">
+                                    <span class="rules-step-no">3</span>
+                                    <div class="rules-rule-text">
+                                        <b>定规格</b>
+                                        <span>请求越小越先用小规格</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="rules-caps">
+                                    <span class="rules-cap">上下文 ≤ {{ fmtTokens(routing.tierUpgradeContext) }} token</span>
+                                    <span class="rules-cap">输出在规格上限内</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="rules-cap result">超限才升大规格</span>
+                            </td>
+                        </tr>
+                        <tr :title="`渠道内挑模型：
 ① 模型评分：看「排行榜补录」页该列，高者优先；
 ② 官方来源：看「模型清单明细」页「精度判定」列，点名厂牌优先；
 ③ 同分挑规格最省的：看「能力档位」页「最高可服务规格（按能力）」，再比上下文、输出；
 ④ 全平按网关池表成员原序。
-没配模型评分的归「其他」组按最小够用兜底。-1017 结尾的和普通版是两个条目，各算各的。">
-                    <span class="plan-step-num">4</span>
-                    <div>
-                        <b>挑模型</b>
-                        <span>模型评分高的优先 · 同分挑规格最省的 · 没配分的归「其他」组 · 每个键去哪看，悬停有完整指向</span>
-                    </div>
-                </div>
-            </div>
+没配模型评分的归「其他」组按最小够用兜底。-1017 结尾的和普通版是两个条目，各算各的。`">
+                            <td>
+                                <div class="rules-rule-name">
+                                    <span class="rules-step-no">4</span>
+                                    <div class="rules-rule-text">
+                                        <b>挑模型</b>
+                                        <span>模型评分高的优先 · 同分挑规格最省的</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="rules-caps">
+                                    <span class="rules-cap">模型评分</span>
+                                    <span class="rules-cap">官方来源</span>
+                                    <span class="rules-cap">规格最省</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="rules-cap result">没配分归「其他」组</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </section>
 
-            <div class="plan-notice info">
+            <div class="rules-notice info">
                 两条硬规矩：请求超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 必须换更大的规格；
                 这个渠道没有能服务该规格的模型，就直接换渠道，不为规格硬换账号。
             </div>
 
-            <div class="plan-notice info">
+            <div class="rules-notice info">
                 另有三道能力门槛：带图请求看「视觉」，带工具的请求看「工具」（都是人工三态 &gt; 目录声明，运行时失败优先）；
                 所有请求看「上下文」（估算超过 min(目录声明, 人工上限, 自动上限) 就跳过该条目）。
                 人工值在「能力补录」页改，自动值由真实失败学习。
             </div>
 
-            <div v-if="plan.pools.length === 0 && !loading" class="empty acct-empty">还没有读到模型池，点右上角「同步」试试</div>
+            <div v-if="plan.pools.length === 0 && !loading" class="rules-empty">
+                <span class="rules-empty-icon"><Icon name="flow" /></span>
+                <p>还没有读到模型池</p>
+                <span>点右上角「同步」回网关拉一次模型池与规格档</span>
+            </div>
 
-            <div v-else class="acct-scroll">
-                <section class="channel-section">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">规</div>
-                            <div>
-                                <div class="channel-name">规格表：请求越小，越先用小规格</div>
-                                <div class="channel-id">token = 模型数文字的单位，20 万 token 约等于一本长篇小说</div>
+            <div v-else class="acct-scroll rules-scroll">
+                <section class="rules-card">
+                    <header class="rules-card-head">
+                        <div class="rules-card-ident">
+                            <span class="rules-badge">规</span>
+                            <div class="rules-card-text">
+                                <span class="rules-card-title">规格表</span>
+                                <span class="rules-card-desc" title="token = 模型数文字的单位，20 万 token 约等于一本长篇小说">请求越小，越先用小规格 · 20 万 token 约等于一本长篇小说</span>
                             </div>
                         </div>
-                        <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ plan.tiers.length }} 条规格</span>
-                        </div>
-                    </div>
-                    <table class="plan-table plan-tier-table">
+                        <span class="rules-pill">{{ plan.tiers.length }} 条规格</span>
+                    </header>
+                    <table class="rules-table">
                         <colgroup>
                             <col class="c-tier" />
                             <col class="c-ctx" />
@@ -245,36 +346,34 @@ const modelRows = computed(() => {
                         <thead>
                             <tr>
                                 <th>规格</th>
-                                <th>上下文窗口</th>
-                                <th>最大输出 Token</th>
+                                <th class="num">上下文窗口</th>
+                                <th class="num">最大输出 Token</th>
                                 <th>什么时候用这条规格</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="(tier, index) in plan.tiers" :key="tier.id">
-                                <td><span class="plan-tier" :class="tier.id">第{{ index + 1 }}条</span></td>
+                                <td><span class="rules-tier">{{ index + 1 }}</span></td>
                                 <td class="num" :title="String(tier.context)">{{ fmtTokens(tier.context) }}</td>
                                 <td class="num" :title="String(tier.output)">{{ fmtTokens(tier.output) }}</td>
-                                <td>{{ tier.enter || '—' }}</td>
+                                <td :title="tier.enter || '—'"><span class="rules-clip">{{ tier.enter || '—' }}</span></td>
                             </tr>
                         </tbody>
                     </table>
                 </section>
 
-                <section class="channel-section">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">模</div>
-                            <div>
-                                <div class="channel-name">每个渠道有哪些模型，最高能用哪条规格</div>
-                                <div class="channel-id">按渠道顺序排 · 「最高用哪条规格」= 这个模型最多能服务到哪一条</div>
+                <section class="rules-card">
+                    <header class="rules-card-head">
+                        <div class="rules-card-ident">
+                            <span class="rules-badge">模</span>
+                            <div class="rules-card-text">
+                                <span class="rules-card-title">每个渠道有哪些模型，最高能用哪条规格</span>
+                                <span class="rules-card-desc">按渠道顺序排 · 「最高用哪条规格」= 这个模型最多能服务到哪一条</span>
                             </div>
                         </div>
-                        <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ modelRows.length }} 个模型</span>
-                        </div>
-                    </div>
-                    <table class="plan-table plan-rule-table">
+                        <span class="rules-pill">{{ modelRows.length }} 个模型</span>
+                    </header>
+                    <table class="rules-table">
                         <colgroup>
                             <col class="c-provider" />
                             <col class="c-model" />
@@ -288,27 +387,27 @@ const modelRows = computed(() => {
                             <tr>
                                 <th>渠道</th>
                                 <th>模型</th>
-                                <th>上下文窗口</th>
-                                <th>最大输出 Token</th>
+                                <th class="num">上下文窗口</th>
+                                <th class="num">最大输出 Token</th>
                                 <th>会什么</th>
                                 <th>最高用哪条规格</th>
-                                <th>账号数</th>
+                                <th class="num">账号数</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="row in modelRows" :key="row.provider + '|' + row.model">
                                 <td>
-                                    <div class="plan-ch">
+                                    <div class="rules-ch" :title="providerLabel(row.provider)">
                                         <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider)" :size="20" :radius="5" />
-                                        <span class="account-name">{{ providerLabel(row.provider) }}</span>
+                                        <span class="rules-ch-name">{{ providerLabel(row.provider) }}</span>
                                     </div>
                                 </td>
                                 <td>
-                                    <div class="plan-model-line">
+                                    <div class="rules-model-line">
                                         <ModelName :provider="row.provider" :model="row.model" />
                                         <span
                                             v-if="row.catalogState !== 'ok'"
-                                            class="state-badge"
+                                            class="rules-state"
                                             :title="row.catalogState === 'disabled'
                                                 ? '这个模型在渠道上已停用，调度时会被跳过'
                                                 : '模型清单里没有这个 id，池里的成员名可能已经过期'"
@@ -322,16 +421,16 @@ const modelRows = computed(() => {
                                     {{ fmtTokens(row.capabilities?.maxOutputTokens) }}
                                 </td>
                                 <td>
-                                    <div class="cap-cell">
-                                        <span class="cap" :class="{ on: row.capabilities }">文本</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
+                                    <div class="rules-caps">
+                                        <span class="rules-cap" :class="{ on: row.capabilities }">文本</span>
+                                        <span class="rules-cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
+                                        <span class="rules-cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
+                                        <span class="rules-cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
                                     </div>
                                 </td>
                                 <td>
-                                    <span v-if="row.maxTier" class="plan-tier" :class="`t${row.maxTier}`">第{{ row.maxTier }}条</span>
-                                    <span v-else class="muted-text">—</span>
+                                    <span v-if="row.maxTier" class="rules-tier" :class="`t${row.maxTier}`">第{{ row.maxTier }}条</span>
+                                    <span v-else class="rules-muted">—</span>
                                 </td>
                                 <td class="num">{{ (plan.pools.reduce((sum, pool) => sum + (pool.members ?? []).filter(member => member.provider === row.provider && member.model === row.model).reduce((sum2, member) => sum2 + (member.accounts ?? []).length, 0), 0)) }}</td>
                             </tr>
@@ -340,10 +439,537 @@ const modelRows = computed(() => {
                 </section>
             </div>
 
-            <div class="acct-footer">
+            <div class="acct-footer rules-footer">
                 <span class="footer-note">跨渠道取用顺序：尝试顺序（小规格先试，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中平局 → 选账号</span>
                 <span class="footer-note">只读说明页 · 分数去「排行榜补录」页改，其他数字去「运行参数」页</span>
             </div>
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 路由规则页：白卡 + 规则行（规则名 → 判定条件 → 处置结果） ──────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改取数逻辑。 */
+
+.rules-panel {
+    min-width: 0;
+}
+
+/* 卡头：标题 13px/600 + 说明 12px，右侧刷新动作 */
+.rules-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.rules-head-main {
+    min-width: 0;
+}
+
+.rules-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.rules-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.rules-count {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rules-sub {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.rules-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    padding-top: 1px;
+}
+
+/* 筛选条 */
+.rules-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.rules-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.rules-field-label {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.rules-search {
+    width: 220px;
+}
+
+.rules-toolbar-note {
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 白卡：1px var(--line) + 10px 圆角，卡与卡之间 10px */
+.rules-card {
+    margin: 10px 16px 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.rules-card:last-child {
+    margin-bottom: 10px;
+}
+
+.rules-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.rules-card-ident {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
+
+.rules-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.rules-card-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.rules-card-title {
+    flex: none;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.rules-card-desc {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 细胶囊：条件 / 结果 / 能力位共用 */
+.rules-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.rules-cap {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.rules-cap.result {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+    color: var(--brand);
+}
+
+.rules-cap.on {
+    border-color: #bbf7d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+/* 表：表头 11.5/600 次要色，正文 12.5，行高 38–40，悬停 #FAFBFC */
+.rules-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+
+.rules-table th {
+    position: static;
+    height: 34px;
+    padding: 0 10px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.rules-table th.num {
+    text-align: right;
+}
+
+.rules-table td {
+    height: 38px;
+    padding: 4px 10px;
+    overflow: hidden;
+    border-bottom: 1px solid #f2f4f7;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    vertical-align: middle;
+}
+
+.rules-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.rules-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.rules-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 规则行：名字列带序号 + 一句摘要，条件 / 结果胶囊横排 */
+.rules-rule-table col.c-name {
+    width: 30%;
+}
+
+.rules-rule-table col.c-cond {
+    width: 52%;
+}
+
+.rules-rule-table col.c-result {
+    width: 18%;
+}
+
+.rules-rule-table td {
+    height: 44px;
+}
+
+.rules-rule-name {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+}
+
+.rules-step-no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.rules-rule-text {
+    min-width: 0;
+}
+
+.rules-rule-text b {
+    display: block;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.rules-rule-text span {
+    display: block;
+    overflow: hidden;
+    margin-top: 1px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rules-caps {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* 规格列 / 规格胶囊：列宽按百分比，两张表各自一套（档位表 / 渠道表） */
+.rules-table col.c-tier {
+    width: 16%;
+}
+
+.rules-table col.c-ctx {
+    width: 18%;
+}
+
+.rules-table col.c-out {
+    width: 20%;
+}
+
+.rules-table col.c-enter {
+    width: 46%;
+}
+
+.rules-table col.c-provider {
+    width: 26%;
+}
+
+.rules-table col.c-model {
+    width: 42%;
+}
+
+.rules-table col.c-caps {
+    width: 20%;
+}
+
+.rules-table col.c-accounts {
+    width: 12%;
+}
+
+.rules-tier {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    color: #475569;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rules-tier.t1 {
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+.rules-tier.t2 {
+    background: #fff7ed;
+    color: #b45309;
+}
+
+.rules-tier.t3 {
+    background: #fefce8;
+    color: #a16207;
+}
+
+.rules-tier.t4 {
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.rules-tier.t5 {
+    background: #ecfdf5;
+    color: #047857;
+}
+
+.rules-tier.t6 {
+    background: #f5f3ff;
+    color: #6d28d9;
+}
+
+.rules-clip {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rules-muted {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.rules-ch {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.rules-ch-name {
+    overflow: hidden;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.rules-model-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.rules-state {
+    flex: 0 0 auto;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid #fecaca;
+    border-radius: 99px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 9.5px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* 提示条：细框浅底，字号 12 */
+.rules-notice {
+    margin: 10px 16px 0;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.rules-notice.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #075985;
+}
+
+/* 空态：图标 + 说明 */
+.rules-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin: 10px 16px;
+    padding: 44px 16px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--panel);
+    text-align: center;
+}
+
+.rules-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.rules-empty-icon :deep(.nav-icon) {
+    width: 20px;
+    height: 20px;
+    opacity: 1;
+}
+
+.rules-empty p {
+    margin: 0;
+    color: var(--text-soft);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.rules-empty span {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.rules-scroll {
+    padding-bottom: 2px;
+}
+
+.rules-footer {
+    margin-top: 10px;
+    padding: 8px 16px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+}
+</style>

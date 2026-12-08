@@ -1,26 +1,38 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import SimplePager from '../components/SimplePager.vue';
+import AccessChip from '../components/AccessChip.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRequests } from '../api.js';
-import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact } from '../format.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact, accountShort } from '../format.js';
+import { maskAccount, maskAccountName } from '../mask.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
  * 请求流水页（大白话）：谁接的活 · 成没成功 · 首字多快 · 花了多少 token。
  * 5 秒自动刷新；只读，数据来自 router 内存环形流水。
  * 渠道显示名走共享缓存（useChannelMeta），进页刷一次即可。
  * 时间 / 耗时 / token 三类数字统一走 format.js：表格用紧凑写法，悬停给精确值。
+ *
+ * 版面：筛选条一行 → 读数条一行 → 表格（表头吸顶、表体卡片内滚动）→ 分页。
+ * 列宽按 1366 宽屏算过：首字并入耗时列、输入/输出并入 Token 列（悬停给拆分明细），
+ * 十列压成八列，窄屏不出横向滚动条，数据仍可查。
  */
 const REFRESH_MS = 5000;
 const PAGE_SIZE = 15;
 
+/** 输入框高度按设计令牌走 30px（naive small 默认 28px，只改本页这一处主题变量）。 */
+const searchTheme = { heightSmall: '30px' };
+
 const requests = ref([]);
 const keyword = ref('');
 const filter = ref('all');
+/** 接入筛选：'all' = 不筛；其余是接入 id（agent2api / zcode2api / 以后新加的） */
+const accessFilter = ref('all');
 const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
@@ -75,6 +87,44 @@ function outcomeClass(request) {
     return isSuccess(request) ? 'ok' : 'danger';
 }
 
+/**
+ * 账号列：流水里有账号名就显示名字（脱敏只遮手机号），比「前 2 位 + •••」的短号有信息量；
+ * 旧流水没有 accountName，退回 8 位短号。
+ */
+function accountText(request) {
+    if (!request?.account) {
+        return '—';
+    }
+    const name = request.accountName ?? '';
+    if (name) {
+        return maskAccountName(name);
+    }
+    return maskAccount(accountShort(request.account));
+}
+
+/**
+ * 接入筛选项：按全量流水数（不受结果 / 搜索筛选影响），Agent2API 排第一，其余按 id 排。
+ * 只有一家接入在跑时不显示这一栏 —— 满屏一个筛选项只是噪音。
+ */
+const accessOptions = computed(() => {
+    const counts = new Map();
+    for (const request of requests.value) {
+        const id = accessIdOfRow(request);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const rows = [...counts.entries()].map(([id, count]) => ({ id, label: accessLabelOf(id), count }));
+    rows.sort((left, right) => {
+        if (left.id === 'agent2api') {
+            return -1;
+        }
+        if (right.id === 'agent2api') {
+            return 1;
+        }
+        return left.id.localeCompare(right.id);
+    });
+    return rows;
+});
+
 const filteredRequests = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     return requests.value.filter(request => {
@@ -82,6 +132,9 @@ const filteredRequests = computed(() => {
             return false;
         }
         if (filter.value === 'fail' && isSuccess(request)) {
+            return false;
+        }
+        if (accessFilter.value !== 'all' && accessIdOfRow(request) !== accessFilter.value) {
             return false;
         }
         if (!kw) {
@@ -95,6 +148,22 @@ const filteredRequests = computed(() => {
 /** 当前页的请求行（统计仍按筛选后的全量算）。 */
 const pagedRequests = computed(() => filteredRequests.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 
+/** 时间列两行：日期小字 + 钟点，直接拆 fmtDateTime（空值统一给「—」）。 */
+function timeParts(ts) {
+    const text = fmtDateTime(ts);
+    const index = text.indexOf(' ');
+    if (index < 0) {
+        return { date: '', clock: text };
+    }
+    return { date: text.slice(0, index), clock: text.slice(index + 1) };
+}
+
+/** 渲染行：时间拆两段只算一次，模板里不重复跑字符串处理。 */
+const pagedRows = computed(() => pagedRequests.value.map(request => ({
+    request,
+    time: timeParts(request.ts)
+})));
+
 /** 页码夹回有效范围：新请求进来/筛选变化时不会停在空页。 */
 function clampPage() {
     const maxPage = Math.max(1, Math.ceil(filteredRequests.value.length / PAGE_SIZE));
@@ -104,7 +173,7 @@ function clampPage() {
 }
 
 // 搜索或结果筛选一变，回到第一页
-watch([keyword, filter], () => {
+watch([keyword, filter, accessFilter], () => {
     page.value = 1;
 });
 
@@ -126,6 +195,25 @@ const stats = computed(() => {
     return { total: list.length, success, rate, avgDuration, tokens };
 });
 
+/** 首字 / 耗时合并列的悬停提示：两段原始毫秒都带上，不丢读数。 */
+function costTitle(request) {
+    const parts = [];
+    const first = fmtDurationTitle(request.firstResponseMs);
+    const total = fmtDurationTitle(request.durationMs);
+    if (first) {
+        parts.push(`首字 ${first}`);
+    }
+    if (total) {
+        parts.push(`总耗时 ${total}`);
+    }
+    return parts.join(' · ');
+}
+
+/** Token 合并列的悬停提示：输入 / 输出 / 合计三项精确值。 */
+function tokenTitle(request) {
+    return `输入 ${fmtTokenExact(request.promptTokens)} · 输出 ${fmtTokenExact(request.completionTokens)} · 合计 ${fmtTokenExact(request.totalTokens)}`;
+}
+
 onMounted(() => {
     pull();
     ensureChannelMeta().catch(() => {
@@ -143,9 +231,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page req-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <!-- 筛选条：搜索 + 结果分段 + 说明 + 刷新，一行排开 -->
+            <div class="acct-toolbar req-toolbar">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -154,6 +243,7 @@ onBeforeUnmount(() => {
                         clearable
                         placeholder="渠道 / 模型 / 错误…"
                         class="acct-search"
+                        :theme-overrides="searchTheme"
                     />
                 </div>
                 <div class="acct-field">
@@ -164,53 +254,85 @@ onBeforeUnmount(() => {
                         <button class="seg-btn" :class="{ active: filter === 'fail' }" @click="filter = 'fail'">失败</button>
                     </div>
                 </div>
-                <span class="muted-text acct-toolbar-note">只显示最近 200 条，完整记录保留 7 天</span>
+                <!-- 接入筛选：两家以上接入都在跑时才出现（单接入时这一栏只是噪音） -->
+                <div v-if="accessOptions.length > 1" class="acct-field">
+                    <span class="acct-field-label">接入</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: accessFilter === 'all' }" @click="accessFilter = 'all'">
+                            全部 <span class="seg-count">{{ requests.length }}</span>
+                        </button>
+                        <button
+                            v-for="option in accessOptions"
+                            :key="option.id"
+                            class="seg-btn"
+                            :class="{ active: accessFilter === option.id }"
+                            @click="accessFilter = option.id"
+                        >
+                            {{ option.label }} <span class="seg-count">{{ option.count }}</span>
+                        </button>
+                    </div>
+                </div>
+                <span class="req-toolbar-note">只显示最近 200 条，完整记录保留 7 天</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
-            <div class="stat-grid stat-grid-4">
-                <div class="stat-card">
-                    <div class="stat-label">本次显示</div>
-                    <div class="stat-value">{{ stats.total }}</div>
-                    <div class="stat-hint">共 {{ requests.length }} 条</div>
+            <!-- 读数条：四个数一行，用竖线分隔，不再各占一张卡 -->
+            <div class="req-metrics">
+                <div class="req-metric">
+                    <span class="req-metric-label">本次显示</span>
+                    <span class="req-metric-value">{{ stats.total }}</span>
+                    <span class="req-metric-hint">共 {{ requests.length }} 条</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">成功率</div>
-                    <div class="stat-value">{{ stats.rate === null ? '—' : `${stats.rate}%` }}</div>
-                    <div class="stat-hint">成功 {{ stats.success }} 条</div>
+                <div class="req-metric">
+                    <span class="req-metric-label">成功率</span>
+                    <span class="req-metric-value">{{ stats.rate === null ? '—' : `${stats.rate}%` }}</span>
+                    <span class="req-metric-hint">成功 {{ stats.success }} 条</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">平均耗时</div>
-                    <div class="stat-value" :title="fmtDurationTitle(stats.avgDuration)">{{ fmtDuration(stats.avgDuration) }}</div>
-                    <div class="stat-hint">不含失败请求</div>
+                <div class="req-metric">
+                    <span class="req-metric-label">平均耗时</span>
+                    <span class="req-metric-value" :title="fmtDurationTitle(stats.avgDuration)">{{ fmtDuration(stats.avgDuration) }}</span>
+                    <span class="req-metric-hint">不含失败请求</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">Token 合计</div>
-                    <div class="stat-value" :title="fmtTokenExact(stats.tokens)">{{ fmtTokenUsage(stats.tokens) }}</div>
-                    <div class="stat-hint">输入 + 输出</div>
+                <div class="req-metric">
+                    <span class="req-metric-label">Token 合计</span>
+                    <span class="req-metric-value" :title="fmtTokenExact(stats.tokens)">{{ fmtTokenUsage(stats.tokens) }}</span>
+                    <span class="req-metric-hint">输入 + 输出</span>
                 </div>
             </div>
 
-            <div v-if="filteredRequests.length === 0" class="empty acct-empty fit-empty">
-                没有匹配的请求。等 DSH / ZCode 开始用这个入口，这里就会有记录。
+            <!-- 首轮加载：骨架行，不铺满屏 spinner -->
+            <div v-if="!updatedAt && loading" class="req-skeleton" aria-hidden="true">
+                <div v-for="row in 6" :key="row" class="req-skeleton-row">
+                    <span class="sk sk-time"></span>
+                    <span class="sk sk-icon"></span>
+                    <span class="sk sk-name"></span>
+                    <span class="sk sk-model"></span>
+                    <span class="sk sk-num"></span>
+                    <span class="sk sk-num"></span>
+                </div>
+            </div>
+
+            <!-- 空态：图标 + 说明 -->
+            <div v-else-if="filteredRequests.length === 0" class="req-empty fit-empty">
+                <span class="req-empty-icon"><Icon name="flow" /></span>
+                <p>没有匹配的请求</p>
+                <span>等 DSH / ZCode 开始用这个入口，这里就会有记录。</span>
             </div>
 
             <div v-else class="acct-scroll">
                 <section class="channel-section">
                     <div class="fit-scroll">
-                        <table class="plan-table plan-live-table">
+                        <table class="req-table">
                             <colgroup>
                                 <col class="c-time" />
                                 <col class="c-provider" />
                                 <col class="c-model" />
+                                <col class="c-account" />
                                 <col class="c-result" />
-                                <col class="c-ttft" />
                                 <col class="c-cost" />
-                                <col class="c-in" />
-                                <col class="c-out" />
                                 <col class="c-tokens" />
                                 <col class="c-memo" />
                             </colgroup>
@@ -219,40 +341,60 @@ onBeforeUnmount(() => {
                                     <th>时间</th>
                                     <th>渠道</th>
                                     <th>模型</th>
-                                    <th>结果</th>
-                                    <th title="上游吐出第一个字之前等了多久（首字延迟）">首字</th>
-                                    <th title="整次请求从头到尾花了多久">耗时</th>
-                                    <th title="这次请求送进去的 token（提示词）">输入</th>
-                                    <th title="模型回复的 token">输出</th>
-                                    <th title="输入 + 输出">Token</th>
+                                    <th>账号</th>
+                                    <th>状态</th>
+                                    <th class="ta-right">耗时</th>
+                                    <th class="ta-right">Token</th>
                                     <th>备注</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="(request, index) in pagedRequests" :key="request.ts + '-' + index">
-                                    <td class="num" :title="fmtFullTime(request.ts)">{{ fmtDateTime(request.ts) }}</td>
+                                <tr v-for="(row, index) in pagedRows" :key="row.request.ts + '-' + index">
+                                    <td class="num req-time" :title="fmtFullTime(row.request.ts)">
+                                        <span class="req-time-wrap">
+                                            <span class="req-time-date">{{ row.time.date }}</span>
+                                            <span class="req-time-clock">{{ row.time.clock }}</span>
+                                        </span>
+                                    </td>
                                     <td>
-                                        <div class="plan-ch">
-                                            <ProviderLogo :provider="request.provider" :label="providerLabel(request.provider)" :size="18" :radius="5" />
-                                            <div :title="providerLabel(request.provider) + ' ' + request.upstreamModel">
-                                                <span class="account-name">{{ providerLabel(request.provider) }}</span>
-                                                <span class="account-sub">{{ request.upstreamModel }}</span>
+                                        <div class="req-ch">
+                                            <ProviderLogo :provider="row.request.provider" :label="providerLabel(row.request.provider)" :size="18" :radius="5" />
+                                            <div class="req-ch-text">
+                                                <span class="req-ch-name" :title="providerLabel(row.request.provider)">{{ providerLabel(row.request.provider, { withAccess: false }) }}</span>
+                                                <span class="req-ch-sub" :title="row.request.upstreamModel">
+                                                    <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
+                                                    <AccessChip :access-id="accessIdOfRow(row.request)" />
+                                                    <span class="req-ch-sub-text">{{ row.request.upstreamModel }}</span>
+                                                </span>
                                             </div>
                                         </div>
                                     </td>
-                                    <td><ModelName :provider="request.provider" :model="request.poolModel" /></td>
-                                    <td>
-                                        <span class="chip status" :class="outcomeClass(request)">
-                                            <i class="chip-dot"></i>{{ outcome(request) }}
+                                    <td class="req-model">
+                                        <ModelName :provider="row.request.provider" :model="row.request.poolModel" />
+                                    </td>
+                                    <td class="req-account">
+                                        <span class="req-account-text" :title="maskAccount(row.request.account)">
+                                            {{ accountText(row.request) }}
                                         </span>
                                     </td>
-                                    <td class="num" :title="fmtDurationTitle(request.firstResponseMs)">{{ fmtDuration(request.firstResponseMs) }}</td>
-                                    <td class="num" :title="fmtDurationTitle(request.durationMs)">{{ fmtDuration(request.durationMs) }}</td>
-                                    <td class="num" :title="fmtTokenExact(request.promptTokens)">{{ fmtTokenUsage(request.promptTokens) }}</td>
-                                    <td class="num" :title="fmtTokenExact(request.completionTokens)">{{ fmtTokenUsage(request.completionTokens) }}</td>
-                                    <td class="num" :title="fmtTokenExact(request.totalTokens)">{{ fmtTokenUsage(request.totalTokens) }}</td>
-                                    <td :title="request.error || ''">
-                                        <span class="plan-clip">{{ request.error || '—' }}</span>
+                                    <td>
+                                        <span class="req-state" :class="outcomeClass(row.request)">
+                                            <i class="req-dot"></i>{{ outcome(row.request) }}
+                                        </span>
+                                    </td>
+                                    <td class="num req-cost" :title="costTitle(row.request)">
+                                        <span class="req-cost-main">{{ fmtDuration(row.request.durationMs) }}</span>
+                                        <span class="req-cost-sub">首字 {{ fmtDuration(row.request.firstResponseMs) }}</span>
+                                    </td>
+                                    <td class="num req-tokens" :title="tokenTitle(row.request)">
+                                        <span class="req-tokens-main">{{ fmtTokenUsage(row.request.totalTokens) }}</span>
+                                        <span class="req-tokens-sub">
+                                            入 {{ fmtTokenUsage(row.request.promptTokens) }} · 出 {{ fmtTokenUsage(row.request.completionTokens) }}
+                                        </span>
+                                    </td>
+                                    <td class="req-memo" :title="row.request.error || ''">
+                                        <span v-if="row.request.error" class="req-memo-text req-memo-error">{{ row.request.error }}</span>
+                                        <span v-else class="req-memo-text req-memo-none">—</span>
                                     </td>
                                 </tr>
                             </tbody>
@@ -271,3 +413,433 @@ onBeforeUnmount(() => {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 筛选条：输入框 30px、间距收紧 ─────────────────────── */
+.req-toolbar {
+    gap: 12px;
+    padding: 8px 14px;
+    background: var(--panel);
+}
+
+.req-toolbar-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* naive 输入框默认 28px（small）：通过组件主题变量拉到 30px */
+.req-toolbar :deep(.acct-search) {
+    width: 210px;
+}
+
+/* ── 读数条：四个读数一行，竖线分隔 ───────────────────── */
+.req-metrics {
+    display: flex;
+    align-items: stretch;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 4px 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.req-metric {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    padding: 0 16px;
+    border-left: 1px solid var(--line);
+}
+
+.req-metric:first-child {
+    padding-left: 0;
+    border-left: 0;
+}
+
+.req-metric-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.req-metric-value {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.req-metric-hint {
+    font-size: 10.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ── 表格：11.5 表头 / 12.5 正文 / 40 行高 / hover #FAFBFC ── */
+/* 表格直接铺在页面卡片里：内层分区不再套第二层卡（边框 / 阴影 / 外边距全部去掉） */
+.req-page .acct-scroll .channel-section {
+    margin: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+}
+
+.req-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.req-table col.c-time {
+    width: 6%;
+}
+
+.req-table col.c-provider {
+    width: 15%;
+}
+
+.req-table col.c-model {
+    width: 16%;
+}
+
+.req-table col.c-account {
+    width: 13%;
+}
+
+.req-table col.c-result {
+    width: 7%;
+}
+
+.req-table col.c-cost {
+    width: 8%;
+}
+
+.req-table col.c-tokens {
+    width: 9%;
+}
+
+.req-table col.c-memo {
+    width: 26%;
+}
+
+.req-table th {
+    height: 34px;
+    padding: 0 10px;
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+}
+
+.req-table th.ta-right {
+    text-align: right;
+}
+
+.req-table td {
+    height: 40px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    color: var(--text-soft);
+    vertical-align: middle;
+    white-space: nowrap;
+}
+
+.req-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.req-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+/* 时间列：日期小字 + 钟点等宽，窄列也读得出是哪天。
+   两行用内层 span 做 flex —— 直接给 td 设 display:flex 会让它不再是表格单元格 */
+.req-time {
+    font-variant-numeric: tabular-nums;
+}
+
+.req-time-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.req-time-date {
+    font-size: 10.5px;
+    color: var(--faint);
+    line-height: 1.2;
+}
+
+.req-time-clock {
+    font-size: 12.5px;
+    color: var(--text-soft);
+    line-height: 1.2;
+}
+
+/* 渠道列：图标 + 名称/上游模型两行，超宽省略 */
+.req-ch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.req-ch-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.req-ch-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.req-ch-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--faint);
+}
+
+.req-ch-sub-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.req-model {
+    min-width: 0;
+}
+
+/* 账号列：短号 + 按全局口径脱敏，悬停看脱敏后的完整 id */
+.req-account {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.req-account-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 状态：小圆点 + 文字，不上底色 */
+.req-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.req-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+}
+
+.req-state.ok {
+    color: var(--ok);
+}
+
+.req-state.danger {
+    color: var(--danger);
+}
+
+/* 耗时列：总耗时在上、首字在下，右对齐 */
+.req-cost {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.req-cost-main {
+    display: block;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    line-height: 1.3;
+}
+
+.req-cost-sub {
+    display: block;
+    font-size: 10px;
+    color: var(--faint);
+    line-height: 1.3;
+}
+
+/* Token 列：合计在上、输入/输出在下，右对齐 */
+.req-tokens {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.req-tokens-main {
+    display: block;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    line-height: 1.3;
+}
+
+.req-tokens-sub {
+    display: block;
+    font-size: 10px;
+    color: var(--faint);
+    line-height: 1.3;
+}
+
+/* 备注列：长错误省略，悬停看全文；只有错误文字上红，不给整行红底 */
+.req-memo {
+    font-size: 12px;
+}
+
+.req-memo-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.req-memo-error {
+    color: var(--danger);
+}
+
+.req-memo-none {
+    color: var(--faint);
+}
+
+/* ── 空态 / 骨架 ─────────────────────────────────────── */
+/* 三级选择器压过全局 .fit-page .fit-empty（同为两级的规则谁后加载不确定，这里直接加一级） */
+.req-page .acct-panel .req-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+    margin: 0;
+    border: none;
+    background: transparent;
+}
+
+.req-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.req-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.req-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.req-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.req-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.req-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: req-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-time {
+    width: 56px;
+}
+
+.sk-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+}
+
+.sk-name {
+    width: 96px;
+}
+
+.sk-model {
+    width: 120px;
+}
+
+.sk-num {
+    width: 60px;
+    margin-left: auto;
+}
+
+@keyframes req-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+</style>

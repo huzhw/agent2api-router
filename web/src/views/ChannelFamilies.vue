@@ -4,6 +4,7 @@ import { NInput } from 'naive-ui';
 import { fetchFamilies } from '../api.js';
 import { fmtClock } from '../format.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import Icon from '../components/Icon.vue';
 
 /**
  * 渠道族页（只读）：同一家上游被网关拆成的多个 provider 条目归一族共享调度状态。
@@ -119,16 +120,24 @@ function isPrimary(item, id) {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page fam-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
-                <div class="acct-toolbar-actions">
+            <!-- 卡片头：标题 + 刷新 -->
+            <header class="fam-head">
+                <div class="fam-head-main">
+                    <div class="fam-title-line">
+                        <span class="fam-title">渠道族</span>
+                        <span class="fam-total">共 {{ families.length }} 族</span>
+                    </div>
+                    <p class="fam-sub">同一家上游的多个 provider 条目归一族共享调度状态 · 只读页，不做任何写入</p>
+                </div>
+                <div class="fam-head-actions">
                     <span class="refresh-note">族表随账号同步自动重算 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读族表（只读，不写任何配置）" @click="load">刷新</button>
                 </div>
-            </div>
+            </header>
 
-            <!-- 统计小卡：一屏看清族表规模 -->
+            <!-- 统计条：一屏看清族表规模 -->
             <div class="fam-stats">
                 <div class="fam-stat">
                     <b>{{ families.length }}</b>
@@ -166,6 +175,7 @@ function isPrimary(item, id) {
                 </div>
             </div>
 
+            <!-- 筛选条：范围分段 + 搜索 + 右侧行数 -->
             <div class="fam-filters">
                 <div class="seg">
                     <button class="seg-btn" :class="{ active: scope === 'merged' }" @click="scope = 'merged'">
@@ -177,15 +187,31 @@ function isPrimary(item, id) {
                 </div>
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
-                    <NInput v-model:value="keyword" size="small" clearable placeholder="渠道 id / 显示名…" class="acct-search" />
+                    <NInput v-model:value="keyword" size="small" clearable placeholder="渠道 id / 显示名…" class="fam-search" />
                 </div>
-                <span class="muted-text fam-filter-note">显示 {{ shown.length }} / {{ scopeCount }} 族</span>
+                <span class="fam-filter-note">显示 {{ shown.length }} / {{ scopeCount }} 族</span>
             </div>
 
-            <div v-if="error" class="plan-notice danger">族表读取失败：{{ error }}</div>
+            <div v-if="error" class="fam-error">族表读取失败：{{ error }}</div>
+
+            <!-- 首轮加载：骨架卡 -->
+            <div v-if="!updatedAt && loading" class="fam-grid" aria-hidden="true">
+                <div v-for="row in 4" :key="row" class="fam-skeleton-card">
+                    <span class="sk sk-title"></span>
+                    <span class="sk sk-line"></span>
+                    <span class="sk sk-line short"></span>
+                </div>
+            </div>
+
+            <!-- 空态：图标 + 说明 -->
+            <div v-else-if="shown.length === 0" class="fam-empty">
+                <span class="fam-empty-icon"><Icon name="groups" /></span>
+                <p>没有符合条件的族</p>
+                <span>切到「全部」看所有独立渠道，或换个关键词</span>
+            </div>
 
             <!-- 族卡片网格：卡头（族名 + 依据 + 账号数）/ 成员逐行 / 历史成员虚线隔离 -->
-            <div class="fam-grid">
+            <div v-else class="fam-grid">
                 <article
                     v-for="item in shown"
                     :key="item.key"
@@ -195,10 +221,10 @@ function isPrimary(item, id) {
                     <header class="fam-card-head">
                         <div class="fam-card-title">
                             <span class="fam-name" :title="memberLabel(item.key)">{{ memberLabel(item.key) }}</span>
-                            <span class="fam-key">{{ item.key }}</span>
+                            <code class="fam-key" :title="item.key">{{ item.key }}</code>
                         </div>
                         <div class="fam-badges">
-                            <span class="fam-basis" :class="{ merged: item.members.length > 1 }">{{ item.basis }}</span>
+                            <span class="fam-basis" :class="{ merged: item.members.length > 1 }" :title="item.basis">{{ item.basis }}</span>
                             <span class="fam-accounts" title="族内全部成员渠道的账号数合计">{{ item.accounts }} 号</span>
                         </div>
                     </header>
@@ -214,21 +240,17 @@ function isPrimary(item, id) {
                                 {{ isPrimary(item, id) ? '主' : '成员' }}
                             </span>
                             <span class="fam-member-name" :title="memberLabel(id)">{{ memberLabel(id) }}</span>
-                            <code class="fam-member-id">{{ id }}</code>
+                            <code class="fam-member-id" :title="id">{{ id }}</code>
                         </li>
                     </ul>
 
                     <div v-if="item.historyMembers.length" class="fam-history">
                         <div class="fam-history-title">历史成员 · 已删除，不参与判族与调度</div>
                         <div class="fam-history-list">
-                            <code v-for="id in item.historyMembers" :key="id" class="fam-history-id">{{ id }}</code>
+                            <code v-for="id in item.historyMembers" :key="id" class="fam-history-id" :title="id">{{ id }}</code>
                         </div>
                     </div>
                 </article>
-
-                <div v-if="shown.length === 0" class="empty fam-empty">
-                    没有符合条件的族（切到「全部」看所有独立渠道）
-                </div>
             </div>
 
             <div class="acct-footer">
@@ -241,26 +263,81 @@ function isPrimary(item, id) {
 </template>
 
 <style scoped>
-/* 统计小卡：数字大、标签小，四张等宽 */
+/* ── 渠道族页：白卡 + 统计条 + 族卡片网格（只在本页生效） ───────── */
+
+.fam-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 13px 16px 11px;
+    border-bottom: 1px solid var(--line);
+}
+
+.fam-head-main {
+    min-width: 0;
+}
+
+.fam-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.fam-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.fam-total {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.fam-sub {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+}
+
+.fam-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    padding-top: 1px;
+}
+
+/* 统计条：四格等宽，细分隔线，数字大标签小 */
 .fam-stats {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-    padding: 12px 12px 0;
+    margin: 12px 16px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-2);
+    overflow: hidden;
 }
 
 .fam-stat {
     display: flex;
     align-items: baseline;
     gap: 8px;
-    padding: 9px 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: #fbfcff;
+    padding: 10px 14px;
+}
+
+.fam-stat + .fam-stat {
+    border-left: 1px solid var(--line);
 }
 
 .fam-stat b {
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 700;
     line-height: 1;
     color: var(--text);
@@ -270,6 +347,7 @@ function isPrimary(item, id) {
 .fam-stat span {
     font-size: 11.5px;
     color: var(--muted);
+    white-space: nowrap;
 }
 
 .fam-stat.merged b {
@@ -280,16 +358,16 @@ function isPrimary(item, id) {
     color: var(--warn);
 }
 
-/* 判定规则条：一行摘要 + 展开按钮，详情用虚线分隔 */
+/* 判定规则条：摘要一行 + 展开按钮，详情虚线分隔 */
 .fam-rule {
-    margin: 10px 12px 0;
+    margin: 10px 16px 0;
     padding: 8px 12px;
-    border: 1px solid #dbe6ff;
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--info-soft);
-    color: #1e40af;
+    background: var(--surface-2);
+    color: var(--text-soft);
     font-size: 11.5px;
-    line-height: 1.6;
+    line-height: 1.65;
 }
 
 .fam-rule-head {
@@ -308,8 +386,10 @@ function isPrimary(item, id) {
     border: none;
     background: transparent;
     padding: 0;
+    font-family: inherit;
     font-size: 11.5px;
-    color: var(--info);
+    font-weight: 600;
+    color: var(--brand);
     cursor: pointer;
     white-space: nowrap;
 }
@@ -321,38 +401,58 @@ function isPrimary(item, id) {
 .fam-rule-detail {
     margin-top: 6px;
     padding-top: 6px;
-    border-top: 1px dashed #c7d7fe;
-    color: #475569;
+    border-top: 1px dashed var(--line-strong);
+    color: var(--muted);
 }
 
 .fam-rule code {
     padding: 0 4px;
+    border: 1px solid #e0e7ff;
     border-radius: 4px;
-    background: rgba(37, 99, 235, 0.1);
-    font-family: ui-monospace, Consolas, monospace;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-family: var(--font-mono);
     font-size: 10.5px;
 }
 
-/* 筛选条：分段按钮 + 搜索 + 右侧行数 */
+/* 筛选条 */
 .fam-filters {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 12px;
-    padding: 12px 12px 0;
+    padding: 10px 16px;
+    margin-top: 2px;
+    border-bottom: 1px solid var(--line);
+}
+
+.fam-search {
+    width: 220px;
 }
 
 .fam-filter-note {
     margin-left: auto;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
-/* 族卡片网格：窄屏自动降成单列；卡片按内容高，不强行拉齐留白 */
+.fam-error {
+    margin: 8px 16px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--danger);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 族卡片网格：按内容高，不强行拉齐留白 */
 .fam-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
     align-items: start;
     gap: 12px;
-    padding: 12px;
+    padding: 12px 16px;
 }
 
 .fam-card {
@@ -360,23 +460,23 @@ function isPrimary(item, id) {
     flex-direction: column;
     border: 1px solid var(--line);
     border-radius: 10px;
-    background: #fff;
+    background: var(--panel);
     overflow: hidden;
-    transition: border-color 0.15s, box-shadow 0.15s;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .fam-card:hover {
-    border-color: #c7d2fe;
-    box-shadow: 0 6px 18px -12px rgba(79, 70, 229, 0.4);
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow-pop);
 }
 
 .fam-card-head {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 10px 12px;
+    padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: #fbfcff;
+    background: var(--surface-2);
 }
 
 .fam-card-title {
@@ -386,18 +486,21 @@ function isPrimary(item, id) {
 
 .fam-name {
     display: block;
-    font-size: 13.5px;
-    font-weight: 600;
-    color: var(--text);
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
 }
 
 .fam-key {
     display: block;
     margin-top: 2px;
-    font-family: ui-monospace, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--muted);
 }
@@ -409,33 +512,42 @@ function isPrimary(item, id) {
     gap: 6px;
 }
 
+/* 依据 / 账号数：细边框胶囊 10.5px/600 */
 .fam-basis {
-    padding: 1px 8px;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 7px;
     border: 1px solid var(--line);
-    border-radius: 99px;
-    background: #f1f3f8;
-    color: #64748b;
-    font-size: 11px;
+    border-radius: 999px;
+    background: #fff;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
     white-space: nowrap;
 }
 
 .fam-basis.merged {
-    border-color: #bbf7d0;
+    border-color: #a7f3d0;
     background: var(--ok-soft);
     color: var(--ok);
 }
 
 .fam-accounts {
-    padding: 1px 8px;
-    border-radius: 99px;
+    padding: 0 7px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
     background: var(--brand-soft);
     color: var(--brand);
-    font-size: 11px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
-/* 成员逐行：主渠道行浅底 + 实心「主」标，其余「成员」灰标 */
+/* 成员列表：紧凑逐行，主渠道浅底 */
 .fam-members {
     list-style: none;
     margin: 0;
@@ -446,49 +558,58 @@ function isPrimary(item, id) {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 12px;
+    min-height: 32px;
+    padding: 0 12px;
     font-size: 12.5px;
 }
 
 .fam-member + .fam-member {
-    border-top: 1px dashed #eef0f6;
+    border-top: 1px dashed #f1f3f7;
 }
 
-/* 没有历史成员区时，成员列表直接收尾：补一点底部留白，不贴卡片边 */
+.fam-member.primary {
+    background: var(--surface-2);
+}
+
 .fam-members:last-child {
     padding-bottom: 8px;
 }
 
-.fam-member.primary {
-    background: #fafbff;
-}
-
 .fam-tag {
-    flex: 0 0 34px;
-    border-radius: 4px;
-    background: #f1f3f8;
-    color: #64748b;
-    font-size: 10px;
+    flex: 0 0 auto;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
     line-height: 16px;
-    text-align: center;
+    white-space: nowrap;
 }
 
 .fam-tag.primary {
-    background: var(--brand);
-    color: #fff;
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+    color: var(--brand);
 }
 
 .fam-member-name {
     flex: 1;
     min-width: 0;
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-soft);
 }
 
 .fam-member-id {
     flex: 0 0 auto;
-    font-family: ui-monospace, Consolas, monospace;
+    max-width: 42%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--muted);
 }
@@ -515,22 +636,104 @@ function isPrimary(item, id) {
 }
 
 .fam-history-id {
-    padding: 1px 7px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 7px;
     border: 1px solid var(--line);
     border-radius: 4px;
     background: #fff;
-    font-family: ui-monospace, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 10.5px;
-    color: #64748b;
+    line-height: 18px;
+    color: var(--muted);
+    white-space: nowrap;
 }
 
+/* 骨架卡 */
+.fam-skeleton-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 4px;
+    background: #eef0f4;
+}
+
+.sk-title { width: 38%; height: 12px; }
+.sk-line { width: 100%; }
+.sk-line.short { width: 58%; }
+
+/* 空态 */
 .fam-empty {
-    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 52px 16px;
+    text-align: center;
+}
+
+.fam-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    color: var(--faint);
+}
+
+.fam-empty-icon :deep(svg) {
+    width: 20px;
+    height: 20px;
+}
+
+.fam-empty p {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.fam-empty span {
+    font-size: 12px;
+    color: var(--muted);
 }
 
 @media (max-width: 900px) {
     .fam-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .fam-stat:nth-child(3) {
+        border-left: 0;
+        border-top: 1px solid var(--line);
+    }
+
+    .fam-stat:nth-child(4) {
+        border-top: 1px solid var(--line);
+    }
+}
+
+@media (max-width: 760px) {
+    .fam-search {
+        width: 180px;
+    }
+
+    .fam-filter-note {
+        margin-left: 0;
     }
 }
 </style>

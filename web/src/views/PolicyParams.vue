@@ -139,7 +139,10 @@ const config = useRoutingConfig({
     }
 });
 
-const { routing, loading, saving, error, savedAt, dirtyCount, source, db, refresh, reset, save } = config;
+const { routing, loading, saving, error, savedAt, dirtyCount, source, db, loaded, refresh, reset, save } = config;
+
+/** 页面内数值输入 / 下拉统一 30px 高（naive small 默认 28px，只改本页主题变量） */
+const controlTheme = { heightSmall: '30px' };
 
 const overflowOptions = [
     { label: '排队（超时才拒绝）', value: 'queue' },
@@ -171,15 +174,15 @@ onMounted(refresh);
 </script>
 
 <template>
-    <div class="account-page">
-        <section class="acct-panel">
-            <div class="acct-toolbar">
-                <span class="muted-text acct-toolbar-note">
+    <div class="account-page pp-page">
+        <section class="acct-panel pp-panel">
+            <div class="pp-toolbar">
+                <span class="pp-toolbar-note" title="改完点「保存」立即生效，不用重启；参数存在数据库里">
                     改完点「保存」立即生效，不用重启；参数存在数据库里
                 </span>
-                <div class="acct-toolbar-actions">
-                    <span v-if="savedAt" class="refresh-note">已保存 · {{ fmtClock(savedAt) }}</span>
-                    <span class="refresh-note">配置版本 {{ db?.revision ?? '—' }}</span>
+                <div class="pp-toolbar-actions">
+                    <span v-if="savedAt" class="pp-note">已保存 · {{ fmtClock(savedAt) }}</span>
+                    <span class="pp-note">配置版本 {{ db?.revision ?? '—' }}</span>
                     <button class="btn small" :disabled="loading" @click="refresh">刷新</button>
                 </div>
             </div>
@@ -189,116 +192,125 @@ onMounted(refresh);
             </div>
             <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
 
-            <div class="stat-grid stat-grid-4">
-                <div v-for="item in stats" :key="item.label" class="stat-card">
-                    <div class="stat-label">{{ item.label }}</div>
-                    <div class="stat-value">{{ item.value }}</div>
-                    <div class="stat-hint">{{ item.hint }}</div>
+            <div class="pp-stats">
+                <div v-for="item in stats" :key="item.label" class="pp-stat">
+                    <span class="pp-stat-label">{{ item.label }}</span>
+                    <span class="pp-stat-value">{{ item.value }}</span>
+                    <span class="pp-stat-hint" :title="item.hint">{{ item.hint }}</span>
                 </div>
             </div>
 
-            <div class="param-grid">
-                <section v-for="group in GROUPS" :key="group.title" class="channel-section param-group">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">参</div>
-                            <div>
-                                <div class="channel-name">{{ group.title }}</div>
-                                <div class="channel-id">{{ group.hint }}</div>
-                            </div>
+            <div v-if="loading && !loaded" class="pp-skeleton" aria-hidden="true">
+                <div v-for="card in 4" :key="card" class="pp-skeleton-card">
+                    <span class="pp-sk pp-sk-title"></span>
+                    <span v-for="row in 4" :key="row" class="pp-sk pp-sk-row"></span>
+                </div>
+            </div>
+
+            <div v-else class="pp-grid">
+                <section v-for="group in GROUPS" :key="group.title" class="pp-group">
+                    <header class="pp-group-head">
+                        <div class="pp-group-title-wrap">
+                            <span class="pp-group-title">{{ group.title }}</span>
+                            <span class="pp-group-hint" :title="group.hint">{{ group.hint }}</span>
                         </div>
-                    </div>
-                    <div class="param-list">
-                        <div v-for="field in group.fields" :key="field.key" class="param-row">
-                            <div class="param-text">
-                                <div class="account-name">{{ field.label }}</div>
-                                <div class="account-sub">{{ field.key }}</div>
-                                <div class="param-hint">{{ field.hint }}</div>
+                        <span v-if="group.fields.length > 0" class="pp-pill">{{ group.fields.length }} 项</span>
+                    </header>
+                    <div class="pp-list">
+                        <div v-for="field in group.fields" :key="field.key" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">{{ field.label }}</span>
+                                <span class="pp-key">{{ field.key }}</span>
+                                <span class="pp-hint" :title="field.hint">{{ field.hint }}</span>
                             </div>
-                            <div class="param-input">
+                            <div class="pp-input">
                                 <n-input-number
                                     v-model:value="routing[field.key]"
                                     size="small"
                                     :min="field.min"
                                     :step="field.step"
                                     :precision="field.precision"
-                                    class="cfg-num"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-num"
                                 />
                                 <!-- 换算占位常驻：时间字段显示等式，其余留空 —— 所有输入框右缘对齐同一竖线 -->
-                                <div class="param-convert">
+                                <div class="pp-convert">
                                     {{ isDurationField(field.key) ? fmtSecondsHuman(routing[field.key]) : '' }}
                                 </div>
                             </div>
                         </div>
-                        <div v-if="group.extra === 'overflow'" class="param-row">
-                            <div class="param-text">
-                                <div class="account-name">满了怎么办</div>
-                                <div class="account-sub">overflowPolicy</div>
-                                <div class="param-hint">排队等空位，还是直接告诉客户端「太忙了」</div>
+                        <div v-if="group.extra === 'overflow'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">满了怎么办</span>
+                                <span class="pp-key">overflowPolicy</span>
+                                <span class="pp-hint">排队等空位，还是直接告诉客户端「太忙了」</span>
                             </div>
-                            <div class="param-input">
+                            <div class="pp-input">
                                 <n-select
                                     v-model:value="routing.overflowPolicy"
                                     size="small"
                                     :options="overflowOptions"
-                                    class="cfg-select"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-select"
                                 />
-                                <div class="param-convert"></div>
+                                <div class="pp-convert"></div>
                             </div>
                         </div>
-                        <div v-if="group.extra === 'cost'" class="param-row">
-                            <div class="param-text">
-                                <div class="account-name">哪一步比价格</div>
-                                <div class="account-sub">costMode</div>
-                                <div class="param-hint">不看成本 / 同分时选便宜的 / 官方性之后直接比价格</div>
+                        <div v-if="group.extra === 'cost'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">哪一步比价格</span>
+                                <span class="pp-key">costMode</span>
+                                <span class="pp-hint">不看成本 / 同分时选便宜的 / 官方性之后直接比价格</span>
                             </div>
-                            <div class="param-input">
+                            <div class="pp-input">
                                 <n-select
                                     v-model:value="routing.costMode"
                                     size="small"
                                     :options="costOptions"
-                                    class="cfg-select"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-select"
                                 />
-                                <div class="param-convert"></div>
+                                <div class="pp-convert"></div>
                             </div>
                         </div>
-                        <div v-if="group.extra === 'cost'" class="param-row">
-                            <div class="param-text">
-                                <div class="account-name">实测健康分参与排序</div>
-                                <div class="account-sub">useObservedMetrics</div>
-                                <div class="param-hint">关掉后只按尝试顺序、模型评分和官方来源排</div>
+                        <div v-if="group.extra === 'cost'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">实测健康分参与排序</span>
+                                <span class="pp-key">useObservedMetrics</span>
+                                <span class="pp-hint">关掉后只按尝试顺序、模型评分和官方来源排</span>
                             </div>
-                            <div class="param-input">
+                            <div class="pp-input">
                                 <n-switch v-model:value="routing.useObservedMetrics" size="small" />
-                                <div class="param-convert"></div>
+                                <div class="pp-convert"></div>
                             </div>
                         </div>
-                        <div v-if="group.extra === 'priority'" class="param-row">
-                            <div class="param-text">
-                                <div class="account-name">先挑哪个渠道</div>
-                                <div class="account-sub">channelPriorityMode</div>
-                                <div class="param-hint">按渠道内最小模型的上下文 / 输出规格从小到大先试（大规格留兜底）／不按规格分批、直接按模型评分高的先上（老口径，一键回退）</div>
+                        <div v-if="group.extra === 'priority'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">先挑哪个渠道</span>
+                                <span class="pp-key">channelPriorityMode</span>
+                                <span class="pp-hint">按渠道内最小模型的上下文 / 输出规格从小到大先试（大规格留兜底）／不按规格分批、直接按模型评分高的先上（老口径，一键回退）</span>
                             </div>
-                            <div class="param-input">
+                            <div class="pp-input">
                                 <n-select
                                     v-model:value="routing.channelPriorityMode"
                                     size="small"
                                     :options="channelPriorityOptions"
-                                    class="cfg-select"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-select"
                                 />
-                                <div class="param-convert"></div>
+                                <div class="pp-convert"></div>
                             </div>
                         </div>
                     </div>
                 </section>
             </div>
 
-            <div class="save-bar">
-                <div class="save-bar-text">
-                    <span v-if="dirtyCount > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ dirtyCount }} 处修改</span>
-                    <span v-else class="muted-text">没有未保存的修改</span>
+            <div class="pp-savebar">
+                <div class="pp-savebar-text">
+                    <span v-if="dirtyCount > 0" class="pp-pill warn">未保存 {{ dirtyCount }} 处修改</span>
+                    <span v-else class="pp-muted">没有未保存的修改</span>
                 </div>
-                <div class="save-bar-actions">
+                <div class="pp-savebar-actions">
                     <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
                         {{ saving ? '保存中…' : '保存' }}
@@ -306,10 +318,358 @@ onMounted(refresh);
                 </div>
             </div>
 
-            <div class="acct-footer">
-                <span class="footer-note">保存后立即生效 · 重启后从数据库重新读取</span>
-                <span class="footer-note">改错了点「刷新」能拿回当前保存的值</span>
+            <div class="pp-footer">
+                <span>保存后立即生效 · 重启后从数据库重新读取</span>
+                <span>改错了点「刷新」能拿回当前保存的值</span>
             </div>
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 运行参数页视觉：参数分组卡片 + 对齐的数值控件 ───────────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改参数与保存逻辑。 */
+
+.pp-panel {
+    min-width: 0;
+}
+
+.pp-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.pp-toolbar-note {
+    flex: 1;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pp-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.pp-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+/* 读数卡：四块汇总 */
+.pp-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 14px 0;
+}
+
+.pp-stat {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.pp-stat-label {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pp-stat-value {
+    margin-top: 2px;
+    color: var(--text);
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.3px;
+    font-variant-numeric: tabular-nums;
+}
+
+.pp-stat-hint {
+    overflow: hidden;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 10.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 参数分组：两列瀑布流卡片，卡片之间互相独立；长短组不再互相拉出空档 */
+.pp-grid {
+    column-count: 2;
+    column-gap: 12px;
+    padding: 12px 14px;
+}
+
+.pp-group {
+    display: block;
+    width: 100%;
+    margin-bottom: 12px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.pp-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+}
+
+.pp-group-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.pp-group-title {
+    flex: none;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.pp-group-hint {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pp-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.pp-pill.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+/* 参数行：标签 / 说明在左，控件区固定在右，右缘对齐同一竖线 */
+.pp-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.pp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    min-height: 48px;
+    padding: 8px 14px;
+    border-top: 1px solid #f2f4f7;
+    transition: background 0.15s;
+}
+
+.pp-row:hover {
+    background: #FAFBFC;
+}
+
+.pp-row:first-child {
+    border-top: none;
+}
+
+.pp-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.pp-label {
+    display: block;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.pp-key {
+    display: block;
+    margin-top: 1px;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.3;
+}
+
+.pp-hint {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.pp-input {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.pp-num {
+    flex: 0 0 150px;
+    width: 150px;
+}
+
+.pp-select {
+    flex: 0 0 240px;
+    width: 240px;
+}
+
+.pp-num :deep(.n-input__input-el) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.pp-convert {
+    flex: 0 0 88px;
+    min-height: 1px;
+    color: var(--muted);
+    font-size: 11px;
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 空态 / 骨架 */
+.pp-skeleton {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px 14px;
+}
+
+.pp-skeleton-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+}
+
+.pp-sk {
+    display: block;
+    height: 12px;
+    border-radius: 6px;
+    background: #eef1f6;
+    animation: pp-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.pp-sk-title {
+    width: 32%;
+    height: 14px;
+}
+
+.pp-sk-row {
+    width: 100%;
+}
+
+@keyframes pp-sk-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+.pp-muted {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* 保存条 / 页脚 */
+.pp-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.pp-savebar-text {
+    min-width: 0;
+}
+
+.pp-savebar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.pp-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+@media (max-width: 1280px) {
+    .pp-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .pp-grid {
+        column-count: 1;
+    }
+
+    .pp-skeleton {
+        grid-template-columns: 1fr;
+    }
+}
+</style>

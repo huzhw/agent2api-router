@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
+import AccessChip from '../components/AccessChip.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 
 /**
  * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
@@ -19,6 +21,8 @@ const channels = ref([]);
 const routing = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
+/** 接入筛选：'all' = 不筛；其余是接入 id（agent2api / zcode2api / 以后新加的） */
+const accessFilter = ref('all');
 /** 每秒跳一次的时钟：锁倒计时的心跳，只驱动显示，不碰数据 */
 const nowTick = ref(Date.now());
 let timer = null;
@@ -73,14 +77,42 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 只显示「三列里有内容」的渠道：有在飞请求 / 换号锁 / 暂停号；先后跟渠道顺位（排序表口径）。 */
-const busyChannels = computed(() => (
+/** 只显示「三列里有内容」的渠道：有进行中的请求 / 换号锁 / 暂停号；先后跟渠道顺位（排序表口径）。 */
+const allBusyChannels = computed(() => (
     (channels.value || [])
         .filter(channel => (
             channel.inFlight > 0 || channel.switchLocked || (channel.cooldowns?.length > 0)
         ))
         .sort((left, right) => providerRank(left.provider) - providerRank(right.provider))
 ));
+
+/** 接入筛选项：按忙渠道数算（跟表格显示的一致），Agent2API 排第一，其余按 id 排。 */
+const accessOptions = computed(() => {
+    const counts = new Map();
+    for (const channel of allBusyChannels.value) {
+        const id = accessIdOfRow(channel);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const rows = [...counts.entries()].map(([id, count]) => ({ id, label: accessLabelOf(id), count }));
+    rows.sort((left, right) => {
+        if (left.id === 'agent2api') {
+            return -1;
+        }
+        if (right.id === 'agent2api') {
+            return 1;
+        }
+        return left.id.localeCompare(right.id);
+    });
+    return rows;
+});
+
+/** 表格实际显示的渠道：忙渠道再按接入筛一遍（'all' = 不筛）。 */
+const busyChannels = computed(() => {
+    if (accessFilter.value === 'all') {
+        return allBusyChannels.value;
+    }
+    return allBusyChannels.value.filter(channel => accessIdOfRow(channel) === accessFilter.value);
+});
 
 /** 顶部读数：活跃渠道数、进行中请求数、换号锁、暂停中的号。 */
 const stats = computed(() => {
@@ -138,18 +170,11 @@ function coolingText(channel) {
  * 当前账号上行：真实账号名优先；名字查不到（刚建组未同步 / 已删除）退回 8 位短号。
  * 名字只遮夹带的手机号（跟右上角脱敏开关走），短号按 ID 口径前 2 位 + •••。
  */
+/** 当前账号列只显示一行：真实名优先，名字查不到（刚建组未同步 / 已删除）退回 8 位短号。 */
 function activeAccountLabel(channel) {
     const name = channel.activeAccountName ?? '';
     if (name) {
         return maskAccountName(name);
-    }
-    return maskAccount(accountShort(channel.activeAccountId));
-}
-
-/** 当前账号下行短号：只有拿到真实名才显示，避免名字本身就是短号时重复一遍。 */
-function activeAccountShort(channel) {
-    if (!channel.activeAccountName) {
-        return '';
     }
     return maskAccount(accountShort(channel.activeAccountId));
 }
@@ -173,118 +198,150 @@ function coolingTitle(channel) {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page live-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
-                <span class="muted-text acct-toolbar-note">
+            <div class="acct-toolbar live-toolbar">
+                <span class="acct-toolbar-note">
                     每个渠道同时只用一个账号、最多处理 2 个请求；账号出错会暂停一会儿再恢复
                 </span>
+                <!-- 接入筛选：两家以上接入都有忙渠道时才出现 -->
+                <div v-if="accessOptions.length > 1" class="acct-field">
+                    <span class="acct-field-label">接入</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: accessFilter === 'all' }" @click="accessFilter = 'all'">
+                            全部 <span class="seg-count">{{ allBusyChannels.length }}</span>
+                        </button>
+                        <button
+                            v-for="option in accessOptions"
+                            :key="option.id"
+                            class="seg-btn"
+                            :class="{ active: accessFilter === option.id }"
+                            @click="accessFilter = option.id"
+                        >
+                            {{ option.label }} <span class="seg-count">{{ option.count }}</span>
+                        </button>
+                    </div>
+                </div>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
-            <div class="stat-grid stat-grid-4">
-                <div class="stat-card">
-                    <div class="stat-label">活跃渠道</div>
-                    <div class="stat-value">{{ stats.channels }}</div>
-                    <div class="stat-hint">有在飞请求 / 换号锁 / 暂停号</div>
+            <!-- 顶部统计条：四个读数并排，数字用等宽数字 -->
+            <div class="live-stats">
+                <div class="live-stat">
+                    <div class="live-stat-label">活跃渠道</div>
+                    <div class="live-stat-value">{{ stats.channels }}</div>
+                    <div class="live-stat-hint">有进行中的请求 / 换号锁 / 暂停号</div>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">进行中的请求</div>
-                    <div class="stat-value">{{ stats.inFlight }}</div>
-                    <div class="stat-hint">全部渠道合计</div>
+                <div class="live-stat">
+                    <div class="live-stat-label">进行中的请求</div>
+                    <div class="live-stat-value">{{ stats.inFlight }}</div>
+                    <div class="live-stat-hint">全部渠道合计</div>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">换号稳定锁</div>
-                    <div class="stat-value">{{ stats.locked }}</div>
-                    <div class="stat-hint">{{ switchLockHint }}</div>
+                <div class="live-stat">
+                    <div class="live-stat-label">换号稳定锁</div>
+                    <div class="live-stat-value">{{ stats.locked }}</div>
+                    <div class="live-stat-hint">{{ switchLockHint }}</div>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">暂停中的账号</div>
-                    <div class="stat-value">{{ stats.cooling }}</div>
-                    <div class="stat-hint">被限流或拒绝后暂停</div>
+                <div class="live-stat">
+                    <div class="live-stat-label">暂停中的账号</div>
+                    <div class="live-stat-value">{{ stats.cooling }}</div>
+                    <div class="live-stat-hint">被限流或拒绝后暂停</div>
                 </div>
             </div>
 
-            <div v-if="busyChannels.length === 0" class="empty acct-empty fit-empty">
-                现在没有在飞的请求、换号锁或暂停中的号。等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。
+            <!-- 首轮加载：骨架块，不铺满屏 spinner -->
+            <div v-if="!updatedAt && loading" class="live-skeleton" aria-hidden="true">
+                <div v-for="row in 5" :key="row" class="live-skeleton-row">
+                    <span class="sk sk-icon"></span>
+                    <span class="sk sk-name"></span>
+                    <span class="sk sk-account"></span>
+                    <span class="sk sk-num"></span>
+                    <span class="sk sk-num"></span>
+                </div>
+            </div>
+
+            <!-- 空态：图标 + 一句说明 -->
+            <div v-else-if="busyChannels.length === 0" class="live-empty">
+                <span class="live-empty-icon"><Icon name="pulse" /></span>
+                <p>现在没有进行中的请求、换号锁或暂停中的号。</p>
+                <span>等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。</span>
             </div>
 
             <div v-else class="acct-scroll">
-                <section class="channel-section">
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <div class="plan-pool-badge">干</div>
-                            <div>
-                                <div class="channel-name">活跃渠道</div>
-                                <div class="channel-id">一个渠道一个账号 · 一个渠道最多同时处理 2 个请求 · 换号锁只挡换号，不挡请求</div>
-                            </div>
+                <div class="live-table-wrap">
+                    <div class="live-section-head">
+                        <div class="live-section-title-wrap">
+                            <span class="live-section-title">活跃渠道</span>
+                            <span class="live-section-sub">一个渠道一个账号 · 最多同时处理 2 个请求 · 换号锁只挡换号，不挡请求</span>
                         </div>
-                        <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ busyChannels.length }} 个渠道</span>
-                        </div>
+                        <span class="live-count">{{ busyChannels.length }} 个渠道</span>
                     </div>
-                    <div class="fit-scroll">
-                        <table class="plan-table plan-live-table">
-                        <colgroup>
-                            <col class="c-ch" />
-                            <col class="c-acc" />
-                            <col class="c-doing" />
-                            <col class="c-lock" />
-                            <col class="c-rest" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th>渠道</th>
-                                <th>当前账号</th>
-                                <th>进行中</th>
-                                <th>换号稳定锁</th>
-                                <th>暂停中的账号</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="channel in busyChannels" :key="channel.provider">
-                                <td>
-                                    <div class="plan-ch">
-                                        <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider)" :size="20" :radius="5" />
-                                        <span class="account-name">{{ providerLabel(channel.provider) }}</span>
+                    <div class="fit-scroll live-scroll">
+                        <table class="plan-table live-table">
+                            <colgroup>
+                                <col class="c-ch" />
+                                <col class="c-acc" />
+                                <col class="c-doing" />
+                                <col class="c-lock" />
+                                <col class="c-rest" />
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>渠道</th>
+                                    <th>当前账号</th>
+                                    <th>进行中</th>
+                                    <th>换号稳定锁</th>
+                                    <th>暂停中的账号</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="channel in busyChannels" :key="channel.provider">
+                                    <td>
+                                        <div class="live-channel">
+                                            <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider)" :size="20" :radius="5" />
+                                            <span class="live-channel-name" :title="providerLabel(channel.provider)">{{ providerLabel(channel.provider, { withAccess: false }) }}</span>
+                                            <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
+                                            <AccessChip :access-id="accessIdOfRow(channel)" />
+                                            <span
+                                                v-if="(channel.members?.length ?? 1) > 1"
+                                                class="live-family"
+                                                :title="'同家上游的插件条目归一族共享调度状态：' + (channel.members || []).join('、')"
+                                            >＋族</span>
+                                        </div>
+                                    </td>
+                                    <td :title="activeAccountTitle(channel)">
+                                        <div class="live-acct-name">{{ activeAccountLabel(channel) }}</div>
+                                    </td>
+                                    <td class="num">
+                                        <span v-if="channel.inFlight > 0" class="live-state is-ok">
+                                            <i class="live-dot"></i>{{ channel.inFlight }} 个
+                                        </span>
+                                        <span v-else class="live-idle">—</span>
+                                    </td>
+                                    <td class="num">
                                         <span
-                                            v-if="(channel.members?.length ?? 1) > 1"
-                                            class="live-family"
-                                            :title="'同家上游的插件条目归一族共享调度状态：' + (channel.members || []).join('、')"
-                                        >＋族</span>
-                                    </div>
-                                </td>
-                                <td :title="activeAccountTitle(channel)">
-                                    <div class="live-acct-name">{{ activeAccountLabel(channel) }}</div>
-                                    <div v-if="activeAccountShort(channel)" class="live-acct-sub">{{ activeAccountShort(channel) }}</div>
-                                </td>
-                                <td>
-                                    <span v-if="channel.inFlight > 0" class="chip status ok">
-                                        <i class="chip-dot"></i>{{ channel.inFlight }} 个
-                                    </span>
-                                </td>
-                                <td>
-                                    <span
-                                        v-if="channel.switchLocked"
-                                        class="chip status warn"
-                                        :title="`解冻于 ${fmtFullTime(channel.switchLockUntil)}，锁 ${switchLockSec === null ? '一段时间' : fmtDuration(switchLockSec * 1000)}，只挡换号不挡请求`"
-                                    >
-                                        <i class="chip-dot"></i>{{ lockCountdown(channel.switchLockUntil) }}
-                                    </span>
-                                </td>
-                                <td>
-                                    <span v-if="coolingText(channel)" class="chip status danger" :title="coolingTitle(channel)">
-                                        <i class="chip-dot"></i>{{ coolingText(channel) }}
-                                    </span>
-                                </td>
-                            </tr>
-                        </tbody>
+                                            v-if="channel.switchLocked"
+                                            class="live-state is-warn"
+                                            :title="`解冻于 ${fmtFullTime(channel.switchLockUntil)}，锁 ${switchLockSec === null ? '一段时间' : fmtDuration(switchLockSec * 1000)}，只挡换号不挡请求`"
+                                        >
+                                            <i class="live-dot"></i>{{ lockCountdown(channel.switchLockUntil) }}
+                                        </span>
+                                        <span v-else class="live-idle">—</span>
+                                    </td>
+                                    <td class="num">
+                                        <span v-if="coolingText(channel)" class="live-state is-danger" :title="coolingTitle(channel)">
+                                            <i class="live-dot"></i>{{ coolingText(channel) }}
+                                        </span>
+                                        <span v-else class="live-idle">—</span>
+                                    </td>
+                                </tr>
+                            </tbody>
                         </table>
                     </div>
-                </section>
+                </div>
             </div>
 
             <div class="acct-footer">
@@ -294,3 +351,371 @@ function coolingTitle(channel) {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 实时状态页：统计条 + 忙渠道表（只在本页生效）── */
+
+.live-toolbar {
+    padding: 10px 16px;
+    background: var(--panel);
+}
+
+.live-toolbar .btn.small {
+    height: 28px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+}
+
+.live-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 16px 0;
+    flex-shrink: 0;
+}
+
+.live-stat {
+    min-width: 0;
+    padding: 9px 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.live-stat-label {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.live-stat-value {
+    margin-top: 3px;
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.15;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.live-stat-hint {
+    margin-top: 2px;
+    font-size: 10.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.live-table-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 12px 16px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+.live-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+}
+
+.live-section-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.live-section-title {
+    flex: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.live-section-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.live-count {
+    flex: none;
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.live-scroll {
+    flex: 1;
+    min-height: 0;
+}
+
+/* 表格：列宽固定、最后一列吃掉剩余宽度（渠道名不再被拉成一条长空白带） */
+.live-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.live-table col.c-ch {
+    width: 260px;
+}
+
+.live-table col.c-acc {
+    width: 240px;
+}
+
+.live-table col.c-doing {
+    width: 96px;
+}
+
+.live-table col.c-lock {
+    width: 150px;
+}
+
+.live-table col.c-rest {
+    width: auto;
+}
+
+.live-table th {
+    height: 34px;
+    padding: 0 14px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.live-table td {
+    height: 40px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+}
+
+/* 数字列右对齐（进行中） */
+.live-table th:nth-child(3),
+.live-table td:nth-child(3) {
+    text-align: right;
+}
+
+.live-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.live-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.live-channel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.live-channel-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+}
+
+.live-family {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 9.5px;
+    line-height: 15px;
+    white-space: nowrap;
+}
+
+.live-acct-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    color: var(--text-soft);
+}
+
+.live-acct-sub {
+    margin-top: 1px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--faint);
+}
+
+/* 状态：小圆点 + 文案，颜色只表语义 */
+.live-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+}
+
+.live-state.is-ok {
+    color: var(--ok);
+}
+
+.live-state.is-warn {
+    color: var(--warn);
+}
+
+.live-state.is-danger {
+    color: var(--danger);
+}
+
+.live-idle {
+    color: var(--faint);
+    font-size: 12px;
+}
+
+/* 空态 */
+.live-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.live-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.live-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.live-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.live-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* 首轮骨架 */
+.live-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.live-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: live-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+}
+
+.sk-name {
+    width: 120px;
+}
+
+.sk-account {
+    width: 150px;
+}
+
+.sk-num {
+    width: 64px;
+    margin-left: auto;
+}
+
+@keyframes live-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+@media (max-width: 1080px) {
+    .live-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+</style>

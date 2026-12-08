@@ -17,13 +17,15 @@ import { EXTERNAL_INFLIGHT_POLICY } from './failureDurations.js';
 export const PANEL_INFLIGHT_CODE = 'panel_inflight_limit';
 
 /**
- * 闸的目标：哪个渠道的上游是哪个入口、给其它调用方留几路。
- * 渠道 id 是网关为自定义提供商生成的；提供商删了重建 id 会变，变了要同步这里。
+ * 闸的目标：哪个渠道的上游是哪个入口、给其它调用方留几路、这条渠道属于哪个接入。
+ * 渠道 id 是裸渠道 id（接入层的渠道用它自己的渠道 id）。
+ * 渠道删了 / 换了 id 要同步这里：旧的自定义提供商渠道 `custom-4d3e7712d39c` 已从网关删除，目标一并撤掉。
  */
 export const EXTERNAL_INFLIGHT_TARGETS = [
     {
-        provider: 'custom-4d3e7712d39c',
-        label: 'WorkBuddy Hub',
+        provider: 'wbhub',
+        access: 'workbuddy',
+        label: 'WorkBuddy 池（面板）',
         /** 入口在飞读数地址（面板「统一网关」总览，本机无鉴权） */
         url: 'http://127.0.0.1:18787/api/uni/overview',
         reserve: EXTERNAL_INFLIGHT_POLICY.reserve
@@ -57,6 +59,6 @@ export function decideExternalInflight(snapshot, { reserve = EXTERNAL_INFLIGHT_P
         return null;
     }
     return {
-        reason: `入口在飞 ${inflight} / 上限 ${max}，本路由要给其它调用方留 ${reserve} 路`
+        reason: `入口进行中 ${inflight} / 上限 ${max}，本路由要给其它调用方留 ${reserve} 路`
     };
 }

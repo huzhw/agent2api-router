@@ -27,15 +27,6 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 失败另加 {{ eff.failLock }} 秒换号锁，同渠道不换号 · 歇完自动恢复</div>
                     </div>
                 </div>
-                <div class="plan-sw-exit">
-                    <span class="plan-sw-exit-label">出口</span>
-                    <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
-                    <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
-                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道（号×模型权限受限除外：那种先在同渠道换号）</span>
-                    <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
-                    <span class="sw-chip danger">全失败 → 502</span>
-                    <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
-                </div>
                 <div class="plan-sw-legend">
                     <span class="plan-sw-exit-label">行色</span>
                     <span class="sw-chip danger">歇该号</span>
@@ -184,7 +175,6 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
-                <div class="plan-sw-more">
                 <table class="plan-table plan-switch-table">
                     <colgroup>
                         <col class="c-case" />
@@ -231,8 +221,239 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                     </tbody>
                 </table>
+                <div class="plan-sw-exit">
+                    <span class="plan-sw-exit-label">出口</span>
+                    <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
+                    <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
+                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道（号×模型权限受限除外：那种先在同渠道换号）</span>
+                    <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
+                    <span class="sw-chip danger">全失败 → 502</span>
+                    <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>
                 </div>
             </div>
         </div>
     </SwitchShell>
 </template>
+
+<style scoped>
+/* ── 第 5 环：通用失败分级表（白卡 / 左 2px 语义条 / 轻底说明，只在本页生效）── */
+
+.plan-sw-flow {
+    padding: 12px 14px 14px;
+}
+
+.plan-sw-card {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.plan-sw-head {
+    padding: 14px 16px 10px;
+}
+
+.plan-sw-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.plan-sw-sub {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.plan-sw-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0 16px 10px;
+}
+
+.plan-sw-exit-label {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.plan-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.plan-table th {
+    position: static;
+    height: 34px;
+    padding: 0 12px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.plan-table.plan-switch-table td {
+    height: 40px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 12.5px;
+    line-height: 1.6;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.plan-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.plan-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.plan-table.plan-switch-table td:first-child {
+    color: var(--text);
+    font-weight: 500;
+}
+
+.plan-table.plan-switch-table td.num {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 行语义只留左 2px 色条：红 = 歇该号，橙 = 歇整渠道，灰 = 不重试不冷却 */
+.plan-switch-table tr.row-acct td {
+    background: transparent;
+}
+
+.plan-switch-table tr.row-chan td {
+    background: transparent;
+}
+
+.plan-switch-table tr.row-acct:hover td,
+.plan-switch-table tr.row-chan:hover td,
+.plan-switch-table tr.row-none:hover td {
+    background: #FAFBFC;
+}
+
+.plan-switch-table tr.row-acct td:first-child {
+    box-shadow: inset 2px 0 0 #f87171;
+}
+
+.plan-switch-table tr.row-chan td:first-child {
+    box-shadow: inset 2px 0 0 #fbbf24;
+}
+
+.plan-switch-table tr.row-none td:first-child {
+    box-shadow: inset 2px 0 0 var(--line-strong);
+}
+
+.plan-switch-table tr.row-none td {
+    color: var(--faint);
+}
+
+/* 页内说明与分节标题 */
+.plan-notice.info {
+    margin: 12px 16px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--info);
+    border-radius: var(--radius-sm);
+    background: var(--info-soft);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.7;
+}
+
+.plan-sw-cap {
+    margin: 0;
+    padding: 12px 16px 6px;
+    border-top: 1px solid var(--line);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.plan-sw-exit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+/* 出口与行色标签：细胶囊 + 小圆点，不用大色块 */
+.sw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sw-chip::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.75;
+}
+
+.sw-chip.ok {
+    border-color: #bbf7d0;
+    background: #fbfefc;
+    color: #047857;
+}
+
+.sw-chip.warn {
+    border-color: #fde68a;
+    background: #fffdf7;
+    color: #b45309;
+}
+
+.sw-chip.danger {
+    border-color: #fecaca;
+    background: #fffafa;
+    color: #b91c1c;
+}
+
+.sw-chip.info {
+    border-color: #bfdbfe;
+    background: #fafcff;
+    color: #1d4ed8;
+}
+
+.sw-chip.muted {
+    border-color: var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+}
+</style>

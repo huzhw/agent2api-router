@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import SimplePager from '../components/SimplePager.vue';
 import { fetchMakeupStatus } from '../api.js';
@@ -154,9 +155,9 @@ watch(keyword, () => {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page ml-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <div class="acct-toolbar ml-toolbar">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -167,7 +168,7 @@ watch(keyword, () => {
                         class="acct-search"
                     />
                 </div>
-                <span class="muted-text acct-toolbar-note">
+                <span class="ml-toolbar-note">
                     今天 Router 签到的逐号明细 · 最新在前 · 开关与参数去「每日签到」页改
                 </span>
                 <div class="acct-toolbar-actions">
@@ -176,27 +177,24 @@ watch(keyword, () => {
                 </div>
             </div>
 
-            <div v-if="error" class="plan-notice danger">{{ error }}</div>
+            <div v-if="error" class="ml-error">{{ error }}</div>
 
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">今</div>
-                        <div>
-                            <div class="channel-name">今天的签到明细</div>
-                            <div class="channel-id">
-                                <template v-if="today && today.date">
-                                    {{ today.date }}
-                                    <template v-if="today.trigger"> · 触发：{{ triggerText(today.trigger) }}</template>
-                                    <template v-if="today.startedAt"> · 开始 {{ fmtFullTime(today.startedAt) }}</template>
-                                    <template v-if="today.finishedAt"> · 完成 {{ fmtFullTime(today.finishedAt) }}</template>
-                                    <template v-if="today.stopped"> · 中途停用</template>
-                                </template>
-                                <template v-else>今天还没跑过</template>
-                            </div>
-                        </div>
+            <section class="ml-section">
+                <div class="ml-head">
+                    <div class="ml-head-left">
+                        <span class="ml-title">今天的签到明细</span>
+                        <span class="ml-sub">
+                            <template v-if="today && today.date">
+                                {{ today.date }}
+                                <template v-if="today.trigger"> · 触发：{{ triggerText(today.trigger) }}</template>
+                                <template v-if="today.startedAt"> · 开始 {{ fmtFullTime(today.startedAt) }}</template>
+                                <template v-if="today.finishedAt"> · 完成 {{ fmtFullTime(today.finishedAt) }}</template>
+                                <template v-if="today.stopped"> · 中途停用</template>
+                            </template>
+                            <template v-else>今天还没跑过</template>
+                        </span>
                     </div>
-                    <div class="channel-counts">
+                    <div class="ml-counts">
                         <span class="chip status info"><i class="chip-dot"></i>共 {{ counts.total }}</span>
                         <span class="chip status ok"><i class="chip-dot"></i>已签 {{ counts.done }}</span>
                         <span class="chip status warn"><i class="chip-dot"></i>待补 {{ counts.pending }}</span>
@@ -204,7 +202,7 @@ watch(keyword, () => {
                     </div>
                 </div>
 
-                <!-- 进度条：绿已签 / 红失败 / 黄待补，宽度按占比，一眼看今天推到哪儿了 -->
+                <!-- 进度条：绿已签 / 红失败 / 黄待补，宽度按占比 -->
                 <div
                     v-if="counts.total > 0"
                     class="ml-progress"
@@ -215,9 +213,29 @@ watch(keyword, () => {
                     <span class="ml-seg wait" :style="{ flexGrow: counts.pending }"></span>
                 </div>
 
-                <div v-if="status?.lastError" class="plan-notice danger">上轮出错：{{ status.lastError }}</div>
-                <div v-if="paged.length > 0" class="fit-scroll">
-                    <table class="plan-table ml-table">
+                <div v-if="status?.lastError" class="ml-error">上轮出错：{{ status.lastError }}</div>
+
+                <!-- 首轮加载：骨架行 -->
+                <div v-if="!updatedAt && loading" class="ml-skeleton" aria-hidden="true">
+                    <div v-for="row in 7" :key="row" class="ml-skeleton-row">
+                        <span class="sk sk-provider"></span>
+                        <span class="sk sk-account"></span>
+                        <span class="sk sk-round"></span>
+                        <span class="sk sk-time"></span>
+                        <span class="sk sk-state"></span>
+                        <span class="sk sk-note"></span>
+                    </div>
+                </div>
+
+                <!-- 空态：图标 + 说明 -->
+                <div v-else-if="paged.length === 0" class="ml-empty">
+                    <span class="ml-empty-icon"><Icon name="calendar" /></span>
+                    <p>{{ today?.items?.length > 0 ? '没有匹配的账号' : '今天没有待补名单' }}</p>
+                    <span>{{ today?.items?.length > 0 ? '换个关键词再找找' : '都签上了，或还没到开始时刻' }}</span>
+                </div>
+
+                <div v-else class="fit-scroll ml-scroll">
+                    <table class="ml-table">
                         <colgroup>
                             <col class="c-provider" />
                             <col class="c-account" />
@@ -235,13 +253,13 @@ watch(keyword, () => {
                                 <th>计划时刻</th>
                                 <th>状态</th>
                                 <th>说明</th>
-                                <th>已试</th>
+                                <th class="ta-right">已试</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="item in paged" :key="item.id" :class="{ 'row-waiting': item.status === 'waiting' }">
                                 <td>
-                                    <span class="makeup-provider">
+                                    <span class="ml-provider">
                                         <ProviderLogo :provider="item.provider" :label="item.provider" :size="18" />
                                         <span class="ml-ellipsis">{{ item.provider }}</span>
                                     </span>
@@ -252,11 +270,11 @@ watch(keyword, () => {
                                     </span>
                                 </td>
                                 <td>
-                                    <span class="chip ml-round" :class="triggerCls(item.round)">{{ triggerText(item.round) }}</span>
+                                    <span class="ml-round" :class="triggerCls(item.round)">{{ triggerText(item.round) }}</span>
                                 </td>
                                 <td class="ml-time" :title="fmtFullTime(item.at)">{{ fmtClock(item.at) }}</td>
                                 <td class="ml-state-cell">
-                                    <span class="chip status ml-state" :class="rowMeta(item).cls">
+                                    <span class="ml-state" :class="rowMeta(item).cls">
                                         <i class="chip-dot"></i>{{ rowMeta(item).label }}
                                     </span>
                                 </td>
@@ -269,9 +287,7 @@ watch(keyword, () => {
                         </tbody>
                     </table>
                 </div>
-                <div v-else class="muted-text makeup-empty fit-empty">
-                    {{ today?.items?.length > 0 ? '没有匹配的账号' : '今天没有待补名单（都签上了，或还没到开始时刻）' }}
-                </div>
+
                 <div class="fit-pager">
                     <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filtered.length" unit="个账号" />
                 </div>
@@ -286,113 +302,90 @@ watch(keyword, () => {
 </template>
 
 <style scoped>
-.makeup-provider {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 100%;
+/* ── 工具条 ───────────────────────────────────────────── */
+.ml-toolbar {
+    padding: 8px 14px;
+    background: var(--panel);
 }
 
-.makeup-empty {
-    padding: 14px 16px;
-}
-
-/* 列宽固定：长文案只在自己的列里截断，不挤渠道 / 账号列 */
-.ml-table col.c-provider {
-    width: 150px;
-}
-
-.ml-table col.c-account {
-    width: 190px;
-}
-
-.ml-table col.c-round {
-    width: 72px;
-}
-
-.ml-table col.c-time {
-    width: 96px;
-}
-
-.ml-table col.c-status {
-    width: 84px;
-}
-
-.ml-table col.c-note {
-    width: auto;
-}
-
-.ml-table col.c-attempts {
-    width: 64px;
-}
-
-/* 单行截断：超宽省略号，全文看悬停提示 */
-.ml-ellipsis {
-    display: inline-block;
-    max-width: 100%;
+.ml-toolbar-note {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    vertical-align: middle;
-}
-
-.ml-time {
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-}
-
-.ml-state-cell {
     white-space: nowrap;
-}
-
-.ml-note {
-    overflow: hidden;
     color: var(--muted);
     font-size: 11.5px;
 }
 
-.ml-message-none {
-    color: #cbd5e1;
+.ml-error {
+    flex: none;
+    margin: 8px 14px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--danger);
+    color: var(--danger);
+    font-size: 12px;
 }
 
-.ml-attempts {
+/* ── 分区：页面白卡内不再套第二层边框 ─────────────────── */
+.ml-section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+}
+
+.ml-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px 8px;
+    flex-shrink: 0;
+}
+
+.ml-head-left {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.ml-title {
+    flex: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.ml-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
 
-.ml-attempts.hot {
-    color: var(--warn);
+.ml-counts {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
 }
 
-/* 还没轮到的号整行淡化，签上 / 失败的结果更突出 */
-.row-waiting td {
-    color: #94a3b8;
-}
-
-.row-waiting .ml-state {
-    opacity: 0.8;
-}
-
-/* 轮次胶囊：比状态胶囊更小，不抢视线 */
-.ml-round {
-    font-size: 10.5px;
-    padding: 0 6px;
-}
-
-/* 晚场轮：紫色，与主轮蓝 / 复检琥珀区分开 */
-.ml-round.evening {
-    background: #f3e8ff;
-    color: #7c3aed;
-}
-
-/* 进度条：三段按占比分配宽度，段与段之间留缝 */
+/* ── 进度条 ───────────────────────────────────────────── */
 .ml-progress {
     display: flex;
     gap: 2px;
     height: 4px;
-    margin: 0 12px 7px;
+    margin: 0 16px 8px;
     border-radius: 999px;
     overflow: hidden;
-    background: #eef1f7;
+    background: var(--line);
+    flex-shrink: 0;
 }
 
 .ml-seg {
@@ -412,8 +405,339 @@ watch(keyword, () => {
     background: #f5c66b;
 }
 
-/* 分页条贴紧表格：共用组件默认上边距 10px，本页收到 4px 省出一行高度 */
+/* ── 表格 ─────────────────────────────────────────────── */
+.ml-scroll {
+    flex: 1;
+    min-height: 0;
+    margin: 0 16px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: auto;
+}
+
+.ml-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+/* 列宽按百分比：宽屏不再把「说明」拉成一条长空白带 */
+.ml-table col.c-provider {
+    width: 13%;
+}
+
+.ml-table col.c-account {
+    width: 17%;
+}
+
+.ml-table col.c-round {
+    width: 6%;
+}
+
+.ml-table col.c-time {
+    width: 8%;
+}
+
+.ml-table col.c-status {
+    width: 8%;
+}
+
+.ml-table col.c-note {
+    width: 40%;
+}
+
+.ml-table col.c-attempts {
+    width: 8%;
+}
+
+.ml-table th {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+    text-align: left;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.ml-table th.ta-right {
+    text-align: right;
+}
+
+.ml-table td {
+    height: 40px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ml-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.ml-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.ml-provider {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.ml-ellipsis {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.ml-time {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.ml-state-cell {
+    white-space: nowrap;
+}
+
+/* 状态胶囊：细边框 + 小圆点 */
+.ml-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.ml-state.ok {
+    background: var(--ok-soft);
+    border-color: #a7f3d0;
+    color: var(--ok);
+}
+
+.ml-state.warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.ml-state.danger {
+    background: var(--danger-soft);
+    border-color: #fecaca;
+    color: var(--danger);
+}
+
+.ml-state.info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.ml-state.muted {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+.ml-note {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.ml-message-none {
+    color: var(--faint);
+}
+
+.ml-attempts {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.ml-attempts.hot {
+    color: var(--warn);
+}
+
+/* 还没轮到的号整行淡化 */
+.row-waiting td {
+    color: var(--faint);
+}
+
+.row-waiting .ml-state {
+    opacity: 0.85;
+}
+
+/* 轮次胶囊 */
+.ml-round {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.ml-round.info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.ml-round.warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.ml-round.muted {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+.ml-round.evening {
+    background: #f3e8ff;
+    border-color: #e9d5ff;
+    color: #7c3aed;
+}
+
+/* ── 空态 / 骨架 ─────────────────────────────────────── */
+.ml-page .acct-panel .ml-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    margin: 0;
+    text-align: center;
+    color: var(--muted);
+}
+
+.ml-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.ml-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.ml-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.ml-empty span {
+    font-size: 12px;
+}
+
+.ml-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 0 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ml-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: ml-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-provider {
+    width: 90px;
+}
+
+.sk-account {
+    width: 130px;
+}
+
+.sk-round {
+    width: 44px;
+}
+
+.sk-time {
+    width: 60px;
+}
+
+.sk-state {
+    width: 64px;
+}
+
+.sk-note {
+    flex: 1;
+}
+
+@keyframes ml-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+/* 分页条贴紧表格 */
 :deep(.simple-pager) {
-    padding: 4px 12px 8px;
+    padding: 4px 16px 8px;
 }
 </style>

@@ -1,16 +1,21 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
-import { fetchAiLeaderboardPage, fetchGroupPlan } from '../api.js';
+import { fetchAiLeaderboardPage, fetchCatalog } from '../api.js';
 import { fmtClock } from '../format.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
 import SimplePager from '../components/SimplePager.vue';
+import Icon from '../components/Icon.vue';
 
 /**
  * AIHOT 模型排行榜（第三方实测聚合榜）：
  * 后端每天 12:00（北京时间）抓一次并落库（router_aihot_model + router_aihot_md），
  * 本页分页读库。编程分是调度基础分的一档（人工分 → AIHOT 编程分 → 知识库 bench），
  * 其余维度只做展示。池里已有的模型（模型归类页那些家族）整行高亮，方便一眼对照。
+ *
+ * 跨接入（2026-12-08）：池成员来自全部接入（fetchCatalog().pools）。
+ * 高亮仍是**纯模型名匹配**（口径甲）：榜单是模型级榜单，不按接入拆列；
+ * 归类口径的家族名按裸渠道 id 查知识库（知识库跨接入共享）。
  */
 const PAGE_SIZE = 20;
 
@@ -36,14 +41,19 @@ function inPool(row) {
     return poolKeys.value.has(nameKey(row.model));
 }
 
-/** 读池成员，按归类口径收集家族名；失败就当作空池（不高亮）。 */
+/**
+ * 读池成员（跨接入），按归类口径收集家族名；失败就当作空池（不高亮）。
+ * 家族名 / 版本名按**裸渠道 id** 查知识库（知识库跨接入共享，复合键查不到）。
+ */
 async function loadPoolKeys() {
     try {
-        const payload = await fetchGroupPlan();
+        const payload = await fetchCatalog();
         const keys = new Set();
         for (const pool of payload?.pools ?? []) {
             for (const member of pool.members ?? []) {
-                const resolved = resolveModelGroup(member.provider, member.model);
+                // 裸渠道 id：目录行自带 channelId；缺了回落复合键剥前缀
+                const channelId = memberChannelId(member);
+                const resolved = resolveModelGroup(channelId, member.model);
                 for (const candidate of [resolved?.meta?.version, resolved?.key, member.model]) {
                     const key = nameKey(candidate);
                     if (key) {
@@ -56,6 +66,20 @@ async function loadPoolKeys() {
     } catch {
         // 池读不到：不高亮，不影响榜单展示
     }
+}
+
+/** 成员的裸渠道 id：目录行自带 channelId；缺了回落复合键剥前缀（旧后端兼容）。 */
+function memberChannelId(member) {
+    const channelId = String(member?.channelId ?? '').trim();
+    if (channelId) {
+        return channelId;
+    }
+    const text = String(member?.provider ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(index + 2);
+    }
+    return text;
 }
 
 /** 厂商中文名：有公认中文名的显示中文，其余（OpenAI / Anthropic / Meta / xAI 等）保留原文。 */
@@ -161,9 +185,26 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page lb-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <!-- 卡片头：标题 + 刷新；筛选与搜索同一行 -->
+            <header class="lb-head">
+                <div class="lb-head-main">
+                    <div class="lb-title-line">
+                        <span class="lb-title">AIHOT 模型排行榜</span>
+                        <span class="lb-total">共 {{ total }} 个模型</span>
+                    </div>
+                    <p class="lb-sub">第三方实测聚合榜 · 每天 12:00（北京时间）同步 · 编程分是调度基础分的一档</p>
+                </div>
+                <div class="lb-head-actions">
+                    <span class="refresh-note">
+                        榜单更新于 {{ meta.updatedText || '—' }}<template v-if="meta.fetchedAt"> · 本机同步于 {{ fmtClock(meta.fetchedAt) }}</template>
+                    </span>
+                    <button class="btn small" :disabled="loading" @click="load">刷新</button>
+                </div>
+            </header>
+
+            <div class="lb-filters">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -171,98 +212,129 @@ onMounted(() => {
                         size="small"
                         clearable
                         placeholder="模型 / 厂商…"
-                        class="acct-search"
+                        class="lb-search"
                     />
                 </div>
-                <div class="acct-field">
-                    <span class="acct-field-label">范围</span>
-                    <div class="seg">
-                        <button class="seg-btn" :class="{ active: scope === 'all' }" @click="scope = 'all'">全部</button>
-                        <button class="seg-btn" :class="{ active: scope === 'cn' }" @click="scope = 'cn'">国内</button>
-                        <button class="seg-btn" :class="{ active: scope === 'intl' }" @click="scope = 'intl'">国外</button>
-                    </div>
+                <div class="seg">
+                    <button class="seg-btn" :class="{ active: scope === 'all' }" @click="scope = 'all'">全部</button>
+                    <button class="seg-btn" :class="{ active: scope === 'cn' }" @click="scope = 'cn'">国内</button>
+                    <button class="seg-btn" :class="{ active: scope === 'intl' }" @click="scope = 'intl'">国外</button>
                 </div>
-                <span class="muted-text acct-toolbar-note">
-                    显示 {{ total }} 条 · 榜单更新于 {{ meta.updatedText || '—' }}
-                </span>
-                <div class="acct-toolbar-actions">
-                    <span v-if="meta.fetchedAt" class="refresh-note">本机同步于 {{ fmtClock(meta.fetchedAt) }}</span>
-                    <button class="btn small" :disabled="loading" @click="load">刷新</button>
-                </div>
+                <span class="lb-filter-note">显示 {{ rows.length }} / {{ total }} 条</span>
             </div>
 
-            <div class="plan-notice info">
+            <div class="lb-note">
                 口径：<b>综合</b> = 编程 38% / 科研 19% / 专业办公 19% / 知识问答 14% / 真人盲选 10% 加权；
                 <b>编程 / 科研 / 办公 / 知识</b> 四列来自对应分类榜（各自只列该领域测得够多的模型，缺测显示「—」）。
                 AIHOT 评分不是正确率，也不是 DeepSWE 权威参考分；两套分不混算。
                 其中<b>编程分是调度基础分的一档</b>（人工分 → AIHOT 编程分 → 知识库 bench），其余维度只做展示。
             </div>
 
-            <div v-if="error" class="plan-notice danger">
+            <div v-if="error" class="lb-error">
                 榜单同步失败：{{ error }}（{{ rows.length > 0 ? '显示的是上次快照' : '还没有可用快照' }}）
             </div>
-            <div v-if="!loading && rows.length === 0" class="empty acct-empty">
-                还没有榜单数据：服务每天 12:00（北京时间）自动同步，到点后再看
+
+            <!-- 首轮加载：骨架行 -->
+            <div v-if="!rows.length && loading" class="lb-skeleton" aria-hidden="true">
+                <div v-for="row in 8" :key="row" class="lb-skeleton-row">
+                    <span class="sk sk-rank"></span>
+                    <span class="sk sk-model"></span>
+                    <span class="sk sk-vendor"></span>
+                    <span class="sk sk-score"></span>
+                    <span class="sk sk-score"></span>
+                    <span class="sk sk-score"></span>
+                    <span class="sk sk-score"></span>
+                    <span class="sk sk-score"></span>
+                    <span class="sk sk-date"></span>
+                    <span class="sk sk-price"></span>
+                    <span class="sk sk-price"></span>
+                    <span class="sk sk-price"></span>
+                </div>
             </div>
 
-            <div v-else class="acct-scroll">
-                <table class="plan-table">
+            <!-- 空态：图标 + 说明 -->
+            <div v-else-if="!rows.length" class="lb-empty">
+                <span class="lb-empty-icon"><Icon name="models" /></span>
+                <p>{{ keyword.trim() ? '没有匹配的模型' : '还没有榜单数据' }}</p>
+                <span>{{ keyword.trim() ? '换个关键词，或切到「全部」范围再试' : '服务每天 12:00（北京时间）自动同步，到点后再看' }}</span>
+            </div>
+
+            <div v-else class="lb-scroll">
+                <table class="lb-table">
                     <colgroup>
-                        <col style="width: 72px" />
-                        <col />
-                        <col style="width: 150px" />
-                        <col style="width: 86px" />
-                        <col style="width: 86px" />
-                        <col style="width: 86px" />
-                        <col style="width: 86px" />
-                        <col style="width: 86px" />
-                        <col style="width: 116px" />
-                        <col style="width: 104px" />
-                        <col style="width: 104px" />
-                        <col style="width: 104px" />
+                        <col style="width: 5%" />
+                        <col style="width: 16%" />
+                        <col style="width: 11%" />
+                        <col style="width: 7%" />
+                        <col style="width: 6%" />
+                        <col style="width: 6%" />
+                        <col style="width: 6%" />
+                        <col style="width: 6%" />
+                        <col style="width: 9%" />
+                        <col style="width: 9%" />
+                        <col style="width: 9%" />
+                        <col style="width: 10%" />
                     </colgroup>
                     <thead>
                         <tr>
-                            <th>名次</th>
+                            <th class="lb-num">名次</th>
                             <th>模型</th>
                             <th>厂商</th>
-                            <th title="综合评分：编程 38% / 科研 19% / 专业办公 19% / 知识问答 14% / 真人盲选 10% 加权；50 分是参照模型平均水平，相差 3 分以内先后可能变化">综合</th>
-                            <th title="编程分类榜评分；调度基础分取这一列">编程</th>
-                            <th title="科研分类榜评分">科研</th>
-                            <th title="专业办公分类榜评分">办公</th>
-                            <th title="知识问答分类榜评分">知识</th>
+                            <th class="lb-num" title="综合评分：编程 38% / 科研 19% / 专业办公 19% / 知识问答 14% / 真人盲选 10% 加权；50 分是参照模型平均水平，相差 3 分以内先后可能变化">综合</th>
+                            <th class="lb-num" title="编程分类榜评分；调度基础分取这一列">编程</th>
+                            <th class="lb-num" title="科研分类榜评分">科研</th>
+                            <th class="lb-num" title="专业办公分类榜评分">办公</th>
+                            <th class="lb-num" title="知识问答分类榜评分">知识</th>
                             <th title="模型官方上线日期（来自榜单）">上线日期</th>
-                            <th title="官方 API 价格：缓存命中（元/百万 Token），榜单没给就空着">缓存命中</th>
-                            <th title="官方 API 价格：输入（元/百万 Token）">输入</th>
-                            <th title="官方 API 价格：输出（元/百万 Token）">输出</th>
+                            <th class="lb-num" title="官方 API 价格：缓存命中（元/百万 Token），榜单没给就空着">缓存命中</th>
+                            <th class="lb-num" title="官方 API 价格：输入（元/百万 Token）">输入</th>
+                            <th class="lb-num" title="官方 API 价格：输出（元/百万 Token）">输出</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="row in rows" :key="row.model" :class="{ 'aihot-in-pool': inPool(row) }">
-                            <td><span class="rk-rank-badge" :class="{ top: row.rank <= 3 }">{{ row.rank }}</span></td>
+                        <tr v-for="row in rows" :key="row.model" :class="{ 'is-pool': inPool(row) }">
+                            <td class="lb-num">
+                                <span class="lb-rank" :class="{ top: row.rank <= 3 }">{{ row.rank }}</span>
+                            </td>
                             <td>
-                                <span class="account-name" :title="inPool(row) ? row.model + '（已在模型池）' : row.model">{{ row.model }}</span>
-                                <span v-if="inPool(row)" class="aihot-pool-badge">池</span>
+                                <div class="lb-model-cell">
+                                    <span class="lb-model-name" :title="inPool(row) ? row.model + '（已在模型池）' : row.model">{{ row.model }}</span>
+                                    <span v-if="inPool(row)" class="lb-pool-tag" title="已在模型池（模型归类页的家族）">池</span>
+                                </div>
                             </td>
                             <td>
                                 <div class="model-name-cell">
-                                    <span class="account-name">{{ vendorCn(row.vendor) }}</span>
-                                    <span v-if="vendorSub(row.vendor)" class="account-sub">{{ vendorSub(row.vendor) }}</span>
+                                    <span class="lb-vendor" :title="row.vendor">{{ vendorCn(row.vendor) }}</span>
+                                    <span v-if="vendorSub(row.vendor)" class="lb-vendor-sub">{{ vendorSub(row.vendor) }}</span>
                                 </div>
                             </td>
-                            <td><span class="score-badge">{{ row.score }}</span></td>
-                            <td><span v-if="row.coding !== null && row.coding !== undefined" class="score-badge">{{ row.coding }}</span><span v-else class="muted-text">—</span></td>
-                            <td><span v-if="row.reasoning !== null && row.reasoning !== undefined" class="score-badge">{{ row.reasoning }}</span><span v-else class="muted-text">—</span></td>
-                            <td><span v-if="row.professional !== null && row.professional !== undefined" class="score-badge">{{ row.professional }}</span><span v-else class="muted-text">—</span></td>
-                            <td><span v-if="row.knowledge !== null && row.knowledge !== undefined" class="score-badge">{{ row.knowledge }}</span><span v-else class="muted-text">—</span></td>
-                            <td class="num">{{ row.released }}</td>
-                            <td class="num" :title="row.price">{{ priceText(row.cachePrice) }}</td>
-                            <td class="num" :title="row.price">{{ priceText(row.inputPrice) }}</td>
-                            <td class="num" :title="row.price">{{ priceText(row.outputPrice) }}</td>
+                            <td class="lb-num"><span class="lb-score lb-score-main">{{ row.score }}</span></td>
+                            <td class="lb-num">
+                                <span v-if="row.coding !== null && row.coding !== undefined" class="lb-score">{{ row.coding }}</span>
+                                <span v-else class="lb-dash">—</span>
+                            </td>
+                            <td class="lb-num">
+                                <span v-if="row.reasoning !== null && row.reasoning !== undefined" class="lb-score">{{ row.reasoning }}</span>
+                                <span v-else class="lb-dash">—</span>
+                            </td>
+                            <td class="lb-num">
+                                <span v-if="row.professional !== null && row.professional !== undefined" class="lb-score">{{ row.professional }}</span>
+                                <span v-else class="lb-dash">—</span>
+                            </td>
+                            <td class="lb-num">
+                                <span v-if="row.knowledge !== null && row.knowledge !== undefined" class="lb-score">{{ row.knowledge }}</span>
+                                <span v-else class="lb-dash">—</span>
+                            </td>
+                            <td class="lb-date" :title="row.released">{{ row.released || '—' }}</td>
+                            <td class="lb-num" :title="row.price">{{ priceText(row.cachePrice) }}</td>
+                            <td class="lb-num" :title="row.price">{{ priceText(row.inputPrice) }}</td>
+                            <td class="lb-num" :title="row.price">{{ priceText(row.outputPrice) }}</td>
                         </tr>
                     </tbody>
                 </table>
-                <div v-if="rows.length === 0" class="empty acct-empty">没有匹配的模型</div>
+            </div>
+
+            <div v-if="total > 0" class="lb-pager">
                 <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="total" unit="个模型" />
             </div>
 
@@ -275,24 +347,341 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 池内模型高亮：整行浅品牌底 + 模型名加粗，和「模型归类」页的家族一一对应 */
-.aihot-in-pool {
-    background: var(--brand-soft);
+/* ── 榜单页：一张白卡 + 紧凑数据表（只在本页生效） ─────────────── */
+
+/* 卡片头：左侧标题 / 说明，右侧刷新 */
+.lb-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 13px 16px 11px;
+    border-bottom: 1px solid var(--line);
 }
 
-.aihot-in-pool .account-name {
-    color: var(--brand);
+.lb-head-main {
+    min-width: 0;
+}
+
+.lb-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.lb-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.lb-total {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.lb-sub {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+}
+
+.lb-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    padding-top: 1px;
+}
+
+/* 筛选行：搜索 + 范围 + 行数，紧跟卡片头 */
+.lb-filters {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.lb-search {
+    width: 230px;
+}
+
+.lb-filter-note {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* 口径说明：浅底细边框，不抢数据 */
+.lb-note {
+    margin: 10px 16px 0;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.65;
+}
+
+.lb-note b {
+    color: var(--text-soft);
     font-weight: 600;
 }
 
-.aihot-pool-badge {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 0 5px;
+.lb-error {
+    margin: 8px 16px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--danger);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 骨架：首轮加载占位 */
+.lb-skeleton {
+    padding: 4px 16px 10px;
+}
+
+.lb-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 39px;
+    border-bottom: 1px solid #f0f2f7;
+}
+
+.lb-skeleton-row:last-child {
+    border-bottom: 0;
+}
+
+.sk {
+    display: block;
+    height: 10px;
     border-radius: 4px;
-    background: var(--brand);
-    color: #fff;
-    font-size: 10px;
+    background: #eef0f4;
+}
+
+.sk-rank { width: 22px; }
+.sk-model { width: 26%; }
+.sk-vendor { width: 70px; }
+.sk-score { width: 34px; }
+.sk-date { width: 72px; }
+.sk-price { width: 52px; }
+
+/* 空态：图标 + 两行说明 */
+.lb-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 52px 16px;
+    text-align: center;
+}
+
+.lb-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    color: var(--faint);
+}
+
+.lb-empty-icon :deep(svg) {
+    width: 20px;
+    height: 20px;
+}
+
+.lb-empty p {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.lb-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* 宽表：窄屏横向滚动，不撑破卡片圆角 */
+.lb-scroll {
+    width: 100%;
+    overflow-x: auto;
+    margin-top: 10px;
+}
+
+.lb-table {
+    width: 100%;
+    min-width: 960px;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.lb-table th {
+    position: static;
+    height: 34px;
+    padding: 0 10px;
+    background: var(--surface-2);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.lb-table th.lb-num {
+    text-align: right;
+}
+
+.lb-table td {
+    height: 39px;
+    padding: 0 10px;
+    border-bottom: 1px solid #f0f2f7;
+    font-size: 12.5px;
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lb-table tbody tr:hover td {
+    background: #fafbfc;
+}
+
+.lb-table tbody tr.is-pool td {
+    background: #f8f9ff;
+}
+
+.lb-table tbody tr.is-pool:hover td {
+    background: #f4f6ff;
+}
+
+.lb-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 名次：普通灰字，前三名品牌色加粗 */
+.lb-rank {
+    display: inline-block;
+    min-width: 18px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.lb-rank.top {
+    color: var(--brand);
+    font-weight: 700;
+}
+
+/* 模型名 + 池标记 */
+.lb-model-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.lb-model-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.lb-pool-tag {
+    flex: 0 0 auto;
+    padding: 0 6px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
     line-height: 16px;
+    white-space: nowrap;
+}
+
+/* 厂商两行 */
+.lb-vendor {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    color: var(--text-soft);
+}
+
+.lb-vendor-sub {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-top: 1px;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+}
+
+.lb-score {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-soft);
+}
+
+.lb-score-main {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.lb-dash {
+    color: var(--faint);
+}
+
+.lb-date {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.lb-pager {
+    padding: 8px 16px;
+}
+
+.lb-pager :deep(.simple-pager) {
+    padding: 0;
+}
+
+@media (max-width: 760px) {
+    .lb-search {
+        width: 180px;
+    }
+
+    .lb-filter-note {
+        margin-left: 0;
+    }
 }
 </style>

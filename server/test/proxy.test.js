@@ -334,3 +334,360 @@ test('手机号脱敏：11 位遮中间四位，长数字串与已遮文案不�
     assert.equal(maskPhoneInText(null), '');
     assert.equal(maskPhoneInText(undefined), '');
 });
+
+/**
+ * 接入层出站（复合键改造）：
+ * hub 的 resolveTarget 决定这次发到哪（地址 / 密钥 / 上游模型 / 附加头），
+ * target 未就绪时与「单号组缺失」同款处置（短冷却该号、不发请求）。
+ * 用假 fetch 接管全局 fetch，不连任何真实端口。
+ */
+
+/** 假 app：只收路由处理函数，不启动 Fastify */
+function fakeApp() {
+    const handlers = {};
+    return {
+        handlers,
+        app: {
+            get(path, handler) {
+                handlers[`GET ${path}`] = handler;
+            },
+            post(path, handler) {
+                handlers[`POST ${path}`] = handler;
+            }
+        }
+    };
+}
+
+/** 假 channelState：记录冷却 / 换号锁调用，其余放行 */
+function fakeChannelState() {
+    const calls = { cooldown: [], lockSwitch: [], backoff: [] };
+    return {
+        calls,
+        state: {
+            stateOf: () => ({ activeAccountId: 'acc1', inFlight: 0, lastServedAt: 0, switching: false, switchLockUntil: 0 }),
+            tryAcquire: () => true,
+            release: () => {},
+            isSwitching: () => false,
+            isChannelCooling: () => false,
+            isSwitchLocked: () => false,
+            beginSwitch: () => true,
+            completeSwitch: () => {},
+            abortSwitch: () => {},
+            activate: () => {},
+            cooldownAccount: (provider, accountId, seconds, reason) => {
+                calls.cooldown.push({ provider, accountId, seconds, reason });
+            },
+            lockSwitch: (provider, seconds, reason) => {
+                calls.lockSwitch.push({ provider, seconds, reason });
+            },
+            backoffChannel: (provider, seconds, reason) => {
+                calls.backoff.push({ provider, seconds, reason });
+            },
+            noteRateLimit: () => ({ strikes: 0, escalated: false }),
+            blockFeature: () => {},
+            excludeModel: () => {},
+            excludeAccountModel: () => {},
+            blockVision: () => {},
+            capContext: () => {},
+            accountCooldownRemaining: () => 0
+        }
+    };
+}
+
+/** 假 reply：够非流式 / 失败应答走完 code / header / send */
+async function fakeReply() {
+    const { EventEmitter } = await import('node:events');
+    const raw = new EventEmitter();
+    raw.writableEnded = false;
+    const reply = {
+        raw,
+        statusCode: null,
+        body: null,
+        hijack() {},
+        code(status) {
+            reply.statusCode = status;
+            return reply;
+        },
+        header() {
+            return reply;
+        },
+        send(body) {
+            reply.body = body;
+            return reply;
+        }
+    };
+    return reply;
+}
+
+/** 选路结果：状态键用复合键 */
+function pickedOf(provider) {
+    return {
+        provider,
+        accountId: 'acc1',
+        model: 'glm-5.3-flash',
+        score: 0,
+        tier: null,
+        contextTokens: 100,
+        outputTokens: 100,
+        modelMaxOutputTokens: 0,
+        outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+        switchInfo: null,
+        trace: null
+    };
+}
+
+/** 注册一个测试用 proxy：registry / channelState / accessHub / 选中的渠道都可注入 */
+async function registerTestProxy({ accessHub = null, registry = {}, channelState = fakeChannelState(), records = [], syncCounter = { calls: 0 }, provider = 'zcode2api::zcode' } = {}) {
+    const { registerProxy } = await import('../src/proxy.js');
+    const { app, handlers } = fakeApp();
+    registerProxy({
+        app,
+        config: {
+            routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+            gateway: { baseUrl: 'http://127.0.0.1:1' }
+        },
+        registry: {
+            getPools: () => [],
+            state: { accounts: [] },
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+            isModelEnabled: () => true,
+            isAccountRoutable: () => true,
+            syncRoutingGroups: () => {
+                syncCounter.calls += 1;
+                return Promise.resolve();
+            },
+            ...registry
+        },
+        scheduler: { select: () => pickedOf(provider) },
+        channelState: channelState.state ?? channelState,
+        store: { record: entry => records.push(entry) },
+        switchLog: { record() {} },
+        waitQueue: { depth: () => 0, notifyOne() {}, wait: async () => {} },
+        accessHub
+    });
+    return { handlers, channelState, records };
+}
+
+test('接入层出站：URL / 密钥 / 上游模型 / 附加头都来自 hub 目标', async () => {
+    const fetchCalls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+        fetchCalls.push({ url, options });
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async json() {
+                return { id: 'x', usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
+            },
+            async text() {
+                return '';
+            }
+        };
+    };
+    try {
+        const records = [];
+        const { handlers } = await registerTestProxy({
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'zcode2api',
+                    channelId: 'zcode',
+                    baseUrl: 'http://z2a.local:13001',
+                    apiKey: 'z2a-secret-key',
+                    outboundModel: 'glm-5.3-flash-upstream',
+                    headers: { 'x-upstream-tag': 'z2a' }
+                })
+            },
+            records
+        });
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            reply
+        );
+
+        assert.equal(fetchCalls.length, 1, '应该只发一次');
+        assert.equal(fetchCalls[0].url, 'http://z2a.local:13001/v1/chat/completions', '地址来自目标');
+        assert.equal(fetchCalls[0].options.headers.Authorization, 'Bearer z2a-secret-key', '鉴权来自目标');
+        assert.equal(fetchCalls[0].options.headers['x-upstream-tag'], 'z2a', '附加头要合并进请求');
+        assert.equal(JSON.parse(fetchCalls[0].options.body).model, 'glm-5.3-flash-upstream', '上游模型 id 来自目标');
+        assert.equal(reply.statusCode, 200);
+        assert.equal(JSON.stringify(records).includes('z2a-secret-key'), false, '密钥不能进请求流水');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('请求流水带接入 id：复合键剥前缀，旧裸键留空', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return { id: 'x', usage: {} };
+        },
+        async text() {
+            return '';
+        }
+    });
+    try {
+        const accessHub = {
+            getPools: () => [],
+            snapshot: () => ({ accounts: [] }),
+            resolveTarget: () => ({
+                ok: true,
+                accessId: 'zcode2api',
+                channelId: 'zcode',
+                baseUrl: 'http://z2a.local:13001',
+                apiKey: 'k',
+                outboundModel: 'glm-5.3-flash-upstream',
+                headers: {}
+            })
+        };
+        const composite = [];
+        const compositeProxy = await registerTestProxy({ accessHub, records: composite, provider: 'zcode2api::zcode' });
+        await compositeProxy.handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            await fakeReply()
+        );
+        assert.equal(composite[0]?.accessId, 'zcode2api', '复合键要剥出接入 id');
+        assert.equal(composite[0]?.provider, 'zcode2api::zcode', '渠道仍记复合键');
+
+        const bare = [];
+        const bareProxy = await registerTestProxy({ accessHub, records: bare, provider: 'racoon' });
+        await bareProxy.handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            await fakeReply()
+        );
+        assert.equal(bare[0]?.accessId, '', '旧裸键不猜接入，留空给页面兜底');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('接入层出站：目标未就绪时不发请求、按复合键短冷却该号', async () => {
+    let fetched = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+        fetched += 1;
+        throw new Error('目标未就绪时不该发请求');
+    };
+    try {
+        const { FIXED_FAILURE_SEC } = await import('../../shared/failureDurations.js');
+        const records = [];
+        const channelState = fakeChannelState();
+        const { handlers } = await registerTestProxy({
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({ ok: false, reason: '单号 key 未就绪' })
+            },
+            channelState,
+            records
+        });
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [] }, headers: {} },
+            reply
+        );
+
+        assert.equal(fetched, 0, '解析不到目标时不该发请求');
+        assert.equal(channelState.calls.cooldown.length, 1, '应该冷却该号');
+        assert.equal(channelState.calls.cooldown[0].provider, 'zcode2api::zcode', '状态按复合键写');
+        assert.equal(channelState.calls.cooldown[0].seconds, FIXED_FAILURE_SEC.noGroupCooldown);
+        assert.equal(records[0]?.error, '单号 key 未就绪', '流水记目标未就绪的原因');
+        assert.equal(reply.statusCode, 502, '本单最终按上游失败回');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('404 缺组特判只对 Agent2API：zcode2api 的 404 不重拉单号组', async () => {
+    const bodyText = JSON.stringify({ error: { code: 'model_not_found', message: '模型不存在' } });
+    const originalFetch = globalThis.fetch;
+    const install404 = () => {
+        globalThis.fetch = async () => ({
+            ok: false,
+            status: 404,
+            headers: { get: () => 'application/json' },
+            async text() {
+                return bodyText;
+            }
+        });
+    };
+    try {
+        const { FIXED_FAILURE_SEC } = await import('../../shared/failureDurations.js');
+
+        // zcode2api：上游模型故意写成 acct- 形态，证明拦截来自接入判定而不是前缀
+        const z2aState = fakeChannelState();
+        const z2aSync = { calls: 0 };
+        const z2a = await registerTestProxy({
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'zcode2api',
+                    baseUrl: 'http://z2a.local',
+                    apiKey: 'k',
+                    outboundModel: 'acct-fake-group'
+                })
+            },
+            channelState: z2aState,
+            syncCounter: z2aSync
+        });
+        install404();
+        await z2a.handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [] }, headers: {} },
+            await fakeReply()
+        );
+        assert.equal(z2aSync.calls, 0, 'zcode2api 的 404 不该重拉 Agent2API 单号组');
+        assert.equal(z2aState.calls.cooldown.length, 0, '也不该按缺组冷却（通用 404 透传）');
+
+        // agent2api：同样的响应与 acct- 模型，走缺组处置
+        const a2aState = fakeChannelState();
+        const a2aSync = { calls: 0 };
+        const a2a = await registerTestProxy({
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'agent2api',
+                    baseUrl: 'http://a2a.local',
+                    apiKey: 'k',
+                    outboundModel: 'acct-fake-group'
+                })
+            },
+            channelState: a2aState,
+            syncCounter: a2aSync,
+            provider: 'agent2api::racoon'
+        });
+        install404();
+        await a2a.handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [] }, headers: {} },
+            await fakeReply()
+        );
+        assert.equal(a2aSync.calls, 1, 'Agent2API 缺组要立刻重拉对账');
+        assert.equal(a2aState.calls.cooldown.length, 1, 'Agent2API 缺组要冷却该号');
+        assert.equal(a2aState.calls.cooldown[0].provider, 'agent2api::racoon');
+        assert.equal(a2aState.calls.cooldown[0].seconds, FIXED_FAILURE_SEC.noGroupCooldown);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('错误文案脱敏：Bearer 短 token 与 api_key / x-api-key 字段值都要盖住', () => {
+    const text = 'upstream echo: Authorization: Bearer zk2-old-secret, {"api_key":"sk-live-12345678","x-api-key":"abcd1234efgh"}';
+    const masked = maskPhoneInText(text);
+    assert.equal(masked.includes('zk2-old-secret'), false);
+    assert.equal(masked.includes('sk-live-12345678'), false);
+    assert.equal(masked.includes('abcd1234efgh'), false);
+    assert.ok(masked.includes('Bearer ••••'));
+});

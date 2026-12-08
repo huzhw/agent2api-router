@@ -214,6 +214,7 @@ export function createStatePersistence({ redis, logLine }) {
      * 启动恢复：SCAN 本前缀全部键，解析分类灌回 channelState.restoreFromPersistence。
      * 过期判定在 restore 里做（until > now 才收），这里只搬运。
      * options.accountExists(provider, accountId)：可选校验，活跃号已删的号与锁整对丢弃。
+     * options.mapProvider(provider)：可选，把旧裸渠道 id 映射成复合键（多接入命名空间迁移）。
      * Redis 不可用返回 { ok: false, restored: 0 }，启动照常。
      */
     async function restore(channelState, options = {}) {
@@ -298,7 +299,16 @@ export function createStatePersistence({ redis, logLine }) {
                             continue;
                         }
                     }
-                    entries.push({ kind: parsed.kind, parts: parsed.parts, value });
+                    // 多接入命名空间迁移：旧键的 provider 是裸渠道 id，交给调用方映射成
+                    // `agent2api::<旧provider>`；不映射会恢复出读不到状态的孤儿键
+                    let parts = parsed.parts;
+                    if (typeof options.mapProvider === 'function' && parts.length > 0) {
+                        const mapped = options.mapProvider(parts[0]);
+                        if (typeof mapped === 'string' && mapped !== '') {
+                            parts = [mapped, ...parts.slice(1)];
+                        }
+                    }
+                    entries.push({ kind: parsed.kind, parts, value });
                 }
             }
             const restored = channelState.restoreFromPersistence(entries, Date.now(), options);

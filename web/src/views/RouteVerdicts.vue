@@ -1,11 +1,14 @@
 <script setup>
+import AccessChip from '../components/AccessChip.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { ensureIcons } from '../icons.js';
-import { fetchModels } from '../api.js';
+import { fetchCatalog } from '../api.js';
 import { fmtClock } from '../format.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
+import Icon from '../components/Icon.vue';
+import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
  * 权重来源页（只读）：按「渠道 × 模型」逐条列出判定，官转、官渠同表展示，类型列区分：
@@ -17,6 +20,11 @@ import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
  * 判定来源列标明这条来自逐模型配置、前缀配置还是渠道默认，方便核对：
  * 渠道默认不等于逐条核实过，要收紧就在 shared/routeMeta.js 补例外。
  * 数据取本地模型目录（不访问网关），切页按需刷新。
+ *
+ * 跨接入（2026-12-08）：目录来自 fetchCatalog().providers（全部接入）。
+ * 渠道名按复合键查标签表；**判定（verdictOf）与知识库一律用裸 channelId**
+ * —— 知识库跨接入共享（zcode2api 反代的就是智谱官方客户端，它的 zcode 渠道吃同一份知识库）。
+ * 接入徽标传 row.accessId（复合键自己带接入前缀，传裸 id 会恒显示 Agent2API）。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
 
@@ -32,8 +40,8 @@ let lastLoadAt = 0;
 async function load() {
     loading.value = true;
     try {
-        const payload = await fetchModels();
-        catalog.value = payload.catalog ?? { providers: [] };
+        const payload = await fetchCatalog();
+        catalog.value = { providers: Array.isArray(payload.providers) ? payload.providers : [] };
         lastLoadAt = Date.now();
         updatedAt.value = lastLoadAt;
         error.value = '';
@@ -45,19 +53,59 @@ async function load() {
     }
 }
 
+/** 目录行的裸渠道 id：自带 channelId 优先；缺了从复合键 id 剥前缀（旧后端兼容）。 */
+function channelIdOf(provider) {
+    const channelId = String(provider?.channelId ?? '').trim();
+    if (channelId) {
+        return channelId;
+    }
+    const text = String(provider?.id ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(index + 2);
+    }
+    return text;
+}
+
+/** 目录行的接入 id：自带 accessId 优先；缺了从复合键前缀推，裸键算 Agent2API。 */
+function accessIdOfProvider(provider) {
+    const accessId = String(provider?.accessId ?? '').trim();
+    if (accessId) {
+        return accessId;
+    }
+    const text = String(provider?.id ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(0, index);
+    }
+    return 'agent2api';
+}
+
 /**
  * 展开成「渠道 × 模型」行，带判定与来源：官转 + 官渠三种形态进表。
  * 停用的模型也列出（置灰），核对时能看全渠道目录。
  */
 const allRows = computed(() => {
     const out = [];
+    /** 裸渠道 id → 出现过的接入 id 集合（判「同名渠道跨接入共用知识库」用） */
+    const accessesByChannel = new Map();
     for (const provider of catalog.value.providers ?? []) {
+        // 渠道名 / 判定都按复合键与裸渠道 id 分工：标签查复合键，知识库查裸 id
+        const channelId = channelIdOf(provider);
+        if (!channelId) {
+            continue;
+        }
+        const accessId = accessIdOfProvider(provider);
+        if (!accessesByChannel.has(channelId)) {
+            accessesByChannel.set(channelId, new Set());
+        }
+        accessesByChannel.get(channelId).add(accessId);
         for (const model of provider.models ?? []) {
             // 只核对在用的模型：停用的渠道模型不参与判定表
             if (model.enabled === false) {
                 continue;
             }
-            const verdict = verdictOf(provider.id, model.id);
+            const verdict = verdictOf(channelId, model.id);
             const kind = verdict.route?.verdict;
             // 官转 + 官渠三种形态（自部署 / 转售 / 未证）都进本页
             if (!KIND_TEXT[kind]) {
@@ -70,7 +118,10 @@ const allRows = computed(() => {
             out.push({
                 key: `${provider.id}\u0000${model.id}`,
                 providerId: provider.id,
-                providerLabel: provider.label || provider.id,
+                accessId,
+                channelId,
+                // 渠道名按复合键查共享标签表；页面自带 AccessChip，文字不再追加接入名（withAccess: false）
+                providerLabel: providerLabel(provider.id, { withAccess: false }),
                 modelId: model.id,
                 modelName: model.name || model.id,
                 kind,
@@ -82,6 +133,13 @@ const allRows = computed(() => {
                 source: verdict.route?.source ?? 'channel'
             });
         }
+    }
+    // 同名渠道在多家接入都有模型：两行都留着（口径甲），行上标一句「共用配置」
+    for (const row of out) {
+        const accesses = accessesByChannel.get(row.channelId);
+        row.sharedAccesses = accesses && accesses.size > 1
+            ? [...accesses].filter(accessId => accessId !== row.accessId)
+            : [];
     }
     return out;
 });
@@ -99,7 +157,7 @@ const rows = computed(() => {
         return allRows.value;
     }
     return allRows.value.filter(row => {
-        const text = `${row.providerId} ${row.providerLabel} ${row.modelId} ${row.modelName}`.toLowerCase();
+        const text = `${row.providerId} ${row.channelId} ${row.providerLabel} ${row.modelId} ${row.modelName}`.toLowerCase();
         return text.includes(kw);
     });
 });
@@ -122,6 +180,20 @@ const KIND_TEXT = {
 
 function kindText(kind) {
     return KIND_TEXT[kind] ?? '官渠';
+}
+
+/** 类型 / 结论的胶囊色调：官转绿、自部署蓝、转售黄、未证灰。 */
+function kindTone(kind) {
+    if (kind === 'direct') {
+        return 'ok';
+    }
+    if (kind === 'selfhost') {
+        return 'info';
+    }
+    if (kind === 'resale') {
+        return 'warn';
+    }
+    return 'muted';
 }
 
 /** 精度档徽标配色：原版绿、官方量化黄、轻量档蓝、未公开灰。 */
@@ -149,11 +221,24 @@ function sourceText(source) {
     return '渠道默认';
 }
 
+/** 判定来源胶囊色调：逐条核对绿、前缀配置蓝、渠道默认灰。 */
+function sourceTone(source) {
+    if (source === 'exact') {
+        return 'ok';
+    }
+    if (source === 'prefix') {
+        return 'info';
+    }
+    return 'muted';
+}
+
 onMounted(() => {
     if (!lastLoadAt || Date.now() - lastLoadAt >= REFRESH_MS) {
         load();
     }
     ensureIcons();
+    // 渠道名走共享标签表（按复合键存），读不到就先显示渠道 id
+    ensureChannelMeta().catch(() => {});
     timer = setInterval(load, REFRESH_MS);
 });
 
@@ -165,9 +250,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page">
+    <div class="account-page rv-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <!-- 卡片头：标题 + 刷新 -->
+            <header class="rv-head">
+                <div class="rv-head-main">
+                    <div class="rv-title-line">
+                        <span class="rv-title">官转判定</span>
+                        <span class="rv-counts">官转 {{ counts.direct }} 条 · 官渠 {{ counts.channel }} 条</span>
+                    </div>
+                    <p class="rv-sub">按「渠道 × 模型」逐条列出官转与官渠形态 · 结论来自公开依据与知识库，不是实测</p>
+                </div>
+                <div class="rv-head-actions">
+                    <span class="refresh-note">更新于 {{ fmtClock(updatedAt) }}</span>
+                    <button class="btn small" :disabled="loading" @click="load">刷新</button>
+                </div>
+            </header>
+
+            <!-- 筛选行：搜索 + 显示条数 -->
+            <div class="rv-filters">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -175,148 +276,420 @@ onBeforeUnmount(() => {
                         size="small"
                         clearable
                         placeholder="渠道 / 模型…"
-                        class="acct-search"
+                        class="rv-search"
                     />
                 </div>
-                <span class="muted-text acct-toolbar-note">
-                    官转 {{ counts.direct }} 条 · 官渠 {{ counts.channel }} 条 · 显示 {{ rows.length }} 条
-                </span>
-                <div class="acct-toolbar-actions">
-                    <span class="refresh-note">更新于 {{ fmtClock(updatedAt) }}</span>
-                    <button class="btn small" :disabled="loading" @click="load">刷新</button>
+                <span class="rv-filter-note">显示 {{ rows.length }} 条</span>
+            </div>
+
+            <div v-if="error" class="rv-error">{{ error }}</div>
+
+            <!-- 首轮加载：骨架行 -->
+            <div v-if="!updatedAt && loading" class="rv-skeleton" aria-hidden="true">
+                <div v-for="row in 8" :key="row" class="rv-skeleton-row">
+                    <span class="sk sk-provider"></span>
+                    <span class="sk sk-model"></span>
+                    <span class="sk sk-kind"></span>
+                    <span class="sk sk-verdict"></span>
+                    <span class="sk sk-weight"></span>
+                    <span class="sk sk-penalty"></span>
+                    <span class="sk sk-basis"></span>
+                    <span class="sk sk-source"></span>
                 </div>
             </div>
 
-            <div v-if="error" class="vp-error">{{ error }}</div>
+            <!-- 空态：图标 + 说明 -->
+            <div v-else-if="rows.length === 0" class="rv-empty">
+                <span class="rv-empty-icon"><Icon name="policy" /></span>
+                <p>当前没有官转或官渠条目</p>
+                <span>停用模型、无法确认的模型不在本页；去「模型清单」核对渠道目录</span>
+            </div>
 
-            <table class="models-table vp-table">
-                <colgroup>
-                    <col class="vp-c-provider" />
-                    <col class="vp-c-model" />
-                    <col class="vp-c-kind" />
-                    <col class="vp-c-verdict" />
-                    <col class="vp-c-weight" />
-                    <col class="vp-c-penalty" />
-                    <col class="vp-c-basis" />
-                    <col class="vp-c-source" />
-                </colgroup>
-                <thead>
-                    <tr>
-                        <th>渠道</th>
-                        <th>模型</th>
-                        <th title="官转 = 有公开依据的厂牌官方直发；官渠 = 渠道官方但上游形态未证">类型</th>
-                        <th>来源判定</th>
-                        <th title="按厂牌官方发布口径归类：原版 / 官方量化 / 轻量档 / 未公开">精度档</th>
-                        <th title="模型评分 = 权威参考分 × (1 − 扣减率)：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%">评分扣减</th>
-                        <th>依据</th>
-                        <th title="逐条核对 = routeMeta.js 里显式配置；渠道默认 = 只按渠道定性推出来的，没有逐条核实">判定来源</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr
-                        v-for="row in rows"
-                        :key="row.key"
-                    >
-                        <td>
-                            <div class="model-cell">
-                                <span class="account-name model-name">{{ row.providerLabel }}</span>
-                                <span class="account-sub model-id">{{ row.providerId }}</span>
-                            </div>
-                        </td>
-                        <td>
-                            <div class="model-cell">
-                                <span class="account-name model-name" :title="row.modelName">{{ row.modelName }}</span>
-                                <span class="account-sub model-id" :title="row.modelId">{{ row.modelId }}</span>
-                            </div>
-                        </td>
-                        <td>
-                            <span class="chip" :class="row.kind === 'direct' ? 'ok' : 'warn'">
-                                <i class="chip-dot"></i>{{ kindText(row.kind) }}
-                            </span>
-                        </td>
-                        <td class="meta-cell">
-                            <span class="meta-main">{{ row.verdictLine }}</span>
-                        </td>
-                        <td>
-                            <span class="chip" :class="weightChip(row.weight)">
-                                <i class="chip-dot"></i>{{ row.weight }}
-                            </span>
-                        </td>
-                        <td>
-                            <span class="chip" :class="row.penaltyRate > 0 ? 'warn' : 'ok'">
-                                <i class="chip-dot"></i>{{ penaltyText(row.penaltyRate) }}
-                            </span>
-                        </td>
-                        <td class="vp-basis">{{ row.basisLine }}</td>
-                        <td>
-                            <span class="chip" :class="row.source === 'channel' ? 'muted' : 'ok'">
-                                <i class="chip-dot"></i>{{ sourceText(row.source) }}
-                            </span>
-                        </td>
-                    </tr>
-                    <tr v-if="rows.length === 0 && !loading">
-                        <td colspan="8" class="vp-empty">
-                            当前没有官转或官渠条目
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
+            <div v-else class="rv-scroll">
+                <table class="rv-table">
+                    <colgroup>
+                        <col style="width: 13%" />
+                        <col style="width: 21%" />
+                        <col style="width: 8%" />
+                        <col style="width: 16%" />
+                        <col style="width: 8%" />
+                        <col style="width: 8%" />
+                        <col style="width: 17%" />
+                        <col style="width: 9%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>渠道</th>
+                            <th>模型</th>
+                            <th title="官转 = 有公开依据的厂牌官方直发；官渠 = 渠道官方但上游形态未证">类型</th>
+                            <th>来源判定</th>
+                            <th title="按厂牌官方发布口径归类：原版 / 官方量化 / 轻量档 / 未公开">精度档</th>
+                            <th title="模型评分 = 权威参考分 × (1 − 扣减率)：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%">评分扣减</th>
+                            <th>依据</th>
+                            <th title="逐条核对 = routeMeta.js 里显式配置；渠道默认 = 只按渠道定性推出来的，没有逐条核实">判定来源</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="row in rows" :key="row.key">
+                            <td>
+                                <div class="rv-two-line">
+                                    <span class="rv-name" :title="row.providerLabel">{{ row.providerLabel }}</span>
+                                    <span class="rv-id" :title="row.providerId">{{ row.providerId }}</span>
+                                    <AccessChip :access-id="row.accessId" />
+                                    <!-- 口径甲：同名渠道在多家接入都出现，两行都显示，并标一句共用同一份知识库 -->
+                                    <span
+                                        v-if="row.sharedAccesses.length > 0"
+                                        class="rv-id"
+                                        :title="`同名渠道 ${row.channelId} 在 ${row.sharedAccesses.join('、')} 接入也有模型：判定按裸渠道 id 查同一份知识库，改一处两边同时生效`"
+                                    >与另一接入共用这份配置</span>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="rv-two-line">
+                                    <span class="rv-name" :title="row.modelName">{{ row.modelName }}</span>
+                                    <span class="rv-id" :title="row.modelId">{{ row.modelId }}</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="rv-pill" :class="kindTone(row.kind)">
+                                    <i class="rv-dot"></i>{{ kindText(row.kind) }}
+                                </span>
+                            </td>
+                            <td>
+                                <span class="rv-pill rv-verdict" :class="kindTone(row.kind)" :title="row.verdictLine">
+                                    <i class="rv-dot"></i><span class="rv-pill-text">{{ row.verdictLine }}</span>
+                                </span>
+                            </td>
+                            <td>
+                                <span class="rv-pill" :class="weightChip(row.weight)">
+                                    <i class="rv-dot"></i>{{ row.weight }}
+                                </span>
+                            </td>
+                            <td>
+                                <span class="rv-pill" :class="row.penaltyRate > 0 ? 'warn' : 'ok'">
+                                    <i class="rv-dot"></i>{{ penaltyText(row.penaltyRate) }}
+                                </span>
+                            </td>
+                            <td class="rv-basis" :title="row.basisLine">{{ row.basisLine }}</td>
+                            <td>
+                                <span class="rv-pill" :class="sourceTone(row.source)">
+                                    <i class="rv-dot"></i>{{ sourceText(row.source) }}
+                                </span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="acct-footer">
+                <span class="footer-note">判定来源：shared/routeMeta.js 渠道 / 模型知识库 · 渠道默认不等于逐条核实，要收紧就在 routeMeta.js 补例外</span>
+                <span class="footer-note">只读页 · 数据取本地模型目录，不访问网关</span>
+            </div>
         </section>
     </div>
 </template>
 
 <style scoped>
-/* 判定表列宽：渠道 / 模型偏宽，依据占剩余，类型 / 精度档 / 来源收窄 */
-.vp-table col.vp-c-provider {
-    width: 14%;
+/* ── 官转判定页：白卡 + 判定胶囊 + 证据省略（只在本页生效） ─────── */
+
+.rv-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 13px 16px 11px;
+    border-bottom: 1px solid var(--line);
 }
 
-.vp-table col.vp-c-model {
-    width: 22%;
+.rv-head-main {
+    min-width: 0;
 }
 
-.vp-table col.vp-c-kind {
-    width: 8%;
+.rv-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
 }
 
-.vp-table col.vp-c-verdict {
-    width: 17%;
-}
-
-.vp-table col.vp-c-weight {
-    width: 7%;
-}
-
-.vp-table col.vp-c-penalty {
-    width: 8%;
-}
-
-.vp-table col.vp-c-basis {
-    width: 18%;
-}
-
-.vp-table col.vp-c-source {
-    width: 9%;
-}
-
-.vp-basis {
-    color: var(--text-dim);
-    font-size: 12px;
-}
-
-.vp-error {
-    margin: 12px 16px;
-    padding: 8px 12px;
-    border: 1px solid var(--warn-line, #d6a23a);
-    border-radius: 6px;
-    color: var(--warn, #b7791f);
-    font-size: 12px;
-}
-
-.vp-empty {
-    padding: 28px 0;
-    text-align: center;
-    color: var(--text-dim);
+.rv-title {
     font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.rv-counts {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rv-sub {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+}
+
+.rv-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    padding-top: 1px;
+}
+
+.rv-filters {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.rv-search {
+    width: 230px;
+}
+
+.rv-filter-note {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rv-error {
+    margin: 8px 16px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--danger);
+    color: var(--danger);
+    font-size: 12px;
+}
+
+/* 骨架 */
+.rv-skeleton {
+    padding: 4px 16px 10px;
+}
+
+.rv-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 40px;
+    border-bottom: 1px solid #f0f2f7;
+}
+
+.rv-skeleton-row:last-child {
+    border-bottom: 0;
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 4px;
+    background: #eef0f4;
+}
+
+.sk-provider { width: 12%; }
+.sk-model { width: 20%; }
+.sk-kind { width: 52px; }
+.sk-verdict { width: 110px; }
+.sk-weight { width: 46px; }
+.sk-penalty { width: 40px; }
+.sk-basis { width: 16%; }
+.sk-source { width: 58px; }
+
+/* 空态 */
+.rv-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 52px 16px;
+    text-align: center;
+}
+
+.rv-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    color: var(--faint);
+}
+
+.rv-empty-icon :deep(svg) {
+    width: 20px;
+    height: 20px;
+}
+
+.rv-empty p {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.rv-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.rv-scroll {
+    width: 100%;
+    overflow-x: auto;
+    margin-top: 10px;
+}
+
+.rv-table {
+    width: 100%;
+    min-width: 1060px;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.rv-table th {
+    position: static;
+    height: 34px;
+    padding: 0 10px;
+    background: var(--surface-2);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.rv-table td {
+    height: 39px;
+    padding: 0 10px;
+    border-bottom: 1px solid #f0f2f7;
+    font-size: 12.5px;
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rv-table tbody tr:hover td {
+    background: #fafbfc;
+}
+
+/* 渠道 / 模型两行 */
+.rv-two-line {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.rv-name {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    color: var(--text);
+    font-weight: 500;
+}
+
+.rv-id {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+}
+
+/* 细边框胶囊：文字 10.5px / 600 */
+.rv-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 19px;
+    max-width: 100%;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--text-soft);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.rv-dot {
+    width: 4px;
+    height: 4px;
+    flex: 0 0 4px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.rv-pill.ok {
+    border-color: #a7f3d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.rv-pill.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.rv-pill.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: var(--info);
+}
+
+.rv-pill.muted {
+    border-color: var(--line);
+    background: #f8fafc;
+    color: var(--muted);
+}
+
+.rv-verdict {
+    max-width: 100%;
+}
+
+.rv-pill-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 证据列：省略号 + 悬停 title 看全文 */
+.rv-basis {
+    color: var(--muted);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+    .rv-search {
+        width: 180px;
+    }
+
+    .rv-filter-note {
+        margin-left: 0;
+    }
 }
 </style>

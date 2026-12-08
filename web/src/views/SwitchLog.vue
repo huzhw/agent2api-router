@@ -1,13 +1,15 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import AccessChip from '../components/AccessChip.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchSwitches } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { explainCandidate, explainSummary } from '../../../shared/decisionWhy.js';
 
@@ -28,6 +30,8 @@ const REFRESH_MS = 5000;
 const switches = ref([]);
 const keyword = ref('');
 const causeFilter = ref('all');
+/** 接入筛选：'all' = 不筛；其余是接入 id（agent2api / zcode2api / 以后新加的） */
+const accessFilter = ref('all');
 const updatedAt = ref(0);
 const loading = ref(false);
 /** 当前打开的决策弹窗（null = 关闭） */
@@ -315,10 +319,36 @@ function whyText(item) {
     return explainCandidate(item, candidates, row => providerLabel(row.provider)) ?? '—';
 }
 
+/**
+ * 接入筛选项：按全量换号记录数（不受触发源 / 搜索筛选影响），Agent2API 排第一，其余按 id 排。
+ * 只有一家接入在跑时不显示这一栏。
+ */
+const accessOptions = computed(() => {
+    const counts = new Map();
+    for (const event of switches.value) {
+        const id = accessIdOfRow(event);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const rows = [...counts.entries()].map(([id, count]) => ({ id, label: accessLabelOf(id), count }));
+    rows.sort((left, right) => {
+        if (left.id === 'agent2api') {
+            return -1;
+        }
+        if (right.id === 'agent2api') {
+            return 1;
+        }
+        return left.id.localeCompare(right.id);
+    });
+    return rows;
+});
+
 const filtered = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
     return switches.value.filter(event => {
         if (causeFilter.value !== 'all' && event.cause !== causeFilter.value) {
+            return false;
+        }
+        if (accessFilter.value !== 'all' && accessIdOfRow(event) !== accessFilter.value) {
             return false;
         }
         if (!kw) {
@@ -375,9 +405,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page sw-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <div class="acct-toolbar sw-toolbar">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -397,42 +427,75 @@ onBeforeUnmount(() => {
                         <button class="seg-btn" :class="{ active: causeFilter === 'activate' }" @click="causeFilter = 'activate'">首次激活</button>
                     </div>
                 </div>
-                <span class="muted-text acct-toolbar-note">只显示最近 100 条，完整记录保留 7 天</span>
+                <!-- 接入筛选：两家以上接入都有换号记录时才出现 -->
+                <div v-if="accessOptions.length > 1" class="acct-field">
+                    <span class="acct-field-label">接入</span>
+                    <div class="seg">
+                        <button class="seg-btn" :class="{ active: accessFilter === 'all' }" @click="accessFilter = 'all'">
+                            全部 <span class="seg-count">{{ switches.length }}</span>
+                        </button>
+                        <button
+                            v-for="option in accessOptions"
+                            :key="option.id"
+                            class="seg-btn"
+                            :class="{ active: accessFilter === option.id }"
+                            @click="accessFilter = option.id"
+                        >
+                            {{ option.label }} <span class="seg-count">{{ option.count }}</span>
+                        </button>
+                    </div>
+                </div>
+                <span class="acct-toolbar-note">只显示最近 100 条，完整记录保留 7 天</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 5 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
-            <div class="stat-grid stat-grid-4">
-                <div class="stat-card">
-                    <div class="stat-label">本次显示</div>
-                    <div class="stat-value">{{ stats.total }}</div>
-                    <div class="stat-hint">共 {{ switches.length }} 条</div>
+            <!-- 顶部读数条：四个数并排 -->
+            <div class="sw-stats">
+                <div class="sw-stat">
+                    <span class="sw-stat-label">本次显示</span>
+                    <b class="sw-stat-value">{{ stats.total }}</b>
+                    <span class="sw-stat-hint">共 {{ switches.length }} 条</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">主动换号</div>
-                    <div class="stat-value">{{ stats.active }}</div>
-                    <div class="stat-hint">旧号这次用不了了</div>
+                <div class="sw-stat">
+                    <span class="sw-stat-label">主动换号</span>
+                    <b class="sw-stat-value">{{ stats.active }}</b>
+                    <span class="sw-stat-hint">旧号这次用不了了</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">失败触发</div>
-                    <div class="stat-value">{{ stats.failure }}</div>
-                    <div class="stat-hint">上一轮失败顶掉的</div>
+                <div class="sw-stat">
+                    <span class="sw-stat-label">失败触发</span>
+                    <b class="sw-stat-value">{{ stats.failure }}</b>
+                    <span class="sw-stat-hint">上一轮失败顶掉的</span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">涉及渠道</div>
-                    <div class="stat-value">{{ stats.channels }}</div>
-                    <div class="stat-hint">首次激活 {{ stats.activate }} 条</div>
+                <div class="sw-stat">
+                    <span class="sw-stat-label">涉及渠道</span>
+                    <b class="sw-stat-value">{{ stats.channels }}</b>
+                    <span class="sw-stat-hint">首次激活 {{ stats.activate }} 条</span>
                 </div>
             </div>
 
-            <div v-if="filtered.length === 0" class="empty acct-empty fit-empty">
-                没有换号记录。调度器一直用活跃号直连、或刚启动还没跑过请求，这里就是空的。
+            <!-- 首轮加载：骨架块 -->
+            <div v-if="!updatedAt && loading" class="sw-skeleton" aria-hidden="true">
+                <div v-for="row in 6" :key="row" class="sw-skeleton-row">
+                    <span class="sk sk-time"></span>
+                    <span class="sk sk-provider"></span>
+                    <span class="sk sk-tier"></span>
+                    <span class="sk sk-swap"></span>
+                    <span class="sk sk-reason"></span>
+                </div>
+            </div>
+
+            <!-- 空态：图标 + 一句说明 -->
+            <div v-else-if="filtered.length === 0" class="sw-empty">
+                <span class="sw-empty-icon"><Icon name="swap" /></span>
+                <p>没有换号记录。</p>
+                <span>调度器一直用活跃号直连、或刚启动还没跑过请求，这里就是空的。</span>
             </div>
 
             <div v-else class="acct-scroll">
-                <section class="channel-section">
+                <div class="sw-table-wrap">
                     <div class="fit-scroll">
                         <table class="plan-table sw-log-table">
                             <colgroup>
@@ -459,45 +522,49 @@ onBeforeUnmount(() => {
                             </thead>
                             <tbody>
                                 <tr v-for="(event, index) in filtered" :key="event.ts + '-' + index" class="sw-log-row">
-                                    <td class="num" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
+                                    <td class="num sw-time" :title="fmtFullTime(event.ts)">{{ fmtDateTime(event.ts) }}</td>
                                     <td>
-                                        <div class="plan-ch" :title="providerLabel(event.provider) + '（' + event.provider + '）'">
+                                        <div class="sw-channel" :title="providerLabel(event.provider) + '（' + event.provider + '）'">
                                             <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
-                                            <div>
-                                                <span class="account-name">{{ providerLabel(event.provider) }}</span>
-                                                <span class="account-sub">{{ event.toModel || '—' }}</span>
+                                            <div class="sw-channel-text">
+                                                <span class="sw-channel-name">{{ providerLabel(event.provider, { withAccess: false }) }}</span>
+                                                <span class="sw-channel-sub">
+                                                    <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
+                                                    <AccessChip :access-id="accessIdOfRow(event)" />
+                                                    <span class="sw-channel-sub-text">{{ event.toModel || '—' }}</span>
+                                                </span>
                                             </div>
                                         </div>
                                     </td>
                                     <td :title="tierTitle(event)">
-                                        <span class="plan-mono">{{ tierText(event) }}</span>
-                                        <span class="plan-mono-sub">{{ tierNumbers(event) }}</span>
+                                        <span class="sw-cell-main">{{ tierText(event) }}</span>
+                                        <span class="sw-cell-sub">{{ tierNumbers(event) }}</span>
                                     </td>
                                     <td>
-                                        <span class="plan-mono" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
-                                        <span class="plan-mono-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
-                                        <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="plan-mono-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
+                                        <span class="sw-cell-main" :title="maskAccount(event.fromAccount || '（无旧号）')">{{ event.fromAccount ? maskAccount(accountShort(event.fromAccount)) : '（无）' }}</span>
+                                        <span class="sw-cell-sub">→ {{ maskAccount(accountShort(event.toAccount)) }}</span>
+                                        <span v-if="event.fromProvider && event.fromProvider !== event.provider" class="sw-cell-sub">换自 {{ providerLabel(event.fromProvider) }}</span>
                                     </td>
                                     <td>
-                                        <span class="chip status" :class="causeClass(event.cause)">
-                                            <i class="chip-dot"></i>{{ causeText(event.cause) }}
+                                        <span class="sw-cause" :class="`tone-${causeClass(event.cause)}`">
+                                            <i class="sw-cause-dot"></i>{{ causeText(event.cause) }}
                                         </span>
                                     </td>
                                     <td :title="reasonText(event)">
-                                        <span class="plan-clip">{{ reasonText(event) }}</span>
+                                        <span class="sw-reason">{{ reasonText(event) }}</span>
                                     </td>
                                     <td>
-                                        <span class="plan-mono">{{ failText(event) }}</span>
-                                        <span class="plan-mono-sub">第 {{ event.attempt }} 次尝试</span>
+                                        <span class="sw-cell-main">{{ failText(event) }}</span>
+                                        <span class="sw-cell-sub">第 {{ event.attempt }} 次尝试</span>
                                     </td>
-                                    <td class="num">
+                                    <td class="num sw-more">
                                         <button class="btn small sw-log-toggle" @click="openDecision(event)">看决策</button>
                                     </td>
                                 </tr>
                             </tbody>
                         </table>
                     </div>
-                </section>
+                </div>
             </div>
 
             <div class="acct-footer">
@@ -512,8 +579,8 @@ onBeforeUnmount(() => {
                 <div class="sw-modal" role="dialog" aria-modal="true">
                     <div class="sw-modal-head">
                         <span class="sw-modal-title">换号决策</span>
-                        <span class="chip status" :class="causeClass(active.cause)">
-                            <i class="chip-dot"></i>{{ causeText(active.cause) }}
+                        <span class="sw-cause" :class="`tone-${causeClass(active.cause)}`">
+                            <i class="sw-cause-dot"></i>{{ causeText(active.cause) }}
                         </span>
                         <span class="sw-modal-time">{{ fmtDateTime(active.ts) }} · {{ active.requestId }}</span>
                         <button class="btn small sw-modal-close" @click="closeDecision">关闭</button>
@@ -666,3 +733,453 @@ onBeforeUnmount(() => {
         </Teleport>
     </div>
 </template>
+
+<style scoped>
+/* ── 换号监控页：事件表 + 决策弹窗（只在本页生效）── */
+
+.sw-toolbar {
+    padding: 10px 16px;
+    background: var(--panel);
+}
+
+.sw-toolbar .btn.small,
+.sw-modal .btn.small {
+    height: 28px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+}
+
+.sw-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 16px 0;
+    flex-shrink: 0;
+}
+
+.sw-stat {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.sw-stat-label {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.sw-stat-value {
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.15;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.sw-stat-hint {
+    font-size: 10.5px;
+    color: var(--faint);
+}
+
+.sw-table-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 12px 16px 8px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+/* 表格：11.5 表头 / 12.5 正文 / 细分隔线；宽表只在卡片内横滚 */
+.sw-log-table {
+    min-width: 980px;
+    table-layout: fixed;
+}
+
+.sw-log-table th {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.sw-log-table td {
+    height: 40px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+}
+
+.sw-log-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.sw-log-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.sw-time {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.sw-channel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.sw-channel-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.sw-channel-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+}
+
+.sw-channel-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--faint);
+}
+
+.sw-channel-sub-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sw-cell-main {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-soft);
+}
+
+.sw-cell-sub {
+    display: block;
+    margin-top: 1px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--faint);
+}
+
+/* 触发源：细边框短胶囊，颜色只表语义 */
+.sw-cause {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.sw-cause-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+}
+
+.sw-cause.tone-warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.sw-cause.tone-danger {
+    background: var(--danger-soft);
+    border-color: #fecaca;
+    color: var(--danger);
+}
+
+.sw-cause.tone-info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.sw-cause.tone-muted {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+/* 原因：短胶囊，长文本省略，全文在 title */
+.sw-reason {
+    display: inline-block;
+    max-width: 100%;
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    line-height: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.sw-more {
+    padding-right: 12px;
+}
+
+.sw-log-toggle {
+    height: 28px;
+    padding: 0 10px;
+}
+
+/* 空态 */
+.sw-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.sw-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.sw-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.sw-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.sw-empty span {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* 首轮骨架 */
+.sw-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.sw-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: sw-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-time {
+    width: 96px;
+}
+
+.sk-provider {
+    width: 140px;
+}
+
+.sk-tier {
+    width: 100px;
+}
+
+.sk-swap {
+    width: 130px;
+}
+
+.sk-reason {
+    flex: 1;
+}
+
+@keyframes sw-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+/* ── 决策弹窗：浅色面板分层，不做卡片套卡片 ── */
+.sw-modal {
+    border-radius: var(--radius);
+}
+
+.sw-modal-head {
+    padding: 12px 16px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+}
+
+.sw-modal-body {
+    gap: 14px;
+    padding: 14px 16px 16px;
+}
+
+.sw-summary {
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+}
+
+.sw-block-title {
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.sw-why {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+}
+
+.sw-why-title {
+    color: var(--text-soft);
+}
+
+/* 候选取证表：浅色底 + 细边框，贴在同一块面板里 */
+.sw-log-sub {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+}
+
+.sw-log-sub th {
+    background: transparent;
+    border-top: 0;
+}
+
+/* 被排除分组：一行一组，用分隔线，不再每组一张小卡 */
+.sw-group {
+    margin-bottom: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+}
+
+.sw-group:last-child {
+    border-bottom: 1px solid var(--line);
+}
+
+.sw-group-head {
+    padding: 7px 8px;
+    background: transparent;
+}
+
+.sw-group-head:hover {
+    background: var(--surface-2);
+}
+
+.sw-group-tag {
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--text-soft);
+}
+
+.sw-group-body {
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.sw-group-more {
+    color: var(--brand);
+}
+
+.sw-meta {
+    font-size: 11.5px;
+}
+
+.sw-note {
+    color: var(--faint);
+}
+
+.sw-fail-pre {
+    border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1080px) {
+    .sw-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+</style>

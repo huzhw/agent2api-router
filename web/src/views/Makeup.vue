@@ -413,134 +413,213 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="makeup-page">
-        <div class="acct-toolbar makeup-toolbar">
-            <span class="muted-text acct-toolbar-note">
-                签到由 Router 自己执行；网关的定时签到已停用
-            </span>
-            <div class="acct-toolbar-actions">
+        <!-- 顶部工具条：刷新与手动签到 -->
+        <div class="mk-toolbar">
+            <span class="mk-toolbar-note">签到由 Router 自己执行；网关的定时签到已停用</span>
+            <div class="mk-toolbar-actions">
                 <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
                 <button class="btn small" :disabled="loading" @click="pull">刷新</button>
-                <button class="btn small" :disabled="running" @click="runNow">
+                <button class="btn small primary" :disabled="running" @click="runNow">
                     {{ running ? `${runningRound}进行中…` : '立即签到' }}
                 </button>
             </div>
         </div>
 
-        <div v-if="error" class="plan-notice danger">{{ error }}</div>
-        <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
+        <div v-if="error" class="mk-alert danger">{{ error }}</div>
+        <div v-else-if="notice" class="mk-alert">{{ notice }}</div>
 
-        <section class="makeup-card">
-            <!-- 第一行：总开关 + 今日汇总 -->
-            <div class="makeup-row makeup-row-head">
-                <div class="makeup-switch">
-                    <NSwitch v-if="form" v-model:value="form.enabled" :disabled="saving" />
-                    <div>
-                        <div class="makeup-switch-label">Router 自动签到</div>
-                        <div class="makeup-switch-sub">
-                            <template v-if="running">正在跑{{ runningRound }} · {{ counts.done }}/{{ counts.total }}</template>
-                            <template v-else-if="form && !form.enabled">已关，只剩手动</template>
-                            <template v-else>主轮 + 复检，按错峰间隔逐号签</template>
-                        </div>
-                    </div>
-                </div>
-                <div class="makeup-today">
-                    <span class="chip status info"><i class="chip-dot"></i>经手 {{ counts.total }}</span>
-                    <span class="chip status ok"><i class="chip-dot"></i>签上 {{ counts.done }}</span>
-                    <span v-if="counts.pending" class="chip status warn"><i class="chip-dot"></i>待签 {{ counts.pending }}</span>
-                    <span v-if="counts.failed" class="chip status danger"><i class="chip-dot"></i>失败 {{ counts.failed }}</span>
-                </div>
-            </div>
-
-            <!-- 第二行：三个轮的时刻 -->
-            <div class="makeup-row makeup-row-times">
-                <div class="makeup-time">
-                    <label>主轮起点</label>
-                    <div class="makeup-time-line">
-                        <input v-if="form" v-model="form.boot.startTime" class="makeup-input" placeholder="08:00" />
-                        <span class="makeup-time-note">起排期，最晚排到 {{ BOOT_END_TIME }}</span>
-                    </div>
-                </div>
-                <div class="makeup-time">
-                    <label>复检起点</label>
-                    <div class="makeup-time-line">
-                        <span class="makeup-readonly">{{ makeupStartTime || '等待网关时间' }}</span>
-                        <span class="makeup-time-note">{{ makeupStartHint }}</span>
-                    </div>
-                </div>
-                <div class="makeup-time">
-                    <label>晚场（只补 Trae）</label>
-                    <div class="makeup-time-line">
-                        <span class="makeup-readonly">{{ evening ? `${evening.startTime}–${evening.endTime}` : '—' }}</span>
-                        <span class="makeup-time-note">
-                            {{ evening?.finished ? '今天已收工' : '「暂时拒绝」的号限次补试，最多 ' + (evening?.maxAttempts ?? 2) + ' 次' }}
-                        </span>
+        <!-- 总开关 + 今日汇总 -->
+        <section class="mk-card mk-console">
+            <div class="mk-switch">
+                <NSwitch v-if="form" v-model:value="form.enabled" :disabled="saving" />
+                <div>
+                    <div class="mk-switch-label">Router 自动签到</div>
+                    <div class="mk-switch-sub">
+                        <template v-if="running">正在跑{{ runningRound }} · {{ counts.done }}/{{ counts.total }}</template>
+                        <template v-else-if="form && !form.enabled">已关，只剩手动</template>
+                        <template v-else>主轮 + 复检，按错峰间隔逐号签</template>
                     </div>
                 </div>
             </div>
-
-            <!-- 第三行：错峰与重试参数 -->
-            <div v-if="form" class="makeup-row makeup-row-params">
-                <div class="makeup-field">
-                    <label>同渠道间隔</label>
-                    <div class="makeup-range">
-                        <NInputNumber v-model:value="sameChannelGapMin" :min="1" :max="720" :step="5" size="small" />
-                        <span class="makeup-range-sep">~</span>
-                        <NInputNumber v-model:value="sameChannelGapMax" :min="1" :max="720" :step="5" size="small" />
-                        <span class="makeup-unit">分</span>
-                    </div>
-                    <p class="makeup-convert">{{ fmtSecondsHuman((sameChannelGapMin ?? 0) * 60) || '—' }} ~ {{ fmtSecondsHuman((sameChannelGapMax ?? 0) * 60) || '—' }}</p>
-                </div>
-                <div class="makeup-field">
-                    <label>跨渠道间隔</label>
-                    <div class="makeup-range">
-                        <NInputNumber v-model:value="form.gapSecMin" :min="0" :max="600" :step="5" size="small" />
-                        <span class="makeup-range-sep">~</span>
-                        <NInputNumber v-model:value="form.gapSecMax" :min="0" :max="600" :step="5" size="small" />
-                        <span class="makeup-unit">秒</span>
-                    </div>
-                    <p class="makeup-convert">{{ fmtSecondsHuman(form.gapSecMin) || '—' }} ~ {{ fmtSecondsHuman(form.gapSecMax) || '—' }}</p>
-                </div>
-                <div class="makeup-field">
-                    <label>重试次数</label>
-                    <NInputNumber v-model:value="form.maxAttempts" :min="0" :max="5" :step="1" size="small" />
-                    <p class="makeup-convert">0 = 不重试；按账号当天累计，换轮次不清零</p>
-                </div>
-                <div class="makeup-field">
-                    <label>重试等待</label>
-                    <div class="makeup-range">
-                        <NInputNumber v-model:value="form.retryGapMin" :min="1" :max="120" :step="5" size="small" />
-                        <span class="makeup-unit">分</span>
-                    </div>
-                    <p class="makeup-convert">取它与同渠道间隔较晚者</p>
-                </div>
-            </div>
-
-            <!-- 第四行：主轮开关 -->
-            <div v-if="form" class="makeup-row makeup-row-boot">
-                <label class="makeup-inline">
-                    <NSwitch v-model:value="form.boot.enabled" :disabled="saving" size="small" />
-                    <span>启用主轮</span>
-                </label>
-                <span class="makeup-foot-note">
-                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「每日签到日志」页看
-                </span>
-            </div>
-
-            <!-- 卡片底行：保存（编辑完顺手点，不再放顶部工具栏） -->
-            <div v-if="form" class="makeup-row makeup-row-save">
-                <span class="makeup-save-note">改完上面的参数点这里保存，立即生效</span>
-                <button class="btn small primary" :disabled="saving" @click="save">
-                    {{ saving ? '保存中…' : '保存' }}
-                </button>
+            <div class="mk-today">
+                <span class="chip status info"><i class="chip-dot"></i>经手 {{ counts.total }}</span>
+                <span class="chip status ok"><i class="chip-dot"></i>签上 {{ counts.done }}</span>
+                <span v-if="counts.pending" class="chip status warn"><i class="chip-dot"></i>待签 {{ counts.pending }}</span>
+                <span v-if="counts.failed" class="chip status danger"><i class="chip-dot"></i>失败 {{ counts.failed }}</span>
             </div>
         </section>
 
-        <!-- 渠道清单：签哪些渠道、各差几个；是否参与在「调整范围」弹窗里改 -->
-        <section class="makeup-providers">
-            <div class="makeup-providers-head">
+        <!-- 参数分区：主轮 / 复检 / 晚场 -->
+        <div class="mk-grid">
+            <section class="mk-card mk-main">
+                <div class="mk-card-head">
+                    <div>
+                        <div class="mk-card-title">主轮</div>
+                        <div class="mk-card-sub">全天错峰，23:30 封顶；同渠道按各自上次时刻排队，排不下的留给复检与次日</div>
+                    </div>
+                    <span v-if="form" class="mk-state" :class="form.boot.enabled ? 'is-on' : 'is-off'">
+                        {{ form.boot.enabled ? '已启用' : '已停用' }}
+                    </span>
+                </div>
+                <div v-if="form" class="mk-params">
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">启用主轮</div>
+                            <div class="mk-row-desc">关掉后只保留复检与晚场；手动「立即签到」不受影响</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <NSwitch v-model:value="form.boot.enabled" :disabled="saving" size="small" />
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">主轮起点</div>
+                            <div class="mk-row-desc">起排期，最晚排到 {{ BOOT_END_TIME }}</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <input v-model="form.boot.startTime" class="mk-time-input" placeholder="08:00" />
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">同渠道间隔</div>
+                            <div class="mk-row-desc">同一渠道两个号至少隔这么久，按渠道各自记上次时刻</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <div class="mk-range">
+                                <NInputNumber v-model:value="sameChannelGapMin" :min="1" :max="720" :step="5" size="small" />
+                                <span class="mk-range-sep">~</span>
+                                <NInputNumber v-model:value="sameChannelGapMax" :min="1" :max="720" :step="5" size="small" />
+                                <span class="mk-unit">分</span>
+                            </div>
+                            <span class="mk-convert">{{ fmtSecondsHuman((sameChannelGapMin ?? 0) * 60) || '—' }} ~ {{ fmtSecondsHuman((sameChannelGapMax ?? 0) * 60) || '—' }}</span>
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">跨渠道间隔</div>
+                            <div class="mk-row-desc">不同上游互相看不见，背靠背只留这几秒</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <div class="mk-range">
+                                <NInputNumber v-model:value="form.gapSecMin" :min="0" :max="600" :step="5" size="small" />
+                                <span class="mk-range-sep">~</span>
+                                <NInputNumber v-model:value="form.gapSecMax" :min="0" :max="600" :step="5" size="small" />
+                                <span class="mk-unit">秒</span>
+                            </div>
+                            <span class="mk-convert">{{ fmtSecondsHuman(form.gapSecMin) || '—' }} ~ {{ fmtSecondsHuman(form.gapSecMax) || '—' }}</span>
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">重试次数</div>
+                            <div class="mk-row-desc">0 = 不重试；按账号当天累计，换轮次不清零</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <NInputNumber v-model:value="form.maxAttempts" :min="0" :max="5" :step="1" size="small" />
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">重试等待</div>
+                            <div class="mk-row-desc">取它与同渠道间隔较晚者</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <div class="mk-range">
+                                <NInputNumber v-model:value="form.retryGapMin" :min="1" :max="120" :step="5" size="small" />
+                                <span class="mk-unit">分</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div v-if="form" class="mk-card-foot">
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「每日签到日志」页看
+                </div>
+                <div v-else-if="loading" class="mk-skeleton" aria-hidden="true">
+                    <div v-for="row in 5" :key="row" class="mk-skeleton-row">
+                        <span class="sk sk-label"></span>
+                        <span class="sk sk-control"></span>
+                    </div>
+                </div>
+                <div v-else class="mk-empty-line">配置还没读到，点右上「刷新」重试</div>
+            </section>
+
+            <section class="mk-card">
+                <div class="mk-card-head">
+                    <div>
+                        <div class="mk-card-title">复检</div>
+                        <div class="mk-card-sub">网关原窗口结束后 30 分钟起，只捡当天还没签上的号</div>
+                    </div>
+                </div>
+                <div class="mk-params">
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">复检起点</div>
+                            <div class="mk-row-desc">{{ makeupStartHint }}</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-readonly">{{ makeupStartTime || '等待网关时间' }}</span>
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">网关原窗口</div>
+                            <div class="mk-row-desc">只作参考，Router 不再按它跑；读不到时复检不自动跑</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-readonly">{{ gatewayWindowText }}</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="mk-card">
+                <div class="mk-card-head">
+                    <div>
+                        <div class="mk-card-title">晚场（只补 Trae）</div>
+                        <div class="mk-card-sub">白天被「暂时拒绝」的号 19:00–22:00 限次补试，22 点后绝不上游</div>
+                    </div>
+                </div>
+                <div class="mk-params">
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">晚场时段</div>
+                            <div class="mk-row-desc">按渠道族生效（Trae 连 trae-cn 一起排）</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-readonly">{{ evening ? `${evening.startTime}–${evening.endTime}` : '—' }}</span>
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">补试上限</div>
+                            <div class="mk-row-desc">同一账号当晚最多补试几次</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-readonly">{{ evening?.maxAttempts ?? 2 }} 次</span>
+                        </div>
+                    </div>
+                    <div class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">今日状态</div>
+                            <div class="mk-row-desc">仍被拒的号留次日主轮重新分级</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-state" :class="evening?.finished ? 'is-off' : 'is-on'">
+                                {{ evening?.finished ? '今天已收工' : '待命 / 补试中' }}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <!-- 签到范围：只展示，改范围在弹窗 -->
+        <section class="mk-card mk-scope">
+            <div class="mk-card-head">
                 <div>
-                    <div class="makeup-providers-title">签到范围</div>
-                    <div class="makeup-providers-sub">
+                    <div class="mk-card-title">签到范围</div>
+                    <div class="mk-card-sub">
                         <template v-if="familyRows.length > 0">
                             {{ providerSummary.providers }} 个渠道参与 · 应签 {{ providerSummary.total }} 个号 ·
                             已签 {{ providerSummary.done }}
@@ -557,16 +636,75 @@ onBeforeUnmount(() => {
                     调整范围<span v-if="scopeDirty" class="scope-dirty-dot" title="有改动未保存"></span>
                 </button>
             </div>
-            <div v-if="familyRows.length > 0" class="makeup-provider-list">
+            <div v-if="familyRows.length > 0" class="mk-provider-list">
                 <span
                     v-for="row in familyRows"
                     :key="row.key"
-                    class="makeup-provider-chip"
+                    class="mk-provider-chip"
                     :class="row.skipped ? 'is-skipped' : (row.done >= row.total ? 'is-done' : 'is-todo')"
                     :title="chipTitle(row)"
                 >
                     {{ row.label }}<b>{{ row.done }}/{{ row.total }}</b>
                 </span>
+            </div>
+            <div v-else class="mk-empty-line">渠道清单为空；网关签到中心没返回可签渠道</div>
+        </section>
+
+        <!-- 保存条：固定在页脚右侧 -->
+        <div v-if="form" class="mk-savebar">
+            <span class="mk-savebar-text">改完上面的参数点这里保存，立即生效</span>
+            <button class="btn small primary" :disabled="saving" @click="save">
+                {{ saving ? '保存中…' : '保存' }}
+            </button>
+        </div>
+
+        <!-- 防风控机制：把「为什么不会乱签」写清楚 -->
+        <section class="mk-card mk-guard">
+            <div class="mk-card-head">
+                <div>
+                    <div class="mk-card-title">防风控机制</div>
+                    <div class="mk-card-sub">错峰、串行、封顶与晚场兜底，避免触发上游风控</div>
+                </div>
+            </div>
+            <div class="mk-guard-grid">
+                <div class="mk-guard-item"><b>同渠道</b>两个号至少隔 {{ sameChannelGapMin ?? 30 }}~{{ sameChannelGapMax ?? 60 }} 分钟，按渠道各自记上次时刻</div>
+                <div class="mk-guard-item"><b>跨渠道</b>只隔 {{ form?.gapSecMin ?? 0 }}~{{ form?.gapSecMax ?? 10 }} 秒，不同上游互相看不见</div>
+                <div class="mk-guard-item"><b>串行</b>一次只签一个号，两轮不会同时跑</div>
+                <div class="mk-guard-item"><b>错峰</b>每轮先按渠道分组洗牌，再轮流穿插，避免同渠道连续</div>
+                <div class="mk-guard-item"><b>封顶</b>排不下的号留到次日，不在 {{ BOOT_END_TIME }} 之后硬签</div>
+                <div class="mk-guard-item"><b>晚场</b>白天被 Trae「暂时拒绝」的号 19:00–22:00 限次补试（最多 {{ evening?.maxAttempts ?? 2 }} 次），22 点后绝不上游</div>
+                <div class="mk-guard-item"><b>重启不连打</b>服务重启重排时带上各渠道今天已排的时刻，刚签过的渠道不会被提前再打</div>
+            </div>
+        </section>
+
+        <!-- 网关：已不在链路里，压成一条 -->
+        <section class="mk-gateway">
+            <div class="mk-gateway-row">
+                <span class="chip status" :class="gatewayChip.cls" :title="gatewayChip.title">
+                    <i class="chip-dot"></i>{{ gatewayChip.text }}
+                </span>
+                <span class="mk-gateway-text">
+                    网关定时签到已被 Router 停掉（主轮关、补签轮置空），每 5 分钟巡检；原窗口 {{ gatewayWindowText }} 只作参考
+                </span>
+                <button class="mk-link" type="button" @click="gatewayDetailOpen = !gatewayDetailOpen">
+                    {{ gatewayDetailOpen ? '收起' : '查看条目' }}
+                </button>
+            </div>
+            <div v-if="gatewayDetailOpen" class="mk-gateway-detail">
+                <template v-if="!gateway">读取中…</template>
+                <template v-else-if="!gateway.ok">网关不可达：{{ gateway.error || '网关没起或 Key 不对' }}</template>
+                <template v-else-if="gateway.entries.length === 0">网关没有签到条目</template>
+                <template v-else>
+                    <div v-for="entry in gateway.entries" :key="entry.id" class="mk-gateway-entry">
+                        <span class="mk-gateway-entry-name">{{ entry.displayLabel || entry.time }}</span>
+                        <span class="mk-gateway-entry-meta">
+                            {{ entry.providerCount }} 家 · 原窗口 {{ entry.time }}–{{ entry.timeEnd || '—' }}
+                        </span>
+                        <span class="mk-gateway-entry-state">
+                            {{ entry.enabled === false && !entry.retryOpen ? '已停用' : (entry.retryOpen ? `补签 ${entry.retryTime}` : '补签已关') }}
+                        </span>
+                    </div>
+                </template>
             </div>
         </section>
 
@@ -611,338 +749,366 @@ onBeforeUnmount(() => {
                 </div>
             </div>
         </div>
-
-        <!-- 防封机制：把「为什么不会乱签」写清楚 -->
-        <section class="makeup-guard">
-            <div class="makeup-guard-title">防风控机制</div>
-            <div class="makeup-guard-items">
-                <span><b>同渠道</b>两个号至少隔 {{ sameChannelGapMin ?? 30 }}~{{ sameChannelGapMax ?? 60 }} 分钟，按渠道各自记上次时刻</span>
-                <span><b>跨渠道</b>只隔 {{ form?.gapSecMin ?? 0 }}~{{ form?.gapSecMax ?? 10 }} 秒，不同上游互相看不见</span>
-                <span><b>串行</b>一次只签一个号，两轮不会同时跑</span>
-                <span><b>错峰</b>每轮先按渠道分组洗牌，再轮流穿插，避免同渠道连续</span>
-                <span><b>封顶</b>排不下的号留到次日，不在 {{ BOOT_END_TIME }} 之后硬签</span>
-                <span><b>晚场</b>白天被 Trae「暂时拒绝」的号 19:00–22:00 限次补试（最多 {{ evening?.maxAttempts ?? 2 }} 次），22 点后绝不上游</span>
-                <span><b>重启不连打</b>服务重启重排时带上各渠道今天已排的时刻，刚签过的渠道不会被提前再打</span>
-            </div>
-        </section>
-
-        <!-- 网关：已不在链路里，压成一条 -->
-        <section class="makeup-gateway">
-            <div class="makeup-gateway-row">
-                <span class="chip status" :class="gatewayChip.cls" :title="gatewayChip.title">
-                    <i class="chip-dot"></i>{{ gatewayChip.text }}
-                </span>
-                <span class="makeup-gateway-text">
-                    网关定时签到已被 Router 停掉（主轮关、补签轮置空），每 5 分钟巡检；原窗口 {{ gatewayWindowText }} 只作参考
-                </span>
-                <button class="makeup-link" type="button" @click="gatewayDetailOpen = !gatewayDetailOpen">
-                    {{ gatewayDetailOpen ? '收起' : '查看条目' }}
-                </button>
-            </div>
-            <div v-if="gatewayDetailOpen" class="makeup-gateway-detail">
-                <template v-if="!gateway">读取中…</template>
-                <template v-else-if="!gateway.ok">网关不可达：{{ gateway.error || '网关没起或 Key 不对' }}</template>
-                <template v-else-if="gateway.entries.length === 0">网关没有签到条目</template>
-                <template v-else>
-                    <div v-for="entry in gateway.entries" :key="entry.id" class="makeup-gateway-entry">
-                        <span class="makeup-gateway-entry-name">{{ entry.displayLabel || entry.time }}</span>
-                        <span class="makeup-gateway-entry-meta">
-                            {{ entry.providerCount }} 家 · 原窗口 {{ entry.time }}–{{ entry.timeEnd || '—' }}
-                        </span>
-                        <span class="makeup-gateway-entry-state">
-                            {{ entry.enabled === false && !entry.retryOpen ? '已停用' : (entry.retryOpen ? `补签 ${entry.retryTime}` : '补签已关') }}
-                        </span>
-                    </div>
-                </template>
-            </div>
-        </section>
     </div>
 </template>
 
 <style scoped>
-/* 整页按内容自然高度排，不锁视口、不出页面滚动条 */
+/* ── 页面骨架 ─────────────────────────────────────────── */
 .makeup-page {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
 }
 
-.makeup-toolbar {
+.mk-toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
+    padding: 0 2px;
 }
 
-/* ── 主卡 ─────────────────────────────────────────────── */
-.makeup-card {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--panel);
-    box-shadow: var(--shadow);
-}
-
-.makeup-row {
-    padding: 12px 16px;
-}
-
-/* 行之间用虚线分隔，比卡片再套卡片更省高度 */
-.makeup-row + .makeup-row {
-    border-top: 1px dashed #e5e9f5;
-}
-
-.makeup-row-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-}
-
-.makeup-switch {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.makeup-switch-label {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: var(--text-primary, #1f2937);
-}
-
-.makeup-switch-sub {
-    margin-top: 2px;
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
-}
-
-.makeup-today {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
-/* 第二行：两个时刻并排 */
-.makeup-row-times {
-    display: flex;
-    align-items: flex-start;
-    gap: 32px;
-    flex-wrap: wrap;
-}
-
-.makeup-time {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-}
-
-.makeup-time label {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--text-muted, #6b7280);
-}
-
-.makeup-time-line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.makeup-time-note {
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-}
-
-/* 第三行：参数横排 */
-.makeup-row-params {
-    display: flex;
-    align-items: flex-end;
-    gap: 14px 24px;
-    flex-wrap: wrap;
-}
-
-.makeup-field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-}
-
-.makeup-field label {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--text-muted, #6b7280);
-}
-
-.makeup-field :deep(.n-input-number) {
-    width: 96px;
-}
-
-.makeup-range {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-}
-
-.makeup-range :deep(.n-input-number) {
-    width: 82px;
-}
-
-.makeup-range-sep {
-    color: var(--text-muted, #9ca3af);
+.mk-toolbar-note {
+    color: var(--muted);
     font-size: 12px;
 }
 
-.makeup-unit {
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
-}
-
-.makeup-convert {
-    margin: 0;
-    font-size: 11px;
-    color: var(--primary-color, #4f46e5);
-    font-variant-numeric: tabular-nums;
-}
-
-/* 第四行：主轮开关 + 一句说明 */
-.makeup-row-boot {
+.mk-toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
 }
 
-.makeup-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text-primary, #1f2937);
-}
-
-.makeup-foot-note {
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-    line-height: 1.5;
-}
-
-/* 卡片底行：保存靠右，与说明一行 */
-.makeup-row-save {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 12px;
-}
-
-.makeup-save-note {
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-}
-
-.makeup-input {
-    width: 92px;
-    padding: 4px 9px;
-    border: 1px solid var(--border-color, #d1d5db);
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-variant-numeric: tabular-nums;
-}
-
-.makeup-readonly {
-    display: inline-block;
-    padding: 4px 10px;
-    border-radius: 6px;
-    background: var(--fill-muted, #f3f4f6);
-    font-size: 12.5px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-primary, #1f2937);
-}
-
-/* ── 渠道清单 ─────────────────────────────────────────── */
-.makeup-providers {
-    border: 1px solid var(--line);
-    border-radius: 12px;
+/* 白卡：1px 边线 + 10px 圆角 */
+.mk-card {
     background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     box-shadow: var(--shadow);
-    padding: 12px 16px;
+    overflow: hidden;
 }
 
-.makeup-providers-head {
+.mk-alert {
+    padding: 8px 12px;
+    border: 1px solid #fde68a;
+    border-radius: var(--radius-sm);
+    background: var(--warn-soft);
+    color: #92400e;
+    font-size: 12px;
+}
+
+.mk-alert.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+/* ── 总开关卡 ─────────────────────────────────────────── */
+.mk-console {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
+    padding: 12px 16px;
 }
 
-.makeup-providers-title {
+.mk-switch {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.mk-switch-label {
     font-size: 13px;
-    font-weight: 700;
-    color: var(--text-primary, #1f2937);
+    font-weight: 600;
+    color: var(--text);
 }
 
-.makeup-providers-sub {
-    margin-top: 3px;
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
-    font-variant-numeric: tabular-nums;
+.mk-switch-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--muted);
 }
 
-.makeup-providers-note {
-    font-size: 11px;
-    color: var(--text-muted, #9ca3af);
-    max-width: 46%;
-    line-height: 1.5;
-}
-
-.makeup-provider-list {
+.mk-today {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    margin-top: 10px;
 }
 
-.makeup-provider-chip {
+/* ── 分区卡片头 ───────────────────────────────────────── */
+.mk-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.mk-main {
+    grid-row: span 2;
+}
+
+.mk-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.mk-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.mk-card-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+}
+
+/* 启用 / 停用状态胶囊 */
+.mk-state {
+    flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 9px;
-    border-radius: 99px;
-    font-size: 11.5px;
-    font-family: inherit;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
     border: 1px solid transparent;
-    background: #f8fafc;
-    cursor: pointer;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.mk-state.is-on {
+    background: var(--ok-soft);
+    border-color: #a7f3d0;
+    color: var(--ok);
+}
+
+.mk-state.is-off {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+/* ── 一行一参数 ───────────────────────────────────────── */
+.mk-params {
+    display: flex;
+    flex-direction: column;
+}
+
+.mk-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    min-height: 44px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--line);
+}
+
+.mk-row:first-child {
+    border-top: none;
+}
+
+.mk-row-text {
+    min-width: 0;
+    flex: 1;
+}
+
+.mk-row-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.mk-row-desc {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted);
+}
+
+.mk-row-control {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 230px;
+}
+
+.mk-range {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.mk-range :deep(.n-input-number) {
+    width: 82px;
+}
+
+.mk-range-sep {
+    color: var(--faint);
+    font-size: 12px;
+}
+
+.mk-unit {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.mk-convert {
+    min-width: 92px;
+    font-size: 11px;
+    color: var(--brand);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.mk-time-input {
+    width: 96px;
+    padding: 4px 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-xs);
+    background: var(--panel);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.mk-time-input:focus {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+}
+
+.mk-readonly {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
     font-variant-numeric: tabular-nums;
 }
 
-/* 已签完：绿；还差：琥珀。两色之外不引入第三种强调色，避免看起来像报错 */
-.makeup-provider-chip.is-done {
-    background: #ecfdf5;
+.mk-empty-line {
+    padding: 14px 16px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.mk-card-foot {
+    padding: 8px 16px 10px;
+    border-top: 1px dashed var(--line);
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.55;
+}
+
+.mk-skeleton {
+    padding: 6px 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mk-skeleton-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    height: 36px;
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: mk-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-label {
+    width: 150px;
+}
+
+.sk-control {
+    width: 120px;
+}
+
+@keyframes mk-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+/* ── 签到范围 ─────────────────────────────────────────── */
+.mk-provider-list {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 12px 16px 14px;
+}
+
+.mk-provider-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    border: 1px solid transparent;
+    background: var(--surface-2);
+    font-variant-numeric: tabular-nums;
+    cursor: default;
+}
+
+.mk-provider-chip.is-done {
+    background: var(--ok-soft);
     border-color: #a7f3d0;
-    color: #047857;
+    color: var(--ok);
 }
 
-.makeup-provider-chip.is-todo {
-    background: #fffbeb;
+.mk-provider-chip.is-todo {
+    background: var(--warn-soft);
     border-color: #fde68a;
-    color: #b45309;
+    color: var(--warn);
 }
 
-/* 不参与签到：灰 + 划线，和「已签 / 待签」两种状态明显区分 */
-.makeup-provider-chip.is-skipped {
-    background: #f3f4f6;
-    border-color: #e5e7eb;
-    color: #9ca3af;
+.mk-provider-chip.is-skipped {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--faint);
     text-decoration: line-through;
 }
 
-/* 「调整范围」按钮有未保存改动：红点提醒 */
+.mk-provider-chip b {
+    font-weight: 700;
+}
+
 .scope-dirty-btn {
     position: relative;
 }
@@ -953,10 +1119,122 @@ onBeforeUnmount(() => {
     height: 7px;
     margin-left: 5px;
     border-radius: 50%;
-    background: #ef4444;
+    background: var(--danger);
 }
 
-/* ── 调整签到范围弹窗 ─────────────────────────────────── */
+/* ── 保存条：贴底右侧 ─────────────────────────────────── */
+.mk-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 9px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.96);
+    box-shadow: var(--shadow-pop);
+    backdrop-filter: blur(4px);
+}
+
+.mk-savebar-text {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+/* ── 防风控机制 ───────────────────────────────────────── */
+.mk-guard-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 24px;
+    padding: 12px 16px 14px;
+}
+
+.mk-guard-item {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--muted);
+}
+
+.mk-guard-item b {
+    margin-right: 4px;
+    color: var(--text-soft);
+    font-weight: 600;
+}
+
+/* ── 网关说明条 ───────────────────────────────────────── */
+.mk-gateway {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    padding: 10px 14px;
+}
+
+.mk-gateway-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.mk-gateway-text {
+    flex: 1;
+    min-width: 240px;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.5;
+}
+
+.mk-link {
+    border: none;
+    background: none;
+    padding: 0;
+    font-size: 11.5px;
+    color: var(--brand);
+    cursor: pointer;
+}
+
+.mk-link:hover {
+    text-decoration: underline;
+}
+
+.mk-gateway-detail {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+    font-size: 12px;
+    color: var(--text-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mk-gateway-entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.mk-gateway-entry-name {
+    font-weight: 600;
+}
+
+.mk-gateway-entry-meta {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.mk-gateway-entry-state {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* ── 调整范围弹窗 ─────────────────────────────────────── */
 .scope-modal {
     width: min(560px, 92vw);
 }
@@ -972,7 +1250,7 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 10px;
     padding: 9px 4px;
-    border-bottom: 1px dashed #eef1f7;
+    border-bottom: 1px solid var(--line);
     cursor: pointer;
 }
 
@@ -980,26 +1258,25 @@ onBeforeUnmount(() => {
     border-bottom: none;
 }
 
-/* 排除的行整体淡化 + 名字划线，与参与行一眼区分 */
 .scope-row.is-skipped .scope-row-name {
-    color: #9ca3af;
+    color: var(--faint);
     text-decoration: line-through;
 }
 
 .scope-row.is-skipped .scope-row-count {
-    color: #9ca3af;
+    color: var(--faint);
 }
 
 .scope-row-name {
     font-size: 13px;
     font-weight: 600;
-    color: var(--text-primary, #1f2937);
+    color: var(--text);
 }
 
 .scope-row-members {
     flex: 1;
     font-size: 11px;
-    color: var(--muted, #6b7280);
+    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1007,7 +1284,7 @@ onBeforeUnmount(() => {
 
 .scope-row-count {
     font-size: 12px;
-    color: var(--text-muted, #6b7280);
+    color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -1023,113 +1300,20 @@ onBeforeUnmount(() => {
 
 .scope-foot-note {
     font-size: 11px;
-    color: var(--muted, #9ca3af);
+    color: var(--muted);
 }
 
-.makeup-provider-chip b {
-    font-weight: 700;
-}
+@media (max-width: 1280px) {
+    .mk-grid {
+        grid-template-columns: 1fr;
+    }
 
-/* ── 防风控机制 ───────────────────────────────────────── */
-.makeup-guard {
-    border: 1px solid #e2e8f5;
-    border-radius: 12px;
-    background: #fafbff;
-    padding: 12px 16px;
-}
+    .mk-main {
+        grid-row: auto;
+    }
 
-.makeup-guard-title {
-    font-size: 12.5px;
-    font-weight: 700;
-    color: #4f46e5;
-}
-
-.makeup-guard-items {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-top: 8px;
-}
-
-.makeup-guard-items > span {
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
-    line-height: 1.55;
-}
-
-.makeup-guard-items b {
-    color: var(--text-primary, #374151);
-    font-weight: 600;
-    margin-right: 4px;
-}
-
-/* ── 网关说明条 ───────────────────────────────────────── */
-.makeup-gateway {
-    border: 1px solid var(--line);
-    border-left: 3px solid #cbd5e1;
-    border-radius: 10px;
-    background: #fbfcfe;
-    padding: 10px 14px;
-}
-
-.makeup-gateway-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.makeup-gateway-text {
-    flex: 1;
-    min-width: 240px;
-    font-size: 11.5px;
-    color: var(--text-muted, #6b7280);
-    line-height: 1.5;
-}
-
-.makeup-link {
-    border: none;
-    background: none;
-    padding: 0;
-    font-size: 11.5px;
-    color: var(--primary-color, #4f46e5);
-    cursor: pointer;
-}
-
-.makeup-link:hover {
-    text-decoration: underline;
-}
-
-.makeup-gateway-detail {
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px dashed #e2e8f0;
-    font-size: 12px;
-    color: var(--text-primary, #1f2937);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.makeup-gateway-entry {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    font-variant-numeric: tabular-nums;
-}
-
-.makeup-gateway-entry-name {
-    font-weight: 600;
-}
-
-.makeup-gateway-entry-meta {
-    color: var(--text-muted, #6b7280);
-    font-size: 11.5px;
-}
-
-.makeup-gateway-entry-state {
-    color: #64748b;
-    font-size: 11.5px;
+    .mk-guard-grid {
+        grid-template-columns: 1fr;
+    }
 }
 </style>

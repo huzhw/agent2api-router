@@ -2,9 +2,10 @@
 import { computed, onMounted, ref } from 'vue';
 import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { fetchGroupPlan, updatePoolModel, fetchAiLeaderboard } from '../api.js';
+import { fetchCatalog, updatePoolModel, fetchAiLeaderboard } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
+import AccessChip from '../components/AccessChip.vue';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
 
@@ -26,6 +27,11 @@ import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.j
  * 权威参考分 = AIHOT 榜单的「编程分」（只读，榜单每天 12:00 同步；没收录的模型回退知识库 DeepSWE 分）；
  * 自定义分 = 架构师手填（0–100，留空 = 用权威参考分）。模型评分 = 自定义 ?? 权威 ?? 无；
  * 没模型评分的归「其他」组，调度按最小够用兜底。保存写 routing 配置的 modelCapability / modelAliases 字段（落库热生效）。
+ *
+ * 跨接入（2026-12-08）：池成员来自全部接入（fetchCatalog().pools）。展示按复合键（接入id::渠道id）区分，
+ * 但归类映射 modelAliases 的键与知识库口径一律用**裸渠道 id** —— 知识库与配置跨接入共享，
+ * 复合键写进配置不会报错但静默失效，还会被后端「失效归类清理」当垃圾删掉。
+ * 「移出池」只对 Agent2API 的成员可点：别的接入的池成员由它自己管理，写网关会报「池组不存在」。
  */
 const props = defineProps({
     // 页面模式：score = 排行榜补录；alias = 归类
@@ -166,21 +172,91 @@ async function loadAihot() {
     }
 }
 
-/** 模型池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定 / 删成员共用（带池 id）。 */
+/**
+ * 成员的裸渠道 id：目录行自带 channelId；缺了回落复合键剥前缀（旧后端兼容）。
+ * 归类映射 / 知识库 / 池删除接口一律认这个值，不认复合键。
+ */
+function memberChannelId(member) {
+    const channelId = String(member?.channelId ?? '').trim();
+    if (channelId) {
+        return channelId;
+    }
+    const text = String(member?.provider ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(index + 2);
+    }
+    return text;
+}
+
+/** 成员所属接入 id：目录行自带 accessId；缺了回落复合键前缀，裸键一律算 Agent2API。 */
+function memberAccessId(member) {
+    const accessId = String(member?.accessId ?? '').trim();
+    if (accessId) {
+        return accessId;
+    }
+    const text = String(member?.provider ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(0, index);
+    }
+    return 'agent2api';
+}
+
+/**
+ * 池的裸池 id：写网关（updatePoolModel 的 poolId）只认这个。
+ * 新后端直接给 poolKey；旧后端没有时从复合池键 id 剥接入前缀（绝不把「接入id::池id」传给网关）。
+ */
+function poolKeyOf(pool) {
+    const poolKey = String(pool?.poolKey ?? '').trim();
+    if (poolKey) {
+        return poolKey;
+    }
+    const text = String(pool?.id ?? '');
+    const index = text.indexOf('::');
+    if (index > 0) {
+        return text.slice(index + 2);
+    }
+    return text;
+}
+
+/** 池成员摊平：pools[].members[] 一层结构，行归组 / 失效判定 / 冗余判定 / 删成员共用（带池键）。 */
 const poolMembers = computed(() => {
     const out = [];
     for (const pool of plan.value.pools ?? []) {
         for (const member of pool.members ?? []) {
-            out.push({ ...member, poolId: pool.id ?? '' });
+            out.push({
+                ...member,
+                // 写网关只认裸池 id（见 poolKeyOf）；复合池键只做展示 / 区分
+                poolId: poolKeyOf(pool),
+                accessId: memberAccessId(member),
+                channelId: memberChannelId(member)
+            });
         }
     }
     return out;
 });
 
 /**
+ * 裸渠道 id → 出现过的接入 id 集合：同名渠道在多家接入都有成员时，
+ * 它们指向同一份归类 / 评分配置，成员行上要标一句「共用配置」（口径甲）。
+ */
+const channelAccesses = computed(() => {
+    const map = new Map();
+    for (const member of poolMembers.value) {
+        if (!map.has(member.channelId)) {
+            map.set(member.channelId, new Set());
+        }
+        map.get(member.channelId).add(member.accessId);
+    }
+    return map;
+});
+
+/**
  * 冗余判定：把这条映射从草稿里删掉（其余原样），受影响成员的归属（行键 + 知识库条目）全部不变 = 冗余。
  * 受影响成员：精确条 = 池里这一个渠道 × 模型；通配条 = 池里所有没配精确条的同模型成员。
  * 池里找不到受影响成员（失效条）不判冗余，走「失效映射」区单独展示。
+ * 映射键是裸渠道 id（知识库与配置跨接入共享），比较一律用 member.channelId。
  */
 function aliasRedundant(map, key) {
     const separator = key.indexOf('|');
@@ -192,7 +268,7 @@ function aliasRedundant(map, key) {
             if (normalizeModelId(member.model) !== model) {
                 continue;
             }
-            const p = String(member.provider ?? '').trim().toLowerCase();
+            const p = String(member.channelId ?? '').trim().toLowerCase();
             // 精确条优先于通配条：有精确条的成员不受这条通配影响
             if (Object.prototype.hasOwnProperty.call(map, `${p}|${model}`)) {
                 continue;
@@ -200,7 +276,7 @@ function aliasRedundant(map, key) {
             affected.push(member);
         }
     } else {
-        const member = poolMembers.value.find(m => String(m.provider ?? '').trim().toLowerCase() === provider
+        const member = poolMembers.value.find(m => String(m.channelId ?? '').trim().toLowerCase() === provider
             && normalizeModelId(m.model) === model);
         if (member) {
             affected.push(member);
@@ -212,8 +288,9 @@ function aliasRedundant(map, key) {
     const without = { ...map };
     delete without[key];
     for (const member of affected) {
-        const withAlias = resolveModelGroup(member.provider, member.model, map);
-        const withoutAlias = resolveModelGroup(member.provider, member.model, without);
+        const channelId = String(member.channelId ?? '').trim().toLowerCase();
+        const withAlias = resolveModelGroup(channelId, member.model, map);
+        const withoutAlias = resolveModelGroup(channelId, member.model, without);
         if (withAlias.key !== withoutAlias.key
             || (withAlias.meta?.key ?? null) !== (withoutAlias.meta?.key ?? null)) {
             return false;
@@ -222,11 +299,12 @@ function aliasRedundant(map, key) {
     return true;
 }
 
-/** 单个池成员的归类详情：来源（已配 / 通配 / 内置）、归属行、是否冗余。 */
+/** 单个池成员的归类详情：来源（已配 / 通配 / 内置）、归属行、是否冗余、是否跨接入共用配置。 */
 function memberInfo(member, map) {
-    const provider = String(member.provider ?? '').trim().toLowerCase();
+    // 归类键 / 知识库查询一律用裸渠道 id；provider 只做展示（复合键）
+    const channelId = String(member.channelId ?? '').trim().toLowerCase();
     const model = normalizeModelId(member.model);
-    const exactKey = `${provider}|${model}`;
+    const exactKey = `${channelId}|${model}`;
     const wildKey = `*|${model}`;
     let source = 'built-in';
     let aliasKey = null;
@@ -237,16 +315,24 @@ function memberInfo(member, map) {
         source = 'wild';
         aliasKey = wildKey;
     }
-    const resolved = resolveModelGroup(member.provider, member.model, map);
+    const resolved = resolveModelGroup(channelId, member.model, map);
+    const accesses = channelAccesses.value.get(member.channelId);
+    // 同名渠道在多家接入都有成员：这一条与别家共用同一份归类 / 评分配置
+    const sharedAccesses = accesses && accesses.size > 1
+        ? [...accesses].filter(accessId => accessId !== member.accessId)
+        : [];
     return {
         provider: member.provider,
+        channelId: member.channelId,
+        accessId: member.accessId,
         model: member.model,
         poolId: member.poolId ?? '',
         state: member.catalogState ?? 'ok',
         source,
         redundant: aliasKey ? aliasRedundant(map, aliasKey) : false,
         rowKey: resolved.key,
-        meta: resolved.meta
+        meta: resolved.meta,
+        sharedAccesses
     };
 }
 
@@ -436,7 +522,7 @@ function memberSourceText(info) {
  */
 function memberSourceTitle(info) {
     if (info.source === 'exact') {
-        return `已配：架构师给「${info.provider} × ${info.model}」单独配了归类映射 → 归到 ${info.rowKey} 行`;
+        return `已配：架构师给「${info.channelId} × ${info.model}」单独配了归类映射（键用裸渠道 id，跨接入共用）→ 归到 ${info.rowKey} 行`;
     }
     if (info.source === 'wild') {
         return `通配：架构师配了 *|${normalizeModelId(info.model)} 一条管所有渠道（此渠道没配精确条，吃这条通配）→ 归到 ${info.rowKey} 行`;
@@ -476,21 +562,49 @@ function memberStateText(info) {
 
 /* ── 删死成员：直写网关池组，不走本页草稿保存 ─────────── */
 
-/** 正在删的成员键（provider|模型|池）与失败提示。 */
+/** 正在删的成员键（复合渠道|模型|池）与失败提示。 */
 const removing = ref('');
 const memberError = ref('');
 
-/** 成员唯一键：渠道|模型|池（删除按钮忙碌态用）。 */
+/** 成员唯一键：复合渠道|模型|池（删除按钮忙碌态用；同名渠道跨接入也能分开）。 */
 function memberKey(info) {
     return `${info.provider}|${info.model}|${info.poolId}`;
 }
 
-/** 从池里删掉一个死成员（目录无此模型 / 已停用）：直写网关池组，成功后重读计划。 */
+/**
+ * 成员是否可「移出池」：只有 Agent2API 的池成员由本页写网关池组；
+ * 别的接入的池成员由它自己管理（后端按网关裸 id 匹配，传复合键会报「池组不存在」）。
+ */
+function canRemoveMember(info) {
+    return info.accessId === 'agent2api';
+}
+
+/** 「移出池」按钮悬停文案：可点 / 不可点两种说明。 */
+function removeTitle(info) {
+    if (!canRemoveMember(info)) {
+        return '该接入的池成员由它自己管理';
+    }
+    return '从网关池组里移出这个死成员（目录无此模型 / 已停用），连带清掉它的单号通道；直写网关，不走本页草稿保存。连续缺席到阈值后台会自动摘除，这里可抢先处理；活成员的加 / 移出走「能力档位」页';
+}
+
+/**
+ * 从池里删掉一个死成员（目录无此模型 / 已停用）：直写网关池组，成功后重读计划。
+ * 只对 Agent2API 的成员可用；请求体一律传**裸渠道 id** 与裸池 id（复合键网关认不出）。
+ */
 async function removeMember(m) {
+    if (!canRemoveMember(m)) {
+        memberError.value = '该接入的池成员由它自己管理，不能从这里移出';
+        return;
+    }
     removing.value = memberKey(m);
     memberError.value = '';
     try {
-        await updatePoolModel({ provider: m.provider, model: m.model, action: 'remove', poolId: m.poolId });
+        await updatePoolModel({
+            provider: m.channelId,
+            model: m.model,
+            action: 'remove',
+            poolId: m.poolId
+        });
         await pullPlan();
     } catch (e) {
         memberError.value = `删成员失败：${e.message || e}`;
@@ -530,7 +644,10 @@ const redundantEntries = computed(() => {
     return out;
 });
 
-/** 失效映射清单：指向的渠道 × 模型不在当前模型池里（不参与调度；池里出现会自动生效）。 */
+/**
+ * 失效映射清单：指向的渠道 × 模型不在当前模型池里（不参与调度；池里出现会自动生效）。
+ * 映射键是裸渠道 id，比较用 member.channelId（任一接入有该渠道 × 模型就算命中）。
+ */
 const orphanEntries = computed(() => {
     const map = aliasMap.value;
     const out = [];
@@ -544,7 +661,7 @@ const orphanEntries = computed(() => {
                 out.push({ key, provider, model, target, isWild: true });
             }
         } else {
-            const used = poolMembers.value.some(m => String(m.provider ?? '').trim().toLowerCase() === provider
+            const used = poolMembers.value.some(m => String(m.channelId ?? '').trim().toLowerCase() === provider
                 && normalizeModelId(m.model) === model);
             if (!used) {
                 out.push({ key, provider, model, target, isWild: false });
@@ -600,11 +717,15 @@ const cleanListEmpty = computed(() => (isAliasMode.value
     ? redundantEntries.value.length === 0
     : orphanScores.value.length === 0));
 
-/** 拉模型池成员（只读，失败保留上次数据）。 */
+/**
+ * 拉模型池成员（跨接入，只读；失败保留上次数据）。
+ * 数据源是 fetchCatalog().pools：members 带复合键 provider 与裸 channelId，
+ * 池对象带裸 poolKey（写网关用）与复合 id（展示 / 区分用）。
+ */
 async function pullPlan() {
     loadingPlan.value = true;
     try {
-        const payload = await fetchGroupPlan();
+        const payload = await fetchCatalog();
         plan.value = { pools: Array.isArray(payload.pools) ? payload.pools : [] };
     } catch {
         // 保留上次数据
@@ -667,7 +788,10 @@ function closeEdit() {
     editAll.value = false;
 }
 
-/** 保存改归属：写精确渠道条；勾「应用到全部渠道」则清掉该模型单渠道条后写通配条。 */
+/**
+ * 保存改归属：写精确渠道条；勾「应用到全部渠道」则清掉该模型单渠道条后写通配条。
+ * 精确条的渠道键一律写**裸渠道 id**（知识库与配置跨接入共享；复合键写进去会静默失效）。
+ */
 function commitEdit() {
     const member = editing.value?.member;
     const target = normalizeModelId(editTarget.value);
@@ -675,7 +799,7 @@ function commitEdit() {
         return;
     }
     const model = normalizeModelId(member.model);
-    const provider = String(member.provider ?? '').trim().toLowerCase();
+    const channelId = String(member.channelId ?? '').trim().toLowerCase();
     const draft = draftAliases();
     if (editAll.value) {
         // 通配条管所有渠道：先清掉该模型已有的单渠道条（否则它们优先，通配等于没写）
@@ -686,16 +810,16 @@ function commitEdit() {
         }
         draft[`*|${model}`] = target;
     } else {
-        draft[`${provider}|${model}`] = target;
+        draft[`${channelId}|${model}`] = target;
     }
     closeEdit();
 }
 
-/** 清掉成员上的映射（草稿层删键；未保存可「还原」撤销）。 */
+/** 清掉成员上的映射（草稿层删键；未保存可「还原」撤销）。键是裸渠道 id。 */
 function clearMemberAlias(member) {
     const draft = draftAliases();
     if (member.source === 'exact') {
-        delete draft[`${String(member.provider ?? '').trim().toLowerCase()}|${normalizeModelId(member.model)}`];
+        delete draft[`${String(member.channelId ?? '').trim().toLowerCase()}|${normalizeModelId(member.model)}`];
     } else if (member.source === 'wild') {
         delete draft[`*|${normalizeModelId(member.model)}`];
     }
@@ -876,10 +1000,16 @@ onMounted(() => {
                                 <tr v-for="(m, mi) in row.members" :key="mi" :class="{ 'cap-member-dim': m.redundant }">
                                     <td>
                                         <span class="cap-provider-cell">
-                                            <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider)" :size="16" :radius="4" />
-                                            <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider) }}</span>
+                                            <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider, { withAccess: false })" :size="16" :radius="4" />
+                                            <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider, { withAccess: false }) }}</span>
+                                            <AccessChip :access-id="m.accessId" />
                                         </span>
                                         <span class="account-sub">{{ m.provider }}</span>
+                                        <span
+                                            v-if="m.sharedAccesses.length > 0"
+                                            class="cap-shared-note"
+                                            :title="`同名渠道 ${m.channelId} 在 ${m.sharedAccesses.join('、')} 接入也有成员：归类映射 / 模型评分按裸渠道 id 存，改一处两边同时生效`"
+                                        >与另一接入共用这份配置</span>
                                     </td>
                                     <td>
                                         <ModelName :provider="m.provider" :model="m.model" />
@@ -900,13 +1030,20 @@ onMounted(() => {
                                             :title="clearTitle(m)"
                                             @click="clearMemberAlias(m)"
                                         >取消归类</button>
-                                        <button
+                                        <!-- 移出池只对 Agent2API 可点：别的接入的池成员由它自己管理，置灰不隐藏（否则看着像缺功能）。
+                                             置灰按钮浏览器不弹它自己的 title，外面包一层 span 挂提示（间距照 .btn + .btn 的 6px） -->
+                                        <span
                                             v-if="m.state !== 'ok'"
-                                            class="btn small"
-                                            :disabled="removing === memberKey(m)"
-                                            title="从网关池组里移出这个死成员（目录无此模型 / 已停用），连带清掉它的单号通道；直写网关，不走本页草稿保存。连续缺席到阈值后台会自动摘除，这里可抢先处理；活成员的加 / 移出走「能力档位」页"
-                                            @click="removeMember(m)"
-                                        >{{ removing === memberKey(m) ? '移出中…' : '移出池' }}</button>
+                                            class="cap-remove-wrap"
+                                            :title="canRemoveMember(m) ? '' : '该接入的池成员由它自己管理'"
+                                        >
+                                            <button
+                                                class="btn small"
+                                                :disabled="!canRemoveMember(m) || removing === memberKey(m)"
+                                                :title="removeTitle(m)"
+                                                @click="removeMember(m)"
+                                            >{{ removing === memberKey(m) ? '移出中…' : '移出池' }}</button>
+                                        </span>
                                     </td>
                                 </tr>
                             </tbody>
@@ -916,7 +1053,7 @@ onMounted(() => {
                         <div v-if="editing && editing.member.rowKey === row.key" class="cap-member-editor">
                             <span class="cap-editor-label">改归属</span>
                             <span class="cap-editor-member" :title="editing.member.provider + ' / ' + editing.member.model">
-                                {{ providerLabel(editing.member.provider) }} / {{ editing.member.model }}
+                                {{ providerLabel(editing.member.provider, { withAccess: false }) }} / {{ editing.member.model }}
                             </span>
                             <span class="muted-text">→</span>
                             <n-select
@@ -1121,3 +1258,21 @@ onMounted(() => {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* 「移出池」按钮外面包一层 span 挂置灰提示（置灰按钮不弹自己的 title）：
+   外层 span 接替 .cap-member-ops .btn + .btn 的 6px 间距，视觉不变 */
+.cap-remove-wrap {
+    display: inline-block;
+    margin-left: 6px;
+}
+
+/* 「与另一接入共用这份配置」小字：独占一行，不跟渠道 id 挤在同一行被裁掉 */
+.cap-shared-note {
+    display: block;
+    margin-left: 0;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.4;
+}
+</style>

@@ -1,0 +1,56 @@
+import { createAgent2apiAdapter } from './agent2api/index.js';
+import { createZcode2apiAdapter } from './zcode2api/index.js';
+import { createWorkbuddyAdapter } from './workbuddy/index.js';
+
+/**
+ * 接入类型登记表：类型（kind）→ 适配器工厂。
+ *
+ * 加一个独立反代只做两件事：
+ *   ① 写一个适配器（照 access/contract.js 的契约），在这里登记一行工厂；
+ *   ② 在 routing.access.<接入id> 里写 { kind, enabled, ...连接参数 }（kind 缺省 = 接入 id）。
+ * 内核（scheduler / proxy / channelState / hub）不用改。
+ *
+ * 登记与配置对不上时启动只记日志、跳过这一家，不影响其它接入。
+ */
+
+/** 类型 → 工厂（deps 原样传给适配器：config / registry / logLine） */
+const ACCESS_FACTORIES = Object.freeze({
+    agent2api: deps => createAgent2apiAdapter(deps),
+    zcode2api: deps => createZcode2apiAdapter(deps),
+    workbuddy: deps => createWorkbuddyAdapter(deps)
+});
+
+/**
+ * 这个类型有没有登记适配器。
+ *
+ * @param {string} kind 接入类型
+ * @returns {boolean} true = 已登记
+ */
+export function hasAccessFactory(kind) {
+    return typeof ACCESS_FACTORIES[String(kind ?? '')] === 'function';
+}
+
+/**
+ * 已登记的类型清单（页面与日志用）。
+ *
+ * @returns {string[]} 类型 id
+ */
+export function knownAccessKinds() {
+    return Object.keys(ACCESS_FACTORIES);
+}
+
+/**
+ * 按类型建适配器；类型没登记就抛错（调用方记日志跳过）。
+ *
+ * @param {string} kind 接入类型
+ * @param {object} deps 传给适配器的依赖
+ * @returns {object} 适配器实例
+ * @throws {Error} 类型未登记时抛出
+ */
+export function createAccessAdapter(kind, deps) {
+    const factory = ACCESS_FACTORIES[String(kind ?? '')];
+    if (typeof factory !== 'function') {
+        throw new Error(`接入类型未登记适配器：${String(kind ?? '')}`);
+    }
+    return factory(deps);
+}

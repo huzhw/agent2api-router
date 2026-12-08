@@ -38,7 +38,12 @@ import {
     OFFICEACE_AUTH_INVALID_MARKER,
     OFFICEACE_AUTH_INVALID_WORDS,
     OFFICEACE_MAAS_NOT_LINKED_CODE,
-    OFFICEACE_MAAS_NOT_LINKED_WORD
+    OFFICEACE_MAAS_NOT_LINKED_WORD,
+    ZCODE2API_MODEL_EXCLUDE_SEC,
+    ZCODE2API_AUTH_LOCK_SEC,
+    ACCESS_WILDCARD,
+    ACCESS_AGENT2API,
+    ACCESS_ZCODE2API
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
@@ -79,10 +84,40 @@ function words(list) {
 }
 
 /**
+ * 这条规则要不要出给当前接入：
+ * - 通配规则（access = '*'）对所有接入都出；
+ * - 专属规则只对同名接入出（access === accessId）。
+ * 接入专属永远优先于通配的语义在「出规则」这一层不冲突 —— 页面按接入看的是同一接入的全部规则。
+ *
+ * @param {object} rule 规则对象（带 access 字段）
+ * @param {string} wantAccess 当前接入 id
+ * @returns {boolean} 是否出给该接入
+ */
+function ruleAppliesTo(rule, wantAccess) {
+    const ruleAccess = String(rule.access ?? ACCESS_WILDCARD);
+    if (ruleAccess === ACCESS_WILDCARD) {
+        return true;
+    }
+    return ruleAccess === String(wantAccess);
+}
+
+/**
  * 惩罚型锁：失败策略写进来的有期限状态。
  * 现行值全部现读 routing，页面刷新即反映最新配置。
+ *
+ * 按接入出（2026-12-08 起）：每条规则带 access 字段 ——
+ * - ACCESS_WILDCARD（'*'）：通用 HTTP 分级，所有接入都出；
+ * - ACCESS_AGENT2API：Agent2API 网关自己的机制（网关自身 Key 失效、503 route_empty、
+ *   网关限制器拦下、单号组缺失、外部并发闸、各家渠道专属规则），只对它出；
+ * - ACCESS_ZCODE2API：zcode2api 自己的两条（模型不可用 / key 被拒），只对它出。
+ * 不传 accessId 时按 agent2api 出，与旧行为一致。
+ *
+ * @param {object} routing 现行路由配置
+ * @param {string} accessId 接入 id（缺省 agent2api）
+ * @returns {object[]} 过滤后的惩罚型锁规则
  */
-function buildPenaltyRules(routing) {
+function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
+    const wantAccess = String(accessId || ACCESS_AGENT2API);
     const accountCooldownSec = num(routing.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec);
     const jitterPct = num(routing.accountCooldownJitterPct, 20);
     const minSec = num(routing.accountCooldownMinSec, ROUTING_DURATION_DEFAULTS.accountCooldownMinSec);
@@ -106,6 +141,7 @@ function buildPenaltyRules(routing) {
     return [
         {
             key: 'accountCooldown',
+            access: ACCESS_WILDCARD,
             label: '账号冷却（限流 / 配额）',
             trigger: '上游 429 限流；402 余额或积分耗尽',
             scope: '账号',
@@ -117,6 +153,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'upstreamBusy',
+            access: ACCESS_WILDCARD,
             label: '账号冷却（上游繁忙 / 高峰限流）',
             trigger: `403 且文案含「${BUSY_WORDS.join(' / ')}」`,
             scope: '账号',
@@ -127,6 +164,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'authBlock',
+            access: ACCESS_WILDCARD,
             label: '账号冷却（凭证 / 被拒）',
             trigger: '401 上游 / 插件侧凭证失效（没有网关自己的鉴权标记时都按上游处理）；403 未命中「永久失效」「特性限制」「上游繁忙」关键词',
             scope: '账号',
@@ -139,6 +177,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'permanentBlock',
+            access: ACCESS_WILDCARD,
             label: '永久失效隔离',
             trigger: `403 且错误码 ∈ {${words(PERMANENT_CODES)}}，`
                 + `或文案含「${PERMANENT_WORDS.join(' / ')}」`,
@@ -150,6 +189,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'featureBlock',
+            access: ACCESS_WILDCARD,
             label: '特性限制（只挡带工具的请求）',
             trigger: `403 且错误码 ∈ {${words(FEATURE_CODES)}}，`
                 + `或文案含「${FEATURE_WORDS.join(' / ')}」`,
@@ -161,6 +201,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'rateLimitEscalate',
+            access: ACCESS_WILDCARD,
             label: '429 升级锁号',
             trigger: `同一个渠道在 ${asDuration(escalateWindowSec)} 窗口内累计撞满 ${escalateCount} 次 429（不区分账号）`,
             scope: '账号 + 整条渠道',
@@ -173,6 +214,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'regionBlocked',
+            access: ACCESS_WILDCARD,
             label: '条目排除（区域限制）',
             trigger: `403 且错误码 ∈ {${words(REGION_CODES)}}，`
                 + `或文案含「${REGION_WORDS.join(' / ')}」`,
@@ -184,6 +226,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'modelRestricted',
+            access: ACCESS_WILDCARD,
             label: '号 × 模型权限受限',
             trigger: `403 且错误码 ∈ {${words(MODEL_RESTRICTED_CODES)}}，`
                 + `或文案含「${MODEL_RESTRICTED_WORDS.join(' / ')}」（如豆包工作）`,
@@ -196,6 +239,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'modelExclusion',
+            access: ACCESS_AGENT2API,
             label: '条目排除（渠道 × 模型）',
             trigger: `503 + route_empty（组内无可用成员）；能力未声明（含「${CAPABILITY_WORDS.join(' / ')}」）时直接回客户端、不重试`,
             scope: '渠道 × 模型',
@@ -207,6 +251,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'channelBackoff',
+            access: ACCESS_WILDCARD,
             label: '渠道退避',
             trigger: `5xx、连不上（network）、慢请求（首块超过 ${asDuration(slowFirstByteSec)}）`,
             scope: '整条渠道',
@@ -218,6 +263,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'lobsterCredit',
+            access: ACCESS_AGENT2API,
             label: 'LobsterAI 40301 额度冷却',
             trigger: `LobsterAI 上游返回 ${LOBSTERAI_CREDIT_CODE}（账号无该模型权益 / 积分耗尽）`,
             scope: '账号',
@@ -228,6 +274,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'lobsterRisk',
+            access: ACCESS_AGENT2API,
             label: 'LobsterAI 40302 风控冻结',
             trigger: `LobsterAI 上游返回 ${LOBSTERAI_RISK_CODE}（TEMP_RESTRICTED）`,
             scope: '账号 + 整条渠道',
@@ -239,6 +286,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'loomyUpstream',
+            access: ACCESS_AGENT2API,
             label: 'Loomy 上游 4xx 冻结',
             trigger: `loomy 返回 ${LOOMY_BAD_STATUSES.join(' / ')} 且错误码以 _upstream 结尾`
                 + '（插件判定请求参数不兼容，动作是换 provider）',
@@ -251,6 +299,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'tabbitToolsBudget',
+            access: ACCESS_AGENT2API,
             label: 'Tabbit 工具声明超预算',
             trigger: `tabbit 返回 ${TABBIT_BAD_STATUSES.join(' / ')}，错误码 web_tools_invalid_request`
                 + '或文案含「输入预算」',
@@ -262,6 +311,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'codeartsBodyLimit',
+            access: ACCESS_AGENT2API,
             label: 'CodeArts 请求体超 10 MiB 上限',
             trigger: `codearts 返回错误码 ${CODEARTS_INVALID_INPUT_CODE}`
                 + '（插件转发前自查请求体超过上游 10 MiB 硬上限，文案「CodeArts 请求约 N MiB」）',
@@ -273,6 +323,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'codeartsContentRefuse',
+            access: ACCESS_AGENT2API,
             label: 'CodeArts 内容审核拒答（81011）',
             trigger: `codearts 返回 400 / 403，错误码 content_filter / ${CODEARTS_CONTENT_BLOCKED_CODE}`
                 + `，或正文含「${CODEARTS_CONTENT_REFUSE_MARKER}」/「内容策略终止」`
@@ -285,6 +336,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'codeartsCreditExhausted',
+            access: ACCESS_AGENT2API,
             label: 'CodeArts 账号积分耗尽（TM.00001050）',
             trigger: `codearts 返回 400 / 403，正文含「${CODEARTS_CREDIT_EXHAUSTED_MARKER}」`
                 + '或「credits have been exhausted」（上游提示领取活动积分或升级套餐）',
@@ -296,6 +348,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'qwenworkUpstreamRefused',
+            access: ACCESS_AGENT2API,
             label: 'qwenwork 上游拒绝访问（403）',
             trigger: `qwenwork 返回 403，错误码 ${QWENWORK_REFUSED_CODE}`
                 + '或文案含「上游拒绝了本次访问」（网关把上游策略性拒绝包成通用 403）',
@@ -308,6 +361,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'officeaceAuthInvalid',
+            access: ACCESS_AGENT2API,
             label: 'OfficeAce AppKey 偶发失效（APIG.1009）',
             trigger: `officeace 返回 401，正文含「${OFFICEACE_AUTH_INVALID_MARKER}」`
                 + `或「${OFFICEACE_AUTH_INVALID_WORDS.join(' / ')}」（华为 MaaS 回 AppKey / AppSecret 无效）`,
@@ -320,6 +374,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'officeaceMaasNotLinked',
+            access: ACCESS_AGENT2API,
             label: 'OfficeAce 未接入华为云 MaaS（MaaSNotLinked）',
             trigger: `officeace 返回 400，错误码 ${OFFICEACE_MAAS_NOT_LINKED_CODE}`
                 + `或文案含「${OFFICEACE_MAAS_NOT_LINKED_WORD}」（账号已登录，但凭据里没有 modelAppKey）`,
@@ -332,6 +387,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'traeTransport',
+            access: ACCESS_AGENT2API,
             label: 'Trae 传输失败（条目排除）',
             trigger: `trae 返回 ${TRAE_TRANSPORT_STATUSES.join(' / ')}，错误码 trae_transport`
                 + '或文案含「上游未接受本次请求」',
@@ -342,7 +398,30 @@ function buildPenaltyRules(routing) {
             source: 'providerFailureRules.js · trae-transport-502'
         },
         {
+            key: 'zcode2apiModelUnavailable',
+            access: ACCESS_ZCODE2API,
+            label: 'zcode2api 模型不可用（404）',
+            trigger: 'zcode2api 返回 404，错误码或文案含 unsupported_model / model_not_allowed / model not found / model_not_found',
+            scope: '渠道 × 模型（条目）',
+            action: '只排除该条目，本单换渠道重试；不锁号、不退避渠道（不是客户端参数错，不透传）',
+            current: `条目排除 ${asDuration(ZCODE2API_MODEL_EXCLUDE_SEC)}（固定策略值）`,
+            params: [],
+            source: 'providerFailureRules.js · zcode2api-model-unavailable'
+        },
+        {
+            key: 'zcode2apiKeyDenied',
+            access: ACCESS_ZCODE2API,
+            label: 'zcode2api 专用 key / 账号凭证被拒（401 / 403）',
+            trigger: 'zcode2api 返回 401 / 403（每号一把专用 key，被拒即该号 / 该 key 不可用）',
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道（同渠道其它号照常）、不罚渠道换号锁',
+            current: `${asDuration(ZCODE2API_AUTH_LOCK_SEC)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · zcode2api-key-denied'
+        },
+        {
             key: 'externalInflight',
+            access: ACCESS_AGENT2API,
             label: '入口并发已满（外部并发闸）',
             trigger: `上游是别的号池入口的渠道（${EXTERNAL_INFLIGHT_TARGETS.map(target => target.label).join(' / ')}）返回 503`
                 + `，业务码或文案含「${PANEL_INFLIGHT_CODE}」（入口的并发总闸已满）`,
@@ -357,6 +436,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'gatewayLimiterBlocked',
+            access: ACCESS_AGENT2API,
             label: '网关限制器拦下（503）',
             trigger: `网关返回 503 且文案含「${GATEWAY_LIMITER_BLOCKED_MARKER}」`
                 + '（组内账号全被限制器跳过：余额不足 / Token 周期用量超限）',
@@ -368,6 +448,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'noGroup',
+            access: ACCESS_AGENT2API,
             label: '单号组缺失短冷却',
             trigger: '转发时网关报单号组不存在（含 404）',
             scope: '账号',
@@ -378,6 +459,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'switchLock',
+            access: ACCESS_WILDCARD,
             label: '换号锁',
             trigger: '换号 / 渠道首次激活完成后',
             scope: '渠道',
@@ -388,6 +470,7 @@ function buildPenaltyRules(routing) {
         },
         {
             key: 'callFailSwitchLock',
+            access: ACCESS_WILDCARD,
             label: '失败后换号锁',
             trigger: '任意调用失败（客户端主动断开除外）',
             scope: '渠道',
@@ -396,20 +479,29 @@ function buildPenaltyRules(routing) {
             params: ['callFailSwitchLockSec'],
             source: 'proxy.js · applyFailureDecision'
         }
-    ];
+    ].filter(rule => ruleAppliesTo(rule, wantAccess));
 }
 
 /**
  * 资格门：账号或条目缺条件时选不到它。多数没有期限，要人处理或等网关自身恢复。
  * 文案取自 shared/switchReasons.js 的共用字典，标识码与换号流水一致。
+ *
+ * 按接入出：带 access 字段（通配 = 所有接入通用；专属 = 只对该接入出），
+ * 与惩罚型锁同一套过滤口径。不传 accessId 时按 agent2api 出，与旧行为一致。
+ *
+ * @param {object} routing 现行路由配置
+ * @param {string} accessId 接入 id（缺省 agent2api）
+ * @returns {object[]} 过滤后的资格门规则
  */
-function buildGateRules(routing) {
+function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
+    const wantAccess = String(accessId || ACCESS_AGENT2API);
     const maxInFlight = num(routing.maxInFlightPerChannel, 2);
     const maxPrice = num(routing.maxPricePerMTokens, 0);
 
     return [
         {
             key: 'disabled',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.disabled,
             trigger: '网关里该账号 enabled = false',
             scope: '账号',
@@ -420,6 +512,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'noCredentials',
+            access: ACCESS_AGENT2API,
             label: BLOCK_REASONS.noCredentials,
             trigger: '网关返回 hasCredentials = false',
             scope: '账号',
@@ -430,6 +523,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'needsRelogin',
+            access: ACCESS_AGENT2API,
             label: BLOCK_REASONS.needsRelogin,
             trigger: '网关返回 needsRelogin = true（令牌失效 / 登录态过期）',
             scope: '账号',
@@ -440,6 +534,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'expired',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.expired,
             trigger: '账号 expiresAt 早于当前时间',
             scope: '账号',
@@ -450,6 +545,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'gatewayCooling',
+            access: ACCESS_AGENT2API,
             label: BLOCK_REASONS.gatewayCooling,
             trigger: '网关给出的 coolingUntil 还没到（网关自己判的冷却）',
             scope: '账号',
@@ -460,6 +556,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'limited',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.notRoutable,
             trigger: '网关 listLimited = true；余额读数 ≤ 0（读数为当前快照，超过 10 分钟未刷新成功则放行）；'
                 + '或余额低于该号配置的阈值',
@@ -471,6 +568,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'noGroup',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.noGroup,
             trigger: '「渠道 × 模型 × 账号」的单号组还没在网关侧就绪',
             scope: '账号',
@@ -481,6 +579,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'featureBlocked',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.featureBlocked,
             trigger: `该号被标记「不支持工具调用」（见惩罚型锁 · 特性限制）`,
             scope: '账号',
@@ -491,6 +590,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'accountModelExcluded',
+            access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.accountModelExcluded,
             trigger: '该号在这个模型上被判过「没有权限」（见惩罚型锁 · 号 × 模型权限受限）',
             scope: '账号 × 模型',
@@ -501,6 +601,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'limiterModelBlocked',
+            access: ACCESS_AGENT2API,
             label: BLOCK_REASONS.limiterModelBlocked,
             trigger: '网关限制器按模型拦下（额度用尽 / Token 周期超限），余额快照的 limiterStates 带模型限定',
             scope: '账号 × 模型',
@@ -511,6 +612,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'tierTooLow',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.tierTooLow,
             trigger: '条目最高规格档低于本轮请求需要的档位',
             scope: '渠道 × 模型',
@@ -521,6 +623,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'modelDisabled',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.modelDisabled,
             trigger: '管理台模型目录里该模型被停用',
             scope: '渠道 × 模型',
@@ -531,6 +634,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'modelExcluded',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.modelExcluded,
             trigger: '条目被 route_empty 临时排除（见惩罚型锁 · 条目排除）',
             scope: '渠道 × 模型',
@@ -541,6 +645,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'priceTooHigh',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.priceTooHigh,
             trigger: '每百万 token 预估价超过价格硬上限',
             scope: '渠道 × 模型',
@@ -553,6 +658,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'inFlightFull',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.inFlightFull,
             trigger: '该渠道在飞请求已达上限',
             scope: '渠道',
@@ -563,6 +669,7 @@ function buildGateRules(routing) {
         },
         {
             key: 'channelCooling',
+            access: ACCESS_WILDCARD,
             label: REJECT_REASONS.channelCooling,
             trigger: '渠道正在退避（见惩罚型锁 · 渠道退避）',
             scope: '整条渠道',
@@ -571,14 +678,22 @@ function buildGateRules(routing) {
             params: ['channelBackoffSec', 'slowChannelBackoffSec'],
             source: 'scheduler.js · channelCooling'
         }
-    ];
+    ].filter(rule => ruleAppliesTo(rule, wantAccess));
 }
 
 /**
  * 规则目录主入口：一次返回两组规则 + 生成时刻。
+ *
+ * 按接入出（2026-12-08 起）：
+ * - 不传 accessId：按缺省 agent2api 出，行为与旧版一致（Agent2API 专属 + 通用，不含 zcode2api 专属）；
+ * - 传 accessId：出该接入的专属规则 + 通用规则（通配）。
+ *
  * @param {object} routing 现行路由配置（config.routing，管理台保存后即为最新）
+ * @param {object} [options] 选项
+ * @param {string} [options.accessId] 接入 id（缺省 agent2api）
  */
-export function buildLockRules(routing = {}) {
+export function buildLockRules(routing = {}, { accessId } = {}) {
+    const wantAccess = String(accessId || ACCESS_AGENT2API);
     return {
         at: Date.now(),
         /**
@@ -594,13 +709,13 @@ export function buildLockRules(routing = {}) {
                 key: 'penalty',
                 label: '惩罚型锁',
                 note: '有期限，到期自动解冻；「锁与冷却」列表里的行就是这些',
-                rules: buildPenaltyRules(routing)
+                rules: buildPenaltyRules(routing, wantAccess)
             },
             {
                 key: 'gate',
                 label: '号不能用（资格门）',
                 note: '缺条件就用不了，多数要人处理或等网关恢复；标识码与换号流水一致',
-                rules: buildGateRules(routing)
+                rules: buildGateRules(routing, wantAccess)
             }
         ]
     };

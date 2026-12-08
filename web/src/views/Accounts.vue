@@ -1,4 +1,6 @@
 <script setup>
+import { accessIdOfRow } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -677,150 +679,151 @@ function detailRows(account) {
                         <span class="acct-family-stat">{{ block.counts.total }} 个账号</span>
                     </div>
                     <section
-                    v-for="group in block.groups"
-                    :key="group.id"
-                    class="acct-group-card"
-                    :data-channel-id="group.id"
-                    :style="providerTint(group.id)"
-                >
-                    <div class="grp-band" @click="toggleGroup(group.id)">
-                        <div class="grp-band-inner">
-                            <span class="grp-grip" title="只读快照：组顺位与组内顺序由网关决定">⠿</span>
-                            <span class="grp-rank">第 {{ group.rank || '—' }} 顺位</span>
-                            <ProviderLogo :provider="group.id" :label="group.label" :size="20" :radius="5" />
-                            <span class="grp-name">{{ group.label }}</span>
-                            <span class="grp-stat">
-                                {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
-                            </span>
-                            <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
-                            <span class="grp-balance" :class="{ muted: group.balanceView.muted }">
-                                <span class="k">{{ group.balanceView.label }}</span>
-                                <b class="v">{{ group.balanceView.value }}</b>
-                                <span v-if="group.balanceView.unit" class="u">{{ group.balanceView.unit }}</span>
-                                <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
-                            </span>
-                            <span
-                                v-if="group.sortRule"
-                                class="grp-sort"
-                                title="网关当前启用的排序规则（只读，改规则请到 Agent2API 网关）"
-                            >↕ {{ group.sortRule }}</span>
-                            <span class="grp-spacer"></span>
-                            <span class="grp-fold">{{ collapsed.has(group.id) ? '▸' : '▾' }}</span>
+                        v-for="group in block.groups"
+                        :key="group.id"
+                        class="acct-group-card"
+                        :data-channel-id="group.id"
+                        :style="providerTint(group.id)"
+                    >
+                        <div class="grp-band" @click="toggleGroup(group.id)">
+                            <div class="grp-band-inner">
+                                <span class="grp-grip" title="只读快照：组顺位与组内顺序由网关决定">⠿</span>
+                                <span class="grp-rank">第 {{ group.rank || '—' }} 顺位</span>
+                                <ProviderLogo :provider="group.id" :label="group.label" :size="20" :radius="5" />
+                                <span class="grp-name">{{ group.label }}</span>
+                                <AccessChip :access-id="accessIdOfRow({ provider: group.id })" />
+                                <span class="grp-stat">
+                                    {{ group.counts.total }} 个账号 · 启用 {{ group.counts.enabledState }} · 禁用 {{ group.counts.disabledState }}<template v-if="group.counts.limited"> · 限流 {{ group.counts.limited }}</template>
+                                </span>
+                                <span v-if="!collapsed.has(group.id)" class="grp-stat">{{ group.pageCount }} 个</span>
+                                <span class="grp-balance" :class="{ muted: group.balanceView.muted }">
+                                    <span class="k">{{ group.balanceView.label }}</span>
+                                    <b class="v">{{ group.balanceView.value }}</b>
+                                    <span v-if="group.balanceView.unit" class="u">{{ group.balanceView.unit }}</span>
+                                    <span v-if="group.balance.soonSum !== null" class="n soon">即将过期 {{ fmtAmount(group.balance.soonSum) }}</span>
+                                </span>
+                                <span
+                                    v-if="group.sortRule"
+                                    class="grp-sort"
+                                    title="网关当前启用的排序规则（只读，改规则请到 Agent2API 网关）"
+                                >↕ {{ group.sortRule }}</span>
+                                <span class="grp-spacer"></span>
+                                <span class="grp-fold">{{ collapsed.has(group.id) ? '▸' : '▾' }}</span>
+                            </div>
                         </div>
-                    </div>
-                    <table v-if="!collapsed.has(group.id)" class="acct-table">
-                        <colgroup>
-                            <col class="col-order" />
-                            <col class="col-account" />
-                            <col class="col-proxy" />
-                            <col class="col-conn" />
-                            <col class="col-status" />
-                            <col class="col-limit" />
-                            <col class="col-models" />
-                            <col class="col-expiry" />
-                            <col class="col-usage" />
-                            <col class="col-checkin" />
-                            <col class="col-detail" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th class="ta-center">顺序</th>
-                                <th>账号</th>
-                                <th class="ta-center">代理</th>
-                                <th class="ta-center">连接数</th>
-                                <th class="ta-center">状态</th>
-                                <th class="ta-center">限流</th>
-                                <th class="ta-center">模型</th>
-                                <th class="ta-center">有效期</th>
-                                <th class="ta-center">余额</th>
-                                <th class="ta-center">今日已签</th>
-                                <th class="ta-center">操作</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr
-                                v-for="account in group.pageAccounts"
-                                :key="account.id"
-                                class="acct-row"
-                                :class="{ 'row-disabled': !account.enabled }"
-                            >
-                                <td class="cell-order"><span class="order-rank">#{{ account.rank }}</span></td>
-                                <td class="cell-account">
-                                    <div class="acct-name" :title="maskAccount(account.id)">{{ maskAccountName(account.name) }}</div>
-                                    <div class="acct-sub">
-                                        <span v-if="account.uid" class="sub-item" title="账号 uid">uid {{ maskAccount(account.uid) }}</span>
-                                        <span class="sub-item mono" title="账号 ID 后 8 位">{{ maskAccount(account.shortId) }}</span>
-                                    </div>
-                                </td>
-                                <td class="cell-proxy" :title="proxyTitle(account)">
-                                    <span class="proxy-pill">{{ proxyText(account) }}</span>
-                                </td>
-                                <td class="cell-conn">
-                                    <span v-if="account.connections > 0" class="conn-count" :title="`${account.connections} 个请求正在使用该账号`">{{ account.connections }}</span>
-                                </td>
-                                <td class="cell-status">
-                                    <span class="chip status" :class="statusMeta(account).cls" :title="statusMeta(account).title">
-                                        <i class="chip-dot"></i>{{ statusMeta(account).text }}
-                                    </span>
-                                </td>
-                                <td class="cell-limit">
-                                    <span class="chip status" :class="limitMeta(account).cls" :title="limitMeta(account).title">
-                                        <i class="chip-dot"></i>{{ limitMeta(account).text }}
-                                    </span>
-                                </td>
-                                <td class="cell-models" :title="modelsTitle(account, group)">{{ modelsText(account, group) }}</td>
-                                <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
-                                <td class="cell-usage">
-                                    <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
-                                        <!-- 窗口型额度（Tabbit / 豆包工作 / DuMate 等）：逐窗口一行 -->
-                                        <template v-if="usageState(account).windows.length">
-                                            <div
-                                                v-for="row in usageState(account).windows"
-                                                :key="row.id"
-                                                class="usage-window"
-                                                :class="row.tone"
-                                            >
-                                                <div class="usage-window-head">
-                                                    <span class="usage-window-label">{{ row.label }}</span>
-                                                    <span class="usage-window-view">{{ row.percentText || row.view }}</span>
+                        <table v-if="!collapsed.has(group.id)" class="acct-table">
+                            <colgroup>
+                                <col class="col-order" />
+                                <col class="col-account" />
+                                <col class="col-proxy" />
+                                <col class="col-conn" />
+                                <col class="col-status" />
+                                <col class="col-limit" />
+                                <col class="col-models" />
+                                <col class="col-expiry" />
+                                <col class="col-usage" />
+                                <col class="col-checkin" />
+                                <col class="col-detail" />
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th class="ta-center">顺序</th>
+                                    <th>账号</th>
+                                    <th class="ta-center">代理</th>
+                                    <th class="ta-center">连接数</th>
+                                    <th class="ta-center">状态</th>
+                                    <th class="ta-center">限流</th>
+                                    <th class="ta-center num">模型</th>
+                                    <th class="ta-center">有效期</th>
+                                    <th class="ta-center">余额</th>
+                                    <th class="ta-center">今日已签</th>
+                                    <th class="ta-center">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr
+                                    v-for="account in group.pageAccounts"
+                                    :key="account.id"
+                                    class="acct-row"
+                                    :class="{ 'row-disabled': !account.enabled }"
+                                >
+                                    <td class="cell-order"><span class="order-rank">#{{ account.rank }}</span></td>
+                                    <td class="cell-account">
+                                        <div class="acct-name" :title="maskAccount(account.id)">{{ maskAccountName(account.name) }}</div>
+                                        <div class="acct-sub">
+                                            <span v-if="account.uid" class="sub-item" title="账号 uid">uid {{ maskAccount(account.uid) }}</span>
+                                            <span class="sub-item mono" title="账号 ID 后 8 位">{{ maskAccount(account.shortId) }}</span>
+                                        </div>
+                                    </td>
+                                    <td class="cell-proxy" :title="proxyTitle(account)">
+                                        <span class="proxy-pill">{{ proxyText(account) }}</span>
+                                    </td>
+                                    <td class="cell-conn">
+                                        <span v-if="account.connections > 0" class="conn-count" :title="`${account.connections} 个请求正在使用该账号`">{{ account.connections }}</span>
+                                    </td>
+                                    <td class="cell-status">
+                                        <span class="chip status" :class="statusMeta(account).cls" :title="statusMeta(account).title">
+                                            <i class="chip-dot"></i>{{ statusMeta(account).text }}
+                                        </span>
+                                    </td>
+                                    <td class="cell-limit">
+                                        <span class="chip status" :class="limitMeta(account).cls" :title="limitMeta(account).title">
+                                            <i class="chip-dot"></i>{{ limitMeta(account).text }}
+                                        </span>
+                                    </td>
+                                    <td class="cell-models num" :title="modelsTitle(account, group)">{{ modelsText(account, group) }}</td>
+                                    <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
+                                    <td class="cell-usage">
+                                        <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
+                                            <!-- 窗口型额度（Tabbit / 豆包工作 / DuMate 等）：逐窗口一行 -->
+                                            <template v-if="usageState(account).windows.length">
+                                                <div
+                                                    v-for="row in usageState(account).windows"
+                                                    :key="row.id"
+                                                    class="usage-window"
+                                                    :class="row.tone"
+                                                >
+                                                    <div class="usage-window-head">
+                                                        <span class="usage-window-label">{{ row.label }}</span>
+                                                        <span class="usage-window-view">{{ row.percentText || row.view }}</span>
+                                                    </div>
+                                                    <div v-if="row.percent !== null" class="usage-meter">
+                                                        <span class="usage-meter-rest" :style="{ width: `${row.percent}%` }"></span>
+                                                    </div>
                                                 </div>
-                                                <div v-if="row.percent !== null" class="usage-meter">
-                                                    <span class="usage-meter-rest" :style="{ width: `${row.percent}%` }"></span>
+                                            </template>
+                                            <!-- 单读数：可用 X 单位（或上游给的紧凑串） -->
+                                            <template v-else>
+                                                <div class="usage-line">
+                                                    <span class="usage-sum">{{ usageState(account).text }}</span>
+                                                    <span v-if="todayBadge(account)" class="usage-today">今天 {{ todayBadge(account) }}</span>
                                                 </div>
-                                            </div>
-                                        </template>
-                                        <!-- 单读数：可用 X 单位（或上游给的紧凑串） -->
-                                        <template v-else>
-                                            <div class="usage-line">
-                                                <span class="usage-sum">{{ usageState(account).text }}</span>
-                                                <span v-if="todayBadge(account)" class="usage-today">今天 {{ todayBadge(account) }}</span>
-                                            </div>
-                                            <div v-if="usageState(account).percent !== null" class="usage-meter">
-                                                <span class="usage-meter-rest" :style="{ width: `${usageState(account).percent}%` }"></span>
-                                            </div>
-                                        </template>
-                                    </div>
-                                </td>
-                                <td class="cell-checkin">
-                                    <span v-if="account.checkedInToday" class="chip status ok" :title="`已签（${fmtFullTime(account.checkedInAt)}）`">
-                                        <i class="chip-dot"></i>已签
-                                    </span>
-                                    <span v-else class="cell-empty">—</span>
-                                </td>
-                                <td class="cell-detail">
-                                    <button class="btn small" title="查看该账号的只读详情" @click="openDetail(account)">详情</button>
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </section>
+                                                <div v-if="usageState(account).percent !== null" class="usage-meter">
+                                                    <span class="usage-meter-rest" :style="{ width: `${usageState(account).percent}%` }"></span>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </td>
+                                    <td class="cell-checkin">
+                                        <span v-if="account.checkedInToday" class="chip status ok" :title="`已签（${fmtFullTime(account.checkedInAt)}）`">
+                                            <i class="chip-dot"></i>已签
+                                        </span>
+                                        <span v-else class="cell-empty">—</span>
+                                    </td>
+                                    <td class="cell-detail">
+                                        <button class="btn small" title="查看该账号的只读详情" @click="openDetail(account)">详情</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </section>
                 </div>
             </div>
 
             <div class="acct-footer">
-                    <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ familyGroups.length }} 个渠道族 · {{ filteredGroups.length }} 个渠道</span>
-                    <span class="footer-note">只读快照 · 不参与转发决策</span>
-                </div>
+                <span class="footer-note">共 {{ summary.accounts }} 个账号 · 当前显示 {{ totalVisible }} 行 · {{ familyGroups.length }} 个渠道族 · {{ filteredGroups.length }} 个渠道</span>
+                <span class="footer-note">只读快照 · 不参与转发决策</span>
+            </div>
         </section>
 
         <div v-if="detailAccount" class="acct-modal-mask" @click.self="detailAccount = null">
@@ -860,3 +863,261 @@ function detailRows(account) {
         </div>
     </div>
 </template>
+
+<style scoped>
+/* ── 账号页视觉：白底卡片 + 紧凑数据表 ─────────────────────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改任何取数 / 交互逻辑。 */
+
+/* 左栏渠道列表：渠道名 + 计数两列，选中品牌浅底 + 左侧 2px 指示条 */
+.account-page :deep(.chan-rail-head) {
+    padding: 9px 8px 9px 12px;
+    background: var(--panel);
+}
+
+.account-page :deep(.chan-rail-title) {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--faint);
+}
+
+.account-page :deep(.chan-rail-list) {
+    padding: 5px;
+}
+
+.account-page :deep(.chan-rail-item) {
+    position: relative;
+    gap: 7px;
+    padding: 6px 8px 6px 10px;
+    border-radius: var(--radius-xs);
+    color: var(--text-soft);
+    font-size: 12.5px;
+}
+
+.account-page :deep(.chan-rail-item:hover) {
+    background: var(--surface-2);
+}
+
+.account-page :deep(.chan-rail-item.active) {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
+}
+
+.account-page :deep(.chan-rail-item.active::before) {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 5px;
+    bottom: 5px;
+    width: 2px;
+    border-radius: 99px;
+    background: var(--brand);
+}
+
+.account-page :deep(.chan-rail-count) {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.account-page :deep(.chan-rail-item.active .chan-rail-count) {
+    color: var(--brand);
+}
+
+/* 工具栏：与表头同色，按钮与筛选一组排开 */
+.acct-toolbar {
+    gap: 10px 14px;
+    padding: 10px 12px;
+    background: var(--panel);
+}
+
+.acct-field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.acct-toolbar-note {
+    font-size: 12px;
+}
+
+/* 渠道族带：中性浅底，不再用绿色横幅抢视线 */
+.acct-family-band {
+    margin: 12px 12px 8px;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 12px;
+}
+
+.acct-family-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.acct-family-members {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.acct-family-stat {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+/* 渠道卡片：白底 + 1px 描边 + 10px 圆角，渠道身份交给 logo；
+   宽表窄屏时在卡内横向滚，不裁掉右侧列 */
+.acct-group-card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    margin: 0 12px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.acct-group-card .grp-band {
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+}
+
+.grp-band-inner {
+    gap: 10px;
+    padding: 8px 12px;
+    color: var(--text-soft);
+}
+
+.grp-rank {
+    color: var(--faint);
+    font-size: 11px;
+}
+
+.grp-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.grp-stat {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.grp-balance .v {
+    font-variant-numeric: tabular-nums;
+}
+
+/* 表头：11.5px / 600 次要色；正文 12.5px；行高约 40px */
+.acct-group-card .acct-table thead th {
+    padding: 8px 10px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    border-top: none;
+    border-bottom: 1px solid var(--line);
+    position: static;
+}
+
+.acct-group-card th {
+    background: var(--panel);
+    border-bottom-color: var(--line);
+}
+
+.acct-group-card .acct-row td {
+    padding: 4px 10px;
+    font-size: 12.5px;
+    border-bottom: 1px solid #f2f4f7;
+}
+
+.acct-group-card .acct-row:hover td {
+    background: #fafbfc;
+}
+
+/* 数字列：右对齐 + 等宽数字，位数变化不左右跳 */
+.acct-group-card .acct-table thead th.num {
+    text-align: right;
+    padding-right: 12px;
+}
+
+.acct-group-card .acct-table tbody td.num {
+    text-align: right;
+    padding-right: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 账号列：名字 + uid / 编号左对齐，长文本省略（title 看全） */
+.acct-table td.cell-account {
+    text-align: left;
+}
+
+.cell-account .acct-name {
+    font-size: 12.5px;
+    line-height: 1.25;
+}
+
+.cell-account .acct-sub {
+    justify-content: flex-start;
+    margin-top: 2px;
+    font-size: 10.5px;
+    line-height: 1.25;
+}
+
+/* 余额格：与表格行高对齐，边框收淡 */
+.usage-box {
+    border-color: var(--line);
+    background: var(--surface-2);
+    min-height: 30px;
+    padding: 3px 8px 4px;
+}
+
+/* 空态 / 错误提示 */
+.acct-empty {
+    padding: 36px 16px;
+    font-size: 12.5px;
+}
+
+.acct-banner {
+    margin: 10px 12px 0;
+    border-radius: var(--radius-sm);
+}
+
+/* 只读详情弹层：标题 13px/600、说明 12px */
+.acct-modal {
+    border-radius: var(--radius);
+    padding: 16px;
+}
+
+.acct-modal-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.acct-modal-sub {
+    font-size: 12px;
+}
+
+.acct-detail-row dt {
+    font-size: 11.5px;
+}
+
+.acct-detail-row dd {
+    font-size: 12px;
+}
+
+/* 页脚 */
+.acct-footer {
+    padding: 8px 12px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+}
+</style>

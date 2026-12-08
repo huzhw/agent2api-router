@@ -158,14 +158,33 @@ export async function forceRefresh() {
  * 手动触发一个定时任务（「定时任务」页每行的「立即跑」）。
  * 后端在跑同一个任务时回 409，这里原样抛给页面提示。
  *
- * @param {string} label 任务名（与台账里的 label 一致）
+ * @param {string} key 任务行的 key（`接入id::任务名`，路由级为 `router::任务名`）；
+ *                     拆成多家多份后任务名会重名，所以不再按任务名触发
  */
-export async function runTaskNow(label) {
+export async function runTaskNow(key) {
     return requestJson('/api/router/tasks/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label })
+        body: JSON.stringify({ key })
     });
+}
+
+/**
+ * 跨接入模型目录（只读）：所有接入的渠道 × 模型 + 池成员，供「公共知识库」页面用。
+ * 每行带 accessId 与复合键 provider，另给裸 channelId —— 查知识库与存配置只能用裸 id。
+ */
+export async function fetchCatalog() {
+    return requestJson('/api/router/catalog');
+}
+
+/**
+ * 某个接入的账号读数（只读接入层合并视图）：给没有专属页面的接入用。
+ * 额度 remaining=null 是「未查询」，页面写「—」不拿 0 冒充。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessAccounts(accessId) {
+    return requestJson(`/api/router/access/accounts?access=${encodeURIComponent(String(accessId ?? ''))}`);
 }
 
 /**
@@ -180,13 +199,6 @@ export async function fetchModels() {
  */
 export async function fetchExternalInflight() {
     return requestJson('/api/router/external-inflight');
-}
-
-/**
- * WorkBuddy Hub 的模型清单（另一反代，只读展示）。
- */
-export async function fetchWorkbuddyModels() {
-    return requestJson('/api/router/workbuddy-models');
 }
 
 /**
@@ -301,10 +313,18 @@ export async function fetchAiLeaderboardPage({ page = 1, pageSize = 20, q = '', 
 /**
  * 定时任务最近失败记录（数据库 router_task_fail 留底，新的在前）。
  * 读取失败返回空表：失败历史只是补充展示，别挡住设置页主数据。
+ *
+ * @param {number} [limit] 条数上限
+ * @param {string} [accessId] 只看某个接入的失败记录；留空取全部（历史行按 Agent2API 兜底）
  */
-export async function fetchTaskFails(limit = 20) {
+export async function fetchTaskFails(limit = 20, accessId = '') {
     try {
-        const payload = await requestJson(`/api/router/task-fails?limit=${limit}`);
+        const query = new URLSearchParams({ limit: String(limit) });
+        const access = String(accessId ?? '').trim();
+        if (access) {
+            query.set('access', access);
+        }
+        const payload = await requestJson(`/api/router/task-fails?${query.toString()}`);
         return Array.isArray(payload.fails) ? payload.fails : [];
     } catch {
         return [];
@@ -321,9 +341,15 @@ export async function fetchLocks() {
 /**
  * 上锁规则目录：惩罚型锁 + 资格门两组规则（现行时长由后端读配置生成）。
  * 打不开（旧后端没有该接口）时抛错，页面回落静态提示，不白屏。
+ *
+ * @param {string} [accessId] 只出该接入的规则（专属 + 通用）；留空按缺省 Agent2API 出
  */
-export async function fetchLockRules() {
-    return requestJson('/api/router/locks/rules');
+export async function fetchLockRules(accessId = '') {
+    const access = String(accessId ?? '').trim();
+    if (!access) {
+        return requestJson('/api/router/locks/rules');
+    }
+    return requestJson(`/api/router/locks/rules?access=${encodeURIComponent(access)}`);
 }
 
 /**
@@ -511,4 +537,79 @@ export async function fetchUpdateCheck() {
  */
 export async function fetchGatewayUpdate() {
     return requestJson('/api/router/gateway-update');
+}
+
+/**
+ * 接入层（三块业务里的「接入」）：两块接入的开关、连接参数（密钥只回掩码）、健康与规模读数。
+ * agent2api = 多渠道反代网关；zcode2api = 单渠道反代（额度口径与网关那套分开）。
+ */
+export async function fetchAccess() {
+    return requestJson('/api/router/access');
+}
+
+/**
+ * 改接入开关：只提交 { access: { agent2api: { enabled } } } 这样的补丁，
+ * 后端与内存合并后写 routing.access（routingStore 唯一真源），成功后立即生效。
+ */
+export async function saveAccess(patch, revision) {
+    return requestJson('/api/router/access', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access: patch, revision })
+    });
+}
+
+/**
+ * 改某家接入的模型启用名单：只提交模型 id 数组（名单里的启用、名单外标停用、留空 = 全启用），
+ * 后端只改 `routing.access.<id>.params.models`，不碰地址 / 密钥类参数。
+ *
+ * @param {string} accessId 接入 id
+ * @param {string[]} models 启用名单
+ * @param {number|null} revision 配置版本（乐观锁）
+ */
+export async function saveAccessModels(accessId, models, revision) {
+    return requestJson('/api/router/access/models', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access: accessId, models, revision })
+    });
+}
+
+/**
+ * zcode2api 账号池与按模型额度（只读它自己的库）。
+ * 注意口径：这里的 remaining 是「上游账号还剩多少」，不是网关 key 的配额。
+ */
+export async function fetchZcode2apiPool() {
+    return requestJson('/api/router/access/zcode2api');
+}
+
+/**
+ * 各接入的渠道清单：[{ id（复合键）, accessId, channelId, label, accessLabel, familyKey }]。
+ * 渠道标签按复合键存 —— 两家接入可能有同名渠道（agent2api::zcode 与 zcode2api::zcode），
+ * 按裸渠道 id 存标签会串台。
+ */
+export async function fetchAccessChannels() {
+    return requestJson('/api/router/access/channels');
+}
+
+/**
+ * 渠道排序表：[{ provider（复合键或裸 id）, requests, tokens, sortNo }]。
+ * 所有接入的渠道先后都认这份 sort_no（Agent2API 与 zcode2api 各出自己的账，合成一张表）。
+ */
+export async function fetchChannelOrder() {
+    return requestJson('/api/router/channel-order');
+}
+
+/**
+ * 路由中心总览（跨接入）：各接入的规模 / 健康 / 运行态 + 每接入今日调用（各读各的账）+ 跨接入渠道概览。
+ */
+export async function fetchRouterOverview() {
+    return requestJson('/api/router/overview-router');
+}
+
+/**
+ * zcode2api 接入总览读数：它自己那本账的小账 + 按模型额度 + 同步状态（没有计价，不出成本）。
+ */
+export async function fetchZcode2apiBrief() {
+    return requestJson('/api/router/access/zcode2api/brief');
 }

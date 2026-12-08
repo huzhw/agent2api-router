@@ -6,7 +6,8 @@ import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
 import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 调度排序页（只读）：池里全部「渠道 × 模型」按调度器口径排成一张连续名次表，
@@ -20,7 +21,7 @@ const rows = ref([]);
 const tab = ref('detail');
 const champions = ref([]);
 const keyword = ref('');
-const statusFilter = ref('all');
+const statusFilter = ref('enabled');
 const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
@@ -469,6 +470,7 @@ function specTitle(row) {
                                             <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider)" :size="20" :radius="5" />
                                             <div class="rk-ch-text">
                                                 <span class="account-name" :title="providerLabel(row.provider)">{{ providerLabel(row.provider) }}</span>
+                                                <AccessChip :access-id="accessIdOfRow(row)" />
                                                 <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                             </div>
                                         </div>

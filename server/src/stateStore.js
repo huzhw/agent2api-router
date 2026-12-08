@@ -3,7 +3,7 @@ import { DATA_DIR } from './config.js';
 
 /**
  * 请求流水（阶段 2）：内存环形最近 N 条 + 按天 JSONL 落盘（滚动保留 7 天）。
- * 字段：ts / poolModel / provider / account / upstreamModel / status / durationMs /
+ * 字段：ts / poolModel / accessId / provider / account / accountName / upstreamModel / status / durationMs /
  * firstResponseMs / promptTokens / completionTokens / totalTokens / error / attempt。
  * 换号流水是另一套（switchLog.js），这里只记「谁接的活」。
  */

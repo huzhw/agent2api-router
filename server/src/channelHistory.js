@@ -22,6 +22,33 @@
 /** 判族后缀，与 shared/channelFamily.js 的 FAMILY_SUFFIXES 保持一致 */
 const FAMILY_SUFFIXES = ['-plugin', '-cn'];
 
+/**
+ * 显式别名：渠道换了归属（删了旧渠道、同一上游改接成新接入）时，把历史 id 归到新渠道 id。
+ *
+ * 自动归并只认「归一同构 / 判族后缀」，认不出自定义提供商那种十六进制 id，所以这类迁移在这里显式登记。
+ * 目标写复合键（新接入的渠道 id）。
+ *
+ * 当前登记：WorkBuddy 从 Agent2API 网关里的自定义提供商 `custom-4d3e7712d39c`
+ * 改接成独立接入 `workbuddy` 的池入口渠道 `wbhub`（上游同一个面板入口，历史是同一份额度）。
+ */
+export const EXPLICIT_PROVIDER_ALIASES = new Map([
+    ['custom-4d3e7712d39c', 'workbuddy::wbhub']
+]);
+
+/**
+ * 显式别名归一：没登记的 id 原样返回（不做存活性判断，调用方按需自己判）。
+ *
+ * @param {string} provider 渠道 id（裸 id 或复合键）
+ * @returns {string} 归一后的渠道 id
+ */
+export function explicitAliasOf(provider) {
+    const key = String(provider ?? '').trim();
+    if (!key) {
+        return key;
+    }
+    return EXPLICIT_PROVIDER_ALIASES.get(key) ?? key;
+}
+
 /** 渠道 id 归一：小写 + 去掉中划线与下划线（插件条目 id 不保证与主渠道同构） */
 function normalized(id) {
     return String(id ?? '').toLowerCase().replace(/[-_]/g, '');
@@ -53,6 +80,12 @@ export function resolveProviderAliases(liveProviders, historicalProviders) {
         .filter(Boolean))) {
         // 还活着的渠道不归并：同一条链路两个真渠道绝不能合成一行
         if (liveSet.has(raw)) {
+            continue;
+        }
+        // 显式登记的迁移优先（目标必须还活着：目标不存活就不归并，保留历史行）
+        const explicit = EXPLICIT_PROVIDER_ALIASES.get(raw);
+        if (explicit && liveSet.has(explicit)) {
+            aliases.set(raw, explicit);
             continue;
         }
         // 先认「归一后同构」（doubao-work → doubaowork）；没有精确命中再认判族后缀

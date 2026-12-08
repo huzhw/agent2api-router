@@ -359,6 +359,41 @@ export const DEFAULTS = {
             dailyAt: '04:10',
             providers: {}
         },
+        /**
+         * 接入（接入层）开关与连接参数：Router 同时接多个「反代上游」，
+         * 每个上游是一个独立的接入，各有自己的账号口径、额度算法与转发地址。
+         *
+         * - agent2api：多渠道反代网关（18795），账号 / 模型 / 池组都归它；
+         * - zcode2api：单渠道反代（18798 网关 / 18799 控制台），只管 ZCode 一家，
+         *   额度在它自己的库里（每号每模型 remaining），不能与网关那套混算；
+         *   单号控制靠「每号一组 + 每组一键」：管理密码换 token 后建组 / 改分组 / 建 key；
+         * - enabled=false 的接入不参与选路（已在飞的请求跑完为止），页面仍可查看历史。
+         */
+        access: {
+            agent2api: {
+                enabled: true
+            },
+            zcode2api: {
+                enabled: false,
+                /** 推理网关地址（客户端/转发用这个） */
+                baseUrl: 'http://127.0.0.1:18798',
+                /** 控制台地址（读账号 / 额度 / 建组建 key 用这个） */
+                adminUrl: 'http://127.0.0.1:18799',
+                /** zcode2api 自己的 SQLite（账号与额度快照），只读打开 */
+                dbFile: 'D:\\tools\\zcode2api\\data\\zcode2api.db',
+                /** 管理密码文件：换会话 token 用；密码值不进日志、不进接口 */
+                adminPasswordFile: 'D:\\tools\\zcode2api\\data\\admin-password.txt',
+                /**
+                 * 是否接管分组做单号控制。关掉 = 只观测、不建组不建 key，
+                 * 该接入不会参与选路（没有专用 key 就无法保证单号，不能退回整池转发）。
+                 */
+                manageAccounts: true,
+                /** 接管范围（family 白名单）；空数组 = 全部账号 */
+                accountFamilies: [],
+                /** 账号 / 额度同步周期（秒） */
+                syncIntervalSec: 30
+            }
+        },
         tiers: [
             { id: 't1', label: '小请求', context: 250000, output: 30000, enter: '新会话；上下文不超过 25 万 token，输出不超过 3 万' },
             { id: 't2', label: '长文小输出', context: 1000000, output: 30000, enter: '上下文超过 25 万 token，输出不超过 3 万' },

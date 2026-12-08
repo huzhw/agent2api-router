@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInputNumber, NSwitch } from 'naive-ui';
+import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { maskAccount, maskAccountName, maskOn } from '../mask.js';
 import { providerTint } from '../providerTint.js';
@@ -543,33 +544,41 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="reserve-page">
-        <!-- 顶部状态台：上段是控制项，下段是今天这轮的数字概览 -->
-        <section class="reserve-console">
-            <div class="reserve-console-top">
-                <div class="reserve-switch">
+        <!-- 控制台：开关 + 轮换时刻 + 今日概览 -->
+        <section class="rs-card rs-console">
+            <div class="rs-console-top">
+                <div class="rs-switch">
                     <NSwitch v-model:value="form.enabled" :disabled="saving" />
                     <div>
-                        <div class="reserve-switch-label">每天自动轮换</div>
-                        <div class="reserve-switch-sub">
+                        <div class="rs-switch-label">每天自动轮换</div>
+                        <div class="rs-switch-sub">
                             {{ status?.running ? '正在跑本轮…' : (form.enabled ? '到点自动跑；保存后当天立刻写一遍' : '已关，只剩手动') }}
                         </div>
                     </div>
                 </div>
-                <div class="reserve-time">
-                    <label>轮换时刻</label>
-                    <input v-model="form.dailyAt" class="reserve-input" placeholder="04:10" />
-                    <span class="reserve-time-note">北京时间，避开签到与白天高峰</span>
+                <div class="rs-time">
+                    <span class="rs-time-label">轮换时刻</span>
+                    <input v-model="form.dailyAt" class="rs-time-input" placeholder="04:10" />
+                    <span class="rs-time-note">北京时间，避开签到与白天高峰</span>
                 </div>
-                <div class="reserve-actions">
+                <span class="rs-state" :class="todayState.cls">{{ todayState.label }} · {{ todayState.text }}</span>
+            </div>
+
+            <div class="rs-actions">
+                <div class="rs-actions-group">
                     <span class="refresh-note">{{ refreshNote }} · {{ fmtClock(nowMs) }}</span>
                     <button class="btn small" @click="toggleAll">{{ allCollapsed ? '展开全部' : '折叠全部' }}</button>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
-                    <i class="reserve-action-sep"></i>
+                </div>
+                <i class="rs-actions-sep"></i>
+                <div class="rs-actions-group">
                     <button class="btn small" :disabled="rotating" @click="rotate(false)">
                         {{ rotating ? '轮换中…' : '立即轮换' }}
                     </button>
                     <button class="btn small" :disabled="rotating" @click="rotate(true)">强制重跑今天</button>
-                    <i class="reserve-action-sep"></i>
+                </div>
+                <i class="rs-actions-sep"></i>
+                <div class="rs-actions-group">
                     <button
                         class="btn small"
                         :class="(status?.config?.enabled) ? 'danger-text' : 'primary'"
@@ -595,224 +604,296 @@ onBeforeUnmount(() => {
                         title="把预览清单里的号逐个写回「余额 < 1 → 跳过」（写网关，先看预览）"
                         @click="restoreDefaults(false)"
                     >写回网关{{ (restoreResult?.wouldWrite ?? 0) > 0 ? `（${restoreResult.wouldWrite}）` : '' }}</button>
-                    <i class="reserve-action-sep"></i>
-                    <button class="btn small primary" :disabled="saving || !dirty" @click="save">
-                        {{ saving ? '保存中…' : '保存' }}
-                    </button>
                 </div>
             </div>
-            <div class="reserve-stats">
-                <div class="reserve-stat">
-                    <span class="reserve-stat-label">{{ todayState.label }}</span>
-                    <span class="reserve-stat-value" :class="todayState.cls">{{ todayState.text }}</span>
-                    <span class="reserve-stat-note">{{ todayState.note }}</span>
+
+            <div class="rs-stats">
+                <div class="rs-stat">
+                    <span class="rs-stat-label">{{ todayState.label }}</span>
+                    <span class="rs-stat-value" :class="todayState.cls">{{ todayState.text }}</span>
+                    <span class="rs-stat-note">{{ todayState.note }}</span>
                 </div>
-                <div class="reserve-stat">
-                    <span class="reserve-stat-label">写入</span>
-                    <span class="reserve-stat-value" :class="todayCounts.done > 0 ? 'ok' : 'muted'">{{ todayCounts.done }}</span>
-                    <span class="reserve-stat-note">阈值已改并回读核对</span>
+                <div class="rs-stat">
+                    <span class="rs-stat-label">写入</span>
+                    <span class="rs-stat-value" :class="todayCounts.done > 0 ? 'ok' : 'muted'">{{ todayCounts.done }}</span>
+                    <span class="rs-stat-note">阈值已改并回读核对</span>
                 </div>
-                <div class="reserve-stat">
-                    <span class="reserve-stat-label">已一致</span>
-                    <span class="reserve-stat-value" :class="todayCounts.unchanged > 0 ? 'info' : 'muted'">{{ todayCounts.unchanged }}</span>
-                    <span class="reserve-stat-note">原本就是今天的新值</span>
+                <div class="rs-stat">
+                    <span class="rs-stat-label">已一致</span>
+                    <span class="rs-stat-value" :class="todayCounts.unchanged > 0 ? 'info' : 'muted'">{{ todayCounts.unchanged }}</span>
+                    <span class="rs-stat-note">原本就是今天的新值</span>
                 </div>
-                <div class="reserve-stat">
-                    <span class="reserve-stat-label">未改动</span>
-                    <span class="reserve-stat-value" :class="todayCounts.skipped > 0 ? 'warn' : 'muted'">{{ todayCounts.skipped }}</span>
-                    <span class="reserve-stat-note">余额自动禁用规则，没动它</span>
+                <div class="rs-stat">
+                    <span class="rs-stat-label">未改动</span>
+                    <span class="rs-stat-value" :class="todayCounts.skipped > 0 ? 'warn' : 'muted'">{{ todayCounts.skipped }}</span>
+                    <span class="rs-stat-note">余额自动禁用规则，没动它</span>
                 </div>
-                <div class="reserve-stat">
-                    <span class="reserve-stat-label">失败</span>
-                    <span class="reserve-stat-value" :class="todayCounts.failed > 0 ? 'danger' : 'muted'">{{ todayCounts.failed }}</span>
-                    <span class="reserve-stat-note">原因见渠道卡说明列</span>
+                <div class="rs-stat">
+                    <span class="rs-stat-label">失败</span>
+                    <span class="rs-stat-value" :class="todayCounts.failed > 0 ? 'danger' : 'muted'">{{ todayCounts.failed }}</span>
+                    <span class="rs-stat-note">原因见渠道卡说明列</span>
                 </div>
             </div>
         </section>
 
-        <div v-if="error" class="plan-notice danger">{{ error }}</div>
-        <div v-else-if="notice" class="plan-notice">{{ notice }}</div>
+        <div v-if="error" class="rs-alert danger">{{ error }}</div>
+        <div v-else-if="notice" class="rs-alert">{{ notice }}</div>
 
-        <!-- 补回网关缺省余额规则：预览清单 / 写入结果（只列待写、已写、失败三类） -->
-        <div v-if="restoreResult" class="plan-notice reserve-restore">
-            <div class="reserve-restore-head">
+        <!-- 补回网关缺省余额规则：预览清单 / 写入结果 -->
+        <section v-if="restoreResult" class="rs-card rs-restore">
+            <div class="rs-restore-head">
                 <b>{{ restoreResult.dryRun ? '预览（未写网关）' : '已写入网关' }}</b>
-                <span class="muted-text">
+                <span class="rs-restore-sum">
                     {{ restoreResult.dryRun ? `待写 ${restoreResult.wouldWrite ?? 0}` : `写入 ${restoreResult.done ?? 0}` }} ·
                     已有 {{ restoreResult.none ?? 0 }} · 跳过 {{ restoreResult.skipped ?? 0 }} · 失败 {{ restoreResult.failed ?? 0 }}
                 </span>
                 <button class="btn small" @click="restoreResult = null">收起</button>
             </div>
-            <div v-if="restoreItems.length === 0" class="muted-text">没有需要补回的号。</div>
-            <ul v-else class="reserve-restore-list">
+            <div v-if="restoreItems.length === 0" class="rs-restore-empty">没有需要补回的号。</div>
+            <ul v-else class="rs-restore-list">
                 <li v-for="item in restoreItems" :key="item.accountId">
-                    <span class="mono">{{ item.provider }}</span>
+                    <span class="rs-mono">{{ item.provider }}</span>
                     <span>{{ maskAccountName(item.name) }}</span>
-                    <span>{{ item.status === 'wouldWrite' ? '待写' : (item.status === 'done' ? '已写' : '失败') }}</span>
-                    <span class="muted-text">{{ item.message ?? '' }}</span>
+                    <span class="rs-restore-state">{{ item.status === 'wouldWrite' ? '待写' : (item.status === 'done' ? '已写' : '失败') }}</span>
+                    <span class="rs-restore-msg">{{ item.message ?? '' }}</span>
                 </li>
             </ul>
-        </div>
+        </section>
 
-        <!-- 渠道卡：一卡一个渠道，卡头是汇总，卡内上半配区间、下半是今天逐号的执行结果 -->
-        <div class="reserve-groups">
-            <div class="reserve-groups-note">
-                单位跟各渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级）；留空 = 这个渠道不配。
-                只改「余额低于阈值跳过」这一条，Token 规则与其它条件组原样保留。
+        <!-- 渠道区间配置 -->
+        <section class="rs-card rs-groups">
+            <div class="rs-groups-head">
+                <div>
+                    <div class="rs-groups-title">渠道区间</div>
+                    <div class="rs-groups-sub">
+                        单位跟各渠道余额读数一致（百分比渠道填 2~5，积分渠道按量级）；留空 = 这个渠道不配。
+                        只改「余额低于阈值跳过」这一条，Token 规则与其它条件组原样保留。
+                    </div>
+                </div>
             </div>
 
-            <section
-                v-for="row in channelCards"
-                :key="row.provider"
-                class="acct-group-card reserve-group"
-                :style="providerTint(row.provider)"
-            >
-                <div class="grp-band" @click="toggleChannel(row.provider)">
-                    <div class="reserve-band">
-                        <div class="reserve-band-top">
-                            <span class="reserve-rank-badge" :class="{ muted: !row.rank }">{{ row.rank ? `#${row.rank}` : '—' }}</span>
-                            <ProviderLogo :provider="row.provider" :label="row.label" :size="22" :radius="6" />
-                            <span class="reserve-head-name">{{ row.label }}</span>
-                            <span class="reserve-provider-id">{{ row.provider }}</span>
-                            <span
-                                v-if="(row.members?.length ?? 1) > 1"
-                                class="reserve-family"
-                                :title="'同家上游的插件条目归一族，继承同一档保留积分区间：' + (row.members || []).join('、')"
-                            >＋族 {{ (row.members || []).length }}</span>
-                            <span class="grp-spacer"></span>
-                            <span v-if="row.rule" class="chip status" :class="row.willSkip > 0 ? 'warn' : 'ok'" title="按当前余额快照统计：余额低于今天阈值的号，网关调度时会跳过">
-                                <i class="chip-dot"></i>预计跳过 {{ row.willSkip }} 个
-                            </span>
-                            <span v-else class="chip status muted"><i class="chip-dot"></i>未配置</span>
-                            <span class="grp-fold">{{ collapsed.has(row.provider) ? '▸' : '▾' }}</span>
-                        </div>
-                        <div class="reserve-band-meta">
-                            <span>{{ row.accountCount }} 个号</span>
-                            <i class="reserve-meta-sep"></i>
-                            <span>余额 {{ rangeText(row) }}</span>
-                            <i class="reserve-meta-sep"></i>
-                            <span>
-                                今日阈值
-                                <b v-if="row.thresholds" class="reserve-plan-value">{{ thresholdText(row) }}</b>
-                                <template v-else>—</template>
-                            </span>
-                            <span class="grp-spacer"></span>
-                            <span v-if="row.items.length > 0" class="reserve-result-line">
-                                结果
-                                <b class="done">{{ row.counts.done }}</b> 写入 ·
-                                <b class="unchanged">{{ row.counts.unchanged }}</b> 一致 ·
-                                <b class="skipped">{{ row.counts.skipped }}</b> 未改
-                                <template v-if="row.counts.failed > 0"> · <b class="failed">{{ row.counts.failed }}</b> 失败</template>
-                            </span>
-                        </div>
+            <div class="rs-config-scroll">
+                <!-- 配置表头：渠道区间与今日进度同一行读 -->
+                <div class="rs-config-head rs-grid">
+                    <span>渠道</span>
+                    <span class="ta-right">账号</span>
+                    <span class="ta-right">余额范围</span>
+                    <span class="ta-right">今日阈值</span>
+                    <span>阈值区间（min ~ max）</span>
+                    <span class="ta-right">预计跳过</span>
+                    <span class="ta-right">今日结果</span>
+                    <span></span>
+                </div>
+
+                <div v-if="!status && loading" class="rs-skeleton" aria-hidden="true">
+                    <div v-for="row in 4" :key="row" class="rs-skeleton-row">
+                        <span class="sk sk-name"></span>
+                        <span class="sk sk-meta"></span>
+                        <span class="sk sk-badge"></span>
                     </div>
                 </div>
 
-                <template v-if="!collapsed.has(row.provider)">
-                    <!-- 兜底卡（结果里有、账号表里没有的号）没有编辑态，只展示结果 -->
-                    <div v-if="providerEdits[row.provider]" class="reserve-config-row">
-                        <span class="reserve-config-label">阈值区间</span>
-                        <NInputNumber
-                            v-model:value="providerEdits[row.provider].min"
-                            size="small"
-                            :min="0"
-                            :step="1"
-                            :precision="2"
-                            placeholder="不配"
-                            class="reserve-num"
-                        />
-                        <span class="reserve-config-tilde">~</span>
-                        <NInputNumber
-                            v-model:value="providerEdits[row.provider].max"
-                            size="small"
-                            :min="0"
-                            :step="1"
-                            :precision="2"
-                            placeholder="不配"
-                            class="reserve-num"
-                        />
-                        <span class="reserve-config-hint">
-                            <template v-if="row.thresholds">
-                                今天会写成 <b>{{ thresholdRangeText(row) }}</b>（{{ row.thresholds.length }} 档）
-                            </template>
-                            <template v-else-if="row.rule">今天还没跑到这个渠道；保存或点「立即轮换」</template>
-                            <template v-else>填上区间并保存后，这个渠道才参与轮换</template>
-                        </span>
-                    </div>
-                    <table class="reserve-table">
-                        <colgroup>
-                            <col class="col-account" />
-                            <col class="col-balance" />
-                            <col class="col-threshold" />
-                            <col class="col-result" />
-                            <col class="col-note" />
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th>账号</th>
-                                <th class="ta-center">余额</th>
-                                <th class="ta-center">阈值</th>
-                                <th class="ta-center">结果</th>
-                                <th>说明</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="item in row.items" :key="item.accountId" :class="{ 'reserve-row-low': isBelowThreshold(item) }">
-                                <td class="reserve-account-cell">
-                                    <div class="reserve-acct-name" :title="maskOn ? maskAccount(item.accountId) : item.accountId">{{ maskOn ? maskAccountName(item.name) : item.name }}</div>
-                                    <div class="reserve-acct-sub">
-                                        <span v-if="item.uid" class="reserve-sub-item" title="账号 uid">uid {{ maskOn ? maskAccount(item.uid) : item.uid }}</span>
-                                        <span class="reserve-sub-item mono" title="账号 ID 后 8 位">{{ maskOn ? maskAccount(item.shortId) : item.shortId }}</span>
-                                    </div>
-                                </td>
-                                <td
-                                    class="ta-center reserve-mono"
-                                    :class="{ 'reserve-balance-low': isBelowThreshold(item) }"
-                                    :title="isBelowThreshold(item) ? `余额低于今天阈值 ${item.threshold}，网关会跳过这个号` : ''"
-                                >{{ balanceText(item) }}</td>
-                                <td class="ta-center reserve-mono">
-                                    {{ item.threshold }}<span v-if="row.units.length === 1" class="reserve-unit">{{ row.units[0] }}</span>
-                                </td>
-                                <td class="ta-center">
-                                    <span class="chip status" :class="STATUS_CLASS[item.status] ?? 'muted'">
-                                        <i class="chip-dot"></i>{{ STATUS_TEXT[item.status] ?? item.status }}
-                                    </span>
-                                </td>
-                                <td class="reserve-note" :title="noteTitle(item)">{{ noteText(item) || '—' }}</td>
-                            </tr>
-                            <tr v-if="row.items.length === 0">
-                                <td colspan="5" class="reserve-empty">
-                                    {{ row.rule ? '今天还没跑到这个渠道；保存或点「立即轮换」' : '这个渠道没配区间；填上区间并保存后才会参与轮换' }}
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </template>
-            </section>
+                <div v-else-if="channelCards.length === 0" class="rs-empty">
+                    <span class="rs-empty-icon"><Icon name="sliders" /></span>
+                    <p>渠道还没加载出来</p>
+                    <span>稍等或点「刷新」</span>
+                </div>
 
-            <div v-if="channelCards.length === 0" class="reserve-empty">渠道还没加载出来，稍等或点「刷新」</div>
+                <div v-else class="rs-group-list">
+                    <section
+                        v-for="row in channelCards"
+                        :key="row.provider"
+                        class="rs-group"
+                        :style="providerTint(row.provider)"
+                    >
+                        <div class="rs-config-row rs-grid">
+                            <div class="rs-channel-cell" @click="toggleChannel(row.provider)">
+                                <span class="rs-rank" :class="{ muted: !row.rank }">{{ row.rank ? `#${row.rank}` : '—' }}</span>
+                                <span class="rs-logo">
+                                    <ProviderLogo :provider="row.provider" :label="row.label" :size="20" :radius="5" />
+                                </span>
+                                <div class="rs-channel-text">
+                                    <div class="rs-band-top">
+                                        <span class="rs-name" :title="row.label">{{ row.label }}</span>
+                                        <span class="rs-id" :title="row.provider">{{ row.provider }}</span>
+                                        <span
+                                            v-if="(row.members?.length ?? 1) > 1"
+                                            class="rs-family"
+                                            :title="'同家上游的插件条目归一族，继承同一档保留积分区间：' + (row.members || []).join('、')"
+                                        >族 {{ (row.members || []).length }}</span>
+                                    </div>
+                                    <div v-if="(row.members?.length ?? 1) > 1" class="rs-channel-sub" :title="(row.members || []).join(' / ')">
+                                        成员 {{ (row.members || []).join(' / ') }}
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="rs-cell rs-num-cell">{{ row.accountCount }} 个号</div>
+                            <div class="rs-cell rs-num-cell" :title="rangeText(row)">{{ rangeText(row) }}</div>
+                            <div class="rs-cell rs-num-cell">
+                                <b v-if="row.thresholds" class="rs-plan-value">{{ thresholdText(row) }}</b>
+                                <template v-else>—</template>
+                            </div>
+                            <div class="rs-config-cell">
+                                <template v-if="providerEdits[row.provider]">
+                                    <NInputNumber
+                                        v-model:value="providerEdits[row.provider].min"
+                                        size="small"
+                                        :min="0"
+                                        :step="1"
+                                        :precision="2"
+                                        placeholder="不配"
+                                        class="rs-num"
+                                    />
+                                    <span class="rs-config-tilde">~</span>
+                                    <NInputNumber
+                                        v-model:value="providerEdits[row.provider].max"
+                                        size="small"
+                                        :min="0"
+                                        :step="1"
+                                        :precision="2"
+                                        placeholder="不配"
+                                        class="rs-num"
+                                    />
+                                </template>
+                                <span v-else class="rs-config-hint">兜底卡只展示结果</span>
+                            </div>
+                            <div class="rs-cell">
+                                <span v-if="row.rule" class="rs-badge" :class="row.willSkip > 0 ? 'warn' : 'ok'" title="按当前余额快照统计：余额低于今天阈值的号，网关调度时会跳过">
+                                    <i class="chip-dot"></i>预计跳过 {{ row.willSkip }} 个
+                                </span>
+                                <span v-else class="rs-badge muted"><i class="chip-dot"></i>未配置</span>
+                            </div>
+                            <div class="rs-cell rs-result-line">
+                                <template v-if="row.items.length > 0">
+                                    <b class="done">{{ row.counts.done }}</b> 写入 ·
+                                    <b class="unchanged">{{ row.counts.unchanged }}</b> 一致 ·
+                                    <b class="skipped">{{ row.counts.skipped }}</b> 未改
+                                    <template v-if="row.counts.failed > 0"> · <b class="failed">{{ row.counts.failed }}</b> 失败</template>
+                                </template>
+                                <span v-else class="rs-result-none">—</span>
+                            </div>
+                            <button class="rs-fold" type="button" :title="collapsed.has(row.provider) ? '展开逐号' : '收起逐号'" @click="toggleChannel(row.provider)">
+                                {{ collapsed.has(row.provider) ? '▸' : '▾' }}
+                            </button>
+                        </div>
+
+                        <div v-if="!collapsed.has(row.provider)" class="rs-detail">
+                            <div v-if="providerEdits[row.provider]" class="rs-config-note">
+                                <span class="rs-config-hint">
+                                    <template v-if="row.thresholds">
+                                        今天会写成 <b>{{ thresholdRangeText(row) }}</b>（{{ row.thresholds.length }} 档）
+                                    </template>
+                                    <template v-else-if="row.rule">今天还没跑到这个渠道；保存或点「立即轮换」</template>
+                                    <template v-else>填上区间并保存后，这个渠道才参与轮换</template>
+                                </span>
+                            </div>
+                            <div class="rs-table-wrap">
+                                <table class="rs-table">
+                                    <colgroup>
+                                        <col class="col-account" />
+                                        <col class="col-balance" />
+                                        <col class="col-threshold" />
+                                        <col class="col-result" />
+                                        <col class="col-note" />
+                                    </colgroup>
+                                    <thead>
+                                        <tr>
+                                            <th>账号</th>
+                                            <th class="ta-right">余额</th>
+                                            <th class="ta-right">阈值</th>
+                                            <th>结果</th>
+                                            <th>说明</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr v-for="item in row.items" :key="item.accountId" :class="{ 'rs-row-low': isBelowThreshold(item) }">
+                                            <td class="rs-account-cell">
+                                                <div class="rs-acct-name" :title="maskOn ? maskAccount(item.accountId) : item.accountId">{{ maskOn ? maskAccountName(item.name) : item.name }}</div>
+                                                <div class="rs-acct-sub">
+                                                    <span v-if="item.uid" class="rs-sub-item" title="账号 uid">uid {{ maskOn ? maskAccount(item.uid) : item.uid }}</span>
+                                                    <span class="rs-sub-item rs-mono" title="账号 ID 后 8 位">{{ maskOn ? maskAccount(item.shortId) : item.shortId }}</span>
+                                                </div>
+                                            </td>
+                                            <td
+                                                class="ta-right rs-mono"
+                                                :class="{ 'rs-balance-low': isBelowThreshold(item) }"
+                                                :title="isBelowThreshold(item) ? `余额低于今天阈值 ${item.threshold}，网关会跳过这个号` : ''"
+                                            >{{ balanceText(item) }}</td>
+                                            <td class="ta-right rs-mono">
+                                                {{ item.threshold }}<span v-if="row.units.length === 1" class="rs-unit">{{ row.units[0] }}</span>
+                                            </td>
+                                            <td>
+                                                <span class="rs-badge" :class="STATUS_CLASS[item.status] ?? 'muted'">
+                                                    <i class="chip-dot"></i>{{ STATUS_TEXT[item.status] ?? item.status }}
+                                                </span>
+                                            </td>
+                                            <td class="rs-note" :title="noteTitle(item)">{{ noteText(item) || '—' }}</td>
+                                        </tr>
+                                        <tr v-if="row.items.length === 0">
+                                            <td colspan="5" class="rs-row-empty">
+                                                {{ row.rule ? '今天还没跑到这个渠道；保存或点「立即轮换」' : '这个渠道没配区间；填上区间并保存后才会参与轮换' }}
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </section>
+
+        <!-- 保存条：固定在页脚右侧 -->
+        <div class="rs-savebar">
+            <span class="rs-savebar-text">
+                <template v-if="dirty">有未保存的区间改动，保存后按新配置轮换</template>
+                <template v-else>当前配置已保存；「立即轮换」不等定时</template>
+            </span>
+            <button class="btn small primary" :disabled="saving || !dirty" @click="save">
+                {{ saving ? '保存中…' : '保存' }}
+            </button>
         </div>
     </div>
 </template>
 
 <style scoped>
-/* 整页按内容自然高度排，不锁视口 */
+/* ── 页面骨架 ─────────────────────────────────────────── */
 .reserve-page {
     display: flex;
     flex-direction: column;
     gap: 12px;
 }
 
-/* ── 顶部状态台：上段控制、下段今日数字 ────────────────── */
-.reserve-console {
+.rs-card {
+    background: var(--panel);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    background: var(--panel);
     box-shadow: var(--shadow);
     overflow: hidden;
 }
 
-.reserve-console-top {
+.rs-alert {
+    padding: 8px 12px;
+    border: 1px solid #fde68a;
+    border-radius: var(--radius-sm);
+    background: var(--warn-soft);
+    color: #92400e;
+    font-size: 12px;
+}
+
+.rs-alert.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.rs-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 控制台 ───────────────────────────────────────────── */
+.rs-console-top {
     display: flex;
     align-items: center;
     gap: 24px;
@@ -820,70 +901,135 @@ onBeforeUnmount(() => {
     padding: 12px 16px;
 }
 
-.reserve-switch {
+.rs-switch {
     display: flex;
     align-items: center;
     gap: 10px;
 }
 
-.reserve-switch-label {
+.rs-switch-label {
     font-size: 13px;
     font-weight: 600;
+    color: var(--text);
 }
 
-.reserve-switch-sub {
-    font-size: 11px;
-    color: var(--muted);
+.rs-switch-sub {
     margin-top: 2px;
-}
-
-.reserve-time {
-    display: flex;
-    align-items: center;
-    gap: 8px;
     font-size: 12px;
     color: var(--muted);
 }
 
-.reserve-input {
-    width: 76px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 4px 8px;
-    font-size: 13px;
-    background: var(--panel);
-    color: var(--text);
+.rs-time {
+    display: flex;
+    align-items: center;
+    gap: 8px;
 }
 
-.reserve-time-note {
-    font-size: 11px;
+.rs-time-label {
+    font-size: 12px;
     color: var(--muted);
 }
 
-/* 按钮组靠右：刷新说明 + 折叠 / 刷新 +（分隔）轮换 +（分隔）保存 */
-.reserve-actions {
+.rs-time-input {
+    width: 76px;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-xs);
+    background: var(--panel);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.rs-time-input:focus {
+    outline: none;
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+}
+
+.rs-time-note {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.rs-state {
     margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rs-state.ok {
+    border-color: #a7f3d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.rs-state.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: var(--info);
+}
+
+.rs-state.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.rs-state.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.rs-state.muted {
+    color: var(--muted);
+}
+
+/* 动作条：按钮按用途分三组，组间细竖线 */
+.rs-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.rs-actions-group {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
 }
 
-.reserve-action-sep {
+.rs-actions-sep {
     width: 1px;
     height: 16px;
     background: var(--line-strong);
     margin: 0 2px;
 }
 
-.reserve-stats {
+/* 今日数字：五格等分，数字右对齐 */
+.rs-stats {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     border-top: 1px solid var(--line);
-    background: #fbfcff;
 }
 
-.reserve-stat {
+.rs-stat {
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -891,341 +1037,606 @@ onBeforeUnmount(() => {
     padding: 9px 16px;
 }
 
-.reserve-stat + .reserve-stat {
+.rs-stat + .rs-stat {
     border-left: 1px solid var(--line);
 }
 
-.reserve-stat-label {
-    font-size: 10.5px;
+.rs-stat-label {
+    font-size: 11px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.reserve-stat-value {
+.rs-stat-value {
     font-size: 16px;
     font-weight: 700;
     line-height: 1.25;
+    color: var(--text);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
-.reserve-stat-value.ok {
+.rs-stat-value.ok {
     color: var(--ok);
 }
 
-.reserve-stat-value.info {
+.rs-stat-value.info {
     color: var(--info);
 }
 
-.reserve-stat-value.warn {
+.rs-stat-value.warn {
     color: var(--warn);
 }
 
-.reserve-stat-value.danger {
+.rs-stat-value.danger {
     color: var(--danger);
 }
 
-.reserve-stat-value.muted {
-    color: #94a3b8;
+.rs-stat-value.muted {
+    color: var(--faint);
 }
 
-.reserve-stat-note {
-    font-size: 10.5px;
+.rs-stat-note {
+    font-size: 11px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-/* ── 渠道卡（沿用「账号与余额」的分组卡皮肤） ───────────── */
-.reserve-groups {
+/* ── 补回清单 ─────────────────────────────────────────── */
+.rs-restore {
+    padding: 12px 16px;
+}
+
+.rs-restore-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.rs-restore-sum {
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.rs-restore-head .btn {
+    margin-left: auto;
+}
+
+.rs-restore-empty {
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.rs-restore-list {
+    margin: 10px 0 0;
+    padding: 0 0 0 2px;
+    list-style: none;
+    max-height: 320px;
+    overflow: auto;
+    font-size: 12px;
+}
+
+.rs-restore-list li {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.rs-restore-list li:last-child {
+    border-bottom: none;
+}
+
+.rs-restore-state {
+    flex: none;
+    color: var(--text-soft);
+    font-weight: 600;
+}
+
+.rs-restore-msg {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+}
+
+/* ── 渠道区间：分区头 ─────────────────────────────────── */
+.rs-groups-head {
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.rs-groups-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.rs-groups-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+}
+
+.rs-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 28px 16px;
+    color: var(--muted);
+    text-align: center;
+}
+
+.rs-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.rs-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.rs-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.rs-empty span {
+    font-size: 12px;
+}
+
+.rs-skeleton {
+    padding: 12px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.rs-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    height: 52px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: rs-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-name {
+    width: 140px;
+}
+
+.sk-meta {
+    flex: 1;
+}
+
+.sk-badge {
+    width: 80px;
+}
+
+@keyframes rs-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+.rs-group-list {
     display: flex;
     flex-direction: column;
     gap: 10px;
+    padding: 12px 16px 14px;
 }
 
-.reserve-groups-note {
-    font-size: 11px;
-    color: var(--muted);
-    padding: 0 2px;
+/* 一个渠道（族）一张卡：白底 + 细边，渠道色只落在 logo 底与左侧细条上 */
+.rs-group {
+    --ch-h: 232;
+    border: 1px solid var(--line);
+    border-left: 3px solid hsl(var(--ch-h), 45%, 82%);
+    border-radius: var(--radius);
+    background: var(--panel);
+    overflow: hidden;
 }
 
-/* 卡片自带 12px 外边距是给账号页滚动容器用的，这页按整列排，去掉左右留白 */
-.reserve-groups .acct-group-card {
-    margin: 0;
-}
-
-/* 卡头两行：第一行「谁」，第二行「今天的量」；不再用固定像素轨道，窄屏也不会截断错位 */
-.reserve-band {
+.rs-band {
     display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 9px 14px;
-    min-width: 0;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    cursor: pointer;
+    transition: background 0.15s ease;
 }
 
-.reserve-band-top {
+.rs-band:hover {
+    background: #FAFBFC;
+}
+
+.rs-rank {
+    flex: 0 0 auto;
+    min-width: 32px;
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-align: center;
+}
+
+.rs-rank.muted {
+    color: var(--faint);
+    font-weight: 500;
+}
+
+.rs-logo {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid hsl(var(--ch-h), 42%, 90%);
+    border-radius: var(--radius-xs);
+    background: hsl(var(--ch-h), 60%, 97%);
+}
+
+.rs-band-main {
+    min-width: 0;
+    flex: 1;
+}
+
+.rs-band-top {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
 }
 
-.reserve-rank-badge {
-    flex: 0 0 auto;
-    min-width: 30px;
-    padding: 1px 6px;
-    border-radius: 6px;
-    border: 1px solid rgba(100, 116, 139, 0.18);
-    background: rgba(255, 255, 255, 0.78);
-    color: #475569;
-    font-size: 10.5px;
-    font-weight: 700;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    text-align: center;
-}
-
-.reserve-rank-badge.muted {
-    color: #94a3b8;
-    font-weight: 500;
-}
-
-.reserve-head-name {
-    flex: 0 1 auto;
+.rs-name {
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 13px;
-    font-weight: 650;
+    font-weight: 600;
     color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
-.reserve-provider-id {
-    flex: 0 1 auto;
-    min-width: 0;
+.rs-id {
+    flex: none;
     padding: 0 7px;
-    border-radius: 99px;
-    border: 1px solid rgba(100, 116, 139, 0.16);
-    background: rgba(255, 255, 255, 0.72);
-    color: #64748b;
-    font-size: 10px;
-    line-height: 16px;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* 渠道族标：配置写主渠道，同族插件条目继承同一档区间 */
-.reserve-family {
-    flex: 0 0 auto;
-    padding: 0 7px;
-    border-radius: 99px;
-    background: rgba(34, 197, 94, 0.14);
-    color: #16a34a;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--font-mono);
     font-size: 10px;
     line-height: 16px;
     white-space: nowrap;
 }
 
-/* 第二行缩进到渠道名下面，和第一行的名字左边缘对齐 */
-.reserve-band-meta {
+.rs-family {
+    flex: none;
+    padding: 0 7px;
+    border: 1px solid #bbf7d0;
+    border-radius: 999px;
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.rs-band-meta {
     display: flex;
     align-items: center;
     gap: 7px;
-    padding-left: 74px;
-    font-size: 11px;
-    color: var(--muted);
+    margin-top: 3px;
     min-width: 0;
-    white-space: nowrap;
     overflow: hidden;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
 }
 
-.reserve-meta-sep {
+.rs-meta-sep {
     width: 1px;
     height: 10px;
     flex: 0 0 1px;
     background: var(--line-strong);
 }
 
-/* 今天阈值：真正会写进网关的数字，用品牌色单独拎出来 */
-.reserve-plan-value {
+.rs-plan-value {
     color: var(--brand);
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
 }
 
-/* 卡头右侧的结果小计；各状态用各自的颜色，失败只在有值时出现 */
-.reserve-result-line {
-    font-size: 10.5px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
+.rs-family-members {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
 }
 
-.reserve-result-line b {
-    font-weight: 700;
-}
-
-.reserve-result-line b.done {
-    color: var(--ok);
-}
-
-.reserve-result-line b.unchanged {
-    color: var(--info);
-}
-
-.reserve-result-line b.skipped {
-    color: var(--warn);
-}
-
-.reserve-result-line b.failed {
-    color: var(--danger);
-}
-
-/* ── 卡内：区间编辑带 ─────────────────────────────────── */
-.reserve-config-row {
+.rs-band-right {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
-    padding: 8px 14px;
-    background: rgba(255, 255, 255, 0.55);
-    border-bottom: 1px solid rgba(100, 116, 139, 0.12);
 }
 
-.reserve-config-label {
+.rs-result-line {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rs-result-line b {
+    font-weight: 700;
+}
+
+.rs-result-line b.done {
+    color: var(--ok);
+}
+
+.rs-result-line b.unchanged {
+    color: var(--info);
+}
+
+.rs-result-line b.skipped {
+    color: var(--warn);
+}
+
+.rs-result-line b.failed {
+    color: var(--danger);
+}
+
+.rs-fold {
+    color: var(--faint);
     font-size: 11px;
-    font-weight: 600;
-    color: #475569;
 }
 
-.reserve-config-tilde {
-    font-size: 12px;
+/* 状态胶囊 */
+.rs-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.rs-badge.ok {
+    background: var(--ok-soft);
+    border-color: #a7f3d0;
+    color: var(--ok);
+}
+
+.rs-badge.warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.rs-badge.info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.rs-badge.danger {
+    background: var(--danger-soft);
+    border-color: #fecaca;
+    color: var(--danger);
+}
+
+.rs-badge.muted {
+    background: var(--surface-2);
+    border-color: var(--line);
     color: var(--muted);
 }
 
-.reserve-num {
+/* ── 区间编辑行 ───────────────────────────────────────── */
+.rs-config {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.rs-config-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.rs-config-inputs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.rs-config-tilde {
+    color: var(--faint);
+    font-size: 12px;
+}
+
+.rs-num {
     width: 104px;
 }
 
-/* 输入框聚焦时补一圈品牌色柔光（Naive 默认焦点色是绿色，跟本站不搭） */
-.reserve-num:focus-within {
-    border-radius: 6px;
+.rs-num:focus-within {
+    border-radius: var(--radius-xs);
     box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.16);
 }
 
-/* 区间右侧的实时预览：今天会写成什么、几个档 */
-.reserve-config-hint {
+.rs-config-hint {
     margin-left: auto;
-    font-size: 10.5px;
+    font-size: 11px;
     color: var(--muted);
     white-space: nowrap;
 }
 
-.reserve-config-hint b {
+.rs-config-hint b {
     color: var(--brand);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
 
-/* ── 卡内：逐号结果表 ─────────────────────────────────── */
-.reserve-table {
+/* ── 逐号结果表 ───────────────────────────────────────── */
+.rs-table-wrap {
+    overflow: auto;
+}
+
+.rs-table {
     width: 100%;
     table-layout: fixed;
     border-collapse: collapse;
-    font-size: 12px;
 }
 
-/* 固定列宽：每张卡同一套列位，跨卡列头必然对齐；账号列收窄，把宽度让给说明 */
-.reserve-table col.col-account {
+.rs-table col.col-account {
     width: 300px;
 }
 
-.reserve-table col.col-balance {
+.rs-table col.col-balance {
     width: 150px;
 }
 
-.reserve-table col.col-threshold {
-    width: 100px;
+.rs-table col.col-threshold {
+    width: 110px;
 }
 
-.reserve-table col.col-result {
+.rs-table col.col-result {
     width: 104px;
 }
 
-.reserve-table col.col-note {
+.rs-table col.col-note {
     width: auto;
 }
 
-.reserve-table th,
-.reserve-table td {
-    padding: 7px 12px;
+.rs-table th {
+    height: 32px;
+    padding: 0 12px;
     text-align: left;
-    vertical-align: middle;
-    border-top: none;
-    border-bottom: 1px solid #f0f2f7;
-}
-
-.reserve-table th {
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--muted);
-    font-size: 10.5px;
-    font-weight: 500;
-    background: rgba(255, 255, 255, 0.62);
-    border-bottom: 1px solid var(--line-strong);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
 }
 
-.reserve-table tbody tr:last-child td {
-    border-bottom: none;
+.rs-table th.ta-right {
+    text-align: right;
 }
 
-/* 行 hover 提亮一档：卡片本身带渠道底色，白一点比灰一点自然 */
-.reserve-table tbody tr:hover td {
-    background: rgba(255, 255, 255, 0.72);
+.rs-table td {
+    height: 38px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-/* 余额低于今天阈值的号：左边一条琥珀竖线，和卡头「预计跳过」对上 */
-.reserve-table tbody tr.reserve-row-low td:first-child {
+.rs-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.rs-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.rs-table td.ta-right {
+    text-align: right;
+}
+
+/* 余额低于今天阈值：左边一条琥珀竖线，与卡头「预计跳过」对上 */
+.rs-table tbody tr.rs-row-low td:first-child {
     box-shadow: inset 3px 0 0 #f59e0b;
 }
 
-.reserve-balance-low {
+.rs-balance-low {
     color: #b45309;
     font-weight: 600;
 }
 
-.reserve-mono {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-variant-numeric: tabular-nums;
-}
-
-/* 阈值列的小号单位：只在该渠道只读得出一种单位时显示 */
-.reserve-unit {
+.rs-unit {
     margin-left: 3px;
     font-size: 10px;
     color: var(--muted);
 }
 
-/* 账号列内容与「账号与余额」页一致：名字 + uid/短号两行，居中排列；超长省略 */
-.reserve-table td.reserve-account-cell {
-    text-align: center;
+.rs-account-cell {
     overflow: hidden;
 }
 
-.reserve-acct-name {
+.rs-acct-name {
     font-weight: 600;
+    font-size: 12.5px;
+    color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.reserve-acct-sub {
+.rs-acct-sub {
     margin-top: 1px;
     display: flex;
-    justify-content: center;
     gap: 8px;
     font-size: 10px;
     color: var(--muted);
@@ -1233,48 +1644,90 @@ onBeforeUnmount(() => {
     overflow: hidden;
 }
 
-.reserve-sub-item.mono {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-}
-
-/* 说明列：超长省略，完整内容挂 title；已一致行留空显示 —，让表格安静 */
-.reserve-note {
-    color: #64748b;
+.rs-note {
+    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.reserve-empty {
+.rs-row-empty {
+    padding: 16px 12px;
     text-align: center;
     color: var(--muted);
-    padding: 16px 12px;
-}
-
-/* 补回网关缺省余额规则的结果块：汇总一行 + 逐号清单 */
-.reserve-restore-head {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.reserve-restore-head .btn {
-    margin-left: auto;
-}
-
-.reserve-restore-list {
-    margin: 8px 0 0;
-    padding-left: 18px;
-    max-height: 320px;
-    overflow: auto;
     font-size: 12px;
 }
 
-.reserve-restore-list li {
+/* ── 保存条 ───────────────────────────────────────────── */
+.rs-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
     display: flex;
-    gap: 10px;
-    align-items: baseline;
-    padding: 2px 0;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 9px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.96);
+    box-shadow: var(--shadow-pop);
+    backdrop-filter: blur(4px);
+}
+
+.rs-savebar-text {
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+/* 配置表八列：渠道 / 账号 / 余额范围 / 今日阈值 / 区间输入 / 预计跳过 / 今日结果 / 展开 */
+.rs-config-head,
+.rs-config-row {
+    display: grid;
+    grid-template-columns: minmax(210px, 2.2fr) 64px 84px 84px minmax(190px, 1.5fr) 68px 86px 26px;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+}
+
+.rs-config-head {
+    padding: 8px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--faint);
+    border-bottom: 1px solid var(--line);
+}
+
+.rs-config-row {
+    padding: 10px 12px;
+}
+
+.rs-config-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.rs-config-cell .rs-num {
+    width: 74px;
+}
+
+.rs-config-tilde {
+    color: var(--faint);
+}
+
+@media (max-width: 1280px) {
+    .rs-stats {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .rs-stat:nth-child(4) {
+        border-left: none;
+    }
+
+    .rs-table col.col-account {
+        width: 240px;
+    }
 }
 </style>

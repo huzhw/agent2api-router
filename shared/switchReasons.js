@@ -29,7 +29,7 @@ export const REJECT_REASONS = {
     inFlightFull: '渠道并发已满',
     switching: '换号进行中',
     channelCooling: '渠道退避中',
-    activeBusy: '旧号不可用，但渠道在飞没清零',
+    activeBusy: '旧号不可用，但渠道还有请求没处理完',
     switchLocked: '旧号不可用，但换号锁未释放',
     tierTooLow: '条目档位不够',
     modelDisabled: '模型已停用',

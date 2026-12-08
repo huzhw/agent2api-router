@@ -5,6 +5,7 @@ import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePol
 import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
+import { accessIdOf, rawChannelIdOf } from '../../shared/accessKey.js';
 import { channelAccountKey } from './scheduler.js';
 import { Agent as UndiciAgent } from 'undici';
 
@@ -61,7 +62,11 @@ export function maskPhoneInText(value) {
     }
     // 幂等：遮过的形态是「3 位数字 + **** + 4 位数字」，正则要求连续 11 位数字，不会二次命中。
     // 不用 `includes('****')` 提前返回 —— 错误文案里本来就可能带 **** 分隔线，那会放过真手机号。
-    return text.replace(/(?<!\d)1\d{10}(?!\d)/g, phone => phone.slice(0, 3) + '****' + phone.slice(7));
+    const maskedPhone = text.replace(/(?<!\d)1\d{10}(?!\d)/g, phone => phone.slice(0, 3) + '****' + phone.slice(7));
+    // 上游错误体可能回显 Authorization 头或 key 字段：Bearer / api_key / x-api-key 的值一并遮掉。
+    // 门槛放到 8 位，短 key（zk2-xxx）也要盖住；只认明显的键值形态，避免误伤普通单词。
+    const maskedBearer = maskedPhone.replace(/(Bearer\s+)[^\s"',}]{8,}/gi, '$1••••');
+    return maskedBearer.replace(/((?:api[_-]?key|x-api-key)["']?\s*[:=]\s*["']?)[^"'\s,}]{8,}/gi, '$1••••');
 }
 
 /**
@@ -139,8 +144,33 @@ export function shouldPunishChannel(decision) {
     return !(decision.retryable !== true && noPenalty);
 }
 
-export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null }) {
     const routing = config.routing ?? {};
+
+    /**
+     * 池组来源：接入层启用时用 hub 合并视图（成员 provider 是 `接入id::渠道id` 复合键），
+     * 否则沿用 Agent2API 注册表（单测与未接接入层的部署）。
+     */
+    function poolsOf() {
+        if (accessHub && typeof accessHub.getPools === 'function') {
+            const pools = accessHub.getPools();
+            return Array.isArray(pools) ? pools : [];
+        }
+        const pools = registry.getPools?.();
+        return Array.isArray(pools) ? pools : [];
+    }
+
+    /**
+     * 账号清单来源：与池组同口径（hub 合并视图 / 注册表）。
+     */
+    function accountsOf() {
+        if (accessHub && typeof accessHub.snapshot === 'function') {
+            const accounts = accessHub.snapshot()?.accounts;
+            return Array.isArray(accounts) ? accounts : [];
+        }
+        const accounts = registry.state?.accounts;
+        return Array.isArray(accounts) ? accounts : [];
+    }
 
     /**
      * 重试预算：滑动窗口里重试数不超过总请求数的比例，超了不再重试。
@@ -255,10 +285,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 起步的短退避不够用，改成整段长退避（backoffChannel 只取更晚的到期时间，这里直接覆盖起步档）。
         // 只有被入口真的拒掉才计次；预检拦下的请求没发出去，不算。
         if (decision.kind === 'channelBusy' && externalInflight) {
-            const strike = externalInflight.noteRejection(picked.provider);
+            // 入口闸按裸渠道 id 配目标，被拒计数与文案都按裸 id 查（状态仍写复合键）
+            const externalChannelId = rawChannelIdOf(picked.provider);
+            const strike = externalInflight.noteRejection(externalChannelId);
             if (strike.escalated) {
                 const escalateSec = EXTERNAL_INFLIGHT_POLICY.escalateBackoffSec;
-                const label = targetOf(picked.provider)?.label ?? picked.provider;
+                const label = targetOf(externalChannelId)?.label ?? picked.provider;
                 const escalateReason = `${label} 入口持续满载：${Math.round(EXTERNAL_INFLIGHT_POLICY.escalateWindowSec / 60)} 分钟内第 ${strike.strikes} 次被拒`
                     + `（渠道退避升到 ${Math.round(escalateSec / 60)} 分钟，本单换渠道重试）`;
                 channelState.backoffChannel(picked.provider, escalateSec, escalateReason);
@@ -406,7 +438,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 能力位按成员目录自算（见 publicModelCapabilities），不照抄网关池组条目。
      */
     function memberCatalogEntryOf(provider, model) {
-        const providers = registry.state.modelCatalog?.providers;
+        // 目录来源与池组同口径：接入层用 hub 合并目录（provider 是复合键），否则读注册表目录
+        const providers = accessHub && typeof accessHub.snapshot === 'function'
+            ? accessHub.snapshot()?.modelCatalog?.providers
+            : registry.state?.modelCatalog?.providers;
         if (!Array.isArray(providers) || providers.length === 0) {
             return null;
         }
@@ -431,7 +466,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 名单每次现读配置：保存后热生效，不在工厂函数里读死。
      */
     function visionManualOf(provider) {
-        const id = String(provider ?? '');
+        // 人工名单按裸渠道 id 配；接入层的目录条目带复合键，这里剥掉接入前缀再查
+        const id = rawChannelIdOf(provider);
         const enabled = Array.isArray(routing.visionEnabledProviders) ? routing.visionEnabledProviders : [];
         if (enabled.includes(id)) {
             return 'on';
@@ -448,7 +484,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 与调度器同一口径（人工 > 目录；运行时账号标记由调度器逐号跳过）。
      */
     function toolManualOf(provider) {
-        const id = String(provider ?? '');
+        // 人工名单按裸渠道 id 配（与 scheduler 同口径）
+        const id = rawChannelIdOf(provider);
         const enabled = Array.isArray(routing.toolEnabledProviders) ? routing.toolEnabledProviders : [];
         if (enabled.includes(id)) {
             return 'on';
@@ -473,7 +510,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     app.get('/v1/models', async () => {
-        const list = (Array.isArray(registry.state.publicModels) ? registry.state.publicModels : [])
+        // 接入层一个候选都没有（全部停用 / 还没同步）时不要下发模型：
+        // 否则客户端拿到模型后每次请求都会被选路 429，比空清单更误导
+        if (accessHub && accessHub.getPools().length === 0) {
+            return { object: 'list', data: [] };
+        }
+        const list = (Array.isArray(registry.state?.publicModels) ? registry.state.publicModels : [])
             .filter(entry => entry && entry.id);
         if (list.length === 0) {
             return { object: 'list', data: [] };
@@ -483,8 +525,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
 
         // 成员能力自算：把池组成员逐个按「渠道 × 模型」查目录。
         // 一个成员都查不到 = 目录没同步完 / 名单对不上 → 回落旧口径。
+        // 池列表与成员目录同源（接入层用 hub 的复合键池组，否则用注册表池组）。
         const memberEntries = [];
-        for (const pool of registry.getPools() ?? []) {
+        for (const pool of poolsOf()) {
             for (const member of pool.members ?? []) {
                 const entry = memberCatalogEntryOf(member.provider, member.model);
                 if (entry) {
@@ -567,8 +610,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
             }
             const picked = scheduler.select({
-                pools: registry.getPools(),
-                accounts: registry.state.accounts,
+                pools: poolsOf(),
+                accounts: accountsOf(),
                 body,
                 exclude: limiterBlockedKeys
             });
@@ -741,6 +784,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             attempt,
             cause,
             provider: picked.provider,
+            /** 接入 id：换到的那个渠道属于哪个接入；页面按接入筛选用 */
+            accessId: accessIdOf(picked.provider),
             fromProvider,
             fromAccount,
             toAccount: picked.accountId,
@@ -822,13 +867,36 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             ...extra
         }));
         const poolModel = String(body?.model ?? '');
-        const external = externalModelId(picked.provider, picked.model, picked.accountId);
-        if (!external || !registry.hasAcctGroup(picked.provider, picked.model, picked.accountId)) {
-            // 组还没对账出来 / 网关侧快照里没有这个组：短冷却该号，换渠道试。
-            // 不核就发会被网关按 404 model_not_found 拒（组 id 找不到不回落全局路由）。
-            channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组缺失');
-            record({ status: 0, error: '单号组缺失' });
-            return { handled: false, error: '单号组缺失（还没对账）' };
+        // 出站目标：接入层启用时由 hub 按复合键分派（Agent2API = 单号组，zcode2api = 每号一 key）；
+        // 解析不到与「单号组缺失」同款处置：短冷却该号、记流水、换渠道重试。
+        // 没有 hub（单测 / 未接接入层）时走原来的 Agent2API 单号组直连路径。
+        let target = null;
+        let external = '';
+        if (accessHub) {
+            target = accessHub.resolveTarget({
+                provider: picked.provider,
+                model: picked.model,
+                accountId: picked.accountId
+            });
+            if (target?.ok !== true) {
+                let reason = '出站目标未就绪';
+                if (typeof target?.reason === 'string' && target.reason !== '') {
+                    reason = target.reason;
+                }
+                channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, reason);
+                record({ status: 0, error: reason });
+                return { handled: false, error: reason, status: 0 };
+            }
+            external = target.outboundModel;
+        } else {
+            external = externalModelId(picked.provider, picked.model, picked.accountId);
+            if (!external || !registry.hasAcctGroup(picked.provider, picked.model, picked.accountId)) {
+                // 组还没对账出来 / 网关侧快照里没有这个组：短冷却该号，换渠道试。
+                // 不核就发会被网关按 404 model_not_found 拒（组 id 找不到不回落全局路由）。
+                channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组缺失');
+                record({ status: 0, error: '单号组缺失' });
+                return { handled: false, error: '单号组缺失（还没对账）' };
+            }
         }
         const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
         const slowFirstByteMs = Math.max(0, Number(routing.slowFirstByteSec ?? ROUTING_DURATION_DEFAULTS.slowFirstByteSec)) * 1000;
@@ -873,7 +941,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (slowHit) {
                 kind = 'timeout';
             }
-            const decision = classifyFailure({ kind, status: 0, routing });
+            const decision = classifyFailure({ kind, status: 0, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
             applyFailureDecision(picked, decision);
             // 脱敏在产出处做一次：请求流水与回给客户端的文案共用同一个字符串
             const safeReason = maskPhoneInText(reason);
@@ -882,13 +950,29 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
 
         let response;
+        // 出站地址与鉴权随目标走：接入层目标带自己的 baseUrl / apiKey（密钥只进请求头，不落流水）；
+        // 老路径仍读本机网关配置。target.headers 是适配器要求的附加头（如上游专属标识）。
+        let url = `${config.gateway.baseUrl}/v1/chat/completions`;
+        let authorization = '';
+        let targetHeaders = {};
+        if (target) {
+            url = `${target.baseUrl}/v1/chat/completions`;
+            authorization = `Bearer ${target.apiKey}`;
+            if (target.headers && typeof target.headers === 'object') {
+                targetHeaders = target.headers;
+            }
+        } else {
+            // 老路径才读本机网关 Key：接入层目标自带鉴权，读不到配置时也不该被拖垮
+            authorization = `Bearer ${readGatewayKey(config)}`;
+        }
         armSlowTimer();
         try {
-            response = await fetch(`${config.gateway.baseUrl}/v1/chat/completions`, {
+            response = await fetch(url, {
                 method: 'POST',
                 headers: {
-                    'Authorization': `Bearer ${readGatewayKey(config)}`,
                     'Content-Type': 'application/json',
+                    ...targetHeaders,
+                    'Authorization': authorization,
                     ...forwardHeaders(request)
                 },
                 body: JSON.stringify(payload),
@@ -908,7 +992,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (slowHit) {
                 kind = 'timeout';
             }
-            const decision = classifyFailure({ kind, routing });
+            const decision = classifyFailure({ kind, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
             applyFailureDecision(picked, decision);
             let reason = `上游连不上：${error.message}`;
             if (slowHit) {
@@ -928,7 +1012,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 网关对「组 id 找不到」回 404 model_not_found，不回落全局路由：
             // 这不是客户端错，是单号组缺失（对账间隙被删 / 快照过期没拦住）——
             // 冷却该号换渠道重试，并立刻重拉路由组让第 9 道门跟上。
-            if (isMissingGroupResponse(status, text, external)) {
+            // 只对 Agent2API 生效：zcode2api 的 404 是它自己的上游语义，按通用分类处理，
+            // 也不去重拉 Agent2API 的单号组对账。
+            const agent2apiRoute = !target || target.accessId === 'agent2api';
+            if (agent2apiRoute && isMissingGroupResponse(status, text, external)) {
                 channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组在网关侧缺失（404）');
                 // 失败后独立加换号锁：同渠道不换号，本单和后续请求都换其他渠道
                 channelState.lockSwitch(
@@ -937,7 +1024,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     '调用失败锁换号'
                 );
                 record({ status, error: '单号组在网关侧缺失（404）', failKind: 'noGroup' });
-                registry.syncRoutingGroups().catch(() => {});
+                // 只有 Agent2API 有单号组对账；registry 换接 hub 后不保证带这个方法
+                if (typeof registry.syncRoutingGroups === 'function') {
+                    registry.syncRoutingGroups().catch(() => {});
+                }
                 return {
                     handled: false,
                     error: '单号组在网关侧缺失（404 model_not_found）',
@@ -946,8 +1036,24 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     bodyText: ''
                 };
             }
-            // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试
-            const decision = classifyFailure({ status, bodyText: text, routing, provider: picked.provider, needsImages, contextTokens: picked.contextTokens ?? 0 });
+            // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试。
+            // provider 传裸渠道 id：渠道专属失败规则按裸渠道（含 -plugin / -cn 族后缀）命中；
+            // 惩罚状态仍用复合 picked.provider 落到 channelState。
+            const decision = classifyFailure({ status, bodyText: text, routing, provider: rawChannelIdOf(picked.provider), needsImages, contextTokens: picked.contextTokens ?? 0, accessId: accessIdOf(picked.provider) || 'agent2api' });
+            // 接入专属失败语义覆盖通用分级（如 zcode2api 的 key 被拒 / 模型不可用）
+            if (accessHub && typeof accessHub.classifyError === 'function') {
+                const override = accessHub.classifyError({
+                    status,
+                    bodyText: text,
+                    provider: picked.provider,
+                    accessId: target?.accessId ?? '',
+                    accountId: picked.accountId,
+                    model: picked.model
+                });
+                if (override && typeof override === 'object') {
+                    Object.assign(decision, override);
+                }
+            }
             applyFailureDecision(picked, decision);
             // 脱敏后截断：请求流水、换号流水的 failError、回给客户端的 502 文案共用这一段；
             // bodyText 保留原文（透传分支下发前会再脱敏一次）
@@ -1178,6 +1284,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
+     * 账号展示名：写流水时现查一次合并视图。
+     * 页面账号列显示名字（脱敏只遮手机号）比显示「前 2 位 + •••」的短号有信息量。
+     *
+     * @param {string} accountId 账号 id
+     * @returns {string} 账号名；查不到回空串，页面退回短号
+     */
+    function accountNameOf(accountId) {
+        if (!accountId) {
+            return '';
+        }
+        const hit = accountsOf().find(item => item?.id === accountId);
+        return hit?.name ?? '';
+    }
+
+    /**
      * 一次尝试的流水记录。带 requestId 与换号现场（轻量四字段），
      * 完整决策快照在换号流水那边，两边靠 requestId 对齐。
      */
@@ -1185,8 +1306,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         return {
             poolModel: String(body?.model ?? ''),
             requestId,
+            /** 接入 id：从复合渠道键剥出来，页面按接入筛选 / 标徽标用；旧裸键为空串 */
+            accessId: accessIdOf(picked.provider),
             provider: picked.provider,
             account: picked.accountId,
+            /** 账号名：页面账号列优先显示它；旧流水没有这个字段，页面退回短号 */
+            accountName: accountNameOf(picked.accountId),
             upstreamModel: picked.model,
             tier: picked.tier?.id ?? null,
             score: picked.score,

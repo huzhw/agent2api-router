@@ -1,10 +1,11 @@
 <script setup>
+import { accessIdOfRow } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
 import CacheRateCard from '../components/CacheRateCard.vue';
-import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
@@ -229,7 +230,10 @@ const usage = computed(() => brief.value?.usage ?? null);
 const providerLabels = computed(() => {
     const map = new Map();
     for (const channel of state.value.channels) {
-        map.set(channel.id, channel.label || channel.id);
+        const label = channel.label || channel.id;
+        map.set(channel.id, label);
+        // status / locks 下发的行键是复合键，这里同步登记一份，实时块才不会显示原始键
+        map.set(`agent2api::${channel.id}`, label);
     }
     return map;
 });
@@ -783,6 +787,11 @@ const liveByChannel = computed(() => {
             : [channel.provider];
         for (const id of members) {
             map.set(id, channel);
+            // 总览渠道卡用的是 state.channels 的裸渠道 id；status 的成员是复合键，补一份裸键索引
+            const index = String(id).indexOf('::');
+            if (index > 0) {
+                map.set(String(id).slice(index + 2), channel);
+            }
         }
     }
     return map;
@@ -805,7 +814,7 @@ function busyOf(provider) {
         on: true,
         count,
         title: `正在处理 ${count} 个请求 · ${accountText}。`
-            + '在飞数按总览 30 秒刷新采样，短请求可能没赶上；请求结束后最多再亮一轮。'
+            + '进行中的数量按总览 30 秒刷新采样，短请求可能没赶上；请求结束后最多再亮一轮。'
     };
 }
 
@@ -1005,12 +1014,12 @@ const changeTitle = computed(() => state.value.recentChanges
 <template>
     <div class="account-page overview-fit">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <div class="acct-toolbar ov-toolbar">
                 <span class="acct-toolbar-note">账号健康度、今日签到与消耗、渠道分布</span>
                 <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                 <div class="acct-toolbar-actions">
                     <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
-                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面" @click="load(true)">同步</button>
+                    <button class="btn small primary" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面" @click="load(true)">同步</button>
                 </div>
             </div>
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
@@ -1031,91 +1040,95 @@ const changeTitle = computed(() => state.value.recentChanges
             <div class="ov-body">
                 <div class="hero-grid">
                     <div class="hero-card">
-                        <div class="donut-wrap">
-                            <svg class="donut" viewBox="0 0 120 120">
-                                <circle
-                                    class="donut-track"
-                                    cx="60"
-                                    cy="60"
-                                    :r="RING_RADIUS"
-                                />
-                                <circle
-                                    v-for="segment in donutSegments"
-                                    :key="segment.key"
-                                    class="donut-seg"
-                                    cx="60"
-                                    cy="60"
-                                    :r="RING_RADIUS"
-                                    :stroke="segment.color"
-                                    :stroke-dasharray="segment.dashArray"
-                                    :stroke-dashoffset="segment.dashOffset"
-                                />
-                            </svg>
-                            <div class="donut-center">
-                                <div class="donut-value">{{ availableRate }}<span>%</span></div>
-                                <div class="donut-label">可用率</div>
-                            </div>
-                        </div>
-                        <div class="hero-info">
-                            <div class="hero-title">账号健康度</div>
-                            <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
-                            <div class="hero-facts">
-                                <span class="hero-fact" title="无暂停、无重登、未到期">
-                                    <i class="fact-dot ok"></i>
-                                    <em>可用</em>
-                                    <b>{{ summary.ok }}</b>
-                                </span>
-                                <span class="hero-fact" title="余额不足或正在暂停">
-                                    <i class="fact-dot warn"></i>
-                                    <em>受限</em>
-                                    <b>{{ summary.limited }}</b>
-                                </span>
-                                <span
-                                    class="hero-fact"
-                                    :title="`需要处理：重登 ${summary.relogin} · 到期 ${summary.expired}`"
-                                >
-                                    <i class="fact-dot danger"></i>
-                                    <em>异常</em>
-                                    <b>{{ summary.relogin + summary.expired }}</b>
-                                </span>
-                                <span
-                                    class="hero-fact"
-                                    :title="`你自己停用的号，不参与转发 · 共 ${summary.accounts} 号：启用 ${summary.enabledState} · 禁用 ${summary.disabledState}`"
-                                >
-                                    <i class="fact-dot muted"></i>
-                                    <em>停用</em>
-                                    <b>{{ summary.disabled }}</b>
-                                </span>
-                            </div>
-                        </div>
-                        <div class="hero-attn" :title="attentionTip">
-                            <div class="hero-attn-title">待处理账号</div>
-                            <div v-if="attention.rows.length > 0" class="hero-attn-list">
-                                <div v-for="row in attention.rows" :key="row.key" class="hero-attn-row" :class="`is-${row.tone}`" :title="row.tip">
-                                    <span class="hero-attn-who">{{ row.provider }} {{ row.name }}</span>
-                                    <span class="hero-attn-reason">{{ row.reason }}</span>
+                        <div class="hero-top">
+                            <div class="donut-wrap">
+                                <svg class="donut" viewBox="0 0 120 120">
+                                    <circle
+                                        class="donut-track"
+                                        cx="60"
+                                        cy="60"
+                                        :r="RING_RADIUS"
+                                    />
+                                    <circle
+                                        v-for="segment in donutSegments"
+                                        :key="segment.key"
+                                        class="donut-seg"
+                                        cx="60"
+                                        cy="60"
+                                        :r="RING_RADIUS"
+                                        :stroke="segment.color"
+                                        :stroke-dasharray="segment.dashArray"
+                                        :stroke-dashoffset="segment.dashOffset"
+                                    />
+                                </svg>
+                                <div class="donut-center">
+                                    <div class="donut-value">{{ availableRate }}<span>%</span></div>
+                                    <div class="donut-label">可用率</div>
                                 </div>
-                                <div v-if="attention.rest > 0" class="hero-attn-more">还有 {{ attention.rest }} 个</div>
                             </div>
-                            <div v-else class="hero-attn-ok">全部正常</div>
+                            <div class="hero-info">
+                                <div class="hero-title">账号健康度</div>
+                                <div class="hero-sub">{{ summary.ok }} / {{ summary.accounts }} 个账号可用</div>
+                                <div class="hero-facts">
+                                    <span class="hero-fact" title="无暂停、无重登、未到期">
+                                        <i class="fact-dot ok"></i>
+                                        <em>可用</em>
+                                        <b>{{ summary.ok }}</b>
+                                    </span>
+                                    <span class="hero-fact" title="余额不足或正在暂停">
+                                        <i class="fact-dot warn"></i>
+                                        <em>受限</em>
+                                        <b>{{ summary.limited }}</b>
+                                    </span>
+                                    <span
+                                        class="hero-fact"
+                                        :title="`需要处理：重登 ${summary.relogin} · 到期 ${summary.expired}`"
+                                    >
+                                        <i class="fact-dot danger"></i>
+                                        <em>异常</em>
+                                        <b>{{ summary.relogin + summary.expired }}</b>
+                                    </span>
+                                    <span
+                                        class="hero-fact"
+                                        :title="`你自己停用的号，不参与转发 · 共 ${summary.accounts} 号：启用 ${summary.enabledState} · 禁用 ${summary.disabledState}`"
+                                    >
+                                        <i class="fact-dot muted"></i>
+                                        <em>停用</em>
+                                        <b>{{ summary.disabled }}</b>
+                                    </span>
+                                </div>
+                            </div>
                         </div>
-                        <div class="hero-live" :title="liveTip">
-                            <div class="hero-live-title">实时使用</div>
-                            <div class="hero-live-main">
-                                <b>{{ liveSummary.ready ? liveSummary.inFlight : '—' }}<i>处理中</i></b>
-                                <span class="hero-live-nums">
-                                    <span>在用渠道 <b>{{ liveSummary.ready ? `${liveSummary.active}/${liveSummary.total}` : '—' }}</b></span>
-                                    <span>暂停中 <b>{{ liveSummary.ready ? liveSummary.cooling : '—' }}</b></span>
-                                    <span>排队 <b>{{ liveSummary.ready ? liveSummary.queue : '—' }}</b></span>
-                                </span>
+                        <div class="hero-bottom">
+                            <div class="hero-attn" :title="attentionTip">
+                                <div class="hero-attn-title">待处理账号</div>
+                                <div v-if="attention.rows.length > 0" class="hero-attn-list">
+                                    <div v-for="row in attention.rows" :key="row.key" class="hero-attn-row" :class="`is-${row.tone}`" :title="row.tip">
+                                        <span class="hero-attn-who">{{ row.provider }} {{ row.name }}</span>
+                                        <span class="hero-attn-reason">{{ row.reason }}</span>
+                                    </div>
+                                    <div v-if="attention.rest > 0" class="hero-attn-more">还有 {{ attention.rest }} 个</div>
+                                </div>
+                                <div v-else class="hero-attn-ok">全部正常</div>
                             </div>
-                            <div class="hero-live-chips">
-                                <span v-for="item in liveSummary.busy" :key="item.provider" class="hero-live-chip">
-                                    {{ item.label }}<b>{{ item.count }}</b>
-                                </span>
-                                <span v-if="liveSummary.ready && liveSummary.busyMore > 0" class="hero-live-muted">+{{ liveSummary.busyMore }}</span>
-                                <span v-if="liveSummary.ready && liveSummary.busy.length === 0" class="hero-live-muted">此刻没有正在处理的请求</span>
-                                <span v-if="!liveSummary.ready" class="hero-live-muted">实时状态没读到</span>
+                            <div class="hero-live" :title="liveTip">
+                                <div class="hero-live-title">实时使用</div>
+                                <div class="hero-live-main">
+                                    <b>{{ liveSummary.ready ? liveSummary.inFlight : '—' }}<i>处理中</i></b>
+                                    <span class="hero-live-nums">
+                                        <span>在用渠道 <b>{{ liveSummary.ready ? `${liveSummary.active}/${liveSummary.total}` : '—' }}</b></span>
+                                        <span>暂停中 <b>{{ liveSummary.ready ? liveSummary.cooling : '—' }}</b></span>
+                                        <span>排队 <b>{{ liveSummary.ready ? liveSummary.queue : '—' }}</b></span>
+                                    </span>
+                                </div>
+                                <div class="hero-live-chips">
+                                    <span v-for="item in liveSummary.busy" :key="item.provider" class="hero-live-chip">
+                                        {{ item.label }}<b>{{ item.count }}</b>
+                                    </span>
+                                    <span v-if="liveSummary.ready && liveSummary.busyMore > 0" class="hero-live-muted">+{{ liveSummary.busyMore }}</span>
+                                    <span v-if="liveSummary.ready && liveSummary.busy.length === 0" class="hero-live-muted">此刻没有正在处理的请求</span>
+                                    <span v-if="!liveSummary.ready" class="hero-live-muted">实时状态没读到</span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1198,7 +1211,10 @@ const changeTitle = computed(() => state.value.recentChanges
 
                 <!-- 渠道概览标题行：右侧挂路由版本与网关版本两枚胶囊（数据来自外壳的同一次轮询） -->
                 <div class="section-head">
-                    <div class="section-title">渠道概览</div>
+                    <div class="section-title-wrap">
+                        <span class="section-title">渠道概览</span>
+                        <span class="section-sub">余额、今日与累计调用、账号状态</span>
+                    </div>
                     <div class="section-versions">
                         <button
                             class="version-chip"
@@ -1238,54 +1254,32 @@ const changeTitle = computed(() => state.value.recentChanges
                         :key="channel.id"
                         class="channel-card"
                         :class="{ 'is-busy': channel.busy.on }"
-                        :style="providerTint(channel.id)"
                     >
-                        <!-- 在飞印章：独立绝对定位层，铺在内容下面，不挪任何读数（口径见 busyOf） -->
-                        <div
-                            v-if="channel.busy.on"
-                            class="channel-busy-badge"
-                            :title="channel.busy.title"
-                        >
-                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                <path d="M13 2 4.5 13.5H10l-1 8.5L19.5 10H13l1-8Z" />
-                            </svg>
-                        </div>
+                        <!-- 第一层：渠道名（在飞数贴在同一行） -->
                         <div class="channel-head">
-                            <div class="channel-head-left">
-                                <ProviderLogo :provider="channel.id" :label="channel.label" :size="28" :radius="8" />
-                                <div class="channel-title">
-                                    <div
-                                        class="channel-name"
-                                        :title="`${channel.id} · ${channel.counts.total} 个账号`"
-                                    >{{ channel.label }}</div>
-                                    <div class="channel-calls" :title="channel.calls.title">{{ channel.calls.text }}</div>
-                                </div>
-                            </div>
+                            <ProviderLogo :provider="channel.id" :label="channel.label" :size="24" :radius="6" />
                             <div
-                                class="channel-total"
-                                :class="{ muted: channel.balanceTotal.muted }"
-                                :title="channel.balanceTotal.title"
-                            >
-                                <b class="v">{{ channel.balanceTotal.text }}</b>
-                            </div>
+                                class="channel-name"
+                                :title="`${channel.id} · ${channel.counts.total} 个账号`"
+                            >{{ channel.label }}</div>
+                            <span v-if="channel.busy.on" class="channel-busy" :title="channel.busy.title">进行中 {{ channel.busy.count }}</span>
+                            <AccessChip :access-id="accessIdOfRow({ provider: channel.id })" />
                         </div>
-                        <!-- 累计行跨整张卡宽（不再挤在标题区里，长数字不会截断）；缩进对齐上面的渠道名与今日行 -->
+                        <!-- 第二层：今日调用 -->
+                        <div class="channel-calls" :title="channel.calls.title">{{ channel.calls.text }}</div>
+                        <!-- 第三层：累计调用 + token -->
                         <div class="channel-calls is-total" :title="`${channel.total.title}；${channel.totalTokens.title}`">{{ channel.total.text }} · {{ channel.totalTokens.text }}</div>
-                        <div class="channel-bar">
-                            <span
-                                v-for="segment in barSegments(channel.counts)"
-                                :key="segment.key"
-                                :style="{ width: segment.width, background: segment.color }"
-                            ></span>
-                        </div>
-                        <div class="channel-counts">
-                            <span class="channel-stat is-ok" title="正常可路由的启用号">可用 {{ channel.counts.ok }}</span>
-                            <span v-if="channel.counts.limited" class="channel-stat is-warn" title="冷却中 / 余额低于阈值 / 被网关标记受限的号">受限 {{ channel.counts.limited }}</span>
-                            <span v-if="channel.counts.relogin" class="channel-stat is-warn" title="需要重新登录的号">重登 {{ channel.counts.relogin }}</span>
-                            <span v-if="channel.counts.expired" class="channel-stat is-danger" title="凭证已过期、当前不可用的号">到期 {{ channel.counts.expired }}</span>
-                            <span v-if="channel.counts.disabled" class="channel-stat is-muted" title="已停用的号">停用 {{ channel.counts.disabled }}</span>
-                            <!-- 右侧元信息组：续期方式只标「手动 / 未知」（自动不占位置），后面跟签到标记，整组靠右 -->
-                            <span class="channel-meta">
+                        <!-- 第四层：余额 + 账号状态（比例条只做状态分布的细线补充） -->
+                        <div class="channel-foot">
+                            <div class="channel-balance" :class="{ muted: channel.balanceTotal.muted }" :title="channel.balanceTotal.title">
+                                <span>余额</span><b>{{ channel.balanceTotal.text }}</b>
+                            </div>
+                            <div class="channel-counts">
+                                <span class="channel-stat is-ok" title="正常可路由的启用号">可用 {{ channel.counts.ok }}</span>
+                                <span v-if="channel.counts.limited" class="channel-stat is-warn" title="冷却中 / 余额低于阈值 / 被网关标记受限的号">受限 {{ channel.counts.limited }}</span>
+                                <span v-if="channel.counts.relogin" class="channel-stat is-warn" title="需要重新登录的号">重登 {{ channel.counts.relogin }}</span>
+                                <span v-if="channel.counts.expired" class="channel-stat is-danger" title="凭证已过期、当前不可用的号">到期 {{ channel.counts.expired }}</span>
+                                <span v-if="channel.counts.disabled" class="channel-stat is-muted" title="已停用的号">停用 {{ channel.counts.disabled }}</span>
                                 <span
                                     v-if="channel.refresh"
                                     class="channel-stat"
@@ -1297,7 +1291,15 @@ const changeTitle = computed(() => state.value.recentChanges
                                     :class="`is-${channel.checkin.tone}`"
                                     :title="channel.checkin.title"
                                 >{{ channel.checkin.text }}</span>
-                            </span>
+                            </div>
+                            <!-- 账号状态分布细线：保留原比例条信息，只压成 3px 一条 -->
+                            <div class="channel-bar">
+                                <span
+                                    v-for="segment in barSegments(channel.counts)"
+                                    :key="segment.key"
+                                    :style="{ width: segment.width, background: segment.color }"
+                                ></span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1313,3 +1315,504 @@ const changeTitle = computed(() => state.value.recentChanges
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 总览页视觉（只在本页生效）────────────────────────────
+   层级：健康度 → 今日读数 → 榜单 → 渠道卡；统一白底卡片 + 细边框，
+   不使用渐变与装饰性彩条，颜色只表达状态。 */
+
+.ov-toolbar {
+    padding: 10px 16px;
+    background: var(--panel);
+}
+
+/* 小按钮统一 28px 高（主操作沿用全局 .btn.primary 的品牌色实心） */
+.ov-toolbar .btn.small {
+    height: 28px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+}
+
+/* 内容区：自然流式排布，超高时在卡片内部滚动，不撑破外壳 */
+.account-page.overview-fit .ov-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 16px;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+/* ── 第一区：健康度 / 今日签到 / 消耗小账 ── */
+.overview-fit .ov-body .hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+    align-items: stretch;
+    flex-shrink: 0;
+}
+
+.overview-fit .ov-body .hero-card,
+.overview-fit .ov-body .today-card {
+    min-width: 0;
+    /* 全局 .today-card 带 overflow:hidden，窄屏会把签到 chip 裁掉；这里放开 */
+    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.hero-top {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+}
+
+.overview-fit .ov-body .donut-wrap,
+.overview-fit .ov-body .donut {
+    width: 88px;
+    height: 88px;
+    flex-basis: 88px;
+}
+
+.overview-fit .ov-body .donut-value {
+    font-size: 20px;
+}
+
+.overview-fit .ov-body .donut-label {
+    margin-top: 2px;
+    font-size: 10px;
+}
+
+.overview-fit .ov-body .hero-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.overview-fit .ov-body .hero-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.overview-fit .ov-body .hero-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px 16px;
+    margin-top: 6px;
+}
+
+.overview-fit .ov-body .hero-fact em {
+    font-size: 10.5px;
+}
+
+.overview-fit .ov-body .hero-fact b {
+    font-size: 13px;
+}
+
+.hero-bottom {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+}
+
+.overview-fit .ov-body .hero-attn {
+    display: flex;
+    width: auto;
+    border-left: 0;
+    padding-left: 0;
+    align-self: auto;
+    justify-content: flex-start;
+    gap: 4px;
+    min-width: 0;
+}
+
+.overview-fit .ov-body .hero-live {
+    min-width: 0;
+    border-left: 1px dashed var(--line);
+    padding-left: 12px;
+    justify-content: flex-start;
+    gap: 4px;
+}
+
+.hero-attn-title,
+.hero-live-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-soft);
+}
+
+.overview-fit .ov-body .hero-attn-row {
+    font-size: 10.5px;
+}
+
+.overview-fit .ov-body .hero-live-main > b {
+    font-size: 18px;
+}
+
+.overview-fit .ov-body .hero-live-nums {
+    font-size: 10px;
+}
+
+.overview-fit .ov-body .hero-live-chip {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 10px;
+    border-radius: 999px;
+}
+
+/* 今日签到卡 */
+.overview-fit .ov-body .today-name {
+    font-size: 13px;
+}
+
+.overview-fit .ov-body .today-sub {
+    font-size: 11.5px;
+}
+
+.overview-fit .ov-body .today-hero b {
+    font-size: 26px;
+    color: var(--text);
+}
+
+.overview-fit .ov-body .today-hero b.is-na {
+    color: var(--faint);
+}
+
+.overview-fit .ov-body .today-hero em {
+    font-size: 11px;
+}
+
+.overview-fit .ov-body .today-chip {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    color: var(--text-soft);
+    font-size: 10.5px;
+    border-radius: 999px;
+}
+
+.overview-fit .ov-body .today-foot {
+    font-size: 10.5px;
+}
+
+/* 消耗小账：统一成白底细框卡片（组件内部排版不动） */
+.overview-fit .ov-body .hero-grid :deep(.ledger-card) {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 12px 14px;
+}
+
+.overview-fit .ov-body .hero-grid :deep(.ledger-name) {
+    font-size: 13px;
+}
+
+/* ── 第二区：三张榜单 + 缓存命中率 ── */
+.overview-fit .ov-body .overview-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.overview-fit .ov-body .overview-stats :deep(.report-card),
+.overview-fit .ov-body .overview-stats :deep(.cache-card) {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+}
+
+.overview-fit .ov-body .overview-stats :deep(.report-name),
+.overview-fit .ov-body .overview-stats :deep(.cache-name) {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+@media (min-width: 1680px) {
+    .overview-fit .ov-body .overview-stats {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+/* ── 第三区：渠道概览 ── */
+.section-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.overview-fit .ov-body .section-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.section-sub {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.overview-fit .ov-body .version-chip {
+    padding: 3px 8px;
+    font-size: 10.5px;
+}
+
+/* 渠道卡网格：auto-fill minmax(205px) —— 1366 宽内容区约 870px 落 4 列，1920 宽约 1426px 落 6 列 */
+.overview-fit .ov-body .channel-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+    grid-auto-rows: auto;
+    align-content: start;
+    gap: 10px;
+    flex: none;
+    min-height: 0;
+    overflow: visible;
+}
+
+.overview-fit .ov-body .channel-card {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 10px 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    transition: border-color 0.15s ease;
+}
+
+.overview-fit .ov-body .channel-card:hover {
+    border-color: var(--line-strong);
+}
+
+.overview-fit .ov-body .channel-card.is-busy {
+    border-color: #c7d2fe;
+    background: var(--panel);
+    animation: none;
+}
+
+.overview-fit .ov-body .channel-head {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    min-width: 0;
+}
+
+.overview-fit .ov-body .channel-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.channel-busy {
+    flex: none;
+    padding: 0 6px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 9.5px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.overview-fit .ov-body .channel-calls {
+    margin-top: 0;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.overview-fit .ov-body .channel-calls.is-total {
+    margin-left: 0;
+    font-size: 11px;
+    color: var(--faint);
+}
+
+.channel-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+}
+
+.channel-balance {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+}
+
+.channel-balance span {
+    flex: none;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.channel-balance b {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.channel-balance.muted b {
+    color: var(--faint);
+    font-weight: 500;
+}
+
+.overview-fit .ov-body .channel-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* 账号状态：细边框小胶囊，颜色只表语义 */
+.overview-fit .ov-body .channel-stat {
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+    color: var(--muted);
+}
+
+/* 状态用文字 + 语义色，不再用中点分隔符堆一串 */
+.overview-fit .ov-body .channel-stat + .channel-stat::before {
+    content: none;
+}
+
+.overview-fit .ov-body .channel-stat.is-ok {
+    color: var(--ok);
+}
+
+.overview-fit .ov-body .channel-stat.is-warn {
+    color: var(--warn);
+}
+
+.overview-fit .ov-body .channel-stat.is-danger {
+    color: var(--danger);
+}
+
+.overview-fit .ov-body .channel-stat.is-muted {
+    color: var(--faint);
+}
+
+.overview-fit .ov-body .checkin-badge {
+    margin-left: auto;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 10px;
+    line-height: 16px;
+    color: var(--faint);
+}
+
+.overview-fit .ov-body .checkin-badge.is-ok {
+    color: var(--ok);
+}
+
+.overview-fit .ov-body .checkin-badge.is-warn {
+    color: var(--warn);
+}
+
+/* 状态分布细线：3px，只作状态比例的细补充，不做装饰 */
+.overview-fit .ov-body .channel-bar {
+    display: flex;
+    height: 3px;
+    margin: 2px 0 0;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--surface-2);
+}
+
+.overview-fit .change-strip {
+    flex-shrink: 0;
+}
+
+/* 窄屏兜底：三卡换两行，渠道卡自然换列，不做横向滚动 */
+@media (max-width: 1500px) {
+    /* 全局样式在 ≤1500 会隐藏「待处理账号」列；这里保留（信息不丢），改成竖排 */
+    .overview-fit .ov-body .hero-attn {
+        display: flex;
+    }
+
+    /* 健康度卡内的「待处理 / 实时」两栏在窄卡里竖排，信息不丢、不互相挤压 */
+    .hero-bottom {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    .overview-fit .ov-body .hero-live {
+        border-left: 0;
+        padding-left: 0;
+        padding-top: 6px;
+        border-top: 1px dashed var(--line);
+    }
+}
+
+@media (max-width: 1180px) {
+    .overview-fit .ov-body .hero-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .overview-fit .ov-body .hero-card {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 1100px) {
+    .overview-fit .ov-body .hero-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 860px) {
+    .overview-fit .ov-body .hero-grid,
+    .overview-fit .ov-body .overview-stats {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+</style>

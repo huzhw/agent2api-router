@@ -24,10 +24,12 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条 + zcode2api 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
-    // 末位是外部并发闸的目标渠道（WorkBuddy Hub），随 shared/externalInflight.js 增减
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'custom-4d3e7712d39c', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae']);
+    // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
+    // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy 接入的池入口渠道 wbhub
+    // （旧的自定义提供商渠道已从网关删除，目标一并撤掉）
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae', 'wbhub', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });

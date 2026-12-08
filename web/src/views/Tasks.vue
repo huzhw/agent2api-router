@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { NInput } from 'naive-ui';
+import Icon from '../components/Icon.vue';
+import AccessChip from '../components/AccessChip.vue';
 import { fetchState, runTaskNow } from '../api.js';
 import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
 import SimplePager from '../components/SimplePager.vue';
@@ -8,10 +10,23 @@ import SimplePager from '../components/SimplePager.vue';
 /**
  * 定时任务页：后台各定时任务跑得怎么样，也可以手动催一次。
  * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「定时任务日志」页。
+ *
+ * 多接入（2026-12-08）：Router 后面挂了多个反代网关，同一套定时任务每家各跑一份。
+ * 每行带 accessId / scope / key 三个字段：
+ *  - scope='router'（accessId 为 null）= 路由级任务（不分接入，只跑一份）；
+ *  - 其余按 accessId 归属某个接入。
+ * 页面默认（accessId 为空）按接入分块展示，也可以由外部传 accessId 只看一家。
  */
+const props = defineProps({
+    /** 只看这个接入的任务（'agent2api' / 'zcode2api'…）；空 = 全部，按接入分块 */
+    accessId: { type: String, default: '' }
+});
+
 const REFRESH_MS = 30000;
 /** 每页任务数：一屏放得下 15 行，1080p 不滚、720 窗口卡片内滚 */
 const PAGE_SIZE = 15;
+/** 分块展示时的每页任务数：块标题要占高度，少放几行才不滚 */
+const GROUPED_PAGE_SIZE = 12;
 
 const tasks = ref([]);
 const page = ref(1);
@@ -19,8 +34,11 @@ const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 const notice = ref('');
-/** 正在提交手动触发的任务名：按钮置灰，防连点（后端也有一把锁，这里只是手感） */
-const pendingLabels = ref(new Set());
+/**
+ * 正在提交手动触发的任务 key：按钮置灰，防连点（后端也有一把锁，这里只是手感）。
+ * 按 key 存而不是按任务名：多家接入的任务名会重名（都叫「消耗账本同步」），按名字会互相置灰。
+ */
+const pendingKeys = ref(new Set());
 let timer = null;
 
 /** 筛选条件：关键词 + 任务类型 + 运行状态，三者取交集 */
@@ -32,6 +50,24 @@ const statusFilter = ref('全部');
 const KIND_ORDER = ['数据同步', '自动维护', '外部检测', '记录', '台账'];
 const STATUS_ORDER = ['全部', '成功', '失败', '未跑'];
 
+/**
+ * 本页要看的那批任务：
+ * 外部传了 accessId 就只留这个接入自己的任务（路由级任务不显示 —— 它是全局的，不属于任何一家）；
+ * 没传就全都要，后面按接入分块展示。
+ */
+const scopedTasks = computed(() => {
+    const wanted = props.accessId;
+    if (!wanted) {
+        return tasks.value;
+    }
+    return tasks.value.filter((task) => task.accessId === wanted);
+});
+
+/** 是否路由级任务：后端 scope 写 router，或 accessId 为 null（老接口只给 null 时也能认出来） */
+function isRouterTask(task) {
+    return task.scope === 'router' || task.accessId === null || task.accessId === undefined || task.accessId === '';
+}
+
 /** 任务实际类型：空值统一显示成「—」，筛选与表格列一致 */
 function kindOf(task) {
     return task.kind || '—';
@@ -40,7 +76,7 @@ function kindOf(task) {
 /** 类型分段：全部 + 各类型，带任务数；后端新增类型也不用改页面 */
 const kindSegments = computed(() => {
     const counts = new Map();
-    for (const task of tasks.value) {
+    for (const task of scopedTasks.value) {
         const kind = kindOf(task);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
@@ -49,15 +85,15 @@ const kindSegments = computed(() => {
     const segments = ['全部', ...known, ...extra].map((kind) => ({
         value: kind,
         label: kind,
-        count: kind === '全部' ? tasks.value.length : (counts.get(kind) ?? 0)
+        count: kind === '全部' ? scopedTasks.value.length : (counts.get(kind) ?? 0)
     }));
     return segments;
 });
 
 /** 状态分段：成功 / 失败 / 未跑（lastOk 为 null 表示这一轮还没跑过），带任务数 */
 const statusSegments = computed(() => {
-    const counts = { 全部: tasks.value.length, 成功: 0, 失败: 0, 未跑: 0 };
-    for (const task of tasks.value) {
+    const counts = { 全部: scopedTasks.value.length, 成功: 0, 失败: 0, 未跑: 0 };
+    for (const task of scopedTasks.value) {
         if (task.lastOk === true) {
             counts.成功 += 1;
         } else if (task.lastOk === false) {
@@ -80,7 +116,7 @@ const filterActive = computed(
  */
 const filteredTasks = computed(() => {
     const kw = keyword.value.trim().toLowerCase();
-    return tasks.value.filter((task) => {
+    return scopedTasks.value.filter((task) => {
         if (kindFilter.value !== '全部' && kindOf(task) !== kindFilter.value) {
             return false;
         }
@@ -103,17 +139,96 @@ const filteredTasks = computed(() => {
     });
 });
 
-/** 当前页的任务行（从筛选后的清单切页） */
-const pagedTasks = computed(() => filteredTasks.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
+/**
+ * 任务行的渲染 key：后端给全局唯一的 key；老接口没有 key 时退回「接入 + 任务名」当 key，
+ * 只用于 v-for 去重（触发请求仍传 task.key，缺 key 说明后端版本不对，不在页面瞎猜）。
+ */
+function rowKeyOf(task) {
+    return task.key ?? `${task.accessId ?? 'router'}::${task.label}`;
+}
+
+/**
+ * 分块：路由级任务单独一块，其余按接入归块。
+ * 块顺序按数据里首次出现的先后（后端下发顺序即调度注册顺序），路由级永远排第一块。
+ * 单接入模式（props.accessId 非空）不分组，返回空数组。
+ */
+const taskGroups = computed(() => {
+    if (props.accessId) {
+        return [];
+    }
+    const routerTasks = [];
+    const byAccess = new Map();
+    for (const task of filteredTasks.value) {
+        if (isRouterTask(task)) {
+            routerTasks.push(task);
+            continue;
+        }
+        const id = String(task.accessId);
+        if (!byAccess.has(id)) {
+            byAccess.set(id, []);
+        }
+        byAccess.get(id).push(task);
+    }
+    const groups = [];
+    if (routerTasks.length > 0) {
+        // 路由级没有接入：title 留空，模板只显示「路由级」标签，不重复写两遍
+        groups.push({ key: 'router', accessId: '', title: '', tasks: routerTasks });
+    }
+    for (const [id, items] of byAccess) {
+        // 块名就靠 AccessChip 显示，不再重复写一遍 title
+        groups.push({ key: id, accessId: id, title: '', tasks: items });
+    }
+    return groups;
+});
+
+/** 每页任务数：分块展示时块标题也占高度，少放几行，保证一屏不滚 */
+const pageSize = computed(() => (props.accessId ? PAGE_SIZE : GROUPED_PAGE_SIZE));
+
+/**
+ * 当前页要渲染的行：任务行 + 块标题行。
+ * 序号按筛选后清单里的全局位置算（跨页连续）；块标题在本页第一次出现该块时插一行，
+ * 一块跨页时下一页会再插一次标题，不至于让读者分不清这行属于哪家。
+ * 只有一块时不插标题 —— 单接入部署下那条标题只是白占一行高度。
+ */
+const pagedRows = computed(() => {
+    const size = pageSize.value;
+    const start = (page.value - 1) * size;
+    const end = start + size;
+    const rows = [];
+    if (props.accessId) {
+        filteredTasks.value.slice(start, end).forEach((task, offset) => {
+            rows.push({ type: 'task', key: rowKeyOf(task), task, no: start + offset + 1 });
+        });
+        return rows;
+    }
+    const showHead = taskGroups.value.length > 1;
+    let index = 0;
+    const shownGroups = new Set();
+    for (const group of taskGroups.value) {
+        for (const task of group.tasks) {
+            const no = index;
+            index += 1;
+            if (no < start || no >= end) {
+                continue;
+            }
+            if (showHead && !shownGroups.has(group.key)) {
+                shownGroups.add(group.key);
+                rows.push({ type: 'head', key: `head-${group.key}`, group });
+            }
+            rows.push({ type: 'task', key: rowKeyOf(task), task, no: no + 1 });
+        }
+    }
+    return rows;
+});
 
 // 筛选条件一变就回第一页，避免停在空白页
-watch([keyword, kindFilter, statusFilter], () => {
+watch([keyword, kindFilter, statusFilter, () => props.accessId], () => {
     page.value = 1;
 });
 
 /** 页码夹回有效范围：任务清单变短（或筛得只剩几行）时停到最后一页。 */
 function clampPage() {
-    const maxPage = Math.max(1, Math.ceil(filteredTasks.value.length / PAGE_SIZE));
+    const maxPage = Math.max(1, Math.ceil(filteredTasks.value.length / pageSize.value));
     if (page.value > maxPage) {
         page.value = maxPage;
     }
@@ -136,24 +251,25 @@ async function pull() {
 
 /** 按钮是否置灰：后端说正在跑，或自己刚点过还没回包。 */
 function isBusy(task) {
-    return task.running === true || pendingLabels.value.has(task.label);
+    return task.running === true || pendingKeys.value.has(rowKeyOf(task));
 }
 
 /**
  * 手动触发一个任务：后端只回「有没有启动」，成败看台账（本页 30 秒轮询会刷出来）。
- * 409 = 后端同一任务正在跑，直接给一句人话。
+ * 传的是任务行的 key（全局唯一，形如 agent2api::消耗账本同步）—— 任务名在多接入下会重名，
+ * 按名字触发会打到第一家去。409 = 后端同一任务正在跑，直接给一句人话。
  */
 async function trigger(task) {
     if (isBusy(task)) {
         return;
     }
-    const next = new Set(pendingLabels.value);
-    next.add(task.label);
-    pendingLabels.value = next;
+    const next = new Set(pendingKeys.value);
+    next.add(rowKeyOf(task));
+    pendingKeys.value = next;
     notice.value = '';
     error.value = '';
     try {
-        const result = await runTaskNow(task.label);
+        const result = await runTaskNow(task.key);
         if (result?.started) {
             notice.value = `「${task.label}」已启动，跑完看本行结果`;
         } else if (result?.lastOk) {
@@ -169,9 +285,9 @@ async function trigger(task) {
             error.value = e.message || String(e);
         }
     } finally {
-        const done = new Set(pendingLabels.value);
-        done.delete(task.label);
-        pendingLabels.value = done;
+        const done = new Set(pendingKeys.value);
+        done.delete(rowKeyOf(task));
+        pendingKeys.value = done;
     }
 }
 
@@ -225,9 +341,9 @@ function fmtInterval(sec) {
 </script>
 
 <template>
-    <div class="account-page fit-page">
+    <div class="account-page fit-page tk-page">
         <section class="acct-panel">
-            <div class="acct-toolbar">
+            <div class="acct-toolbar tk-toolbar">
                 <div class="acct-field">
                     <span class="acct-field-label">搜索</span>
                     <n-input
@@ -267,32 +383,49 @@ function fmtInterval(sec) {
                     </div>
                 </div>
                 <div class="acct-toolbar-actions">
-                    <span class="muted-text acct-toolbar-note">
-                        {{ filterActive ? `筛出 ${filteredTasks.length} / ${tasks.length} 个任务` : `共 ${tasks.length} 个任务` }}
+                    <span class="tk-toolbar-note">
+                        {{ filterActive ? `筛出 ${filteredTasks.length} / ${scopedTasks.length} 个任务` : `共 ${scopedTasks.length} 个任务` }}
                     </span>
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </div>
 
-            <div v-if="notice" class="plan-notice info">{{ notice }}</div>
-            <div v-if="error" class="plan-notice danger">读取失败：{{ error }}</div>
+            <div v-if="notice" class="tk-alert info">{{ notice }}</div>
+            <div v-if="error" class="tk-alert danger">读取失败：{{ error }}</div>
 
-            <section class="channel-section">
-                <div class="channel-section-head">
-                    <div class="channel-head-left">
-                        <div class="plan-pool-badge">任</div>
-                        <div>
-                            <div class="channel-name">任务运行情况</div>
-                            <div class="channel-id">下次预计 = 上次跑完 + 间隔；重启后台账从第一轮重新记</div>
-                        </div>
+            <section class="tk-section">
+                <div class="tk-head">
+                    <div class="tk-head-left">
+                        <span class="tk-title">任务运行情况</span>
+                        <span class="tk-sub">下次预计 = 上次跑完 + 间隔；重启后台账从第一轮重新记</span>
                     </div>
-                    <div class="channel-counts">
-                        <span class="chip status info"><i class="chip-dot"></i>{{ filterActive ? `${filteredTasks.length} / ${tasks.length}` : tasks.length }} 个任务</span>
+                    <span class="tk-count">
+                        {{ filterActive ? `${filteredTasks.length} / ${scopedTasks.length}` : scopedTasks.length }} 个任务
+                    </span>
+                </div>
+
+                <!-- 首轮加载：骨架行 -->
+                <div v-if="!updatedAt && loading" class="tk-skeleton" aria-hidden="true">
+                    <div v-for="row in 8" :key="row" class="tk-skeleton-row">
+                        <span class="sk sk-no"></span>
+                        <span class="sk sk-name"></span>
+                        <span class="sk sk-kind"></span>
+                        <span class="sk sk-desc"></span>
+                        <span class="sk sk-num"></span>
+                        <span class="sk sk-result"></span>
                     </div>
                 </div>
-                <div class="fit-scroll">
-                    <table class="plan-table settings-task-table tasks-table">
+
+                <!-- 空态：图标 + 说明 -->
+                <div v-else-if="filteredTasks.length === 0" class="tk-empty">
+                    <span class="tk-empty-icon"><Icon name="clock" /></span>
+                    <p>{{ scopedTasks.length === 0 ? '任务还没跑过第一轮，等一会儿再来看' : '没有符合筛选条件的任务，换个关键词或点「全部」' }}</p>
+                    <span v-if="scopedTasks.length === 0">后端跑完第一轮就有台账了</span>
+                </div>
+
+                <div v-else class="fit-scroll tk-scroll">
+                    <table class="tk-table">
                         <colgroup>
                             <col class="t-no" />
                             <col class="t-name" />
@@ -313,52 +446,63 @@ function fmtInterval(sec) {
                                 <th>任务类型</th>
                                 <th>描述</th>
                                 <th>来源</th>
-                                <th>间隔</th>
-                                <th>上次跑</th>
-                                <th>耗时</th>
+                                <th class="ta-right">间隔</th>
+                                <th class="ta-right">上次跑</th>
+                                <th class="ta-right">耗时</th>
                                 <th>结果</th>
-                                <th>下次预计</th>
+                                <th class="ta-right">下次预计</th>
                                 <th>操作</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="(task, index) in pagedTasks" :key="task.label">
-                                <td class="task-no">{{ (page - 1) * PAGE_SIZE + index + 1 }}</td>
-                                <td>{{ task.label }}</td>
-                                <td>
-                                    <span class="chip" :class="kindChipClass(task.kind)">{{ task.kind || '—' }}</span>
-                                </td>
-                                <td class="task-desc" :title="task.descDetail || task.desc">{{ task.descDetail || task.desc || '—' }}</td>
-                                <td class="task-source" :title="task.source">{{ task.source || '—' }}</td>
-                                <td>{{ fmtInterval(task.intervalSec) }}</td>
-                                <td>{{ task.lastAt ? fmtClock(task.lastAt) : '—' }}</td>
-                                <td class="num" :title="fmtDurationTitle(task.lastMs)">{{ fmtDuration(task.lastMs) }}</td>
-                                <td>
-                                    <span v-if="task.lastOk === null" class="muted-text">—</span>
-                                    <span v-else-if="task.lastOk" class="chip status ok"><i class="chip-dot"></i>成功</span>
-                                    <span v-else class="chip status danger" :title="task.lastDetail"><i class="chip-dot"></i>失败</span>
-                                </td>
-                                <td>{{ task.nextAt ? fmtClock(task.nextAt) : '—' }}</td>
-                                <td>
-                                    <button
-                                        class="btn small"
-                                        :disabled="isBusy(task)"
-                                        :title="task.running ? '这个任务正在跑' : '不等间隔，马上跑一轮（成败看本行结果）'"
-                                        @click="trigger(task)"
-                                    >{{ isBusy(task) ? '跑着…' : '立即跑' }}</button>
-                                </td>
-                            </tr>
-                            <tr v-if="tasks.length === 0">
-                                <td colspan="11" class="muted-text task-empty">任务还没跑过第一轮，等一会儿再来看</td>
-                            </tr>
-                            <tr v-else-if="pagedTasks.length === 0">
-                                <td colspan="11" class="muted-text task-empty">没有符合筛选条件的任务，换个关键词或点「全部」</td>
-                            </tr>
+                            <!-- 分块展示：块标题行插在该块第一条任务前面；单接入模式没有标题行 -->
+                            <template v-for="row in pagedRows" :key="row.key">
+                                <tr v-if="row.type === 'head'" class="tk-group-row">
+                                    <td colspan="11">
+                                        <div class="tk-group-head">
+                                            <AccessChip v-if="row.group.accessId" :access-id="row.group.accessId" />
+                                            <span v-else class="tk-group-tag">路由级</span>
+                                            <span v-if="row.group.title" class="tk-group-name">{{ row.group.title }}</span>
+                                            <span class="tk-group-count">{{ row.group.tasks.length }} 个任务</span>
+                                        </div>
+                                    </td>
+                                </tr>
+                                <tr v-else>
+                                    <td class="tk-no">{{ row.no }}</td>
+                                    <td class="tk-name" :title="row.task.label">{{ row.task.label }}</td>
+                                    <td>
+                                        <span class="tk-kind" :class="kindChipClass(row.task.kind)">{{ row.task.kind || '—' }}</span>
+                                    </td>
+                                    <td class="tk-desc" :title="row.task.descDetail || row.task.desc">{{ row.task.descDetail || row.task.desc || '—' }}</td>
+                                    <td class="tk-source" :title="row.task.source">{{ row.task.source || '—' }}</td>
+                                    <td class="ta-right tk-num">{{ fmtInterval(row.task.intervalSec) }}</td>
+                                    <td class="ta-right tk-num">{{ row.task.lastAt ? fmtClock(row.task.lastAt) : '—' }}</td>
+                                    <td class="ta-right tk-num" :title="fmtDurationTitle(row.task.lastMs)">{{ fmtDuration(row.task.lastMs) }}</td>
+                                    <td>
+                                        <span v-if="row.task.lastOk === null" class="tk-state muted">—</span>
+                                        <span v-else-if="row.task.lastOk" class="tk-state ok"><i class="chip-dot"></i>成功</span>
+                                        <span v-else class="tk-state danger" :title="row.task.lastDetail"><i class="chip-dot"></i>失败</span>
+                                    </td>
+                                    <td class="ta-right tk-num">{{ row.task.nextAt ? fmtClock(row.task.nextAt) : '—' }}</td>
+                                    <td>
+                                        <!-- manual=false 的行没有手动触发入口：不渲染按钮，只给一句说明 -->
+                                        <button
+                                            v-if="row.task.manual !== false"
+                                            class="btn small"
+                                            :disabled="isBusy(row.task)"
+                                            :title="row.task.running ? '这个任务正在跑' : '不等间隔，马上跑一轮（成败看本行结果）'"
+                                            @click="trigger(row.task)"
+                                        >{{ isBusy(row.task) ? '跑着…' : '立即跑' }}</button>
+                                        <span v-else class="tk-no-run" title="后台常驻轮询，没有手动触发入口">常驻轮询</span>
+                                    </td>
+                                </tr>
+                            </template>
                         </tbody>
                     </table>
                 </div>
+
                 <div class="fit-pager">
-                    <SimplePager v-model:page="page" :page-size="PAGE_SIZE" :total="filteredTasks.length" unit="个任务" />
+                    <SimplePager v-model:page="page" :page-size="pageSize" :total="filteredTasks.length" unit="个任务" />
                 </div>
             </section>
 
@@ -369,3 +513,448 @@ function fmtInterval(sec) {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 工具条 ───────────────────────────────────────────── */
+.tk-toolbar {
+    padding: 8px 14px;
+    gap: 12px;
+    background: var(--panel);
+}
+
+.tk-toolbar-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 提示条 ───────────────────────────────────────────── */
+.tk-alert {
+    margin: 8px 14px 0;
+    padding: 7px 10px;
+    border: 1px solid #fde68a;
+    border-radius: var(--radius-sm);
+    background: var(--warn-soft);
+    color: #92400e;
+    font-size: 12px;
+}
+
+.tk-alert.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #0369a1;
+}
+
+.tk-alert.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+/* ── 分区 ─────────────────────────────────────────────── */
+.tk-section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+}
+
+.tk-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px 8px;
+    flex-shrink: 0;
+}
+
+.tk-head-left {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.tk-title {
+    flex: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.tk-sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.tk-count {
+    flex: none;
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 表格 ─────────────────────────────────────────────── */
+.tk-scroll {
+    flex: 1;
+    min-height: 0;
+    margin: 0 16px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: auto;
+}
+
+.tk-table {
+    width: 100%;
+    min-width: 960px;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+/* 列宽按百分比：宽屏不把「描述」拉成一条长空白带，窄屏各列一起收 */
+.tk-table col.t-no {
+    width: 4%;
+}
+
+.tk-table col.t-name {
+    width: 9%;
+}
+
+.tk-table col.t-kind {
+    width: 7%;
+}
+
+.tk-table col.t-desc {
+    width: 26%;
+}
+
+.tk-table col.t-source {
+    width: 12%;
+}
+
+.tk-table col.t-interval {
+    width: 6%;
+}
+
+.tk-table col.t-last {
+    width: 8%;
+}
+
+.tk-table col.t-ms {
+    width: 6%;
+}
+
+.tk-table col.t-result {
+    width: 7%;
+}
+
+.tk-table col.t-next {
+    width: 9%;
+}
+
+.tk-table col.t-act {
+    width: 6%;
+}
+
+.tk-table th {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+    text-align: left;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.tk-table th.ta-right {
+    text-align: right;
+}
+
+.tk-table td {
+    height: 40px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    color: var(--text-soft);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tk-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.tk-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+/* ── 接入分块标题行 ──────────────────────────────────── */
+/* 标题行横跨整表：浅底 + 上边框，像表格里的一条分隔带；不受 hover 高亮影响 */
+.tk-table tbody tr.tk-group-row td {
+    height: 30px;
+    padding: 0 10px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+}
+
+.tk-table tbody tr.tk-group-row:hover td {
+    background: var(--surface-2);
+}
+
+.tk-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* 路由级任务没有接入，用中性小胶囊占位，和 AccessChip 视觉一致 */
+.tk-group-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.tk-group-name {
+    flex: none;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.tk-group-count {
+    flex: none;
+    color: var(--faint);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tk-table td.ta-right {
+    text-align: right;
+}
+
+.tk-no {
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tk-name {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.tk-num {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tk-desc,
+.tk-source {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+/* 没有手动入口的任务：操作列给一句灰字，不留空白也不给假按钮 */
+.tk-no-run {
+    color: var(--faint);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+/* 任务类型 / 状态胶囊 */
+.tk-kind,
+.tk-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.tk-kind.info {
+    background: var(--info-soft);
+    border-color: #bae6fd;
+    color: var(--info);
+}
+
+.tk-kind.warn {
+    background: var(--warn-soft);
+    border-color: #fde68a;
+    color: var(--warn);
+}
+
+.tk-kind.ok {
+    background: var(--ok-soft);
+    border-color: #a7f3d0;
+    color: var(--ok);
+}
+
+.tk-kind.muted {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+.tk-state.ok {
+    background: var(--ok-soft);
+    border-color: #a7f3d0;
+    color: var(--ok);
+}
+
+.tk-state.danger {
+    background: var(--danger-soft);
+    border-color: #fecaca;
+    color: var(--danger);
+}
+
+.tk-state.muted {
+    background: transparent;
+    border-color: transparent;
+    color: var(--faint);
+}
+
+/* ── 空态 / 骨架 ─────────────────────────────────────── */
+.tk-page .acct-panel .tk-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.tk-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.tk-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.tk-empty p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--text-soft);
+}
+
+.tk-empty span {
+    font-size: 12px;
+}
+
+.tk-skeleton {
+    flex: 1;
+    min-height: 0;
+    padding: 0 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.tk-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.sk {
+    display: block;
+    height: 10px;
+    border-radius: 999px;
+    background: #eef1f5;
+    animation: tk-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.sk-no {
+    width: 24px;
+}
+
+.sk-name {
+    width: 100px;
+}
+
+.sk-kind {
+    width: 62px;
+}
+
+.sk-desc {
+    flex: 1;
+}
+
+.sk-num {
+    width: 58px;
+}
+
+.sk-result {
+    width: 54px;
+}
+
+@keyframes tk-sk-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.45;
+    }
+}
+
+:deep(.simple-pager) {
+    padding: 4px 16px 8px;
+}
+</style>

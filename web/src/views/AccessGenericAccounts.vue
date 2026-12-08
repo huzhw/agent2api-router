@@ -1,0 +1,585 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { fetchAccess, fetchAccessAccounts } from '../api.js';
+import { fmtAmount, fmtDateTime, fmtDuration } from '../format.js';
+import { maskAccount, maskAccountName } from '../mask.js';
+import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+
+/**
+ * 通用账号与额度（给没有专属页面的接入用）。
+ *
+ * 这一页管什么：某一家接入的全部账号 —— 状态 / 是否可路由 / 到期 / 冷却 / 余额 / 按模型额度桶。
+ *
+ * 数据从哪来：
+ * - 账号读数：GET /api/router/access/accounts?access=<id>（接入层合并视图里该接入的号）；
+ * - 接入本身：GET /api/router/access 的 list 里 id 匹配的那一行，用来判「接入不存在 / 已停用」。
+ *
+ * 口径（红线）：
+ * - 额度读不到写「—」，绝不拿 0 冒充未知（remaining / used / total 为 null 即未查询）；
+ * - 账号标识走全局脱敏 maskAccount / maskAccountName，与其它页面一致。
+ */
+const props = defineProps({
+    accessId: { type: String, required: true }
+});
+
+const REFRESH_MS = 20000;
+
+/** 账号读数（接口原样） */
+const payload = ref(null);
+/** 接入登记里本接入那一行（判存在 / 停用用） */
+const accessRow = ref(null);
+/** 接入清单是否拿到：没拿到 = 不能断定「不存在」，页面只写读数失败，不乱扣帽子 */
+const accessKnown = ref(false);
+const loading = ref(false);
+const error = ref('');
+const pulledAt = ref(0);
+let timer = null;
+
+const label = computed(() => accessLabelOf(props.accessId));
+
+/** 接入是否登记过：清单拿到、且没有这个 id = 不存在 */
+const exists = computed(() => accessKnown.value && accessRow.value !== null);
+
+/** 接入是否启用：只有明确 true 才算启用 */
+const enabled = computed(() => accessRow.value?.enabled === true);
+
+/** 账号清单 */
+const accounts = computed(() => {
+    const list = payload.value?.accounts;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+    return list;
+});
+
+/**
+ * 池内账号（只读 · 选号在面板）：适配器把面板的逐号 × 模型 24h 额度窗口挂在账号 meta 上。
+ * Router 不定号、不逐号冷却，这块只给排查「哪个号没额度 / 被冷却」用。
+ */
+const poolAccounts = computed(() => {
+    for (const account of accounts.value) {
+        const list = account?.meta?.poolAccounts;
+        if (Array.isArray(list) && list.length > 0) {
+            return list;
+        }
+    }
+    return [];
+});
+
+/** 逐号积分（面板账号段 + hub remain；与 24h 额度窗口口径不同，单独一行展示） */
+const poolCredits = computed(() => {
+    for (const account of accounts.value) {
+        const list = account?.meta?.poolCredits;
+        if (Array.isArray(list) && list.length > 0) {
+            return list;
+        }
+    }
+    return [];
+});
+
+/** 逐号积分一行文案：账号段 + 数值（未知写「—」） */
+const creditsLine = computed(() => {
+    const parts = [];
+    for (const row of poolCredits.value) {
+        const name = displayOr(row?.account, '（未标段）');
+        let value = '—';
+        if (row?.total !== null && row?.total !== undefined) {
+            value = fmtAmount(row.total);
+        }
+        parts.push(`${name} ${value}`);
+    }
+    return parts.join(' · ');
+});
+
+/** 接口层面的读数错误（接入没登记 / 快照还没合并 / 该接入同步报错） */
+const readError = computed(() => {
+    const text = payload.value?.error;
+    if (typeof text === 'string') {
+        return text;
+    }
+    return '';
+});
+
+/** 错误转人话 */
+function errorText(e) {
+    if (e && typeof e.message === 'string' && e.message !== '') {
+        return e.message;
+    }
+    return String(e);
+}
+
+/** 时间戳归一：非法 / 缺值一律 0（0 = 没有这个时刻） */
+function toNumber(value) {
+    const num = Number(value);
+    if (Number.isFinite(num)) {
+        return num;
+    }
+    return 0;
+}
+
+/** 文本兜底：空串 / 缺值换成占位文案（纯取值兜底，单层） */
+function displayOr(value, fallback) {
+    const text = String(value ?? '').trim();
+    if (text === '') {
+        return fallback;
+    }
+    return text;
+}
+
+/**
+ * 余额读数：balance 为 null 或 remaining 为 null = 未查询 → 「—」；
+ * unlimited = true 写「不限量」；否则显示数值（大数走 fmtAmount）+ 单位。
+ */
+function balanceText(balance) {
+    if (!balance || typeof balance !== 'object') {
+        return '—';
+    }
+    if (balance.unlimited === true) {
+        return '不限量';
+    }
+    if (balance.remaining === null || balance.remaining === undefined) {
+        return '—';
+    }
+    const unit = typeof balance.unit === 'string' ? balance.unit : '';
+    const amount = fmtAmount(balance.remaining);
+    if (unit) {
+        return `${amount} ${unit}`;
+    }
+    return amount;
+}
+
+/** 余额悬停：来源与读数时刻（有就给，没有不编） */
+function balanceTitle(balance) {
+    if (!balance || typeof balance !== 'object') {
+        return '这家接入没有上报余额读数';
+    }
+    const lines = [];
+    if (typeof balance.source === 'string' && balance.source !== '') {
+        lines.push(`来源：${balance.source}`);
+    }
+    if (balance.at) {
+        lines.push(`读数时刻：${fmtDateTime(balance.at)}`);
+    }
+    if (balance.remaining === null || balance.remaining === undefined) {
+        lines.push('上游没有给出数值（未查询），不是 0');
+    }
+    if (lines.length === 0) {
+        return '余额读数';
+    }
+    return lines.join('\n');
+}
+
+/**
+ * 状态徽章：status 是契约层的固定词表（active / limited / disabled / expired / relogin / unverified / unknown）。
+ * 认不出的状态原样显示，配色走中性 —— 不猜业务含义。
+ */
+function statusOf(account) {
+    const status = String(account?.status ?? '').toLowerCase();
+    if (status === 'active') {
+        return { text: '正常', cls: 'ok' };
+    }
+    if (status === 'limited') {
+        return { text: '限流中', cls: 'warn' };
+    }
+    if (status === 'expired') {
+        return { text: '已过期', cls: 'danger' };
+    }
+    if (status === 'relogin') {
+        return { text: '要重登', cls: 'warn' };
+    }
+    if (status === 'disabled') {
+        return { text: '已停用', cls: 'muted' };
+    }
+    if (status === 'unverified') {
+        return { text: '未验证', cls: 'muted' };
+    }
+    if (status === '') {
+        return { text: '—', cls: 'muted' };
+    }
+    return { text: status, cls: 'muted' };
+}
+
+/** 可路由：布尔直接映射；缺字段写「—」 */
+function routableText(account) {
+    if (typeof account?.routable !== 'boolean') {
+        return '—';
+    }
+    if (account.routable) {
+        return '可路由';
+    }
+    return '不参与';
+}
+
+/** 到期：没有到期时间写「—」；已过期 / 剩余时长分档说人话 */
+function expiryText(account) {
+    const at = toNumber(account?.expiresAt);
+    if (!at) {
+        return '—';
+    }
+    const left = at - Date.now();
+    if (left <= 0) {
+        return '已过期';
+    }
+    return fmtDuration(left);
+}
+
+function expiryTitle(account) {
+    const at = toNumber(account?.expiresAt);
+    if (!at) {
+        return '没有到期时间';
+    }
+    return fmtDateTime(at);
+}
+
+/** 冷却：没有冷却时刻或已过写「—」 */
+function coolingText(account) {
+    const until = toNumber(account?.coolingUntil);
+    if (!until) {
+        return '—';
+    }
+    const left = until - Date.now();
+    if (left <= 0) {
+        return '—';
+    }
+    return fmtDuration(left);
+}
+
+function coolingTitle(account) {
+    const until = toNumber(account?.coolingUntil);
+    if (!until) {
+        return '没有冷却';
+    }
+    return `冷却至 ${fmtDateTime(until)}`;
+}
+
+/** 按模型额度桶：remaining 为 null 写「—」 */
+function quotaRows(account) {
+    const list = account?.quotas;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+    return list.filter(bucket => bucket && typeof bucket.model === 'string' && bucket.model !== '');
+}
+
+/** 额度桶的一行文案：剩余 / 总量（各自可能未知，未知写「—」） */
+function quotaLine(bucket) {
+    let remaining = '—';
+    if (bucket?.remaining !== null && bucket?.remaining !== undefined) {
+        remaining = fmtAmount(bucket.remaining);
+    }
+    let total = '—';
+    if (bucket?.total !== null && bucket?.total !== undefined) {
+        total = fmtAmount(bucket.total);
+    }
+    return `${remaining} / ${total}`;
+}
+
+/** 额度桶悬停：已用 + 到期 */
+function quotaTitle(bucket) {
+    const lines = [`模型：${bucket?.model ?? '—'}`];
+    if (bucket?.used !== null && bucket?.used !== undefined) {
+        lines.push(`已用：${fmtAmount(bucket.used)}`);
+    }
+    if (bucket?.expiresAt) {
+        lines.push(`到期：${fmtDateTime(bucket.expiresAt)}`);
+    }
+    return lines.join('\n');
+}
+
+/** 池内账号的 24h 窗口一行：已用 / 预算（各自可能未知，未知写「—」） */
+function windowLine(window) {
+    let used = '—';
+    if (window?.used !== null && window?.used !== undefined) {
+        used = fmtAmount(window.used);
+    }
+    let budget = '—';
+    if (window?.budget !== null && window?.budget !== undefined) {
+        budget = fmtAmount(window.budget);
+    }
+    return `${used} / ${budget}`;
+}
+
+/** 窗口悬停：剩余 / 占比 / 重置时刻 / 是否估算 */
+function windowTitle(window) {
+    const lines = [`模型：${window?.model ?? '—'}`];
+    if (window?.remaining !== null && window?.remaining !== undefined) {
+        lines.push(`剩余：${fmtAmount(window.remaining)}`);
+    }
+    if (window?.usedPct !== null && window?.usedPct !== undefined) {
+        lines.push(`已用占比：${window.usedPct}%`);
+    }
+    if (window?.resetAtMs) {
+        lines.push(`重置：${fmtDateTime(window.resetAtMs)}`);
+    }
+    if (window?.cooling === true) {
+        lines.push('状态：冷却中');
+    }
+    if (window?.estimated === true) {
+        lines.push('读数：估算值');
+    }
+    return lines.join('\n');
+}
+
+/** 这个号有没有窗口在冷却 */
+function poolCooling(entry) {
+    const windows = Array.isArray(entry?.windows) ? entry.windows : [];
+    return windows.some(window => window?.cooling === true);
+}
+
+/** 这个号最近的重置时刻（取各窗口里最早的；没有写「—」） */
+function poolResetText(entry) {
+    const windows = Array.isArray(entry?.windows) ? entry.windows : [];
+    let earliest = 0;
+    for (const window of windows) {
+        const at = toNumber(window?.resetAtMs);
+        if (at > 0 && (earliest === 0 || at < earliest)) {
+            earliest = at;
+        }
+    }
+    if (earliest === 0) {
+        return '—';
+    }
+    return fmtDateTime(earliest);
+}
+
+/** 渠道显示名：走共享层（复合键 → 标签，非 Agent2API 追加接入名） */
+function channelText(account) {
+    const provider = typeof account?.provider === 'string' ? account.provider : '';
+    if (provider) {
+        return providerLabel(provider, { withAccess: false });
+    }
+    return displayOr(account?.channelId, '—');
+}
+
+/** 账号显示名：名字走 maskAccountName，没有名字用 id 的脱敏值兜底 */
+function accountName(account) {
+    const name = maskAccountName(account?.name);
+    if (name) {
+        return name;
+    }
+    return displayOr(maskAccount(account?.id), '—');
+}
+
+/** 拉读数：账号读数与接入登记一起拉；失败保留上次数据并摆出错误原文 */
+async function pull() {
+    loading.value = true;
+    error.value = '';
+    try {
+        const [accessPayload, accountsPayload] = await Promise.all([
+            fetchAccess().catch(() => null),
+            fetchAccessAccounts(props.accessId)
+        ]);
+        const list = accessPayload?.list;
+        if (Array.isArray(list)) {
+            accessKnown.value = true;
+            accessRow.value = list.find(item => item && item.id === props.accessId) ?? null;
+        }
+        payload.value = accountsPayload;
+        pulledAt.value = Date.now();
+    } catch (e) {
+        error.value = errorText(e);
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(() => {
+    // 渠道标签：与其它页面共用同一份共享层（读不到不影响账号表）
+    ensureChannelMeta().catch(() => {});
+    pull();
+    timer = setInterval(pull, REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (timer) {
+        clearInterval(timer);
+    }
+});
+</script>
+
+<template>
+    <div class="ax-page">
+        <p class="ax-intro">
+            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 到期 · 冷却 · 余额 · 按模型额度桶。
+            额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。
+        </p>
+
+        <div v-if="error" class="ax-alert danger" role="alert">
+            <span class="ax-alert-title">读取账号读数失败</span>
+            <span class="ax-alert-text">{{ error }}</span>
+            <button class="btn small" :disabled="loading" @click="pull">重试</button>
+        </div>
+
+        <section class="ax-panel">
+            <div class="ax-toolbar">
+                <span class="ax-toolbar-note">
+                    共 {{ accounts.length }} 个号 · 接入 {{ accessId }} · 类型 {{ displayOr(accessRow?.kind, '—') }}
+                </span>
+                <div class="ax-toolbar-actions">
+                    <span class="refresh-note">每 20 秒自动刷新 · 更新于 {{ pulledAt ? fmtDateTime(pulledAt) : '—' }}</span>
+                    <button class="btn small" :disabled="loading" @click="pull">刷新</button>
+                </div>
+            </div>
+
+            <div v-if="loading && !payload" class="ax-empty">
+                <span class="ax-empty-title">正在读取账号…</span>
+                <span class="ax-empty-text">第一次拉取 /api/router/access/accounts，稍等片刻。</span>
+            </div>
+            <div v-else-if="!exists" class="ax-empty">
+                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-text">
+                    配置 routing.access 里没有这一家，或适配器创建失败（启动日志里有原因）。
+                    加一家的步骤见「接入登记」页底部的说明。
+                </span>
+            </div>
+            <div v-else-if="!enabled" class="ax-empty">
+                <span class="ax-empty-title">接入已停用</span>
+                <span class="ax-empty-text">
+                    停用只影响 Router 选路，接入层的账号快照仍在。要看得先到「接入登记」（或本接入的总览页）把开关打开。
+                </span>
+            </div>
+            <div v-else-if="readError" class="ax-empty">
+                <span class="ax-empty-title">这一轮账号读数失败</span>
+                <span class="ax-empty-text">{{ readError }}（点右上角「刷新」重试；读数恢复后这里自动出表）</span>
+            </div>
+            <div v-else-if="accounts.length === 0" class="ax-empty">
+                <span class="ax-empty-title">这家接入还没有账号</span>
+                <span class="ax-empty-text">接入同步成功但没读到号：到它自己的控制台加账号，同步后这里就会出现。</span>
+            </div>
+            <div v-else class="ax-scroll">
+                <table class="ax-table">
+                    <colgroup>
+                        <col style="width: 18%" />
+                        <col style="width: 10%" />
+                        <col style="width: 8%" />
+                        <col style="width: 9%" />
+                        <col style="width: 9%" />
+                        <col style="width: 10%" />
+                        <col style="width: 36%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>账号</th>
+                            <th>状态</th>
+                            <th>可路由</th>
+                            <th>到期</th>
+                            <th>冷却</th>
+                            <th class="ta-right">余额</th>
+                            <th>按模型额度（剩余 / 总量）</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="account in accounts" :key="account.id">
+                            <td class="ax-cell-ident">
+                                <div class="ax-ident-main" :title="maskAccount(account.id)">{{ accountName(account) }}</div>
+                                <div class="ax-ident-sub">
+                                    <span class="mono" :title="maskAccount(account.id)">{{ maskAccount(account.id) }}</span>
+                                    <span class="ax-ident-sep">·</span>
+                                    <span class="ellipsis" :title="account.provider || account.channelId">{{ channelText(account) }}</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="chip" :class="statusOf(account).cls">{{ statusOf(account).text }}</span>
+                                <span v-if="account.needsRelogin" class="ax-subflag">需重登</span>
+                            </td>
+                            <td>
+                                <span class="chip" :class="account.routable === true ? 'ok' : 'muted'">{{ routableText(account) }}</span>
+                            </td>
+                            <td class="mono" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
+                            <td class="mono" :title="coolingTitle(account)">{{ coolingText(account) }}</td>
+                            <td class="num ta-right" :title="balanceTitle(account.balance)">{{ balanceText(account.balance) }}</td>
+                            <td class="ax-cell-quota">
+                                <span v-if="quotaRows(account).length === 0" class="muted-text">—</span>
+                                <div v-else class="ax-buckets">
+                                    <div
+                                        v-for="bucket in quotaRows(account)"
+                                        :key="bucket.model"
+                                        class="ax-bucket"
+                                        :title="quotaTitle(bucket)"
+                                    >
+                                        <span class="ax-bucket-model ellipsis">{{ bucket.model }}</span>
+                                        <span class="ax-bucket-num">{{ quotaLine(bucket) }}</span>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="ax-foot">
+                <span>只读 · 账号增删与授权在 {{ label }} 自己的控制台操作</span>
+                <span>额度读不到写「—」，不拿 0 冒充未知</span>
+            </div>
+        </section>
+
+        <!-- 池内账号（只读）：适配器把面板的逐号读数挂在账号 meta 上时才出；Router 不定号、不逐号冷却 -->
+        <section v-if="poolAccounts.length > 0 || poolCredits.length > 0" class="ax-panel">
+            <div class="ax-toolbar">
+                <span class="ax-toolbar-note">
+                    池内账号（只读 · 选号在面板）· 共 {{ poolAccounts.length }} 个号
+                </span>
+                <div class="ax-toolbar-actions">
+                    <span class="refresh-note">24h 额度窗口与逐号积分都读自面板；Router 不参与选号与逐号冷却</span>
+                </div>
+            </div>
+
+            <div v-if="poolAccounts.length > 0" class="ax-scroll">
+                <table class="ax-table">
+                    <colgroup>
+                        <col style="width: 22%" />
+                        <col style="width: 10%" />
+                        <col style="width: 46%" />
+                        <col style="width: 10%" />
+                        <col style="width: 12%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>账号</th>
+                            <th>版本</th>
+                            <th>24h 额度窗口（已用 / 预算）</th>
+                            <th>冷却</th>
+                            <th>重置</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="entry in poolAccounts" :key="entry.uid">
+                            <td class="ax-cell-ident">
+                                <div class="ax-ident-main" :title="maskAccount(entry.uid)">
+                                    {{ displayOr(entry.nickname, maskAccount(entry.uid)) }}
+                                </div>
+                                <div class="ax-ident-sub">
+                                    <span class="mono" :title="maskAccount(entry.uid)">{{ maskAccount(entry.uid) }}</span>
+                                </div>
+                            </td>
+                            <td class="mono">{{ displayOr(entry.realm, '—') }}</td>
+                            <td class="ax-cell-quota">
+                                <div class="ax-buckets">
+                                    <div
+                                        v-for="window in entry.windows"
+                                        :key="window.model"
+                                        class="ax-bucket"
+                                        :title="windowTitle(window)"
+                                    >
+                                        <span class="ax-bucket-model ellipsis">{{ window.model }}</span>
+                                        <span class="ax-bucket-num">{{ windowLine(window) }}</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span v-if="poolCooling(entry)" class="chip muted">有冷却</span>
+                                <span v-else class="muted-text">—</span>
+                            </td>
+                            <td class="mono">{{ poolResetText(entry) }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="ax-foot">
+                <span v-if="poolCredits.length > 0">逐号积分（面板账号段）：{{ creditsLine }}</span>
+                <span>窗口口径是 24h 用量预算，不是积分余额；积分看上一行</span>
+            </div>
+        </section>
+    </div>
+</template>

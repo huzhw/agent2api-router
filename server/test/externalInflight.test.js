@@ -8,7 +8,7 @@ import { EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
  * 外部并发闸：入口读数 → 发不发（纯判定），以及运行时的刷新 / 过期 / 被拒升级。
  */
 
-const PROVIDER = 'custom-4d3e7712d39c';
+const PROVIDER = 'wbhub';
 
 test('纯判定：发出去之后仍给其它调用方留够路数才放行', () => {
     // 上限 4、留 2 路：在飞 1 时发出去是 2，还剩 2 路 → 放行
@@ -16,7 +16,7 @@ test('纯判定：发出去之后仍给其它调用方留够路数才放行', ()
     // 在飞 2 时发出去是 3，只剩 1 路 → 不发
     const blocked = decideExternalInflight({ inflight: 2, maxConcurrent: 4 }, { reserve: 2 });
     assert.ok(blocked);
-    assert.match(blocked.reason, /在飞 2 \/ 上限 4/);
+    assert.match(blocked.reason, /进行中 2 \/ 上限 4/);
     // 不留路数：在飞 3 发出去是 4，正好到上限，入口按「在飞 >= 上限」拒，所以仍可发
     assert.equal(decideExternalInflight({ inflight: 3, maxConcurrent: 4 }, { reserve: 0 }), null);
     assert.ok(decideExternalInflight({ inflight: 4, maxConcurrent: 4 }, { reserve: 0 }));
@@ -31,7 +31,7 @@ test('纯判定：读数不完整一律放行，不拿缺数当满载', () => {
 });
 
 test('闸目标：只有登记的渠道受闸', () => {
-    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy Hub');
+    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy 池（面板）');
     assert.equal(targetOf('trae'), null);
     assert.equal(targetOf(''), null);
 });

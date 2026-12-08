@@ -16,11 +16,21 @@ const props = defineProps({
 });
 
 /** 大名：label > 知识库版本名 > 原 id。 */
+/** 多接入后 provider 可能是 `接入id::渠道id`：知识库仍按接入内的渠道 id 查 */
+const baseProvider = computed(() => {
+    const text = String(props.provider ?? '');
+    const index = text.indexOf('::');
+    if (index <= 0) {
+        return text;
+    }
+    return text.slice(index + 2);
+});
+
 const title = computed(() => {
     if (props.label) {
         return props.label;
     }
-    const resolved = resolveModelGroup(props.provider, props.model);
+    const resolved = resolveModelGroup(baseProvider.value, props.model);
     if (resolved?.meta?.version) {
         return resolved.meta.version;
     }

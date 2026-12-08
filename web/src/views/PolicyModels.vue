@@ -4,8 +4,8 @@ import { NInput, NSelect } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import ChannelRail from '../components/ChannelRail.vue';
+import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
-import { providerTint } from '../providerTint.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
@@ -54,6 +54,8 @@ const accountsByProvider = computed(() => {
 const catalogPricing = ref({ currency: 'cny', fxRate: null });
 /** 「渠道\0模型小写」→ 该模型的计价；池成员靠它 join 成本 */
 const pricingMap = ref(new Map());
+/** 页面内输入 / 下拉统一 30px 高（naive small 默认 28px，只改本页主题变量） */
+const controlTheme = { heightSmall: '30px' };
 
 const {
     routing,
@@ -600,34 +602,35 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="account-page page-with-rail">
+    <div class="account-page page-with-rail pm-page">
         <ChannelRail :items="railItems" />
-        <section class="acct-panel">
-            <div class="acct-toolbar">
-                <div class="acct-field">
-                    <span class="acct-field-label">搜索</span>
+        <section class="acct-panel pm-panel">
+            <div class="pm-toolbar">
+                <div class="pm-field">
+                    <span class="pm-field-label">搜索</span>
                     <n-input
                         v-model:value="keyword"
                         size="small"
                         clearable
                         placeholder="渠道 / 模型…"
-                        class="acct-search"
+                        class="pm-search"
+                        :theme-overrides="controlTheme"
                     />
                 </div>
-                <div class="acct-field">
-                    <span class="acct-field-label">规格来源</span>
-                    <div class="seg">
+                <div class="pm-field">
+                    <span class="pm-field-label">规格来源</span>
+                    <div class="seg pm-seg">
                         <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
                         <button class="seg-btn" :class="{ active: filter === 'default' }" @click="filter = 'default'">跟随默认</button>
                         <button class="seg-btn" :class="{ active: filter === 'custom' }" @click="filter = 'custom'">自定义</button>
                     </div>
                 </div>
-                <span class="muted-text acct-toolbar-note">显示 {{ shownRows }} / {{ rows.length }} 个模型</span>
-                <div class="acct-toolbar-actions">
-                    <span v-if="savedAt" class="refresh-note">已保存 · {{ fmtClock(savedAt) }}</span>
-                    <span class="refresh-note">配置版本 {{ db?.revision ?? '—' }}</span>
+                <span class="pm-toolbar-note">显示 {{ shownRows }} / {{ rows.length }} 个模型</span>
+                <div class="pm-toolbar-actions">
+                    <span v-if="savedAt" class="pm-note">已保存 · {{ fmtClock(savedAt) }}</span>
+                    <span class="pm-note">配置版本 {{ db?.revision ?? '—' }}</span>
                     <button class="btn small" :disabled="loadingPlan" @click="pullAll">刷新</button>
-                    <button class="btn small" @click="openAdd">加模型</button>
+                    <button class="btn small primary" @click="openAdd">加模型</button>
                 </div>
             </div>
 
@@ -637,55 +640,65 @@ onMounted(() => {
             <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
             <div v-if="actionError" class="plan-notice danger">操作失败：{{ actionError }}</div>
 
-            <div class="stat-grid stat-grid-4">
-                <div v-for="item in stats" :key="item.label" class="stat-card">
-                    <div class="stat-label">{{ item.label }}</div>
-                    <div class="stat-value">{{ item.value }}</div>
-                    <div class="stat-hint">{{ item.hint }}</div>
+            <div class="pm-stats">
+                <div v-for="item in stats" :key="item.label" class="pm-stat">
+                    <span class="pm-stat-label">{{ item.label }}</span>
+                    <span class="pm-stat-value">{{ item.value }}</span>
+                    <span class="pm-stat-hint" :title="item.hint">{{ item.hint }}</span>
                 </div>
             </div>
 
-            <div v-if="groups.length === 0" class="empty acct-empty">没有匹配的模型</div>
+            <div v-if="loadingPlan && rows.length === 0" class="pm-skeleton" aria-hidden="true">
+                <div v-for="row in 5" :key="row" class="pm-skeleton-row">
+                    <span class="pm-sk pm-sk-model"></span>
+                    <span class="pm-sk pm-sk-mid"></span>
+                    <span class="pm-sk pm-sk-mid"></span>
+                    <span class="pm-sk pm-sk-tail"></span>
+                </div>
+            </div>
 
-            <div v-else class="acct-scroll">
+            <div v-else-if="groups.length === 0" class="pm-empty">
+                <span class="pm-empty-icon"><Icon name="models" /></span>
+                <span class="pm-empty-title">没有匹配的模型</span>
+                <span class="pm-empty-text">换个关键词，或把「规格来源」切回「全部」。</span>
+            </div>
+
+            <div v-else class="pm-scroll">
                 <section
                     v-for="group in groups"
                     :key="group.id"
-                    class="channel-section channel-tinted"
+                    class="pm-group"
                     :data-channel-id="group.id"
-                    :style="providerTint(group.id)"
                 >
-                    <div class="channel-section-head">
-                        <div class="channel-head-left">
-                            <ProviderLogo :provider="group.id" :label="group.label" :size="24" :radius="6" />
-                            <div>
-                                <div class="channel-name">{{ group.label }}</div>
-                                <div class="channel-id">{{ group.id }}</div>
+                    <header class="pm-group-head">
+                        <div class="pm-group-ident">
+                            <ProviderLogo :provider="group.id" :label="group.label" :size="22" :radius="5" />
+                            <div class="pm-group-text">
+                                <span class="pm-group-name" :title="group.label">{{ group.label }}</span>
+                                <span class="pm-group-id" :title="group.id">{{ group.id }}</span>
                             </div>
                         </div>
-                        <div class="channel-counts">
-                            <span class="chip status info"><i class="chip-dot"></i>{{ group.rows.length }} 个模型</span>
-                            <span v-if="group.customCount" class="chip status warn">
-                                <i class="chip-dot"></i>自定义 {{ group.customCount }}
-                            </span>
+                        <div class="pm-group-badges">
+                            <span class="pm-pill info">{{ group.rows.length }} 个模型</span>
+                            <span v-if="group.customCount" class="pm-pill warn">自定义 {{ group.customCount }}</span>
                             <button class="btn small" @click="toggleProvider(group.id)">
                                 {{ collapsed[group.id] ? '展开' : '折叠' }}
                             </button>
                         </div>
-                    </div>
-                    <table v-if="!collapsed[group.id]" class="plan-table plan-cfg-table mapping-table">
+                    </header>
+                    <table v-if="!collapsed[group.id]" class="pm-table">
                         <colgroup>
-                            <col class="c-model" />
-                            <col class="c-verdict" />
-                            <col class="c-weight" />
-                            <col class="c-default" />
-                            <col class="c-custom" />
-                            <col class="c-ctx" />
-                            <col class="c-out" />
-                            <col class="c-caps" />
-                            <col class="c-cost" />
-                            <col class="c-acc" />
-                            <col class="c-op" />
+                            <col class="pm-c-model" />
+                            <col class="pm-c-verdict" />
+                            <col class="pm-c-weight" />
+                            <col class="pm-c-default" />
+                            <col class="pm-c-custom" />
+                            <col class="pm-c-ctx" />
+                            <col class="pm-c-out" />
+                            <col class="pm-c-caps" />
+                            <col class="pm-c-cost" />
+                            <col class="pm-c-acc" />
+                            <col class="pm-c-op" />
                         </colgroup>
                         <thead>
                             <tr>
@@ -694,85 +707,88 @@ onMounted(() => {
                                 <th title="精度档：按厂牌官方发布口径归类，回答「是不是满血」。原版 = 官方发布格式；官方量化 = INT4/INT8/W8A8 等；轻量档 = Flash/Turbo/Lite/highspeed；未公开 = 查不到口径">精度档</th>
                                 <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高可服务规格（按能力）</th>
                                 <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
-                                <th>上下文窗口</th>
-                                <th>最大输出 Token</th>
+                                <th class="pm-th-num">上下文窗口</th>
+                                <th class="pm-th-num">最大输出 Token</th>
                                 <th title="文本=对话模型；视觉 / 思考 / 工具按模型清单声明">能力</th>
-                                <th title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
-                                <th>账号</th>
+                                <th class="pm-th-num" title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
+                                <th class="pm-th-num">账号</th>
                                 <th></th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="row in group.rows" :key="row.key">
                                 <td>
-                                    <div class="plan-model-line">
+                                    <div class="pm-model-line">
                                         <ModelName :provider="row.provider" :model="row.model" />
                                         <span
                                             v-if="row.catalogState !== 'ok'"
-                                            class="state-badge"
+                                            class="pm-state"
                                             :title="row.catalogState === 'disabled'
                                                 ? '这个模型在渠道上已停用，调度器会跳过它，挂着的号用不上'
                                                 : '模型清单里没有这个 id，多半是渠道改了模型名、池里没跟上'"
                                         >{{ catalogStateText(row.catalogState) }}</span>
                                     </div>
                                 </td>
-                                <td class="meta-cell" :title="verdictTitle(row.verdict)">
-                                    <span class="meta-main" :class="{ unknown: row.verdict.unknown }">{{ routeText(row.verdict.route?.verdict) }}</span>
-                                    <span class="meta-sub">{{ row.verdict.unknown ? row.verdict.basisLine : row.verdict.verdictLine }}</span>
+                                <td class="pm-verdict" :title="verdictTitle(row.verdict)">
+                                    <span class="pm-meta-main" :class="{ unknown: row.verdict.unknown }">{{ routeText(row.verdict.route?.verdict) }}</span>
+                                    <span class="pm-meta-sub">{{ row.verdict.unknown ? row.verdict.basisLine : row.verdict.verdictLine }}</span>
                                 </td>
                                 <td>
-                                    <span class="chip" :class="weightChip(row.verdict.weight)">
-                                        <i class="chip-dot"></i>{{ row.verdict.weight }}
+                                    <span class="pm-pill" :class="weightChip(row.verdict.weight)">
+                                        {{ row.verdict.weight }}
                                     </span>
                                 </td>
                                 <td :title="row.autoTier > 0 ? '最高够到这一档，以下各档自动覆盖' : '模型评分不满足任何一条规格'">
-                                    <div v-if="row.autoTier > 0" class="spec-default">
-                                        <span class="spec-name">{{ coverageText(row.autoTier) }}</span>
-                                        <span class="spec-param">{{ tiers[row.autoTier - 1]?.label }} · 上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
+                                    <div v-if="row.autoTier > 0" class="pm-spec">
+                                        <span class="pm-spec-name">{{ coverageText(row.autoTier) }}</span>
+                                        <span class="pm-spec-param">{{ tiers[row.autoTier - 1]?.label }} · 上下文 {{ fmtTokens(tiers[row.autoTier - 1]?.context) }} / 输出 {{ fmtTokens(tiers[row.autoTier - 1]?.output) }}</span>
                                     </div>
-                                    <span v-else class="muted-text">没有够用的规格</span>
+                                    <span v-else class="pm-muted">没有够用的规格</span>
                                 </td>
                                 <td>
                                     <n-select
                                         :value="tierValue(row)"
                                         size="small"
                                         :options="tierOptionsFor(row)"
-                                        class="cfg-select"
+                                        class="pm-select"
+                                        :theme-overrides="controlTheme"
                                         @update:value="value => setTier(row, value)"
                                     />
                                 </td>
-                                <td class="num" :title="String(row.capabilities?.maxInputTokens ?? '')">
+                                <td class="pm-num" :title="String(row.capabilities?.maxInputTokens ?? '')">
                                     {{ fmtTokens(row.capabilities?.maxInputTokens) }}
                                 </td>
-                                <td class="num" :title="String(row.capabilities?.maxOutputTokens ?? '')">
+                                <td class="pm-num" :title="String(row.capabilities?.maxOutputTokens ?? '')">
                                     {{ fmtTokens(row.capabilities?.maxOutputTokens) }}
                                 </td>
                                 <td>
-                                    <div class="cap-cell">
-                                        <span class="cap" :class="{ on: row.capabilities }">文本</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
-                                        <span class="cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
+                                    <div class="pm-caps">
+                                        <span class="pm-cap" :class="{ on: row.capabilities }">文本</span>
+                                        <span class="pm-cap" :class="{ on: row.capabilities?.supportsImages }">视觉</span>
+                                        <span class="pm-cap" :class="{ on: row.capabilities?.supportsReasoning }">思考</span>
+                                        <span class="pm-cap" :class="{ on: row.capabilities?.supportsToolCall }">工具</span>
                                     </div>
                                 </td>
-                                <td class="cost-cell" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型清单里没有这个模型（或目录还没读到）'">
+                                <td class="pm-num pm-cost" :title="row.pricing ? costTitle(row.pricing, catalogPricing) : '模型清单里没有这个模型（或目录还没读到）'">
                                     <template v-if="row.pricing && row.pricing.priced">
-                                        <span class="cost-text">{{ priceText(row.pricing.input, row.pricing, catalogPricing) }} / {{ priceText(row.pricing.output, row.pricing, catalogPricing) }}</span>
-                                        <span class="cost-source">{{ sourceLabel(row.pricing.source) }}</span>
+                                        <span class="pm-cost-text">{{ priceText(row.pricing.input, row.pricing, catalogPricing) }} / {{ priceText(row.pricing.output, row.pricing, catalogPricing) }}</span>
+                                        <span class="pm-cost-source">{{ sourceLabel(row.pricing.source) }}</span>
                                     </template>
-                                    <span v-else-if="row.pricing" class="muted-text">未定价</span>
-                                    <span v-else class="muted-text">—</span>
+                                    <span v-else-if="row.pricing" class="pm-muted">未定价</span>
+                                    <span v-else class="pm-muted">—</span>
                                 </td>
-                                <td class="num">{{ row.accounts }}</td>
+                                <td class="pm-num">{{ row.accounts }}</td>
                                 <td>
-                                    <button
-                                        v-if="row.fixTarget"
-                                        class="btn small"
-                                        :disabled="acting"
-                                        :title="`移出失效的 ${row.model}，换成同渠道已启用的 ${row.fixTarget}`"
-                                        @click="doFix(row)"
-                                    >换成 {{ row.fixTarget }}</button>
-                                    <button class="btn small danger-text" :disabled="acting" title="从能力档位移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
+                                    <div class="pm-ops">
+                                        <button
+                                            v-if="row.fixTarget"
+                                            class="btn small"
+                                            :disabled="acting"
+                                            :title="`移出失效的 ${row.model}，换成同渠道已启用的 ${row.fixTarget}`"
+                                            @click="doFix(row)"
+                                        >换成 {{ row.fixTarget }}</button>
+                                        <button class="btn small danger-text" :disabled="acting" title="从能力档位移出这个模型（顺带清掉它的单账号通道）" @click="doRemove(row)">移出</button>
+                                    </div>
                                 </td>
                             </tr>
                         </tbody>
@@ -780,12 +796,12 @@ onMounted(() => {
                 </section>
             </div>
 
-            <div class="save-bar">
-                <div class="save-bar-text">
-                    <span v-if="dirtyCount > 0" class="chip status warn"><i class="chip-dot"></i>未保存 {{ dirtyCount }} 处修改</span>
-                    <span v-else class="muted-text">没有未保存的修改</span>
+            <div class="pm-savebar">
+                <div class="pm-savebar-text">
+                    <span v-if="dirtyCount > 0" class="pm-pill warn">未保存 {{ dirtyCount }} 处修改</span>
+                    <span v-else class="pm-muted">没有未保存的修改</span>
                 </div>
-                <div class="save-bar-actions">
+                <div class="pm-savebar-actions">
                     <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
                         {{ saving ? '保存中…' : '保存' }}
@@ -793,15 +809,15 @@ onMounted(() => {
                 </div>
             </div>
 
-            <div class="acct-footer">
-                <span class="footer-note">保存后立即生效；「加模型 / 移出」会同步到网关</span>
-                <span class="footer-note">改错了点「刷新」能拿回当前保存的值</span>
+            <div class="pm-footer">
+                <span>保存后立即生效；「加模型 / 移出」会同步到网关</span>
+                <span>改错了点「刷新」能拿回当前保存的值</span>
             </div>
         </section>
 
         <!-- 加模型弹窗：先选渠道，再选模型，数据都来自模型清单 -->
         <div v-if="showAdd" class="acct-modal-mask" @click.self="closeAdd">
-            <div class="acct-modal add-modal" role="dialog" aria-label="加模型">
+            <div class="acct-modal add-modal pm-modal" role="dialog" aria-label="加模型">
                 <div class="acct-modal-head">
                     <div>
                         <div class="acct-modal-title">加模型</div>
@@ -857,7 +873,8 @@ onMounted(() => {
                             size="small"
                             clearable
                             placeholder="搜模型名 / id…"
-                            class="acct-search"
+                            class="pm-search"
+                            :theme-overrides="controlTheme"
                         />
                         <span class="muted-text">本渠道 {{ addModels.length }} 个 · 可加 {{ addCandidateCount }} 个</span>
                     </div>
@@ -903,9 +920,9 @@ onMounted(() => {
                                         <span v-else class="muted-text">未定价</span>
                                     </td>
                                     <td>
-                                        <span v-if="model.inPool" class="chip status muted"><i class="chip-dot"></i>已在池</span>
-                                        <span v-else-if="addModel === model.id" class="chip status info"><i class="chip-dot"></i>已选</span>
-                                        <span v-else class="muted-text">可选</span>
+                                        <span v-if="model.inPool" class="pm-pill muted">已在池</span>
+                                        <span v-else-if="addModel === model.id" class="pm-pill info">已选</span>
+                                        <span v-else class="pm-muted">可选</span>
                                     </td>
                                 </tr>
                             </tbody>
@@ -929,3 +946,721 @@ onMounted(() => {
         </div>
     </div>
 </template>
+
+<style scoped>
+/* ── 能力档位页视觉：白底卡片 + 紧凑数据表 ─────────────────
+   令牌统一取 styles.css 的 :root；本页只做版式，不改取数 / 保存逻辑。 */
+
+/* 左栏渠道列表：与模型清单页同一套选中态 */
+.pm-page :deep(.chan-rail-head) {
+    padding: 9px 8px 9px 12px;
+    background: var(--panel);
+}
+
+.pm-page :deep(.chan-rail-title) {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--faint);
+}
+
+.pm-page :deep(.chan-rail-list) {
+    padding: 5px;
+}
+
+.pm-page :deep(.chan-rail-item) {
+    position: relative;
+    gap: 7px;
+    padding: 6px 8px 6px 10px;
+    border-radius: var(--radius-xs);
+    color: var(--text-soft);
+    font-size: 12.5px;
+}
+
+.pm-page :deep(.chan-rail-item:hover) {
+    background: var(--surface-2);
+}
+
+.pm-page :deep(.chan-rail-item.active) {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
+}
+
+.pm-page :deep(.chan-rail-item.active::before) {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 5px;
+    bottom: 5px;
+    width: 2px;
+    border-radius: 99px;
+    background: var(--brand);
+}
+
+.pm-page :deep(.chan-rail-count) {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.pm-page :deep(.chan-rail-item.active .chan-rail-count) {
+    color: var(--brand);
+}
+
+/* 工具栏：一行排开，输入框 / 下拉 30px */
+.pm-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px 14px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.pm-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.pm-field-label {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.pm-search {
+    width: 220px;
+}
+
+.pm-toolbar-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pm-toolbar-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.pm-note {
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+/* 读数卡：每页顶部四块汇总，白底 1px 描边 10px 圆角 */
+.pm-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 14px 0;
+}
+
+.pm-stat {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.pm-stat-label {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-stat-value {
+    margin-top: 2px;
+    color: var(--text);
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.3px;
+    font-variant-numeric: tabular-nums;
+}
+
+.pm-stat-hint {
+    overflow: hidden;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 10.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 渠道分组卡：白底 + 1px 描边 + 10px 圆角，渠道身份交给 logo */
+.pm-scroll {
+    padding: 10px 14px 0;
+}
+
+.pm-group {
+    margin-bottom: 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+}
+
+.pm-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.pm-group-ident {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
+
+.pm-group-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.pm-group-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-group-id {
+    overflow: hidden;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-group-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* 细边框胶囊：颜色只用于语义（10.5px / 600） */
+.pm-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.pm-pill.ok {
+    border-color: #bbf7d0;
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.pm-pill.warn {
+    border-color: #fde68a;
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.pm-pill.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.pm-pill.info {
+    border-color: #bae6fd;
+    background: var(--info-soft);
+    color: #0369a1;
+}
+
+.pm-pill.muted {
+    border-color: var(--line);
+    background: #f1f3f8;
+    color: var(--muted);
+}
+
+/* 表格：百分比列宽合计 100%，窄屏在卡片内横滚兜底 */
+.pm-table {
+    width: 100%;
+    min-width: 900px;
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+
+.pm-table col.pm-c-model {
+    width: 14%;
+}
+
+.pm-table col.pm-c-verdict {
+    width: 10.5%;
+}
+
+.pm-table col.pm-c-weight {
+    width: 5.5%;
+}
+
+.pm-table col.pm-c-default {
+    width: 11.5%;
+}
+
+.pm-table col.pm-c-custom {
+    width: 12.5%;
+}
+
+.pm-table col.pm-c-ctx {
+    width: 6%;
+}
+
+.pm-table col.pm-c-out {
+    width: 6.5%;
+}
+
+.pm-table col.pm-c-caps {
+    width: 11%;
+}
+
+.pm-table col.pm-c-cost {
+    width: 8%;
+}
+
+.pm-table col.pm-c-acc {
+    width: 4%;
+}
+
+.pm-table col.pm-c-op {
+    width: 10.5%;
+}
+
+.pm-table th {
+    position: static;
+    height: 34px;
+    padding: 0 8px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.pm-table th.pm-th-num {
+    text-align: right;
+}
+
+.pm-table td {
+    height: 40px;
+    padding: 4px 8px;
+    overflow: hidden;
+    border-bottom: 1px solid #f2f4f7;
+    color: var(--text-soft);
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.pm-table tbody tr:hover td {
+    background: #FAFBFC;
+}
+
+.pm-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.pm-table td.pm-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 模型列：名称 + id 两行，各自省略 */
+.pm-model-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.pm-model-line :deep(.model-name-cell) {
+    min-width: 0;
+}
+
+.pm-model-line :deep(.account-name),
+.pm-model-line :deep(.account-sub) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pm-model-line :deep(.account-sub) {
+    margin-left: 0;
+    font-size: 10.5px;
+}
+
+.pm-state {
+    flex: 0 0 auto;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid #fde68a;
+    border-radius: 99px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* 来源类型：主行 + 依据，两行都省略 */
+.pm-verdict {
+    line-height: 1.3;
+}
+
+.pm-meta-main {
+    display: block;
+    overflow: hidden;
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-meta-main.unknown {
+    color: var(--muted);
+}
+
+.pm-meta-sub {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.35;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* 默认规格：名称 + 参数两行 */
+.pm-spec {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    line-height: 1.3;
+}
+
+.pm-spec-name {
+    overflow: hidden;
+    color: var(--text-soft);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-spec-param {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-select {
+    width: 100%;
+}
+
+.pm-caps {
+    display: flex;
+    gap: 3px;
+    overflow: hidden;
+}
+
+.pm-cap {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    color: var(--faint);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.pm-cap.on {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.pm-cost {
+    line-height: 1.3;
+}
+
+.pm-cost-text {
+    display: block;
+    overflow: hidden;
+    color: var(--text-soft);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-cost-source {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.pm-ops {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.pm-ops .btn.small {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
+.pm-muted {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* 空态 / 骨架 */
+.pm-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin: 12px 14px;
+    padding: 44px 16px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--panel);
+    text-align: center;
+}
+
+.pm-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin-bottom: 4px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--faint);
+}
+
+.pm-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+}
+
+.pm-empty-title {
+    color: var(--text-soft);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.pm-empty-text {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.pm-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+}
+
+.pm-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+}
+
+.pm-sk {
+    height: 12px;
+    border-radius: 6px;
+    background: #eef1f6;
+    animation: pm-sk-pulse 1.4s ease-in-out infinite;
+}
+
+.pm-sk-model {
+    width: 18%;
+}
+
+.pm-sk-mid {
+    width: 13%;
+}
+
+.pm-sk-tail {
+    width: 32%;
+    margin-left: auto;
+}
+
+@keyframes pm-sk-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+
+    50% {
+        opacity: 1;
+    }
+}
+
+/* 保存条 / 页脚 */
+.pm-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.pm-savebar-text {
+    min-width: 0;
+}
+
+.pm-savebar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.pm-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+/* 加模型弹窗 */
+.pm-modal {
+    border-radius: var(--radius);
+    padding: 16px;
+}
+
+.pm-modal .acct-modal-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.pm-modal .acct-modal-sub {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.pm-modal .add-provider-card {
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+}
+
+.pm-modal .add-provider-card:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-2);
+}
+
+.pm-modal .add-model-table th {
+    padding: 8px 10px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.pm-modal .add-model-table td {
+    padding: 6px 10px;
+    color: var(--text-soft);
+    font-size: 12.5px;
+}
+
+.pm-modal .add-model-table tbody tr:hover {
+    background: #FAFBFC;
+}
+
+.pm-modal .cap {
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    color: var(--faint);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.pm-modal .cap.on {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+@media (max-width: 1280px) {
+    .pm-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+</style>
