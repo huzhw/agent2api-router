@@ -28,8 +28,8 @@ const REFRESH_MS = 15000;
 const state = ref(emptyState());
 const keyword = ref('');
 const provider = ref('all');
-const statusFilter = ref('all');
-const limitFilter = ref('all');
+const statusFilter = ref('enabled');  // 默认只看启用中的号，禁用的点「全部」再看
+const limitFilter = ref('normal');    // 默认只看未限流的号，已限流的点「全部」再看
 /**
  * 折叠的分组 id 集合：默认空集合 = 全部展开。
  * 只有点分组带或「折叠全部」才会写它；刷新、切筛选都不重置，也不落盘。
