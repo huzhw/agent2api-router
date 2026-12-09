@@ -264,6 +264,9 @@ export const PROVIDER_FAILURE_RULES = [
             kind: 'channelIncompatible',
             retryable: true,
             learnContextCap: true,
+            // 不罚渠道换号锁：被拒的是「这一单的工具声明载荷」，不是渠道或账号坏了；
+            // proxy 会把该条目记进本单排除，同一单不再重撞
+            punishChannel: false,
             reason: 'tabbit 工具声明超网页输入预算（换渠道）'
         }
     },
@@ -277,6 +280,9 @@ export const PROVIDER_FAILURE_RULES = [
             kind: 'channelIncompatible',
             retryable: true,
             learnContextCap: true,
+            // 不罚渠道换号锁：被拒的是「这一单的请求体载荷」，不是渠道或账号坏了；
+            // proxy 会把该条目记进本单排除，同一单不再重撞
+            punishChannel: false,
             reason: 'codearts 请求体超上游 10 MiB 上限（换渠道）'
         }
     },

@@ -672,6 +672,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 本单已被网关限制器拦下的「渠道|账号」：这类 503 不锁号、不退避渠道，
         // 不记住的话下一次重试会选中同一条渠道同一个号，对着一个空号连打（实测一单 4~5 次）。
         const limiterBlockedKeys = new Set();
+        // 本单已撞过「渠道参数 / 上下文不兼容」的「渠道|模型」条目：400 类错误不锁号也不退避渠道，
+        // 不排除条目的话同一条重试预算内会原样重撞（tabbit 工具预算 / 豆包小请求 / codearts 10MiB 同款）。
+        const excludedEntries = new Set();
 
         // 本次请求进统计窗口（重试预算的分母）
         retryBudget.record(false);
@@ -698,7 +701,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 pools: poolsOf(),
                 accounts: accountsOf(),
                 body,
-                exclude: limiterBlockedKeys
+                exclude: limiterBlockedKeys,
+                excludeEntries: excludedEntries
             });
             if (!picked) {
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
@@ -820,6 +824,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 只记本单，不锁号、不退避渠道（其它请求仍可用余额回升后的号）。
                 if (outcome.decision?.kind === 'gatewayLimiterBlocked') {
                     limiterBlockedKeys.add(channelAccountKey(picked.provider, picked.accountId));
+                }
+                // 渠道参数 / 上下文不兼容：条目没坏，只是接不了这一单的载荷——本单别再撞同一条目，换渠道继续。
+                if (outcome.decision?.kind === 'channelIncompatible') {
+                    excludedEntries.add(`${picked.provider}|${picked.model}`);
                 }
                 prev = {
                     provider: picked.provider,

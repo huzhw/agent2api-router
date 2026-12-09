@@ -523,8 +523,10 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
-    // 渠道专属的参数 / 上下文不兼容（如豆包工作 710020202）：请求本身未必有错，
-    // 换渠道可能就能接。本单继续换渠道，不冷却账号、不退避渠道。
+    // 渠道专属的参数 / 上下文不兼容（如豆包工作 710020202、tabbit 工具声明超预算、codearts 10MiB）：
+    // 请求本身未必有错，换渠道可能就能接。本单继续换渠道，不冷却账号、不退避渠道，
+    // 也不加失败换号锁（punishChannel: false——坏的是「这一单的载荷」不是渠道，加锁会让整条渠道
+    // 10 分钟不可换号，纯属误伤）；proxy 顺手把该「渠道 × 模型」条目记进本单排除，同一单不再重撞同一条目。
     // 大请求顺手记一条上下文上限（失败估算 × 0.8）：后续同样大的请求直接绕开这个条目，
     // 小请求照常用它。
     if (isChannelIncompatible({ code, message })) {
@@ -532,6 +534,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({
             kind: 'channelIncompatible',
             retryable: true,
+            punishChannel: false,
             contextCapTokens: largeRequest ? Math.floor(Number(contextTokens) * CONTEXT_CAP_SAFETY) : null,
             contextCapSec: largeRequest ? Number(routing.contextCapSec ?? ROUTING_DURATION_DEFAULTS.contextCapSec) : null
         });

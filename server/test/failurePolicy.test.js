@@ -558,6 +558,7 @@ test('渠道不兼容：400 换渠道重试，大请求记上下文上限', () =
     });
     assert.equal(decision.kind, 'channelIncompatible');
     assert.equal(decision.retryable, true, '本单要换渠道继续');
+    assert.equal(decision.punishChannel, false, '载荷不兼容不罚渠道（不加失败换号锁，2026-12-09）');
     assert.equal(decision.passthrough, false, '不能把渠道专属错误原样回给客户端');
     assert.equal(decision.accountCooldownSec, null, '号是好的，不该锁号');
     assert.equal(decision.channelBackoffSec, null, '渠道小请求照常，不该退避');
@@ -570,6 +571,7 @@ test('渠道不兼容：小请求只换渠道，不记上下文上限', () => {
     const decision = classifyFailure({ status: 400, bodyText, routing, contextTokens: 8000 });
     assert.equal(decision.kind, 'channelIncompatible');
     assert.equal(decision.retryable, true);
+    assert.equal(decision.punishChannel, false, '小请求参数不兼容也不罚渠道换号锁');
     assert.equal(decision.contextCapTokens, null, '小请求的参数错不记上限，免得误伤');
     assert.equal(decision.contextCapSec, null);
 });
