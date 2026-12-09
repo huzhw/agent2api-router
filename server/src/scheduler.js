@@ -60,6 +60,18 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }
 
     /**
+     * 该「渠道 × 模型」是否已有非中性的实测健康分（样本达标）。
+     * 跨档质量兜底只认有实测的渠道：中性 / 样本不足的渠道不让位也不越档（保护新渠道）。
+     */
+    function observedMeasuredOf(provider, model) {
+        if (!metrics || routing.useObservedMetrics === false) {
+            return false;
+        }
+        const info = metrics.scoreOf(provider, model);
+        return Boolean(info && info.neutral !== true && Number.isFinite(Number(info.score)));
+    }
+
+    /**
      * 本单预估成本（展示币种）；未定价返回 null。
      * 只用于选路时的价格上限与成本对比，不参与计费。
      */
@@ -221,8 +233,10 @@ export function createScheduler({ config, channelState, registry, metrics = null
     /**
      * @param {Set<string>} [options.exclude] 本单已试过且不必再试的「渠道|账号」键（`channelAccountKey()` 生成）。
      *        用于「网关限制器拦下」这类不锁号、不退避渠道的失败：渠道本身没坏，但那个号这单别再打。
+     * @param {Set<string>} [options.excludeEntries] 本单已撞过且不必再撞的「渠道|模型」键（`${provider}|${model}`）。
+     *        用于「渠道参数 / 上下文不兼容」这类失败：条目没坏，只是接不了这一单的载荷，换渠道继续。
      */
-    function select({ pools, accounts, body, exclude = null }) {
+    function select({ pools, accounts, body, exclude = null, excludeEntries = null }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -325,6 +339,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 // 这些按知识库或配置查的用裸渠道 id（适配器内部也只认裸 id）。
                 const channelId = rawChannelIdOf(member.provider);
                 const activeAccount = channelState.stateOf(member.provider).activeAccountId;
+                // 本单已在该条目上撞过「渠道参数 / 上下文不兼容」（tabbit 工具预算、豆包小请求、
+                // codearts 10MiB…）：渠道没坏、号没坏，但这单别再撞同一条目——只记本单，不影响其他请求。
+                if (excludeEntries && excludeEntries.has(`${member.provider}|${member.model}`)) {
+                    rejectMember(member.provider, member.model, 'excludedThisRequest', '本单已在该条目上撞过渠道参数不兼容', null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'excludedThisRequest');
+                    }
+                    continue;
+                }
                 if (!caps) {
                     rejectMember(member.provider, member.model, 'noCapability', '成员没有能力信息', null);
                     if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
@@ -514,11 +537,14 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
         }
 
-        // 尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
-        // 与「调度排序」页同源：同一份池数据 + 同一个算法，两边不会对不上
+        // 尝试顺序（1 起）：按渠道「本单可服务条目」的最小上下文 / 输出规格档从小到大编号。
+        // 与「调度排序」页共用同一算法：调度器传 canServe（档位够的条目才参与取最小），
+        // 页面冠军表不传（按渠道家底取最小档）——渠道靠某个小模型拿到好家底、
+        // 对本单模型却只有高档条目时，本单不再占着小档位的坑（2026-12-09 架构师确认）。
         const channelOrders = computeChannelOrders(
             pools,
-            (provider, model) => registry.isModelEnabled(provider, model) !== false
+            (provider, model) => registry.isModelEnabled(provider, model) !== false,
+            tier ? (provider, member) => (Number(member.maxTier) || 0) >= tierIdx : null
         );
         // 池下标：老口径（capDesc）里渠道顺位就是它，只在模型评分等全平后才比
         const providerOrder = new Map();
@@ -600,6 +626,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     item,
                     cap: capabilityScoreOf(channelId, item.model, capability, aliases),
                     obs: observedScoreOf(channelId, item.model),
+                    obsMeasured: observedMeasuredOf(channelId, item.model),
                     off: officialnessOf(channelId, item.model),
                     cost: price === null ? null : price.cost
                 };
@@ -653,6 +680,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 groupKey: resolveModelGroup(channelId, entry.model, aliases).key,
                 observed: ranked[0].obs,
                 observedRank: ranked[0].obs,
+                // 跨档质量兜底用：代表条目是否已有非中性实测（中性不让位也不越档）
+                observedMeasured: ranked[0].obsMeasured,
                 official: ranked[0].off,
                 cost: ranked[0].cost,
                 tier: channelOrders.get(provider)?.tier ?? Number.MAX_SAFE_INTEGER,
@@ -666,12 +695,13 @@ export function createScheduler({ config, channelState, registry, metrics = null
         }
 
         // 选路排序（比较器在 channelOrder.js，与「模型排序」页共用）：
-        // 渠道顺位 → 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
+        // 渠道顺位（本单可服务条目的最小档，低档有实测且差距到阈值让高档越档）→ 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
         // capDesc 口径退回老顺序：模型评分 → 实测健康分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
         const compareCtx = {
             mode: priorityMode,
             costMode,
-            useObserved
+            useObserved,
+            healthCrossTierGap: Number(routing.healthCrossTierGap ?? 30)
         };
         scored.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
         const picked = scored[0];

@@ -1670,7 +1670,9 @@ app.get('/api/router/ranking', async () => {
         : {};
     const pools = accessHub.getPools();
     const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
-    // 尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号
+    // 尝试顺序（渠道家底口径，冠军表用）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号。
+    // 调度器真实选路按「本单可服务条目」取最小档（scheduler 传 canServe，2026-12-09 起），
+    // 明细页按模型分组展示各条目自己的档位顺位；渠道家底顺位保留在冠军表与行悬停里作对照。
     const channelOrders = computeChannelOrders(
         pools,
         (provider, model) => accessHub.isModelEnabled(provider, model) !== false
@@ -1699,6 +1701,8 @@ app.get('/api/router/ranking', async () => {
             const capPenalty = capScore === null
                 ? null
                 : capabilityPenaltyOf(channelId, member.model, capability, aliases);
+            // 实测健康分原始读数：observed 列展示用它，observedMeasured（是否已有非中性实测）也从它判
+            const observedInfo = metrics.scoreOf(channelId, member.model);
             rows.push({
                 poolId: pool.id,
                 poolName: pool.name,
@@ -1708,8 +1712,10 @@ app.get('/api/router/ranking', async () => {
                 // 扣前基础分：排行页悬停要写「基础分 − 扣分 = 扣后分」，前端直接相减会有浮点尾数
                 capBase: capScore === null ? null : Math.round((capScore + capPenalty) * 10) / 10,
                 capPenalty,
-                observed: metrics.scoreOf(channelId, member.model),
+                observed: observedInfo,
                 observedRank: observedRankOf(metrics, routing, channelId, member.model),
+                // 跨档质量兜底用：该条目是否已有非中性实测（样本达标）；中性不让位也不越档
+                observedMeasured: Number.isFinite(Number(observedInfo?.score)) && observedInfo?.neutral !== true,
                 official: officialnessOf(channelId, member.model),
                 route: route,
                 pricePerMillion: rankingPriceOf(member.provider, member.model),
@@ -1727,57 +1733,93 @@ app.get('/api/router/ranking', async () => {
             });
         }
     }
-    // 排序：capAsc 为尝试顺序升序 → 模型评分降序 → 实测健康分降序 → 官方来源降序 → 规格档升序 → 上下文升序 → 输出升序 → 渠道名
-    // capDesc 跳过尝试顺序，直接从模型评分降序起排（与调度器同一口径）
+    // 尝试顺序（明细视图口径）：同一模型一组，组内按条目规格档去重升序编名次（1 起，无规格排最后）。
+    // 调度器真实选路按「本单可服务条目」取最小档编渠道顺位；明细页给的是「该模型条目档位」的
+    // 静态对照——同名次并列时再比模型评分 / 实测健康分 / 来源类型，低档有实测且差距到阈值时
+    // 高档越档先试（与调度器同一个比较器，见 rowsCompareCtx）。
+    // 档位档级从启用条目取：停用条目不参与编名次（有匹配档级就沿用，没有排最后）。
+    const modelGroups = new Map();
+    for (const row of rows) {
+        if (!modelGroups.has(row.model)) {
+            modelGroups.set(row.model, []);
+        }
+        modelGroups.get(row.model).push(row);
+    }
+    for (const groupRows of modelGroups.values()) {
+        const levels = [...new Set(groupRows.filter(item => item.enabled).map(item => item.maxTier).filter(tier => tier > 0))]
+            .sort((left, right) => left - right);
+        const orderOf = new Map(levels.map((level, index) => [level, index + 1]));
+        const lastOrder = levels.length + 1;
+        for (const row of groupRows) {
+            row.attemptOrder = orderOf.get(row.maxTier) ?? lastOrder;
+            // 比较器第一键：明细行用「该模型条目档位顺位」，冠军表用「渠道家底顺位」，同一份比较器
+            row.tier = row.attemptOrder;
+        }
+    }
+
+    // 排序：明细视图按模型分组（跨模型比不出「这个模型先打谁」）——
+    // 模型名升序分节，节内用与调度器同一个比较器：尝试顺序（条目档位顺位，含健康分越档兜底）
+    // → 模型评分 → 实测健康分 → 官方来源 → 规格档 / 上下文 / 输出 → 渠道名。
+    // capDesc 老口径节内退回模型评分打头（比较器自动切，尝试顺序键跳过）。
+    const rowsCompareCtx = {
+        mode: priorityMode,
+        costMode: 'off',
+        useObserved: routing.useObservedMetrics !== false,
+        healthCrossTierGap: Number(routing.healthCrossTierGap ?? 30)
+    };
     rows.sort((left, right) => {
-        if (priorityMode !== 'capDesc') {
-            const leftTier = left.channelOrder ?? Number.MAX_SAFE_INTEGER;
-            const rightTier = right.channelOrder ?? Number.MAX_SAFE_INTEGER;
-            if (leftTier !== rightTier) {
-                return leftTier - rightTier;
-            }
+        if (left.model !== right.model) {
+            return left.model.localeCompare(right.model);
         }
-        const leftCap = left.capScore ?? -1;
-        const rightCap = right.capScore ?? -1;
-        if (leftCap !== rightCap) {
-            return rightCap - leftCap;
-        }
-        if (routing.useObservedMetrics !== false && left.observedRank !== right.observedRank) {
-            return right.observedRank - left.observedRank;
-        }
-        if (left.official !== right.official) {
-            return right.official - left.official;
-        }
-        if (left.maxTier !== right.maxTier) {
-            return left.maxTier - right.maxTier;
-        }
-        if (left.contextTokens !== right.contextTokens) {
-            return left.contextTokens - right.contextTokens;
-        }
-        if (left.outputTokens !== right.outputTokens) {
-            return left.outputTokens - right.outputTokens;
-        }
-        if (left.provider !== right.provider) {
-            return left.provider.localeCompare(right.provider);
-        }
-        return left.model.localeCompare(right.model);
+        return compareChannelCandidates(left, right, rowsCompareCtx);
     });
     // 名次按全量排序定死：前端搜索过滤后仍显示全量名次，不重新编号
     rows.forEach((row, index) => {
         row.rank = index + 1;
     });
 
-    // 跨渠道冠军：每个渠道取渠道内排序第 1 的启用条目当代表，再按跨渠道键排
+    // 跨渠道冠军：每个渠道按「渠道内条目排序」挑代表（与调度器挑条目同一口径：
+    // 模型评分 → 实测健康分 → 官方性 → 规格档 → 上下文 → 输出 → 网关顺序）。
+    // 不再依赖明细行全局排序——明细行现在按模型分组排，跨模型全局序里取「每渠道第一个启用行」会挑错代表。
     const now = Date.now();
-    const champions = [];
-    const seenProviders = new Set();
-    /** 族表用接入层那份（复合键）：两家接入的渠道都在里面 */
-    const hubFamilies = accessHub.familyMap();
+    /** 渠道内代表条目比较：true = left 比 right 更该当代表（与 scheduler 渠道内 ranked 排序同口径）。 */
+    const entryBetter = (left, right) => {
+        const leftCap = left.capScore ?? -1;
+        const rightCap = right.capScore ?? -1;
+        if (leftCap !== rightCap) {
+            return leftCap > rightCap;
+        }
+        if (left.observedRank !== right.observedRank) {
+            return left.observedRank > right.observedRank;
+        }
+        if (left.official !== right.official) {
+            return left.official > right.official;
+        }
+        if (left.maxTier !== right.maxTier) {
+            return left.maxTier < right.maxTier;
+        }
+        if (left.contextTokens !== right.contextTokens) {
+            return left.contextTokens < right.contextTokens;
+        }
+        if (left.outputTokens !== right.outputTokens) {
+            return left.outputTokens < right.outputTokens;
+        }
+        return left.gatewayOrder < right.gatewayOrder;
+    };
+    const repByProvider = new Map();
     for (const row of rows) {
-        if (!row.enabled || seenProviders.has(row.provider)) {
+        if (!row.enabled) {
             continue;
         }
-        seenProviders.add(row.provider);
+        const current = repByProvider.get(row.provider);
+        if (!current || entryBetter(row, current)) {
+            repByProvider.set(row.provider, row);
+        }
+    }
+    // 族表用接入层那份（复合键）：两家接入的渠道都在里面
+    const hubFamilies = accessHub.familyMap();
+    const champions = [];
+    for (const row of repByProvider.values()) {
         const member = memberByKey.get(`${row.provider}\u0000${row.model}`);
         const accounts = Array.isArray(member?.accounts) ? member.accounts : [];
         // channelState 的键是复合键：Agent2API 的裸渠道 id 先拼上接入前缀，其它的原样用
@@ -1801,6 +1843,8 @@ app.get('/api/router/ranking', async () => {
             capPenalty: row.capPenalty,
             observed: row.observed,
             observedRank: row.observedRank,
+            // 跨档质量兜底用：代表条目是否已有非中性实测（中性不让位也不越档）
+            observedMeasured: row.observedMeasured === true,
             official: row.official,
             route: row.route,
             pricePerMillion: row.pricePerMillion,
@@ -1823,18 +1867,28 @@ app.get('/api/router/ranking', async () => {
             members: hubFamilies.get(familyKeyOf(stateKey, hubFamilies)) ?? [stateKey]
         });
     }
-    // 跨渠道排序：与调度器共用同一个比较器（尝试顺序 → 模型评分 → 实测健康分 → 官方性 → 成本 → 粘性 → 在飞 → 最久没服务 → 渠道名）
+    // 跨渠道排序：与调度器共用同一个比较器（尝试顺序〔渠道家底口径，含健康分越档兜底〕
+    // → 模型评分 → 实测健康分 → 官方性 → 粘性 → 在飞 → 最久没服务 → 渠道名）
     const compareCtx = {
         mode: priorityMode,
         costMode: 'off',
-        useObserved: routing.useObservedMetrics !== false
+        useObserved: routing.useObservedMetrics !== false,
+        healthCrossTierGap: Number(routing.healthCrossTierGap ?? 30)
     };
     champions.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
     champions.forEach((item, index) => {
         item.rank = index + 1;
     });
 
-    return { at: now, pools: pools.length, rows, champions, mode: compareCtx.mode };
+    return {
+        at: now,
+        pools: pools.length,
+        rows,
+        champions,
+        mode: compareCtx.mode,
+        // 跨档越档阈值：页面口径横幅展示（0 = 关闭越档）
+        healthCrossTierGap: compareCtx.healthCrossTierGap
+    };
 });
 
 /**

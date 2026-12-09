@@ -190,8 +190,9 @@ export const DEFAULTS = {
         /** 请求流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
         requestLogKeep: 200,
         /**
-         * 429 升级锁号：同一个号在窗口内撞满这么多次限流，就当「结构性不够用」锁一段时间，
+         * 429 升级锁号：同一个渠道（族）在窗口内累计撞满这么多次限流，就当「结构性不够用」锁一段时间，
          * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
+         * 计数按渠道族累计、不区分账号（channelState.noteRateLimit）。
          * count = 0 关掉升级，退回「只按单次冷却」的老口径。
          */
         rateLimitEscalateCount: 2,
@@ -278,6 +279,13 @@ export const DEFAULTS = {
         observedMinSamples: 5,
         /** 实测健康分放大系数：0 = 完全不看实测，1 = 原始分 */
         observedWeight: 1,
+        /**
+         * 跨档健康分越位阈值（分）：尝试顺序（规格档）分出先后后，低档渠道「有实测」（非中性）
+         * 且健康分比高档候选差到这个数以上时，高档越档先试——实测更好的渠道不被小规格顺位压住。
+         * 中性 / 样本不足不让位也不越档（新渠道攒不到样本，别被健康老渠道永久压制）。
+         * 0 = 关掉越档，严格按规格档先后。默认 30。
+         */
+        healthCrossTierGap: 30,
         /** 实测指标刷新间隔（秒）：从网关库增量读新请求 */
         metricsRefreshSec: ROUTING_DURATION_DEFAULTS.metricsRefreshSec,
         /** 成本模式：off 不看成本 / tiebreak 同分时选便宜的 / prefer 官方性之后直接比价格 */

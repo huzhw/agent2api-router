@@ -126,14 +126,21 @@ export function observedRankOf(metrics, routing, provider, model) {
  * 全站去重后从小到大编名次（1 起）：小上下文 / 小输出的渠道先试，能扛大规格的渠道留兜底。
  * 只看规格（上下文 / 输出），不看模型评分——模型好不好用交给后面的键（模型评分 / 实测健康分 / 官方来源）。
  *
+ * 两种取法：
+ * - 不传 canServe（调度排序页冠军表）：按「渠道家底」取最小档——渠道全部启用成员里规格最小的那个。
+ * - 传 canServe（调度器选路）：按「本单可服务条目」取最小档——只数这一单真能接的条目。
+ *   渠道靠某个小模型拿到好家底、对本单模型却只有高档条目时，不再占着小档位的坑（2026-12-09 架构师确认）。
+ *
  * 没有任何带规格成员的渠道排最后（tier = 档数 + 1，minTier = null）。
  * 停用模型不参与取最小（目录里关了就不算这个渠道的家底）。
  *
  * @param {Array} pools 池组列表（调度器与排名接口喂同一份输入，算出来的顺位一致）
  * @param {Function} isEnabled 判断某渠道某模型是否启用（启用状态）
+ * @param {Function|null} [canServe=null] 判断某条目能否服务本单（(provider, member) => boolean）；
+ *        传了就在「启用」之上再叠加这道过滤，不传保持渠道家底口径
  * @returns {Map<string, {tier: number, minTier: number|null, minContext: number|null, minOutput: number|null}>}
  */
-export function computeChannelOrders(pools, isEnabled = null) {
+export function computeChannelOrders(pools, isEnabled = null, canServe = null) {
     const providers = new Set();
     /** provider -> { minTier, minContext, minOutput } */
     const smallest = new Map();
@@ -142,6 +149,10 @@ export function computeChannelOrders(pools, isEnabled = null) {
             providers.add(member.provider);
             if (isEnabled && !isEnabled(member.provider, member.model)) {
                 // 目录停用的模型不参与取最小，只标记渠道存在
+                continue;
+            }
+            if (canServe && !canServe(member.provider, member)) {
+                // 接不了本单的条目（如档位不够）不参与取最小：顺位按「这一单真能接的规格」编
                 continue;
             }
             const maxTier = Number(member.maxTier) || 0;
@@ -201,7 +212,9 @@ export function computeChannelOrders(pools, isEnabled = null) {
  *          / official（0|1）/ cost（本单预估成本，可空）/ poolOrder（池下标）
  *          / sticky / inFlight / lastServedAt
  *
- * capAsc（默认）：① 尝试顺序升序（渠道内最小模型上下文/输出规格档小的先试）② 模型评分降序
+ * capAsc（默认）：① 尝试顺序升序（本单可服务条目的最小规格档小的先试；低档渠道「有实测」且
+ *                健康分比高档差到 healthCrossTierGap 阈值以上时，高档越档先试——中性不让位）
+ *                ② 模型评分降序
  *                ③ 实测健康分降序 ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  * capDesc（老口径）：① 模型评分降序 ② 实测健康分降序 ③ 官方来源降序 ④〔成本 prefer〕⑤ 池下标
  *                ⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
@@ -212,10 +225,25 @@ export function compareChannelCandidates(left, right, ctx = {}) {
     const useObserved = ctx.useObserved !== false;
 
     if (mode !== 'capDesc') {
-        // 默认口径第一键：尝试顺序小的先上（渠道内最小模型的上下文/输出规格档小的先试）
+        // 默认口径第一键：尝试顺序小的先上（本单可服务条目的最小规格档小的先试）
         const leftTier = left.tier ?? Number.MAX_SAFE_INTEGER;
         const rightTier = right.tier ?? Number.MAX_SAFE_INTEGER;
         if (leftTier !== rightTier) {
+            // 跨档质量兜底（2026-12-09 架构师确认，变体 A）：低档候选「有实测」（非中性）且
+            // 实测健康分比高档候选差到阈值以上时，高档先试——实测更好的渠道不被小规格顺位压住。
+            // 中性 / 样本不足（observedMeasured=false）不让位：新渠道攒不到样本会被健康老渠道
+            // 永久压制，饿死。阈值 routing.healthCrossTierGap（默认 30，0 = 关）。只动先后，不淘汰候选。
+            const gap = Number(ctx.healthCrossTierGap);
+            if (Number.isFinite(gap) && gap > 0) {
+                const low = leftTier < rightTier ? left : right;
+                const high = low === left ? right : left;
+                if (low.observedMeasured === true
+                    && Number.isFinite(high.observedRank) && Number.isFinite(low.observedRank)
+                    && high.observedRank - low.observedRank >= gap) {
+                    // 高档实测明显更好：高档排前（left 是高档回 -1，否则回 1）
+                    return high === left ? -1 : 1;
+                }
+            }
             return leftTier - rightTier;
         }
     }
@@ -232,6 +260,16 @@ export function compareChannelCandidates(left, right, ctx = {}) {
     }
     if (left.official !== right.official) {
         return right.official - left.official;
+    }
+    // 条目规格兜底键（排名页明细行专用；调度器候选 / 冠军表没有这些字段，undefined 全等自动跳过）
+    if (left.maxTier !== undefined && right.maxTier !== undefined && left.maxTier !== right.maxTier) {
+        return left.maxTier - right.maxTier;
+    }
+    if (left.contextTokens !== undefined && right.contextTokens !== undefined && left.contextTokens !== right.contextTokens) {
+        return left.contextTokens - right.contextTokens;
+    }
+    if (left.outputTokens !== undefined && right.outputTokens !== undefined && left.outputTokens !== right.outputTokens) {
+        return left.outputTokens - right.outputTokens;
     }
     if (costMode === 'prefer') {
         const leftCost = left.cost ?? Number.POSITIVE_INFINITY;
