@@ -313,9 +313,9 @@ test('失败后换号锁：独立生效，只延长不缩短', () => {
 
 // ── 渠道族（2026-12-06）：同族成员共享全部渠道级状态 ──────────────────────
 
-/** 灌一份 raccoon / raccoon-plugin、trae / trae-cn 的族表 */
-function familyState() {
-    const state = createChannelState({ routing: { switchLockSec: 20 } });
+/** 灌一份 raccoon / raccoon-plugin、trae / trae-cn 的族表；routing 可按用例覆盖 */
+function familyState(extraRouting = {}) {
+    const state = createChannelState({ routing: { switchLockSec: 20, ...extraRouting } });
     state.setFamilyMap(new Map([
         ['raccoon', ['raccoon', 'raccoon-plugin']],
         ['trae', ['trae', 'trae-cn']],
@@ -349,7 +349,8 @@ test('渠道族：同族共享在飞上限与换号锁', () => {
 });
 
 test('渠道族：同族共享渠道冷却与 429 升级计数', () => {
-    const state = familyState();
+    // 升级阈值显式给 5（真源缺省是 2，2 次就升级会打断本用例「窗口内累计 3 次」的计数语义）
+    const state = familyState({ rateLimitEscalateCount: 5 });
     const now = Date.now();
     state.backoffChannel('trae', 300, '5xx 上游故障', now);
     assert.equal(state.isChannelCooling('trae-cn', now + 1000), true);

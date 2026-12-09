@@ -340,7 +340,7 @@ export function createChannelState(config, persistence = null) {
      */
     function noteRateLimit(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
         // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上
         const key = familyKey(provider);
         const since = now - windowSec * 1000;
@@ -386,7 +386,7 @@ export function createChannelState(config, persistence = null) {
      */
     function rateLimitStrikesSnapshot(now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
-        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 5));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
         const since = now - windowSec * 1000;
         const list = [];
         for (const [provider, history] of rateLimitStrikes) {
