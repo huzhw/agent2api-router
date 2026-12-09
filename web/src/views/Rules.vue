@@ -139,6 +139,7 @@ const modelRows = computed(() => {
                 <div class="rules-head-main">
                     <div class="rules-title-line">
                         <span class="rules-title">路由规则</span>
+                        <span class="rules-ro" title="只读说明页：改分数去「排行榜补录」，改参数去「运行参数」">只读</span>
                         <span class="rules-count">{{ plan.tiers.length }} 条规格 · {{ modelRows.length }} 个模型</span>
                     </div>
                     <p class="rules-sub">一次请求按「先选渠道 → 再选账号 → 定规格 → 挑模型」走 · 只读说明页，工程细节在「通道核对」页</p>
@@ -465,6 +466,9 @@ const modelRows = computed(() => {
     flex-wrap: wrap;
     padding: 12px 16px 10px;
     border-bottom: 1px solid var(--line);
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .rules-head-main {
@@ -489,6 +493,21 @@ const modelRows = computed(() => {
     color: var(--muted);
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* 只读徽标：品牌软底细边，与本组只读页同一口径 */
+.rules-ro {
+    flex: none;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
+    letter-spacing: 0.02em;
     white-space: nowrap;
 }
 
@@ -544,14 +563,17 @@ const modelRows = computed(() => {
     text-overflow: ellipsis;
 }
 
-/* 白卡：1px var(--line) + 10px 圆角，卡与卡之间 10px */
+/* 白卡：1px 柔边 + 12px 圆角 + 顶部内高光 + 远处淡影，卡与卡之间 10px */
 .rules-card {
     margin: 10px 16px 0;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .rules-card:last-child {
@@ -565,7 +587,7 @@ const modelRows = computed(() => {
     gap: 12px;
     padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .rules-card-ident {
@@ -583,10 +605,13 @@ const modelRows = computed(() => {
     width: 24px;
     height: 24px;
     border-radius: 7px;
-    background: var(--brand-soft);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
     color: var(--brand);
     font-size: 12px;
     font-weight: 700;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .rules-card-text {
@@ -611,50 +636,62 @@ const modelRows = computed(() => {
     text-overflow: ellipsis;
 }
 
-/* 细胶囊：条件 / 结果 / 能力位共用 */
+/* 细胶囊：条件 / 结果 / 能力位共用（软底 + 细边 + 顶部内高光） */
 .rules-pill {
     display: inline-flex;
     align-items: center;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
 .rules-cap {
     display: inline-flex;
     align-items: center;
+    gap: 4px;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--text-soft);
     font-size: 10.5px;
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
 .rules-cap.result {
     border-color: #c7d2fe;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
 }
 
 .rules-cap.on {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
-/* 表：表头 11.5/600 次要色，正文 12.5，行高 38–40，悬停 #FAFBFC */
+/* 能力位「会」的再加一枚实心圆点：不单靠颜色区分开 / 关 */
+.rules-cap.on::before {
+    content: '';
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+/* 表：表头 11.5/600 次要色 + 字距，正文 12.5，行高 38–44，悬停淡蓝 */
 .rules-table {
     width: 100%;
     border-collapse: collapse;
@@ -667,10 +704,11 @@ const modelRows = computed(() => {
     padding: 0 10px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -690,7 +728,7 @@ const modelRows = computed(() => {
 }
 
 .rules-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .rules-table tbody tr:last-child td {
@@ -719,6 +757,11 @@ const modelRows = computed(() => {
     height: 44px;
 }
 
+/* 步骤行：首格一条品牌细脊，四步读起来像一段流程 */
+.rules-rule-table tbody tr td:first-child {
+    box-shadow: inset 3px 0 0 rgba(79, 70, 229, 0.35);
+}
+
 .rules-rule-name {
     display: flex;
     align-items: flex-start;
@@ -735,11 +778,12 @@ const modelRows = computed(() => {
     height: 20px;
     margin-top: 1px;
     border-radius: 999px;
-    background: var(--brand-soft);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
     color: var(--brand);
     font-size: 11px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .rules-rule-text {
@@ -891,11 +935,11 @@ const modelRows = computed(() => {
     flex: 0 0 auto;
     height: 18px;
     padding: 0 6px;
-    border: 1px solid #fecaca;
+    border: 1px solid #f6c9c9;
     border-radius: 99px;
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: 9.5px;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
+    font-size: 10px;
     line-height: 16px;
     white-space: nowrap;
 }
@@ -906,19 +950,20 @@ const modelRows = computed(() => {
     padding: 8px 12px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f6f9fe 100%);
     color: var(--text-soft);
     font-size: 12px;
     line-height: 1.6;
 }
 
 .rules-notice.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f5fbff 0%, #eaf6ff 100%);
     color: #075985;
+    box-shadow: inset 3px 0 0 rgba(3, 105, 161, 0.35);
 }
 
-/* 空态：图标 + 说明 */
+/* 空态：图标光晕 + 极淡流光，不整块灰 */
 .rules-empty {
     display: flex;
     flex-direction: column;
@@ -926,9 +971,16 @@ const modelRows = computed(() => {
     gap: 4px;
     margin: 10px 16px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 22%, rgba(99, 102, 241, 0.05) 46%, rgba(255, 255, 255, 0) 70%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+    background-repeat: no-repeat;
+    background-size: auto, 220% 100%, auto;
+    animation: rules-empty-sheen 1.6s ease 0.15s 1 both;
     text-align: center;
 }
 
@@ -939,10 +991,13 @@ const modelRows = computed(() => {
     width: 42px;
     height: 42px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .rules-empty-icon :deep(.nav-icon) {
@@ -963,6 +1018,23 @@ const modelRows = computed(() => {
     font-size: 12px;
 }
 
+@keyframes rules-empty-sheen {
+    0% {
+        background-position: 0 0, 130% 0, 0 0;
+    }
+
+    100% {
+        background-position: 0 0, -30% 0, 0 0;
+    }
+}
+
+/* 系统要求减少动态效果时：空态流光停住 */
+@media (prefers-reduced-motion: reduce) {
+    .rules-empty {
+        animation: none;
+    }
+}
+
 .rules-scroll {
     padding-bottom: 2px;
 }
@@ -970,7 +1042,7 @@ const modelRows = computed(() => {
 .rules-footer {
     margin-top: 10px;
     padding: 8px 16px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     font-size: 11.5px;
 }
 </style>

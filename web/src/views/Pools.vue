@@ -100,6 +100,7 @@ const stats = computed(() => {
                     <div class="pools-title-line">
                         <span class="pools-title">模型池成员</span>
                         <span class="pools-total">{{ filteredPools.length }} / {{ pools.length }} 个模型池</span>
+                        <span class="pools-ro" title="只读：池成员增删去「能力档位」页">只读</span>
                     </div>
                     <p class="pools-sub">客户端直接使用的模型入口 · 只读：池成员的增删去「能力档位」页</p>
                 </div>
@@ -256,6 +257,21 @@ const stats = computed(() => {
     white-space: nowrap;
 }
 
+/* 只读徽标：与本组只读页同一口径（品牌软底 + 细边） */
+.pools-ro {
+    flex: 0 0 auto;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
 .pools-sub {
     margin: 3px 0 0;
     color: var(--muted);
@@ -306,7 +322,7 @@ const stats = computed(() => {
     white-space: nowrap;
 }
 
-/* 读数卡：三块汇总，白卡 + 1px + 10px */
+/* 读数卡：三块汇总，白卡 + 1px + 12px */
 .pools-stats {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -319,10 +335,13 @@ const stats = computed(() => {
     flex-direction: column;
     min-width: 0;
     padding: 9px 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px rgba(30, 41, 89, 0.30);
 }
 
 .pools-stat-label {
@@ -375,9 +394,12 @@ const stats = computed(() => {
     gap: 4px;
     margin: 10px 16px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
     text-align: center;
 }
 
@@ -388,10 +410,13 @@ const stats = computed(() => {
     width: 42px;
     height: 42px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .pools-empty-icon :deep(.nav-icon) {
@@ -412,7 +437,7 @@ const stats = computed(() => {
     font-size: 12px;
 }
 
-/* 池卡片：白底 + 1px var(--line) + 10px 圆角 */
+/* 池卡片：白底渐变 + 1px 柔边 + 12px 圆角 + 两层阴影 */
 .pools-scroll {
     padding: 10px 16px 0;
 }
@@ -420,10 +445,13 @@ const stats = computed(() => {
 .pools-card {
     margin-bottom: 10px;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .pools-card-head {
@@ -434,7 +462,7 @@ const stats = computed(() => {
     flex-wrap: wrap;
     padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pools-card-ident {
@@ -452,10 +480,13 @@ const stats = computed(() => {
     width: 24px;
     height: 24px;
     border-radius: 7px;
-    background: var(--brand-soft);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
     color: var(--brand);
     font-size: 12px;
     font-weight: 700;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .pools-card-text {
@@ -499,7 +530,7 @@ const stats = computed(() => {
     padding: 0 8px;
     border: 1px solid #c7d2fe;
     border-radius: 99px;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
     font-size: 10.5px;
     font-weight: 600;
@@ -509,8 +540,8 @@ const stats = computed(() => {
 }
 
 .pools-pill.muted {
-    border-color: var(--line);
-    background: var(--surface-2);
+    border-color: #e2e7f1;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
@@ -527,10 +558,11 @@ const stats = computed(() => {
     padding: 0 10px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -550,7 +582,7 @@ const stats = computed(() => {
 }
 
 .pools-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .pools-table tbody tr:last-child td {
@@ -606,7 +638,7 @@ const stats = computed(() => {
 .pools-footer {
     margin-top: 6px;
     padding: 8px 16px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     font-size: 11.5px;
 }
 </style>

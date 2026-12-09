@@ -903,10 +903,13 @@ onBeforeUnmount(() => {
 }
 
 .rs-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
     overflow: hidden;
 }
 
@@ -1008,27 +1011,27 @@ onBeforeUnmount(() => {
 }
 
 .rs-state.ok {
-    border-color: #a7f3d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .rs-state.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
-    color: var(--info);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #0369a1;
 }
 
 .rs-state.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .rs-state.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .rs-state.muted {
@@ -1043,7 +1046,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .rs-actions-group {
@@ -1065,6 +1068,7 @@ onBeforeUnmount(() => {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, #fdfeff 0%, #f8faff 100%);
 }
 
 .rs-stat {
@@ -1212,9 +1216,12 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 28px 16px;
+    padding: 32px 16px;
     color: var(--muted);
     text-align: center;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
 }
 
 .rs-empty-icon {
@@ -1223,10 +1230,13 @@ onBeforeUnmount(() => {
     justify-content: center;
     width: 40px;
     height: 40px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .rs-empty-icon :deep(.nav-icon) {
@@ -1267,8 +1277,9 @@ onBeforeUnmount(() => {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: rs-sk-pulse 1.4s ease-in-out infinite;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: rs-sk-shimmer 1.4s linear infinite;
 }
 
 .sk-name {
@@ -1283,14 +1294,13 @@ onBeforeUnmount(() => {
     width: 80px;
 }
 
-@keyframes rs-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes rs-sk-shimmer {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -1304,11 +1314,26 @@ onBeforeUnmount(() => {
 /* 一个渠道（族）一张卡：白底 + 细边，渠道色只落在 logo 底与左侧细条上 */
 .rs-group {
     --ch-h: 232;
-    border: 1px solid var(--line);
-    border-left: 3px solid hsl(var(--ch-h), 45%, 82%);
+    border: 1px solid #e4e9f3;
+    border-left: 3px solid hsl(var(--ch-h), 45%, 78%);
     border-radius: var(--radius);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.035),
+        0 12px 26px -24px rgba(30, 41, 89, 0.28);
     overflow: hidden;
+    transition: box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+@media (hover: hover) {
+    .rs-group:hover {
+        transform: translateY(-1px);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 16px 30px -22px rgba(30, 41, 89, 0.30);
+    }
 }
 
 /* 卡头渠道格：排名 + logo + 名称纵向两行（名称行再分「名字 / id / 族」） */
@@ -1361,9 +1386,10 @@ onBeforeUnmount(() => {
     justify-content: center;
     width: 24px;
     height: 24px;
-    border: 1px solid hsl(var(--ch-h), 42%, 90%);
+    border: 1px solid hsl(var(--ch-h), 42%, 88%);
     border-radius: var(--radius-xs);
-    background: hsl(var(--ch-h), 60%, 97%);
+    background: linear-gradient(160deg, hsl(var(--ch-h), 70%, 98%) 0%, hsl(var(--ch-h), 55%, 94%) 100%);
+    box-shadow: inset 0 1px 0 #ffffff;
 }
 
 .rs-band-top {
@@ -1455,38 +1481,39 @@ onBeforeUnmount(() => {
     border: 1px solid transparent;
     border-radius: 999px;
     font-size: 10.5px;
-    font-weight: 600;
+    font-weight: 500;
+    letter-spacing: 0.01em;
     line-height: 1;
     white-space: nowrap;
 }
 
 .rs-badge.ok {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
 .rs-badge.warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .rs-badge.info {
-    background: var(--info-soft);
-    border-color: #bae6fd;
-    color: var(--info);
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
 }
 
 .rs-badge.danger {
-    background: var(--danger-soft);
-    border-color: #fecaca;
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
 }
 
 .rs-badge.muted {
-    background: var(--surface-2);
-    border-color: var(--line);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
     color: var(--muted);
 }
 
@@ -1557,7 +1584,8 @@ onBeforeUnmount(() => {
     font-size: 11.5px;
     font-weight: 600;
     color: var(--muted);
-    background: var(--surface-2);
+    letter-spacing: 0.04em;
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 0;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
@@ -1580,7 +1608,7 @@ onBeforeUnmount(() => {
 }
 
 .rs-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .rs-table tbody tr:last-child td {
@@ -1661,11 +1689,11 @@ onBeforeUnmount(() => {
     justify-content: flex-end;
     gap: 12px;
     padding: 9px 16px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: rgba(255, 255, 255, 0.96);
-    box-shadow: var(--shadow-pop);
-    backdrop-filter: blur(4px);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(249, 251, 255, 0.92) 100%);
+    box-shadow: 0 2px 6px rgba(16, 24, 40, 0.06), 0 20px 44px -24px rgba(30, 41, 89, 0.30);
+    backdrop-filter: blur(6px);
 }
 
 .rs-savebar-text {
@@ -1687,12 +1715,21 @@ onBeforeUnmount(() => {
     padding: 8px 12px;
     font-size: 11px;
     font-weight: 600;
-    color: var(--faint);
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-bottom: 1px solid var(--line);
 }
 
 .rs-config-row {
     padding: 10px 12px;
+    transition: background-color 0.15s ease;
+}
+
+@media (hover: hover) {
+    .rs-config-row:hover {
+        background: #f7f9ff;
+    }
 }
 
 /* 配置行里不可编辑的读数格：单行省略，数字列右对齐（与表头同一口径） */
@@ -1757,6 +1794,22 @@ onBeforeUnmount(() => {
     /* 窄屏把账号列收窄一点，给说明列留出可读宽度（都用百分比） */
     .rs-table col.col-account {
         width: 24%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rs-group,
+    .rs-group:hover {
+        transition: none;
+        transform: none;
+    }
+
+    .rs-config-row {
+        transition: none;
+    }
+
+    .sk {
+        animation: none;
     }
 }
 </style>

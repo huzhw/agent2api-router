@@ -40,6 +40,25 @@ const rows = computed(() => {
     return list;
 });
 
+/** 登记概览（纯展示汇总）：启用家数 / 在线家数 / 有同步问题家数 */
+const summary = computed(() => {
+    let enabled = 0;
+    let online = 0;
+    let problems = 0;
+    for (const row of rows.value) {
+        if (row.enabled === true) {
+            enabled += 1;
+        }
+        if (healthOf(row).cls === 'ok') {
+            online += 1;
+        }
+        if (row.error || issuesOf(row).length > 0) {
+            problems += 1;
+        }
+    }
+    return { enabled, online, problems };
+});
+
 /** 配置版本：改开关时必须带，缺了后端按「无版本」处理（可能被并发保存覆盖） */
 const revision = computed(() => snapshot.value?.revision ?? null);
 
@@ -207,14 +226,30 @@ onBeforeUnmount(() => {
         <div v-if="notice" class="ax-alert ok">{{ notice }}</div>
 
         <section class="ax-panel">
-            <div class="ax-toolbar">
-                <span class="ax-toolbar-note">
-                    共 {{ rows.length }} 家接入 · 配置版本 {{ revision === null ? '—' : `r${revision}` }}
-                </span>
-                <div class="ax-toolbar-actions">
+            <header class="ax-panel-head">
+                <div class="ax-panel-ident">
+                    <span class="ax-mark">接入</span>
+                    <div class="ax-panel-text">
+                        <div class="ax-panel-title">接入登记</div>
+                        <div class="ax-panel-sub">
+                            共 {{ rows.length }} 家接入 · 配置版本 {{ revision === null ? '—' : `r${revision}` }} · 开关只写 routing.access.&lt;接入id&gt;.enabled
+                        </div>
+                    </div>
+                </div>
+                <div class="ax-panel-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ pulledAt ? fmtClock(pulledAt) : '—' }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
+            </header>
+
+            <!-- 登记概览：只做展示汇总，健康与问题判定仍走 healthOf / issuesOf -->
+            <div v-if="rows.length > 0" class="ax-kpis">
+                <span class="ax-kpi">接入 <strong>{{ rows.length }}</strong></span>
+                <span class="ax-kpi ok">已启用 <strong>{{ summary.enabled }}</strong></span>
+                <span class="ax-kpi info">在线 <strong>{{ summary.online }}</strong></span>
+                <span class="ax-kpi" :class="{ 'is-alert': summary.problems > 0 }">
+                    有问题 <strong>{{ summary.problems }}</strong>
+                </span>
             </div>
 
             <div v-if="loading && !snapshot" class="ax-empty">
@@ -255,21 +290,28 @@ onBeforeUnmount(() => {
                     <tbody>
                         <tr v-for="row in rows" :key="row.id">
                             <td class="ax-cell-ident">
-                                <div class="ax-ident-main" :title="row.id">{{ accessLabelOf(row.id) }}</div>
-                                <div class="ax-ident-sub mono" :title="row.id">{{ row.id }}</div>
+                                <div class="ax-ident-row">
+                                    <span class="ax-row-mark" aria-hidden="true">{{ accessLabelOf(row.id).slice(0, 2) }}</span>
+                                    <div class="ax-ident-text">
+                                        <div class="ax-ident-main" :title="row.id">{{ accessLabelOf(row.id) }}</div>
+                                        <div class="ax-ident-sub mono" :title="row.id">{{ row.id }}</div>
+                                    </div>
+                                </div>
                             </td>
                             <td>
                                 <span class="mono" :title="row.kind || ''">{{ displayOr(row.kind, '—') }}</span>
                             </td>
                             <td>
-                                <div class="ax-switch-cell">
+                                <div class="ax-switch-cell" :class="{ on: row.enabled === true }">
                                     <NSwitch
                                         size="small"
                                         :value="row.enabled === true"
                                         :disabled="savingId !== ''"
                                         @update:value="value => toggleEnabled(row, value)"
                                     />
-                                    <span class="ax-switch-text">{{ row.enabled === true ? '启用' : '停用' }}</span>
+                                    <span class="ax-switch-text">
+                                        <i class="ax-state-dot" aria-hidden="true"></i>{{ row.enabled === true ? '启用' : '停用' }}
+                                    </span>
                                 </div>
                             </td>
                             <td>
@@ -371,3 +413,222 @@ onBeforeUnmount(() => {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 接入登记：本组件内的表面层（不改全局 ax- 基线）───────────────
+   列表仍是表格（列对齐更好读），只补卡头、概览、行内接入徽标与开关状态。 */
+
+.ax-panel {
+    background: var(--vr-surface-grad);
+    border-color: var(--vr-card-border);
+    box-shadow: var(--vr-card-shadow);
+}
+
+/* 卡头：浅色渐变底 + 顶部内高光 */
+.ax-panel-head {
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 接入徽标：品牌渐变 + 品牌色落影 */
+.ax-mark {
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+}
+
+/* 登记概览：软底细边胶囊 */
+.ax-kpis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.ax-kpi {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid #e3e8f2;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+}
+
+.ax-kpi strong {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.ax-kpi.ok {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+}
+
+.ax-kpi.ok strong {
+    color: #047857;
+}
+
+.ax-kpi.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+}
+
+.ax-kpi.info strong {
+    color: #0369a1;
+}
+
+.ax-kpi.is-alert {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+}
+
+.ax-kpi.is-alert strong {
+    color: #b91c1c;
+}
+
+/* 接入行：左侧 24px 徽标 + 名称 / id 两行 */
+.ax-ident-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ax-ident-text {
+    min-width: 0;
+}
+
+.ax-row-mark {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    box-shadow: inset 0 0 0 1px rgba(79, 70, 229, 0.10);
+}
+
+/* 表头浅色渐变 + 字距；行 hover 淡蓝 */
+.ax-table thead th {
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
+    color: var(--muted);
+    letter-spacing: 0.04em;
+}
+
+.ax-table tbody td {
+    transition: background-color 0.15s ease;
+}
+
+.ax-table tbody tr:hover td {
+    background: #f3f7ff;
+}
+
+/* 开关状态：小圆点 + 软底胶囊（颜色不单独表意，文字写启用 / 停用） */
+.ax-switch-text {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.ax-state-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: #cbd5e1;
+}
+
+.ax-switch-cell.on .ax-state-dot {
+    background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12);
+}
+
+.ax-switch-cell.on .ax-switch-text {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
+}
+
+/* Naive 开关跟随品牌色（默认绿色与全站靛蓝不搭） */
+.ax-switch-cell :deep(.n-switch) {
+    --n-rail-color: #d8dde5;
+    --n-rail-color-active: #4f46e5;
+    --n-button-color: #ffffff;
+    --n-button-box-shadow: 0 1px 2px rgba(16, 24, 40, 0.25);
+}
+
+/* 底部说明卡：卡头与步骤序号同一品牌口径 */
+.ax-guide-head {
+    background: var(--vr-surface-head);
+}
+
+.ax-step-no {
+    background: linear-gradient(135deg, #5f61ea 0%, #4338ca 100%);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.26),
+        0 4px 10px -6px rgba(79, 70, 229, 0.80);
+}
+
+/* 空态：顶部极淡品牌光 + 图标光晕（CSS 画的圆点，纯装饰） */
+.ax-empty {
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
+}
+
+.ax-empty::before {
+    content: "";
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    margin-bottom: 6px;
+    border-radius: 50%;
+    background:
+        radial-gradient(circle at 50% 50%, rgba(79, 70, 229, 0.20) 0 2px, rgba(79, 70, 229, 0) 2.5px),
+        linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
+}
+
+.ax-alert.danger {
+    background: linear-gradient(180deg, #fff7f7 0%, #fef2f2 100%);
+}
+
+.ax-alert.ok {
+    background: linear-gradient(180deg, #f4fdf9 0%, #ecfdf5 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ax-table tbody td {
+        transition: none;
+    }
+}
+</style>

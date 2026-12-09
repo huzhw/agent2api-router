@@ -154,6 +154,7 @@ onBeforeUnmount(() => {
                     />
                 </div>
                 <span class="tl-toolbar-note">
+                    <span class="ro-chip"><Icon name="eye" />只读</span>
                     失败写数据库 router_task_fail 表 · 同一错误连着失败只记一条 · 新的在前 · 只显示最近 200 条
                 </span>
                 <div class="acct-toolbar-actions">
@@ -167,6 +168,7 @@ onBeforeUnmount(() => {
             <section class="tl-section">
                 <div class="tl-head">
                     <div class="tl-head-left">
+                        <span class="tl-head-icon"><Icon name="list" /></span>
                         <span class="tl-title">最近失败</span>
                         <span class="tl-sub">数据库留底，跨重启可查；同一错误连续失败只在第一轮记一条</span>
                     </div>
@@ -234,9 +236,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* ── 工具条 ───────────────────────────────────────────── */
+/* 底色交给全局 .acct-toolbar 的浅色渐变（本页不再盖成纯白） */
 .tl-toolbar {
     padding: 8px 14px;
-    background: var(--panel);
+}
+
+/* 只读徽标：品牌软底细边，与本组只读页同一口径（本页复用全局 .ro-chip 的类名） */
+.ro-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.ro-chip :deep(.nav-icon) {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 11px;
+    opacity: 1;
 }
 
 .tl-toolbar-note {
@@ -264,10 +293,10 @@ onBeforeUnmount(() => {
 .tl-alert {
     margin: 8px 14px 0;
     padding: 7px 10px;
-    border: 1px solid #fecaca;
+    border: 1px solid #f6c9c9;
     border-radius: var(--radius-sm);
-    background: var(--danger-soft);
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
     font-size: 12px;
 }
 
@@ -282,7 +311,7 @@ onBeforeUnmount(() => {
 
 .tl-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     padding: 12px 16px 8px;
@@ -291,9 +320,33 @@ onBeforeUnmount(() => {
 
 .tl-head-left {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
+}
+
+/* 分区图标：品牌软底小方块，与任务页 / 空态图标同一套口径 */
+.tl-head-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid #e0e7ff;
+    border-radius: var(--radius-xs);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
+}
+
+.tl-head-icon :deep(.nav-icon) {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    opacity: 1;
 }
 
 .tl-title {
@@ -329,15 +382,15 @@ onBeforeUnmount(() => {
 }
 
 .tl-count.warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .tl-count.ok {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
 /* ── 表格 ─────────────────────────────────────────────── */
@@ -379,7 +432,8 @@ onBeforeUnmount(() => {
     font-size: 11.5px;
     font-weight: 600;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
+    letter-spacing: 0.04em;
     border-top: 0;
     border-bottom: 1px solid var(--line);
     text-align: left;
@@ -402,7 +456,7 @@ onBeforeUnmount(() => {
 }
 
 .tl-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .tl-table tbody tr:last-child td {
@@ -422,7 +476,8 @@ onBeforeUnmount(() => {
 }
 
 .tl-reason {
-    color: var(--danger);
+    /* 失败原话用深一档红：#dc2626 在 12px 正文上不到 4.5:1 */
+    color: #b91c1c;
     font-size: 12px;
 }
 
@@ -438,18 +493,23 @@ onBeforeUnmount(() => {
     padding: 24px;
     text-align: center;
     color: var(--muted);
+    background-image: radial-gradient(360px 160px at 50% 30%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%);
 }
 
 .tl-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 42px;
+    height: 42px;
+    margin-bottom: 2px;
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .tl-empty-icon :deep(.nav-icon) {
@@ -483,17 +543,28 @@ onBeforeUnmount(() => {
     gap: 20px;
     height: 40px;
     padding: 0 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e6ebf5;
     border-radius: var(--radius-sm);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
 }
 
+/* 骨架：浅底 + 一道横向流光，不再整块灰闪 */
 .sk {
+    position: relative;
     display: block;
     height: 10px;
+    overflow: hidden;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: tl-sk-pulse 1.4s ease-in-out infinite;
+    background: #e9edf6;
+}
+
+.sk::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(247, 250, 255, 0) 0%, rgba(247, 250, 255, 0.95) 50%, rgba(247, 250, 255, 0) 100%);
+    transform: translateX(-100%);
+    animation: tl-sk-sheen 1.5s ease-in-out infinite;
 }
 
 .sk-time {
@@ -512,14 +583,22 @@ onBeforeUnmount(() => {
     flex: 1;
 }
 
-@keyframes tl-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes tl-sk-sheen {
+    0% {
+        transform: translateX(-100%);
     }
 
-    50% {
-        opacity: 0.45;
+    60%,
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+/* 系统要求减少动态效果时：流光停住、只留静态骨架 */
+@media (prefers-reduced-motion: reduce) {
+    .sk::after {
+        animation: none;
+        opacity: 0;
     }
 }
 

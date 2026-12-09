@@ -32,6 +32,22 @@ async function pull() {
 const accounts = computed(() => Array.isArray(pool.value?.accounts) ? pool.value.accounts : []);
 const disabled = computed(() => pool.value?.enabled === false);
 
+/** 状态分布（只做展示统计：按徽章的 ok / warn / muted 归并，不改状态判定） */
+const toneCount = computed(() => {
+    const count = { ok: 0, warn: 0, muted: 0 };
+    for (const row of accounts.value) {
+        const tone = statusMeta(row.status).cls;
+        if (tone === 'ok') {
+            count.ok += 1;
+        } else if (tone === 'warn') {
+            count.warn += 1;
+        } else {
+            count.muted += 1;
+        }
+    }
+    return count;
+});
+
 /**
  * 状态 → 中文 + 徽章色。状态词是契约层的固定词表（active / limited / disabled / expired /
  * relogin / unverified / unknown），认不出的原样显示、配色走中性 —— 不猜业务含义。
@@ -113,6 +129,14 @@ onBeforeUnmount(() => {
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </header>
+
+            <!-- 状态分布：只做展示统计，状态判定仍走 statusMeta -->
+            <div v-if="pool && !disabled && accounts.length > 0" class="z2a-kpis">
+                <span class="z2a-kpi">账号总数 <strong>{{ accounts.length }}</strong></span>
+                <span class="z2a-kpi ok">正常 <strong>{{ toneCount.ok }}</strong></span>
+                <span class="z2a-kpi warn">需关注 <strong>{{ toneCount.warn }}</strong></span>
+                <span class="z2a-kpi muted">停用 / 未知 <strong>{{ toneCount.muted }}</strong></span>
+            </div>
 
             <div v-if="loading && !pool" class="z2a-skeleton" aria-hidden="true">
                 <div v-for="n in 5" :key="n" class="z2a-skeleton-row">
@@ -246,10 +270,10 @@ onBeforeUnmount(() => {
 }
 
 .z2a-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
 }
 
@@ -261,15 +285,11 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-.z2a-ident {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-}
-
+/* 接入徽标：品牌渐变 + 顶部内高光 */
 .z2a-mark {
     width: 28px;
     height: 28px;
@@ -278,11 +298,22 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+}
+
+.z2a-ident {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
 }
 
 .z2a-ident-text {
@@ -314,6 +345,59 @@ onBeforeUnmount(() => {
     color: var(--muted);
     font-size: 11.5px;
     white-space: nowrap;
+}
+
+/* 状态分布：软底细边的小胶囊，颜色不单独表意（每颗都有文字标签） */
+.z2a-kpis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px 12px;
+}
+
+.z2a-kpi {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid #e3e8f2;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+}
+
+.z2a-kpi strong {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.z2a-kpi.ok {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+}
+
+.z2a-kpi.ok strong {
+    color: #047857;
+}
+
+.z2a-kpi.warn {
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+}
+
+.z2a-kpi.warn strong {
+    color: #b45309;
+}
+
+.z2a-kpi.muted {
+    color: var(--muted);
 }
 
 /* 表格：固定布局 + 百分比列宽，1366 宽不横向溢出 */
@@ -354,10 +438,11 @@ onBeforeUnmount(() => {
 
 .z2a-table thead th {
     padding: 8px 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
@@ -370,6 +455,7 @@ onBeforeUnmount(() => {
     color: var(--text-soft);
     border-bottom: 1px solid #f2f4f7;
     vertical-align: middle;
+    transition: background-color 0.15s ease;
 }
 
 .z2a-table tbody tr:last-child td {
@@ -377,7 +463,7 @@ onBeforeUnmount(() => {
 }
 
 .z2a-table tbody tr:hover td {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 /* 账号列：单行省略，title 里带完整值 */
@@ -415,19 +501,19 @@ onBeforeUnmount(() => {
 
 .z2a-pill.ok {
     border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .z2a-pill.warn {
     border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .z2a-pill.muted {
     border-color: var(--line);
-    background: #f1f3f8;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
@@ -529,7 +615,7 @@ onBeforeUnmount(() => {
 .z2a-skeleton-bar {
     height: 9px;
     border-radius: 99px;
-    background: linear-gradient(90deg, #eef1f5 25%, #f8f9fb 37%, #eef1f5 63%);
+    background: linear-gradient(90deg, #eceff7 25%, #f9fbff 37%, #eceff7 63%);
     background-size: 400% 100%;
     animation: z2a-shimmer 1.4s ease infinite;
 }
@@ -567,7 +653,7 @@ onBeforeUnmount(() => {
     }
 }
 
-/* 空态：图标 + 两句说明 */
+/* 空态：图标光晕 + 顶部极淡品牌光 */
 .z2a-empty {
     display: flex;
     flex-direction: column;
@@ -575,19 +661,23 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 30px 16px 32px;
     text-align: center;
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .z2a-empty-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    color: var(--brand);
     margin-bottom: 4px;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
 }
 
 .z2a-empty-icon svg {
@@ -614,7 +704,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -644,5 +734,16 @@ onBeforeUnmount(() => {
     flex: 1;
     min-width: 0;
     word-break: break-all;
+}
+
+/* 尊重系统「减少动态效果」：骨架流光与行过渡全部停掉 */
+@media (prefers-reduced-motion: reduce) {
+    .z2a-skeleton-bar {
+        animation: none;
+    }
+
+    .z2a-table tbody td {
+        transition: none;
+    }
 }
 </style>

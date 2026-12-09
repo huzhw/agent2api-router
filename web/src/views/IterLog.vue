@@ -86,6 +86,7 @@ onBeforeUnmount(() => {
         <section class="acct-panel">
             <div class="acct-toolbar iter-toolbar">
                 <span class="iter-toolbar-note">
+                    <span class="ro-chip"><Icon name="eye" />只读</span>
                     版本记录来自仓库 CHANGELOG.md：构建时由 git 提交记录自动生成，不用手动维护
                 </span>
                 <div class="acct-toolbar-actions">
@@ -104,6 +105,7 @@ onBeforeUnmount(() => {
                 <!-- 更新步骤：其他 clone 部署的实例看到上游提示后照这里做 -->
                 <section class="iter-card iter-card-steps">
                     <div class="iter-card-head iter-card-head-steps">
+                        <span class="iter-card-icon"><Icon name="swap" /></span>
                         <span class="iter-card-title">怎么更新到最新版</span>
                         <span class="iter-card-sub">上游有新代码时，按这三步拉取并重启</span>
                     </div>
@@ -129,7 +131,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
 
-                <section v-for="(item, index) in list" :key="item.version" class="iter-card">
+                <section v-for="(item, index) in list" :key="item.version" class="iter-card" :class="{ 'iter-card-current': index === 0 }">
                     <div class="iter-card-head">
                         <div class="iter-ver-block">
                             <span class="iter-ver">{{ item.version }}</span>
@@ -172,9 +174,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* ── 工具栏 ──────────────────────────────────────────── */
+/* 底色交给全局 .acct-toolbar 的浅色渐变（本页不再盖成纯白） */
 .iter-toolbar {
     padding: 8px 14px;
-    background: var(--panel);
+}
+
+/* 只读徽标：品牌软底细边，与本组只读页同一口径（复用全局 .ro-chip 的类名） */
+.ro-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.ro-chip :deep(.nav-icon) {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 11px;
+    opacity: 1;
 }
 
 .iter-toolbar-note {
@@ -194,9 +223,19 @@ onBeforeUnmount(() => {
 }
 
 .iter-ver-now {
-    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid #c7d2fe;
+    border-radius: 6px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    line-height: 1;
 }
 
 /* 提示条：错误红字左细条，不铺整行底色 */
@@ -205,7 +244,7 @@ onBeforeUnmount(() => {
     margin: 8px 14px 0;
     padding: 2px 0 2px 10px;
     border-left: 2px solid var(--danger);
-    color: var(--danger);
+    color: #b91c1c;
     font-size: 12px;
 }
 
@@ -216,11 +255,37 @@ onBeforeUnmount(() => {
 }
 
 .iter-card {
+    position: relative;
     margin-bottom: 10px;
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
     overflow: hidden;
+}
+
+/* 最新一版：左侧一条品牌细脊，滚到哪都能认出「当前这版」
+   用伪元素而不是 inset 阴影：卡片头自带底色，会把 inset 阴影盖住 */
+.iter-card-current {
+    border-color: #dcdffb;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 18px 36px -28px rgba(30, 41, 89, 0.32);
+}
+
+.iter-card-current::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    width: 3px;
+    background: linear-gradient(180deg, rgba(79, 70, 229, 0.62) 0%, rgba(79, 70, 229, 0.34) 100%);
 }
 
 .iter-card:last-child {
@@ -229,7 +294,8 @@ onBeforeUnmount(() => {
 
 /* 说明卡：浅底区分，不和版本卡抢层级 */
 .iter-card-steps {
-    background: var(--surface-2);
+    border-color: #e0e6f5;
+    background: linear-gradient(180deg, #f8faff 0%, #f2f6fe 100%);
 }
 
 .iter-card-head {
@@ -237,7 +303,31 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 14px 6px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
+}
+
+/* 说明卡头的小图标：品牌软底方块，与版本号同一行不抢视线 */
+.iter-card-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid #e0e7ff;
+    border-radius: var(--radius-xs);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.05);
+}
+
+.iter-card-icon :deep(.nav-icon) {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 12px;
+    opacity: 1;
 }
 
 /* 说明卡是单一分区：标题与说明贴着排，不学版本卡左右分栏 */
@@ -279,11 +369,12 @@ onBeforeUnmount(() => {
 
 .iter-current {
     padding: 0 7px;
-    border: 1px solid #bbf7d0;
+    border: 1px solid #c6ead8;
     border-radius: 999px;
-    background: var(--ok-soft);
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
     font-size: 10.5px;
+    font-weight: 600;
     line-height: 18px;
     white-space: nowrap;
 }
@@ -304,9 +395,9 @@ onBeforeUnmount(() => {
 
 .iter-count {
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: #fff;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     line-height: 18px;
@@ -332,9 +423,9 @@ onBeforeUnmount(() => {
 }
 
 .iter-steps code {
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 5px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    border: 1px solid #dbe1fb;
+    border-radius: 6px;
     padding: 1px 6px;
     font-family: var(--font-mono);
     font-size: 11.5px;
@@ -383,7 +474,7 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 14px 2px;
+    padding: 8px 14px 2px;
     color: var(--text);
     font-size: 12px;
     font-weight: 600;
@@ -391,9 +482,9 @@ onBeforeUnmount(() => {
 
 .iter-group-count {
     padding: 0 6px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: #fff;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 400;
@@ -437,18 +528,23 @@ onBeforeUnmount(() => {
     padding: 40px 24px;
     text-align: center;
     color: var(--muted);
+    background-image: radial-gradient(360px 160px at 50% 26%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%);
 }
 
 .iter-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 42px;
+    height: 42px;
+    margin-bottom: 2px;
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .iter-empty-icon :deep(.nav-icon) {
@@ -479,17 +575,28 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: 8px;
     padding: 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e6ebf5;
     border-radius: var(--radius);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
 }
 
+/* 骨架：浅底 + 一道横向流光，不再整块灰闪 */
 .sk {
+    position: relative;
     display: block;
     height: 10px;
+    overflow: hidden;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: iter-sk-pulse 1.4s ease-in-out infinite;
+    background: #e9edf6;
+}
+
+.sk::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(247, 250, 255, 0) 0%, rgba(247, 250, 255, 0.95) 50%, rgba(247, 250, 255, 0) 100%);
+    transform: translateX(-100%);
+    animation: iter-sk-sheen 1.5s ease-in-out infinite;
 }
 
 .sk-ver {
@@ -505,14 +612,22 @@ onBeforeUnmount(() => {
     width: 45%;
 }
 
-@keyframes iter-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes iter-sk-sheen {
+    0% {
+        transform: translateX(-100%);
     }
 
-    50% {
-        opacity: 0.45;
+    60%,
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+/* 系统要求减少动态效果时：流光停住、只留静态骨架 */
+@media (prefers-reduced-motion: reduce) {
+    .sk::after {
+        animation: none;
+        opacity: 0;
     }
 }
 </style>

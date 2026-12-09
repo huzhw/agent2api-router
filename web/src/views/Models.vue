@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
+import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
 import { fetchModels, forceRefresh, fetchConfig } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
@@ -394,6 +395,7 @@ const filterLabel = computed(() => {
                     :key="provider.id"
                     class="models-group"
                     :data-channel-id="provider.id"
+                    :style="providerTint(provider.id)"
                 >
                     <header class="models-group-head">
                         <div class="models-group-ident">
@@ -614,11 +616,11 @@ const filterLabel = computed(() => {
     color: var(--brand);
 }
 
-/* 工具栏 */
+/* 工具栏：与表头同色渐变 */
 .acct-toolbar {
     gap: 10px 14px;
     padding: 10px 12px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 .acct-field-label {
@@ -631,21 +633,28 @@ const filterLabel = computed(() => {
     font-size: 12px;
 }
 
-/* 渠道分组卡：白底 1px 描边 10px 圆角，组与组之间 10px 间隔 */
+/* 渠道分组卡：白面渐变 + 左侧 3px 渠道色条 + 渠道色描边，组与组之间 10px 间隔 */
 .models-scroll {
     padding: 10px 12px 0;
 }
 
 .models-group {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background-color: #ffffff;
+    background-image:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, hsl(var(--ch-h), 46%, 98.2%) 100%);
+    border: 1px solid hsl(var(--ch-h), 38%, 90%);
+    border-left: 3px solid hsl(var(--ch-h), 46%, 74%);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px hsl(var(--ch-h), 45%, 42%);
     margin-bottom: 10px;
     overflow-x: auto;
     overflow-y: hidden;
 }
 
+/* 分组头：渠道色浅渐变 + 细底线 */
 .models-group-head {
     display: flex;
     align-items: center;
@@ -653,7 +662,8 @@ const filterLabel = computed(() => {
     gap: 12px;
     flex-wrap: wrap;
     padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
+    background-image: linear-gradient(180deg, hsl(var(--ch-h), 52%, 96.6%) 0%, hsl(var(--ch-h), 46%, 94.4%) 100%);
+    border-bottom: 1px solid hsl(var(--ch-h), 38%, 89%);
 }
 
 .models-group-ident {
@@ -693,7 +703,7 @@ const filterLabel = computed(() => {
     flex-wrap: wrap;
 }
 
-/* 细胶囊：1px 描边 + 浅底，字号 10.5–11，比圆点徽章更安静 */
+/* 细胶囊：软底 + 细边 + 顶部内高光，字号 10.5–11，比圆点徽章更安静 */
 .pill {
     display: inline-flex;
     align-items: center;
@@ -707,48 +717,50 @@ const filterLabel = computed(() => {
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .pill.ok {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .pill.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .pill.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .pill.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
     color: #0369a1;
 }
 
 .pill.muted {
-    border-color: var(--line);
-    background: #f1f3f8;
+    border-color: #e2e7f1;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
-/* 表头 11.5px / 600 次要色；正文 12.5px；行高约 40px */
+/* 表头：渠道色浅渐变 + 字距，11.5px / 600；正文 12.5px；行高约 40px */
 .models-group .models-table thead th {
     position: static;
     padding: 8px 8px;
-    background: var(--panel);
-    color: var(--muted);
+    background-image: linear-gradient(180deg, hsl(var(--ch-h), 52%, 97.4%) 0%, hsl(var(--ch-h), 44%, 94.8%) 100%);
+    color: hsl(var(--ch-h), 22%, 36%);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     border-top: none;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid hsl(var(--ch-h), 38%, 89%);
 }
 
 .models-group .models-table th.num {
@@ -763,7 +775,7 @@ const filterLabel = computed(() => {
 }
 
 .models-group .models-row:hover td {
-    background: #fafbfc;
+    background: hsl(var(--ch-h), 52%, 96.6%);
 }
 
 .models-table td.num {
@@ -772,7 +784,7 @@ const filterLabel = computed(() => {
 }
 
 .models-row.row-disabled td {
-    color: #9aa3b5;
+    color: var(--muted);
 }
 
 /* 模型名两行：大名 12.5px / 600，id 小字等宽，各自省略 */
@@ -804,7 +816,7 @@ const filterLabel = computed(() => {
 }
 
 .models-row.row-disabled .model-title {
-    color: #8b94a7;
+    color: var(--faint);
 }
 
 /* 来源判定：主行 12px、依据 10.5px，两行都省略 */
@@ -823,17 +835,19 @@ const filterLabel = computed(() => {
     color: var(--text-soft);
 }
 
-/* 成本：单价等宽、来源小字 */
+/* 成本：单价等宽加粗、来源小字 */
 .cost-text {
     font-family: var(--font-mono);
     font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 .cost-source {
     font-size: 10.5px;
 }
 
-/* 思考等级胶囊：细一号，选中品牌浅底 */
+/* 思考等级胶囊：细一号，默认静音软底，选中项品牌软底 + 品牌描边 */
 .level-line {
     gap: 3px;
 }
@@ -841,7 +855,15 @@ const filterLabel = computed(() => {
 .level-opt {
     padding: 1px 6px;
     border-radius: 99px;
+    border: 1px solid transparent;
+    background: rgba(241, 244, 250, 0.9);
     font-size: 10.5px;
+}
+
+.level-opt.on {
+    background: var(--vr-brand-grad-soft);
+    border-color: rgba(79, 70, 229, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 /* 能力徽标：细胶囊，开为浅绿、关为浅灰 */
@@ -852,6 +874,7 @@ const filterLabel = computed(() => {
 .cap {
     height: 17px;
     padding: 0 5px;
+    border: 1px solid transparent;
     border-radius: 99px;
     background: #f1f3f8;
     color: var(--faint);
@@ -860,11 +883,12 @@ const filterLabel = computed(() => {
 }
 
 .cap.on {
-    background: var(--ok-soft);
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
-/* 空态：居中说明 + 下一步提示 */
+/* 空态：品牌光晕 + 一道极淡流光，不用虚线灰框 */
 .models-state {
     display: flex;
     flex-direction: column;
@@ -872,10 +896,27 @@ const filterLabel = computed(() => {
     gap: 4px;
     margin: 12px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px solid #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(320px 150px at 50% 0%, rgba(79, 70, 229, 0.07) 0%, rgba(79, 70, 229, 0) 74%),
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 24%, rgba(99, 102, 241, 0.05) 48%, rgba(255, 255, 255, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f7f9fe 100%);
+    background-repeat: no-repeat;
+    background-size: auto, 220% 100%, auto;
+    animation: models-state-sheen 1.6s var(--vr-ease) 0.15s 1 both;
     text-align: center;
+}
+
+@keyframes models-state-sheen {
+    0% {
+        background-position: 0 0, 130% 0, 0 0;
+    }
+
+    100% {
+        background-position: 0 0, -30% 0, 0 0;
+    }
 }
 
 .models-state-title {
@@ -914,9 +955,23 @@ const filterLabel = computed(() => {
     font-size: 12.5px;
 }
 
+/* 已设档位不在模型声明里：保留红底警示（不能被上面的静音软底吃掉） */
+.level-opt.invalid {
+    background: var(--danger-soft);
+    border-color: #f6c9c9;
+    color: var(--danger);
+}
+
 .acct-footer {
     padding: 8px 12px;
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     font-size: 11.5px;
+}
+
+/* 减少动态效果：空态流光只留静态底 */
+@media (prefers-reduced-motion: reduce) {
+    .models-state {
+        animation: none;
+    }
 }
 </style>

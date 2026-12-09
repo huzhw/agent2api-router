@@ -1277,4 +1277,39 @@ onMounted(() => {
     font-size: 10px;
     line-height: 1.4;
 }
+
+/* 成员来源图例：浅底细边一条，悬停说明跟在右侧 */
+.cap-members-legend {
+    padding: 6px 8px 8px;
+    border: 1px solid #e4e9f3;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
+    margin-bottom: 8px;
+}
+
+/* 失效映射区：浅琥珀底 + 左色条，和正常成员表分开 */
+.cap-orphan {
+    border: 1px solid #fde68a;
+    border-left: 3px solid #f59e0b;
+    border-radius: var(--radius-sm);
+    background: linear-gradient(180deg, #fffdf7 0%, #fffaf0 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 两个治理弹窗：白底渐变 + 更深的浮层阴影 */
+.cap-score-modal,
+.cap-clean-modal {
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 24px 64px -24px rgba(15, 23, 42, 0.45);
+}
+
+/* 归属行胶囊：软底细边，与成员表表头同一语言 */
+.plan-tier {
+    border: 1px solid #dbe2f0;
+    background: linear-gradient(180deg, #ffffff 0%, #f3f6fd 100%);
+    color: #4338ca;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
 </style>

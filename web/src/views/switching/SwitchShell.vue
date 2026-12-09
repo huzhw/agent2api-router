@@ -41,6 +41,7 @@ function go(id) {
     <div class="account-page">
         <section class="acct-panel">
             <div class="acct-toolbar">
+                <span class="switch-ro-pill" title="这一组页面只解释规则，不改配置">只读</span>
                 <span class="muted-text acct-toolbar-note">{{ lead }}</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -49,17 +50,18 @@ function go(id) {
             </div>
 
             <nav v-if="stage > 0" class="plan-sw-nav" aria-label="五环导航">
-                <button
-                    v-for="(item, idx) in STAGES"
-                    :key="item.id"
-                    type="button"
-                    class="plan-sw-nav-item"
-                    :class="{ active: idx + 1 === stage }"
-                    @click="go(item.id)"
-                >
-                    <span class="plan-sw-nav-no">{{ idx + 1 }}</span>
-                    {{ item.label }}
-                </button>
+                <template v-for="(item, idx) in STAGES" :key="item.id">
+                    <button
+                        type="button"
+                        class="plan-sw-nav-item"
+                        :class="{ active: idx + 1 === stage }"
+                        @click="go(item.id)"
+                    >
+                        <span class="plan-sw-nav-no">{{ idx + 1 }}</span>
+                        {{ item.label }}
+                    </button>
+                    <span v-if="idx < STAGES.length - 1" class="plan-sw-nav-arrow" aria-hidden="true">→</span>
+                </template>
             </nav>
 
             <slot />
@@ -80,3 +82,119 @@ function go(id) {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 换号规则外壳：只读提示 + 五环导航（编号 / 箭头 / 当前环高亮）── */
+
+/* 工具栏里的只读小胶囊：一眼区分「说明页」与「可配置页」 */
+.switch-ro-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 9px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgba(79, 70, 229, 0.10);
+}
+
+.switch-ro-pill::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #4f46e5;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+}
+
+/* 五环导航条：浅色渐变底 + 顶部内高光 */
+.plan-sw-nav {
+    border-color: #e4e9f3;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.03);
+}
+
+.plan-sw-nav-item {
+    border: 1px solid transparent;
+    transition:
+        background 0.15s ease,
+        border-color 0.15s ease,
+        color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+.plan-sw-nav-item:hover {
+    background: rgba(79, 70, 229, 0.06);
+    border-color: rgba(79, 70, 229, 0.10);
+}
+
+/* 当前环：白底浮起 + 靛蓝描边，与顶栏激活标签同一口径 */
+.plan-sw-nav-item.active {
+    border-color: #c7d2fe;
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
+    color: #4338ca;
+    font-weight: 600;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 1px 2px rgba(16, 24, 40, 0.05),
+        0 8px 16px -12px rgba(30, 41, 89, 0.35);
+}
+
+/* 环序号：软底细边圆胶囊；当前环换成品牌渐变 */
+.plan-sw-nav-no {
+    border: 1px solid #c7d2fe;
+    background: linear-gradient(180deg, #eef2ff 0%, #e3e9ff 100%);
+    color: #4338ca;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.plan-sw-nav-item.active .plan-sw-nav-no {
+    border-color: rgba(67, 56, 202, 0.85);
+    background: linear-gradient(135deg, #5f61ea 0%, #4338ca 100%);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        0 2px 6px -2px rgba(79, 70, 229, 0.55);
+}
+
+/* 环与环之间的链路箭头 */
+.plan-sw-nav-arrow {
+    color: #b9c3d8;
+    font-size: 11px;
+    line-height: 1;
+    padding: 0 1px;
+    user-select: none;
+}
+
+/* 页底上一环 / 下一环：做成轻按钮，不再是一行裸文字 */
+.plan-sw-nav-bottom {
+    justify-content: space-between;
+}
+
+.plan-sw-nav-bottom .plan-sw-nav-item {
+    border-color: var(--line);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+.plan-sw-nav-bottom .plan-sw-nav-item:hover {
+    border-color: #c7d2fe;
+    background: linear-gradient(180deg, #ffffff 0%, #f2f5ff 100%);
+    color: #4338ca;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .plan-sw-nav-item,
+    .plan-sw-nav-item:hover {
+        transition: none;
+    }
+}
+</style>

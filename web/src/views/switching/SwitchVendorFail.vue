@@ -502,14 +502,19 @@ function goFailure() {
     margin: 0;
     padding: 0;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .plan-sw-head {
     padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f8faff 100%);
 }
 
 .plan-sw-title {
@@ -539,9 +544,9 @@ function goFailure() {
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -559,10 +564,11 @@ function goFailure() {
     padding: 0 12px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     white-space: nowrap;
 }
 
@@ -579,7 +585,7 @@ function goFailure() {
 }
 
 .plan-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .plan-table tbody tr:last-child td {
@@ -610,9 +616,9 @@ function goFailure() {
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -628,16 +634,18 @@ function goFailure() {
     text-align: center;
 }
 
-/* 接入分组标题行：浅底分隔带，横跨整表 */
+/* 接入分组标题行：浅品牌底分隔带，横跨整表，组与组一眼分得开 */
 .plan-table.plan-switch-table tbody tr.vendor-group-row td {
     height: 30px;
     padding: 0 12px;
-    background: var(--surface-2);
+    border-top: 1px solid #e4e9f3;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.075) 0%, rgba(79, 70, 229, 0.02) 62%, rgba(79, 70, 229, 0) 100%);
+    box-shadow: inset 2px 0 0 rgba(79, 70, 229, 0.30);
 }
 
 .plan-table.plan-switch-table tbody tr.vendor-group-row:hover td {
-    background: var(--surface-2);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.075) 0%, rgba(79, 70, 229, 0.02) 62%, rgba(79, 70, 229, 0) 100%);
 }
 
 .vendor-group-head {
@@ -652,9 +660,9 @@ function goFailure() {
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #f6f8fc 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -671,8 +679,14 @@ function goFailure() {
 
 .vendor-group-count {
     flex: none;
-    color: var(--faint);
-    font-size: 11px;
+    padding: 0 6px;
+    border: 1px solid #dbe4f5;
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -696,7 +710,7 @@ function goFailure() {
 
 .plan-switch-table tr.row-acct:hover td,
 .plan-switch-table tr.row-chan:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .plan-switch-table tr.row-acct td:first-child {
@@ -707,17 +721,18 @@ function goFailure() {
     box-shadow: inset 2px 0 0 #fbbf24;
 }
 
-/* 页内说明与分节标题 */
+/* 页内说明与分节标题：浅蓝底说明卡，分节标题带品牌小色条 */
 .plan-notice.info {
     margin: 12px 16px;
     padding: 9px 12px;
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--info);
+    border: 1px solid #dbe9fb;
+    border-left: 3px solid var(--info);
     border-radius: var(--radius-sm);
-    background: var(--info-soft);
+    background: linear-gradient(180deg, #f7fbff 0%, #eef7ff 100%);
     color: var(--text-soft);
     font-size: 11.5px;
     line-height: 1.7;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .plan-notice.info b {
@@ -727,7 +742,7 @@ function goFailure() {
 
 .plan-notice.info code {
     padding: 1px 5px;
-    border: 1px solid var(--line);
+    border: 1px solid #dbe4f5;
     border-radius: 4px;
     background: var(--panel);
     color: var(--text-soft);
@@ -736,12 +751,26 @@ function goFailure() {
 }
 
 .plan-sw-cap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
     margin: 0;
     padding: 12px 16px 6px;
     border-top: 1px solid var(--line);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.045) 0%, rgba(79, 70, 229, 0) 62%);
     color: var(--text);
     font-size: 12.5px;
     font-weight: 600;
+}
+
+.plan-sw-cap::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #7c7cf6 0%, #4f46e5 100%);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.10);
 }
 
 .plan-sw-exit {
@@ -752,7 +781,7 @@ function goFailure() {
     margin: 0;
     padding: 10px 16px 12px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
 }
 
 /* 出口与行色标签：细胶囊 + 小圆点，不用大色块 */
@@ -781,25 +810,25 @@ function goFailure() {
 
 .sw-chip.ok {
     border-color: #bbf7d0;
-    background: #fbfefc;
+    background: linear-gradient(180deg, #fbfefc 0%, #f0fbf5 100%);
     color: #047857;
 }
 
 .sw-chip.info {
     border-color: #bfdbfe;
-    background: #fafcff;
+    background: linear-gradient(180deg, #fafcff 0%, #eff6ff 100%);
     color: #1d4ed8;
 }
 
 .sw-chip.danger {
     border-color: #fecaca;
-    background: #fffafa;
+    background: linear-gradient(180deg, #fffafa 0%, #fff1f1 100%);
     color: #b91c1c;
 }
 
 .sw-chip.warn {
     border-color: #fde68a;
-    background: #fffdf7;
+    background: linear-gradient(180deg, #fffdf7 0%, #fff7e3 100%);
     color: #b45309;
 }
 

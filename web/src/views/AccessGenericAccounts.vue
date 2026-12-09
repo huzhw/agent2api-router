@@ -52,6 +52,24 @@ const accounts = computed(() => {
     return list;
 });
 
+/** 页首 KPI（纯展示汇总）：可路由 / 余额已读 / 额度桶条目；不改账号状态判定 */
+const kpi = computed(() => {
+    let routable = 0;
+    let balanceKnown = 0;
+    let buckets = 0;
+    for (const account of accounts.value) {
+        if (account?.routable === true) {
+            routable += 1;
+        }
+        if (account?.balance?.unlimited === true
+            || (account?.balance?.remaining !== null && account?.balance?.remaining !== undefined)) {
+            balanceKnown += 1;
+        }
+        buckets += quotaRows(account).length;
+    }
+    return { routable, balanceKnown, buckets };
+});
+
 /**
  * 池内账号（只读 · 选号在面板）：适配器把面板的逐号 × 模型 24h 额度窗口挂在账号 meta 上。
  * Router 不定号、不逐号冷却，这块只给排查「哪个号没额度 / 被冷却」用。
@@ -411,14 +429,31 @@ onBeforeUnmount(() => {
         </div>
 
         <section class="ax-panel">
-            <div class="ax-toolbar">
-                <span class="ax-toolbar-note">
-                    共 {{ accounts.length }} 个号 · 接入 {{ accessId }} · 类型 {{ displayOr(accessRow?.kind, '—') }}
-                </span>
-                <div class="ax-toolbar-actions">
+            <header class="ax-panel-head">
+                <div class="ax-panel-ident">
+                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
+                    <div class="ax-panel-text">
+                        <div class="ax-panel-title">
+                            账号与额度
+                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                        </div>
+                        <div class="ax-panel-sub">
+                            共 {{ accounts.length }} 个号 · 接入类型 {{ displayOr(accessRow?.kind, '—') }} · 只读 · 额度读不到写「—」
+                        </div>
+                    </div>
+                </div>
+                <div class="ax-panel-actions">
                     <span class="refresh-note">每 20 秒自动刷新 · 更新于 {{ pulledAt ? fmtDateTime(pulledAt) : '—' }}</span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
+            </header>
+
+            <!-- 页首 KPI：只做展示汇总，状态 / 余额口径仍走原字段 -->
+            <div v-if="exists && enabled && accounts.length > 0" class="ax-kpis">
+                <span class="ax-kpi">账号 <strong>{{ accounts.length }}</strong></span>
+                <span class="ax-kpi ok">可路由 <strong>{{ kpi.routable }}</strong></span>
+                <span class="ax-kpi info">余额已读 <strong>{{ kpi.balanceKnown }}</strong></span>
+                <span class="ax-kpi">额度桶 <strong>{{ kpi.buckets }}</strong></span>
             </div>
 
             <div v-if="loading && !payload" class="ax-empty">
@@ -591,3 +626,150 @@ onBeforeUnmount(() => {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 通用账号与额度：本组件内的表面层（不改全局 ax- 基线）────────── */
+
+.ax-panel {
+    background: var(--vr-surface-grad);
+    border-color: var(--vr-card-border);
+    box-shadow: var(--vr-card-shadow);
+}
+
+/* 卡头：浅色渐变底 + 顶部内高光 */
+.ax-panel-head {
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 接入徽标：品牌渐变 + 品牌色落影 */
+.ax-mark {
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+}
+
+/* 页首 KPI：软底细边胶囊，数值等宽 */
+.ax-kpis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.ax-kpi {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid #e3e8f2;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+}
+
+.ax-kpi strong {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.ax-kpi.ok {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+}
+
+.ax-kpi.ok strong {
+    color: #047857;
+}
+
+.ax-kpi.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+}
+
+.ax-kpi.info strong {
+    color: #0369a1;
+}
+
+/* 表头浅色渐变 + 字距；行 hover 淡蓝 */
+.ax-table thead th {
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
+    color: var(--muted);
+    letter-spacing: 0.04em;
+}
+
+.ax-table tbody td {
+    transition: background-color 0.15s ease;
+}
+
+.ax-table tbody tr:hover td {
+    background: #f3f7ff;
+}
+
+/* 状态胶囊软底（与全站 chip 同色系） */
+.chip.ok {
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
+}
+
+.chip.warn {
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
+}
+
+.chip.danger {
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
+}
+
+.chip.muted {
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
+    color: var(--muted);
+}
+
+/* 空态：顶部极淡品牌光 + 图标光晕（CSS 画的圆点，纯装饰） */
+.ax-empty {
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
+}
+
+.ax-empty::before {
+    content: "";
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    margin-bottom: 6px;
+    border-radius: 50%;
+    background:
+        radial-gradient(circle at 50% 50%, rgba(79, 70, 229, 0.20) 0 2px, rgba(79, 70, 229, 0) 2.5px),
+        linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
+}
+
+.ax-alert.danger {
+    background: linear-gradient(180deg, #fff7f7 0%, #fef2f2 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ax-table tbody td {
+        transition: none;
+    }
+}
+</style>

@@ -834,15 +834,16 @@ async function doClean() {
     white-space: nowrap;
 }
 
-/* 分段按钮：细边框胶囊 */
+/* 分段按钮：细边框胶囊，激活项白底浮起 */
 .groups-seg {
     display: inline-flex;
     align-items: center;
     gap: 2px;
     padding: 2px;
     border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-2);
+    border-radius: 10px;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef2f9 100%);
+    box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.04);
 }
 
 .groups-seg-btn {
@@ -852,12 +853,18 @@ async function doClean() {
     height: 24px;
     padding: 0 9px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
-    color: var(--text-soft);
+    color: var(--muted);
     font-family: inherit;
     font-size: 11.5px;
     cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.groups-seg-btn:hover {
+    background: rgba(255, 255, 255, 0.72);
+    color: var(--text);
 }
 
 .groups-seg-btn b {
@@ -868,10 +875,13 @@ async function doClean() {
 }
 
 .groups-seg-btn.active {
-    background: var(--panel);
+    background: #ffffff;
     color: var(--brand);
     font-weight: 600;
-    box-shadow: var(--shadow);
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.08),
+        0 1px 2px rgba(16, 24, 40, 0.06),
+        0 6px 14px -10px rgba(30, 41, 89, 0.25);
 }
 
 .groups-seg-btn.active b {
@@ -886,7 +896,7 @@ async function doClean() {
     gap: 4px 0;
     padding: 8px 16px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .groups-stat {
@@ -941,45 +951,51 @@ async function doClean() {
     padding: 0 8px;
     border: 1px solid #c7d2fe;
     border-radius: 99px;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
     font-size: 10.5px;
     font-weight: 600;
     line-height: 19px;
+    letter-spacing: 0.02em;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 /* 提示条 */
 .groups-notice {
     margin: 10px 16px 0;
     padding: 8px 12px;
-    border: 1px solid #fde68a;
-    border-radius: 8px;
-    background: var(--warn-soft);
+    border: 1px solid #f5ddb0;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
     color: #92400e;
     font-size: 12px;
     line-height: 1.6;
+    box-shadow: inset 3px 0 0 rgba(217, 119, 6, 0.32);
 }
 
 .groups-notice.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
+    box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.32);
 }
 
 .groups-notice.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
     color: #075985;
+    box-shadow: inset 3px 0 0 rgba(14, 165, 233, 0.32);
 }
 
 .groups-notice.ok {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
+    box-shadow: inset 3px 0 0 rgba(5, 150, 105, 0.32);
 }
 
-/* 空态：图标 + 说明 */
+/* 空态：图标光晕 + 极淡径向渐变，不整块灰 */
 .groups-empty {
     display: flex;
     flex-direction: column;
@@ -987,9 +1003,12 @@ async function doClean() {
     gap: 4px;
     margin: 10px 16px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
     text-align: center;
 }
 
@@ -1000,10 +1019,13 @@ async function doClean() {
     width: 42px;
     height: 42px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .groups-empty-icon :deep(.nav-icon) {
@@ -1024,7 +1046,7 @@ async function doClean() {
     font-size: 12px;
 }
 
-/* 渠道分组卡：白底 + 1px var(--line) + 10px 圆角 */
+/* 渠道分组卡：白底渐变 + 1px 柔边 + 12px 圆角 + 两层阴影 */
 .groups-scroll {
     padding: 10px 16px 0;
 }
@@ -1032,10 +1054,13 @@ async function doClean() {
 .groups-channel {
     margin-bottom: 10px;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .groups-channel-head {
@@ -1046,7 +1071,7 @@ async function doClean() {
     flex-wrap: wrap;
     padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .groups-channel-ident {
@@ -1106,31 +1131,31 @@ async function doClean() {
 }
 
 .groups-pill.ok {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .groups-pill.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .groups-pill.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
     color: #0369a1;
 }
 
 .groups-pill.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .groups-pill.muted {
-    background: #f1f3f8;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
 }
 
 .groups-dot {
@@ -1153,10 +1178,11 @@ async function doClean() {
     padding: 0 10px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -1176,7 +1202,7 @@ async function doClean() {
 }
 
 .groups-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .groups-table tbody tr:last-child td {
@@ -1252,7 +1278,7 @@ async function doClean() {
     padding: 0 7px;
     border: 1px solid #c7d2fe;
     border-radius: 99px;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
     font-size: 10.5px;
     font-weight: 600;
@@ -1331,9 +1357,9 @@ async function doClean() {
     margin: 6px 0 0;
     padding: 8px 10px;
     overflow: auto;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-2);
+    border: 1px solid #e4e9f3;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
     color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: 11px;
@@ -1378,7 +1404,7 @@ async function doClean() {
 .groups-footer {
     margin-top: 6px;
     padding: 8px 16px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     font-size: 11.5px;
 }
 </style>

@@ -342,3 +342,82 @@ onBeforeUnmount(() => {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 通用接入总览：本组件内的表面层（不改全局 ax- 基线）──────────
+   卡片 / 工具栏 / 页脚已由 visual-refresh.css 统一；这里补卡头、
+   徽标、指标格、能力胶囊与空态的层次。 */
+
+.ax-panel {
+    background: var(--vr-surface-grad);
+    border-color: var(--vr-card-border);
+    box-shadow: var(--vr-card-shadow);
+}
+
+/* 卡头：浅色渐变底 + 顶部内高光 */
+.ax-panel-head {
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 接入徽标：品牌渐变 + 品牌色落影 */
+.ax-mark {
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+}
+
+/* 指标格：浅渐变底 + 顶部内高光 */
+.ax-metric {
+    border-color: #e6ebf5;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
+}
+
+/* 能力位胶囊：软底细边，亮态绿色，暗态中性 */
+.ax-cap {
+    border: 1px solid #e3e8f2;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    color: var(--muted);
+    font-weight: 500;
+}
+
+.ax-cap.on {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
+}
+
+/* 空态：顶部极淡品牌光 + 图标光晕（CSS 画的圆点，纯装饰） */
+.ax-empty {
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
+}
+
+.ax-empty::before {
+    content: "";
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    margin-bottom: 6px;
+    border-radius: 50%;
+    background:
+        radial-gradient(circle at 50% 50%, rgba(79, 70, 229, 0.20) 0 2px, rgba(79, 70, 229, 0) 2.5px),
+        linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
+}
+
+/* 提示条：软底渐变 */
+.ax-alert.danger {
+    background: linear-gradient(180deg, #fff7f7 0%, #fef2f2 100%);
+}
+
+.ax-alert.ok {
+    background: linear-gradient(180deg, #f4fdf9 0%, #ecfdf5 100%);
+}
+</style>

@@ -31,6 +31,21 @@ async function pull() {
 const rows = computed(() => Array.isArray(pool.value?.models) ? pool.value.models : []);
 const disabled = computed(() => pool.value?.enabled === false);
 
+/** KPI 汇总（纯展示）：模型数 / 有额度读数 / 剩余为 0 的模型 */
+const summary = computed(() => {
+    let withQuota = 0;
+    let exhausted = 0;
+    for (const row of rows.value) {
+        if (row.remaining !== null && row.remaining !== undefined) {
+            withQuota += 1;
+            if (Number(row.remaining) <= 0) {
+                exhausted += 1;
+            }
+        }
+    }
+    return { withQuota, exhausted };
+});
+
 /**
  * 剩余占比：总量为 0 不给百分比（不拿 0 除）。
  * null = 未查询，必须先判掉：Number(null) === 0 会把「没读到」画成 0%（红线：不拿 0 冒充未知）。
@@ -85,6 +100,15 @@ onBeforeUnmount(() => {
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </header>
+
+            <!-- 额度概览：只做展示汇总，占比与耗尽判定仍走 percentOf / 原字段 -->
+            <div v-if="pool && !disabled && rows.length > 0" class="z2a-kpis">
+                <span class="z2a-kpi">模型 <strong>{{ rows.length }}</strong></span>
+                <span class="z2a-kpi info">有额度读数 <strong>{{ summary.withQuota }}</strong></span>
+                <span class="z2a-kpi" :class="{ 'is-alert': summary.exhausted > 0 }">
+                    剩余为 0 <strong>{{ summary.exhausted }}</strong>
+                </span>
+            </div>
 
             <div v-if="loading && !pool" class="z2a-skeleton" aria-hidden="true">
                 <div v-for="n in 5" :key="n" class="z2a-skeleton-row">
@@ -163,7 +187,7 @@ onBeforeUnmount(() => {
                             <td class="num">
                                 <span v-if="percentOf(row) === null" class="muted-text">—</span>
                                 <span v-else class="ratio-cell">
-                                    <span class="ratio-track"><i class="ratio-fill" :style="{ width: `${percentOf(row)}%` }"></i></span>
+                                    <span class="ratio-track"><i class="ratio-fill" :class="{ low: percentOf(row) <= 15 }" :style="{ width: `${percentOf(row)}%` }"></i></span>
                                     <span class="ratio-text">{{ percentOf(row) }}%</span>
                                 </span>
                             </td>
@@ -202,10 +226,10 @@ onBeforeUnmount(() => {
 }
 
 .z2a-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
 }
 
@@ -217,6 +241,8 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .z2a-ident {
@@ -226,6 +252,7 @@ onBeforeUnmount(() => {
     min-width: 0;
 }
 
+/* 接入徽标：品牌渐变 + 顶部内高光 */
 .z2a-mark {
     width: 28px;
     height: 28px;
@@ -234,11 +261,15 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
 }
 
 .z2a-ident-text {
@@ -270,6 +301,55 @@ onBeforeUnmount(() => {
     color: var(--muted);
     font-size: 11.5px;
     white-space: nowrap;
+}
+
+/* 额度概览：软底细边胶囊 */
+.z2a-kpis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px 12px;
+}
+
+.z2a-kpi {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid #e3e8f2;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+}
+
+.z2a-kpi strong {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.z2a-kpi.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+}
+
+.z2a-kpi.info strong {
+    color: #0369a1;
+}
+
+.z2a-kpi.is-alert {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+}
+
+.z2a-kpi.is-alert strong {
+    color: #b91c1c;
 }
 
 /* 表格：固定布局，7 列在 1366 宽内不横向溢出 */
@@ -306,10 +386,11 @@ onBeforeUnmount(() => {
 
 .z2a-table thead th {
     padding: 8px 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
@@ -328,6 +409,7 @@ onBeforeUnmount(() => {
     color: var(--text-soft);
     border-bottom: 1px solid #f2f4f7;
     vertical-align: middle;
+    transition: background-color 0.15s ease;
 }
 
 .z2a-table tbody tr:last-child td {
@@ -335,7 +417,7 @@ onBeforeUnmount(() => {
 }
 
 .z2a-table tbody tr:hover td {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 .mono {
@@ -373,6 +455,7 @@ onBeforeUnmount(() => {
     flex: 0 1 42px;
     border-radius: 99px;
     background: #e8ebf1;
+    box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.06);
     overflow: hidden;
 }
 
@@ -380,7 +463,13 @@ onBeforeUnmount(() => {
     display: block;
     height: 100%;
     border-radius: 99px;
-    background: var(--brand);
+    background: linear-gradient(90deg, #6366f1 0%, #4f46e5 100%);
+    transition: width 0.3s ease;
+}
+
+/* 剩余低：轨道转琥珀，但仍以右侧百分比数字为准（颜色不单独表意） */
+.ratio-fill.low {
+    background: linear-gradient(90deg, #f59e0b 0%, #d97706 100%);
 }
 
 .ratio-text {
@@ -408,7 +497,7 @@ onBeforeUnmount(() => {
 .z2a-skeleton-bar {
     height: 9px;
     border-radius: 99px;
-    background: linear-gradient(90deg, #eef1f5 25%, #f8f9fb 37%, #eef1f5 63%);
+    background: linear-gradient(90deg, #eceff7 25%, #f9fbff 37%, #eceff7 63%);
     background-size: 400% 100%;
     animation: z2a-shimmer 1.4s ease infinite;
 }
@@ -446,19 +535,23 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 30px 16px 32px;
     text-align: center;
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .z2a-empty-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    color: var(--brand);
     margin-bottom: 4px;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
 }
 
 .z2a-empty-icon svg {
@@ -485,7 +578,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -515,5 +608,17 @@ onBeforeUnmount(() => {
     flex: 1;
     min-width: 0;
     word-break: break-all;
+}
+
+/* 尊重系统「减少动态效果」 */
+@media (prefers-reduced-motion: reduce) {
+    .z2a-skeleton-bar {
+        animation: none;
+    }
+
+    .z2a-table tbody td,
+    .ratio-fill {
+        transition: none;
+    }
 }
 </style>

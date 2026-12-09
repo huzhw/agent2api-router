@@ -743,7 +743,7 @@ async function reloadConfig() {
 }
 
 .vis-page :deep(.chan-rail-item.active) {
-    background: var(--brand-soft);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.13) 0%, rgba(79, 70, 229, 0.045) 72%, rgba(79, 70, 229, 0) 100%);
     color: var(--brand);
     font-weight: 600;
 }
@@ -756,7 +756,7 @@ async function reloadConfig() {
     bottom: 5px;
     width: 2px;
     border-radius: 99px;
-    background: var(--brand);
+    background: linear-gradient(180deg, #7c7cf6 0%, #4f46e5 100%);
 }
 
 .vis-page :deep(.chan-rail-count) {
@@ -777,7 +777,7 @@ async function reloadConfig() {
     gap: 8px;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .vis-toolbar-row {
@@ -800,32 +800,41 @@ async function reloadConfig() {
 .vis-chip-btn {
     height: 26px;
     padding: 0 10px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #f6f8fc 100%);
     color: var(--text-soft);
     font-family: inherit;
     font-size: 11px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .vis-chip-btn:hover {
-    background: var(--surface-2);
+    border-color: #c7d2fe;
+    background: linear-gradient(180deg, #ffffff 0%, #f2f5ff 100%);
+    color: #4338ca;
 }
 
 .vis-chip-btn.active {
     border-color: #c7d2fe;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
     color: var(--brand);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 1px 2px rgba(79, 70, 229, 0.12);
 }
 
 .vis-chip-btn.warn.active {
     border-color: #fde68a;
-    background: var(--warn-soft);
+    background: linear-gradient(180deg, #fffdf7 0%, #fff5df 100%);
     color: var(--warn);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 1px 2px rgba(217, 119, 6, 0.12);
 }
 
 .vis-toolbar-note {
@@ -880,9 +889,9 @@ async function reloadConfig() {
     align-items: center;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -892,39 +901,42 @@ async function reloadConfig() {
 
 .vis-pill.ok {
     border-color: #bbf7d0;
-    background: var(--ok-soft);
+    background: linear-gradient(180deg, #fbfefc 0%, #edfaf4 100%);
     color: var(--ok);
 }
 
 .vis-pill.warn {
     border-color: #fde68a;
-    background: var(--warn-soft);
+    background: linear-gradient(180deg, #fffdf7 0%, #fff5df 100%);
     color: var(--warn);
 }
 
 .vis-pill.danger {
     border-color: #fecaca;
-    background: var(--danger-soft);
+    background: linear-gradient(180deg, #fffafa 0%, #ffeded 100%);
     color: var(--danger);
 }
 
 .vis-pill.info {
     border-color: #bae6fd;
-    background: var(--info-soft);
+    background: linear-gradient(180deg, #f7fcff 0%, #eaf6ff 100%);
     color: #0369a1;
 }
 
-/* 渠道分组卡：白底 + 1px 描边 + 10px 圆角 */
+/* 渠道分组卡：白底 + 1px 描边 + 顶部内高光 + 两层阴影 */
 .vis-scroll {
     padding: 10px 14px 0;
 }
 
 .vis-group {
     margin-bottom: 10px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
     overflow: hidden;
 }
 
@@ -936,6 +948,7 @@ async function reloadConfig() {
     flex-wrap: wrap;
     padding: 10px 12px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .vis-group-ident {
@@ -1034,10 +1047,11 @@ async function reloadConfig() {
     padding: 0 8px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.03em;
     text-align: left;
     vertical-align: middle;
     white-space: nowrap;
@@ -1053,6 +1067,7 @@ async function reloadConfig() {
 
 .vis-thead-sub th {
     height: 28px;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
 }
 
 .vis-th-start {
@@ -1072,7 +1087,7 @@ async function reloadConfig() {
 }
 
 .vis-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .vis-table tbody tr:last-child td {
@@ -1145,21 +1160,22 @@ async function reloadConfig() {
     text-overflow: ellipsis;
 }
 
-/* 人工三态：细边框胶囊，三段紧凑排一行 */
+/* 人工三态：细边框胶囊，三段紧凑排一行；激活段白底浮起 */
 .vis-tri {
     display: inline-flex;
     align-items: stretch;
     height: 26px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--panel);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     overflow: hidden;
+    box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.04);
 }
 
 .vis-tri-btn {
     padding: 0 4px;
     border: none;
-    border-left: 1px solid var(--line);
+    border-left: 1px solid #e2e7f1;
     background: transparent;
     color: var(--muted);
     font-family: inherit;
@@ -1168,7 +1184,7 @@ async function reloadConfig() {
     line-height: 1;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.15s, color 0.15s;
+    transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .vis-tri-btn:first-child {
@@ -1176,12 +1192,16 @@ async function reloadConfig() {
 }
 
 .vis-tri-btn:hover {
-    background: var(--surface-2);
+    background: rgba(255, 255, 255, 0.72);
+    color: var(--text);
 }
 
 .vis-tri-btn.active {
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
     color: var(--brand);
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.10),
+        0 1px 2px rgba(16, 24, 40, 0.06);
 }
 
 .vis-input {
@@ -1232,7 +1252,7 @@ async function reloadConfig() {
     text-overflow: ellipsis;
 }
 
-/* 空态 / 骨架 */
+/* 空态：图标光晕 + 说明，不再是整块灰 */
 .vis-empty {
     display: flex;
     flex-direction: column;
@@ -1240,9 +1260,12 @@ async function reloadConfig() {
     gap: 4px;
     margin: 12px 14px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #d5dce9;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%);
+    background-repeat: no-repeat;
     text-align: center;
 }
 
@@ -1253,10 +1276,13 @@ async function reloadConfig() {
     width: 40px;
     height: 40px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -14px rgba(79, 70, 229, 0.55);
 }
 
 .vis-empty-icon :deep(.nav-icon) {
@@ -1288,16 +1314,27 @@ async function reloadConfig() {
     align-items: center;
     gap: 10px;
     padding: 10px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
 }
 
 .vis-sk {
     height: 12px;
     border-radius: 6px;
-    background: #eef1f6;
-    animation: vis-sk-pulse 1.4s ease-in-out infinite;
+    background: linear-gradient(90deg, #edf0f7 25%, #f6f8fc 42%, #edf0f7 58%);
+    background-size: 220% 100%;
+    animation: vis-sk-shimmer 1.5s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+@keyframes vis-sk-shimmer {
+    0% {
+        background-position: 130% 0;
+    }
+
+    100% {
+        background-position: -30% 0;
+    }
 }
 
 .vis-sk-model {
@@ -1313,14 +1350,9 @@ async function reloadConfig() {
     margin-left: auto;
 }
 
-@keyframes vis-sk-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
-    }
-
-    50% {
-        opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+    .vis-sk {
+        animation: none;
     }
 }
 
@@ -1336,7 +1368,10 @@ async function reloadConfig() {
     margin-top: 12px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: rgba(255, 255, 255, 0.94);
+    -webkit-backdrop-filter: saturate(160%) blur(8px);
+    backdrop-filter: saturate(160%) blur(8px);
+    box-shadow: 0 -8px 18px -18px rgba(30, 41, 89, 0.35);
 }
 
 .vis-savebar-text {
@@ -1356,7 +1391,7 @@ async function reloadConfig() {
     gap: 10px;
     padding: 8px 14px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9fe 100%);
     color: var(--muted);
     font-size: 11.5px;
 }

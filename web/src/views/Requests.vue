@@ -472,7 +472,7 @@ onBeforeUnmount(() => {
 .req-toolbar {
     gap: 12px;
     padding: 8px 14px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 .req-toolbar-note {
@@ -508,16 +508,22 @@ onBeforeUnmount(() => {
     width: 210px;
 }
 
-/* ── 读数条：四个读数一行，竖线分隔 ───────────────────── */
+/* 搜索框聚焦：品牌描边 + 一圈柔光环（Naive 内部描边单独一套，普通 input 规则够不到） */
+.req-toolbar :deep(.acct-search.n-input--focus .n-input__state-border) {
+    border-color: var(--brand);
+    box-shadow: var(--vr-focus);
+}
+
+/* ── 读数条：四个读数一行，软底小格分隔（不再靠竖线硬隔） ───── */
 .req-metrics {
     display: flex;
     align-items: stretch;
     flex: none;
     flex-wrap: wrap;
-    gap: 4px 0;
-    padding: 8px 14px;
+    gap: 8px;
+    padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f9fbff 0%, #f3f6fc 100%);
 }
 
 .req-metric {
@@ -525,24 +531,28 @@ onBeforeUnmount(() => {
     align-items: baseline;
     gap: 6px;
     min-width: 0;
-    padding: 0 16px;
-    border-left: 1px solid var(--line);
+    padding: 5px 12px;
+    border: 1px solid #e8edf6;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.78);
 }
 
 .req-metric:first-child {
-    padding-left: 0;
-    border-left: 0;
+    padding-left: 12px;
+    border-left: 1px solid #e8edf6;
 }
 
 .req-metric-label {
-    font-size: 11.5px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
     color: var(--muted);
     white-space: nowrap;
 }
 
 .req-metric-value {
-    font-size: 15px;
-    font-weight: 600;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.3px;
     color: var(--text);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -608,12 +618,13 @@ onBeforeUnmount(() => {
 .req-table th {
     height: 34px;
     padding: 0 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 0;
     border-bottom: 1px solid var(--line);
     color: var(--muted);
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
 }
 
@@ -632,7 +643,7 @@ onBeforeUnmount(() => {
 }
 
 .req-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .req-table tbody tr:last-child td {
@@ -722,12 +733,15 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 }
 
-/* 状态：小圆点 + 文字，不上底色 */
+/* 状态：软底胶囊 + 圆点 + 文案；文字本身带结果词，颜色只做辅助 */
 .req-state {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 12px;
+    padding: 1px 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 11.5px;
     white-space: nowrap;
 }
 
@@ -740,16 +754,22 @@ onBeforeUnmount(() => {
 }
 
 .req-state.ok {
-    color: var(--ok);
+    color: #047857;
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f4fdf8 0%, #eafaf1 100%);
 }
 
 .req-state.danger {
-    color: var(--danger);
+    color: #b91c1c;
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff6f6 0%, #ffeded 100%);
 }
 
 /* 状态未知（既没状态码也没错误原文）：中性灰，不当失败报红 */
 .req-state.muted {
-    color: var(--faint);
+    color: var(--muted);
+    border-color: var(--line);
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f4f9 100%);
 }
 
 /* 耗时列：总耗时在上、首字在下，右对齐 */
@@ -830,16 +850,20 @@ onBeforeUnmount(() => {
     background: transparent;
 }
 
+/* 空态图标：品牌软底 + 光晕（与全站空态同一语言） */
 .req-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 44px;
+    height: 44px;
+    border: 1px solid #e2e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.055),
+        0 10px 22px -14px rgba(79, 70, 229, 0.45);
 }
 
 .req-empty-icon :deep(.nav-icon) {
@@ -883,8 +907,9 @@ onBeforeUnmount(() => {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: req-sk-pulse 1.4s ease-in-out infinite;
+    background-image: linear-gradient(90deg, #eef2f8 0%, #f8fafe 50%, #eef2f8 100%);
+    background-size: 220% 100%;
+    animation: req-sk-sheen 1.6s linear infinite;
 }
 
 .sk-time {
@@ -910,14 +935,21 @@ onBeforeUnmount(() => {
     margin-left: auto;
 }
 
-@keyframes req-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes req-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+        background-color: #eef2f8;
     }
 }
 </style>

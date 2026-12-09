@@ -174,9 +174,11 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-else class="a2a-metrics">
-                <div class="a2a-metric">
+                <div class="a2a-metric a2a-metric-status">
                     <span class="a2a-metric-label">网关状态</span>
-                    <strong class="a2a-metric-value" :class="gatewayClass">{{ gatewayText }}</strong>
+                    <strong class="a2a-metric-value" :class="gatewayClass">
+                        <i class="a2a-dot" aria-hidden="true"></i>{{ gatewayText }}
+                    </strong>
                 </div>
                 <div class="a2a-metric">
                     <span class="a2a-metric-label">账号</span>
@@ -209,22 +211,40 @@ onBeforeUnmount(() => {
 .a2a-page {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
 }
 
 .a2a-intro {
     margin: 0;
-    color: var(--muted);
+    color: var(--text-soft);
     font-size: 12px;
     line-height: 1.6;
 }
 
+/* 单卡英雄版：白面渐变 + 顶部品牌发丝线 + 两层阴影 */
 .a2a-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    position: relative;
+    background-color: var(--panel);
+    background-image:
+        radial-gradient(720px 300px at 6% -30%, rgba(79, 70, 229, 0.07) 0%, rgba(79, 70, 229, 0) 64%),
+        var(--vr-surface-grad);
+    background-repeat: no-repeat;
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
+}
+
+/* 顶部 1px 渐变发丝线：只画装饰层，不占高度 */
+.a2a-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--vr-hairline);
+    pointer-events: none;
 }
 
 .a2a-card-head {
@@ -234,6 +254,7 @@ onBeforeUnmount(() => {
     gap: 14px;
     flex-wrap: wrap;
     padding: 14px 16px;
+    background: linear-gradient(180deg, rgba(252, 253, 255, 0.9) 0%, rgba(248, 250, 255, 0.6) 100%);
     border-bottom: 1px solid var(--line);
 }
 
@@ -244,6 +265,7 @@ onBeforeUnmount(() => {
     min-width: 0;
 }
 
+/* 品牌标：品牌渐变 + 顶部内高光，与顶栏品牌标同一套质感 */
 .a2a-mark {
     width: 28px;
     height: 28px;
@@ -252,11 +274,15 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: var(--vr-brand-grad);
+    color: #ffffff;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.4px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.32),
+        0 1px 2px rgba(49, 46, 129, 0.18),
+        0 8px 16px -10px rgba(79, 70, 229, 0.75);
 }
 
 .a2a-ident-text {
@@ -338,13 +364,15 @@ onBeforeUnmount(() => {
 }
 
 .a2a-switch.on {
-    border-color: #c7d2fe;
-    background: var(--brand-soft);
+    border-color: rgba(79, 70, 229, 0.28);
+    background: var(--vr-brand-grad-soft);
     color: var(--brand);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
 .a2a-switch.on .a2a-switch-track {
-    background: var(--brand);
+    background: var(--vr-brand-grad);
+    box-shadow: inset 0 1px 2px rgba(49, 46, 129, 0.28);
 }
 
 .a2a-switch.on .a2a-switch-knob {
@@ -359,10 +387,11 @@ onBeforeUnmount(() => {
 .a2a-metrics {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
     padding: 14px 16px 16px;
 }
 
+/* 指标格：白面渐变 + 细边，像一排小仪表 */
 .a2a-metric {
     display: flex;
     flex-direction: column;
@@ -371,12 +400,37 @@ onBeforeUnmount(() => {
     padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--surface-2);
+    background-color: var(--surface-2);
+    background-image: linear-gradient(180deg, #ffffff 0%, #f8fafe 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(16, 24, 40, 0.03);
+    transition: border-color 0.18s var(--vr-ease), box-shadow 0.18s var(--vr-ease);
+}
+
+.a2a-metric:hover {
+    border-color: rgba(79, 70, 229, 0.22);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 18px -14px rgba(30, 41, 89, 0.35);
+}
+
+/* 网关状态格：读数前面加一颗状态点，再靠文字说结论（不单靠颜色） */
+.a2a-metric-status .a2a-metric-value {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.a2a-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
 }
 
 .a2a-metric-label {
     color: var(--muted);
     font-size: 11px;
+    letter-spacing: 0.04em;
     line-height: 1.3;
 }
 
@@ -400,7 +454,7 @@ onBeforeUnmount(() => {
     color: var(--danger);
 }
 
-/* 未加载 / 空态：占满卡片中段，文案说明下一步 */
+/* 未加载 / 空态：品牌光晕 + 一道极淡流光，不用斜纹灰块 */
 .a2a-state {
     display: flex;
     align-items: center;
@@ -410,8 +464,24 @@ onBeforeUnmount(() => {
     color: var(--muted);
     font-size: 12.5px;
     text-align: center;
-    background:
-        repeating-linear-gradient(135deg, transparent 0 10px, rgba(148, 163, 184, 0.05) 10px 20px);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(320px 140px at 50% 0%, rgba(79, 70, 229, 0.07) 0%, rgba(79, 70, 229, 0) 74%),
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 24%, rgba(99, 102, 241, 0.05) 48%, rgba(255, 255, 255, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f7f9fe 100%);
+    background-repeat: no-repeat;
+    background-size: auto, 220% 100%, auto;
+    animation: a2a-state-sheen 1.6s var(--vr-ease) 0.15s 1 both;
+}
+
+@keyframes a2a-state-sheen {
+    0% {
+        background-position: 0 0, 130% 0, 0 0;
+    }
+
+    100% {
+        background-position: 0 0, -30% 0, 0 0;
+    }
 }
 
 /* 错误 / 成功提示条 */
@@ -426,15 +496,17 @@ onBeforeUnmount(() => {
 }
 
 .a2a-alert.danger {
-    border: 1px solid #fecaca;
-    background: var(--danger-soft);
+    border: 1px solid #f6c9c9;
+    background: linear-gradient(180deg, #fff6f6 0%, #ffeded 100%);
     color: #b91c1c;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .a2a-alert.ok {
-    border: 1px solid #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border: 1px solid #c6ead8;
+    background: linear-gradient(180deg, #f3fdf8 0%, #e9fbf2 100%);
+    color: #047857;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .a2a-alert-title {
@@ -455,7 +527,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fafcfe 0%, #f6f8fc 100%);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -463,6 +535,20 @@ onBeforeUnmount(() => {
 @media (max-width: 1100px) {
     .a2a-metrics {
         grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+/* 减少动态效果：空态流光只留静态底，指标格不再过渡 */
+@media (prefers-reduced-motion: reduce) {
+    .a2a-state {
+        animation: none;
+    }
+
+    .a2a-metric,
+    .a2a-switch,
+    .a2a-switch-track,
+    .a2a-switch-knob {
+        transition: none;
     }
 }
 </style>

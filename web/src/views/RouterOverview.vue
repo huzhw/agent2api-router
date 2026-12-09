@@ -184,7 +184,7 @@ onBeforeUnmount(() => {
                                 <dd>{{ rateOf(access.today) === null ? '—' : `${rateOf(access.today)}%` }}</dd>
                             </div>
                             <div class="ro-metric">
-                                <dt>今日 token</dt>
+                                <dt title="今日 token 合计">Token</dt>
                                 <dd>{{ access.today ? fmtTokenUsage(access.today.totalTokens) : '—' }}</dd>
                             </div>
                             <div class="ro-metric">
@@ -259,6 +259,29 @@ onBeforeUnmount(() => {
     min-width: 0;
 }
 
+/* 单卷轴：本页是「锁一屏」布局，但内容里有三张渠道表。
+   通用规则让每个 .channel-section 的 .fit-scroll 各自可伸缩，三张表会瓜分同一屏高度，
+   后两家的表体被压到 0 行、表头之外什么都看不见。
+   这里改成接入卡与各渠道分组都按内容固定高度，只让外层 .acct-scroll 统一滚动。 */
+.ro-page .acct-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: block;
+    overflow: auto;
+}
+
+.ro-page .ro-accesses,
+.ro-page .ro-channels,
+.ro-page .ro-channels .fit-scroll {
+    flex: none;
+}
+
+/* 每段渠道表至少露出表头 + 三行，内容再多交给整列滚动，不把任何一家裁没 */
+.ro-page .ro-channels .fit-scroll {
+    min-height: 132px;
+    overflow: visible;
+}
+
 .ro-skeleton {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -266,10 +289,34 @@ onBeforeUnmount(() => {
     padding: 14px 16px;
 }
 
+/* 首轮占位：渐变骨架 + 一道极淡流光，不再是一整块灰 */
 .ro-skeleton-card {
     height: 132px;
     border-radius: var(--radius);
-    background: #f1f3f8;
+    background-image:
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 20%, rgba(99, 102, 241, 0.07) 46%, rgba(255, 255, 255, 0) 72%),
+        linear-gradient(180deg, #f7f9fe 0%, #eef2fa 100%);
+    background-size: 220% 100%, auto;
+    background-repeat: no-repeat;
+    border: 1px solid #eef1f8;
+    animation: ro-sk-sheen 1.8s var(--vr-ease) infinite;
+}
+
+@keyframes ro-sk-sheen {
+    0% {
+        background-position: 130% 0, 0 0;
+    }
+
+    100% {
+        background-position: -30% 0, 0 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ro-skeleton-card {
+        animation: none;
+        background-image: linear-gradient(180deg, #f7f9fe 0%, #eef2fa 100%);
+    }
 }
 
 /* 读取失败提示条：与其它运行观测页同一套（浅红底 + 细边） */
@@ -298,16 +345,20 @@ onBeforeUnmount(() => {
     color: var(--muted);
 }
 
+/* 空态图标：品牌软底 + 一圈光晕（与全站空态同一语言） */
 .ro-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 44px;
+    height: 44px;
+    border: 1px solid #e2e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.055),
+        0 10px 22px -14px rgba(79, 70, 229, 0.45);
 }
 
 .ro-empty-icon :deep(.nav-icon) {
@@ -343,10 +394,46 @@ onBeforeUnmount(() => {
 }
 
 .ro-access {
-    border: 1px solid var(--line);
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    background: var(--panel);
+    background:
+        radial-gradient(420px 150px at 0% -30%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 70%),
+        var(--vr-surface-grad);
     padding: 12px 14px;
+    box-shadow: var(--vr-card-shadow);
+    transition: border-color 0.18s var(--vr-ease), box-shadow 0.18s var(--vr-ease), transform 0.18s var(--vr-ease);
+}
+
+/* 卡片顶边一条渐变发丝线：接入块之间有一致的「仪表盘」起点 */
+.ro-access::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.55) 0%, rgba(14, 165, 233, 0.34) 52%, rgba(14, 165, 233, 0) 100%);
+}
+
+@media (hover: hover) {
+    .ro-access:hover {
+        transform: translateY(-1px);
+        border-color: #d3dbf0;
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 18px 34px -24px rgba(30, 41, 89, 0.30);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ro-access,
+    .ro-access:hover {
+        transition: none;
+        transform: none;
+    }
 }
 
 .ro-access-head {
@@ -369,21 +456,38 @@ onBeforeUnmount(() => {
 .ro-metrics {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px 10px;
+    gap: 6px 8px;
     margin: 0;
 }
 
+/* 每个读数一块软底小格：标签在上、数字在下，10 项读起来像一排仪表 */
+.ro-metric {
+    min-width: 0;
+    padding: 4px 8px;
+    border: 1px solid #eaeef7;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f6f9fe 100%);
+}
+
 .ro-metric dt {
-    font-size: 11px;
-    color: var(--faint);
+    font-size: 10.5px;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .ro-metric dd {
     margin: 1px 0 0;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.2px;
     color: var(--text);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .ro-access-error {
@@ -400,18 +504,26 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 14px 6px;
+    padding: 10px 14px 8px;
+    background: var(--vr-surface-head);
 }
 
 .ro-channels-title {
     font-size: 13px;
     font-weight: 600;
+    color: var(--text);
 }
 
+/* 条数胶囊：软底细边，与表头右侧的计数徽标同一套 */
 .ro-channels-count {
     margin-left: auto;
-    font-size: 11.5px;
-    color: var(--faint);
+    padding: 1px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 11px;
+    color: var(--text-soft);
+    font-variant-numeric: tabular-nums;
 }
 
 .ro-table {
@@ -429,5 +541,20 @@ onBeforeUnmount(() => {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 1366 宽屏：5 列读数格收一档内边距与字号，避免「今日 token」被截成「今日 t…」 */
+@media (max-width: 1400px) {
+    .ro-metrics {
+        gap: 6px 6px;
+    }
+
+    .ro-metric {
+        padding: 4px 6px;
+    }
+
+    .ro-metric dt {
+        font-size: 10px;
+    }
 }
 </style>

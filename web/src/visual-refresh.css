@@ -1,0 +1,483 @@
+/* ============================================================================
+   全站视觉刷新层（visual-refresh.css）
+   职责：只做视觉基线 —— 颜色 / 背景 / 边框 / 圆角 / 阴影 / 字体字距 / 过渡。
+        所有尺寸与布局（display / grid / flex / 宽高 / 内外边距 / 定位）仍由
+        styles.css 决定，本文件一行都不碰，避免页面版式漂移。
+   顺序：在 styles.css 之后加载（main.js 末尾 import），同优先级规则以本文件为准。
+   最后修改：2026-12-09
+   ============================================================================ */
+
+/* ── 1. 设计 token：冷灰底 + 品牌靛蓝 ───────────────────────────────────
+   只换取值，键名与 styles.css 的 :root 保持一致，页面里所有 var() 自动跟上。 */
+:root {
+    /* 冷灰底：整片灰改成带空气感的冷灰 */
+    --bg: #f3f5fa;
+    --panel: #ffffff;
+    --surface-2: #f7f9fd;
+    --line: #e3e8f2;
+    --line-strong: #d5dce9;
+
+    /* 文字层级：muted / faint 按「冷灰底上不低于 4.5:1」重新取值 */
+    --text: #0f172a;
+    --text-soft: #334155;
+    --muted: #5b6b82;
+    --faint: #62718a;
+
+    /* 圆角：卡片 12px，控件 9px，小件 6px */
+    --radius: 12px;
+    --radius-sm: 9px;
+    --radius-xs: 6px;
+
+    /* 阴影：近处 1px 贴边 + 远处大范围淡影 */
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 20px -16px rgba(30, 41, 89, 0.18);
+    --shadow-pop: 0 2px 6px rgba(16, 24, 40, 0.06), 0 20px 44px -24px rgba(30, 41, 89, 0.30);
+
+    --brand-soft: #eef2ff;
+
+    /* 本层自定义变量：只在 visual-refresh.css 内复用，页面模板不直接引用 */
+    /* 品牌渐变：最亮一档对白字仍有 4.79:1，主按钮文字不靠加粗硬撑 */
+    --vr-brand-grad: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    --vr-brand-grad-soft: linear-gradient(135deg, rgba(99, 102, 241, 0.14) 0%, rgba(79, 70, 229, 0.05) 100%);
+    --vr-surface-grad: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    --vr-surface-head: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
+    --vr-hairline: linear-gradient(90deg, rgba(79, 70, 229, 0) 0%, rgba(79, 70, 229, 0.32) 28%, rgba(14, 165, 233, 0.26) 62%, rgba(14, 165, 233, 0) 100%);
+    --vr-card-border: #e4e9f3;
+    --vr-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(16, 24, 40, 0.04), 0 16px 34px -28px rgba(30, 41, 89, 0.30);
+    --vr-ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+    --vr-focus: 0 0 0 3px rgba(79, 70, 229, 0.16);
+    --vr-scroll-thumb: #c6cee0;
+    --vr-scroll-thumb-hover: #aeb9d0;
+}
+
+/* ── 2. 外壳与背景：冷灰底 + 两处极淡径向渐变（品牌靛蓝 / 信息蓝）─────
+   渐变铺在外壳上（body 的底色由 Naive 全局样式内联写死，不依赖它）。 */
+body,
+.app-shell {
+    background-color: var(--bg);
+    background-image:
+        radial-gradient(1100px 620px at 8% -12%, rgba(79, 70, 229, 0.07) 0%, rgba(79, 70, 229, 0) 62%),
+        radial-gradient(900px 520px at 92% -6%, rgba(14, 165, 233, 0.06) 0%, rgba(14, 165, 233, 0) 58%);
+    background-repeat: no-repeat;
+}
+
+/* ── 3. 顶栏：毛玻璃 + 底部 1px 渐变发丝线 ──────────────────────────────
+   发丝线用背景层画在顶栏底边，不新增伪元素、不改边框宽度。 */
+.apptop {
+    background-color: transparent;
+    background-image:
+        var(--vr-hairline),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(249, 251, 255, 0.76) 100%);
+    background-repeat: no-repeat;
+    background-position: left bottom, 0 0;
+    background-size: 100% 1px, auto;
+    border-bottom-color: transparent;
+    -webkit-backdrop-filter: saturate(180%) blur(14px);
+    backdrop-filter: saturate(180%) blur(14px);
+}
+
+/* 品牌标：品牌渐变 + 顶部内高光 + 品牌色落影 */
+.apptop-mark {
+    background: var(--vr-brand-grad);
+    border-radius: 10px;
+    letter-spacing: 0.6px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.35),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 18px -10px rgba(79, 70, 229, 0.85);
+}
+
+/* 顶部业务标签：未激活轻透，激活白底浮起 */
+.apptop-tab:hover {
+    background: rgba(79, 70, 229, 0.06);
+    color: var(--text);
+}
+
+.apptop-tab.active {
+    background: #ffffff;
+    color: var(--brand);
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.14),
+        0 1px 2px rgba(16, 24, 40, 0.06),
+        0 8px 18px -12px rgba(30, 41, 89, 0.35);
+}
+
+/* ── 4. 左栏与族导航：浅色渐变底，激活项渐变底 + 图标底色 ────────────── */
+.sidenav {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(247, 250, 255, 0.88) 100%);
+    border-right-color: var(--line);
+    scrollbar-color: var(--vr-scroll-thumb) transparent;
+}
+
+.sidenav-item.active {
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.13) 0%, rgba(79, 70, 229, 0.045) 72%, rgba(79, 70, 229, 0) 100%);
+    color: var(--brand);
+    box-shadow: inset 0 0 0 1px rgba(79, 70, 229, 0.10);
+}
+
+/* 激活项的图标给一块淡品牌底色（15px 图标本身宽度，不靠 padding 撑） */
+.sidenav-item.active svg {
+    color: var(--brand);
+    background: var(--vr-brand-grad-soft);
+    border-radius: 6px;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.06);
+}
+
+/* 左侧竖条改成品牌渐变，比纯色更轻 */
+.sidenav-item.active::before {
+    background: linear-gradient(180deg, #7c7cf6 0%, #4f46e5 100%);
+}
+
+/* 内容区族导航卡里的激活项与左栏同一口径 */
+.areanav-item.active {
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.13) 0%, rgba(79, 70, 229, 0.04) 100%);
+    border-color: rgba(79, 70, 229, 0.18);
+    color: var(--brand);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* ── 5. 页面头：标题字距收紧，底边换成渐变发丝线 ──────────────────────── */
+.topbar {
+    background-image: var(--vr-hairline);
+    background-repeat: no-repeat;
+    background-position: left bottom;
+    background-size: 100% 1px;
+    border-bottom-color: transparent;
+}
+
+.topbar h1 {
+    color: var(--text);
+    letter-spacing: -0.2px;
+}
+
+/* ── 6. 卡片：12px 圆角 + 1px 柔边 + 顶部高光 + 两层阴影 ────────────────
+   覆盖「白卡」这一层：账号面板 / 渠道分组 / 统计卡 / 总览健康度 /
+   最近变化 / 族导航卡 / 接入通用页卡片 / 渠道侧轨。 */
+.acct-panel,
+.channel-section,
+.stat-card,
+.hero-card,
+.change-list,
+.areanav-card,
+.ax-panel,
+.chan-rail {
+    background: var(--vr-surface-grad);
+    border-color: var(--vr-card-border);
+    border-radius: var(--radius);
+    box-shadow: var(--vr-card-shadow);
+}
+
+/* 渠道染色卡保留按渠道色系的底与边框，只统一圆角与阴影层次 */
+.channel-section.channel-tinted {
+    border-radius: var(--radius);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.7),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 30px -26px hsl(var(--ch-h), 45%, 42%);
+}
+
+/* 可交互卡片 hover 上浮 1px：只动 transform 与阴影，不影响占位 */
+@media (hover: hover) {
+    .channel-card,
+    .stat-card,
+    .add-provider-card {
+        transition: border-color 0.18s var(--vr-ease), box-shadow 0.18s var(--vr-ease), transform 0.18s var(--vr-ease);
+    }
+
+    .channel-card:hover,
+    .stat-card:hover,
+    .add-provider-card:hover {
+        transform: translateY(-1px);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 18px 34px -24px rgba(30, 41, 89, 0.30);
+    }
+}
+
+/* ── 7. 工具栏 / 页脚 / 分页条：浅色渐变底，圆角贴住卡片边 ────────────── */
+.acct-toolbar,
+.ax-toolbar,
+.ax-group-head {
+    background: var(--vr-surface-head);
+    border-bottom-color: var(--line);
+}
+
+.acct-toolbar,
+.ax-toolbar {
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+}
+
+.acct-footer,
+.ax-foot,
+.fit-pager,
+.fit-page .fit-pager {
+    background: var(--vr-surface-head);
+    border-top-color: var(--line);
+}
+
+/* 贴卡片底边的两条：只圆下两角，避免底色从卡片圆角处露出方角
+   （分页条在渠道分组卡内部，分组卡自己 overflow: hidden，不单独圆角） */
+.acct-footer,
+.ax-foot {
+    border-bottom-left-radius: 11px;
+    border-bottom-right-radius: 11px;
+}
+
+/* ── 8. 表格：表头浅色渐变 + 字距，行 hover 淡蓝，数字列等宽 ──────────── */
+table th {
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
+    border-top-color: var(--line);
+    border-bottom-color: var(--line);
+    color: var(--muted);
+    letter-spacing: 0.04em;
+}
+
+table tbody td {
+    transition: background-color 0.15s ease;
+}
+
+table tbody tr:hover td {
+    background: #f3f7ff;
+}
+
+/* 数字列统一等宽数字：表格、金额、延迟、token 左右不跳 */
+.tabular,
+.num,
+.mono,
+.acct-table td,
+table td.num,
+.stat-value,
+.channel-total .v {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+/* ── 9. 状态胶囊 / 分段控件：软底细边，激活项浮起 ─────────────────────── */
+.chip {
+    font-weight: 500;
+    letter-spacing: 0.01em;
+}
+
+.chip.ok {
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
+}
+
+.chip.warn {
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
+}
+
+.chip.danger {
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
+}
+
+.chip.info {
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
+}
+
+.chip.muted,
+.chip.idle {
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
+    color: var(--muted);
+}
+
+.seg {
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef2f9 100%);
+    border-color: var(--line);
+    border-radius: 10px;
+    box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+.seg-btn {
+    border-radius: 8px;
+    color: var(--muted);
+    transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.seg-btn:hover {
+    background: rgba(255, 255, 255, 0.72);
+    color: var(--text);
+}
+
+.seg-btn.active {
+    background: #ffffff;
+    color: var(--brand);
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.08),
+        0 1px 2px rgba(16, 24, 40, 0.06),
+        0 6px 14px -10px rgba(30, 41, 89, 0.25);
+}
+
+/* ── 10. 按钮：次按钮 hover 上浮，主按钮品牌渐变 ──────────────────────── */
+.btn {
+    border-radius: 9px;
+    border-color: var(--line-strong);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    transition:
+        border-color 0.15s ease,
+        background 0.15s ease,
+        color 0.15s ease,
+        box-shadow 0.15s var(--vr-ease),
+        transform 0.15s var(--vr-ease);
+}
+
+@media (hover: hover) {
+    .btn:hover:not(:disabled) {
+        border-color: #bcc7dd;
+        background: linear-gradient(180deg, #ffffff 0%, #f6f9ff 100%);
+        box-shadow:
+            0 1px 2px rgba(16, 24, 40, 0.05),
+            0 8px 16px -12px rgba(30, 41, 89, 0.35);
+        transform: translateY(-1px);
+    }
+}
+
+.btn.primary {
+    background: var(--vr-brand-grad);
+    border-color: rgba(67, 56, 202, 0.90);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.22),
+        0 1px 2px rgba(49, 46, 129, 0.18),
+        0 10px 20px -14px rgba(79, 70, 229, 0.90);
+}
+
+.btn.primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #5b5ce8 0%, #4f46e5 55%, #4338ca 100%);
+    border-color: rgba(67, 56, 202, 0.95);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.26),
+        0 2px 4px rgba(49, 46, 129, 0.20),
+        0 14px 26px -14px rgba(79, 70, 229, 0.95);
+}
+
+/* ── 11. 输入控件：focus 品牌光环（Naive 自己的输入框有独立描边，跳过）─── */
+input:not([type="checkbox"]):not([type="radio"]):not(.n-input__input-el):focus,
+select:focus,
+textarea:focus {
+    border-color: var(--brand);
+    box-shadow: var(--vr-focus);
+    outline: none;
+}
+
+/* 键盘焦点始终可见：按钮 / 链接 / 可聚焦块一圈品牌描边 */
+a:focus-visible,
+button:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid rgba(79, 70, 229, 0.60);
+    outline-offset: 2px;
+}
+
+/* ── 12. 空态 / 占位：图标光晕 + 极淡流光，不整块灰 ───────────────────── */
+/* 总览健康度里的小字旁注原为 #94a3b8（白底对比不足），提到可读的 faint 灰 */
+.hero-live-muted {
+    color: var(--faint);
+}
+
+.empty {
+    color: var(--muted);
+    border-color: #dfe5f1;
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 22%, rgba(99, 102, 241, 0.05) 46%, rgba(255, 255, 255, 0) 70%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+    background-repeat: no-repeat;
+    background-size: auto, 220% 100%, auto;
+    /* 出现时扫一道极淡流光（1.6 秒一次），之后停在静态底上，不做永续重绘 */
+    animation: vr-empty-sheen 1.6s var(--vr-ease) 0.15s 1 both;
+}
+
+@keyframes vr-empty-sheen {
+    0% {
+        background-position: 0 0, 130% 0, 0 0;
+    }
+
+    100% {
+        background-position: 0 0, -30% 0, 0 0;
+    }
+}
+
+/* 占位页图标：品牌软底 + 一圈光晕 */
+.placeholder-icon {
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -14px rgba(79, 70, 229, 0.55);
+}
+
+/* ── 13. 滚动条：细条 + 冷灰圆头（表体与页面主滚动区同一套）───────────── */
+.fit-scroll,
+.main-body,
+.sidenav,
+.areanav {
+    scrollbar-color: var(--vr-scroll-thumb) transparent;
+}
+
+.fit-scroll::-webkit-scrollbar-thumb,
+.main-body::-webkit-scrollbar-thumb,
+.sidenav::-webkit-scrollbar-thumb,
+.areanav::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, #cdd5e6 0%, #bcc6da 100%);
+    border-radius: 99px;
+}
+
+.fit-scroll::-webkit-scrollbar-thumb:hover,
+.main-body::-webkit-scrollbar-thumb:hover,
+.sidenav::-webkit-scrollbar-thumb:hover,
+.areanav::-webkit-scrollbar-thumb:hover {
+    background: var(--vr-scroll-thumb-hover);
+}
+
+/* ── 14. 页面入场：180ms 淡入 + 3px 上浮（不改变任何元素尺寸）─────────── */
+.main-content > * {
+    animation: vr-page-in 0.18s var(--vr-ease) backwards;
+}
+
+@keyframes vr-page-in {
+    from {
+        opacity: 0;
+        transform: translateY(3px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* ── 15. 尊重系统「减少动态效果」：动画与 hover 上浮全部关掉 ──────────── */
+@media (prefers-reduced-motion: reduce) {
+    .main-content > * {
+        animation: none;
+    }
+
+    .empty {
+        animation: none;
+    }
+
+    .btn,
+    .btn:hover:not(:disabled),
+    .seg-btn,
+    .channel-card,
+    .channel-card:hover,
+    .stat-card,
+    .stat-card:hover,
+    .add-provider-card,
+    .add-provider-card:hover {
+        transition: none;
+        transform: none;
+    }
+}

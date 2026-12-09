@@ -571,7 +571,7 @@ onBeforeUnmount(() => {
 
         <!-- 参数分区：主轮 / 复检 / 晚场 -->
         <div class="mk-grid">
-            <section class="mk-card mk-main">
+            <section class="mk-card mk-main mk-round-main">
                 <div class="mk-card-head">
                     <div>
                         <div class="mk-card-title">主轮</div>
@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
                 <div v-else class="mk-empty-line">配置还没读到，点右上「刷新」重试</div>
             </section>
 
-            <section class="mk-card">
+            <section class="mk-card mk-round-makeup">
                 <div class="mk-card-head">
                     <div>
                         <div class="mk-card-title">复检</div>
@@ -693,7 +693,7 @@ onBeforeUnmount(() => {
                 </div>
             </section>
 
-            <section class="mk-card">
+            <section class="mk-card mk-round-evening">
                 <div class="mk-card-head">
                     <div>
                         <div class="mk-card-title">晚场（只补 Trae）</div>
@@ -904,13 +904,68 @@ onBeforeUnmount(() => {
     margin-left: auto;
 }
 
-/* 白卡：1px 边线 + 10px 圆角 */
+/* 白卡：12px 圆角 + 1px 柔边 + 顶部高光 + 两层阴影；顶部一条轮次色发丝线 */
 .mk-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    --mk-accent: linear-gradient(90deg, rgba(79, 70, 229, 0.55) 0%, rgba(79, 70, 229, 0) 62%);
+    position: relative;
+    background-color: var(--panel);
+    background-image: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
+}
+
+.mk-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--mk-accent);
+    pointer-events: none;
+}
+
+/* 三种轮次各自一条色线：主轮品牌靛蓝 / 复检信息蓝 / 晚场紫 */
+.mk-round-main {
+    --mk-accent: linear-gradient(90deg, rgba(79, 70, 229, 0.70) 0%, rgba(79, 70, 229, 0) 68%);
+}
+
+.mk-round-makeup {
+    --mk-accent: linear-gradient(90deg, rgba(14, 165, 233, 0.68) 0%, rgba(14, 165, 233, 0) 68%);
+}
+
+.mk-round-evening {
+    --mk-accent: linear-gradient(90deg, rgba(139, 92, 246, 0.68) 0%, rgba(139, 92, 246, 0) 68%);
+}
+
+/* 轮次卡标题前的小色点：与顶部色线同色，扫标题时先认出是哪一轮 */
+.mk-round-main .mk-card-title::before,
+.mk-round-makeup .mk-card-title::before,
+.mk-round-evening .mk-card-title::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 7px;
+    border-radius: 50%;
+    vertical-align: 1px;
+}
+
+.mk-round-main .mk-card-title::before {
+    background: #4f46e5;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.13);
+}
+
+.mk-round-makeup .mk-card-title::before {
+    background: #0ea5e9;
+    box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.13);
+}
+
+.mk-round-evening .mk-card-title::before {
+    background: #8b5cf6;
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.13);
 }
 
 .mk-alert {
@@ -928,14 +983,17 @@ onBeforeUnmount(() => {
     color: var(--danger);
 }
 
-/* ── 总开关卡 ─────────────────────────────────────────── */
+/* ── 总开关卡：品牌软渐变英雄条 ───────────────────────── */
 .mk-console {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
-    padding: 12px 16px;
+    padding: 14px 18px;
+    background-image:
+        radial-gradient(560px 200px at 2% 0%, rgba(79, 70, 229, 0.10) 0%, rgba(79, 70, 229, 0) 72%),
+        var(--vr-surface-grad);
 }
 
 .mk-switch {
@@ -945,8 +1003,9 @@ onBeforeUnmount(() => {
 }
 
 .mk-switch-label {
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.1px;
     color: var(--text);
 }
 
@@ -963,11 +1022,20 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
 }
 
+/* 今日汇总胶囊：比普通徽章高一号，数字一眼扫得到 */
+.mk-today .chip.status {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
 /* ── 分区卡片头 ───────────────────────────────────────── */
 .mk-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    gap: 12px;
+    gap: 14px;
     align-items: start;
 }
 
@@ -981,12 +1049,13 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 12px;
     padding: 12px 16px 10px;
+    background: var(--vr-surface-head);
     border-bottom: 1px solid var(--line);
 }
 
 .mk-card-title {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 650;
     color: var(--text);
 }
 
@@ -1013,15 +1082,17 @@ onBeforeUnmount(() => {
 }
 
 .mk-state.is-on {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .mk-state.is-off {
-    background: var(--surface-2);
-    border-color: var(--line);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
     color: var(--muted);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 /* ── 一行一参数 ───────────────────────────────────────── */
@@ -1038,6 +1109,11 @@ onBeforeUnmount(() => {
     min-height: 44px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
+    transition: background-color 0.15s ease;
+}
+
+.mk-row:hover {
+    background: #f9fbff;
 }
 
 .mk-row:first-child {
@@ -1093,9 +1169,14 @@ onBeforeUnmount(() => {
 
 .mk-convert {
     min-width: 92px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: rgba(79, 70, 229, 0.07);
+    border: 1px solid rgba(79, 70, 229, 0.14);
     font-size: 11px;
     color: var(--brand);
     font-variant-numeric: tabular-nums;
+    font-weight: 600;
     text-align: right;
     white-space: nowrap;
 }
@@ -1116,7 +1197,7 @@ onBeforeUnmount(() => {
 .mk-time-input:focus {
     outline: none;
     border-color: var(--brand);
-    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+    box-shadow: var(--vr-focus);
 }
 
 .mk-readonly {
@@ -1124,11 +1205,13 @@ onBeforeUnmount(() => {
     padding: 4px 10px;
     border: 1px solid var(--line);
     border-radius: var(--radius-xs);
-    background: var(--surface-2);
+    background-color: var(--surface-2);
+    background-image: linear-gradient(180deg, #ffffff 0%, #f7f9fe 100%);
     color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .mk-empty-line {
@@ -1164,8 +1247,11 @@ onBeforeUnmount(() => {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: mk-sk-pulse 1.4s ease-in-out infinite;
+    background-color: #edf0f7;
+    background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 20%, rgba(99, 102, 241, 0.13) 48%, rgba(255, 255, 255, 0) 76%);
+    background-repeat: no-repeat;
+    background-size: 220% 100%;
+    animation: mk-sk-sheen 1.5s var(--vr-ease) infinite;
 }
 
 .sk-label {
@@ -1176,14 +1262,13 @@ onBeforeUnmount(() => {
     width: 120px;
 }
 
-@keyframes mk-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes mk-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -1200,31 +1285,38 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 9px;
+    padding: 2px 10px;
     border-radius: 999px;
     font-size: 11.5px;
     border: 1px solid transparent;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
     font-variant-numeric: tabular-nums;
     cursor: default;
+    transition: border-color 0.18s var(--vr-ease), box-shadow 0.18s var(--vr-ease);
+}
+
+.mk-provider-chip:hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 6px 14px -10px rgba(30, 41, 89, 0.35);
 }
 
 .mk-provider-chip.is-done {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
 .mk-provider-chip.is-todo {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .mk-provider-chip.is-skipped {
-    background: var(--surface-2);
-    border-color: var(--line);
-    color: var(--faint);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
+    color: var(--muted);
     text-decoration: line-through;
 }
 
@@ -1245,7 +1337,7 @@ onBeforeUnmount(() => {
     background: var(--danger);
 }
 
-/* ── 保存条：贴底右侧 ─────────────────────────────────── */
+/* ── 保存条：贴底右侧的毛玻璃浮层 ─────────────────────── */
 .mk-savebar {
     position: sticky;
     bottom: 0;
@@ -1255,11 +1347,13 @@ onBeforeUnmount(() => {
     justify-content: flex-end;
     gap: 12px;
     padding: 9px 16px;
-    border: 1px solid var(--line);
+    border: 1px solid rgba(79, 70, 229, 0.16);
     border-radius: var(--radius);
-    background: rgba(255, 255, 255, 0.96);
+    background-color: rgba(255, 255, 255, 0.92);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(246, 249, 255, 0.90) 100%);
     box-shadow: var(--shadow-pop);
-    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: saturate(180%) blur(10px);
+    backdrop-filter: saturate(180%) blur(10px);
 }
 
 .mk-savebar-text {
@@ -1267,15 +1361,19 @@ onBeforeUnmount(() => {
     color: var(--muted);
 }
 
-/* ── 防风控机制 ───────────────────────────────────────── */
+/* ── 防风控机制：一格一条小贴士 ───────────────────────── */
 .mk-guard-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 24px;
+    gap: 8px 12px;
     padding: 12px 16px 14px;
 }
 
 .mk-guard-item {
+    padding: 8px 11px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafe 100%);
     font-size: 12px;
     line-height: 1.55;
     color: var(--muted);
@@ -1283,16 +1381,17 @@ onBeforeUnmount(() => {
 
 .mk-guard-item b {
     margin-right: 4px;
-    color: var(--text-soft);
+    color: var(--brand);
     font-weight: 600;
 }
 
-/* ── 网关说明条 ───────────────────────────────────────── */
+/* ── 网关说明条：中性软底 + 左侧细条 ───────────────────── */
 .mk-gateway {
     border: 1px solid var(--line);
     border-left: 3px solid var(--line-strong);
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background-color: var(--surface-2);
+    background-image: linear-gradient(90deg, rgba(100, 116, 139, 0.05) 0%, rgba(255, 255, 255, 0) 70%);
     padding: 10px 14px;
 }
 
@@ -1437,6 +1536,19 @@ onBeforeUnmount(() => {
 
     .mk-guard-grid {
         grid-template-columns: 1fr;
+    }
+}
+
+/* 减少动态效果：骨架只留静态底，参数行与芯片不再过渡 */
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+    }
+
+    .mk-row,
+    .mk-provider-chip {
+        transition: none;
     }
 }
 </style>

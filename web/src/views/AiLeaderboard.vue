@@ -220,6 +220,7 @@ onBeforeUnmount(() => {
                 <div class="lb-head-main">
                     <div class="lb-title-line">
                         <span class="lb-title">AIHOT 模型排行榜</span>
+                        <span class="lb-ro" title="榜单每天同步，本页只读">只读</span>
                         <span class="lb-total">共 {{ total }} 个模型</span>
                     </div>
                     <p class="lb-sub">第三方实测聚合榜 · 每天 12:00（北京时间）同步 · 编程分是调度基础分的一档</p>
@@ -386,6 +387,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 13px 16px 11px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .lb-head-main {
@@ -394,7 +396,8 @@ onBeforeUnmount(() => {
 
 .lb-title-line {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
 }
@@ -403,6 +406,22 @@ onBeforeUnmount(() => {
     font-size: 13px;
     font-weight: 600;
     color: var(--text);
+}
+
+/* 只读小胶囊：与官转判定页同一口径 */
+.lb-ro {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
 }
 
 .lb-total {
@@ -435,6 +454,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 10px 16px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9fe 100%);
 }
 
 .lb-search {
@@ -449,16 +469,18 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 }
 
-/* 口径说明：浅底细边框，不抢数据 */
+/* 口径说明：浅底细边框 + 左色条，不抢数据 */
 .lb-note {
     margin: 10px 16px 0;
     padding: 8px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid #dbe4f5;
+    border-left: 3px solid var(--brand);
     border-radius: 8px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8faff 0%, #f2f6ff 100%);
     color: var(--muted);
     font-size: 11.5px;
     line-height: 1.65;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .lb-note b {
@@ -495,7 +517,25 @@ onBeforeUnmount(() => {
     display: block;
     height: 10px;
     border-radius: 4px;
-    background: #eef0f4;
+    background: linear-gradient(90deg, #edf0f7 25%, #f6f8fc 42%, #edf0f7 58%);
+    background-size: 220% 100%;
+    animation: lb-sk-shimmer 1.5s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+@keyframes lb-sk-shimmer {
+    0% {
+        background-position: 130% 0;
+    }
+
+    100% {
+        background-position: -30% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+    }
 }
 
 .sk-rank { width: 22px; }
@@ -511,7 +551,14 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    padding: 52px 16px;
+    margin: 10px 16px;
+    padding: 44px 16px;
+    border: 1px dashed #d5dce9;
+    border-radius: var(--radius);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%);
+    background-repeat: no-repeat;
     text-align: center;
 }
 
@@ -523,9 +570,12 @@ onBeforeUnmount(() => {
     height: 42px;
     margin-bottom: 4px;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e4e9f3;
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -14px rgba(79, 70, 229, 0.55);
 }
 
 .lb-empty-icon :deep(svg) {
@@ -563,12 +613,13 @@ onBeforeUnmount(() => {
     position: static;
     height: 34px;
     padding: 0 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -589,7 +640,7 @@ onBeforeUnmount(() => {
 }
 
 .lb-table tbody tr:hover td {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 .lb-table tbody tr.is-pool td {
@@ -597,7 +648,7 @@ onBeforeUnmount(() => {
 }
 
 .lb-table tbody tr.is-pool:hover td {
-    background: #f4f6ff;
+    background: #eef2ff;
 }
 
 .lb-num {
@@ -605,20 +656,27 @@ onBeforeUnmount(() => {
     font-variant-numeric: tabular-nums;
 }
 
-/* 名次：普通灰字，前三名品牌色加粗 */
+/* 名次：普通灰字；前三名给品牌软底小方章，一眼扫出头部 */
 .lb-rank {
-    display: inline-block;
-    min-width: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 4px;
+    border-radius: 6px;
     color: var(--muted);
     font-size: 12px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    text-align: right;
 }
 
 .lb-rank.top {
+    border: 1px solid #c7d2fe;
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
     color: var(--brand);
     font-weight: 700;
+    box-shadow: 0 1px 2px rgba(79, 70, 229, 0.12);
 }
 
 /* 模型名 + 池标记 */
@@ -644,7 +702,7 @@ onBeforeUnmount(() => {
     padding: 0 6px;
     border: 1px solid #c7d2fe;
     border-radius: 999px;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
     color: var(--brand);
     font-size: 10.5px;
     font-weight: 600;
@@ -697,6 +755,8 @@ onBeforeUnmount(() => {
 
 .lb-pager {
     padding: 8px 16px;
+    border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9fe 100%);
 }
 
 .lb-pager :deep(.simple-pager) {

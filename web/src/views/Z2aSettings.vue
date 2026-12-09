@@ -32,6 +32,24 @@ async function pull() {
 
 const info = computed(() => access.value?.zcode2api ?? {});
 
+/** 健康摘要（纯展示）：正常 / 不通 / 未查询；停用时不探活，写「已停用」 */
+function healthChip(side) {
+    if (info.value.enabled !== true) {
+        return { cls: 'muted', text: '已停用' };
+    }
+    const health = info.value.health?.[side];
+    if (!health) {
+        return { cls: 'muted', text: '未查询' };
+    }
+    if (health.ok === true) {
+        return { cls: 'ok', text: health.version ? `正常 ${health.version}` : '正常' };
+    }
+    return { cls: 'is-alert', text: '不通' };
+}
+
+const gatewayChip = computed(() => healthChip('gateway'));
+const adminChip = computed(() => healthChip('admin'));
+
 onMounted(() => {
     pull();
     timer = setInterval(pull, REFRESH_MS);
@@ -75,6 +93,19 @@ onBeforeUnmount(() => {
                     </span>
                 </div>
             </header>
+
+            <!-- 状态概览：只做展示摘要，健康判定仍走接入层 health 字段 -->
+            <div v-if="access && access.zcode2api" class="z2a-kpis">
+                <span class="z2a-kpi" :class="info.enabled ? 'ok' : 'muted'">
+                    接入状态 <strong>{{ info.enabled ? '启用中' : '已停用' }}</strong>
+                </span>
+                <span class="z2a-kpi" :class="gatewayChip.cls" :title="info.health?.gateway?.error || ''">
+                    推理网关 <strong>{{ gatewayChip.text }}</strong>
+                </span>
+                <span class="z2a-kpi" :class="adminChip.cls" :title="info.health?.admin?.error || ''">
+                    控制台 <strong>{{ adminChip.text }}</strong>
+                </span>
+            </div>
 
             <div v-if="loading && !access" class="z2a-skeleton" aria-hidden="true">
                 <div v-for="n in 4" :key="n" class="z2a-skeleton-row">
@@ -166,10 +197,10 @@ onBeforeUnmount(() => {
 }
 
 .z2a-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
 }
 
@@ -181,6 +212,8 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .z2a-ident {
@@ -190,6 +223,7 @@ onBeforeUnmount(() => {
     min-width: 0;
 }
 
+/* 接入徽标：品牌渐变 + 顶部内高光 */
 .z2a-mark {
     width: 28px;
     height: 28px;
@@ -198,11 +232,15 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
 }
 
 .z2a-ident-text {
@@ -236,6 +274,65 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 }
 
+/* 状态概览：软底细边胶囊 */
+.z2a-kpis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.z2a-kpi {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid #e3e8f2;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.z2a-kpi strong {
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.z2a-kpi.ok {
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+}
+
+.z2a-kpi.ok strong {
+    color: #047857;
+}
+
+.z2a-kpi.muted {
+    color: var(--muted);
+}
+
+.z2a-kpi.is-alert {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+}
+
+.z2a-kpi.is-alert strong {
+    color: #b91c1c;
+}
+
 /* 状态细胶囊 */
 .z2a-pill {
     display: inline-flex;
@@ -258,19 +355,19 @@ onBeforeUnmount(() => {
 
 .z2a-pill.ok {
     border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .z2a-pill.danger {
     border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .z2a-pill.muted {
     border-color: var(--line);
-    background: #f1f3f8;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
@@ -297,6 +394,11 @@ onBeforeUnmount(() => {
     min-width: 0;
     padding: 10px 0;
     border-bottom: 1px solid #f2f4f7;
+    transition: background-color 0.15s ease;
+}
+
+.z2a-detail-row:hover {
+    background: #f8faff;
 }
 
 .z2a-detail-row.is-wide {
@@ -369,7 +471,7 @@ onBeforeUnmount(() => {
 .z2a-skeleton-bar {
     height: 9px;
     border-radius: 99px;
-    background: linear-gradient(90deg, #eef1f5 25%, #f8f9fb 37%, #eef1f5 63%);
+    background: linear-gradient(90deg, #eceff7 25%, #f9fbff 37%, #eceff7 63%);
     background-size: 400% 100%;
     animation: z2a-shimmer 1.4s ease infinite;
 }
@@ -391,7 +493,7 @@ onBeforeUnmount(() => {
     }
 }
 
-/* 空态：图标 + 两句说明 */
+/* 空态：图标光晕 + 顶部极淡品牌光 */
 .z2a-empty {
     display: flex;
     flex-direction: column;
@@ -399,19 +501,23 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 30px 16px 32px;
     text-align: center;
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .z2a-empty-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    color: var(--brand);
     margin-bottom: 4px;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
 }
 
 .z2a-empty-icon svg {
@@ -438,7 +544,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -473,6 +579,17 @@ onBeforeUnmount(() => {
 @media (max-width: 1100px) {
     .z2a-detail-list {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* 尊重系统「减少动态效果」 */
+@media (prefers-reduced-motion: reduce) {
+    .z2a-skeleton-bar {
+        animation: none;
+    }
+
+    .z2a-detail-row {
+        transition: none;
     }
 }
 </style>

@@ -521,7 +521,7 @@ function remainingRatio(lock) {
 
 .locks-toolbar {
     padding: 10px 16px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 .locks-toolbar .btn.small {
@@ -542,30 +542,82 @@ function remainingRatio(lock) {
     background: transparent;
 }
 
+/* 分类胶囊：软底细边 + 语义色点，形似一排状态卡；数字跟着标签一起读 */
 .locks-chip {
-    height: 26px;
-    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 27px;
+    padding: 0 11px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
     color: var(--text-soft);
     font-family: inherit;
     font-size: 11.5px;
-    line-height: 24px;
+    font-variant-numeric: tabular-nums;
+    line-height: 25px;
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+    transition: background 0.15s var(--vr-ease), border-color 0.15s var(--vr-ease), color 0.15s var(--vr-ease), box-shadow 0.15s var(--vr-ease), transform 0.15s var(--vr-ease);
 }
 
-.locks-chip:hover {
-    background: var(--surface-2);
-    border-color: var(--line-strong);
+/* 语义色点：只挂在页头筛选胶囊上（规则弹窗里的分组 tab 不加点） */
+.locks-filter.main-filter .locks-chip::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #cbd5e1;
+    flex: none;
+}
+
+.locks-filter.main-filter .locks-chip.tone-danger::before {
+    background: #ef4444;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.12);
+}
+
+.locks-filter.main-filter .locks-chip.tone-warn::before {
+    background: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.14);
+}
+
+.locks-filter.main-filter .locks-chip.tone-info::before {
+    background: #0ea5e9;
+    box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.12);
+}
+
+.locks-filter.main-filter .locks-chip.tone-muted::before {
+    background: #94a3b8;
+}
+
+@media (hover: hover) {
+    .locks-chip:hover {
+        background: linear-gradient(180deg, #ffffff 0%, #f5f8ff 100%);
+        border-color: #cbd5e6;
+        box-shadow:
+            0 1px 2px rgba(16, 24, 40, 0.05),
+            0 8px 16px -12px rgba(30, 41, 89, 0.30);
+        transform: translateY(-1px);
+    }
 }
 
 .locks-chip.active {
-    background: var(--brand-soft);
-    border-color: #c7d2fe;
-    color: var(--brand);
+    background: var(--vr-brand-grad-soft);
+    border-color: rgba(79, 70, 229, 0.30);
+    color: #4338ca;
     font-weight: 600;
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.06),
+        0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .locks-chip,
+    .locks-chip:hover {
+        transition: none;
+        transform: none;
+    }
 }
 
 .locks-section-head {
@@ -602,11 +654,11 @@ function remainingRatio(lock) {
 
 .locks-count {
     flex: none;
-    padding: 1px 8px;
-    border: 1px solid var(--line);
+    padding: 1px 9px;
+    border: 1px solid #dfe4f6;
     border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--text-soft);
+    background: linear-gradient(180deg, #f7f9ff 0%, #eef2fe 100%);
+    color: #4338ca;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
 }
@@ -616,9 +668,10 @@ function remainingRatio(lock) {
     flex: 1;
     min-height: 0;
     margin: 0 16px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    background: var(--panel);
+    background: var(--vr-surface-grad);
+    box-shadow: var(--vr-card-shadow);
     overflow: auto;
 }
 
@@ -655,10 +708,11 @@ function remainingRatio(lock) {
 .locks-table th {
     height: 34px;
     padding: 0 12px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 0;
     border-bottom: 1px solid var(--line);
 }
@@ -676,7 +730,7 @@ function remainingRatio(lock) {
 }
 
 .locks-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .locks-table tbody tr:last-child td {
@@ -691,7 +745,7 @@ function remainingRatio(lock) {
     text-align: right;
 }
 
-/* 锁类型：细边框胶囊，颜色只表语义 */
+/* 锁类型：软底细边胶囊，颜色只表语义（胶囊里本身带类型名） */
 .locks-badge {
     display: inline-flex;
     align-items: center;
@@ -706,25 +760,25 @@ function remainingRatio(lock) {
 }
 
 .locks-badge.tone-danger {
-    background: var(--danger-soft);
-    border-color: #fecaca;
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
 }
 
 .locks-badge.tone-warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .locks-badge.tone-info {
-    background: var(--info-soft);
-    border-color: #bae6fd;
-    color: var(--info);
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
 }
 
 .locks-badge.tone-muted {
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f4f9 100%);
     border-color: var(--line);
     color: var(--muted);
 }
@@ -811,18 +865,18 @@ function remainingRatio(lock) {
     display: inline-block;
     vertical-align: middle;
     width: 40px;
-    height: 3px;
+    height: 4px;
     margin-right: 6px;
     border-radius: 999px;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
+    background: #eaeef7;
+    box-shadow: inset 0 1px 1px rgba(16, 24, 40, 0.06);
     overflow: hidden;
 }
 
 .locks-bar-fill {
     height: 100%;
     border-radius: 999px;
-    background: var(--brand);
+    background: linear-gradient(90deg, #818cf8 0%, #4f46e5 100%);
 }
 
 .locks-countdown {
@@ -830,7 +884,9 @@ function remainingRatio(lock) {
     vertical-align: middle;
     font-family: var(--font-mono);
     font-size: 12px;
+    letter-spacing: -0.2px;
     color: var(--text-soft);
+    font-variant-numeric: tabular-nums;
 }
 
 .locks-until {
@@ -854,16 +910,20 @@ function remainingRatio(lock) {
     color: var(--muted);
 }
 
+/* 空态图标：品牌软底 + 光晕（与全站空态同一语言） */
 .locks-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 44px;
+    height: 44px;
+    border: 1px solid #e2e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.055),
+        0 10px 22px -14px rgba(79, 70, 229, 0.45);
 }
 
 .locks-empty-icon :deep(.nav-icon) {
@@ -903,8 +963,9 @@ function remainingRatio(lock) {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: locks-sk-pulse 1.4s ease-in-out infinite;
+    background-image: linear-gradient(90deg, #eef2f8 0%, #f8fafe 50%, #eef2f8 100%);
+    background-size: 220% 100%;
+    animation: locks-sk-sheen 1.6s linear infinite;
 }
 
 .sk-type {
@@ -927,14 +988,21 @@ function remainingRatio(lock) {
     width: 90px;
 }
 
-@keyframes locks-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes locks-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+        background-color: #eef2f8;
     }
 }
 
@@ -954,10 +1022,11 @@ function remainingRatio(lock) {
 }
 
 .locks-rules-table th {
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
 }
 
 .locks-rules-table td {

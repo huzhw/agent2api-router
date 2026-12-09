@@ -741,10 +741,10 @@ onMounted(() => {
                                 <th>模型</th>
                                 <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
                                 <th title="精度档：按厂牌官方发布口径归类，回答「是不是满血」。原版 = 官方发布格式；官方量化 = INT4/INT8/W8A8 等；轻量档 = Flash/Turbo/Lite/highspeed；未公开 = 查不到口径">精度档</th>
-                                <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高可服务规格（按能力）</th>
-                                <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务">自定义规格（不选=跟随默认）</th>
-                                <th class="pm-th-num">上下文窗口</th>
-                                <th class="pm-th-num">最大输出 Token</th>
+                                <th title="按模型上下文 / 输出能力算出的最高档；够到第 N 档，第 1–N 档都自动覆盖，不需要逐档配置">最高规格</th>
+                                <th title="选一条 = 把这个模型的最高档限到这条，以下各档仍然可服务；不选 = 跟随默认">自定义规格</th>
+                                <th class="pm-th-num" title="模型上下文窗口 token 数（目录声明）">上下文</th>
+                                <th class="pm-th-num" title="模型单次最多能输出的 token 数（目录声明）">输出上限</th>
                                 <th title="文本=对话模型；视觉 / 思考 / 工具按模型清单声明">能力</th>
                                 <th class="pm-th-num" title="输入 / 输出单价，悬停看计价来源与缓存明细">成本</th>
                                 <th class="pm-th-num">账号</th>
@@ -1022,9 +1022,10 @@ onMounted(() => {
 }
 
 .pm-page :deep(.chan-rail-item.active) {
-    background: var(--brand-soft);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.13) 0%, rgba(79, 70, 229, 0.04) 100%);
     color: var(--brand);
     font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(79, 70, 229, 0.10);
 }
 
 .pm-page :deep(.chan-rail-item.active::before) {
@@ -1057,7 +1058,7 @@ onMounted(() => {
     flex-wrap: wrap;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pm-field {
@@ -1113,10 +1114,13 @@ onMounted(() => {
     flex-direction: column;
     min-width: 0;
     padding: 10px 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px rgba(30, 41, 89, 0.30);
 }
 
 .pm-stat-label {
@@ -1146,7 +1150,7 @@ onMounted(() => {
     text-overflow: ellipsis;
 }
 
-/* 渠道分组卡：白底 + 1px 描边 + 10px 圆角，渠道身份交给 logo */
+/* 渠道分组卡：白底渐变 + 1px 柔边 + 12px 圆角 + 两层阴影，渠道身份交给 logo */
 .pm-scroll {
     padding: 10px 14px 0;
 }
@@ -1156,10 +1160,13 @@ onMounted(() => {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .pm-group-head {
@@ -1170,6 +1177,7 @@ onMounted(() => {
     flex-wrap: wrap;
     padding: 10px 12px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pm-group-ident {
@@ -1217,9 +1225,9 @@ onMounted(() => {
     align-items: center;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -1228,32 +1236,32 @@ onMounted(() => {
 }
 
 .pm-pill.ok {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .pm-pill.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .pm-pill.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .pm-pill.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
     color: #0369a1;
 }
 
 .pm-pill.muted {
-    border-color: var(--line);
-    background: #f1f3f8;
+    border-color: #e2e7f1;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
@@ -1315,10 +1323,11 @@ onMounted(() => {
     padding: 0 8px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -1340,7 +1349,7 @@ onMounted(() => {
 }
 
 .pm-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .pm-table tbody tr:last-child td {
@@ -1381,10 +1390,10 @@ onMounted(() => {
     flex: 0 0 auto;
     height: 18px;
     padding: 0 6px;
-    border: 1px solid #fde68a;
+    border: 1px solid #f5ddb0;
     border-radius: 99px;
-    background: var(--warn-soft);
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
     font-size: 10px;
     font-weight: 600;
     line-height: 16px;
@@ -1458,16 +1467,18 @@ onMounted(() => {
     align-items: center;
     height: 17px;
     padding: 0 5px;
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: #f1f3f8;
-    color: var(--faint);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    color: var(--muted);
     font-size: 10px;
     font-weight: 600;
 }
 
 .pm-cap.on {
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .pm-cost {
@@ -1519,9 +1530,12 @@ onMounted(() => {
     gap: 4px;
     margin: 12px 14px;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
     text-align: center;
 }
 
@@ -1532,10 +1546,13 @@ onMounted(() => {
     width: 40px;
     height: 40px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .pm-empty-icon :deep(.nav-icon) {
@@ -1575,8 +1592,9 @@ onMounted(() => {
 .pm-sk {
     height: 12px;
     border-radius: 6px;
-    background: #eef1f6;
-    animation: pm-sk-pulse 1.4s ease-in-out infinite;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: pm-sk-shimmer 1.4s linear infinite;
 }
 
 .pm-sk-model {
@@ -1592,14 +1610,13 @@ onMounted(() => {
     margin-left: auto;
 }
 
-@keyframes pm-sk-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
+@keyframes pm-sk-shimmer {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 1;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -1614,7 +1631,8 @@ onMounted(() => {
     gap: 12px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(249, 251, 255, 0.92) 100%);
+    backdrop-filter: blur(6px);
 }
 
 .pm-savebar-text {
@@ -1634,9 +1652,32 @@ onMounted(() => {
     gap: 10px;
     padding: 8px 14px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     color: var(--muted);
     font-size: 11.5px;
+}
+
+/* 说明卡：与运行参数 / 规格档位页同一套软底细边 + 左侧色条 */
+.plan-notice {
+    border-color: #f5ddb0;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #92400e;
+    box-shadow: inset 3px 0 0 rgba(217, 119, 6, 0.32);
+}
+
+.plan-notice.danger {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
+    box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.32);
+}
+
+.plan-notice.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #075985;
+    box-shadow: inset 3px 0 0 rgba(14, 165, 233, 0.32);
 }
 
 /* 加模型弹窗 */
@@ -1667,10 +1708,11 @@ onMounted(() => {
 
 .pm-modal .add-model-table th {
     padding: 8px 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
 }
 
 .pm-modal .add-model-table td {
@@ -1680,27 +1722,35 @@ onMounted(() => {
 }
 
 .pm-modal .add-model-table tbody tr:hover {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .pm-modal .cap {
     height: 17px;
     padding: 0 5px;
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: #f1f3f8;
-    color: var(--faint);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    color: var(--muted);
     font-size: 10px;
     font-weight: 600;
 }
 
 .pm-modal .cap.on {
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 @media (max-width: 1280px) {
     .pm-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pm-sk {
+        animation: none;
     }
 }
 </style>

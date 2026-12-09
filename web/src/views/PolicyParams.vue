@@ -211,9 +211,10 @@ onMounted(refresh);
             </div>
 
             <div v-else class="pp-grid">
-                <section v-for="group in GROUPS" :key="group.title" class="pp-group">
+                <section v-for="(group, groupIndex) in GROUPS" :key="group.title" class="pp-group">
                     <header class="pp-group-head">
                         <div class="pp-group-title-wrap">
+                            <span class="pp-group-no">{{ String(groupIndex + 1).padStart(2, '0') }}</span>
                             <span class="pp-group-title">{{ group.title }}</span>
                             <span class="pp-group-hint" :title="group.hint">{{ group.hint }}</span>
                         </div>
@@ -345,7 +346,7 @@ onMounted(refresh);
     flex-wrap: wrap;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pp-toolbar-note {
@@ -370,6 +371,29 @@ onMounted(refresh);
     white-space: nowrap;
 }
 
+/* 说明卡：本页统一成软底细边 + 左侧色条，不再是一整块纯色底 */
+.plan-notice {
+    border-color: #f5ddb0;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #92400e;
+    box-shadow: inset 3px 0 0 rgba(217, 119, 6, 0.32);
+}
+
+.plan-notice.danger {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
+    box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.32);
+}
+
+.plan-notice.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #075985;
+    box-shadow: inset 3px 0 0 rgba(14, 165, 233, 0.32);
+}
+
 /* 读数卡：四块汇总 */
 .pp-stats {
     display: grid;
@@ -383,10 +407,13 @@ onMounted(refresh);
     flex-direction: column;
     min-width: 0;
     padding: 10px 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px rgba(30, 41, 89, 0.30);
 }
 
 .pp-stat-label {
@@ -430,10 +457,13 @@ onMounted(refresh);
     break-inside: avoid;
     page-break-inside: avoid;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .pp-group-head {
@@ -443,13 +473,35 @@ onMounted(refresh);
     gap: 10px;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pp-group-title-wrap {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 10px;
     min-width: 0;
+}
+
+/* 分组编号：与「规格档位 / 能力档位」页的编号徽标同一口径 */
+.pp-group-no {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .pp-group-title {
@@ -472,9 +524,9 @@ onMounted(refresh);
     align-items: center;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -483,9 +535,9 @@ onMounted(refresh);
 }
 
 .pp-pill.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 /* 参数行：标签 / 说明在左，控件区固定在右，右缘对齐同一竖线 */
@@ -506,7 +558,7 @@ onMounted(refresh);
 }
 
 .pp-row:hover {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .pp-row:first-child {
@@ -597,8 +649,9 @@ onMounted(refresh);
     display: block;
     height: 12px;
     border-radius: 6px;
-    background: #eef1f6;
-    animation: pp-sk-pulse 1.4s ease-in-out infinite;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: pp-sk-shimmer 1.4s linear infinite;
 }
 
 .pp-sk-title {
@@ -610,14 +663,13 @@ onMounted(refresh);
     width: 100%;
 }
 
-@keyframes pp-sk-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
+@keyframes pp-sk-shimmer {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 1;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -637,7 +689,8 @@ onMounted(refresh);
     gap: 12px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(249, 251, 255, 0.92) 100%);
+    backdrop-filter: blur(6px);
 }
 
 .pp-savebar-text {
@@ -657,7 +710,7 @@ onMounted(refresh);
     gap: 10px;
     padding: 8px 14px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -673,6 +726,16 @@ onMounted(refresh);
 
     .pp-skeleton {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pp-row {
+        transition: none;
+    }
+
+    .pp-sk {
+        animation: none;
     }
 }
 </style>

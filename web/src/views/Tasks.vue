@@ -419,6 +419,7 @@ function fmtInterval(sec) {
             <section class="tk-section">
                 <div class="tk-head">
                     <div class="tk-head-left">
+                        <span class="tk-head-icon"><Icon name="calendar" /></span>
                         <span class="tk-title">任务运行情况</span>
                         <span class="tk-sub">下次预计 = 上次跑完 + 间隔；重启后台账从第一轮重新记</span>
                     </div>
@@ -545,10 +546,10 @@ function fmtInterval(sec) {
 
 <style scoped>
 /* ── 工具条 ───────────────────────────────────────────── */
+/* 底色交给全局 .acct-toolbar 的浅色渐变（本页不再盖成纯白） */
 .tk-toolbar {
     padding: 8px 14px;
     gap: 12px;
-    background: var(--panel);
 }
 
 .tk-toolbar-note {
@@ -570,23 +571,23 @@ function fmtInterval(sec) {
 .tk-alert {
     margin: 8px 14px 0;
     padding: 7px 10px;
-    border: 1px solid #fde68a;
+    border: 1px solid #f5ddb0;
     border-radius: var(--radius-sm);
-    background: var(--warn-soft);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
     color: #92400e;
     font-size: 12px;
 }
 
 .tk-alert.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
     color: #0369a1;
 }
 
 .tk-alert.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 /* ── 分区 ─────────────────────────────────────────────── */
@@ -600,7 +601,7 @@ function fmtInterval(sec) {
 
 .tk-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     padding: 12px 16px 8px;
@@ -609,9 +610,33 @@ function fmtInterval(sec) {
 
 .tk-head-left {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
+}
+
+/* 分区图标：品牌软底小方块，与卡片头 / 空态图标同一套口径 */
+.tk-head-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid #e0e7ff;
+    border-radius: var(--radius-xs);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
+}
+
+.tk-head-icon :deep(.nav-icon) {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    opacity: 1;
 }
 
 .tk-title {
@@ -632,10 +657,10 @@ function fmtInterval(sec) {
 
 .tk-count {
     flex: none;
-    padding: 1px 8px;
-    border: 1px solid var(--line);
+    padding: 1px 9px;
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--text-soft);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -708,7 +733,8 @@ function fmtInterval(sec) {
     font-size: 11.5px;
     font-weight: 600;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
+    letter-spacing: 0.04em;
     border-top: 0;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
@@ -735,7 +761,7 @@ function fmtInterval(sec) {
 }
 
 .tk-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .tk-table tbody tr:last-child td {
@@ -747,12 +773,17 @@ function fmtInterval(sec) {
 .tk-table tbody tr.tk-group-row td {
     height: 30px;
     padding: 0 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8faff 0%, #f1f4fd 100%);
     border-bottom: 1px solid var(--line);
 }
 
 .tk-table tbody tr.tk-group-row:hover td {
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8faff 0%, #f1f4fd 100%);
+}
+
+/* 分块首格一条品牌细脊：扫读时一眼分出「这块是哪家接入」 */
+.tk-table tbody tr.tk-group-row td:first-child {
+    box-shadow: inset 2px 0 0 rgba(79, 70, 229, 0.35);
 }
 
 .tk-group-head {
@@ -827,12 +858,12 @@ function fmtInterval(sec) {
     white-space: nowrap;
 }
 
-/* 任务类型 / 状态胶囊 */
+/* 任务类型 / 状态胶囊：软底 + 细边 + 顶部内高光，文字始终带标签（不只靠颜色区分） */
 .tk-kind,
 .tk-state {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     height: 20px;
     padding: 0 8px;
     border: 1px solid transparent;
@@ -841,48 +872,58 @@ function fmtInterval(sec) {
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
 .tk-kind.info {
-    background: var(--info-soft);
-    border-color: #bae6fd;
-    color: var(--info);
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
 }
 
 .tk-kind.warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .tk-kind.ok {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
 .tk-kind.muted {
-    background: var(--surface-2);
-    border-color: var(--line);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
     color: var(--muted);
 }
 
 .tk-state.ok {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
+}
+
+.tk-state.ok .chip-dot {
+    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
 }
 
 .tk-state.danger {
-    background: var(--danger-soft);
-    border-color: #fecaca;
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
+}
+
+.tk-state.danger .chip-dot {
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
 }
 
 .tk-state.muted {
     background: transparent;
     border-color: transparent;
     color: var(--faint);
+    box-shadow: none;
 }
 
 /* ── 空态 / 骨架 ─────────────────────────────────────── */
@@ -897,18 +938,23 @@ function fmtInterval(sec) {
     padding: 24px;
     text-align: center;
     color: var(--muted);
+    background-image: radial-gradient(360px 160px at 50% 30%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%);
 }
 
 .tk-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 42px;
+    height: 42px;
+    margin-bottom: 2px;
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .tk-empty-icon :deep(.nav-icon) {
@@ -942,17 +988,28 @@ function fmtInterval(sec) {
     gap: 16px;
     height: 40px;
     padding: 0 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e6ebf5;
     border-radius: var(--radius-sm);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
 }
 
+/* 骨架：浅底 + 一道横向流光，不再整块灰闪 */
 .sk {
+    position: relative;
     display: block;
     height: 10px;
+    overflow: hidden;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: tk-sk-pulse 1.4s ease-in-out infinite;
+    background: #e9edf6;
+}
+
+.sk::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(247, 250, 255, 0) 0%, rgba(247, 250, 255, 0.95) 50%, rgba(247, 250, 255, 0) 100%);
+    transform: translateX(-100%);
+    animation: tk-sk-sheen 1.5s ease-in-out infinite;
 }
 
 .sk-no {
@@ -979,14 +1036,22 @@ function fmtInterval(sec) {
     width: 54px;
 }
 
-@keyframes tk-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes tk-sk-sheen {
+    0% {
+        transform: translateX(-100%);
     }
 
-    50% {
-        opacity: 0.45;
+    60%,
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+/* 系统要求减少动态效果时：流光停住、只留静态骨架 */
+@media (prefers-reduced-motion: reduce) {
+    .sk::after {
+        animation: none;
+        opacity: 0;
     }
 }
 

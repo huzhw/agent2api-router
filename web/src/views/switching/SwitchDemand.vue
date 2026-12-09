@@ -22,7 +22,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
             <div class="plan-sw-card" :title="stageTitles.stage1">
                 <div class="plan-sw-head">
                     <div>
-                        <div class="plan-sw-title">先算这个请求多大（定需求）</div>
+                        <div class="plan-sw-title"><span class="plan-sw-step">1</span>先算这个请求多大（定需求）</div>
                         <div class="plan-sw-sub">上下文、输出各算多少，落到哪条规格 · 档位先做硬门槛，够用的条目里再优先小档（省成本）</div>
                     </div>
                 </div>
@@ -75,20 +75,47 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     margin: 0;
     padding: 0;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .plan-sw-head {
     padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f8faff 100%);
 }
 
 .plan-sw-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     color: var(--text);
     font-size: 13px;
     font-weight: 600;
+}
+
+/* 环序号：卡头左侧的小圆章，便于和五环导航对号 */
+.plan-sw-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #eef2ff 0%, #e3e9ff 100%);
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .plan-sw-sub {
@@ -109,10 +136,11 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     padding: 0 12px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     white-space: nowrap;
 }
 
@@ -129,7 +157,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 }
 
 .plan-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .plan-table tbody tr:last-child td {
@@ -149,7 +177,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     margin: 0;
     padding: 10px 16px 12px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
 }
 
 .plan-sw-exit-label {
@@ -157,7 +185,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
     background: var(--panel);
     color: var(--muted);
@@ -192,21 +220,21 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 
 .sw-chip.ok {
     border-color: #bbf7d0;
-    background: #fbfefc;
+    background: linear-gradient(180deg, #fbfefc 0%, #f0fbf5 100%);
     color: #047857;
 }
 
 .sw-chip.warn {
     border-color: #fde68a;
-    background: #fffdf7;
+    background: linear-gradient(180deg, #fffdf7 0%, #fff7e3 100%);
     color: #b45309;
 }
 
 code {
     padding: 1px 5px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 4px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--text-soft);
     font-family: var(--font-mono);
     font-size: 11.5px;

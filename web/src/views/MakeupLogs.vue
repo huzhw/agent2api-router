@@ -311,7 +311,7 @@ watch(keyword, () => {
 /* ── 工具条 ───────────────────────────────────────────── */
 .ml-toolbar {
     padding: 8px 14px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 .ml-toolbar-note {
@@ -359,9 +359,22 @@ watch(keyword, () => {
 
 .ml-title {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 650;
     color: var(--text);
+}
+
+/* 标题前一颗品牌色点：与轮次色线同一套视觉线索 */
+.ml-title::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #4f46e5;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.13);
 }
 
 .ml-sub {
@@ -382,33 +395,44 @@ watch(keyword, () => {
     flex-wrap: wrap;
 }
 
-/* ── 进度条 ───────────────────────────────────────────── */
+/* 汇总胶囊：比普通徽章高一号，计数一眼扫得到 */
+.ml-counts .chip.status {
+    height: 22px;
+    padding: 0 9px;
+    font-size: 11px;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+/* ── 进度条：三段渐变，圆头 ───────────────────────────── */
 .ml-progress {
     display: flex;
     gap: 2px;
-    height: 4px;
+    height: 6px;
     margin: 0 16px 8px;
     border-radius: 999px;
     overflow: hidden;
-    background: var(--line);
+    background: linear-gradient(180deg, #eef1f8 0%, #e6eaf3 100%);
+    box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.06);
     flex-shrink: 0;
 }
 
 .ml-seg {
     flex: 0 1 0;
     min-width: 0;
+    border-radius: 999px;
 }
 
 .ml-seg.ok {
-    background: var(--ok);
+    background: linear-gradient(90deg, #34d399 0%, #10b981 100%);
 }
 
 .ml-seg.danger {
-    background: var(--danger);
+    background: linear-gradient(90deg, #f87171 0%, #dc2626 100%);
 }
 
 .ml-seg.wait {
-    background: #f5c66b;
+    background: linear-gradient(90deg, #fcd34d 0%, #f5b544 100%);
 }
 
 /* ── 表格 ─────────────────────────────────────────────── */
@@ -416,9 +440,11 @@ watch(keyword, () => {
     flex: 1;
     min-height: 0;
     margin: 0 16px 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
     overflow: auto;
+    background: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(16, 24, 40, 0.03);
 }
 
 .ml-table {
@@ -461,8 +487,9 @@ watch(keyword, () => {
     padding: 0 12px;
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background-image: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 0;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
@@ -489,7 +516,7 @@ watch(keyword, () => {
 }
 
 .ml-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .ml-table tbody tr:last-child td {
@@ -522,7 +549,7 @@ watch(keyword, () => {
     white-space: nowrap;
 }
 
-/* 状态胶囊：细边框 + 小圆点 */
+/* 状态胶囊：软底渐变 + 细描边 + 顶部内高光；文案与颜色同时表意 */
 .ml-state {
     display: inline-flex;
     align-items: center;
@@ -535,35 +562,36 @@ watch(keyword, () => {
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .ml-state.ok {
-    background: var(--ok-soft);
-    border-color: #a7f3d0;
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
 }
 
 .ml-state.warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .ml-state.danger {
-    background: var(--danger-soft);
-    border-color: #fecaca;
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
 }
 
 .ml-state.info {
-    background: var(--info-soft);
-    border-color: #bae6fd;
-    color: var(--info);
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
 }
 
 .ml-state.muted {
-    background: var(--surface-2);
-    border-color: var(--line);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
     color: var(--muted);
 }
 
@@ -598,7 +626,7 @@ watch(keyword, () => {
     opacity: 0.85;
 }
 
-/* 轮次胶囊 */
+/* 轮次胶囊：主轮蓝、复检琥珀、晚场紫、手动灰 */
 .ml-round {
     display: inline-flex;
     align-items: center;
@@ -610,30 +638,31 @@ watch(keyword, () => {
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .ml-round.info {
-    background: var(--info-soft);
-    border-color: #bae6fd;
-    color: var(--info);
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    border-color: #c4e5f8;
+    color: #0369a1;
 }
 
 .ml-round.warn {
-    background: var(--warn-soft);
-    border-color: #fde68a;
-    color: var(--warn);
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
 }
 
 .ml-round.muted {
-    background: var(--surface-2);
-    border-color: var(--line);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
     color: var(--muted);
 }
 
 .ml-round.evening {
-    background: #f3e8ff;
-    border-color: #e9d5ff;
-    color: #7c3aed;
+    background: linear-gradient(180deg, #f7f3ff 0%, #f1e9ff 100%);
+    border-color: #e3d4f8;
+    color: #6d28d9;
 }
 
 /* ── 空态 / 骨架 ─────────────────────────────────────── */
@@ -649,18 +678,24 @@ watch(keyword, () => {
     margin: 0;
     text-align: center;
     color: var(--muted);
+    background-image: radial-gradient(420px 180px at 50% 8%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%);
+    background-repeat: no-repeat;
 }
 
+/* 空态图标：品牌软底 + 一圈光晕 */
 .ml-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 40px;
     height: 40px;
-    border: 1px solid var(--line);
+    border: 1px solid rgba(79, 70, 229, 0.14);
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.55);
 }
 
 .ml-empty-icon :deep(.nav-icon) {
@@ -696,15 +731,19 @@ watch(keyword, () => {
     padding: 0 14px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .sk {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: ml-sk-pulse 1.4s ease-in-out infinite;
+    background-color: #edf0f7;
+    background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 20%, rgba(99, 102, 241, 0.13) 48%, rgba(255, 255, 255, 0) 76%);
+    background-repeat: no-repeat;
+    background-size: 220% 100%;
+    animation: ml-sk-sheen 1.5s var(--vr-ease) infinite;
 }
 
 .sk-provider {
@@ -731,19 +770,26 @@ watch(keyword, () => {
     flex: 1;
 }
 
-@keyframes ml-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes ml-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
     }
 }
 
 /* 分页条贴紧表格 */
 :deep(.simple-pager) {
     padding: 4px 16px 8px;
+}
+
+/* 减少动态效果：骨架只留静态底 */
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+    }
 }
 </style>

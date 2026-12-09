@@ -294,7 +294,7 @@ onMounted(reload);
     flex-wrap: wrap;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pt-toolbar-note {
@@ -332,10 +332,13 @@ onMounted(reload);
     flex-direction: column;
     min-width: 0;
     padding: 10px 14px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px rgba(30, 41, 89, 0.30);
 }
 
 .pt-stat-label {
@@ -365,14 +368,17 @@ onMounted(reload);
     text-overflow: ellipsis;
 }
 
-/* 规格表卡片：白底 + 1px 描边 + 10px 圆角 */
+/* 规格表卡片：白底渐变 + 1px 柔边 + 12px 圆角 + 两层阴影 */
 .pt-card {
     margin: 12px 14px 0;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .pt-card-head {
@@ -382,6 +388,7 @@ onMounted(reload);
     gap: 12px;
     padding: 10px 12px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .pt-card-ident {
@@ -399,10 +406,13 @@ onMounted(reload);
     width: 24px;
     height: 24px;
     border-radius: 7px;
-    background: var(--brand-soft);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
     color: var(--brand);
     font-size: 12px;
     font-weight: 700;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .pt-card-text {
@@ -433,9 +443,9 @@ onMounted(reload);
     align-items: center;
     height: 19px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 99px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -444,9 +454,9 @@ onMounted(reload);
 }
 
 .pt-pill.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 /* 表格：宽度永远等于卡片宽度，列按百分比 + 固定末列，不横向滚动 */
@@ -457,11 +467,11 @@ onMounted(reload);
 }
 
 .pt-table col.pt-c-no {
-    width: 52px;
+    width: 6%;
 }
 
 .pt-table col.pt-c-label {
-    width: 16%;
+    width: 15%;
 }
 
 .pt-table col.pt-c-ctx {
@@ -473,7 +483,7 @@ onMounted(reload);
 }
 
 .pt-table col.pt-c-op {
-    width: 196px;
+    width: 17%;
 }
 
 .pt-table th {
@@ -482,10 +492,11 @@ onMounted(reload);
     padding: 0 10px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -505,7 +516,7 @@ onMounted(reload);
 }
 
 .pt-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .pt-table tbody tr:last-child td {
@@ -519,11 +530,12 @@ onMounted(reload);
     width: 24px;
     height: 24px;
     border-radius: 7px;
-    background: var(--brand-soft);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
     color: var(--brand);
     font-size: 12px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .pt-input {
@@ -581,9 +593,12 @@ onMounted(reload);
     gap: 4px;
     margin: 12px 14px 0;
     padding: 44px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: var(--radius);
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
     text-align: center;
 }
 
@@ -594,10 +609,13 @@ onMounted(reload);
     width: 40px;
     height: 40px;
     margin-bottom: 4px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .pt-empty-icon :deep(.nav-icon) {
@@ -637,8 +655,9 @@ onMounted(reload);
 .pt-sk {
     height: 12px;
     border-radius: 6px;
-    background: #eef1f6;
-    animation: pt-sk-pulse 1.4s ease-in-out infinite;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: pt-sk-shimmer 1.4s linear infinite;
 }
 
 .pt-sk-no {
@@ -658,14 +677,13 @@ onMounted(reload);
     margin-left: auto;
 }
 
-@keyframes pt-sk-pulse {
-    0%,
-    100% {
-        opacity: 0.55;
+@keyframes pt-sk-shimmer {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 1;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -681,7 +699,8 @@ onMounted(reload);
     margin-top: 12px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(249, 251, 255, 0.92) 100%);
+    backdrop-filter: blur(6px);
 }
 
 .pt-savebar-text {
@@ -701,14 +720,43 @@ onMounted(reload);
     gap: 10px;
     padding: 8px 14px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     color: var(--muted);
     font-size: 11.5px;
+}
+
+/* 说明卡：与运行参数页同一套软底细边 + 左侧色条 */
+.plan-notice {
+    border-color: #f5ddb0;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #92400e;
+    box-shadow: inset 3px 0 0 rgba(217, 119, 6, 0.32);
+}
+
+.plan-notice.danger {
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
+    box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.32);
+}
+
+.plan-notice.info {
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #075985;
+    box-shadow: inset 3px 0 0 rgba(14, 165, 233, 0.32);
 }
 
 @media (max-width: 1280px) {
     .pt-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pt-sk {
+        animation: none;
     }
 }
 </style>

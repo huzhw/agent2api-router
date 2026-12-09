@@ -1344,7 +1344,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .ov-toolbar {
     padding: 10px 16px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 /* 小按钮统一 28px 高（主操作沿用全局 .btn.primary 的品牌色实心） */
@@ -1386,10 +1386,13 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     align-items: stretch;
     gap: 8px;
     padding: 12px 14px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    /* 第一排是主卡：浅色渐变面 + 顶部内高光 + 两层阴影，比第二排更「浮」 */
+    background:
+        radial-gradient(520px 180px at 0% -30%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%),
+        var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
+    border-radius: 14px;
+    box-shadow: var(--vr-card-shadow);
 }
 
 .hero-top {
@@ -1407,12 +1410,16 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .donut-value {
-    font-size: 20px;
+    font-size: 21px;
+    letter-spacing: -0.5px;
+    font-variant-numeric: tabular-nums;
 }
 
 .overview-fit .ov-body .donut-label {
     margin-top: 2px;
     font-size: 10px;
+    letter-spacing: 0.4px;
+    color: var(--muted);
 }
 
 .overview-fit .ov-body .hero-title {
@@ -1428,8 +1435,16 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .overview-fit .ov-body .hero-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 3px 16px;
+    gap: 4px 6px;
     margin-top: 6px;
+}
+
+/* 四类细分读数改成软底小格：数字 − 语义点 − 标签一眼扫全，白卡上不再是一串散字 */
+.overview-fit .ov-body .hero-fact {
+    padding: 2px 8px;
+    border: 1px solid #e8edf6;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f6f9fe 100%);
 }
 
 .overview-fit .ov-body .hero-fact em {
@@ -1437,7 +1452,25 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .hero-fact b {
-    font-size: 13px;
+    font-size: 14px;
+    letter-spacing: -0.2px;
+}
+
+/* 数字跟语义点同色：可用绿 / 受限琥珀 / 异常红 / 停用灰 */
+.overview-fit .ov-body .hero-fact .fact-dot.ok ~ b {
+    color: #047857;
+}
+
+.overview-fit .ov-body .hero-fact .fact-dot.warn ~ b {
+    color: #b45309;
+}
+
+.overview-fit .ov-body .hero-fact .fact-dot.danger ~ b {
+    color: #b91c1c;
+}
+
+.overview-fit .ov-body .hero-fact .fact-dot.muted ~ b {
+    color: var(--faint);
 }
 
 .hero-bottom {
@@ -1481,18 +1514,24 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .overview-fit .ov-body .hero-live-main > b {
     font-size: 18px;
+    letter-spacing: -0.3px;
 }
 
 .overview-fit .ov-body .hero-live-nums {
     font-size: 10px;
 }
 
+/* 忙碌渠道胶囊：品牌软底 + 细边，数量加粗；读不到时走中性灰（不冒充 0） */
 .overview-fit .ov-body .hero-live-chip {
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--text-soft);
+    background: linear-gradient(180deg, #f4f6ff 0%, #eaeefe 100%);
+    border: 1px solid #dfe5fb;
+    color: #4338ca;
     font-size: 10px;
     border-radius: 999px;
+}
+
+.overview-fit .ov-body .hero-live-chip b {
+    color: #3730a3;
 }
 
 /* 今日签到卡 */
@@ -1506,6 +1545,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .overview-fit .ov-body .today-hero b {
     font-size: 26px;
+    letter-spacing: -0.6px;
     color: var(--text);
 }
 
@@ -1517,25 +1557,30 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     font-size: 11px;
 }
 
+/* 领取额度 chip：软底细边，数量加粗；与实时块品牌胶囊同一套语言 */
 .overview-fit .ov-body .today-chip {
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
     border: 1px solid var(--line);
     color: var(--text-soft);
     font-size: 10.5px;
     border-radius: 999px;
 }
 
+.overview-fit .ov-body .today-chip b {
+    color: #15803d;
+}
+
 .overview-fit .ov-body .today-foot {
     font-size: 10.5px;
 }
 
-/* 消耗小账：统一成白底细框卡片（组件内部排版不动） */
+/* 消耗小账：与第一排同高的渐变面 + 品牌左侧色条（组件自带的 3px 强调边，不被压成 1px） */
 .overview-fit .ov-body .hero-grid :deep(.ledger-card) {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-left: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
+    border-left: 3px solid #c7cdf7;
+    border-radius: 14px;
+    box-shadow: var(--vr-card-shadow);
     padding: 12px 14px;
 }
 
@@ -1551,13 +1596,14 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     flex-shrink: 0;
 }
 
+/* 第二排榜单：白面渐变 + 12px 圆角 + 两层阴影，比第一排主卡更「贴地」 */
 .overview-fit .ov-body .overview-stats :deep(.report-card),
 .overview-fit .ov-body .overview-stats :deep(.cache-card) {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-left: 1px solid var(--line);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
+    border-left: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
 }
 
 .overview-fit .ov-body .overview-stats :deep(.report-name),
@@ -1585,6 +1631,18 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     font-size: 13px;
     font-weight: 600;
     color: var(--text);
+}
+
+/* 分区标题前一枚品牌渐变竖条：一眼分出「第一区 / 第二区 / 渠道区」的层级 */
+.overview-fit .ov-body .section-title::before {
+    content: '';
+    display: inline-block;
+    width: 3px;
+    height: 12px;
+    margin-right: 7px;
+    border-radius: 2px;
+    vertical-align: -1px;
+    background: var(--vr-brand-grad);
 }
 
 .section-sub {
@@ -1626,21 +1684,32 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     justify-content: flex-start;
     gap: 4px;
     padding: 10px 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
+    /* 可交互卡：白面渐变 + 12px 圆角 + 两层阴影；hover 上浮 1px 呼应全局 */
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    transition: border-color 0.15s ease;
+    box-shadow: var(--vr-card-shadow);
+    transition: border-color 0.18s var(--vr-ease), box-shadow 0.18s var(--vr-ease), transform 0.18s var(--vr-ease);
 }
 
 .overview-fit .ov-body .channel-card:hover {
-    border-color: var(--line-strong);
+    transform: translateY(-1px);
+    border-color: #d3dbf0;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 2px 4px rgba(16, 24, 40, 0.05),
+        0 18px 34px -24px rgba(30, 41, 89, 0.30);
 }
 
+/* 在飞渠道：品牌侧条 + 软靛底，印章徽标与呼吸光晕全局已有（本页禁了动画，只留底色语言） */
 .overview-fit .ov-body .channel-card.is-busy {
     border-color: #c7d2fe;
-    background: var(--panel);
+    background: linear-gradient(160deg, #f4f6ff 0%, #fdfdff 62%);
     animation: none;
+    box-shadow:
+        inset 3px 0 0 #818cf8,
+        0 1px 2px rgba(16, 24, 40, 0.05),
+        0 14px 30px -24px rgba(79, 70, 229, 0.45);
 }
 
 .overview-fit .ov-body .channel-head {
@@ -1666,9 +1735,10 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     padding: 0 6px;
     border: 1px solid #c7d2fe;
     border-radius: 999px;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: linear-gradient(180deg, #eef2ff 0%, #e4e9ff 100%);
+    color: #4338ca;
     font-size: 9.5px;
+    font-weight: 600;
     line-height: 16px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1713,8 +1783,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .channel-balance b {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 700;
+    letter-spacing: -0.3px;
     color: var(--text);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1734,12 +1805,12 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     min-width: 0;
 }
 
-/* 账号状态：细边框小胶囊，颜色只表语义 */
+/* 账号状态：软底细边胶囊，颜色只表语义（文字本身也带状态词，不靠色） */
 .overview-fit .ov-body .channel-stat {
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fafcff 0%, #f4f7fc 100%);
     font-size: 10px;
     line-height: 16px;
     white-space: nowrap;
@@ -1752,19 +1823,26 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .channel-stat.is-ok {
-    color: var(--ok);
+    color: #047857;
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f4fdf8 0%, #eafaf1 100%);
 }
 
 .overview-fit .ov-body .channel-stat.is-warn {
-    color: var(--warn);
+    color: #b45309;
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
 }
 
 .overview-fit .ov-body .channel-stat.is-danger {
-    color: var(--danger);
+    color: #b91c1c;
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff6f6 0%, #ffeded 100%);
 }
 
 .overview-fit .ov-body .channel-stat.is-muted {
     color: var(--faint);
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f4f9 100%);
 }
 
 .overview-fit .ov-body .checkin-badge {
@@ -1772,18 +1850,22 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fafcff 0%, #f4f7fc 100%);
     font-size: 10px;
     line-height: 16px;
     color: var(--faint);
 }
 
 .overview-fit .ov-body .checkin-badge.is-ok {
-    color: var(--ok);
+    color: #047857;
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f4fdf8 0%, #eafaf1 100%);
 }
 
 .overview-fit .ov-body .checkin-badge.is-warn {
-    color: var(--warn);
+    color: #b45309;
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
 }
 
 /* 状态分布细线：3px，只作状态比例的细补充，不做装饰 */
@@ -1798,6 +1880,20 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .overview-fit .change-strip {
     flex-shrink: 0;
+    color: var(--muted);
+}
+
+.overview-fit .change-strip b {
+    color: var(--text-soft);
+}
+
+/* 系统「减少动态效果」：渠道卡不位移，只保留静态描边 */
+@media (prefers-reduced-motion: reduce) {
+    .overview-fit .ov-body .channel-card,
+    .overview-fit .ov-body .channel-card:hover {
+        transition: none;
+        transform: none;
+    }
 }
 
 /* 窄屏兜底：三卡换两行，渠道卡自然换列，不做横向滚动 */

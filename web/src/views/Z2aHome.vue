@@ -429,14 +429,16 @@ onBeforeUnmount(() => {
     line-height: 1.6;
 }
 
+/* 白卡：顶部高光 + 两层阴影，与全站卡片同一层表面色 */
 .z2a-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
 }
 
+/* 卡头：浅色渐变底 + 底部发丝线，和表体分开 */
 .z2a-card-head {
     display: flex;
     align-items: center;
@@ -445,6 +447,8 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
+    background: var(--vr-surface-head);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .z2a-ident {
@@ -454,6 +458,7 @@ onBeforeUnmount(() => {
     min-width: 0;
 }
 
+/* 接入徽标：品牌渐变 + 顶部内高光 + 品牌色落影 */
 .z2a-mark {
     width: 28px;
     height: 28px;
@@ -462,11 +467,15 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: var(--brand-soft);
-    color: var(--brand);
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    color: #ffffff;
     font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 1px 2px rgba(49, 46, 129, 0.20),
+        0 8px 16px -10px rgba(79, 70, 229, 0.85);
 }
 
 .z2a-ident-text {
@@ -552,16 +561,19 @@ onBeforeUnmount(() => {
 
 .z2a-switch.on {
     border-color: #c7d2fe;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f4f6ff 0%, #eef2ff 100%);
     color: var(--brand);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .z2a-switch.on .z2a-switch-track {
-    background: var(--brand);
+    background: linear-gradient(90deg, #6366f1 0%, #4f46e5 100%);
+    box-shadow: inset 0 1px 2px rgba(49, 46, 129, 0.25);
 }
 
 .z2a-switch.on .z2a-switch-knob {
     transform: translateX(14px);
+    box-shadow: 0 1px 3px rgba(49, 46, 129, 0.35);
 }
 
 .z2a-switch-label {
@@ -577,15 +589,17 @@ onBeforeUnmount(() => {
     padding: 14px 16px 12px;
 }
 
+/* 指标格：浅渐变底 + 顶部内高光，读数像仪表盘而不是贴片 */
 .z2a-metric {
     display: flex;
     flex-direction: column;
     gap: 3px;
     min-width: 0;
     padding: 10px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid #e6ebf5;
     border-radius: var(--radius-sm);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
 }
 
 .z2a-metric-label {
@@ -662,19 +676,21 @@ onBeforeUnmount(() => {
     line-height: 1.4;
 }
 
-/* 表头 11.5px / 600 次要色；正文 12.5px；行高 38–40px */
+/* 表格：固定布局 + 百分比列宽，1366 宽不横向溢出 */
 .z2a-table {
     width: 100%;
     border-collapse: collapse;
     table-layout: fixed;
 }
 
+/* 表头浅色渐变 + 字距；行 hover 淡蓝，数字列等宽 */
 .z2a-table thead th {
     padding: 8px 16px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
@@ -694,6 +710,7 @@ onBeforeUnmount(() => {
     color: var(--text-soft);
     border-bottom: 1px solid #f2f4f7;
     vertical-align: middle;
+    transition: background-color 0.15s ease;
 }
 
 .z2a-table tbody tr:last-child td {
@@ -701,7 +718,7 @@ onBeforeUnmount(() => {
 }
 
 .z2a-table tbody tr:hover td {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 .z2a-quota-table col.col-model {
@@ -743,7 +760,7 @@ onBeforeUnmount(() => {
 .z2a-skeleton-bar {
     height: 9px;
     border-radius: 99px;
-    background: linear-gradient(90deg, #eef1f5 25%, #f8f9fb 37%, #eef1f5 63%);
+    background: linear-gradient(90deg, #eceff7 25%, #f9fbff 37%, #eceff7 63%);
     background-size: 400% 100%;
     animation: z2a-shimmer 1.4s ease infinite;
 }
@@ -765,7 +782,7 @@ onBeforeUnmount(() => {
     }
 }
 
-/* 空态：虚线区域 + 图标 + 说明 */
+/* 空态：图标光晕 + 顶部极淡品牌光，不整块灰 */
 .z2a-empty {
     display: flex;
     flex-direction: column;
@@ -773,19 +790,23 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 28px 16px 30px;
     text-align: center;
+    background: radial-gradient(420px 160px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .z2a-empty-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7fb;
+    color: var(--brand);
     margin-bottom: 4px;
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -16px rgba(79, 70, 229, 0.60);
 }
 
 .z2a-empty-icon svg {
@@ -819,7 +840,7 @@ onBeforeUnmount(() => {
     color: #b91c1c;
 }
 
-/* 页脚：两行说明，浅底与表体分开 */
+/* 页脚：浅色渐变与表体分开 */
 .z2a-foot {
     display: flex;
     align-items: center;
@@ -827,7 +848,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 8px 16px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -883,6 +904,20 @@ onBeforeUnmount(() => {
 @media (max-width: 1100px) {
     .z2a-usage-cols {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* 尊重系统「减少动态效果」：骨架流光与过渡全部停掉 */
+@media (prefers-reduced-motion: reduce) {
+    .z2a-skeleton-bar {
+        animation: none;
+    }
+
+    .z2a-table tbody td,
+    .z2a-switch,
+    .z2a-switch-track,
+    .z2a-switch-knob {
+        transition: none;
     }
 }
 </style>

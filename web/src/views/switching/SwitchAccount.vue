@@ -21,7 +21,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
             <div class="plan-sw-card hero" :title="stageTitles.stage4">
                 <div class="plan-sw-head">
                     <div>
-                        <div class="plan-sw-title">定号：渠道内直连优先，换号最后<span class="plan-sw-hero-badge">本页主角</span></div>
+                        <div class="plan-sw-title"><span class="plan-sw-step">4</span>定号：渠道内直连优先，换号最后<span class="plan-sw-hero-badge">本页主角</span></div>
                         <div class="plan-sw-sub">渠道选定后先用活跃号；接不了才激活 / 换号，换号是渠道内的最后手段</div>
                     </div>
                 </div>
@@ -110,20 +110,30 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     margin: 0;
     padding: 0;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
-/* 本页主角：只靠一道淡靛描边区分，不铺底色 */
+/* 本页主角：只靠一道淡靛描边与更亮的顶部高光区分，不铺底色 */
 .plan-sw-card.hero {
-    border-color: #dcdcf8;
-    box-shadow: var(--shadow), inset 0 0 0 1px #eef2ff;
+    border-color: #d5d9f7;
+    background: linear-gradient(180deg, #fdfdff 0%, #fafbff 52%, #f6f8ff 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 0 0 1px rgba(238, 242, 255, 0.9),
+        0 20px 40px -30px rgba(79, 70, 229, 0.34);
 }
 
 .plan-sw-head {
     padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f8faff 100%);
 }
 
 .plan-sw-title {
@@ -133,6 +143,25 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     color: var(--text);
     font-size: 13px;
     font-weight: 600;
+}
+
+/* 环序号：卡头左侧的小圆章 */
+.plan-sw-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #eef2ff 0%, #e3e9ff 100%);
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .plan-sw-sub {
@@ -168,10 +197,11 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     padding: 0 12px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     white-space: nowrap;
 }
 
@@ -188,7 +218,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 }
 
 .plan-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .plan-table tbody tr:last-child td {
@@ -200,20 +230,21 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     font-weight: 500;
 }
 
-/* 档位号：细边小圆胶囊 */
+/* 档位号：细边小圆胶囊；换号档（最后手段）转琥珀 */
 .plan-tier {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 22px;
     height: 22px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid #d5dce9;
     border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--text-soft);
+    background: linear-gradient(180deg, #ffffff 0%, #f3f6fd 100%);
+    color: #4338ca;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 /* 换号档（最后手段）：左 2px 琥珀色条，不整行铺色 */
@@ -221,11 +252,18 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     box-shadow: inset 2px 0 0 #f59e0b;
 }
 
+.plan-table tr.row-last .plan-tier {
+    border-color: #fcd34d;
+    background: linear-gradient(180deg, #fffbeb 0%, #fff2d6 100%);
+    color: #b45309;
+}
+
 /* 两段式小节标题 */
 .plan-sw-cap {
     margin: 0;
     padding: 12px 16px 6px;
     border-top: 1px solid var(--line);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.045) 0%, rgba(79, 70, 229, 0) 62%);
     color: var(--text);
     font-size: 12.5px;
     font-weight: 600;
@@ -239,7 +277,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     margin: 0;
     padding: 10px 16px 12px;
     border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
 }
 
 .plan-sw-exit-label {
@@ -247,7 +285,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
     background: var(--panel);
     color: var(--muted);
@@ -282,19 +320,19 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 
 .sw-chip.ok {
     border-color: #bbf7d0;
-    background: #fbfefc;
+    background: linear-gradient(180deg, #fbfefc 0%, #f0fbf5 100%);
     color: #047857;
 }
 
 .sw-chip.warn {
     border-color: #fde68a;
-    background: #fffdf7;
+    background: linear-gradient(180deg, #fffdf7 0%, #fff7e3 100%);
     color: #b45309;
 }
 
 .sw-chip.danger {
     border-color: #fecaca;
-    background: #fffafa;
+    background: linear-gradient(180deg, #fffafa 0%, #fff1f1 100%);
     color: #b91c1c;
 }
 </style>

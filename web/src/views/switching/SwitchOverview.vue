@@ -68,13 +68,14 @@ function go(id) {
 .plan-notice.info {
     margin: 12px 14px;
     padding: 10px 14px;
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--brand);
+    border: 1px solid #dbe4f5;
+    border-left: 3px solid var(--brand);
     border-radius: var(--radius-sm);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8faff 0%, #f2f6ff 100%);
     color: var(--text-soft);
     font-size: 12px;
     line-height: 1.7;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .plan-notice.info b {
@@ -87,38 +88,51 @@ function go(id) {
     gap: 12px;
 }
 
+/* 阶段入口卡：白卡 + 顶部内高光 + 两层阴影，悬停轻微上浮 */
 .sw-overview-card {
     gap: 7px;
     padding: 14px 16px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
+    transition:
+        border-color 0.18s ease,
+        box-shadow 0.18s ease,
+        transform 0.18s ease;
 }
 
 .sw-overview-card:hover {
     border-color: #c7d2fe;
-    box-shadow: var(--shadow-pop);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.95),
+        0 2px 4px rgba(16, 24, 40, 0.05),
+        0 20px 38px -26px rgba(30, 41, 89, 0.34);
+    transform: translateY(-1px);
 }
 
 .sw-overview-head {
     gap: 9px;
 }
 
+/* 阶段序号：品牌软底 + 细靛边，比纯灰圆更醒目 */
 .sw-overview-no {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 22px;
     height: 22px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid #c7d2fe;
     border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--text-soft);
+    background: linear-gradient(180deg, #eef2ff 0%, #e3e9ff 100%);
+    color: #4338ca;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .sw-overview-title {
@@ -148,9 +162,9 @@ function go(id) {
     align-items: center;
     height: 18px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -163,5 +177,13 @@ function go(id) {
     color: var(--brand);
     font-size: 11.5px;
     font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sw-overview-card,
+    .sw-overview-card:hover {
+        transition: none;
+        transform: none;
+    }
 }
 </style>

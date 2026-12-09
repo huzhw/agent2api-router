@@ -264,6 +264,7 @@ onBeforeUnmount(() => {
                 <div class="rv-head-main">
                     <div class="rv-title-line">
                         <span class="rv-title">官转判定</span>
+                        <span class="rv-ro" title="本页只读：判定来自知识库，不在页面里改">只读</span>
                         <span class="rv-counts">官转 {{ counts.direct }} 条 · 官渠 {{ counts.channel }} 条</span>
                     </div>
                     <p class="rv-sub">按「渠道 × 模型」逐条列出官转与官渠形态 · 结论来自公开依据与知识库，不是实测</p>
@@ -407,6 +408,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 13px 16px 11px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .rv-head-main {
@@ -415,7 +417,8 @@ onBeforeUnmount(() => {
 
 .rv-title-line {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
 }
@@ -424,6 +427,22 @@ onBeforeUnmount(() => {
     font-size: 13px;
     font-weight: 600;
     color: var(--text);
+}
+
+/* 只读小胶囊：与换号规则页同一口径 */
+.rv-ro {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%);
+    color: #4338ca;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
 }
 
 .rv-counts {
@@ -455,6 +474,7 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     padding: 10px 16px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9fe 100%);
 }
 
 .rv-search {
@@ -498,7 +518,25 @@ onBeforeUnmount(() => {
     display: block;
     height: 10px;
     border-radius: 4px;
-    background: #eef0f4;
+    background: linear-gradient(90deg, #edf0f7 25%, #f6f8fc 42%, #edf0f7 58%);
+    background-size: 220% 100%;
+    animation: rv-sk-shimmer 1.5s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+@keyframes rv-sk-shimmer {
+    0% {
+        background-position: 130% 0;
+    }
+
+    100% {
+        background-position: -30% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+    }
 }
 
 .sk-provider { width: 12%; }
@@ -516,7 +554,14 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    padding: 52px 16px;
+    margin: 12px 16px;
+    padding: 44px 16px;
+    border: 1px dashed #d5dce9;
+    border-radius: var(--radius);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%);
+    background-repeat: no-repeat;
     text-align: center;
 }
 
@@ -527,10 +572,13 @@ onBeforeUnmount(() => {
     width: 42px;
     height: 42px;
     margin-bottom: 4px;
+    border: 1px solid #e4e9f3;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.06),
+        0 10px 22px -14px rgba(79, 70, 229, 0.55);
 }
 
 .rv-empty-icon :deep(svg) {
@@ -567,12 +615,13 @@ onBeforeUnmount(() => {
     position: static;
     height: 34px;
     padding: 0 10px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: left;
     white-space: nowrap;
 }
@@ -589,7 +638,7 @@ onBeforeUnmount(() => {
 }
 
 .rv-table tbody tr:hover td {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 /* 渠道 / 模型两行 */
@@ -648,25 +697,25 @@ onBeforeUnmount(() => {
 
 .rv-pill.ok {
     border-color: #a7f3d0;
-    background: var(--ok-soft);
+    background: linear-gradient(180deg, #fbfefc 0%, #edfaf4 100%);
     color: var(--ok);
 }
 
 .rv-pill.warn {
     border-color: #fde68a;
-    background: var(--warn-soft);
+    background: linear-gradient(180deg, #fffdf7 0%, #fff5df 100%);
     color: var(--warn);
 }
 
 .rv-pill.info {
     border-color: #bae6fd;
-    background: var(--info-soft);
+    background: linear-gradient(180deg, #f7fcff 0%, #eaf6ff 100%);
     color: var(--info);
 }
 
 .rv-pill.muted {
-    border-color: var(--line);
-    background: #f8fafc;
+    border-color: #e2e7f1;
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
     color: var(--muted);
 }
 

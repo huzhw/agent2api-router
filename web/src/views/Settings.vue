@@ -123,6 +123,7 @@ function syncPeriodTitle(key) {
             <!-- 工具条：页面说明 + 手动刷新 -->
             <div class="st-toolbar">
                 <span class="st-toolbar-note">
+                    <span class="ro-chip"><Icon name="eye" />只读</span>
                     这里只做展示；改端口 / 网关地址 / 同步频率要改 server/config.json 并重启服务
                 </span>
                 <div class="st-toolbar-actions">
@@ -149,6 +150,7 @@ function syncPeriodTitle(key) {
 
             <!-- 空态：读不到配置时给明确提示，不留空白 -->
             <div v-else-if="!config" class="st-empty">
+                <span class="st-empty-icon"><Icon name="settings" /></span>
                 <span class="st-empty-title">暂无配置数据</span>
                 <span class="st-empty-note">服务端还没有返回配置，点右上角「刷新」重试。</span>
             </div>
@@ -395,7 +397,36 @@ function syncPeriodTitle(key) {
     flex-wrap: wrap;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
+}
+
+/* 只读徽标：品牌软底细边，与本组只读页同一口径（复用全局 .ro-chip 的类名） */
+.ro-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.ro-chip :deep(.nav-icon) {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 11px;
+    opacity: 1;
 }
 
 .st-toolbar-note {
@@ -418,10 +449,10 @@ function syncPeriodTitle(key) {
     gap: 6px;
     margin: 10px 14px 0;
     padding: 8px 12px;
-    border: 1px solid #fecaca;
+    border: 1px solid #f6c9c9;
     border-radius: var(--radius-sm);
-    background: var(--danger-soft);
-    color: var(--danger);
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
     font-size: 12px;
 }
 
@@ -442,10 +473,41 @@ function syncPeriodTitle(key) {
 .st-empty {
     margin: 14px;
     padding: 36px 16px;
-    border: 1px dashed var(--line-strong);
+    border: 1px dashed #dfe5f1;
     border-radius: 10px;
-    background: var(--panel);
+    background-color: #fbfcff;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.06) 0%, rgba(79, 70, 229, 0) 72%),
+        linear-gradient(100deg, rgba(255, 255, 255, 0) 22%, rgba(99, 102, 241, 0.05) 46%, rgba(255, 255, 255, 0) 70%),
+        linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+    background-repeat: no-repeat;
+    background-size: auto, 220% 100%, auto;
+    /* 出现时扫一道极淡流光（1.6 秒一次），不永续重绘 */
+    animation: st-empty-sheen 1.6s ease 0.15s 1 both;
     text-align: center;
+}
+
+.st-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 8px;
+    border: 1px solid #e0e7ff;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
+}
+
+.st-empty-icon :deep(.nav-icon) {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    opacity: 1;
 }
 
 .st-empty-title {
@@ -475,10 +537,13 @@ function syncPeriodTitle(key) {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
     overflow: hidden;
 }
 
@@ -493,6 +558,7 @@ function syncPeriodTitle(key) {
     gap: 10px;
     padding: 12px 14px 10px;
     border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .st-card-icon {
@@ -502,10 +568,13 @@ function syncPeriodTitle(key) {
     justify-content: center;
     width: 26px;
     height: 26px;
-    border: 1px solid var(--line);
+    border: 1px solid #e0e7ff;
     border-radius: var(--radius-xs);
-    background: var(--surface-2);
-    color: var(--muted);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
 }
 
 .st-card-icon :deep(.nav-icon) {
@@ -551,20 +620,20 @@ function syncPeriodTitle(key) {
 }
 
 .st-state.ok {
-    border-color: #a7f3d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .st-state.danger {
-    border-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 .st-state.idle {
-    border-color: var(--line);
-    background: var(--surface-2);
+    border-color: #e2e7f1;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
 }
 
@@ -578,11 +647,11 @@ function syncPeriodTitle(key) {
 }
 
 .st-dot-text.ok {
-    color: var(--ok);
+    color: #047857;
 }
 
 .st-dot-text.danger {
-    color: var(--danger);
+    color: #b91c1c;
 }
 
 .st-dot-text.idle {
@@ -604,6 +673,12 @@ function syncPeriodTitle(key) {
     min-height: 40px;
     padding: 9px 14px;
     border-top: 1px solid var(--line);
+    transition: background-color 0.15s ease;
+}
+
+/* 参数行悬停淡蓝：长卡片里扫行时视线不丢 */
+.st-row:hover {
+    background: #f7faff;
 }
 
 .st-row:first-child {
@@ -657,15 +732,16 @@ function syncPeriodTitle(key) {
 .st-note {
     padding: 9px 14px 11px;
     border-top: 1px dashed var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f6f9fe 100%);
     color: var(--muted);
     font-size: 11px;
     line-height: 1.6;
 }
 
 .st-note.danger {
-    border-top-color: #fecaca;
-    background: var(--danger-soft);
-    color: var(--danger);
+    border-top-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    color: #b91c1c;
 }
 
 /* ── 对外鉴权 ────────────────────────────────────────── */
@@ -697,16 +773,17 @@ function syncPeriodTitle(key) {
     padding: 0 10px;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-xs);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
     color: var(--text);
     font-family: var(--font-mono);
     font-size: 12px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .st-auth-input:focus {
     outline: none;
     border-color: var(--brand);
-    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
 }
 
 /* ── 保存条 / 页脚 ───────────────────────────────────── */
@@ -720,7 +797,8 @@ function syncPeriodTitle(key) {
     gap: 12px;
     padding: 10px 14px;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
+    box-shadow: 0 -10px 18px -18px rgba(30, 41, 89, 0.28);
 }
 
 .st-savebar-text {
@@ -738,8 +816,8 @@ function syncPeriodTitle(key) {
     flex-wrap: wrap;
     padding: 8px 14px;
     border-top: 1px solid var(--line);
-    border-radius: 0 0 10px 10px;
-    background: var(--surface-2);
+    border-radius: 0 0 11px 11px;
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     color: var(--muted);
     font-size: 11.5px;
 }
@@ -755,20 +833,31 @@ function syncPeriodTitle(key) {
 .st-skeleton-card {
     min-height: 140px;
     padding: 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
+    border: 1px solid #e6ebf5;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
     display: flex;
     flex-direction: column;
     gap: 12px;
 }
 
+/* 骨架：浅底 + 一道横向流光，不再整块灰闪 */
 .sk {
+    position: relative;
     display: block;
     height: 10px;
+    overflow: hidden;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: st-sk-pulse 1.4s ease-in-out infinite;
+    background: #e9edf6;
+}
+
+.sk::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(247, 250, 255, 0) 0%, rgba(247, 250, 255, 0.95) 50%, rgba(247, 250, 255, 0) 100%);
+    transform: translateX(-100%);
+    animation: st-sk-sheen 1.5s ease-in-out infinite;
 }
 
 .sk-title {
@@ -784,14 +873,40 @@ function syncPeriodTitle(key) {
     width: 62%;
 }
 
-@keyframes st-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes st-empty-sheen {
+    0% {
+        background-position: 0 0, 130% 0, 0 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: 0 0, -30% 0, 0 0;
+    }
+}
+
+@keyframes st-sk-sheen {
+    0% {
+        transform: translateX(-100%);
+    }
+
+    60%,
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+/* 系统要求减少动态效果时：流光与参数行过渡都收掉 */
+@media (prefers-reduced-motion: reduce) {
+    .st-empty {
+        animation: none;
+    }
+
+    .sk::after {
+        animation: none;
+        opacity: 0;
+    }
+
+    .st-row {
+        transition: none;
     }
 }
 

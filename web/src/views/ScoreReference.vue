@@ -14,19 +14,22 @@ import ModelCapability from './ModelCapability.vue';
 /* 页面本体在共用组件 ModelCapability.vue：
    这里只用页面作用域的 :deep 细化视觉 —— 白卡 / 紧凑表 / 分数右对齐，不改它的结构与数据。 */
 :deep(.channel-section.channel-tinted) {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-left: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    border: 1px solid #e4e9f3;
+    border-left: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 :deep(.channel-tinted .channel-section-head) {
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 :deep(.channel-tinted th) {
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top-color: var(--line);
     border-bottom-color: var(--line);
 }
@@ -48,12 +51,15 @@ import ModelCapability from './ModelCapability.vue';
     white-space: nowrap;
 }
 
-/* 统计卡：由渐变底改为白卡细框 */
+/* 统计卡：白卡细框 + 顶部内高光 + 两层阴影 */
 :deep(.stat-card) {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: var(--shadow);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 :deep(.stat-value) {
@@ -75,9 +81,10 @@ import ModelCapability from './ModelCapability.vue';
 
 :deep(.cap-members) {
     margin: 0 14px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid #e4e9f3;
     border-radius: 8px;
-    background: var(--panel);
+    background: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 :deep(.cap-members-table) {
@@ -89,8 +96,9 @@ import ModelCapability from './ModelCapability.vue';
     padding: 0 10px;
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
 }
 
 :deep(.cap-members-table td) {
@@ -100,7 +108,7 @@ import ModelCapability from './ModelCapability.vue';
 }
 
 :deep(.cap-members-table tbody tr:hover td) {
-    background: #fafbfc;
+    background: #f3f7ff;
 }
 
 /* 批量改分弹窗：表头 / 行高与主表一致，分数列右对齐 */
@@ -113,8 +121,9 @@ import ModelCapability from './ModelCapability.vue';
     padding: 0 10px;
     font-size: 11.5px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
 }
 
 :deep(.cap-score-table td) {
@@ -182,20 +191,24 @@ import ModelCapability from './ModelCapability.vue';
     line-height: 17px;
 }
 
-/* 保存条贴底：白底 + 顶部细线，主按钮品牌色 */
+/* 保存条贴底：白底渐变 + 顶部细线，主按钮品牌渐变 */
 :deep(.save-bar) {
     padding: 10px 16px;
     border-top: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.97);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, #fafbfe 100%);
 }
 
 :deep(.save-bar .btn.primary) {
-    background: var(--brand);
-    border-color: var(--brand);
+    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
+    border-color: rgba(67, 56, 202, 0.90);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.22),
+        0 1px 2px rgba(49, 46, 129, 0.18),
+        0 10px 20px -14px rgba(79, 70, 229, 0.90);
 }
 
 :deep(.save-bar .btn.primary:hover:not(:disabled)) {
-    background: var(--brand-hover);
-    border-color: var(--brand-hover);
+    background: linear-gradient(135deg, #5b5ce8 0%, #4f46e5 55%, #4338ca 100%);
+    border-color: rgba(67, 56, 202, 0.95);
 }
 </style>

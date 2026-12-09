@@ -976,11 +976,11 @@ function detailRows(account) {
     color: var(--brand);
 }
 
-/* 工具栏：与表头同色，按钮与筛选一组排开 */
+/* 工具栏：与卡片头同色渐变，按钮与筛选一组排开 */
 .acct-toolbar {
     gap: 10px 14px;
     padding: 10px 12px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 .acct-field-label {
@@ -993,13 +993,14 @@ function detailRows(account) {
     font-size: 12px;
 }
 
-/* 渠道族带：中性浅底，不再用绿色横幅抢视线 */
+/* 渠道族带：品牌软底 + 左侧细条，不再用整条绿横幅抢视线 */
 .acct-family-band {
     margin: 12px 12px 8px;
     padding: 6px 12px;
-    border: 1px solid var(--line);
+    border: 1px solid rgba(79, 70, 229, 0.16);
+    border-left: 3px solid rgba(79, 70, 229, 0.45);
     border-radius: var(--radius-sm);
-    background: var(--surface-2);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.07) 0%, rgba(79, 70, 229, 0.02) 72%, rgba(255, 255, 255, 0) 100%);
     color: var(--text-soft);
     font-size: 12px;
 }
@@ -1021,27 +1022,38 @@ function detailRows(account) {
     color: var(--muted);
 }
 
-/* 渠道卡片：白底 + 1px 描边 + 10px 圆角，渠道身份交给 logo；
-   宽表窄屏时在卡内横向滚，不裁掉右侧列 */
+/* 渠道卡片：按渠道色轻度染色 —— 白面渐变 + 左侧 3px 色条 + 渠道色描边，
+   渠道身份一眼分得开；宽表窄屏时在卡内横向滚，不裁掉右侧列 */
 .acct-group-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-left: 1px solid var(--line);
+    background-color: #ffffff;
+    background-image:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, hsl(var(--ch-h), 46%, 98.2%) 100%);
+    border: 1px solid hsl(var(--ch-h), 38%, 90%);
+    border-left: 3px solid hsl(var(--ch-h), 46%, 74%);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px hsl(var(--ch-h), 45%, 42%);
     margin: 0 12px 10px;
     overflow-x: auto;
     overflow-y: hidden;
 }
 
+/* 分组带：渠道色浅渐变，hover 深一档（可点折叠） */
 .acct-group-card .grp-band {
-    background: var(--surface-2);
-    border-bottom: 1px solid var(--line);
+    background-image: linear-gradient(180deg, hsl(var(--ch-h), 52%, 96.6%) 0%, hsl(var(--ch-h), 46%, 94%) 100%);
+    border-bottom: 1px solid hsl(var(--ch-h), 38%, 89%);
+    transition: background-color 0.15s ease;
+}
+
+.acct-group-card .grp-band:hover {
+    background-image: linear-gradient(180deg, hsl(var(--ch-h), 52%, 94.8%) 0%, hsl(var(--ch-h), 46%, 92%) 100%);
 }
 
 .grp-band-inner {
     gap: 10px;
-    padding: 8px 12px;
+    padding: 9px 13px;
     color: var(--text-soft);
 }
 
@@ -1061,26 +1073,50 @@ function detailRows(account) {
     color: var(--muted);
 }
 
-.grp-balance .v {
-    font-variant-numeric: tabular-nums;
+.grp-balance {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: 99px;
+    background: rgba(5, 150, 105, 0.07);
+    border: 1px solid rgba(5, 150, 105, 0.16);
 }
 
-/* 表头：11.5px / 600 次要色；正文 12.5px；行高约 40px */
+.grp-balance.muted {
+    background: rgba(100, 116, 139, 0.06);
+    border-color: var(--line);
+}
+
+.grp-balance .v {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #047857;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+/* 余额读数未查询 / 不可用：整枚胶囊回到中性灰，不拿绿色冒充有额度 */
+.grp-balance.muted .v {
+    color: var(--muted);
+}
+
+/* 表头：渠道色浅渐变 + 字距，11.5px / 600；正文 12.5px；行高约 40px */
 .acct-group-card .acct-table thead th {
     padding: 8px 10px;
-    background: var(--panel);
-    color: var(--muted);
+    background-image: linear-gradient(180deg, hsl(var(--ch-h), 52%, 97.4%) 0%, hsl(var(--ch-h), 44%, 94.8%) 100%);
+    color: hsl(var(--ch-h), 22%, 36%);
     font-size: 11.5px;
     font-weight: 600;
-    letter-spacing: 0.01em;
+    letter-spacing: 0.04em;
     border-top: none;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid hsl(var(--ch-h), 38%, 89%);
     position: static;
 }
 
 .acct-group-card th {
-    background: var(--panel);
-    border-bottom-color: var(--line);
+    background-color: hsl(var(--ch-h), 48%, 96.2%);
+    border-bottom-color: hsl(var(--ch-h), 38%, 89%);
 }
 
 .acct-group-card .acct-row td {
@@ -1089,8 +1125,9 @@ function detailRows(account) {
     border-bottom: 1px solid #f2f4f7;
 }
 
+/* 行 hover 用同渠道色系加深，不用蓝白把渠道染色盖掉 */
 .acct-group-card .acct-row:hover td {
-    background: #fafbfc;
+    background: hsl(var(--ch-h), 52%, 96.6%);
 }
 
 /* 数字列：右对齐 + 等宽数字，位数变化不左右跳 */
@@ -1135,12 +1172,83 @@ function detailRows(account) {
     text-align: center;
 }
 
-/* 余额格：与表格行高对齐，边框收淡 */
+/* 余额格：与表格行高对齐，白面渐变 + 细边；读数数字加粗等宽 */
 .usage-box {
-    border-color: var(--line);
-    background: var(--surface-2);
+    border-color: rgba(16, 24, 40, 0.08);
+    background-color: #ffffff;
+    background-image: linear-gradient(180deg, #ffffff 0%, #f8fafe 100%);
     min-height: 30px;
     padding: 3px 8px 4px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.usage-box .usage-sum {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.usage-box .usage-meter {
+    height: 4px;
+    border-radius: 99px;
+}
+
+.usage-box .usage-meter-rest {
+    background-image: linear-gradient(90deg, #34d399 0%, #10b981 100%);
+    border-radius: 99px;
+}
+
+.usage-box.warn .usage-meter-rest,
+.usage-box.bad .usage-meter-rest {
+    background-image: linear-gradient(90deg, #fbbf24 0%, #ef4444 100%);
+}
+
+.usage-box .usage-today {
+    padding: 0 5px;
+    border-radius: 99px;
+    background: rgba(220, 38, 38, 0.08);
+}
+
+.usage-box .usage-window-view {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 状态胶囊：软底 + 细描边 + 顶部内高光；颜色不单独承担语义（文案照写） */
+.acct-group-card .chip.status {
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 99px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.acct-group-card .chip.status.ok {
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    border-color: #c6ead8;
+    color: #047857;
+}
+
+.acct-group-card .chip.status.warn {
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border-color: #f5ddb0;
+    color: #b45309;
+}
+
+.acct-group-card .chip.status.danger {
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border-color: #f6c9c9;
+    color: #b91c1c;
+}
+
+.acct-group-card .chip.status.muted,
+.acct-group-card .chip.status.idle {
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
+    border-color: #e2e7f1;
+    color: var(--muted);
 }
 
 /* 空态 / 错误提示 */
@@ -1149,7 +1257,7 @@ function detailRows(account) {
     font-size: 12.5px;
 }
 
-/* 首轮加载骨架：行形骨架，样式与请求流水页同一套 */
+/* 首轮加载骨架：行形骨架 + 品牌色微光扫过（不是整块灰） */
 .acct-skeleton {
     display: flex;
     flex-direction: column;
@@ -1165,15 +1273,19 @@ function detailRows(account) {
     padding: 0 12px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--panel);
+    background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .sk {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: acct-sk-pulse 1.4s ease-in-out infinite;
+    background-color: #edf0f7;
+    background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 20%, rgba(99, 102, 241, 0.13) 48%, rgba(255, 255, 255, 0) 76%);
+    background-repeat: no-repeat;
+    background-size: 220% 100%;
+    animation: acct-sk-sheen 1.5s var(--vr-ease) infinite;
 }
 
 .sk-rank {
@@ -1192,14 +1304,13 @@ function detailRows(account) {
     flex: 1;
 }
 
-@keyframes acct-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes acct-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
     }
 }
 
@@ -1234,7 +1345,7 @@ function detailRows(account) {
 /* 页脚 */
 .acct-footer {
     padding: 8px 12px;
-    background: var(--surface-2);
+    background: var(--vr-surface-head);
     font-size: 11.5px;
 }
 
@@ -1244,5 +1355,17 @@ function detailRows(account) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 减少动态效果：骨架只留静态底，分组带 hover 不再过渡 */
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+    }
+
+    .acct-group-card .grp-band {
+        transition: none;
+    }
 }
 </style>

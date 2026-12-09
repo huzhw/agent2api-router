@@ -396,7 +396,7 @@ function coolingTitle(channel) {
 
 .live-toolbar {
     padding: 10px 16px;
-    background: var(--panel);
+    background: var(--vr-surface-head);
 }
 
 /* 读取失败提示条：与失败台账 / 任务页同一套（浅红底 + 细边） */
@@ -435,30 +435,57 @@ function coolingTitle(channel) {
 }
 
 .live-stat {
+    position: relative;
+    overflow: hidden;
     min-width: 0;
-    padding: 9px 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
+    padding: 9px 12px 9px 15px;
+    background: var(--vr-surface-grad);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    box-shadow: var(--vr-card-shadow);
+}
+
+/* 左侧 3px 语义色条：活跃渠道靛蓝 / 在飞信息蓝 / 换号锁琥珀 / 暂停红 */
+.live-stat::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: linear-gradient(180deg, #818cf8 0%, #4f46e5 100%);
+}
+
+.live-stat:nth-child(2)::before {
+    background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+}
+
+.live-stat:nth-child(3)::before {
+    background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+}
+
+.live-stat:nth-child(4)::before {
+    background: linear-gradient(180deg, #fb7185 0%, #dc2626 100%);
 }
 
 .live-stat-label {
     font-size: 11.5px;
+    letter-spacing: 0.02em;
     color: var(--muted);
 }
 
 .live-stat-value {
     margin-top: 3px;
-    font-size: 20px;
+    font-size: 22px;
     font-weight: 650;
-    line-height: 1.15;
+    line-height: 1.1;
+    letter-spacing: -0.4px;
     color: var(--text);
     font-variant-numeric: tabular-nums;
 }
 
 .live-stat-hint {
-    margin-top: 2px;
+    margin-top: 3px;
     font-size: 10.5px;
     color: var(--faint);
     white-space: nowrap;
@@ -472,10 +499,10 @@ function coolingTitle(channel) {
     display: flex;
     flex-direction: column;
     margin: 12px 16px 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--vr-card-border);
     border-radius: var(--radius);
-    background: var(--panel);
-    box-shadow: var(--shadow);
+    background: var(--vr-surface-grad);
+    box-shadow: var(--vr-card-shadow);
     overflow: hidden;
 }
 
@@ -486,6 +513,7 @@ function coolingTitle(channel) {
     gap: 10px;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
+    background: var(--vr-surface-head);
     flex-shrink: 0;
 }
 
@@ -514,11 +542,11 @@ function coolingTitle(channel) {
 
 .live-count {
     flex: none;
-    padding: 1px 8px;
-    border: 1px solid var(--line);
+    padding: 1px 9px;
+    border: 1px solid #dfe4f6;
     border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--text-soft);
+    background: linear-gradient(180deg, #f7f9ff 0%, #eef2fe 100%);
+    color: #4338ca;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
 }
@@ -557,10 +585,11 @@ function coolingTitle(channel) {
 .live-table th {
     height: 34px;
     padding: 0 14px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f8fafd 0%, #f1f4fa 100%);
     border-top: 0;
     border-bottom: 1px solid var(--line);
 }
@@ -581,7 +610,7 @@ function coolingTitle(channel) {
 }
 
 .live-table tbody tr:hover td {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .live-table tbody tr:last-child td {
@@ -625,12 +654,15 @@ function coolingTitle(channel) {
     color: var(--text-soft);
 }
 
-/* 状态：小圆点 + 文案，颜色只表语义 */
+/* 状态：软底胶囊 + 圆点 + 文案；文字本身带语义，颜色只做辅助 */
 .live-state {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 12px;
+    padding: 1px 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 11.5px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -641,18 +673,25 @@ function coolingTitle(channel) {
     border-radius: 50%;
     background: currentColor;
     flex: none;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7);
 }
 
 .live-state.is-ok {
-    color: var(--ok);
+    color: #047857;
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f4fdf8 0%, #eafaf1 100%);
 }
 
 .live-state.is-warn {
-    color: var(--warn);
+    color: #b45309;
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
 }
 
 .live-state.is-danger {
-    color: var(--danger);
+    color: #b91c1c;
+    border-color: #f6c9c9;
+    background: linear-gradient(180deg, #fff6f6 0%, #ffeded 100%);
 }
 
 .live-idle {
@@ -674,16 +713,20 @@ function coolingTitle(channel) {
     color: var(--muted);
 }
 
+/* 空态图标：品牌软底 + 光晕（与全站空态同一语言，不摆一枚灰圆） */
 .live-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 44px;
+    height: 44px;
+    border: 1px solid #e2e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.055),
+        0 10px 22px -14px rgba(79, 70, 229, 0.45);
 }
 
 .live-empty-icon :deep(.nav-icon) {
@@ -728,8 +771,9 @@ function coolingTitle(channel) {
     display: block;
     height: 10px;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: live-sk-pulse 1.4s ease-in-out infinite;
+    background-image: linear-gradient(90deg, #eef2f8 0%, #f8fafe 50%, #eef2f8 100%);
+    background-size: 220% 100%;
+    animation: live-sk-sheen 1.6s linear infinite;
 }
 
 .sk-icon {
@@ -751,14 +795,21 @@ function coolingTitle(channel) {
     margin-left: auto;
 }
 
-@keyframes live-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes live-sk-sheen {
+    0% {
+        background-position: 130% 0;
     }
 
-    50% {
-        opacity: 0.45;
+    100% {
+        background-position: -30% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sk {
+        animation: none;
+        background-image: none;
+        background-color: #eef2f8;
     }
 }
 

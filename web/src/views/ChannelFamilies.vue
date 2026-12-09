@@ -128,6 +128,7 @@ function isPrimary(item, id) {
                     <div class="fam-title-line">
                         <span class="fam-title">渠道族</span>
                         <span class="fam-total">共 {{ families.length }} 族</span>
+                        <span class="fam-ro" title="只读页：族表随账号同步自动重算，页面不做任何写入">只读</span>
                     </div>
                     <p class="fam-sub">同一家上游的多个 provider 条目归一族共享调度状态 · 只读页，不做任何写入</p>
                 </div>
@@ -302,6 +303,22 @@ function isPrimary(item, id) {
     white-space: nowrap;
 }
 
+/* 只读徽标：与模型池 / 模型网关通道页同一口径（品牌软底 + 细边） */
+.fam-ro {
+    flex: 0 0 auto;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
 .fam-sub {
     margin: 3px 0 0;
     font-size: 12px;
@@ -322,9 +339,13 @@ function isPrimary(item, id) {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     margin: 12px 16px 0;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface-2);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #f7f9fe 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 12px 26px -24px rgba(30, 41, 89, 0.28);
     overflow: hidden;
 }
 
@@ -361,16 +382,17 @@ function isPrimary(item, id) {
     color: var(--warn);
 }
 
-/* 判定规则条：摘要一行 + 展开按钮，详情虚线分隔 */
+/* 判定规则条：软底细边 + 左侧品牌色条，摘要一行 + 展开按钮 */
 .fam-rule {
     margin: 10px 16px 0;
     padding: 8px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-2);
+    border: 1px solid #e4e9f3;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f8fe 100%);
     color: var(--text-soft);
     font-size: 11.5px;
     line-height: 1.65;
+    box-shadow: inset 3px 0 0 rgba(79, 70, 229, 0.28);
 }
 
 .fam-rule-head {
@@ -461,16 +483,42 @@ function isPrimary(item, id) {
 .fam-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
     overflow: hidden;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
-.fam-card:hover {
-    border-color: var(--line-strong);
-    box-shadow: var(--shadow-pop);
+/* 合并族：顶部一条极淡品牌色条，一眼分出「这族不止一个条目」 */
+.fam-card.merged {
+    box-shadow:
+        inset 0 3px 0 rgba(79, 70, 229, 0.28),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
+}
+
+@media (hover: hover) {
+    .fam-card:hover {
+        transform: translateY(-1px);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 18px 34px -24px rgba(30, 41, 89, 0.32);
+    }
+
+    .fam-card.merged:hover {
+        box-shadow:
+            inset 0 3px 0 rgba(79, 70, 229, 0.32),
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 18px 34px -24px rgba(30, 41, 89, 0.32);
+    }
 }
 
 .fam-card-head {
@@ -479,7 +527,7 @@ function isPrimary(item, id) {
     gap: 10px;
     padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .fam-card-title {
@@ -521,9 +569,9 @@ function isPrimary(item, id) {
     overflow: hidden;
     text-overflow: ellipsis;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: #fff;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -532,16 +580,16 @@ function isPrimary(item, id) {
 }
 
 .fam-basis.merged {
-    border-color: #a7f3d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .fam-accounts {
     padding: 0 7px;
     border: 1px solid #c7d2fe;
     border-radius: 999px;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
     font-size: 10.5px;
     font-weight: 600;
@@ -571,7 +619,7 @@ function isPrimary(item, id) {
 }
 
 .fam-member.primary {
-    background: var(--surface-2);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0.015) 72%, rgba(79, 70, 229, 0) 100%);
 }
 
 .fam-members:last-child {
@@ -581,9 +629,9 @@ function isPrimary(item, id) {
 .fam-tag {
     flex: 0 0 auto;
     padding: 0 6px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: #fff;
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     font-weight: 600;
@@ -593,7 +641,7 @@ function isPrimary(item, id) {
 
 .fam-tag.primary {
     border-color: #c7d2fe;
-    background: var(--brand-soft);
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
     color: var(--brand);
 }
 
@@ -617,13 +665,13 @@ function isPrimary(item, id) {
     color: var(--muted);
 }
 
-/* 历史成员：虚线框 + 灰底，与在役成员明确隔离 */
+/* 历史成员：虚线框 + 浅冷灰底，与在役成员明确隔离 */
 .fam-history {
     margin: 0 12px 10px;
     padding: 8px 10px;
-    border: 1px dashed var(--line-strong);
-    border-radius: 8px;
-    background: #f8fafc;
+    border: 1px dashed #dfe5f1;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #fbfcff 0%, #f6f8fd 100%);
 }
 
 .fam-history-title {
@@ -643,9 +691,9 @@ function isPrimary(item, id) {
     overflow: hidden;
     text-overflow: ellipsis;
     padding: 0 7px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    background: #fff;
+    border: 1px solid #e2e7f1;
+    border-radius: 6px;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
     font-family: var(--font-mono);
     font-size: 10.5px;
     line-height: 18px;
@@ -659,21 +707,33 @@ function isPrimary(item, id) {
     flex-direction: column;
     gap: 10px;
     padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #fafbfe 100%);
 }
 
 .sk {
     display: block;
     height: 10px;
-    border-radius: 4px;
-    background: #eef0f4;
+    border-radius: 999px;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: fam-sk-shimmer 1.4s linear infinite;
 }
 
 .sk-title { width: 38%; height: 12px; }
 .sk-line { width: 100%; }
 .sk-line.short { width: 58%; }
+
+@keyframes fam-sk-shimmer {
+    0% {
+        background-position: 130% 0;
+    }
+
+    100% {
+        background-position: -30% 0;
+    }
+}
 
 /* 空态 */
 .fam-empty {
@@ -683,6 +743,8 @@ function isPrimary(item, id) {
     gap: 6px;
     padding: 52px 16px;
     text-align: center;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .fam-empty-icon {
@@ -693,9 +755,12 @@ function isPrimary(item, id) {
     height: 42px;
     margin-bottom: 4px;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7ff;
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .fam-empty-icon :deep(svg) {
@@ -737,6 +802,19 @@ function isPrimary(item, id) {
 
     .fam-filter-note {
         margin-left: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .fam-card,
+    .fam-card:hover,
+    .fam-card.merged:hover {
+        transition: none;
+        transform: none;
+    }
+
+    .sk {
+        animation: none;
     }
 }
 </style>

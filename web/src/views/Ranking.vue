@@ -463,7 +463,7 @@ function specTitle(row) {
                                     :class="{ 'row-disabled': !row.enabled }"
                                 >
                                     <td>
-                                        <span class="rk-rank-badge" :class="{ top: row.rank <= 3 }">{{ row.rank }}</span>
+                                        <span class="rk-rank-badge" :class="{ top: row.rank <= 3, 'top-1': row.rank === 1 }">{{ row.rank }}</span>
                                     </td>
                                     <td>
                                         <div class="plan-ch">
@@ -564,7 +564,7 @@ function specTitle(row) {
                             <tbody>
                                 <tr v-for="item in champions" :key="item.provider">
                                     <td>
-                                        <span class="rk-rank-badge" :class="{ top: item.rank <= 3 }">{{ item.rank }}</span>
+                                        <span class="rk-rank-badge" :class="{ top: item.rank <= 3, 'top-1': item.rank === 1 }">{{ item.rank }}</span>
                                     </td>
                                     <td>
                                         <div class="plan-ch">
@@ -632,3 +632,76 @@ function specTitle(row) {
         </section>
     </div>
 </template>
+
+<style scoped>
+/* ── 调度排名：名次徽章 / 评分胶囊 / 卡头（只在本页生效）── */
+
+/* 名次徽章：表格里最容易扫的一列，用两档层级标出「前三」与「第一」 */
+.ranking-table .rk-rank-badge {
+    min-width: 26px;
+    height: 23px;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #f8fafd 0%, #eef1f8 100%);
+    box-shadow: inset 0 0 0 1px rgba(226, 232, 240, 0.95);
+    font-size: 11.5px;
+}
+
+.ranking-table .rk-rank-badge.top {
+    background: var(--vr-brand-grad-soft);
+    color: #4338ca;
+    box-shadow:
+        inset 0 0 0 1px rgba(79, 70, 229, 0.16),
+        0 2px 6px -4px rgba(79, 70, 229, 0.45);
+}
+
+.ranking-table .rk-rank-badge.top-1 {
+    background: var(--vr-brand-grad);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.25),
+        0 4px 10px -6px rgba(79, 70, 229, 0.85);
+}
+
+/* 模型评分胶囊：品牌软渐变 + 细边，分数比说明文字先读 */
+.ranking-table .score-badge {
+    background: linear-gradient(180deg, #f2f4ff 0%, #e9eeff 100%);
+    border: 1px solid #dde4fb;
+    color: #4338ca;
+    font-weight: 600;
+}
+
+/* 卡头「排 / 冠」小徽标：品牌渐变块，比纯色更像仪表盘的锚点 */
+.channel-section .plan-pool-badge {
+    background: var(--vr-brand-grad);
+    color: #ffffff;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.22),
+        0 6px 12px -8px rgba(79, 70, 229, 0.85);
+}
+
+/* 卡头：浅色渐变底，与表头的顶边线接成一张卡 */
+.channel-section-head {
+    background: var(--vr-surface-head);
+}
+
+/* 停用行：灰但不糊，正文仍保持 4.5:1 可读（全局 #9aa3b5 偏浅，这里收回到中性灰） */
+.ranking-table tbody tr.row-disabled td {
+    color: var(--muted);
+}
+
+.ranking-table tbody tr.row-disabled .account-name {
+    color: #475569;
+}
+
+/* 渠道列第二行（裸 id）：等宽字距略收紧，长 id 不抢横排 */
+.ranking-table .account-sub {
+    font-size: 10px;
+    letter-spacing: 0.01em;
+}
+
+/* 搜索框聚焦：品牌描边 + 一圈柔光环（Naive 内部描边单独一套） */
+.acct-toolbar :deep(.acct-search.n-input--focus .n-input__state-border) {
+    border-color: var(--brand);
+    box-shadow: var(--vr-focus);
+}
+</style>

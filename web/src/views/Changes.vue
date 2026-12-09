@@ -116,6 +116,7 @@ onBeforeUnmount(() => {
         <section class="acct-panel">
             <div class="acct-toolbar chg-toolbar">
                 <span class="chg-toolbar-note">
+                    <span class="ro-chip"><Icon name="eye" />只读</span>
                     后台同步事件流水：账号状态变化、模型目录同步、首次同步等 · 内存保留最近 20 条（重启清零）
                 </span>
                 <div class="acct-toolbar-actions">
@@ -129,6 +130,7 @@ onBeforeUnmount(() => {
             <section class="chg-section">
                 <div class="chg-head">
                     <div class="chg-head-left">
+                        <span class="chg-head-icon"><Icon name="swap" /></span>
                         <span class="chg-title">最近变化</span>
                         <span class="chg-sub">新的在前 · 完整事件日志在 server/data/router.log</span>
                     </div>
@@ -194,7 +196,33 @@ onBeforeUnmount(() => {
 
 .chg-toolbar {
     padding: 8px 14px;
-    background: var(--panel);
+}
+
+/* 只读徽标：品牌软底细边，与本组只读页同一口径（复用全局 .ro-chip 的类名） */
+.ro-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 18px;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.ro-chip :deep(.nav-icon) {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 11px;
+    opacity: 1;
 }
 
 .chg-toolbar-note {
@@ -219,7 +247,7 @@ onBeforeUnmount(() => {
     margin: 8px 14px 0;
     padding: 2px 0 2px 10px;
     border-left: 2px solid var(--danger);
-    color: var(--danger);
+    color: #b91c1c;
     font-size: 12px;
 }
 
@@ -249,9 +277,33 @@ onBeforeUnmount(() => {
 
 .chg-head-left {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
+}
+
+/* 分区图标：品牌软底小方块，与任务页 / 空态图标同一套口径 */
+.chg-head-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid #e0e7ff;
+    border-radius: var(--radius-xs);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 0 0 3px rgba(79, 70, 229, 0.05);
+}
+
+.chg-head-icon :deep(.nav-icon) {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    opacity: 1;
 }
 
 .chg-title {
@@ -272,10 +324,10 @@ onBeforeUnmount(() => {
 
 .chg-count {
     flex: none;
-    padding: 1px 8px;
-    border: 1px solid var(--line);
+    padding: 1px 9px;
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--text-soft);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -296,7 +348,7 @@ onBeforeUnmount(() => {
 }
 
 .chg-item:hover {
-    background: #FAFBFC;
+    background: #f3f7ff;
 }
 
 .chg-time {
@@ -336,8 +388,9 @@ onBeforeUnmount(() => {
     top: 0;
     bottom: 0;
     left: 50%;
-    width: 1px;
-    background: var(--line);
+    width: 2px;
+    border-radius: 99px;
+    background: linear-gradient(180deg, rgba(79, 70, 229, 0.26) 0%, rgba(14, 165, 233, 0.16) 100%);
     transform: translateX(-50%);
 }
 
@@ -353,23 +406,27 @@ onBeforeUnmount(() => {
     position: relative;
     z-index: 1;
     align-self: center;
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--faint);
     box-shadow: 0 0 0 3px var(--panel);
 }
 
+/* 节点按事件类型着色：圆点带一圈同色淡晕（文字标签同时给出类型，不单靠颜色） */
 .chg-dot.ok {
-    background: var(--ok);
+    background: #059669;
+    box-shadow: 0 0 0 3px var(--panel), 0 0 0 6px rgba(5, 150, 105, 0.10);
 }
 
 .chg-dot.warn {
-    background: var(--warn);
+    background: #d97706;
+    box-shadow: 0 0 0 3px var(--panel), 0 0 0 6px rgba(217, 119, 6, 0.10);
 }
 
 .chg-dot.info {
-    background: var(--info);
+    background: #0284c7;
+    box-shadow: 0 0 0 3px var(--panel), 0 0 0 6px rgba(2, 132, 199, 0.10);
 }
 
 .chg-body {
@@ -386,13 +443,13 @@ onBeforeUnmount(() => {
     border-bottom: 0;
 }
 
-/* 事件类型：细胶囊小标签 */
+/* 事件类型：细胶囊小标签（软底 + 细边，文字带类型名，不只靠颜色） */
 .chg-tag {
     flex: none;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid #e2e7f1;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #f6f8fc 0%, #eef1f8 100%);
     color: var(--muted);
     font-size: 10.5px;
     line-height: 18px;
@@ -400,21 +457,21 @@ onBeforeUnmount(() => {
 }
 
 .chg-tag.ok {
-    border-color: #bbf7d0;
-    background: var(--ok-soft);
-    color: var(--ok);
+    border-color: #c6ead8;
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
 }
 
 .chg-tag.warn {
-    border-color: #fde68a;
-    background: var(--warn-soft);
-    color: var(--warn);
+    border-color: #f5ddb0;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
 }
 
 .chg-tag.info {
-    border-color: #bae6fd;
-    background: var(--info-soft);
-    color: var(--info);
+    border-color: #c4e5f8;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #0369a1;
 }
 
 .chg-text {
@@ -438,18 +495,23 @@ onBeforeUnmount(() => {
     padding: 24px;
     text-align: center;
     color: var(--muted);
+    background-image: radial-gradient(360px 160px at 50% 30%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%);
 }
 
 .chg-empty-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border: 1px solid var(--line);
+    width: 42px;
+    height: 42px;
+    margin-bottom: 2px;
+    border: 1px solid #e0e7ff;
     border-radius: 50%;
-    background: var(--surface-2);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .chg-empty-icon :deep(.nav-icon) {
@@ -484,16 +546,28 @@ onBeforeUnmount(() => {
     gap: 12px;
     height: 36px;
     padding: 0 12px;
-    border: 1px solid var(--line);
+    border: 1px solid #e6ebf5;
     border-radius: var(--radius-sm);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
 }
 
+/* 骨架：浅底 + 一道横向流光，不再整块灰闪 */
 .sk {
+    position: relative;
     display: block;
     height: 10px;
+    overflow: hidden;
     border-radius: 999px;
-    background: #eef1f5;
-    animation: chg-sk-pulse 1.4s ease-in-out infinite;
+    background: #e9edf6;
+}
+
+.sk::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(247, 250, 255, 0) 0%, rgba(247, 250, 255, 0.95) 50%, rgba(247, 250, 255, 0) 100%);
+    transform: translateX(-100%);
+    animation: chg-sk-sheen 1.5s ease-in-out infinite;
 }
 
 .sk-time {
@@ -510,14 +584,22 @@ onBeforeUnmount(() => {
     margin-left: auto;
 }
 
-@keyframes chg-sk-pulse {
-    0%,
-    100% {
-        opacity: 1;
+@keyframes chg-sk-sheen {
+    0% {
+        transform: translateX(-100%);
     }
 
-    50% {
-        opacity: 0.45;
+    60%,
+    100% {
+        transform: translateX(100%);
+    }
+}
+
+/* 系统要求减少动态效果时：流光停住、只留静态骨架 */
+@media (prefers-reduced-motion: reduce) {
+    .sk::after {
+        animation: none;
+        opacity: 0;
     }
 }
 </style>

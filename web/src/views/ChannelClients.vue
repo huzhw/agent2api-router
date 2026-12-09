@@ -57,6 +57,7 @@ function channelLabel(row) {
                     <div class="cc-title-line">
                         <span class="cc-title">渠道客户端身份参考</span>
                         <span class="cc-total">在用 {{ activeCount }} / {{ CLIENT_UA_REFERENCE.length }} 家</span>
+                        <span class="cc-ro" title="纯参考页：只透传调用方的头，本页不做任何配置与写入">只读参考</span>
                     </div>
                     <p class="cc-sub">各中转站官方客户端发什么 UA，一页看全 · 转发端只透传调用方的头，本页只做参考、不做配置</p>
                 </div>
@@ -165,6 +166,22 @@ function channelLabel(row) {
     white-space: nowrap;
 }
 
+/* 只读徽标：与模型池 / 渠道族页同一口径（品牌软底 + 细边） */
+.cc-ro {
+    flex: 0 0 auto;
+    padding: 0 8px;
+    border: 1px solid #c7d2fe;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #f5f7ff 0%, #eef2ff 100%);
+    color: var(--brand);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
 .cc-sub {
     margin: 3px 0 0;
     font-size: 12px;
@@ -180,20 +197,21 @@ function channelLabel(row) {
     padding-top: 1px;
 }
 
-/* 数据来源说明：浅底细边框 */
+/* 数据来源说明：软底细边 + 左侧信息蓝色条 */
 .cc-notice {
     margin: 10px 16px 0;
     padding: 8px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface-2);
-    color: var(--muted);
+    border: 1px solid #c4e5f8;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
+    color: #075985;
     font-size: 11.5px;
     line-height: 1.65;
+    box-shadow: inset 3px 0 0 rgba(14, 165, 233, 0.32);
 }
 
 .cc-notice b {
-    color: var(--text-soft);
+    color: #0c4a6e;
     font-weight: 600;
 }
 
@@ -209,20 +227,34 @@ function channelLabel(row) {
 .cc-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 52%, #fafbfe 100%);
     overflow: hidden;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 
-.cc-card:hover {
-    border-color: var(--line-strong);
-    box-shadow: var(--shadow-pop);
+@media (hover: hover) {
+    .cc-card:hover {
+        border-color: #d5dce9;
+        transform: translateY(-1px);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            0 2px 4px rgba(16, 24, 40, 0.05),
+            0 18px 34px -24px rgba(30, 41, 89, 0.32);
+    }
 }
 
 .cc-card.is-active {
-    box-shadow: inset 2px 0 0 var(--brand);
+    box-shadow:
+        inset 2px 0 0 var(--brand),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 16px 34px -28px rgba(30, 41, 89, 0.30);
 }
 
 .cc-card-head {
@@ -232,7 +264,7 @@ function channelLabel(row) {
     gap: 8px;
     padding: 9px 12px;
     border-bottom: 1px solid var(--line);
-    background: var(--surface-2);
+    background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
 }
 
 .cc-card-title {
@@ -263,10 +295,10 @@ function channelLabel(row) {
 .cc-active {
     flex: 0 0 auto;
     padding: 0 7px;
-    border: 1px solid #a7f3d0;
+    border: 1px solid #c6ead8;
     border-radius: 999px;
-    background: var(--ok-soft);
-    color: var(--ok);
+    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+    color: #047857;
     font-size: 10.5px;
     font-weight: 600;
     line-height: 17px;
@@ -326,21 +358,33 @@ function channelLabel(row) {
     flex-direction: column;
     gap: 10px;
     padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
+    border: 1px solid #e4e9f3;
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, #ffffff 0%, #fafbfe 100%);
 }
 
 .sk {
     display: block;
     height: 10px;
-    border-radius: 4px;
-    background: #eef0f4;
+    border-radius: 999px;
+    background: linear-gradient(100deg, #eef1f6 20%, #f8faff 42%, #eef1f6 64%);
+    background-size: 220% 100%;
+    animation: cc-sk-shimmer 1.4s linear infinite;
 }
 
 .sk-title { width: 40%; height: 12px; }
 .sk-line { width: 100%; }
 .sk-line.short { width: 62%; }
+
+@keyframes cc-sk-shimmer {
+    0% {
+        background-position: 130% 0;
+    }
+
+    100% {
+        background-position: -30% 0;
+    }
+}
 
 /* 空态 */
 .cc-empty {
@@ -350,6 +394,8 @@ function channelLabel(row) {
     gap: 6px;
     padding: 52px 16px;
     text-align: center;
+    background-image:
+        radial-gradient(260px 120px at 50% 0%, rgba(79, 70, 229, 0.05) 0%, rgba(79, 70, 229, 0) 72%);
 }
 
 .cc-empty-icon {
@@ -360,9 +406,12 @@ function channelLabel(row) {
     height: 42px;
     margin-bottom: 4px;
     border-radius: 50%;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    color: var(--faint);
+    background: linear-gradient(135deg, #eef1ff 0%, #e8f6ff 100%);
+    border: 1px solid #e0e7ff;
+    color: var(--brand);
+    box-shadow:
+        0 0 0 6px rgba(79, 70, 229, 0.05),
+        0 10px 22px -14px rgba(79, 70, 229, 0.5);
 }
 
 .cc-empty-icon :deep(svg) {
@@ -385,6 +434,18 @@ function channelLabel(row) {
 @media (max-width: 760px) {
     .cc-grid {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cc-card,
+    .cc-card:hover {
+        transition: none;
+        transform: none;
+    }
+
+    .sk {
+        animation: none;
     }
 }
 </style>
