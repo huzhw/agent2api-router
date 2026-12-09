@@ -492,7 +492,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return decision({ kind: 'clientGone', retryable: false });
     }
 
-    // 渠道专属规则：先于通用分类匹配（LobsterAI 40301 额度 / 40302 风控、loomy 上游 4xx、tabbit 工具预算、trae 传输失败、codearts 请求体上限 / 内容审核拒答 / 积分耗尽）。
+    // 渠道专属规则：先于通用分类匹配（LobsterAI 40301 额度 / 40302 风控 / 裸 400 拒收、loomy 上游 4xx、tabbit 工具预算、trae 传输失败、codearts 请求体上限 / 内容审核拒答 / 积分耗尽 / 裸 400 无业务码）。
     // 命中即返回，后续通用分支不再参与；规则表见 providerFailureRules.js。
     const providerRule = matchProviderRule({ provider, status, code, message, upstreamCode, accessId });
     if (providerRule) {

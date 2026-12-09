@@ -75,6 +75,28 @@ export const CODEARTS_CONTENT_BLOCKED_CODE = 'codearts_content_blocked';
 export const CODEARTS_CREDIT_EXHAUSTED_MARKER = 'TM.00001050';
 
 /**
+ * CodeArts 裸 400 文案：插件把「上游 400 且正文解析不出业务码」统一翻成这句话
+ * （实测 2026-12-08 / 12-09：`{"error":{"message":"Upstream HTTP 400","type":"invalid_request_error"}}`，
+ * 20 条全是**非流式**请求，同号同模型的流式请求 1800+ 条全部 200）。
+ *
+ * 这是渠道对「非流式 + 大工具声明」这类请求的拒收，不是客户端参数错：按通用 400 透传
+ * 会让整单直接失败、客户端只看到一句没头没尾的 Upstream HTTP 400。
+ * 同渠道其它 400（请求体超限 / 内容拒答 / 积分耗尽）都带各自的码或文案，不会撞这句。
+ */
+export const CODEARTS_BARE_400_MESSAGE = 'Upstream HTTP 400';
+
+/**
+ * LobsterAI 拒收文案：上游回 400 且**没有 upstream_code** 时，插件只回这句
+ * 「LobsterAI 未接受本次请求，请检查模型和请求参数」（2026-12-08 / 12-09 实测 6 条，
+ * 全部非流式；带 40301 的同名文案会先命中额度规则）。
+ *
+ * 与 CodeArts 裸 400 同一类：渠道对非流式请求的拒收，换渠道大概率能接；
+ * 按通用 400 透传会让客户端直接失败。注意规则顺序：必须排在 40301 / 40302 之后，
+ * 否则额度 / 风控那两条会被这条先吞掉。
+ */
+export const LOBSTERAI_REJECT_MESSAGE = 'LobsterAI 未接受本次请求';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -190,6 +212,30 @@ export const PROVIDER_FAILURE_RULES = [
         }
     },
     {
+        id: 'lobsterai-reject-400',
+        access: ACCESS_AGENT2API,
+        provider: 'lobsterai',
+        label: 'LobsterAI 拒收请求（400，无上游业务码）',
+        match: {
+            statuses: [400],
+            // 必须排在 40301 / 40302 之后：带 upstream_code 的请求先命中那两条，
+            // 走到这里的是「没有业务码、只有这句拒收文案」的裸 400
+            messageIncludes: [LOBSTERAI_REJECT_MESSAGE]
+        },
+        decision: {
+            kind: 'channelIncompatible',
+            retryable: true,
+            // 不锁号、不退避渠道、不记上下文上限：实测只有非流式请求撞它，
+            // 同渠道流式请求同等上下文照常 200，记上限会把正常的流式大请求也挡掉
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            // 不罚渠道换号锁：这是「这一单的请求形态」被拒，不是渠道或账号坏了；
+            // 加了换号锁会连带挡住同渠道流式请求的正常换号
+            punishChannel: false,
+            reason: 'LobsterAI 拒收请求（400 无业务码，换渠道）'
+        }
+    },
+    {
         id: 'loomy-upstream-bad-request',
         access: ACCESS_AGENT2API,
         provider: 'loomy',
@@ -275,6 +321,29 @@ export const PROVIDER_FAILURE_RULES = [
             // 不罚渠道换号锁：该号冷却后，下一条请求就能在同渠道换到有余额的号
             punishChannel: false,
             reason: `codearts 账号积分耗尽 TM.00001050（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.codeartsCreditLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'codearts-bare-400',
+        access: ACCESS_AGENT2API,
+        provider: 'codearts',
+        label: 'CodeArts 上游 400 无业务码（Upstream HTTP 400）',
+        match: {
+            statuses: [400],
+            // 只认这句精确文案：插件自己识别得出的 400 都带 codearts_invalid_input /
+            // 内容策略 / TM.00001050，前面几条规则先命中，不会走到这里
+            messageIncludes: [CODEARTS_BARE_400_MESSAGE]
+        },
+        decision: {
+            kind: 'channelIncompatible',
+            retryable: true,
+            // 不记上下文上限：实测只有非流式请求撞它，同条目流式请求在 50 万 token 级别照常 200，
+            // 记上限会把正常的流式大请求也挡掉
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            // 不罚渠道换号锁：这是「这一单的请求形态」被拒，不是渠道或账号坏了
+            punishChannel: false,
+            reason: 'codearts 上游 400 无业务码（渠道拒收，换渠道）'
         }
     },
     {

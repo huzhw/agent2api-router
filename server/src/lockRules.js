@@ -27,6 +27,7 @@ import {
 import {
     LOBSTERAI_RISK_CODE,
     LOBSTERAI_CREDIT_CODE,
+    LOBSTERAI_REJECT_MESSAGE,
     LOOMY_BAD_STATUSES,
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES,
@@ -34,6 +35,7 @@ import {
     CODEARTS_CONTENT_REFUSE_MARKER,
     CODEARTS_CONTENT_BLOCKED_CODE,
     CODEARTS_CREDIT_EXHAUSTED_MARKER,
+    CODEARTS_BARE_400_MESSAGE,
     QWENWORK_REFUSED_CODE,
     OFFICEACE_AUTH_INVALID_MARKER,
     OFFICEACE_AUTH_INVALID_WORDS,
@@ -294,6 +296,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             source: 'providerFailureRules.js · lobsterai-risk-40302'
         },
         {
+            key: 'lobsterReject400',
+            access: ACCESS_AGENT2API,
+            label: 'LobsterAI 拒收请求（400 无业务码）',
+            trigger: `LobsterAI 返回 400，正文含「${LOBSTERAI_REJECT_MESSAGE}」且没有 upstream_code`
+                + '（带 40301 / 40302 的先按额度 / 风控处理）',
+            scope: '整单（不歇谁）',
+            action: '不锁号、不退避渠道、不排除条目：本单换渠道重试，客户端拿到正常回答',
+            current: '不冷却、不退避、不排除（本单直接换渠道）',
+            params: [],
+            source: 'providerFailureRules.js · lobsterai-reject-400'
+        },
+        {
             key: 'loomyUpstream',
             access: ACCESS_AGENT2API,
             label: 'Loomy 上游 4xx 冻结',
@@ -354,6 +368,17 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.codeartsCreditLock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · codearts-credit-exhausted'
+        },
+        {
+            key: 'codeartsBare400',
+            access: ACCESS_AGENT2API,
+            label: 'CodeArts 上游 400 无业务码（Upstream HTTP 400）',
+            trigger: `codearts 返回 400，正文含「${CODEARTS_BARE_400_MESSAGE}」（插件解析不出上游业务码时只回这一句）`,
+            scope: '整单（不歇谁）',
+            action: '不锁号、不退避渠道、不记上下文上限：本单换渠道重试，客户端拿到正常回答',
+            current: '不冷却、不退避、不排除（本单直接换渠道）',
+            params: [],
+            source: 'providerFailureRules.js · codearts-bare-400'
         },
         {
             key: 'qwenworkUpstreamRefused',

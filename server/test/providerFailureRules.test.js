@@ -24,12 +24,12 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 两条 + zcode2api 两条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + zcode2api 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy 接入的池入口渠道 wbhub
     // （旧的自定义提供商渠道已从网关删除，目标一并撤掉）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae', 'wbhub', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae', 'wbhub', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -259,6 +259,76 @@ test('codearts 积分耗尽 TM.00001050：只冷却该号 30 分钟，本单换�
         provider: 'autoclaw'
     });
     assert.equal(otherProvider.kind, 'badRequest');
+});
+
+test('codearts 裸 400（Upstream HTTP 400）：只换渠道，不歇号 / 不退避 / 不记上下文上限', () => {
+    // 实测原文（2026-12-08 / 12-09 共 20 条，全部非流式）：插件解析不出上游业务码时只回这一句
+    const body = bodyOf({ message: 'Upstream HTTP 400', type: 'invalid_request_error' });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'codearts-plugin',
+        // 带上大上下文：这条规则不许记上限（同条目流式大请求照常 200，记了会误伤）
+        contextTokens: 200000
+    });
+    assert.equal(decision.kind, 'channelIncompatible', '渠道拒收请求形态，不是客户端参数错');
+    assert.equal(decision.retryable, true, '换渠道大概率能接，必须重试');
+    assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.contextCapTokens, null, '不记上下文上限（流式大请求照常走这条渠道）');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁：别连带挡住同渠道流式请求的正常换号');
+    assert.match(decision.reason, /codearts/);
+
+    // 主渠道 id 同样命中（规则按渠道族匹配）
+    const main = classifyFailure({ status: 400, bodyText: body, routing, provider: 'codearts' });
+    assert.equal(main.kind, 'channelIncompatible');
+
+    // 别的渠道同文案：不命中 codearts 规则，仍按客户端错误透传
+    const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'badRequest');
+
+    // 同渠道其它 400（带业务码 / 没这句文案）仍按原规则或客户端错误处理
+    const credit = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'codearts_upstream', message: '上游返回 400（TM.00001050）：Your credits have been exhausted.' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(credit.kind, 'quota', '积分耗尽规则排在裸 400 之前，不会被吞');
+});
+
+test('LobsterAI 裸 400（无 upstream_code）：只换渠道，不歇号 / 不退避 / 不排除', () => {
+    // 实测原文（2026-12-08 / 12-09 共 6 条，全部非流式；带 40301 的同名文案会先命中额度规则）
+    const body = bodyOf({ message: 'LobsterAI 未接受本次请求，请检查模型和请求参数', type: 'invalid_request_error' });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'lobsterai'
+    });
+    assert.equal(decision.kind, 'channelIncompatible', '渠道拒收请求形态，不是客户端参数错');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.modelExcludeSec, null, '不排除条目');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁');
+
+    // 同名文案带 upstream_code：40301 额度规则排在前面，仍然按额度处理
+    const credit = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'lobsterai_upstream', message: 'LobsterAI 未接受本次请求，请检查模型和请求参数', upstream_code: 40301 }),
+        routing,
+        provider: 'lobsterai'
+    });
+    assert.equal(credit.kind, 'quota');
+    assert.equal(credit.accountCooldownSec, 1800);
+
+    // 别的渠道同文案不命中
+    const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'badRequest');
 });
 
 test('officeace AppKey 偶发失效 APIG.1009：只冷却该号 10 分钟，本单换渠道重试', () => {

@@ -141,6 +141,13 @@ const ROW_TEXT = {
         impact: () => `上游临时限制账号，换号撞同一堵墙；本单换渠道重试，客户端拿到正常回答；冻结期间整条 LobsterAI 不接新单，${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)} 后坏号仍在冷却、自动改用同渠道其它号`,
         rowClass: 'row-acct'
     },
+    'lobsterai-reject-400': {
+        how: 'LobsterAI 拒收请求（400，无 upstream_code，文案「LobsterAI 未接受本次请求，请检查模型和请求参数」）',
+        who: '不歇谁（本单换渠道）',
+        lock: () => '不冷却 / 不退避 / 不排除',
+        impact: () => '实测只有非流式请求撞它（同渠道流式请求同等上下文照常 200），是渠道对请求形态的拒收、不是客户端参数错；本单换渠道重试，客户端拿到正常回答',
+        rowClass: ''
+    },
     'loomy-upstream-bad-request': {
         how: 'Loomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）',
         who: '该号 + 整渠道',
@@ -182,6 +189,13 @@ const ROW_TEXT = {
         lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.codeartsCreditLock * 1000)}（固定值）`,
         impact: () => '账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中',
         rowClass: 'row-acct'
+    },
+    'codearts-bare-400': {
+        how: 'CodeArts 上游 400 无业务码（400，正文只有「Upstream HTTP 400」）',
+        who: '不歇谁（本单换渠道）',
+        lock: () => '不冷却 / 不退避 / 不记上下文上限',
+        impact: () => '插件解析不出上游业务码时只回这一句；实测这批全是非流式请求（同渠道流式请求 1800+ 条全部 200），是渠道对请求形态的拒收、不是客户端参数错；本单换渠道重试，客户端拿到正常回答',
+        rowClass: ''
     },
     'officeace-auth-invalid': {
         how: 'OfficeAce AppKey 偶发失效（401，正文含「APIG.1009」/「AppKey or AppSecret is invalid」）',
