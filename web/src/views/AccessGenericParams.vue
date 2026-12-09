@@ -104,6 +104,15 @@ function valueText(value) {
     return text;
 }
 
+/** 文本兜底：空串 / 缺值换成占位文案（纯取值兜底，单层；2026-12-09 补定义——模板在用但此前漏了，渲染时 ReferenceError 整页白屏） */
+function displayOr(value, fallback) {
+    const text = String(value ?? '').trim();
+    if (text === '') {
+        return fallback;
+    }
+    return text;
+}
+
 /**
  * 把配置对象摊平成两列：顶层键一行；嵌套对象（如 params）再摊一层，键写成 `params.子键`。
  * 只摊两层：接入参数不会有更深的业务结构，多摊只会把页面撑乱。
