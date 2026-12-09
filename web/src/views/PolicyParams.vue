@@ -75,6 +75,7 @@ const GROUPS = [
             { key: 'observedHalfLifeSec', label: '实测指标半衰期（秒）', hint: '越新的样本权重越大；默认 10 分钟', min: 60, step: 60 },
             { key: 'observedMinSamples', label: '样本数少于多少算没数据', hint: '样本不够给中性分，不奖也不罚', min: 1, step: 1 },
             { key: 'observedWeight', label: '实测健康分放大系数', hint: '0 = 完全不看实测，1 = 原始分', min: 0, step: 0.1, precision: 1 },
+            { key: 'healthCrossTierGap', label: '健康分越档阈值（分）', hint: '低档渠道有实测且健康分比高档差到这个数以上时，高档先试；中性 / 样本不足不让位（保护新渠道）；0 = 关', min: 0, step: 5 },
             { key: 'metricsRefreshSec', label: '实测数据刷新间隔（秒）', hint: '从网关请求流水增量读新请求', min: 5, step: 5 },
             { key: 'maxPricePerMTokens', label: '每百万 token 价格上限', hint: '超过的条目直接不用；0 = 不设上限', min: 0, step: 0.1, precision: 2 },
             { key: 'usdCny', label: '美元兑人民币汇率', hint: '消耗账本与报表卡把网关的美元成本折成人民币；历史日行按同步当时汇率冻结，改这里不重算历史', min: 0.1, step: 0.1, precision: 2 }

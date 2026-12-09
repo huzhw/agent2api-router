@@ -1123,7 +1123,7 @@ onMounted(() => {
             <div class="acct-footer">
                 <span class="footer-note">保存写配置库 modelCapability + modelAliases 字段 · 调度器热加载即时生效</span>
                 <span v-if="!isAliasMode" class="footer-note">权威参考分 = AIHOT 编程榜（每天 12:00 同步 · 榜单更新于 {{ aihotMeta.updatedText || '—' }}）</span>
-                <span v-if="!isAliasMode" class="footer-note">跨渠道排序：尝试顺序（渠道内最小模型上下文/输出规格档，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中</span>
+                <span v-if="!isAliasMode" class="footer-note">跨渠道排序：尝试顺序（本单可服务条目最小规格档，1 起）→ 模型评分 → 实测健康分 → 官方来源 → 换号档 → 进行中</span>
             </div>
 
             <!-- 批量改分弹窗：全部家族行的自定义分集中改，改动落草稿、底部「保存」统一生效 -->

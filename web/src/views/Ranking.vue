@@ -26,6 +26,8 @@ const statusFilter = ref('enabled');
 const loading = ref(false);
 const error = ref('');
 const updatedAt = ref(0);
+/** 跨档健康分越档阈值（后端 routing.healthCrossTierGap；0 = 关闭越档） */
+const healthGap = ref(30);
 /** 当前渠道优先口径：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按模型评分从高到低（老口径） */
 const mode = ref('capAsc');
 let timer = null;
@@ -38,6 +40,7 @@ async function refreshLocal() {
         rows.value = Array.isArray(payload.rows) ? payload.rows : [];
         champions.value = Array.isArray(payload.champions) ? payload.champions : [];
         mode.value = payload.mode ?? 'capAsc';
+        healthGap.value = Number(payload.healthCrossTierGap ?? 30);
         updatedAt.value = payload.at ?? Date.now();
         error.value = '';
     } catch (e) {
@@ -98,7 +101,7 @@ const stats = computed(() => {
     const observedCount = rows.value.filter(row => row.observed && row.observed.neutral !== true).length;
 
     let modeTitle = '小规格先试';
-    let modeSub = '按渠道最小模型上下文/输出规格从小到大，同档再比模型评分';
+    let modeSub = '按各模型条目的规格档从小到大，同档再比模型评分；明细按模型分节';
     if (mode.value === 'capDesc') {
         // 老口径：不按规格分批，直接按模型评分降序
         modeTitle = '模型评分先上';
@@ -314,7 +317,7 @@ function servedText(value) {
     return `${Math.round(seconds / 3600)} 小时前`;
 }
 
-/** 尝试顺序展示：1 起的规格顺位名次；无规格信息写「—」。 */
+/** 尝试顺序展示：1 起的顺位名次；无规格信息写「—」。 */
 function channelOrderText(value) {
     if (value === null || value === undefined) {
         return '—';
@@ -322,7 +325,26 @@ function channelOrderText(value) {
     return String(value);
 }
 
-/** 尝试顺序悬停：该顺位由渠道内最小启用模型的上下文 / 输出规格定出。 */
+/** 跨档越档阈值一句话：横幅直接拼（0 = 已关闭）。 */
+const healthGapSentence = computed(() => {
+    const gap = Number(healthGap.value);
+    if (!Number.isFinite(gap) || gap <= 0) {
+        return '跨档兜底已关闭（阈值 0），严格按规格档先后。';
+    }
+    return `跨档兜底：低档渠道「有实测」且健康分比高档差到 ${gap} 分以上时，高档先试（中性 / 样本不足不让位；阈值在「运行参数」页调）。`;
+});
+
+/** 明细行尝试顺序悬停：该行模型条目档位在「同模型各渠道」里编出的先试顺位。 */
+function attemptOrderTitle(row) {
+    const tier = row.maxTier > 0 ? `第 ${row.maxTier} 档` : '档位未定';
+    const home = row.channelOrder !== null && row.channelOrder !== undefined
+        ? `渠道家底顺位 ${row.channelOrder}（按渠道内最小启用模型档位编，仅供对照）`
+        : '该渠道没有带规格的启用模型，家底顺位排最后';
+    return `尝试顺序 ${channelOrderText(row.attemptOrder)}：本行条目为 ${tier}，在同模型启用的渠道里按档位编到第 ${row.attemptOrder} 位。`
+        + `并列时再按模型评分、实测健康分、来源类型分先后；低档有实测且差距到越档阈值时高档先试。${home}。`;
+}
+
+/** 冠军表尝试顺序悬停：渠道家底口径（渠道内最小启用模型的上下文 / 输出规格定出）。 */
 function channelOrderTitle(row) {
     const minTier = row.channelMinTier;
     const minContext = row.channelMinContext;
@@ -335,7 +357,7 @@ function channelOrderTitle(row) {
         // 兼容仅有上下文 / 输出字段的场景
         detail = `该渠道最小规格成员：上下文 ${fmtTokens(minContext)}、输出 ${fmtTokens(minOutput)}`;
     }
-    return `尝试顺序 ${channelOrderText(row.channelOrder)}：${detail}。并列时再按模型评分、实测健康分、来源类型分先后。`;
+    return `尝试顺序 ${channelOrderText(row.channelOrder)}（渠道家底口径）：${detail}。并列时再按模型评分、实测健康分、来源类型分先后。`;
 }
 
 /** 规格列悬停：档位 / 上下文 / 最大输出三要素写全；列内只放缩写，避免撑宽。 */
@@ -395,7 +417,7 @@ function specTitle(row) {
                 </div>
 
                 <div class="plan-notice info">
-                    排序口径：<b>尝试顺序</b>（1 起，按渠道内最小启用模型的上下文 / 输出规格档从小到大）→ <b>模型评分</b>（按来源比例扣减：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。
+                    排序口径（明细按模型分节）：节内 <b>尝试顺序</b>（1 起，按该模型条目的规格档从小到大）→ <b>模型评分</b>（按来源比例扣减：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。{{ healthGapSentence }}调度器真实选路按「本单可服务条目」取最小档编渠道顺位，本页明细是该口径的静态对照。
                 </div>
             </template>
 
@@ -415,7 +437,7 @@ function specTitle(row) {
                             <div class="plan-pool-badge">排</div>
                             <div>
                                 <div class="channel-name">调度排序明细</div>
-                                <div class="channel-id">按调度器口径从优到劣排定名次 · 悬停列头看各列口径</div>
+                                <div class="channel-id">按模型分节 · 节内 = 该模型请求的渠道先试顺序 · 悬停列头看各列口径</div>
                             </div>
                         </div>
                         <div class="channel-counts">
@@ -451,16 +473,16 @@ function specTitle(row) {
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
                                     <th title="规格档（能力档位页最高可服务规格，人工指定优先）／ 上下文 ／ 最大输出">规格</th>
-                                    <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
+                                    <th title="尝试顺序（1 起）：同一模型内按条目规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型；低档有实测且差距到阈值时高档越档先试">尝试顺序</th>
                                     <th title="该「渠道 × 模型」在模型目录里是启用还是停用">启用状态</th>
                                     <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <tr
-                                    v-for="row in filteredRows"
+                                    v-for="(row, index) in filteredRows"
                                     :key="`${row.poolId}|${row.provider}|${row.model}`"
-                                    :class="{ 'row-disabled': !row.enabled }"
+                                    :class="{ 'row-disabled': !row.enabled, 'rk-group-start': index > 0 && filteredRows[index - 1].model !== row.model }"
                                 >
                                     <td>
                                         <span class="rk-rank-badge" :class="{ top: row.rank <= 3, 'top-1': row.rank === 1 }">{{ row.rank }}</span>
@@ -504,7 +526,7 @@ function specTitle(row) {
                                             <span class="rk-spec-sub">{{ fmtTokens(row.contextTokens) }} / {{ fmtTokens(row.outputTokens) }}</span>
                                         </div>
                                     </td>
-                                    <td class="num" :title="channelOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
+                                    <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.attemptOrder) }}</td>
                                     <td>
                                         <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                             <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
@@ -555,7 +577,7 @@ function specTitle(row) {
                                     <th title="代表条目的实测健康分（0–100，50 = 中性）；样本不足显示「—」">实测健康分</th>
                                     <th title="代表条目的每百万 token 参考价（展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 / 官渠·自部署 / 官渠·转售 / 官渠·未证 / 无法确认">来源类型</th>
-                                    <th title="尝试顺序（1 起）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
+                                    <th title="尝试顺序（1 起，渠道家底口径）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型">尝试顺序</th>
                                     <th title="活跃号能直连 = 0，首次激活 = 1，要换号 = 2；— 表示此刻接不了这个请求">换号档</th>
                                     <th title="该渠道此刻没跑完的请求数">进行中</th>
                                     <th title="上一单结束距今多久，早的优先">最久没服务</th>
@@ -687,6 +709,11 @@ function specTitle(row) {
 /* 停用行：灰但不糊，正文仍保持 4.5:1 可读（全局 #9aa3b5 偏浅，这里收回到中性灰） */
 .ranking-table tbody tr.row-disabled td {
     color: var(--muted);
+}
+
+/* 模型分节：换模型的第一行压一条上边线，节与节一眼分开 */
+.ranking-table tbody tr.rk-group-start td {
+    border-top: 2px solid #d9e0ef;
 }
 
 .ranking-table tbody tr.row-disabled .account-name {
