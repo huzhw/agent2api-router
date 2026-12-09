@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="z2a-page">
         <p class="z2a-intro">
-            zcode2api 自己的号池（只读）：与网关的账号表不是同一份，别混着看。
+            Zcode2API 自己的号池（只读）：与网关的账号表不是同一份，别混着看。
         </p>
 
         <div v-if="error" class="z2a-alert danger" role="alert">
@@ -121,7 +121,7 @@ onBeforeUnmount(() => {
                     <span class="z2a-mark">Z2</span>
                     <div class="z2a-ident-text">
                         <div class="z2a-title">账号池（只读）</div>
-                        <div class="z2a-sub">每个号的状态、能力与额度桶；账号增删和授权在 zcode2api 控制台（18799）操作。</div>
+                        <div class="z2a-sub">每个号的状态、能力与额度桶；账号增删和授权在 Zcode2API 控制台（18799）操作。</div>
                     </div>
                 </div>
                 <div class="z2a-actions">
@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">还没有账号</div>
-                <div class="z2a-empty-text">到 zcode2api 控制台（18799）授权一个账号，同步后这里就会出现。</div>
+                <div class="z2a-empty-text">到 Zcode2API 控制台（18799）授权一个账号，同步后这里就会出现。</div>
             </div>
             <div v-else class="z2a-table-wrap">
                 <table class="z2a-table">
@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
             </div>
 
             <footer class="z2a-foot">
-                <span>只读 · 账号增删与授权在 zcode2api 控制台（18799）</span>
+                <span>只读 · 账号增删与授权在 Zcode2API 控制台（18799）</span>
                 <span>额度单位跟该渠道一致（token）</span>
             </footer>
         </section>

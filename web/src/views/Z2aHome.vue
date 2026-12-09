@@ -51,7 +51,7 @@ async function toggle() {
         // 带配置版本做乐观锁：开关状态是 15 秒前的快照，别处刚改过时
         // 不带版本会按旧值算反并静默覆盖（接入登记页与通用总览页都带）
         await saveAccess({ zcode2api: { enabled: !current } }, access.value?.revision ?? null);
-        notice.value = `zcode2api 已${current ? '停用' : '启用'}`;
+        notice.value = `Zcode2API 已${current ? '停用' : '启用'}`;
         await pull();
     } catch (e) {
         // 409 = 别处改过配置：先重拉拿到真实状态，再把后端原话摆出来
@@ -159,7 +159,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="z2a-page">
         <p class="z2a-intro">
-            接入 · zcode2api：单渠道反代，只管 ZCode 一家；号池、领卡、验证码都在它自己进程里，Router 只读它的库。
+            接入 · Zcode2API：单渠道反代，只管 ZCode 一家；号池、领卡、验证码都在它自己进程里，Router 只读它的库。
         </p>
 
         <div v-if="error" class="z2a-alert danger" role="alert">
@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
                 <div class="z2a-ident">
                     <span class="z2a-mark">Z2</span>
                     <div class="z2a-ident-text">
-                        <div class="z2a-title">zcode2api（单渠道反代）</div>
+                        <div class="z2a-title">Zcode2API（单渠道反代）</div>
                         <div class="z2a-sub" :title="`${info.baseUrl || 'http://127.0.0.1:18798'} · 控制台 ${info.adminUrl || 'http://127.0.0.1:18799'}`">
                             {{ info.baseUrl || 'http://127.0.0.1:18798' }} · 控制台 {{ info.adminUrl || 'http://127.0.0.1:18799' }}
                         </div>
@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
                         role="switch"
                         :aria-checked="info.enabled ? 'true' : 'false'"
                         :disabled="saving || !access"
-                        :title="info.enabled ? '点击停用：只影响 Router 选路，zcode2api 自身照常运行' : '点击启用：Router 恢复从该接入选路'"
+                        :title="info.enabled ? '点击停用：只影响 Router 选路，Zcode2API 自身照常运行' : '点击启用：Router 恢复从该接入选路'"
                         @click="toggle"
                     >
                         <span class="z2a-switch-track"><span class="z2a-switch-knob"></span></span>
@@ -259,7 +259,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">没有读到接入读数</div>
-                <div class="z2a-empty-text">接口没有返回 zcode2api 接入块；点右上角「刷新」重试。</div>
+                <div class="z2a-empty-text">接口没有返回 Zcode2API 接入块；点右上角「刷新」重试。</div>
             </div>
             <div v-else-if="poolError" class="z2a-notice danger">额度读数失败：{{ poolError }}</div>
             <div v-else-if="!info.enabled" class="z2a-empty">
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">还没有额度读数</div>
-                <div class="z2a-empty-text">账号未授权或库为空；到 zcode2api 控制台（18799）检查授权。</div>
+                <div class="z2a-empty-text">账号未授权或库为空；到 Zcode2API 控制台（18799）检查授权。</div>
             </div>
             <table v-else class="z2a-table z2a-quota-table">
                 <colgroup>
@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
             <div class="z2a-table-head">
                 <div>
                     <div class="z2a-section-title">用量（它自己那本账）</div>
-                    <div class="z2a-section-sub">读 zcode2api 自己的 usage_log 折叠；这家没有计价，所以不出成本</div>
+                    <div class="z2a-section-sub">读 Zcode2API 自己的 usage_log 折叠；这家没有计价，所以不出成本</div>
                 </div>
             </div>
 
@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
                     </table>
                 </div>
             </div>
-            <div v-else-if="!ledgerError" class="z2a-notice">还没有用量记录：等有请求走过 zcode2api 再回来看。</div>
+            <div v-else-if="!ledgerError" class="z2a-notice">还没有用量记录：等有请求走过 Zcode2API 再回来看。</div>
 
             <footer class="z2a-foot">
                 <span>账本每 10 分钟同步一轮；明细留 3 天</span>

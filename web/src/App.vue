@@ -541,11 +541,11 @@ const VIEW_META = {
     'acc-params': { title: '接入参数', subtitle: '通用读数：连接参数（脱敏）与能力位（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
     'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
-    'z2a-home': { title: '接入总览 · zcode2api', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
-    'z2a-accounts': { title: '账号池 · zcode2api', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
-    'z2a-quota': { title: '额度明细 · zcode2api', subtitle: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
-    'z2a-models': { title: '模型目录 · zcode2api', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
-    'z2a-settings': { title: '接入参数 · zcode2api', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
+    'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
+    'z2a-accounts': { title: '账号池 · Zcode2API', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
+    'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+    'z2a-models': { title: '模型目录 · Zcode2API', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
+    'z2a-settings': { title: '接入参数 · Zcode2API', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
 };
 
 /**
@@ -1238,17 +1238,17 @@ const statusText = computed(() => {
     const row = activeAccessRow.value;
     if (key === 'zcode2api') {
         if (row?.enabled !== true) {
-            return 'zcode2api 已停用';
+            return 'Zcode2API 已停用';
         }
         const gatewayOk = row?.health?.gateway?.ok === true;
         const adminOk = row?.health?.admin?.ok === true;
         if (gatewayOk && adminOk) {
-            return 'zcode2api 网关 / 控制台在线';
+            return 'Zcode2API 网关 / 控制台在线';
         }
         if (!gatewayOk) {
-            return 'zcode2api 网关离线';
+            return 'Zcode2API 网关离线';
         }
-        return 'zcode2api 控制台离线';
+        return 'Zcode2API 控制台离线';
     }
     const name = topLabelOf(activeBusiness.value);
     if (!row) {

@@ -154,7 +154,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">还没有额度读数</div>
-                <div class="z2a-empty-text">账号未授权或库里没有余额快照；到 zcode2api 控制台（18799）检查账号。</div>
+                <div class="z2a-empty-text">账号未授权或库里没有余额快照；到 Zcode2API 控制台（18799）检查账号。</div>
             </div>
             <div v-else class="z2a-table-wrap">
                 <table class="z2a-table">
@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
             </div>
 
             <footer class="z2a-foot">
-                <span>只读 · 数据源 zcode2api 库的 accounts.last_balance 快照</span>
+                <span>只读 · 数据源 Zcode2API 库的 accounts.last_balance 快照</span>
                 <span>剩余为 0 的行说明该模型今天的额度已用尽</span>
             </footer>
         </section>

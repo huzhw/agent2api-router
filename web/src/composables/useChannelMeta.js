@@ -40,7 +40,15 @@ let loading = null;
 /** 接口还没返回 / 读失败时的内置回落：只认当前已有的两家 */
 const ACCESS_FALLBACK_LABELS = {
     agent2api: 'Agent2API',
-    zcode2api: 'zcode2api'
+    zcode2api: 'Zcode2API'
+};
+
+/**
+ * 接入显示名覆盖：接口下发的 label 可能是接入 id（适配器没配品牌名）时按这张表统一展示。
+ * 只影响显示文案，不改接入 id / 接口路径 / 落库标识。
+ */
+const ACCESS_DISPLAY_NAMES = {
+    zcode2api: 'Zcode2API'
 };
 
 /**
@@ -235,7 +243,7 @@ export function providerLabel(provider, options = {}) {
 
 /**
  * 接入显示名：页面徽标与筛选用。
- * 顺序：接口下发的接入表 → 内置两家 → 接入 id 本身（没登记的接入直接显示 id）。
+ * 顺序：品牌覆盖表 → 接口下发的接入表 → 内置两家 → 接入 id 本身（没登记的接入直接显示 id）。
  *
  * @param {string} accessId 接入 id
  * @returns {string} 显示名
@@ -244,6 +252,9 @@ export function accessLabelOf(accessId) {
     const id = String(accessId ?? '').trim();
     if (!id) {
         return 'Agent2API';
+    }
+    if (ACCESS_DISPLAY_NAMES[id]) {
+        return ACCESS_DISPLAY_NAMES[id];
     }
     for (const row of accessRows.value) {
         if (row.id !== id) {

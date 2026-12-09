@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="z2a-page">
         <p class="z2a-intro">
-            zcode2api 对外能接的模型（只读）：来自号池里每个号声明的能力，不是网关的模型目录。
+            Zcode2API 对外能接的模型（只读）：来自号池里每个号声明的能力，不是网关的模型目录。
         </p>
 
         <div v-if="error" class="z2a-alert danger" role="alert">
@@ -147,7 +147,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">没有读到接入读数</div>
-                <div class="z2a-empty-text">接口没有返回 zcode2api 接入块；点右上角「刷新」重试。</div>
+                <div class="z2a-empty-text">接口没有返回 Zcode2API 接入块；点右上角「刷新」重试。</div>
             </div>
             <div v-else-if="disabled" class="z2a-empty">
                 <span class="z2a-empty-icon" aria-hidden="true">
@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">号池里还没有可用模型</div>
-                <div class="z2a-empty-text">先到 zcode2api 控制台（18799）授权账号，再回来看模型清单。</div>
+                <div class="z2a-empty-text">先到 Zcode2API 控制台（18799）授权账号，再回来看模型清单。</div>
             </div>
             <div v-else class="z2a-table-wrap">
                 <table class="z2a-table">
@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
 
             <footer class="z2a-foot">
                 <span>调用时用这里的模型 ID（大小写敏感，网关按精确匹配转发）</span>
-                <span>要加模型在 zcode2api 控制台（18799）操作</span>
+                <span>要加模型在 Zcode2API 控制台（18799）操作</span>
             </footer>
         </section>
     </div>

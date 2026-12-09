@@ -65,7 +65,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="z2a-page">
         <p class="z2a-intro">
-            Router 连接 zcode2api 用的参数（只读）：改地址与库路径要改配置文件后重启 Router；开关在「接入总览」。
+            Router 连接 Zcode2API 用的参数（只读）：改地址与库路径要改配置文件后重启 Router；开关在「接入总览」。
         </p>
 
         <div v-if="error" class="z2a-alert danger" role="alert">
@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
                     </svg>
                 </span>
                 <div class="z2a-empty-title">没有读到接入参数</div>
-                <div class="z2a-empty-text">接口没有返回 zcode2api 接入块；点右上角「刷新」重试。</div>
+                <div class="z2a-empty-text">接口没有返回 Zcode2API 接入块；点右上角「刷新」重试。</div>
             </div>
             <div v-else class="z2a-detail-list">
                 <div class="z2a-detail-row">

@@ -209,14 +209,14 @@ const ROW_TEXT = {
      * 这两条都声明 punishChannel=false：只处理本接入自己的问题，不退避整条渠道、不加失败换号锁。
      */
     'zcode2api-model-unavailable': {
-        how: 'zcode2api 模型不可用（404，错误码或文案含 unsupported_model / model_not_allowed / model not found，不分大小写）',
+        how: 'Zcode2API 模型不可用（404，错误码或文案含 unsupported_model / model_not_allowed / model not found，不分大小写）',
         who: '该「渠道 × 模型」条目',
         lock: () => `排除 ${fmtDuration(ZCODE2API_MODEL_EXCLUDE_SEC * 1000)}（固定值）`,
         impact: () => '上游不认这个模型（没上架 / 没权限），不是客户端参数错也不是号坏：不锁号、不退避渠道、不加失败换号锁，只把这个条目挡一段时间，本单换渠道重试，客户端拿到正常回答',
         rowClass: 'row-chan'
     },
     'zcode2api-key-denied': {
-        how: 'zcode2api 专用 key / 账号凭证被拒（401 / 403，无额外识别条件）',
+        how: 'Zcode2API 专用 key / 账号凭证被拒（401 / 403，无额外识别条件）',
         who: '该号',
         lock: () => `冷却 ${fmtDuration(ZCODE2API_AUTH_LOCK_SEC * 1000)}（固定值）`,
         impact: () => '专用 key 或账号凭证被拒：只冷却该号，不退避渠道（同渠道别的号照常）、不加失败换号锁；本单换渠道重试，错误不透传给客户端',
@@ -404,7 +404,7 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">渠道按名识别（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / zcode2api），加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">渠道按名识别（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API），加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
                 </div>
                 <div class="plan-sw-legend">

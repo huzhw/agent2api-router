@@ -5,7 +5,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { fetchRouterOverview } from '../api.js';
 import { fmtClock, fmtInt, fmtTokenUsage } from '../format.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
 /**
  * 路由中心总览（跨接入）：只回答「路由现在怎么样、这次请求落在哪一家」。
@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
                 <div class="ro-accesses">
                     <article v-for="access in accesses" :key="access.id" class="ro-access">
                         <header class="ro-access-head">
-                            <span class="ro-access-name">{{ access.label }}</span>
+                            <span class="ro-access-name">{{ accessLabelOf(access.id) }}</span>
                             <span class="chip" :class="healthClass(access)" :title="access.error || ''">{{ healthText(access) }}</span>
                             <button
                                 v-if="props.onOpenAccess"
