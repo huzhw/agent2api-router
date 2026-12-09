@@ -42,7 +42,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 ### 1.2 一次请求的路径
 
 1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（id `Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool`，能力位取池成员交集）。
-2. Router 按请求上下文与输出需求选规格档，再按「渠道顺位 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.8），闸拦下就跳过这条渠道、换下一条。
+2. Router 按请求上下文与输出需求选规格档，再按「尝试顺序（本单可服务条目的最小规格档，1 起；低档有实测且健康分差距到阈值时高档越档先试，中性不让位）→ 模型评分 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.8），闸拦下就跳过这条渠道、换下一条。「渠道参数 / 上下文不兼容」类失败（豆包 710020202 / tabbit 工具预算 / codearts 10MiB）不罚换号锁，且该「渠道 × 模型」条目本单排除不再重撞。
 3. 把请求改写成该（渠道, 模型, 账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
 4. 上游响应原样回传（SSE 不缓冲）；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
 5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
@@ -382,7 +382,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 | 数据 | 位置 | 谁写 | 说明 |
 |---|---|---|---|
 | 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
-| 渠道排序 | MySQL `router_channel_order`（provider / requests / tokens / sort_no / updated_at） | registry 的「渠道排序」任务（30 分钟一轮） | 所有页面渠道先后的唯一真源：按消耗账本累计调用从多到少编 `sort_no`；账本读不到沿用上一份；总览卡片 / 账号页 / 模型清单 / 保留积分 / 日报管家账号页都读它 |
+| 渠道排序 | MySQL `router_channel_order`（provider / requests / tokens / sort_no / updated_at） | registry 的「渠道排序」任务（30 分钟一轮） | 渠道**展示**排序的唯一真源：按消耗账本累计调用从多到少编 `sort_no`；账本读不到沿用上一份；总览卡片 / 账号页 / 模型清单 / 保留积分 / 日报管家账号页都读它。调度排名页与调度器选路**不读它**——那两处按「尝试顺序」（本单可服务条目的最小规格档）口径排，见 1.2 |
 | 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / amexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求），`amexcl` = 号×模型排除（403 号×模型权限受限，如豆包工作 doubaowork_model_restricted：不锁整号，只挡该号在该模型上的服务） |
 | 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
 | 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
@@ -487,4 +487,4 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-08
+最后修改：2026-12-09
