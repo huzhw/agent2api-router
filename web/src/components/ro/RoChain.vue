@@ -47,10 +47,10 @@ const props = defineProps({
 });
 
 // ── 版面几何（JS 与 CSS 共用这一组常量） ──────────────────────
-/** 会话列宽 */
-const SESSION_W = 176;
-/** 曲线槽宽（曲线横向跨度） */
-const GUTTER_W = 88;
+/** 会话列宽：链路卡收窄后会话只放短 id 与两行小字，164 够用 */
+const SESSION_W = 164;
+/** 曲线槽宽（曲线横向跨度）：短一档，给请求列多让 16px */
+const GUTTER_W = 72;
 /** 会话节点自身高度 */
 const SESSION_H = 56;
 /** 请求行高 */

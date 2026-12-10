@@ -626,10 +626,12 @@ onBeforeUnmount(() => {
     cursor: default;
 }
 
-/* ── 主体：左链路大卡 + 右用量卡；底部一排面板 ───────────── */
+/* ── 主体：左链路 + 右用量；底部一排面板 ───────────────────
+   右栏加宽一档（330 → 372），链路卡跟着收窄 42px ——
+   请求行不再被拉成一条长条，右栏也放得下用量卡的三列读数。 */
 .ro-body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 330px;
+    grid-template-columns: minmax(0, 1fr) 372px;
     grid-template-rows: minmax(0, 1fr) auto;
     gap: 12px;
     flex: 1 1 auto;
