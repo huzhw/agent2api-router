@@ -121,7 +121,7 @@ const STATIC_BUSINESSES = [
             {
                 title: '运行',
                 items: [
-                    { id: 'overview', label: '总览', icon: 'overview', hint: '健康度 · 今日签到与消耗 · 关键数字 · 最近变化' },
+                    { id: 'overview', label: '运行监控', icon: 'overview', hint: '实时流量 · 成功率 · 今日趋势 · 换号链路 · 接入健康（默认首页）' },
                     { id: 'live', label: '实时状态', icon: 'pulse', hint: '哪些渠道在干活、哪些号在歇' },
                     { id: 'locks', label: '锁与冷却', icon: 'clock', hint: '被锁的号 / 渠道 / 模型条目：哪类锁、为什么、还剩多久' },
                     { id: 'switchlog', label: '换号监控', icon: 'swap', hint: '每次换号为什么换、换自谁、当时还排过谁（可展开决策快照）' },
@@ -500,7 +500,7 @@ const VIEWS = {
 const GENERIC_ACCESS_VIEW_IDS = new Set(['acc-home', 'acc-accounts', 'acc-tiers', 'acc-models', 'acc-params', 'acc-tasks', 'acc-rules', 'z2a-tiers']);
 
 const VIEW_META = {
-    overview: { title: '总览', subtitle: '跨接入：各家的规模 / 健康 / 运行态 + 今日调用（各读各的账）' },
+    overview: { title: '运行监控', subtitle: '实时流量 · 成功率 · 今日趋势 · 换号链路 · 接入健康（数据来自 Router 自己的运行态与流水）' },
     'a2a-overview': { title: '账与签到', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
