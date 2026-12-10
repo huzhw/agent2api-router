@@ -212,7 +212,7 @@ export async function fetchModels() {
 }
 
 /**
- * 外部并发闸读数（只读）：受闸渠道、入口当前在飞 / 上限、读数新不新鲜。
+ * 外部并发闸读数（只读）：受闸渠道、入口当前处理中 / 上限、读数新不新鲜。
  */
 export async function fetchExternalInflight() {
     return requestJson('/api/router/external-inflight');
@@ -605,6 +605,14 @@ export async function fetchChannelOrder() {
  */
 export async function fetchRouterOverview() {
     return requestJson('/api/router/overview-router');
+}
+
+/**
+ * 运行监控读数：今日请求 / 成功率 / token、近 60 分钟分钟桶、今日按小时桶、换号汇总。
+ * 只读 Router 自己的流水文件，30 秒缓存。
+ */
+export async function fetchMonitor() {
+    return requestJson('/api/router/monitor');
 }
 
 /**

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { ROOT_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey, hostAllowed, isApiPath } from './config.js';
+import { ROOT_DIR, DATA_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey, hostAllowed, isApiPath } from './config.js';
 import { createRoutingStore } from './routingStore.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
@@ -23,6 +23,7 @@ import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
+import { collectMonitor } from './monitorStats.js';
 import { createScheduler } from './scheduler.js';
 import { createExternalInflight } from './externalInflight.js';
 import { publicAccessOf } from './access.js';
@@ -198,7 +199,7 @@ function registerAccessAdapters(reason) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
             continue;
         }
-        // 已注册的不重建：重建会换掉适配器实例，它在飞读数、专用 key 明文缓存一起丢
+        // 已注册的不重建：重建会换掉适配器实例，它并发读数、专用 key 明文缓存一起丢
         if (accessHub.adapterOf(accessId)) {
             continue;
         }
@@ -300,7 +301,7 @@ function accountNameMap() {
     return names;
 }
 
-// 外部并发闸：渠道上游是别的号池入口时，后台读入口在飞数，选路前先看它满没满
+// 外部并发闸：渠道上游是别的号池入口时，后台读入口并发数，选路前先看它满没满
 const externalInflight = createExternalInflight({ config, logLine });
 externalInflight.start();
 const scheduler = createScheduler({ config, channelState, registry: accessHub, metrics, externalInflight });
@@ -458,7 +459,7 @@ scheduleAccessSync();
  * 这里后台按 10s → 30s → 60s 退避重试，成功即切回真源并补建接入适配器，之后不再巡检。
  */
 let configRecoveryAttempt = 0;
-/** 恢复动作在飞时的共用 Promise：页面刷新与后台巡检可能同时撞上，别并发 init/sync */
+/** 恢复动作进行中时的共用 Promise：页面刷新与后台巡检可能同时撞上，别并发 init/sync */
 let configRecoveryInflight = null;
 
 /**
@@ -944,16 +945,16 @@ async function hiddenTaskRows() {
         runs: []
     }, { manual: false }));
 
-    // 外部并发闸：后台刷新上游入口在飞数，读不到就放行
+    // 外部并发闸：后台刷新上游入口并发数，读不到就放行
     const gate = externalInflight.status();
     const readAt = (gate.targets ?? []).reduce((latest, target) => Math.max(latest, Number(target.readAt) || 0), 0);
     const staleCount = (gate.targets ?? []).filter(target => !target.fresh).length;
     rows.push(withTaskScope({
         label: '外部并发闸刷新',
-        desc: '读上游入口的实时在飞数，选路前判断还留不留得下路',
+        desc: '读上游入口的实时并发数，选路前判断还留不留得下路',
         descDetail: `每 ${Math.round(Number(gate.refreshMs ?? 1000) / 1000)} 秒刷新一次；读不到、读数超过 ${Math.round(Number(gate.staleMs ?? 5000) / 1000)} 秒`
             + '没刷新成功、返回体缺字段一律放行，不因监控读不到停掉渠道',
-        source: '上游入口在飞读数接口',
+        source: '上游入口并发读数接口',
         kind: '外部检测',
         intervalSec: Math.max(1, Math.round(Number(gate.refreshMs ?? 1000) / 1000)),
         lastAt: readAt,
@@ -1459,6 +1460,39 @@ app.get('/api/router/overview-router', async () => {
     };
 });
 
+/**
+ * 运行监控读数：今日请求 / 成功率 / token、近 60 分钟分钟桶、今日按小时桶、换号汇总。
+ *
+ * 只读 Router 自己的两份流水文件（requests / switches），不查库、不打网关；
+ * 统计口径按 requestId 归并（一次请求一次，结果取最后一次尝试），详见 monitorStats.js。
+ * 结果缓存 30 秒（页面 15 秒轮询会命中缓存），并发请求共用同一次读盘。
+ */
+const MONITOR_TTL_MS = 30000;
+let monitorCache = { at: 0, data: null };
+let monitorPending = null;
+
+app.get('/api/router/monitor', async () => {
+    if (monitorCache.data && Date.now() - monitorCache.at < MONITOR_TTL_MS) {
+        return monitorCache.data;
+    }
+    if (!monitorPending) {
+        monitorPending = (async () => {
+            const data = collectMonitor({ dataDir: DATA_DIR, now: Date.now() });
+            return {
+                ...data,
+                /** 进程运行时长（秒）：页面状态带显示「Router 运行了多久」 */
+                uptimeSec: Math.round(process.uptime()),
+                queueDepth: waitQueue.depth()
+            };
+        })().finally(() => {
+            monitorPending = null;
+        });
+    }
+    const data = await monitorPending;
+    monitorCache = { at: Date.now(), data };
+    return data;
+});
+
 // ── 消耗账本 / 明细归档（2026-12-04 从日报管家面板搬入，读数都出自自己的两张表） ──
 
 /**
@@ -1711,7 +1745,7 @@ app.get('/api/router/catalog', async () => {
 });
 
 /**
- * 外部并发闸读数（只读）：哪些渠道受闸、入口当前在飞 / 上限、读数新不新鲜。
+ * 外部并发闸读数（只读）：哪些渠道受闸、入口当前处理中 / 上限、读数新不新鲜。
  * 只出数值与时刻，不含入口返回的其它内容（那里带入口的网关密钥）。
  */
 app.get('/api/router/external-inflight', async () => externalInflight.status());
@@ -1748,7 +1782,7 @@ function rankingPriceOf(provider, model) {
  * 模型排序明细：池里全部「渠道 × 模型」的排序键快照，按调度器口径排好序。
  * 排序键实现（打分、渠道顺位、跨渠道比较器）直接复用 channelOrder.js，
  * 与调度器同一个函数、同一份池数据，两边不会对不上；
- * 跨渠道的粘性 / 在飞 / 最久没服务是运行时值，本接口不含。
+ * 跨渠道的粘性 / 处理中 / 最久没服务是运行时值，本接口不含。
  */
 app.get('/api/router/ranking', async () => {
     const routing = config.routing ?? {};
@@ -1916,7 +1950,7 @@ app.get('/api/router/ranking', async () => {
         const stateKey = isCompositeChannelKey(row.provider) ? row.provider : channelKeyOf('agent2api', row.provider);
         const state = channelState.stateOf(stateKey);
         // 粘性档与 scheduler 同口径：活跃号能服务该条目 = 0；没活跃号 = 1；
-        // 活跃号接不了但渠道在飞清零且换号锁空闲 = 2；其余 = 暂不可选（null）
+        // 活跃号接不了但渠道处理中清零且换号锁空闲 = 2；其余 = 暂不可选（null）
         let sticky = null;
         if (state.activeAccountId && accounts.includes(state.activeAccountId)) {
             sticky = 0;
@@ -1950,7 +1984,7 @@ app.get('/api/router/ranking', async () => {
             activeAccountId: state.activeAccountId,
             /**
              * 族键与成员：inFlight / lastServedAt / activeAccountId 是**族级**读数
-             * （同族的 raccoon 与 raccoon-plugin 两行会显示同一个活跃号与在飞数），
+             * （同族的 raccoon 与 raccoon-plugin 两行会显示同一个活跃号与处理中数），
              * 页面据此打「族」标，避免被当成数据重复
              */
             familyKey: familyKeyOf(stateKey, hubFamilies),
@@ -1958,7 +1992,7 @@ app.get('/api/router/ranking', async () => {
         });
     }
     // 跨渠道排序：与调度器共用同一个比较器（尝试顺序〔渠道家底口径，含健康分越档兜底〕
-    // → 模型评分 → 实测健康分 → 官方性 → 粘性 → 在飞 → 最久没服务 → 渠道名）
+    // → 模型评分 → 实测健康分 → 官方性 → 粘性 → 处理中 → 最久没服务 → 渠道名）
     const compareCtx = {
         mode: priorityMode,
         costMode: 'off',
@@ -2484,7 +2518,7 @@ app.get('/api/router/access/channels', async () => {
 });
 
 /**
- * 运行时状态：各渠道活跃号、在飞、换号锁、冷却表 + 路由参数。
+ * 运行时状态：各渠道活跃号、处理中、换号锁、冷却表 + 路由参数。
  *
  * 活跃号与冷却号原本只带 id，管理台「当前账号」列只能显示 8 位短号；
  * 这里按账号表拼一次真实账号名一起下发（账号表接口 170KB 级，不能让 5 秒轮询去拉），

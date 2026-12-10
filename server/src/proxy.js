@@ -642,7 +642,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     app.post('/v1/chat/completions', async (request, reply) => {
         const body = request.body ?? {};
         // 请求体必须是 JSON 对象：Fastify 会把数组 / 字符串 / 数字也解析成 body，
-        // 原样透传给上游只会换回一句看不懂的上游 400，还白占一次在飞位与一次账号调用。
+        // 原样透传给上游只会换回一句看不懂的上游 400，还白占一次并发位与一次账号调用。
         // 这里直接按客户端错误回 400（OpenAI 兼容形状），不罚渠道、不重试。
         if (typeof body !== 'object' || Array.isArray(body)) {
             return reply.code(400).send({
@@ -664,7 +664,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let lastError = null;
         // 上一轮尝试的现场：用来判「这次换号是不是上一轮失败带出来的」
         let prev = null;
-        // 空转计数：只数「换号锁没拿到」这一种（换号要求在飞清零，等清零只能短自旋），
+        // 空转计数：只数「换号锁没拿到」这一种（换号要求处理中清零，等清零只能短自旋），
         // 占不到位一律回队列排队，不再原地自旋把刚被唤醒的排队者饿死
         let spins = 0;
         // 是否被队列唤醒过：唤醒的那一次要放行到选路，不能再被队首门挡回去（否则互等）
@@ -722,8 +722,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
                 continue;
             }
-            // 换号必须在占用在飞位之前：beginSwitch 要求渠道在飞为 0，
-            // 先 tryAcquire 会把在飞加到 1，换号永远做不成，还会原地空转打死进程。
+            // 换号必须在占用并发位之前：beginSwitch 要求渠道处理中为 0，
+            // 先 tryAcquire 会把处理中加到 1，换号永远做不成，还会原地空转打死进程。
             //
             // beginSwitch 成功后必须配对 completeSwitch 或 abortSwitch：switching 标记
             // 没有到期时间，漏一次该渠道就被调度器判「换号进行中」永久拒之门外
@@ -938,6 +938,50 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
+     * 会话标识：把同一轮对话的多次请求串起来（监控页「第 N 回合」用）。
+     *
+     * OpenAI 兼容协议没有统一的会话字段，按常见位置探测，优先级：
+     * 请求头 x-session-id / x-conversation-id / x-thread-id / session-id，
+     * 再找 body 的 metadata.session_id / conversation_id 与顶层同名字段。
+     * 只记录、不参与选路、不透传上游；值截断 64 字符，避免长串进流水。
+     *
+     * @param {object} request Fastify 请求
+     * @param {object} body 客户端请求体
+     * @returns {string} 会话 id；客户端没带就是空串（不猜、不生成）
+     */
+    function sessionIdOf(request, body) {
+        const headers = request?.headers ?? {};
+        const headerKeys = ['x-session-id', 'x-conversation-id', 'x-thread-id', 'session-id'];
+        for (const key of headerKeys) {
+            const value = headers[key];
+            if (typeof value !== 'string') {
+                continue;
+            }
+            const text = value.trim();
+            if (text) {
+                return text.slice(0, 64);
+            }
+        }
+        const bodyKeys = ['session_id', 'conversation_id', 'chat_id', 'thread_id'];
+        const metadata = body?.metadata;
+        if (metadata && typeof metadata === 'object') {
+            for (const key of bodyKeys) {
+                const value = metadata[key];
+                if (typeof value === 'string' && value.trim()) {
+                    return value.trim().slice(0, 64);
+                }
+            }
+        }
+        for (const key of bodyKeys) {
+            const value = body?.[key];
+            if (typeof value === 'string' && value.trim()) {
+                return value.trim().slice(0, 64);
+            }
+        }
+        return '';
+    }
+
+    /**
      * 透传给网关的请求头：只带调用方的 User-Agent（来源列才能显示真实客户端）。
      * 其余身份头（x-title / x-client-type / x-agent2api-client 等）一律不透传——
      * 会与网关按账号配的客户端身份混在一起串到上游，触发风控。
@@ -980,6 +1024,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      */
     async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false }) {
         const started = Date.now();
+        /** 会话标识：客户端带来的会话 / 对话 id；没有就是空串，不猜 */
+        const sessionId = sessionIdOf(request, body);
         /**
          * 记一次尝试：请求 ID 与换号现场一并带上（请求流水能和换号流水对上）。
          */
@@ -990,6 +1036,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             attempt,
             requestId,
             switchEvent,
+            ...(sessionId ? { sessionId } : {}),
             ...extra
         }));
         // 出站目标：接入层启用时由 hub 按复合键分派（Agent2API = 单号组，zcode2api = 每号一 key）；
@@ -1133,7 +1180,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             const status = response.status;
             // 错误体也要在首字超时约束内读完：bodyTimeout 已关（见 FORWARD_DISPATCHER），
             // 网关回了错误头却不发完正文（半开连接）时，原来「先清定时器再读 text()」
-            // 会永远等下去，在飞位被占死。定时器与 close 监听留到读完再摘。
+            // 会永远等下去，并发位被占死。定时器与 close 监听留到读完再摘。
             const text = await response.text().catch(() => '');
             clearSlowTimer();
             reply.raw.off('close', onClose);
@@ -1301,7 +1348,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const decoder = new TextDecoder();
         let chunk = firstChunk;
         // 流空闲计时器（审查 P1-2）：bodyTimeout 关掉后首块没有任何上限，上游半开连接
-        // （LB 静默丢连接 / 上游 OOM）会让 read() 永远 pending，在飞位被无限占用。
+        // （LB 静默丢连接 / 上游 OOM）会让 read() 永远 pending，并发位被无限占用。
         // 每收到一块重置；空闲超过 STREAM_IDLE_TIMEOUT_MS 就 abort 上游，
         // 客户端已收到流（hijack 已发生），补一条 SSE 错误事件让客户端知道流断了。
         const streamIdleMs = STREAM_IDLE_TIMEOUT_MS;
