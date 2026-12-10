@@ -270,9 +270,12 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   zcode2api 读它自己的 `usage_log` 折进 `zcode2api_usage_daily / _row`（`ledgerZcode2api.js`，每 10 分钟一轮，
   成功 = `status='success'`，无计价不出成本，历史日行只增不减）。`/api/router/ledger*` 用 `?access=zcode2api` 分流，
   缺省仍是 Agent2API（面板转发不带参数，行为不变）。渠道排序表收所有接入的渠道：非 Agent2API 的以复合键入表。
-- **总览各看各的**：路由中心总览是跨接入的（`GET /api/router/overview-router`）；Agent2API 的签到 / 消耗 / 报表在
-  它自己的「账与签到」页（`a2a-overview`，读 `overview-brief`）；zcode2api 的用量在它自己的接入总览页
-  （`GET /api/router/access/zcode2api/brief`）。变更记录是 Agent2API 网关同步事件，挂在 Agent2API 的运行日志下。
+- **总览各看各的**：路由中心默认首页是「运行监控」（`GET /api/router/monitor` 读 Router 自己的两份流水：
+  今日请求 / 成功率 / token、近 60 分钟分钟桶、换号原因与账号对、渠道与模型 Top、失败分档；页面另有今日签到进度
+  （`GET /api/router/makeup/status`）、实时请求流与换号链路，按 `requestId` 串起一次请求内的多次尝试，
+  列表分页、首页不出滚动条）；接入健康与规模读 `GET /api/router/overview-router`。
+  Agent2API 的签到 / 消耗 / 报表在它自己的「账与签到」页（`a2a-overview`，读 `overview-brief`）；zcode2api 的用量
+  在它自己的接入总览页（`GET /api/router/access/zcode2api/brief`）。变更记录是 Agent2API 网关同步事件，挂在 Agent2API 的运行日志下。
 - **失败分级按接入隔离**：`classifyFailure` 带 `accessId`（缺省 agent2api）；网关自身 Key 失效、503 `route_empty`、
   网关限制器拦下、渠道专属规则表（`matchProviderRule` 也带 `accessId`，规则可声明 `access`）只对 agent2api 生效，
   别的接入走自己的 `classifyError`；通用 HTTP 分级对所有接入一致。
@@ -492,4 +495,4 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-09
+最后修改：2026-12-10
