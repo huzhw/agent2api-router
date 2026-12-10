@@ -616,6 +616,14 @@ export async function fetchMonitor() {
 }
 
 /**
+ * 实测指标明细（只读）：每条「渠道 × 模型」的首字、成功率与失败分级（近半衰期窗口）。
+ * 数据来自 Router 自己的实测，运行监控页「实测健康分」卡用。
+ */
+export async function fetchMetrics() {
+    return requestJson('/api/router/metrics');
+}
+
+/**
  * zcode2api 接入总览读数：它自己那本账的小账 + 按模型额度 + 同步状态（没有计价，不出成本）。
  */
 export async function fetchZcode2apiBrief() {

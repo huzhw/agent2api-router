@@ -63,12 +63,15 @@ const initial = computed(() => (
 
 /**
  * 首字母色块：复用渠道配色的色相，和同渠道卡片底色保持一致，同一家永远同色。
+ *
+ * 亮度与饱和度走 CSS 变量（带默认值），深色页可以在自己的根类上覆盖
+ * `--logo-l` / `--logo-t` 把色块翻成暗底亮字；没覆盖的页面取值与改造前完全一致。
  */
 const letterStyle = computed(() => {
     const hue = providerHue(baseProvider.value);
     return {
-        background: `hsl(${hue}, 62%, 92%)`,
-        color: `hsl(${hue}, 48%, 34%)`
+        background: `hsl(${hue}, 62%, var(--logo-l, 92%))`,
+        color: `hsl(${hue}, 48%, var(--logo-t, 34%))`
     };
 });
 
