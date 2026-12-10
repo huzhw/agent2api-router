@@ -270,10 +270,13 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   zcode2api 读它自己的 `usage_log` 折进 `zcode2api_usage_daily / _row`（`ledgerZcode2api.js`，每 10 分钟一轮，
   成功 = `status='success'`，无计价不出成本，历史日行只增不减）。`/api/router/ledger*` 用 `?access=zcode2api` 分流，
   缺省仍是 Agent2API（面板转发不带参数，行为不变）。渠道排序表收所有接入的渠道：非 Agent2API 的以复合键入表。
-- **总览各看各的**：路由中心默认首页是「运行监控」（`GET /api/router/monitor` 读 Router 自己的两份流水：
-  今日请求 / 成功率 / token、近 60 分钟分钟桶、换号原因与账号对、渠道与模型 Top、失败分档；页面另有今日签到进度
-  （`GET /api/router/makeup/status`）、实时请求流与换号链路，按 `requestId` 串起一次请求内的多次尝试，
-  列表分页、首页不出滚动条）；接入健康与规模读 `GET /api/router/overview-router`。
+- **总览各看各的**：路由中心默认首页是「运行监控」，一屏三段自上而下（`web/src/views/RouterOverview.vue` 外壳 +
+  `web/src/components/ro/` 四段组件）：① 今日用量（五格统计带 + 近 60 分钟柱 + Top 渠道 / 模型 / 失败 + 按接入读数）；
+  ② 实时链路（会话 → 请求 → 尝试 → 结果的横向流水线，四列同时可见，按 `requestId` 串起一次请求内的多次尝试）；
+  ③ 今日签到（进度 / 待签 / 下一轮）；链路下方一条次级诊断带（渠道热力 / 惩罚与冷却 / 选路决策 / 实测表现）默认收起。
+  接入健康与告警并入顶部状态带，告警点开是页内抽屉。数据来自 `GET /api/router/monitor`（今日统计、分钟桶、Top、换号原因与账号对）、
+  `GET /api/router/makeup/status`（签到）、`GET /api/router/overview-router`（接入健康与规模）；
+  列表分页、首页不出滚动条。
   Agent2API 的签到 / 消耗 / 报表在它自己的「账与签到」页（`a2a-overview`，读 `overview-brief`）；zcode2api 的用量
   在它自己的接入总览页（`GET /api/router/access/zcode2api/brief`）。变更记录是 Agent2API 网关同步事件，挂在 Agent2API 的运行日志下。
 - **失败分级按接入隔离**：`classifyFailure` 带 `accessId`（缺省 agent2api）；网关自身 Key 失效、503 `route_empty`、
