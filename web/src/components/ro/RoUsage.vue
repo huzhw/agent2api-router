@@ -1,489 +1,437 @@
 <script setup>
 import { computed } from 'vue';
 import { fmtInt, fmtTokensZh } from '../../format.js';
-import { accessLabelOf } from '../../composables/useChannelMeta.js';
-import { useCountUp, useBarStagger } from './useRoMotion.js';
-import { rateOf, shortProviderOf } from './roFormat.js';
+import { useCountUp } from './useRoMotion.js';
+import { rateOf } from './roFormat.js';
 
 /**
- * 段 1 · 今日用量。
+ * 今日用量（右侧卡）。
  *
- * 一块答一个问题：今天跑了多少、跑得好不好。四层：
- * 1. KPI 行（五个主读数）——数字变化时滚动，读数不闪；
- * 2. 分钟柱（近 60 分钟）——整组平移才重放升起，读数刷新不抖；
- * 3. 按接入行——分项读数与 KPI 同一份流水（monitor.byAccess），合计恒等于今日请求；
- * 4. 结构条——Top 渠道 / 模型 / 失败，把原「今日 Top」三个页签收编成三列。
+ * 版式按「一个主角 + 两个副读数 + 一条构成」排：
+ * 1. 今日请求量占满一行（大数字 + 近 60 分钟趋势），它是这张卡的主角；
+ * 2. 今日 Token 与成功率并排两小格（Token 带今日 24 小时趋势）；
+ * 3. 底下一条「失败构成」横向条，把异常细分放这里。
+ *
+ * 为什么没有「异常率」：异常率就是 100 − 成功率，同一件事写两遍白占一格；
+ * 失败信息已经由「成功 x · 失败 y」与失败构成两块给全，不丢读数。
+ * 为什么没有「首字延迟」：这张卡是「用量」卡，延迟属于性能读数，不该在这里跟用量抢位置。
  *
  * 口径红线：today.tokens 是 tokens（不是 totalTokens）；没有数据写「—」，不写 0。
  */
 const props = defineProps({
-    /** GET /api/router/monitor：今日统计、分钟桶、各接入分账、Top 榜 */
+    /** GET /api/router/monitor：今日统计、分钟桶、小时桶、失败分类 */
     monitor: { type: Object, default: null },
     /** monitor.today 的同一份对象（外壳传进来，缺了就回落 monitor.today） */
     today: { type: Object, default: null },
-    /** GET /api/router/overview-router 的 accesses：只取健康与处理中 */
-    accesses: { type: Array, default: () => [] },
-    /** 本轮读数时刻：只做响应式依赖（分钟柱 / 处理中随它重算） */
+    /** 本轮读数时刻：与其它段共用同一次刷新的标记（本卡读数都是现算的，不拿它做倒计时） */
     updatedAt: { type: Number, default: 0 }
 });
 
 /** 今日读数：双保险，外壳传的与 monitor 自带的是同一个对象 */
 const todayData = computed(() => props.today ?? props.monitor?.today ?? null);
 
-const latency = computed(() => props.monitor?.latency ?? {});
 const minutes = computed(() => (Array.isArray(props.monitor?.minutes) ? props.monitor.minutes : []));
-
-/** 近 1 分钟请求数（分钟桶最后一根）；没有桶回 null */
-const lastMinute = computed(() => {
-    const rows = minutes.value;
-    if (rows.length === 0) {
-        return null;
-    }
-    return Number(rows[rows.length - 1].requests) || 0;
-});
-
-/** 今日换号主因文案 */
-const topSwitchReason = computed(() => {
-    const reasons = props.monitor?.switches?.reasons ?? [];
-    if (reasons.length === 0) {
-        return '';
-    }
-    return `${reasons[0].text} ${reasons[0].count}`;
-});
+const hourly = computed(() => (Array.isArray(props.monitor?.hourly) ? props.monitor.hourly : []));
 
 const successRate = computed(() => rateOf(todayData.value));
 
-/**
- * 五个 KPI 的滚动读数。
- * 非数字（null）时 useCountUp 直接显示「—」，不插值成 0。
- */
+/** 请求量滚动；非数字（null）时 useCountUp 直接显示「—」，不插值成 0 */
 const requestRoll = useCountUp(computed(() => Number(todayData.value?.requests)));
 const rateRoll = useCountUp(computed(() => (
     successRate.value === null ? Number.NaN : successRate.value
 )));
-const tokenRoll = useCountUp(computed(() => Number(todayData.value?.tokens)), { decimals: 0 });
 
-/**
- * KPI 卡片定义：值用滚动文本，单位与副读数各自拼。
- * token 与首字 P95 不做滚动——它们是量级换算值（3.4亿 / 1.8s），插值反而更难读，
- * 所以这两张卡直接用终值，只有纯计数滚动。
- */
-/**
- * 三个主读数（最关心的三件事）：今天跑了多少、跑得成不成、烧了多少 token。
- * 首字延迟与换号不再占主位：首字在实测表现里有，换号在链路标题里有。
- */
-const kpis = computed(() => {
-    const data = todayData.value;
-    const rate = successRate.value;
-    return [
-        {
-            key: 'requests',
-            label: '今日请求',
-            value: requestRoll.text.value,
-            note: lastMinute.value === null ? '近 1 分钟 —' : `近 1 分钟 ${fmtInt(lastMinute.value)}`,
-            tone: ''
-        },
-        {
-            key: 'rate',
-            label: '成功率',
-            value: rate === null ? '—' : `${rateRoll.text.value}%`,
-            note: data ? `成功 ${fmtInt(data.ok)} · 失败 ${fmtInt(data.fail)}` : '今日还没有请求',
-            tone: rate !== null && rate < 95 ? 'warn' : ''
-        },
-        {
-            key: 'tokens',
-            label: '今日 Token',
-            value: data ? fmtTokensZh(data.tokens) : '—',
-            note: '按请求最终结果累计',
-            tone: ''
+/** 今日 Token：大数直接折成亿 / 万，不做滚动（滚动到一半的「7.7亿」比终值更误导） */
+const tokenText = computed(() => {
+    const value = todayData.value?.tokens;
+    if (value === null || value === undefined) {
+        return '—';
+    }
+    return fmtTokensZh(value);
+});
+
+/** 近 60 分钟请求量序列（没有请求的分钟不出点，避免把空白当 0 画成暴跌） */
+const requestSpark = computed(() => {
+    const values = [];
+    for (const row of minutes.value) {
+        const total = Number(row?.requests) || 0;
+        if (total <= 0) {
+            continue;
         }
-    ];
+        values.push(total);
+    }
+    return sparkPath(values);
 });
 
-/** 分钟柱：key 用分钟时间戳，整组平移一轮才重放升起 */
-const { bars, generation } = useBarStagger(minutes, item => String(item.ts));
-
-/** 柱高百分比：按本组峰值归一；0 请求的柱留 2% 底（看得出有这根柱，但不当成有流量） */
-const barMax = computed(() => Math.max(1, ...minutes.value.map(item => Number(item.requests) || 0)));
-
-function barHeight(item) {
-    const value = Number(item.requests) || 0;
-    const percent = Math.round((value / barMax.value) * 100);
-    return `${Math.max(value > 0 ? 8 : 2, percent)}%`;
-}
-
-/** 分钟柱悬停：时刻 + 次数 + 成功失败 */
-function barTitle(item) {
-    const at = new Date(Number(item.ts));
-    const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-    return `${clock} · ${fmtInt(item.requests)} 次 · 成功 ${fmtInt(item.ok)} / 失败 ${fmtInt(item.fail)}`;
-}
-
-/** 按接入行：只读 monitor.byAccess（与 KPI 同一份流水），健康与处理中另取 overview */
-const accessRows = computed(() => {
-    const byAccess = Array.isArray(props.monitor?.byAccess) ? props.monitor.byAccess : [];
-    const known = new Map();
-    for (const item of props.accesses) {
-        known.set(String(item.id), item);
+/**
+ * 今日 24 小时 Token 序列（逐小时消耗量，不是累计值）。
+ *
+ * 两处裁剪，都是为了不让曲线说谎：
+ * 1. 只取到当前小时为止 —— 未来的小时桶恒为 0，画进去会把线拽到地板，像用量崩了；
+ * 2. 从第一个有消耗的小时开始 —— 凌晨没跑批时前面一串 0 会让线贴地板起跳，
+ *    看着像「用量从零暴涨」，实际只是那时候没人用。
+ */
+const tokenSpark = computed(() => {
+    const nowHour = new Date().getHours();
+    const values = [];
+    for (const row of hourly.value) {
+        const hour = Number(row?.hour);
+        if (!Number.isFinite(hour) || hour > nowHour) {
+            continue;
+        }
+        values.push(Number(row?.tokens) || 0);
     }
-    const ids = new Set([...known.keys(), ...byAccess.map(item => String(item.accessId))]);
-    const rows = [];
-    for (const id of ids) {
-        const stat = byAccess.find(item => String(item.accessId) === id) ?? null;
-        const access = known.get(id) ?? null;
-        rows.push({
-            id,
-            label: accessLabelOf(id),
-            today: stat,
-            inflight: Number(access?.runtime?.inflight) || 0,
-            healthOk: access?.enabled === true && access?.health?.ok === true,
-            healthDetail: String(access?.error || access?.health?.detail || '')
-        });
+    // 掐掉开头连续的 0：从第一个有消耗的小时开始画
+    let start = 0;
+    while (start < values.length && values[start] === 0) {
+        start += 1;
     }
-    // 有今日读数的排前面，再按请求数倒序
-    return rows.sort((left, right) => {
-        const leftCount = Number(left.today?.requests) || 0;
-        const rightCount = Number(right.today?.requests) || 0;
-        return rightCount - leftCount;
-    });
+    return sparkPath(values.slice(start));
 });
 
-/** 结构条：Top 3 渠道 / 模型 / 失败 */
-const topChannels = computed(() => (props.monitor?.byChannel ?? []).slice(0, 3));
-const topModels = computed(() => (props.monitor?.byModel ?? []).slice(0, 3));
-const topFails = computed(() => (props.monitor?.failKinds ?? []).slice(0, 3));
+/** 失败构成：按次数倒序，卡内只画前 2 类（再多的折成一行小字，不把卡片撑出屏幕） */
+const failKinds = computed(() => {
+    const rows = Array.isArray(props.monitor?.failKinds) ? props.monitor.failKinds : [];
+    const sorted = [...rows].sort((left, right) => (Number(right.count) || 0) - (Number(left.count) || 0));
+    const list = sorted.slice(0, 2);
+    const max = list.reduce((peak, row) => Math.max(peak, Number(row.count) || 0), 0) || 1;
+    return list.map(row => ({
+        code: row.code,
+        label: row.label,
+        count: Number(row.count) || 0,
+        width: Math.round(((Number(row.count) || 0) / max) * 100)
+    }));
+});
+
+/** 其余失败类别折成一行小字 */
+const failRest = computed(() => {
+    const rows = Array.isArray(props.monitor?.failKinds) ? props.monitor.failKinds : [];
+    const rest = [...rows].sort((left, right) => (Number(right.count) || 0) - (Number(left.count) || 0)).slice(2);
+    if (rest.length === 0) {
+        return '';
+    }
+    const total = rest.reduce((sum, row) => sum + (Number(row.count) || 0), 0);
+    return `其余 ${rest.length} 类 · 共 ${fmtInt(total)} 次`;
+});
 
 /** 统计只覆盖部分文件时的提示（流水文件超限被跳过） */
 const partial = computed(() => props.monitor?.partial === true);
+
+/**
+ * 迷你趋势：把一串数画成 100×28 视口里的折线 + 面积。
+ * 点数不足 2 个回空串（页面不画线，不硬凑）。
+ */
+function sparkPath(values) {
+    const list = values.filter(value => Number.isFinite(value));
+    if (list.length < 2) {
+        return { line: '', area: '' };
+    }
+    const width = 100;
+    const height = 28;
+    const max = Math.max(...list);
+    const min = Math.min(...list);
+    const span = max - min || 1;
+    const points = list.map((value, index) => [
+        (index / (list.length - 1)) * width,
+        height - ((value - min) / span) * (height - 4) - 2
+    ]);
+    const line = `M${points.map(point => `${point[0].toFixed(1)} ${point[1].toFixed(1)}`).join(' L')}`;
+    return {
+        line,
+        area: `${line} L${width} ${height} L0 ${height} Z`
+    };
+}
 </script>
 
 <template>
     <section class="ro-usage">
-        <div class="ro-usage-head">
+        <header class="ro-usage-head">
             <h2 class="ro-band-title">今日用量</h2>
-            <span v-if="partial" class="ro-tag warn" title="流水文件超过读取上限，统计只覆盖部分文件">统计只覆盖部分文件</span>
-            <span class="ro-band-hint">按请求最终结果计</span>
+            <span v-if="partial" class="ro-usage-warn" title="流水文件超过读取上限，统计只覆盖部分文件">部分统计</span>
+        </header>
+
+        <!-- 主角：今日请求量占满一行 -->
+        <article class="ro-lead">
+            <div class="ro-lead-top">
+                <span class="ro-lead-label">今日请求量</span>
+                <svg v-if="requestSpark.line" class="ro-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="ro-spark-area" :d="requestSpark.area" />
+                    <path class="ro-spark-line" :d="requestSpark.line" />
+                </svg>
+            </div>
+            <strong class="ro-lead-value">{{ requestRoll.text.value }}</strong>
+            <span class="ro-lead-note">
+                成功 {{ fmtInt(todayData?.ok) }} · 失败 {{ fmtInt(todayData?.fail) }} · 近 60 分钟走势
+            </span>
+        </article>
+
+        <!-- 副读数：今日 Token 与成功率并排 -->
+        <div class="ro-pair">
+            <article class="ro-metric">
+                <div class="ro-metric-top">
+                    <span class="ro-metric-label">今日 Token</span>
+                </div>
+                <strong class="ro-metric-value">{{ tokenText }}</strong>
+                <svg v-if="tokenSpark.line" class="ro-spark is-small" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="ro-spark-area" :d="tokenSpark.area" />
+                    <path class="ro-spark-line" :d="tokenSpark.line" />
+                </svg>
+                <span class="ro-metric-note">今日逐小时消耗</span>
+            </article>
+
+            <article class="ro-metric" :class="{ 'is-warn': successRate !== null && successRate < 95 }">
+                <div class="ro-metric-top">
+                    <span class="ro-metric-label">成功率</span>
+                </div>
+                <strong class="ro-metric-value">{{ successRate === null ? '—' : `${rateRoll.text.value}%` }}</strong>
+                <span class="ro-metric-note">{{ successRate === null ? '今天还没有请求' : '按今日请求最终结果' }}</span>
+            </article>
         </div>
 
-        <div class="ro-usage-body">
-            <!-- 第一行：三个主读数 + 分钟柱（柱子吃掉右侧宽度，不留空档） -->
-            <div class="ro-usage-top">
-                <div class="ro-kpi-strip">
-                    <article v-for="card in kpis" :key="card.key" class="ro-kpi" :class="card.tone ? `is-${card.tone}` : ''">
-                        <span class="ro-kpi-label">{{ card.label }}</span>
-                        <strong class="ro-kpi-value">{{ card.value }}</strong>
-                        <span class="ro-kpi-note" :title="card.note">{{ card.note }}</span>
-                    </article>
-                </div>
-                <div class="ro-spark-card">
-                    <div class="ro-spark-head">
-                        <span class="ro-spark-title">近 60 分钟</span>
-                        <span class="ro-spark-peak">峰值 {{ fmtInt(barMax) }}</span>
-                    </div>
-                    <div v-if="bars.length > 0" :key="generation" class="ro-spark" aria-hidden="true">
-                        <i
-                            v-for="bar in bars"
-                            :key="bar.item.ts"
-                            :style="{ height: barHeight(bar.item), '--i': bar.index }"
-                            :title="barTitle(bar.item)"
-                        ></i>
-                    </div>
-                    <div v-else class="ro-spark-empty">等第一轮统计</div>
-                </div>
+        <div class="ro-fails">
+            <span class="ro-fails-title">失败构成</span>
+            <div v-for="row in failKinds" :key="row.code" class="ro-fail-row" :title="row.label">
+                <span class="ro-fail-name">{{ row.label }}</span>
+                <span class="ro-fail-bar"><i :style="{ width: `${row.width}%` }"></i></span>
+                <b class="ro-fail-count">{{ fmtInt(row.count) }}</b>
             </div>
-
-            <!-- 第二行：一条灰带装完所有配角（Top 渠道 / 模型 / 失败 + 按接入） -->
-            <div class="ro-subline">
-                <div class="ro-subgroup">
-                    <span class="ro-subtitle">Top 渠道</span>
-                    <span v-for="row in topChannels" :key="row.provider" class="ro-subitem" :title="row.provider">
-                        {{ shortProviderOf(row.provider) }} <b>{{ fmtInt(row.requests) }}</b>
-                    </span>
-                    <span v-if="topChannels.length === 0" class="ro-subitem">—</span>
-                </div>
-                <div class="ro-subgroup">
-                    <span class="ro-subtitle">Top 模型</span>
-                    <span v-for="row in topModels" :key="row.model" class="ro-subitem" :title="row.model">
-                        {{ row.model }} <b>{{ fmtInt(row.requests) }}</b>
-                    </span>
-                    <span v-if="topModels.length === 0" class="ro-subitem">—</span>
-                </div>
-                <div class="ro-subgroup">
-                    <span class="ro-subtitle">失败</span>
-                    <span v-for="row in topFails" :key="row.code" class="ro-subitem">
-                        {{ row.label }} <b class="is-danger">{{ fmtInt(row.count) }}</b>
-                    </span>
-                    <span v-if="topFails.length === 0" class="ro-subitem">—</span>
-                </div>
-                <div class="ro-subgroup ro-subgroup-access">
-                    <span v-for="row in accessRows" :key="row.id" class="ro-subitem" :class="{ 'is-down': !row.healthOk }">
-                        {{ row.label }} <b>{{ row.today ? fmtInt(row.today.requests) : '—' }}</b>
-                    </span>
-                </div>
-            </div>
+            <span v-if="failRest" class="ro-fails-rest">{{ failRest }}</span>
+            <span v-if="failKinds.length === 0" class="ro-fails-none">今天没有失败</span>
         </div>
-
     </section>
 </template>
 
 <style scoped>
-/* ── 段容器 ───────────────────────────────────────────── */
+/* 右侧白卡：主角读数 + 两格副读数 + 一条失败构成 */
 .ro-usage {
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    padding: 9px 14px 10px;
+    gap: 10px;
+    min-width: 0;
+    height: 100%;
+    padding: 16px 18px 14px;
+    border-radius: 16px;
+    background: var(--ro-panel);
+    box-shadow: var(--ro-card-shadow);
+    overflow: hidden;
 }
 
 .ro-usage-head {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 8px;
 }
 
 .ro-band-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
     margin: 0;
-    font-size: 15px;
-    font-weight: 650;
-    letter-spacing: 0.03em;
+    font-size: 16px;
+    font-weight: 700;
     color: var(--ro-text);
+    white-space: nowrap;
 }
 
-.ro-band-title::before {
-    content: '';
-    width: 3px;
-    height: 14px;
-    border-radius: 2px;
-    background: linear-gradient(180deg, var(--ro-brand) 0%, var(--ro-info) 100%);
-}
-
-.ro-band-hint {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--ro-faint);
-}
-
-.ro-tag {
-    padding: 1px 7px;
-    border-radius: 99px;
+.ro-usage-warn {
     font-size: 10.5px;
-    line-height: 16px;
-    background: var(--ro-warn-soft);
+    font-weight: 600;
     color: var(--ro-warn);
+    white-space: nowrap;
 }
 
-.ro-usage-body {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-}
-
-/* ── 第一行：三个主读数（左）+ 分钟柱（右） ────────────── */
-.ro-usage-top {
-    display: grid;
-    grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
-    gap: 10px;
-    align-items: stretch;
-}
-
-.ro-kpi-strip {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    border: 1px solid var(--ro-line);
-    border-radius: 8px;
-    background: var(--ro-panel);
-    overflow: hidden;
-}
-
-.ro-kpi {
+/* ── 主角：请求量 ───────────────────────────────────────── */
+.ro-lead {
     display: flex;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-    padding: 12px 16px;
-    border-left: 1px solid var(--ro-line);
-    transition: background-color 0.18s var(--vr-ease);
+    padding: 12px 14px 13px;
+    border: 1px solid var(--ro-line);
+    border-radius: 12px;
+    background: var(--ro-panel);
 }
 
-.ro-kpi:first-child {
-    border-left: none;
+.ro-lead-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
 }
 
-.ro-kpi:hover {
-    background: var(--ro-panel-2);
-}
-
-.ro-kpi.is-warn {
-    background: var(--ro-warn-soft);
-}
-
-.ro-kpi-label {
-    font-size: 13px;
+.ro-lead-label {
+    font-size: 11.5px;
     color: var(--ro-muted);
+    white-space: nowrap;
 }
 
-.ro-kpi-value {
+.ro-lead-value {
     font-family: var(--font-mono);
-    font-size: 40px;
+    font-size: 34px;
     font-weight: 700;
-    line-height: 1.05;
+    line-height: 1.15;
     letter-spacing: -0.02em;
     color: var(--ro-text);
     font-variant-numeric: tabular-nums;
 }
 
-.ro-kpi.is-warn .ro-kpi-value {
+.ro-lead-note {
+    overflow: hidden;
+    font-size: 10.5px;
+    color: var(--ro-faint);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ── 副读数：Token 与成功率并排 ─────────────────────────── */
+.ro-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+}
+
+.ro-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 9px 12px 10px;
+    border: 1px solid var(--ro-line);
+    border-radius: 12px;
+    background: var(--ro-panel);
+}
+
+.ro-metric-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ro-metric-label {
+    font-size: 11.5px;
+    color: var(--ro-muted);
+    white-space: nowrap;
+}
+
+.ro-metric-value {
+    font-family: var(--font-mono);
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    color: var(--ro-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.ro-metric.is-warn .ro-metric-value {
     color: var(--ro-warn);
 }
 
-.ro-kpi-note {
+.ro-metric-note {
     overflow: hidden;
-    font-size: 12px;
+    font-size: 10px;
     color: var(--ro-faint);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* ── 分钟柱 ───────────────────────────────────────────── */
-.ro-spark-card {
+/* 迷你趋势：细线 + 淡面积，不抢数字 */
+.ro-spark {
+    flex: 0 0 auto;
+    width: 76px;
+    height: 24px;
+}
+
+/* Token 格里的趋势线更矮，给数字让高度 */
+.ro-spark.is-small {
+    width: 100%;
+    height: 20px;
+    margin: 2px 0 1px;
+}
+
+.ro-spark-line {
+    fill: none;
+    stroke: var(--ro-brand);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.ro-spark-area {
+    fill: var(--ro-brand-soft);
+    stroke: none;
+}
+
+.ro-metric.is-warn .ro-spark-line {
+    stroke: var(--ro-warn);
+}
+
+.ro-metric.is-warn .ro-spark-area {
+    fill: var(--ro-warn-soft);
+}
+
+/* ── 失败构成：横向条 ───────────────────────────────────── */
+.ro-fails {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    min-height: 0;
-    padding: 8px 12px 10px;
-    border: 1px solid var(--ro-line);
-    border-radius: 8px;
-    background: var(--ro-panel);
-    overflow: hidden;
+    gap: 5px;
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid #f1f3f8;
 }
 
-.ro-spark-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: 12px;
+.ro-fails-title {
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--ro-muted);
 }
 
-.ro-spark-peak {
-    margin-left: auto;
-    color: var(--ro-faint);
-}
-
-.ro-spark {
-    display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    flex: 1 1 auto;
-    min-height: 58px;
-}
-
-.ro-spark i {
-    flex: 1 1 0;
-    min-width: 0;
-    border-radius: 1px 1px 0 0;
-    background: linear-gradient(180deg, rgba(79, 70, 229, 0.95) 0%, rgba(14, 165, 233, 0.5) 100%);
-    transform-origin: bottom;
-    animation: ro-bar-rise 0.34s var(--vr-ease) both;
-    animation-delay: calc(var(--i) * 6ms);
-}
-
-.ro-spark-empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 1 auto;
-    min-height: 58px;
-    font-size: 11px;
-    color: var(--ro-faint);
-}
-
-/* ── 第二行：配角灰带（Top 渠道 / 模型 / 失败 + 按接入） ── */
-.ro-subline {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    flex-wrap: wrap;
-    padding-top: 5px;
-    border-top: 1px solid var(--ro-line);
-    font-size: 11px;
-    color: var(--ro-faint);
-}
-
-.ro-subgroup {
-    display: flex;
+.ro-fail-row {
+    display: grid;
+    grid-template-columns: minmax(0, 96px) minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
-    min-width: 0;
-}
-
-/* 按接入推到最右，与左侧榜单分开 */
-.ro-subgroup-access {
-    margin-left: auto;
-}
-
-.ro-subtitle {
-    color: var(--ro-faint);
-    white-space: nowrap;
-}
-
-.ro-subitem {
-    overflow: hidden;
+    font-size: 11px;
     color: var(--ro-muted);
+}
+
+.ro-fail-name {
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.ro-subitem b {
-    margin-left: 2px;
+.ro-fail-bar {
+    height: 6px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    overflow: hidden;
+}
+
+.ro-fail-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--ro-danger);
+    opacity: 0.75;
+}
+
+.ro-fail-count {
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-size: 11.5px;
+    font-weight: 650;
     color: var(--ro-text-soft);
     font-variant-numeric: tabular-nums;
 }
 
-.ro-subitem b.is-danger {
-    color: var(--ro-danger);
+.ro-fails-none {
+    font-size: 11px;
+    color: var(--ro-faint);
 }
 
-.ro-subitem.is-down {
-    color: var(--ro-danger);
-}
-
-@keyframes ro-bar-rise {
-    from {
-        opacity: 0;
-        transform: scaleY(0);
-    }
-
-    to {
-        opacity: 1;
-        transform: scaleY(1);
-    }
-}
-
-/* 窄屏：分钟柱下移，主读数仍一行三个 */
-@media (max-width: 1280px) {
-    .ro-usage-top {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .ro-kpi-value {
-        font-size: 32px;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .ro-spark i {
-        animation: none;
-    }
-
-    .ro-kpi {
-        transition: none;
-    }
+.ro-fails-rest {
+    font-size: 10.5px;
+    color: var(--ro-faint);
 }
 </style>
