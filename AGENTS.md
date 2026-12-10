@@ -300,8 +300,13 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   **失败时长不按接入拆**：`shared/failureDurations.js` 与 routing 里的可配时长全局一份，语义差异用规则表里的固定值表达。
 - **管理层按接入动态生成**：`GET /api/router/access` 除两家具名读数外回 `list`（来自 `accessHub.accessInfo()`：
   id / kind / label / enabled / capabilities / health / syncedAt / issues / error / scale）与 `revision`；
-  侧栏业务块按 `list` 生成，没专属模板的接入走通用模板（接入总览 / 账号与额度 / 模型目录 / 接入参数 / 定时任务 /
+  侧栏业务块按 `list` 生成，没专属模板的接入走通用模板（账号与额度 / 模型档位 / 模型目录 / 接入参数 / 定时任务 /
   失败规则，数据来自 `GET /api/router/access/accounts?access=` 与 `/api/router/catalog`）。
+  每家接入的左栏第一项固定是账号页；「接入总览」不在左栏（页面与深链保留，页面头右上角给入口，
+  那页放着接入启停开关）。模型档位页（`AccessTiers.vue`，`z2a-tiers` / `acc-tiers`）只读：
+  档位按能力自动算（`groupReconciler.maxTierOf` 同口径），人工指定档位只在 Agent2API「能力档位」页可改。
+  **通用组件要靠 `GENERIC_ACCESS_VIEW_IDS` 才会拿到 `accessId` prop**：新加的通用页 id 漏进这个集合，
+  页面会以空 accessId 渲染成「接入「」没有登记」。
   「接入登记」页在路由中心·参考与系统（只读 + 开关，不做新增表单）。
 - **地址栏深链带业务**：`#<业务key>/<页面id>`（例：`#workbuddy/acc-models`、`#agent2api/a2a-home`、`#route/requests`）；
   旧的单段写法（`#requests` / `#acc-models`）继续兼容（业务按页面归属推导，通用页落在当前业务）。

@@ -45,6 +45,7 @@ import AccessGenericHome from './views/AccessGenericHome.vue';
 import AccessGenericAccounts from './views/AccessGenericAccounts.vue';
 import AccessGenericModels from './views/AccessGenericModels.vue';
 import AccessGenericParams from './views/AccessGenericParams.vue';
+import AccessTiers from './views/AccessTiers.vue';
 import Z2aHome from './views/Z2aHome.vue';
 import Z2aAccounts from './views/Z2aAccounts.vue';
 import Z2aQuota from './views/Z2aQuota.vue';
@@ -164,9 +165,9 @@ const STATIC_BUSINESSES = [
             {
                 title: '概览',
                 items: [
-                    { id: 'a2a-home', label: '接入总览', icon: 'overview', hint: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
-                    { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
+                    // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
+                    { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
                     { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
                 ]
             },
@@ -201,9 +202,10 @@ const STATIC_BUSINESSES = [
             {
                 title: '概览',
                 items: [
-                    { id: 'z2a-home', label: '接入总览', icon: 'overview', hint: '18798 / 18799 健康 · 号池规模 · 按模型额度 · 开关' },
+                    // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'z2a-accounts', label: '账号池', icon: 'channels', hint: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
                     { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+                    { id: 'z2a-tiers', label: '模型档位', icon: 'stack', hint: '每个号池模型落在第几档规格（按能力自动算 · 只读）' },
                     { id: 'z2a-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与每模型可用号数（只读）' },
                     { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
                 ]
@@ -233,8 +235,8 @@ const GENERIC_ACCESS_BUSINESS = {
         {
             title: '概览',
             items: [
-                { id: 'acc-home', label: '接入总览', icon: 'overview', hint: '健康 · 规模 · 最近同步 · 开关' },
                 { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 到期 / 冷却 / 额度桶（只读）' },
+                { id: 'acc-tiers', label: '模型档位', icon: 'stack', hint: '每个池成员落在第几档规格（按能力自动算 · 只读）' },
                 { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
                 { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '连接参数（脱敏）与能力位（只读）' }
             ]
@@ -478,6 +480,7 @@ const VIEWS = {
     'access-registry': AccessRegistry,
     'acc-home': AccessGenericHome,
     'acc-accounts': AccessGenericAccounts,
+    'acc-tiers': AccessTiers,
     'acc-models': AccessGenericModels,
     'acc-params': AccessGenericParams,
     'acc-tasks': Tasks,
@@ -485,6 +488,7 @@ const VIEWS = {
     'z2a-home': Z2aHome,
     'z2a-accounts': Z2aAccounts,
     'z2a-quota': Z2aQuota,
+    'z2a-tiers': AccessTiers,
     'z2a-models': Z2aModels,
     'z2a-settings': Z2aSettings
 };
@@ -493,7 +497,7 @@ const VIEWS = {
  * 各接入共用的页面 id：props 带当前接入 id，页面只看自己那摊。
  * 它们不写进 VIEW_BUSINESS（归属随当前业务走，深链直进时落在当前子系统）。
  */
-const GENERIC_ACCESS_VIEW_IDS = new Set(['acc-home', 'acc-accounts', 'acc-models', 'acc-params', 'acc-tasks', 'acc-rules']);
+const GENERIC_ACCESS_VIEW_IDS = new Set(['acc-home', 'acc-accounts', 'acc-tiers', 'acc-models', 'acc-params', 'acc-tasks', 'acc-rules', 'z2a-tiers']);
 
 const VIEW_META = {
     overview: { title: '总览', subtitle: '跨接入：各家的规模 / 健康 / 运行态 + 今日调用（各读各的账）' },
@@ -537,6 +541,7 @@ const VIEW_META = {
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
     'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 到期 / 冷却 / 余额与按模型额度桶（只读）' },
+    'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
     'acc-params': { title: '接入参数', subtitle: '通用读数：连接参数（脱敏）与能力位（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
@@ -544,6 +549,7 @@ const VIEW_META = {
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
     'z2a-accounts': { title: '账号池 · Zcode2API', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
     'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+    'z2a-tiers': { title: '模型档位 · Zcode2API', subtitle: '号池模型落在第几档规格 · 按能力自动算（5% 容差）· 只读' },
     'z2a-models': { title: '模型目录 · Zcode2API', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
     'z2a-settings': { title: '接入参数 · Zcode2API', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
 };
@@ -897,6 +903,12 @@ for (const tab of MODEL_STD_TABS) {
 for (const id of GENERIC_ACCESS_VIEW_IDS) {
     VIEW_BUSINESS.delete(id);
 }
+// 接入总览不在左栏了，旧深链（#agent2api/a2a-home、#zcode2api/z2a-home）仍要落到正确子系统。
+// acc-home 是通用页，归属随当前业务走（上面已删掉，与其它 acc-* 一致）。
+VIEW_BUSINESS.set('a2a-home', 'agent2api');
+VIEW_BUSINESS.set('z2a-home', 'zcode2api');
+// z2a-tiers 走通用组件但要固定归 Zcode2API（acc-tiers 才是随当前业务走）
+VIEW_BUSINESS.set('z2a-tiers', 'zcode2api');
 
 /**
  * 三套菜单：
@@ -912,13 +924,14 @@ const NAV_COMMON = {
         // 已经承载它，两处都写会在左栏出现两个同名入口。
     ],
     agent2api: [
-        { title: '核心运行', ids: ['a2a-home', 'a2a-overview', 'accounts', 'models'] },
+        // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
+        { title: '核心运行', ids: ['accounts', 'a2a-overview', 'models'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
         { title: '任务与配额', ids: ['makeup', 'acc-tasks'] },
         { title: '失败', ids: ['acc-rules'] }
     ],
     zcode2api: [
-        { title: '核心运行', ids: ['z2a-home', 'z2a-accounts', 'z2a-quota', 'z2a-models', 'z2a-settings'] },
+        { title: '核心运行', ids: ['z2a-accounts', 'z2a-quota', 'z2a-tiers', 'z2a-models', 'z2a-settings'] },
         { title: '任务', ids: ['acc-tasks'] },
         { title: '失败', ids: ['acc-rules'] }
     ]
@@ -926,7 +939,7 @@ const NAV_COMMON = {
 
 /** 没有专属菜单的接入用这份通用常用页（与 GENERIC_ACCESS_BUSINESS 的页面 id 对应） */
 const GENERIC_NAV_COMMON = [
-    { title: '核心运行', ids: ['acc-home', 'acc-accounts', 'acc-models', 'acc-params'] },
+    { title: '核心运行', ids: ['acc-accounts', 'acc-tiers', 'acc-models', 'acc-params'] },
     { title: '任务', ids: ['acc-tasks'] },
     { title: '失败', ids: ['acc-rules'] }
 ];
@@ -998,6 +1011,30 @@ watch([activeView, activeBusinessKey], ([view, business]) => {
     }
 });
 const activeBusiness = computed(() => businesses.value.find(item => item.key === activeBusinessKey.value) ?? businesses.value[0]);
+
+/**
+ * 各接入「接入总览」页的 id：菜单里不再展示（进接入先看账号），页面与深链都保留，
+ * 页面头右上角给一个兜底入口 —— 那里放着接入启停开关，不能彻底找不着。
+ * 路由中心没有接入总览，返回 null 不显示。
+ */
+const ACCESS_OVERVIEW_VIEWS = {
+    agent2api: 'a2a-home',
+    zcode2api: 'z2a-home',
+    workbuddy: 'acc-home'
+};
+
+/** 当前业务要不要显示「接入总览」入口：只在接入业务下显示，且当前页不是它自己 */
+const overviewJump = computed(() => {
+    const key = activeBusinessKey.value;
+    if (!key || key === 'route') {
+        return null;
+    }
+    const id = ACCESS_OVERVIEW_VIEWS[key];
+    if (!id || activeView.value === id) {
+        return null;
+    }
+    return { id, label: '接入总览' };
+});
 
 /** 页面 id → 菜单项：业务模板 + 设置 / 模型配置中心子页都收进来 */
 const ITEM_BY_ID = computed(() => {
@@ -1414,6 +1451,13 @@ const maskToggleTip = computed(() => {
                         <p class="sub" :title="viewMeta.subtitle">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
+                        <!-- 接入总览不在左栏了（进接入先看账号），这里给兜底入口：那页放着接入启停开关 -->
+                        <button
+                            v-if="overviewJump"
+                            class="btn small"
+                            :title="`打开${activeBusiness.label}的接入总览（健康 · 规模 · 启用开关）`"
+                            @click="activeView = overviewJump.id"
+                        >{{ overviewJump.label }}</button>
                         <!-- 页面加载后服务端叠过版本：刷新即可拿到新前端 -->
                         <button
                             v-if="newVersion"
