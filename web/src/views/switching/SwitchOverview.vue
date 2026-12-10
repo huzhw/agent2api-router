@@ -32,7 +32,8 @@ function go(id) {
         @refresh="refreshLocal"
     >
         <div class="plan-notice info">
-            三条硬规矩：<b>换号是渠道内的最后手段</b>，同渠道两次换号至少隔 {{ fmtDuration(eff.lock * 1000) }}；失败重试会重新选路——5xx / 连不上 / 返回非 JSON
+            三条硬规矩：<b>换号是渠道内的最后手段</b>，同渠道两次换号至少隔 {{ fmtDuration(eff.lock * 1000) }}（渠道每接一次请求都会续期：剩余不足
+            {{ fmtDuration(eff.lockRefreshWithin * 1000) }}就补到 {{ fmtDuration(eff.lockRefreshTo * 1000) }}，一直有活干就一直不换号）；失败重试会重新选路——5xx / 连不上 / 返回非 JSON
             整渠道退避，必然换渠道；429 / 401 / 未识别 403 只歇该号（失败后按失败类型加换号锁，纯客户端错误如 400 / 404 不加），不整条渠道退避；401 上游凭证失效本单换渠道重试
             （共享凭证同时排除条目），403 上游繁忙冷却该号并重试，403 特性限制只打工具标记并换渠道重试，
             403 区域限制不锁号只排除该条目并换渠道重试；

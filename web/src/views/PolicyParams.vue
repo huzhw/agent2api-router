@@ -15,6 +15,8 @@ const GROUPS = [
         fields: [
             { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '达到上限就换下一个渠道', min: 1, step: 1 },
             { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: '同渠道两次换号至少隔这么久（默认 1800 秒 = 30 分钟）；锁期内这个渠道不再换号，但照常接请求', min: 0, step: 1 },
+            { key: 'switchLockRefreshWithinSec', label: '稳定锁剩多少秒内补锁', hint: '用现有活跃号接请求时看一眼剩余锁窗，不足这么多秒就补一次锁（默认 600 秒 = 10 分钟）；0 = 不续期，锁只在激活 / 换号 / 失败时写', min: 0, step: 10 },
+            { key: 'switchLockRefreshToSec', label: '补锁补到多少秒', hint: '从本次请求时刻起算，把稳定锁补到这么久（默认 900 秒 = 15 分钟）；只补不缩，剩余锁窗更长时不动', min: 0, step: 10 },
             { key: 'groupApplyDelayMs', label: '批量创建账号通道的间隔（毫秒）', hint: '批量写单账号通道时每组之间的停顿', min: 0, step: 10 }
         ]
     },

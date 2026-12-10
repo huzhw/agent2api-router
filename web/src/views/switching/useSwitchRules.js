@@ -68,6 +68,8 @@ export function useSwitchRules() {
         const defaultMaxTokens = numOr(r.defaultMaxTokens, 16000);
         return {
             lock: numOr(r.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec),
+            lockRefreshWithin: numOr(r.switchLockRefreshWithinSec, ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec),
+            lockRefreshTo: numOr(r.switchLockRefreshToSec, ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec),
             failLock: numOr(r.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
             maxInFlight: numOr(r.maxInFlightPerChannel, 2),
             acctCd: numOr(r.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec),

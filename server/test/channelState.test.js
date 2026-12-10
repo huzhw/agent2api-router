@@ -233,6 +233,67 @@ test('换号锁兜底：switchLockSec 配了非数字也回 DEFAULTS，配 0 照
 });
 
 /**
+ * 稳定锁续期（2026-12-10）：沿用现有活跃号接请求时补锁。
+ * 口径：剩余锁窗 <= switchLockRefreshWithinSec（默认 600 秒）就补到 switchLockRefreshToSec（默认 900 秒）。
+ */
+test('稳定锁续期：剩余锁窗还长时不动', () => {
+    const state = createChannelState({ routing: { switchLockSec: 1800 } });
+    const now = Date.now();
+    state.activate('p', 'a1', now);
+    // 激活后剩余 1800 秒，远大于 10 分钟窗口：不补
+    assert.equal(state.refreshSwitchLock('p', now), false);
+    const row = state.snapshot(now).find(item => item.provider === 'p');
+    assert.ok(Math.abs(row.switchLockUntil - (now + 1800 * 1000)) <= 2000, '锁窗没被改动');
+});
+
+test('稳定锁续期：剩余不足 10 分钟就补到 15 分钟', () => {
+    const state = createChannelState({ routing: { switchLockSec: 1800 } });
+    const now = Date.now();
+    state.activate('p', 'a1', now);
+    // 走到激活后 12 分钟：剩余 18 分钟仍是长的，再走到 25 分钟：剩余 5 分钟
+    const later = now + 25 * 60 * 1000;
+    assert.equal(state.refreshSwitchLock('p', later), true, '剩余 5 分钟应补锁');
+    const row = state.snapshot(later).find(item => item.provider === 'p');
+    assert.ok(
+        Math.abs(row.switchLockUntil - (later + 900 * 1000)) <= 2000,
+        `应补到 900 秒：实际 ${row.switchLockUntil - later}ms`
+    );
+    // 补完立刻再来一次：剩余 15 分钟 > 10 分钟，不重复补
+    assert.equal(state.refreshSwitchLock('p', later + 1000), false);
+});
+
+test('稳定锁续期：没有活跃号时不动（锁得挂在号上）', () => {
+    const state = createChannelState({ routing: { switchLockSec: 1800 } });
+    const now = Date.now();
+    assert.equal(state.refreshSwitchLock('p', now), false);
+    const row = state.snapshot(now).find(item => item.provider === 'p');
+    assert.ok(!row || row.switchLockUntil === 0, '没活跃号不该凭空生出锁');
+});
+
+test('稳定锁续期：switchLockRefreshWithinSec 配 0 等于关掉续期', () => {
+    const state = createChannelState({ routing: { switchLockSec: 1800, switchLockRefreshWithinSec: 0 } });
+    const now = Date.now();
+    state.activate('p', 'a1', now);
+    const later = now + 29 * 60 * 1000; // 剩余 1 分钟
+    assert.equal(state.refreshSwitchLock('p', later), false);
+    const row = state.snapshot(later).find(item => item.provider === 'p');
+    assert.ok(Math.abs(row.switchLockUntil - (now + 1800 * 1000)) <= 2000, '锁窗没被改动');
+});
+
+test('稳定锁续期：配 null / 空串按「没配」走默认（Number(null) 是 0，不能当关掉）', () => {
+    const nulled = createChannelState({ routing: { switchLockSec: 1800, switchLockRefreshWithinSec: null, switchLockRefreshToSec: '' } });
+    const now = Date.now();
+    nulled.activate('p', 'a1', now);
+    const later = now + 25 * 60 * 1000; // 剩余 5 分钟，落在默认 10 分钟窗口内
+    assert.equal(nulled.refreshSwitchLock('p', later), true, 'null 应按默认 600 秒窗口续期');
+    const row = nulled.snapshot(later).find(item => item.provider === 'p');
+    assert.ok(
+        Math.abs(row.switchLockUntil - (later + 900 * 1000)) <= 2000,
+        `空串应按默认 900 秒补锁：实际 ${row.switchLockUntil - later}ms`
+    );
+});
+
+/**
  * 图片能力屏蔽（2026-12-01）：
  * 只挡带图请求；模型级与渠道级（'*'）两种作用域；过期自动失效。
  */

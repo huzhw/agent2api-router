@@ -234,6 +234,7 @@ test('SSE 背压：客户端读不动时暂停读上游，等 drain 再续', asy
             beginSwitch: () => true,
             completeSwitch: () => {},
             activate: () => {},
+            refreshSwitchLock: () => false,
             lockSwitch: () => {},
             cooldownAccount: () => {},
             backoffChannel: () => {},
@@ -358,9 +359,9 @@ function fakeApp() {
     };
 }
 
-/** 假 channelState：记录冷却 / 换号锁调用，其余放行 */
+/** 假 channelState：记录冷却 / 换号锁 / 稳定锁续期调用，其余放行 */
 function fakeChannelState() {
-    const calls = { cooldown: [], lockSwitch: [], backoff: [] };
+    const calls = { cooldown: [], lockSwitch: [], backoff: [], refreshLock: [] };
     return {
         calls,
         state: {
@@ -374,6 +375,10 @@ function fakeChannelState() {
             completeSwitch: () => {},
             abortSwitch: () => {},
             activate: () => {},
+            refreshSwitchLock: (provider) => {
+                calls.refreshLock.push({ provider });
+                return true;
+            },
             cooldownAccount: (provider, accountId, seconds, reason) => {
                 calls.cooldown.push({ provider, accountId, seconds, reason });
             },
@@ -518,6 +523,52 @@ test('接入层出站：URL / 密钥 / 上游模型 / 附加头都来自 hub 目
         assert.equal(JSON.parse(fetchCalls[0].options.body).model, 'glm-5.3-flash-upstream', '上游模型 id 来自目标');
         assert.equal(reply.statusCode, 200);
         assert.equal(JSON.stringify(records).includes('z2a-secret-key'), false, '密钥不能进请求流水');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('稳定锁续期：沿用现有活跃号（档 0）时每个请求都补一次锁', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return { id: 'x', usage: {} };
+        },
+        async text() {
+            return '';
+        }
+    });
+    try {
+        const channelState = fakeChannelState();
+        const { handlers } = await registerTestProxy({
+            channelState,
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'zcode2api',
+                    channelId: 'zcode',
+                    baseUrl: 'http://z2a.local:13001',
+                    apiKey: 'k',
+                    outboundModel: 'glm-5.3-flash-upstream',
+                    headers: {}
+                })
+            }
+        });
+        // pickedOf 的 score 固定为 0（活跃号直连）：每发一单都该续期一次
+        for (let i = 0; i < 2; i += 1) {
+            const reply = await fakeReply();
+            await handlers['POST /v1/chat/completions'](
+                { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+                reply
+            );
+        }
+        assert.equal(channelState.calls.refreshLock.length, 2, '两次请求各补一次锁');
+        assert.equal(channelState.calls.refreshLock[0].provider, 'zcode2api::zcode', '按复合键续期');
     } finally {
         globalThis.fetch = originalFetch;
     }

@@ -775,6 +775,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             try {
                 if (picked.score === 1) {
                     channelState.activate(picked.provider, picked.accountId);
+                } else if (picked.score === 0) {
+                    // 沿用现有活跃号：顺手把稳定锁续上（剩余不足 10 分钟补到 15 分钟）。
+                    // 不续的话锁只在激活 / 换号 / 失败时写，锁一到期调度器立刻就换号了。
+                    channelState.refreshSwitchLock(picked.provider);
                 }
                 // 位子已占到：排队身份用完，重试时按新请求重新排队（不插队）
                 wokeOnce = false;

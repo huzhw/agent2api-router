@@ -64,6 +64,13 @@ export const FIXED_FAILURE_SEC = {
 export const ROUTING_DURATION_DEFAULTS = {
     /** 换号后锁的秒数：同渠道两次换号至少隔这么久 */
     switchLockSec: 1800,
+    /**
+     * 稳定锁续期：每次用现有活跃号接请求时，剩余锁窗不足这么多秒就补一次锁。
+     * 0 = 不续期（退回「只在激活 / 换号 / 失败时上锁」的老口径）。
+     */
+    switchLockRefreshWithinSec: 600,
+    /** 稳定锁续期补到多少秒（从本次请求时刻起算） */
+    switchLockRefreshToSec: 900,
     /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道（与账号锁相互独立） */
     callFailSwitchLockSec: 600,
     /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */

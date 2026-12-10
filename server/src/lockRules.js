@@ -140,6 +140,8 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const slowAccountCooldownSec = num(routing.slowAccountCooldownSec, ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec);
     const slowFirstByteSec = num(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec);
     const switchLockSec = num(routing.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec);
+    const switchLockRefreshWithinSec = num(routing.switchLockRefreshWithinSec, ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec);
+    const switchLockRefreshToSec = num(routing.switchLockRefreshToSec, ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec);
     const callFailSwitchLockSec = num(routing.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec);
     // 外部并发闸的归属接入：跟闸目标（shared/externalInflight.js 的 target.access）走，别写死
     // Agent2API —— 过渡期的自定义提供商渠道已从网关删除，现在唯一的闸目标是 workbuddy 接入
@@ -510,12 +512,14 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'switchLock',
             access: ACCESS_WILDCARD,
             label: '换号锁',
-            trigger: '换号 / 渠道首次激活完成后',
+            trigger: '换号 / 渠道首次激活完成后；每次沿用现有活跃号接请求时续期',
             scope: '渠道',
-            action: '同渠道两次换号至少隔这么久；只挡换号，不挡请求',
+            action: `同渠道两次换号至少隔这么久；只挡换号，不挡请求。`
+                + `续期：剩余锁窗不足 ${asDuration(switchLockRefreshWithinSec)}就补到 ${asDuration(switchLockRefreshToSec)}`
+                + `（0 秒 = 不续期；渠道一直有活干就一直不换号）`,
             current: asDuration(switchLockSec),
-            params: ['switchLockSec'],
-            source: 'channelState.js · switchLockSec'
+            params: ['switchLockSec', 'switchLockRefreshWithinSec', 'switchLockRefreshToSec'],
+            source: 'channelState.js · switchLockSec / refreshSwitchLock'
         },
         {
             key: 'callFailSwitchLock',

@@ -229,6 +229,7 @@ const modelRows = computed(() => {
 再加第 9 项：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 10 分钟则放行）。
 选号：优先沿用当前活跃号（换号档 0，不换号），没有才从游标位置轮换挑下一个。
 换号两段式：拿锁 → 换 → 再锁 ${routing.switchLockSec ?? 1800} 秒（同渠道两次换号至少隔这么久；首次激活同样上锁）；
+稳定锁会续期：每次沿用现有活跃号接请求，剩余锁窗不足 ${routing.switchLockRefreshWithinSec ?? 600} 秒就补到 ${routing.switchLockRefreshToSec ?? 900} 秒（只补不缩；渠道一直有活干就一直不换号）；
 同渠道失败不换号，换渠道重试（除纯客户端错误 400 / 404 / 413 / 422 外，失败后 → 该渠道另加换号锁 ${routing.callFailSwitchLockSec ?? 600} 秒，锁期内同渠道不换号；429 → 号冷却 ${routing.accountCooldownSec ?? 1800} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 ${routing.channelBackoffSec ?? 10} 秒）。
 上游慢（超过 ${routing.slowFirstByteSec ?? 60} 秒没首块 / 完整响应）→ 渠道退避 ${routing.slowChannelBackoffSec ?? 120} 秒 + 号冷却 ${routing.slowAccountCooldownSec ?? 600} 秒，换渠道重试；已开始输出的流不中断。
 400 / 404 / 413 / 422（没命中渠道专属规则的）→ 不冷却账号、不退避渠道、不加失败换号锁，上游状态码原样回客户端；唯一例外是 Agent2API 的 404 model_not_found（单号组在网关侧缺失）：按「单号组缺失」冷却该号 60 秒 + 加换号锁并重拉对账。

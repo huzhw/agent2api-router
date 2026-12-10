@@ -45,7 +45,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                             <td><span class="plan-tier">0</span></td>
                             <td>活跃号直连</td>
                             <td>渠道有活跃号，且它能接这个请求（只在活跃号能服务的模型条目里挑）</td>
-                            <td>不上锁</td>
+                            <td>不重新上锁，但会续期：剩余锁窗不足 {{ eff.lockRefreshWithin }} 秒就补到 {{ eff.lockRefreshTo }} 秒（渠道一直在正常接请求，就不该被换号）</td>
                         </tr>
                         <tr>
                             <td><span class="plan-tier">1</span></td>
@@ -84,7 +84,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>③ 再锁</td>
-                            <td>换完再锁 {{ eff.lock }} 秒，这个渠道短时间内不再换号；首次激活也上同样的锁</td>
+                            <td>换完再锁 {{ eff.lock }} 秒，这个渠道短时间内不再换号；首次激活也上同样的锁；之后每接一次请求，剩余锁窗不足 {{ eff.lockRefreshWithin }} 秒就补到 {{ eff.lockRefreshTo }} 秒</td>
                         </tr>
                     </tbody>
                 </table>

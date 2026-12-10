@@ -657,6 +657,59 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
+    /**
+     * 稳定锁续期：用现有活跃号接请求时把锁往后补。
+     *
+     * 口径（架构师定）：稳定锁只在激活 / 换号 / 失败三个时刻写，普通请求不碰锁，
+     * 于是锁自然过期后调度器立刻允许换号 —— 一个渠道只要还在正常接请求，就不该被换号。
+     * 这里每次选中现有活跃号时看一眼剩余锁窗：不足 switchLockRefreshWithinSec（默认 10 分钟）
+     * 就补到 switchLockRefreshToSec（默认 15 分钟，从本次请求时刻起算）。
+     *
+     * 只补不缩：剩余锁窗比目标还长时不动，不会被短锁覆盖。
+     * switchLockRefreshWithinSec <= 0 视为关掉续期，退回老口径。
+     *
+     * @returns {boolean} 是否真的补了锁（页面 / 测试可据此判断）
+     */
+    function refreshSwitchLock(provider, now = Date.now()) {
+        // 注意 Number(null) === 0：null / 空串按「没配」处理（与 switchLockMs 同口径），
+        // 只有真正的数字（含显式 0）才照用 —— 否则库里存 null 会被当成「关掉续期」
+        const rawWithin = routing.switchLockRefreshWithinSec;
+        const rawTo = routing.switchLockRefreshToSec;
+        const withinSec = rawWithin === null || rawWithin === undefined || rawWithin === ''
+            ? DEFAULTS.routing.switchLockRefreshWithinSec
+            : Number(rawWithin);
+        const toSec = rawTo === null || rawTo === undefined || rawTo === ''
+            ? DEFAULTS.routing.switchLockRefreshToSec
+            : Number(rawTo);
+        const withinMs = (Number.isFinite(withinSec) && withinSec >= 0
+            ? withinSec
+            : DEFAULTS.routing.switchLockRefreshWithinSec) * 1000;
+        // 0 = 显式关掉续期
+        if (withinMs <= 0) {
+            return false;
+        }
+        const toMs = (Number.isFinite(toSec) && toSec > 0
+            ? toSec
+            : DEFAULTS.routing.switchLockRefreshToSec) * 1000;
+        const key = familyKey(provider);
+        const state = stateOf(key);
+        // 没有活跃号就没有可续的锁：锁得挂在号上（与启动恢复同口径）
+        if (!state.activeAccountId) {
+            return false;
+        }
+        if (state.switchLockUntil - now > withinMs) {
+            return false;
+        }
+        const until = now + toMs;
+        if (until <= state.switchLockUntil) {
+            return false;
+        }
+        state.switchLockUntil = until;
+        // 写穿 Redis（fire-and-forget）：续期后重启不丢，TTL 跟着新窗口走
+        persistence?.saveSwitchLock(key, until, now);
+        return true;
+    }
+
     /** 换号：要求处理中已清零且锁空闲；调用方先 beginSwitch 再 completeSwitch。 */
     function beginSwitch(provider, now = Date.now()) {
         const state = stateOf(provider);
@@ -1105,6 +1158,7 @@ export function createChannelState(config, persistence = null) {
         completeSwitch,
         abortSwitch,
         lockSwitch,
+        refreshSwitchLock,
         tryAcquire,
         release,
         nextCursor,
