@@ -36,6 +36,8 @@ import {
     CODEARTS_CONTENT_BLOCKED_CODE,
     CODEARTS_CREDIT_EXHAUSTED_MARKER,
     CODEARTS_BARE_400_MESSAGE,
+    RACCOON_CREDIT_CODE,
+    RACCOON_CREDIT_WORD,
     QWENWORK_REFUSED_CODE,
     OFFICEACE_AUTH_INVALID_MARKER,
     OFFICEACE_AUTH_INVALID_WORDS,
@@ -368,6 +370,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.codeartsCreditLock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · codearts-credit-exhausted'
+        },
+        {
+            key: 'raccoonCreditExhausted',
+            access: ACCESS_AGENT2API,
+            label: 'raccoon 账号积分不足（1000007）',
+            trigger: `raccoon 返回 400，错误体 upstream_code ${RACCOON_CREDIT_CODE}`
+                + `或文案含「${RACCOON_CREDIT_WORD}」（账号可用积分不够一次请求）`,
+            scope: '账号',
+            action: '只冷却该号，本单换号重试；不退避渠道（同渠道其它号余额正常），不罚渠道换号锁',
+            current: `${asDuration(FIXED_FAILURE_SEC.raccoonCreditLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · raccoon-credit-400'
         },
         {
             key: 'codeartsBare400',

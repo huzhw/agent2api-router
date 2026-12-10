@@ -97,6 +97,18 @@ export const CODEARTS_BARE_400_MESSAGE = 'Upstream HTTP 400';
 export const LOBSTERAI_REJECT_MESSAGE = 'LobsterAI 未接受本次请求';
 
 /**
+ * raccoon 积分不足码：账号对当前模型可用积分不够一次请求时，上游回 400
+ * `{error:{message:"积分余额不足，请充值后重试", type:"invalid_request_error", upstream_code:1000007}}`
+ * （实测 2026-12-10 10:44 raccoon-plugin 的号 13146248578：先成功 64 次，随后 1.9 分钟内连续 7 单
+ * 全被回这句，同一个活跃号被反复选中，客户端只看到 400）。
+ *
+ * 这是账号级额度问题、与请求内容无关：同渠道另外三个号余额正常（2726 / 10500 / 10500 积分）。
+ * 余额快照此时还显示该号剩 98 积分（非 0），零额度硬闸拦不住，只能靠这条规则冷却该号、本单换号重试。
+ */
+export const RACCOON_CREDIT_CODE = 1000007;
+export const RACCOON_CREDIT_WORD = '积分余额不足';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -194,6 +206,29 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `LobsterAI 额度码 40301（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.lobsteraiCreditLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'raccoon-credit-400',
+        access: ACCESS_AGENT2API,
+        provider: 'raccoon',
+        label: 'raccoon 账号积分不足（400 + 1000007）',
+        match: {
+            statuses: [400],
+            // 上游业务码是首选识别；插件没把业务码透出来时认原文文案，两者 OR。
+            // 只认这句精确文案，raccoon 的其它 400（请求参数错）仍按客户端错误透传
+            upstreamCodes: [RACCOON_CREDIT_CODE],
+            messageIncludes: [RACCOON_CREDIT_WORD]
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 积分不足是号的问题：同渠道其它号余额正常，只冷却该号，渠道不退避。
+            // 不罚渠道换号锁：该号冷却后，本单立刻能换到同渠道有余额的号，客户端拿到正常回答
+            accountCooldownSec: FIXED_FAILURE_SEC.raccoonCreditLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `raccoon 账号积分不足 1000007（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.raccoonCreditLock)}，本单换渠道重试）`
         }
     },
     {

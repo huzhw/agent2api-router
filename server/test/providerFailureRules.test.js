@@ -24,12 +24,12 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + zcode2api 两条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 一条 + zcode2api 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy 接入的池入口渠道 wbhub
     // （旧的自定义提供商渠道已从网关删除，目标一并撤掉）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'tabbit', 'trae', 'wbhub', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'tabbit', 'trae', 'wbhub', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -96,6 +96,56 @@ test('LobsterAI 40301 额度码：只冷却该号 30 分钟，不退避渠道，
 
     // 同渠道其它 400（无 40301 码）仍按客户端错误透传
     const plain = classifyFailure({ status: 400, bodyText: bodyOf({ code: 'lobsterai_upstream', message: 'bad param' }), routing, provider: 'lobsterai' });
+    assert.equal(plain.kind, 'badRequest');
+    assert.equal(plain.retryable, false);
+});
+
+test('raccoon 积分不足 1000007：只冷却该号 30 分钟，本单换号重试', () => {
+    // 实测报错原文（2026-12-10 10:44，raccoon-plugin 的号 13146248578）
+    const body = bodyOf({
+        message: '积分余额不足，请充值后重试',
+        type: 'invalid_request_error',
+        upstream_code: 1000007
+    });
+    const decision = classifyFailure({
+        status: 400,
+        bodyText: body,
+        routing,
+        provider: 'raccoon-plugin'
+    });
+    assert.equal(decision.kind, 'quota', '积分耗尽是额度问题，不是客户端参数错');
+    assert.equal(decision.retryable, true, '同渠道其它三个号余额正常，必须换号重试');
+    assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, 1800, '只冷却该号 30 分钟');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁：本单立刻换到有余额的号');
+    assert.match(decision.reason, /1000007/);
+
+    // 主渠道 id 同样命中（规则按渠道族匹配）
+    const main = classifyFailure({ status: 400, bodyText: body, routing, provider: 'raccoon' });
+    assert.equal(main.kind, 'quota');
+    assert.equal(main.accountCooldownSec, 1800);
+
+    // 插件没透出 upstream_code 时靠文案兜底
+    const byMessage = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ message: '积分余额不足，请充值后重试' }),
+        routing,
+        provider: 'raccoon-plugin'
+    });
+    assert.equal(byMessage.kind, 'quota');
+
+    // 别的渠道带同码 / 同文案不命中，仍按客户端错误透传
+    const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'badRequest');
+
+    // 同渠道其它 400（既无业务码也无这句文案）仍按客户端错误透传
+    const plain = classifyFailure({
+        status: 400,
+        bodyText: bodyOf({ code: 'raccoon_upstream', message: 'bad param' }),
+        routing,
+        provider: 'raccoon-plugin'
+    });
     assert.equal(plain.kind, 'badRequest');
     assert.equal(plain.retryable, false);
 });

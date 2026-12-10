@@ -190,6 +190,13 @@ const ROW_TEXT = {
         impact: () => '账号活动积分用完（上游提示领取活动积分或升级套餐）；积分耗尽是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换渠道重试，客户端拿到正常回答；余额闸读到 0 后同号不会再被选中',
         rowClass: 'row-acct'
     },
+    'raccoon-credit-400': {
+        how: 'raccoon 账号积分不足（400，upstream_code 1000007 / 文案「积分余额不足」）',
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.raccoonCreditLock * 1000)}（固定值）`,
+        impact: () => '账号可用积分不够一次请求（余额快照可能还显示剩余几十积分、不够一次消耗，零额度硬闸拦不住）；积分不足是号的问题、同渠道其它号余额正常——只歇该号、不退避渠道、不罚渠道换号锁，本单换号重试，客户端拿到正常回答',
+        rowClass: 'row-acct'
+    },
     'codearts-bare-400': {
         how: 'CodeArts 上游 400 无业务码（400，正文只有「Upstream HTTP 400」）',
         who: '不歇谁（本单换渠道）',

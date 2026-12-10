@@ -18,6 +18,12 @@ export const FIXED_FAILURE_SEC = {
     lobsteraiChannelFreeze: 2 * 3600,
     /** LobsterAI 额度码 40301：该号冷却 30 分钟（签到 / 每日奖励补回积分前别再选它，渠道不退避） */
     lobsteraiCreditLock: 1800,
+    /**
+     * raccoon 积分不足（400 + upstream_code 1000007）：该号冷却 30 分钟。
+     * 积分耗尽是号的问题（同渠道其它号余额正常），渠道不退避；余额快照没刷到 0 之前（如显示还剩 98 积分，
+     * 不够一次请求的消耗），零额度硬闸拦不住它，这 30 分钟用来补这个空窗、避免同一单连续撞同一个空号。
+     */
+    raccoonCreditLock: 1800,
     /** Loomy 上游 4xx：该号锁 4 小时 */
     loomyAccountLock: 4 * 3600,
     /** Loomy 上游 4xx：整条渠道退避 2 小时 */
