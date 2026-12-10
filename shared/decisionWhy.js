@@ -3,7 +3,7 @@
  *
  * 口径锚死 server/src/channelOrder.js 的 compareChannelCandidates（capAsc 默认口径）：
  * ① 尝试顺序升序（1 起，渠道内最小启用模型的上下文/输出规格档）② 模型评分降序 ③ 实测健康分降序
- * ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
+ * ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
  * 服务端改排序时两边同步改；快照缺字段时解释降级为「—」，不编造。
  */
 
@@ -103,9 +103,9 @@ function explainLoser(item, picked, labelOf) {
     if (Number.isFinite(item.sticky) && Number.isFinite(picked.sticky) && item.sticky > picked.sticky) {
         return `换号档靠后：${stickyText(item.sticky)} 比选中行 ${stickyText(picked.sticky)} 更费`;
     }
-    // ⑦ 在飞
+    // ⑦ 处理中
     if (Number.isFinite(item.inFlight) && Number.isFinite(picked.inFlight) && item.inFlight > picked.inFlight) {
-        return `在飞 ${item.inFlight} 比选中行 ${picked.inFlight} 多`;
+        return `处理中 ${item.inFlight} 比选中行 ${picked.inFlight} 多`;
     }
     return '同档并列，最后按最久没服务 / 渠道名输了';
 }

@@ -791,9 +791,9 @@ function topShareOf(list) {
 }
 
 /**
- * 实时在飞按渠道索引：真渠道 id → /api/router/status 里的渠道状态。
+ * 实时处理中数按渠道索引：真渠道 id → /api/router/status 里的渠道状态。
  * status 的行键是族键（同族共享一把状态），每行带 members：把族键行摊回成员渠道，
- * 插件条目卡片（raccoon-plugin）才能查到同族主渠道的活跃号与在飞；读不到时是空表。
+ * 插件条目卡片（raccoon-plugin）才能查到同族主渠道的活跃号与处理中；读不到时是空表。
  */
 const liveByChannel = computed(() => {
     const map = new Map();
@@ -814,7 +814,7 @@ const liveByChannel = computed(() => {
 });
 
 /**
- * 渠道卡在飞标记：count = 该渠道此刻正在处理的请求数（0 表示没在出力）。
+ * 渠道卡处理中数标记：count = 该渠道此刻正在处理的请求数（0 表示没在出力）。
  * 口径取 /api/router/status 的 channels[].inFlight，按总览 30 秒节奏采样 ——
  * 短请求可能没赶上，请求结束后最多再亮一轮；悬停里把这一点写明，不让人当成逐秒准。
  */
@@ -1276,7 +1276,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                         class="channel-card"
                         :class="{ 'is-busy': channel.busy.on }"
                     >
-                        <!-- 第一层：渠道名（在飞数贴在同一行） -->
+                        <!-- 第一层：渠道名（处理中数贴在同一行） -->
                         <div class="channel-head">
                             <ProviderLogo :provider="channel.id" :label="channel.label" :size="24" :radius="6" />
                             <div
@@ -1701,7 +1701,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
         0 18px 34px -24px rgba(30, 41, 89, 0.30);
 }
 
-/* 在飞渠道：品牌侧条 + 软靛底，印章徽标与呼吸光晕全局已有（本页禁了动画，只留底色语言） */
+/* 处理中渠道：品牌侧条 + 软靛底，印章徽标与呼吸光晕全局已有（本页禁了动画，只留底色语言） */
 .overview-fit .ov-body .channel-card.is-busy {
     border-color: #c7d2fe;
     background: linear-gradient(160deg, #f4f6ff 0%, #fdfdff 62%);

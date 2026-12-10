@@ -4,7 +4,7 @@ import { isValidAccessId } from '../../shared/accessKey.js';
  * 接入开关的解析与归一化（三块业务里的「接入」部分）。
  *
  * 每个接入只存两样东西：
- * - enabled：是否参与选路（false 不影响已在飞的请求，只是不再选新的）；
+ * - enabled：是否参与选路（false 不影响正在处理中的请求，只是不再选新的）；
  * - 连接参数（zcode2api：网关地址 / 控制台地址 / 库文件 / 密钥；其它接入：kind + params）。
  *
  * 为什么单独一个文件：routingStore 的 JSON_KEYS 里存整块配置，

@@ -1,10 +1,10 @@
 /**
- * 渠道状态（阶段 2）：每个渠道一把状态 —— 活跃号、在飞、换号锁、冷却、轮换游标。
+ * 渠道状态（阶段 2）：每个渠道一把状态 —— 活跃号、处理中、换号锁、冷却、轮换游标。
  *
  * 规则（架构师定的）：
  * - 渠道并发上限（默认 2），同渠道同时只用一个账号；
  * - 换号有互斥锁，换号完成后锁再保持 switchLockSec 秒；
- * - 换号优先去别的渠道，本渠道换号只在在飞清零时做；
+ * - 换号优先去别的渠道，本渠道换号只在处理中清零时做；
  * - 账号冷却（429/额度）与渠道短退避（5xx）分开记。
  *
  * 持久化（2026-12-01 起）：冷却 / 渠道退避 / 429 升级计数 / 特性限制 / 模型排除 / 号×模型排除 /
@@ -19,7 +19,7 @@ export function createChannelState(config, persistence = null) {
     /**
      * 渠道族（2026-12-06 起，架构师定口径）：同一家上游被网关拆成多个 provider 条目
      * （如 raccoon / raccoon-plugin、trae / trae-cn）时归一族，共享本模块全部渠道级状态 ——
-     * 同族同时只用一个活跃号，在飞 / 渠道冷却 / 换号锁 / 429 升级计数都按族记，防止
+     * 同族同时只用一个活跃号，处理中 / 渠道冷却 / 换号锁 / 429 升级计数都按族记，防止
      * 「小浣熊活跃 + 小浣熊插件活跃」同时打同一家上游。实现收口在 stateOf：外部传真渠道 id，
      * 内部映射成族键取状态；族表由 index.js 在账号同步后 setFamilyMap 灌入（channelFamiliesOf 判族），
      * 没灌或空表时族键 = 渠道 id 本身，行为与改造前完全一致（判族未初始化不拦路）。
@@ -112,7 +112,7 @@ export function createChannelState(config, persistence = null) {
 
     /**
      * 渠道状态取用：一律先归一到族键 —— 同族成员（raccoon 与 raccoon-plugin）落到同一把
-     * 状态上，单活跃号 / 在飞 / 冷却 / 换号锁 / 游标全部按族共享。
+     * 状态上，单活跃号 / 处理中 / 冷却 / 换号锁 / 游标全部按族共享。
      * state.provider 保留族键；页面展示用的真渠道 id 由调用方按账号 / 目录另行还原。
      */
     function familyKey(provider) {
@@ -231,7 +231,7 @@ export function createChannelState(config, persistence = null) {
                 }
                 cooldownMeta.delete(`${key}\u0000${accountId}`);
             }
-            // 渠道退避 / 换号锁取更晚；在飞累加（恢复期恒 0，运行期换表防御性合并）；游标取大
+            // 渠道退避 / 换号锁取更晚；处理中累加（恢复期恒 0，运行期换表防御性合并）；游标取大
             if (state.channelCooldownUntil > target.channelCooldownUntil) {
                 target.channelCooldownUntil = state.channelCooldownUntil;
                 target.channelCooldownReason = state.channelCooldownReason;
@@ -657,7 +657,7 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
-    /** 换号：要求在飞已清零且锁空闲；调用方先 beginSwitch 再 completeSwitch。 */
+    /** 换号：要求处理中已清零且锁空闲；调用方先 beginSwitch 再 completeSwitch。 */
     function beginSwitch(provider, now = Date.now()) {
         const state = stateOf(provider);
         if (state.switching) {
@@ -716,7 +716,7 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
-    /** 在飞 +1（带渠道上限），抢不到返回 false，调用方重新选路。 */
+    /** 处理中 +1（带渠道上限），抢不到返回 false，调用方重新选路。 */
     function tryAcquire(provider, max) {
         const state = stateOf(provider);
         if (state.inFlight >= max) {
@@ -726,7 +726,7 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
-    /** 在飞 -1（下限 0），同时记录最近服务时刻（同分排序用）。 */
+    /** 处理中 -1（下限 0），同时记录最近服务时刻（同分排序用）。 */
     function release(provider) {
         const state = stateOf(provider);
         state.inFlight = Math.max(0, state.inFlight - 1);

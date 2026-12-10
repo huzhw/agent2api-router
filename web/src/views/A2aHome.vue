@@ -7,7 +7,7 @@ import { fmtClock, fmtDateTime } from '../format.js';
  * 接入总览 · Agent2API（多渠道反代）。
  *
  * 只显示这一块接入的读数：网关是否可达、账号 / 渠道 / 模型规模、最近同步时间。
- * 开关写 routing.access.agent2api.enabled：停用只影响 Router 选路，不在飞的请求不动。
+ * 开关写 routing.access.agent2api.enabled：停用只影响 Router 选路，正在处理中的请求不动。
  */
 const REFRESH_MS = 15000;
 

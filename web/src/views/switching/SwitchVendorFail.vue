@@ -25,7 +25,7 @@ const props = defineProps({
 const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
 
 /**
- * 外部并发闸的实时读数（只读）：受闸渠道的上游入口当前在飞几路、上限几路。
+ * 外部并发闸的实时读数（只读）：受闸渠道的上游入口当前处理中几路、上限几路。
  * 读不到就不显示数字，只保留规则说明。
  *
  * 页面开着时按 5 秒跟一轮（后端自己每秒刷一次读数）：只在挂载时读一次的话，
@@ -55,7 +55,7 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 入口读数文案：有新鲜读数写「在飞 x / 上限 y」，否则写「暂无读数（放行）」。 */
+/** 入口读数文案：有新鲜读数写「处理中 x / 上限 y」，否则写「暂无读数（放行）」。 */
 function gateReading(target) {
     const live = (gate.value?.targets ?? []).find(item => item.provider === target.provider);
     if (!live || !live.fresh) {
@@ -65,7 +65,7 @@ function gateReading(target) {
 }
 
 /**
- * 入口在飞数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。
+ * 入口处理中数最多到几路还可以发：发出去之后仍要给其它调用方留够 reserve 路。
  * 上限比 reserve 还小时算出来是负数（如上限 2、要留 2 路 → -1），
  * 那说明这条渠道永远发不出去，写成「0 路」会误导成「空着就能发」，单独说清。
  */

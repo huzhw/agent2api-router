@@ -45,7 +45,7 @@ let timer = null;
 let pullInFlight = false;
 
 async function pull() {
-    // 在飞去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
+    // 轮询去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
     if (pullInFlight) {
         return;
     }

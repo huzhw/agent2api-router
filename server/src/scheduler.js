@@ -24,7 +24,7 @@ import {
  *   ④ 官方性：中转给的是模型厂牌原版权重（官方来源）优先于「无法确认」；
  *   ⑤ 成本（costMode=prefer 时）：官方性之后直接比价格，便宜的优先；
  *   ⑥ 粘性：活跃号直连 > 首次激活 > 换号——降为组内平局，避免同偏好内反复换号；
- *   ⑦ 负载：在飞最少 → 最久没服务 → 渠道名；
+ *   ⑦ 负载：处理中最少 → 最久没服务 → 渠道名；
  *   ⑧ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
  *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按模型评分高的先选，其余键顺序不变。
  * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档；输出需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)，
@@ -565,10 +565,10 @@ export function createScheduler({ config, channelState, registry, metrics = null
             const state = channelState.stateOf(provider);
             const maxInFlight = Number(routing.maxInFlightPerChannel ?? 2);
             if (state.inFlight >= maxInFlight) {
-                rejectProvider(provider, 'inFlightFull', `在飞 ${state.inFlight} / 上限 ${maxInFlight}`);
+                rejectProvider(provider, 'inFlightFull', `处理中 ${state.inFlight} / 上限 ${maxInFlight}`);
                 continue;
             }
-            // 外部并发闸：渠道上游是别的号池入口时，先看入口的在飞数（读的是后台刷新的快照，
+            // 外部并发闸：渠道上游是别的号池入口时，先看入口的处理中数（读的是后台刷新的快照，
             // 读不到或过期就放行）。只跳过这次、不写冷却：满载是「此刻忙」，不是渠道坏了。
             if (externalInflight) {
                 const external = externalInflight.check(channelId, now);
@@ -610,9 +610,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     switchReason = 'notInEntry';
                 }
             } else {
-                // 旧号不可用，但既不能换号（在飞没清零）也不能换（换号锁没释放）
+                // 旧号不可用，但既不能换号（处理中没清零）也不能换（换号锁没释放）
                 if (state.inFlight > 0) {
-                    rejectProvider(provider, 'activeBusy', `旧号不可用，但渠道在飞 ${state.inFlight} 没清零`);
+                    rejectProvider(provider, 'activeBusy', `旧号不可用，但渠道处理中 ${state.inFlight} 没清零`);
                 } else {
                     rejectProvider(provider, 'switchLocked', '旧号不可用，但换号锁未释放');
                 }
@@ -695,7 +695,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
         }
 
         // 选路排序（比较器在 channelOrder.js，与「模型排序」页共用）：
-        // 渠道顺位（本单可服务条目的最小档，低档有实测且差距到阈值让高档越档）→ 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 在飞 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
+        // 渠道顺位（本单可服务条目的最小档，低档有实测且差距到阈值让高档越档）→ 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 处理中 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
         // capDesc 口径退回老顺序：模型评分 → 实测健康分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
         const compareCtx = {
             mode: priorityMode,

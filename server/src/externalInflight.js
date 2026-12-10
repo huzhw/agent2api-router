@@ -1,8 +1,8 @@
 /**
  * 外部并发闸（运行时）：渠道的上游是别的号池入口（如面板的 /wbhub/v1）时，
- * 那个入口有自己的并发总闸，并且同一份额度还有别的调用方在用 —— 本路由只看自己的在飞数，
+ * 那个入口有自己的并发总闸，并且同一份额度还有别的调用方在用 —— 本路由只看自己的并发数，
  * 不知道入口已经满了，把请求送过去只会被入口拒掉，或者被入口兜底到别处绕一圈。
- * 本模块后台刷新入口的在飞读数，调度选路时同步读快照决定这次发不发。
+ * 本模块后台刷新入口的并发读数，调度选路时同步读快照决定这次发不发。
  *
  * 为什么后台刷新、不在选路时现查：scheduler.select 是同步函数，选路路径里不能 await。
  *
@@ -38,7 +38,7 @@ export function createExternalInflight({ config, fetchImpl = fetch, logLine = ()
     let timer = null;
     let refreshing = false;
 
-    /** 读一次入口总览：只取在飞数与上限两个字段，其余字段（含网关密钥）用完即丢。 */
+    /** 读一次入口总览：只取并发数与上限两个字段，其余字段（含网关密钥）用完即丢。 */
     async function readTarget(target) {
         const url = urlOverride || target.url;
         try {
@@ -139,7 +139,7 @@ export function createExternalInflight({ config, fetchImpl = fetch, logLine = ()
     }
 
     /**
-     * 读数快照（管理台只读展示）：每个目标当前的在飞 / 上限 / 读数时刻 / 是否新鲜。
+     * 读数快照（管理台只读展示）：每个目标当前的处理中 / 上限 / 读数时刻 / 是否新鲜。
      * 只出这两个数值字段，不含入口返回的其它内容。
      */
     function status(nowMs = now()) {

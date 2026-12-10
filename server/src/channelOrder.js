@@ -215,9 +215,9 @@ export function computeChannelOrders(pools, isEnabled = null, canServe = null) {
  * capAsc（默认）：① 尝试顺序升序（本单可服务条目的最小规格档小的先试；低档渠道「有实测」且
  *                健康分比高档差到 healthCrossTierGap 阈值以上时，高档越档先试——中性不让位）
  *                ② 模型评分降序
- *                ③ 实测健康分降序 ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
+ *                ③ 实测健康分降序 ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  * capDesc（老口径）：① 模型评分降序 ② 实测健康分降序 ③ 官方来源降序 ④〔成本 prefer〕⑤ 池下标
- *                ⑥ 换号档 ⑦ 在飞 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
+ *                ⑥ 换号档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  */
 export function compareChannelCandidates(left, right, ctx = {}) {
     const mode = ctx.mode === 'capDesc' ? 'capDesc' : 'capAsc';

@@ -129,7 +129,7 @@ function priceText(value) {
 const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 
 /**
- * 请求序号：连续翻页 / 改搜索词 / 切范围时会有多份请求在飞，
+ * 请求序号：连续翻页 / 改搜索词 / 切范围时会有多份请求处理中，
  * 只认最后发出的那一份，先发后到的旧响应不覆盖新结果。
  */
 let loadSeq = 0;

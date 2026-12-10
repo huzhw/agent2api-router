@@ -116,7 +116,7 @@ export const ROUTING_DURATION_DEFAULTS = {
 
 /**
  * 外部并发闸：渠道的上游是别的号池入口（如面板 /wbhub/v1，总闸 4 路）时，
- * 先看入口的在飞数再决定发不发。
+ * 先看入口的处理中数再决定发不发。
  * - reserve：给入口其它调用方留的路数 —— 本路由发出去之后，对方至少还有这么多路可用；
  * - backoffSec：被入口以「并发已满」拒掉后的起步退避（只跳过不发时不退避）；
  * - escalateCount / escalateWindowSec：窗口内连续被拒满这么多次，说明入口长时间满载；

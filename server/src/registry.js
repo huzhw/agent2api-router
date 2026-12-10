@@ -1512,7 +1512,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 连接数同步：网关没有在飞请求时返回空对象，页面据此留空（不显示 0）。
+     * 连接数同步：网关没有处理中请求时返回空对象，页面据此留空（不显示 0）。
      */
     async function syncConnections() {
         try {

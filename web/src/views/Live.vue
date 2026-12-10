@@ -33,7 +33,7 @@ let tickTimer = null;
 let pullInFlight = false;
 
 async function pull() {
-    // 在飞去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
+    // 轮询去重：上一轮还没回来就跳过本轮（后端慢时 5 秒轮询会堆请求）
     if (pullInFlight) {
         return;
     }
@@ -42,7 +42,7 @@ async function pull() {
     try {
         const status = await fetchStatus();
         channels.value = Array.isArray(status.channels) ? status.channels : [];
-        // 在飞上限 / 换号锁时长都跟运行参数走：status 里现成带着 routing，不用另发请求
+        // 并发上限 / 换号锁时长都跟运行参数走：status 里现成带着 routing，不用另发请求
         if (status.routing) {
             routing.value = status.routing;
         }
@@ -153,7 +153,7 @@ const switchLockSec = computed(() => {
     return Number.isFinite(value) && value > 0 ? value : null;
 });
 
-/** 单渠道在飞上限（运行参数 maxInFlightPerChannel）：页面文案跟配置走，不写死 2。 */
+/** 单渠道并发上限（运行参数 maxInFlightPerChannel）：页面文案跟配置走，不写死 2。 */
 const maxInFlight = computed(() => {
     const value = Number(routing.value?.maxInFlightPerChannel);
     return Number.isFinite(value) && value > 0 ? value : null;
@@ -445,7 +445,7 @@ function coolingTitle(channel) {
     box-shadow: var(--vr-card-shadow);
 }
 
-/* 左侧 3px 语义色条：活跃渠道靛蓝 / 在飞信息蓝 / 换号锁琥珀 / 暂停红 */
+/* 左侧 3px 语义色条：活跃渠道靛蓝 / 处理中状态蓝 / 换号锁琥珀 / 暂停红 */
 .live-stat::before {
     content: '';
     position: absolute;

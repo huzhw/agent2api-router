@@ -2,14 +2,14 @@
  * 外部并发闸的纯逻辑：前后端同一份（调度判定与页面文案同口径，不含任何运行时依赖）。
  *
  * 用在「渠道的上游是别的号池入口」这种链路上：入口（如面板的 /wbhub/v1）有自己的并发总闸，
- * 而且同一份额度还有别的调用方在用，本路由只看自己的在飞数不知道入口已经满了。
+ * 而且同一份额度还有别的调用方在用，本路由只看自己的并发数不知道入口已经满了。
  *
- * 判定口径：入口按「在飞 >= 上限」拒请求，本路由每发一个会让入口在飞 +1，
+ * 判定口径：入口按「处理中 >= 上限」拒请求，本路由每发一个会让入口处理中 +1，
  * 所以要求「发出去之后」仍给入口的其它调用方留够 reserve 路：
- *   在飞 + 1 + reserve <= 上限  → 放行
+ *   处理中 + 1 + reserve <= 上限  → 放行
  *   否则                       → 这次不发（只跳过，不写冷却）
  *
- * 读数不完整（缺在飞或缺上限）一律放行：不拿缺数当满载。
+ * 读数不完整（缺处理中或缺上限）一律放行：不拿缺数当满载。
  */
 import { EXTERNAL_INFLIGHT_POLICY } from './failureDurations.js';
 
@@ -26,7 +26,7 @@ export const EXTERNAL_INFLIGHT_TARGETS = [
         provider: 'wbhub',
         access: 'workbuddy',
         label: 'WorkBuddy 池（面板）',
-        /** 入口在飞读数地址（面板「统一网关」总览，本机无鉴权） */
+        /** 入口并发读数地址（面板「统一网关」总览，本机无鉴权） */
         url: 'http://127.0.0.1:18787/api/uni/overview',
         reserve: EXTERNAL_INFLIGHT_POLICY.reserve
     }
@@ -65,7 +65,7 @@ function numberOrNull(value) {
  */
 export function decideExternalInflight(snapshot, { reserve = EXTERNAL_INFLIGHT_POLICY.reserve } = {}) {
     // 先判空再转数字：Number(null) === 0、Number('') === 0，直接转会把手里的空字段
-    // 当成「在飞 0」，入口上限小时反而可能算出「满了」而误拦 —— 与「读数不完整一律放行」相反。
+    // 当成「处理中 0」，入口上限小时反而可能算出「满了」而误拦 —— 与「读数不完整一律放行」相反。
     const inflight = numberOrNull(snapshot?.inflight);
     const max = numberOrNull(snapshot?.maxConcurrent);
     if (inflight === null || max === null || max <= 0) {

@@ -41,7 +41,7 @@ const notice = ref('');
 const pendingKeys = ref(new Set());
 let timer = null;
 /**
- * 手动触发成功后会 await pull()，定时轮询也可能同时在飞：慢的旧响应回来得晚会把新台账盖掉。
+ * 手动触发成功后会 await pull()，定时轮询也可能同时有一份在跑：慢的旧响应回来得晚会把新台账盖掉。
  * 用序号只接受最新一轮的结果。
  */
 let requestSeq = 0;

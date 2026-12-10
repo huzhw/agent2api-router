@@ -719,10 +719,10 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'inFlightFull',
             access: ACCESS_WILDCARD,
             label: REJECT_REASONS.inFlightFull,
-            trigger: '该渠道在飞请求已达上限',
+            trigger: '该渠道处理中请求已达上限',
             scope: '渠道',
             action: '本轮不再往这个渠道加请求（排队或选别的渠道）',
-            current: `每渠道最多 ${maxInFlight} 个在飞（maxInFlightPerChannel）`,
+            current: `每渠道最多 ${maxInFlight} 个处理中（maxInFlightPerChannel）`,
             params: ['maxInFlightPerChannel'],
             source: 'scheduler.js · inFlightFull'
         },
@@ -758,11 +758,11 @@ export function buildLockRules(routing = {}, { accessId } = {}) {
         /**
          * 渠道族口径（2026-12-06 起）：本目录里 scope 写「渠道 / 整条渠道 / 渠道 × 模型」的规则，
          * 实际按「族」生效 —— 同一家上游被网关拆成的多个插件条目（raccoon / raccoon-plugin、
-         * trae / trae-cn）共享单活跃号、在飞上限、渠道退避、换号锁与条目级惩罚；
+         * trae / trae-cn）共享单活跃号、并发上限、渠道退避、换号锁与条目级惩罚；
          * 账号冷却按账号 id 记，同族同号共享。族表由后端按名称亲和自动判，
          * 设置页「渠道族」可核对（shared/channelFamily.js）。
          */
-        familyNote: '渠道级规则按「族」生效：同家上游的插件条目（<base>-plugin / <base>-cn）共享单活跃号、在飞上限、渠道退避、换号锁与条目级惩罚',
+        familyNote: '渠道级规则按「族」生效：同家上游的插件条目（<base>-plugin / <base>-cn）共享单活跃号、并发上限、渠道退避、换号锁与条目级惩罚',
         groups: [
             {
                 key: 'penalty',
