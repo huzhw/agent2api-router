@@ -180,26 +180,44 @@ const registry = createRegistry(config, {
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 
+const accessHub = createAccessHub({ logLine });
+
 /**
  * 接入注册表：按 routing.access 里配的接入逐个建适配器（类型 → 工厂登记在 access/registry.js）。
  * 加一个独立反代只写适配器 + 配置，这里不用改；类型没登记或建失败的只记日志、跳过这一家。
+ *
+ * **可重复调用**：已注册的接入跳过、只补建配置里新出现的。降级启动时（MySQL 不可用，
+ * 用的是 config.json/默认值）库里配的接入一个都建不出来 —— 默认值只有 agent2api / zcode2api，
+ * workbuddy 这类只存在库里的接入会整天不参与选路。配置自愈把库里的 access 读回来之后
+ * 必须再跑一次，否则要等到下次重启。
+ *
+ * @param {string} reason 调用来源（日志用；boot 不单独记成功，免得每次启动多两行）
  */
-const accessHub = createAccessHub({ logLine });
-for (const [accessId, entry] of Object.entries(config.routing?.access ?? {})) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        continue;
-    }
-    const kind = typeof entry.kind === 'string' && entry.kind.trim() ? entry.kind.trim() : accessId;
-    if (!hasAccessFactory(kind)) {
-        logLine('access', `接入 ${accessId} 的类型 ${kind} 没有登记适配器，跳过`);
-        continue;
-    }
-    try {
-        accessHub.register(createAccessAdapter(kind, { config, registry, logLine, accessId }));
-    } catch (error) {
-        logLine('access', `接入 ${accessId}（${kind}）注册失败：${error?.message || error}`);
+function registerAccessAdapters(reason) {
+    for (const [accessId, entry] of Object.entries(config.routing?.access ?? {})) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            continue;
+        }
+        // 已注册的不重建：重建会换掉适配器实例，它在飞读数、专用 key 明文缓存一起丢
+        if (accessHub.adapterOf(accessId)) {
+            continue;
+        }
+        const kind = typeof entry.kind === 'string' && entry.kind.trim() ? entry.kind.trim() : accessId;
+        if (!hasAccessFactory(kind)) {
+            logLine('access', `接入 ${accessId} 的类型 ${kind} 没有登记适配器，跳过`);
+            continue;
+        }
+        try {
+            accessHub.register(createAccessAdapter(kind, { config, registry, logLine, accessId }));
+            if (reason !== 'boot') {
+                logLine('access', `接入 ${accessId}（${kind}）已注册 · ${reason}`);
+            }
+        } catch (error) {
+            logLine('access', `接入 ${accessId}（${kind}）注册失败：${error?.message || error}`);
+        }
     }
 }
+registerAccessAdapters('boot');
 
 /**
  * 接入层两个后台作业的运行状态（原来失败只进日志文件，管理台「定时任务」页看不到）：
@@ -432,6 +450,78 @@ function scheduleAccessSync() {
     timer.unref();
 }
 scheduleAccessSync();
+
+/**
+ * 配置降级自愈：启动时 MySQL 不可用会降级用 config.json/默认值（默认值里签到开关是关的、
+ * 库里配的接入也建不出来）。原先只有打开管理台页面（GET /api/router/config）才会重连 ——
+ * 没人开页面就永远跑在默认值上（2026-12-10 实证：08:00 主轮没起，09:21 打开页面才开跑）。
+ * 这里后台按 10s → 30s → 60s 退避重试，成功即切回真源并补建接入适配器，之后不再巡检。
+ */
+let configRecoveryAttempt = 0;
+/** 恢复动作在飞时的共用 Promise：页面刷新与后台巡检可能同时撞上，别并发 init/sync */
+let configRecoveryInflight = null;
+
+/**
+ * 从 MySQL 重读配置并切回真源；已经是 mysql 真源时直接返回。
+ *
+ * @param {string} reason 触发来源（日志用：后台巡检 / 页面刷新）
+ * @returns {Promise<boolean>} true = 当前已是 mysql 真源
+ */
+async function recoverRoutingConfig(reason) {
+    if (configSource === 'mysql') {
+        return true;
+    }
+    if (configRecoveryInflight) {
+        return configRecoveryInflight;
+    }
+    configRecoveryInflight = (async () => {
+        // 先只读重读（绝大多数情况库只是晚起，表都在）；读不到再走 init 补建表 ——
+        // 空库首次恢复时 init 会灌种子，与启动路径同一语义，别在正常恢复时白写一遍库
+        let reloaded = await routingStore.tryReload();
+        if (!reloaded) {
+            reloaded = await routingStore.init();
+        }
+        if (!reloaded) {
+            return false;
+        }
+        Object.assign(config.routing, reloaded);
+        configSource = 'mysql';
+        const info = routingStore.info(true);
+        logLine('config', `MySQL 已恢复（${reason}），路由配置切回数据库真源 · revision ${info.revision}`);
+        // 降级期间按默认值建的接入是缺的（如 workbuddy 只存在库里）：补建后立刻合并拓扑并同步一轮
+        registerAccessAdapters('config-recover');
+        refreshAccessHub();
+        syncAccesses('config-recover').catch(error => {
+            logLine('access', `配置恢复后的接入同步失败：${error?.message || String(error)}`);
+        });
+        return true;
+    })().finally(() => {
+        configRecoveryInflight = null;
+    });
+    return configRecoveryInflight;
+}
+
+function scheduleConfigRecovery() {
+    if (configSource === 'mysql') {
+        return;
+    }
+    const delay = [10000, 30000, 60000][Math.min(configRecoveryAttempt, 2)];
+    configRecoveryAttempt += 1;
+    const timer = setTimeout(async () => {
+        try {
+            if (await recoverRoutingConfig('后台巡检')) {
+                configRecoveryAttempt = 0;
+                return;
+            }
+        } catch (error) {
+            logLine('config', `配置恢复巡检失败：${error?.message || String(error)}`);
+        }
+        scheduleConfigRecovery();
+    }, delay);
+    timer.unref();
+}
+scheduleConfigRecovery();
+
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
@@ -1952,13 +2042,11 @@ app.post('/api/router/groups/cleanup-extras', async () => registry.cleanupExtraG
  * 档位变了立刻重算对账计划（rank / 计划条数跟着变）。
  */
 app.get('/api/router/config', async () => {
-    if (configSource === 'file') {
-        const reloaded = await routingStore.tryReload();
-        if (reloaded) {
-            Object.assign(config.routing, reloaded);
-            configSource = 'mysql';
-            logLine('config', 'MySQL 已恢复，路由配置切回数据库真源');
-        }
+    // 库恢复后切回真源：与后台巡检同一个入口（顺带补建接入适配器，光 assign 配置补不回来）
+    try {
+        await recoverRoutingConfig('页面刷新');
+    } catch (error) {
+        logLine('config', `配置恢复失败（页面刷新）：${error?.message || String(error)}`);
     }
     const connected = await routingStore.ping();
     return {
