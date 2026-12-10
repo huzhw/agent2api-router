@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess, fetchAccessAccounts } from '../api.js';
-import { fmtAmount, fmtDateTime, fmtDuration } from '../format.js';
+import { fmtDateTime, fmtDuration } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 
@@ -102,7 +102,7 @@ const creditsLine = computed(() => {
         const name = displayOr(row?.account, '（未标段）');
         let value = '—';
         if (row?.total !== null && row?.total !== undefined) {
-            value = fmtAmount(row.total);
+            value = fmtExact(row.total);
         }
         parts.push(`${name} ${value}`);
     }
@@ -145,8 +145,24 @@ function displayOr(value, fallback) {
 }
 
 /**
+ * 精确数值：余额 / 额度一律显示到个位 —— 不折万 / 亿、不加单位、不加千分位。
+ * 空值 / 非法值写「—」，不拿 0 冒充。
+ */
+function fmtExact(value) {
+    if (value === null || value === undefined || value === '') {
+        return '—';
+    }
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        return '—';
+    }
+    return String(Math.round(number));
+}
+
+/**
  * 余额读数：balance 为 null 或 remaining 为 null = 未查询 → 「—」；
- * unlimited = true 写「不限量」；否则显示数值（大数走 fmtAmount）+ 单位。
+ * unlimited = true 写「不限量」；否则只显示数值（精确到个位，不折万 / 亿、不加单位）。
+ * 不拼上游单位（credit 这类英文单位只会添乱）；百分比读数保留 %。
  */
 function balanceText(balance) {
     if (!balance || typeof balance !== 'object') {
@@ -158,10 +174,10 @@ function balanceText(balance) {
     if (balance.remaining === null || balance.remaining === undefined) {
         return '—';
     }
-    const unit = typeof balance.unit === 'string' ? balance.unit : '';
-    const amount = fmtAmount(balance.remaining);
-    if (unit) {
-        return `${amount} ${unit}`;
+    const unit = typeof balance.unit === 'string' ? balance.unit.trim() : '';
+    const amount = fmtExact(balance.remaining);
+    if (unit === '%') {
+        return `${amount}%`;
     }
     return amount;
 }
@@ -283,11 +299,11 @@ function quotaRows(account) {
 function quotaLine(bucket) {
     let remaining = '—';
     if (bucket?.remaining !== null && bucket?.remaining !== undefined) {
-        remaining = fmtAmount(bucket.remaining);
+        remaining = fmtExact(bucket.remaining);
     }
     let total = '—';
     if (bucket?.total !== null && bucket?.total !== undefined) {
-        total = fmtAmount(bucket.total);
+        total = fmtExact(bucket.total);
     }
     return `${remaining} / ${total}`;
 }
@@ -296,7 +312,7 @@ function quotaLine(bucket) {
 function quotaTitle(bucket) {
     const lines = [`模型：${bucket?.model ?? '—'}`];
     if (bucket?.used !== null && bucket?.used !== undefined) {
-        lines.push(`已用：${fmtAmount(bucket.used)}`);
+        lines.push(`已用：${fmtExact(bucket.used)}`);
     }
     if (bucket?.expiresAt) {
         lines.push(`到期：${fmtDateTime(bucket.expiresAt)}`);
@@ -308,11 +324,11 @@ function quotaTitle(bucket) {
 function windowLine(window) {
     let used = '—';
     if (window?.used !== null && window?.used !== undefined) {
-        used = fmtAmount(window.used);
+        used = fmtExact(window.used);
     }
     let budget = '—';
     if (window?.budget !== null && window?.budget !== undefined) {
-        budget = fmtAmount(window.budget);
+        budget = fmtExact(window.budget);
     }
     return `${used} / ${budget}`;
 }
@@ -321,7 +337,7 @@ function windowLine(window) {
 function windowTitle(window) {
     const lines = [`模型：${window?.model ?? '—'}`];
     if (window?.remaining !== null && window?.remaining !== undefined) {
-        lines.push(`剩余：${fmtAmount(window.remaining)}`);
+        lines.push(`剩余：${fmtExact(window.remaining)}`);
     }
     if (window?.usedPct !== null && window?.usedPct !== undefined) {
         lines.push(`已用占比：${window.usedPct}%`);

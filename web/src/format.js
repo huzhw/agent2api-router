@@ -256,26 +256,13 @@ export function fmtTokensCoarse(value) {
 }
 
 /**
- * 实际用量 token → 293.7K / 2.43M（一位小数，够看量级又不失真）。
- * 只给「真实花了多少」的读数用（请求流水页的输入 / 输出 / 合计）；
- * 规格档位那种要照着核账的数字仍走 fmtTokens，别混用两套口径。
+ * 实际用量 token → 中文单位：8,500 / 63.1万 / 1.1亿（不足 1 万用原数 + 千分位）。
+ * 只给「真实花了多少」的读数用（请求流水页的输入 / 输出 / 合计、各接入总览的用量）；
+ * 规格档位那种要照着核账的数字仍走 fmtTokens（K/M），别混用两套口径。
  * 空值 / 非法值显示 —，老记录缺字段时不能显示 0。
  */
 export function fmtTokenUsage(value) {
-    if (value === null || value === undefined || value === '') {
-        return '—';
-    }
-    const num = Number(value);
-    if (!Number.isFinite(num)) {
-        return '—';
-    }
-    if (num < 1000) {
-        return String(num);
-    }
-    if (num < 1000000) {
-        return `${trimZero((num / 1000).toFixed(1))}K`;
-    }
-    return `${trimZero((num / 1000000).toFixed(2))}M`;
+    return fmtTokensZh(value);
 }
 
 /**
@@ -320,7 +307,7 @@ export function fmtMoney(value) {
 }
 
 /**
- * 中文量级计数（亿 / 万）：12345 → 1.2万，1.2 亿 → 1.20亿。
+ * 中文量级计数（亿 / 万）：12345 → 1.2万，1.2 亿 → 1.2亿，8500 → 8,500。
  * 空值与非法值「—」；0 是有效读数，写 0。
  */
 export function fmtTokensZh(value) {
@@ -332,12 +319,17 @@ export function fmtTokensZh(value) {
         return '—';
     }
     if (number >= 100000000) {
-        return `${(number / 100000000).toFixed(2)}亿`;
+        return `${trimZero((number / 100000000).toFixed(2))}亿`;
+    }
+    // 千万级按整万显示（5976万），只保留小数会让读数变噪音
+    if (number >= 10000000) {
+        return `${Math.round(number / 10000)}万`;
     }
     if (number >= 10000) {
-        return `${(number / 10000).toFixed(1)}万`;
+        return `${trimZero((number / 10000).toFixed(1))}万`;
     }
-    return String(Math.round(number));
+    // 不足 1 万按原数 + 千分位（8,500），不再折成 K
+    return Math.round(number).toLocaleString('zh-CN');
 }
 
 /**
