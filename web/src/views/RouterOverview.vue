@@ -321,25 +321,28 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="account-page fit-page ro-page">
-        <!-- ── 状态带：一行 ─────────────────────────────── -->
-        <div class="ro-strip">
-            <span class="ro-strip-dot" :class="stripTone"></span>
-            <span class="ro-strip-item">Router 运行 <b>{{ uptimeText }}</b></span>
-            <span class="ro-strip-sep"></span>
-            <span class="ro-strip-item">接入 <b>{{ healthyAccesses }}/{{ accesses.length }}</b> 正常</span>
-            <span class="ro-strip-item">处理中 <b>{{ fmtInt(inflight) }}</b></span>
-            <span class="ro-strip-item" :class="{ 'is-warn': queueDepth > 0 }">排队 <b>{{ fmtInt(queueDepth) }}</b></span>
-            <span class="ro-strip-item" :class="{ 'is-warn': persistenceWarn }">惩罚状态 <b>{{ persistenceText }}</b></span>
+        <!-- ── 头部：页面标题 + 全局摘要一行 ─────────────────── -->
+        <div class="ro-top">
+            <h1 class="ro-title">运行监控</h1>
+            <div class="ro-strip">
+                <span class="ro-strip-dot" :class="stripTone"></span>
+                <span class="ro-strip-item">Router 运行 <b>{{ uptimeText }}</b></span>
+                <span class="ro-strip-sep"></span>
+                <span class="ro-strip-item">接入 <b>{{ healthyAccesses }}/{{ accesses.length }}</b> 正常</span>
+                <span class="ro-strip-item">处理中 <b>{{ fmtInt(inflight) }}</b></span>
+                <span class="ro-strip-item" :class="{ 'is-warn': queueDepth > 0 }">排队 <b>{{ fmtInt(queueDepth) }}</b></span>
+                <span class="ro-strip-item" :class="{ 'is-warn': persistenceWarn }">惩罚状态 <b>{{ persistenceText }}</b></span>
 
-            <button v-if="error" class="ro-strip-error" :title="error" @click="openDrawer">
-                读取失败 · 旧数据
-            </button>
-            <button v-if="alertCount > 0" class="ro-alert-badge" :class="{ 'is-danger': alertDanger }" @click="openDrawer">
-                <i></i>告警 {{ alertCount }}
-            </button>
+                <button v-if="error" class="ro-strip-error" :title="error" @click="openDrawer">
+                    读取失败 · 旧数据
+                </button>
+                <button v-if="alertCount > 0" class="ro-alert-badge" :class="{ 'is-danger': alertDanger }" @click="openDrawer">
+                    <i></i>告警 {{ alertCount }}
+                </button>
 
-            <span class="ro-strip-time">每 5 秒刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
-            <button class="ro-strip-refresh" :disabled="loading" @click="pullAll">刷新</button>
+                <span class="ro-strip-time">每 5 秒刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
+                <button class="ro-strip-refresh" :disabled="loading" @click="pullAll">刷新</button>
+            </div>
         </div>
 
         <!-- ── 首轮骨架 ──────────────────────────────────── -->
@@ -353,30 +356,29 @@ onBeforeUnmount(() => {
             <span>Router 启动后每 5 秒拉一次；先看服务日志有没有报错</span>
         </div>
 
-        <!-- ── 三段流水线 ────────────────────────────────── -->
+        <!-- ── 主体：左侧链路大卡 + 右侧用量卡；底部一排面板 ── -->
         <div v-else class="ro-body">
-            <div class="ro-band ro-band-usage">
-                <RoUsage :monitor="monitor" :today="today" :accesses="accesses" :updated-at="updatedAt" />
-            </div>
-            <div class="ro-band ro-band-chain">
+            <div class="ro-main">
                 <RoChain :requests="requests" :switches="switches" :monitor="monitor" :status="status" />
             </div>
-            <div class="ro-band ro-band-checkin">
-                <RoCheckin :makeup="makeup" />
+            <div class="ro-side">
+                <RoUsage :monitor="monitor" :today="today" :updated-at="updatedAt" />
             </div>
-            <RoDiagnostics
-                :status="status"
-                :locks="locks"
-                :switches="switches"
-                :metrics="metrics"
-                :monitor="monitor"
-                :updated-at="updatedAt"
-            />
-        </div>
-
-        <div class="ro-footer">
-            <span>只读 · 数据来自 Router 自己的运行态与流水 · 各家签到 / 消耗报表去对应接入的总览页</span>
-            <span>同一会话只列一次；点会话看请求，点请求看每次尝试与换号</span>
+            <div class="ro-bottom">
+                <div class="ro-bottom-checkin">
+                    <RoCheckin :makeup="makeup" :updated-at="updatedAt" />
+                </div>
+                <div class="ro-bottom-diag">
+                    <RoDiagnostics
+                        :status="status"
+                        :locks="locks"
+                        :switches="switches"
+                        :metrics="metrics"
+                        :monitor="monitor"
+                        :updated-at="updatedAt"
+                    />
+                </div>
+            </div>
         </div>
 
         <!-- ── 告警抽屉：页内绝对定位，不用全屏白卡 ───────── -->
@@ -417,34 +419,33 @@ onBeforeUnmount(() => {
    :root 一行不动；同名变量与全站一致，所以其它页面完全不受影响。 */
 
 .ro-page {
-    /* 本页自有变量 */
-    --ro-bg: #ffffff;
-    --ro-bg-glow:
-        radial-gradient(820px 320px at 8% -12%, rgba(79, 70, 229, 0.07), transparent 62%),
-        radial-gradient(700px 300px at 96% -10%, rgba(14, 165, 233, 0.06), transparent 60%);
+    /* 本页自有变量：浅灰蓝画布 + 白色大圆角卡片（参考稿风格） */
+    --ro-bg: #f4f6fb;
     --ro-panel: #ffffff;
-    --ro-panel-2: #f8fafc;
-    --ro-panel-3: #eef2f9;
-    --ro-line: #e6e8ec;
-    --ro-line-strong: #d8dde5;
-    --ro-text: #0f172a;
-    --ro-text-soft: #334155;
-    --ro-muted: #64748b;
-    --ro-faint: #94a3b8;
+    --ro-panel-2: #f7f9fc;
+    --ro-panel-3: #eef1f7;
+    --ro-stage: #f6f8fc;
+    --ro-line: #eef1f6;
+    --ro-line-strong: #dfe3ea;
+    --ro-text: #111827;
+    --ro-text-soft: #374151;
+    --ro-muted: #6b7280;
+    --ro-faint: #9ca3af;
     --ro-brand: #4f46e5;
+    --ro-brand-strong: #4338ca;
     --ro-brand-soft: #eef2ff;
     --ro-ok: #059669;
     --ro-ok-soft: #ecfdf5;
-    --ro-warn: #d97706;
+    --ro-warn: #b45309;
     --ro-warn-soft: #fffbeb;
     --ro-danger: #dc2626;
     --ro-danger-soft: #fef2f2;
-    --ro-info: #0ea5e9;
+    --ro-info: #0284c7;
     --ro-info-soft: #f0f9ff;
-    --ro-hairline: linear-gradient(90deg, rgba(79, 70, 229, 0) 0%, rgba(79, 70, 229, 0.42) 30%, rgba(14, 165, 233, 0.34) 64%, rgba(14, 165, 233, 0) 100%);
-    --ro-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(16, 24, 40, 0.04), 0 18px 38px -30px rgba(30, 41, 89, 0.3);
-    --ro-hover-lift: 0 12px 26px -18px rgba(30, 41, 89, 0.45);
-    --ro-scroll-thumb: #c8cede;
+    --ro-card-line: #eef1f6;
+    --ro-card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 30px -18px rgba(30, 41, 89, 0.28);
+    --ro-card-shadow-hover: 0 1px 2px rgba(16, 24, 40, 0.05), 0 16px 34px -18px rgba(30, 41, 89, 0.34);
+    --ro-scroll-thumb: #d5d9e2;
 
     position: relative;
     display: flex;
@@ -452,46 +453,50 @@ onBeforeUnmount(() => {
     min-width: 0;
     height: 100%;
     overflow: hidden;
-    border: 1px solid var(--line);
     border-radius: var(--radius);
-    background-color: var(--ro-bg);
-    background-image: var(--ro-bg-glow);
-    box-shadow: var(--ro-card-shadow);
+    background: var(--ro-bg);
     color: var(--ro-text);
 }
 
-/* 顶部发丝线：一条渐变压在最上方 */
-.ro-page::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    right: 0;
-    left: 0;
-    height: 1px;
-    background-image: var(--ro-hairline);
-    pointer-events: none;
+/* ── 头部：页面标题 + 全局摘要一行（不套卡片） ───────────── */
+.ro-top {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    flex: 0 0 auto;
+    min-width: 0;
+    padding: 12px 18px 10px;
 }
 
-/* ── 状态带 ───────────────────────────────────────────── */
+.ro-title {
+    flex: 0 0 auto;
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--ro-text);
+    white-space: nowrap;
+}
+
+/* ── 状态摘要：纯文字一行 ─────────────────────────────── */
 .ro-strip {
     display: flex;
     align-items: center;
     gap: 12px;
-    flex: 0 0 auto;
-    height: 36px;
-    padding: 0 14px;
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
-    border-bottom: 1px solid var(--ro-line);
     white-space: nowrap;
 }
 
 .ro-strip-dot {
     position: relative;
     flex: 0 0 auto;
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--ro-ok);
+    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
 }
 
 /* 呼吸环：正常 2.4 秒，异常 1.2 秒（异常更快，一眼能看出不对） */
@@ -506,10 +511,12 @@ onBeforeUnmount(() => {
 
 .ro-strip-dot.warn {
     background: var(--ro-warn);
+    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
 }
 
 .ro-strip-dot.danger {
     background: var(--ro-danger);
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
 }
 
 .ro-strip-dot.warn::before,
@@ -528,7 +535,8 @@ onBeforeUnmount(() => {
 
 .ro-strip-item b {
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-weight: 650;
+    font-size: 12px;
     color: var(--ro-text);
     font-variant-numeric: tabular-nums;
 }
@@ -541,36 +549,36 @@ onBeforeUnmount(() => {
 .ro-strip-sep {
     flex: 0 0 auto;
     width: 1px;
-    height: 12px;
-    background: var(--ro-line);
+    height: 13px;
+    background: var(--ro-card-line);
 }
 
-/* 读取失败 chip：红底，点开抽屉看全文 */
+/* 读取失败：红字按钮，点开抽屉看全文 */
 .ro-strip-error {
     flex: 0 0 auto;
-    padding: 1px 8px;
-    border: 1px solid rgba(248, 113, 113, 0.4);
-    border-radius: 99px;
-    background: var(--ro-danger-soft);
+    padding: 0;
+    border: none;
+    background: none;
     color: var(--ro-danger);
     font: inherit;
-    font-size: 10.5px;
+    font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
 }
 
-/* 告警徽标：只在有告警时出现 */
+/* 告警徽标：只在有告警时出现，纯文字 + 圆点 */
 .ro-alert-badge {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     flex: 0 0 auto;
-    padding: 1px 8px;
-    border: 1px solid var(--ro-line-strong);
-    border-radius: 99px;
-    background: var(--ro-panel-2);
-    color: var(--ro-text-soft);
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--ro-warn);
     font: inherit;
-    font-size: 10.5px;
+    font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
 }
 
@@ -578,93 +586,119 @@ onBeforeUnmount(() => {
     width: 5px;
     height: 5px;
     border-radius: 50%;
-    background: var(--ro-warn);
+    background: currentColor;
 }
 
 .ro-alert-badge.is-danger {
-    border-color: rgba(248, 113, 113, 0.4);
     color: var(--ro-danger);
-}
-
-.ro-alert-badge.is-danger i {
-    background: var(--ro-danger);
 }
 
 .ro-strip-time {
     margin-left: auto;
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: 11px;
     color: var(--ro-faint);
+    font-variant-numeric: tabular-nums;
 }
 
 .ro-strip-refresh {
     flex: 0 0 auto;
-    padding: 1px 9px;
+    padding: 3px 12px;
     border: 1px solid var(--ro-line-strong);
-    border-radius: 6px;
-    background: var(--ro-panel-2);
+    border-radius: 7px;
+    background: var(--ro-panel);
     color: var(--ro-text-soft);
     font: inherit;
-    font-size: 10.5px;
+    font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
+    transition: background-color 0.16s var(--vr-ease), border-color 0.16s var(--vr-ease);
 }
 
 .ro-strip-refresh:hover {
-    background: var(--ro-panel-3);
+    border-color: var(--ro-brand);
+    background: var(--ro-brand-soft);
+    color: var(--ro-brand);
 }
 
 .ro-strip-refresh:disabled {
-    opacity: 0.5;
+    opacity: 0.55;
     cursor: default;
 }
 
-/* ── 三段：flex 分高度 ─────────────────────────────────── */
+/* ── 主体：左链路大卡 + 右用量卡；底部一排面板 ───────────── */
 .ro-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 330px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0 18px 14px;
+    overflow: hidden;
+}
+
+.ro-main {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ro-main > .ro-chain {
     flex: 1 1 auto;
+    min-height: 0;
+}
+
+.ro-side {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ro-side > .ro-usage {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* 底部一排：签到卡 + 四块诊断（高度定死，卡内内容自己收） */
+.ro-bottom {
+    display: grid;
+    grid-template-columns: 296px minmax(0, 1fr);
+    gap: 12px;
+    grid-column: 1 / -1;
+    min-width: 0;
+    height: 204px;
+}
+
+.ro-bottom-checkin,
+.ro-bottom-diag {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
     min-height: 0;
     overflow: hidden;
 }
 
-.ro-band {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-}
-
-
-/* 用量段按内容高度（读数区不硬撑变形），链路段吃掉剩余高度：
-   数据多时四列排满，数据少时列底给一句说明，不留纯白。 */
-.ro-band-usage {
-    flex: 0 0 auto;
-    border-bottom: 1px solid var(--ro-line);
-}
-
-.ro-band-chain {
+.ro-bottom-checkin > .ro-checkin,
+.ro-bottom-diag > .ro-diag {
     flex: 1 1 auto;
-    min-height: 180px;
-    border-bottom: 1px solid var(--ro-line);
-}
-
-
-.ro-band-checkin {
-    flex: 0 0 auto;
 }
 
 /* ── 骨架 / 空态 ──────────────────────────────────────── */
 .ro-skeleton {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
+    gap: 10px;
     flex: 1 1 auto;
-    padding: 14px;
+    padding: 12px;
 }
 
 .ro-skeleton-card {
     height: 96px;
-    border-radius: 8px;
-    border: 1px solid var(--ro-line);
+    border-radius: 10px;
+    border: 1px solid var(--ro-card-line);
     background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 20%, rgba(99, 102, 241, 0.09) 46%, rgba(255, 255, 255, 0) 72%);
     background-size: 220% 100%;
     animation: ro-sk-sheen 1.4s ease-in-out infinite;
@@ -688,20 +722,6 @@ onBeforeUnmount(() => {
 
 .ro-empty span {
     font-size: 11px;
-    color: var(--ro-faint);
-}
-
-/* ── 页脚 ─────────────────────────────────────────────── */
-.ro-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex: 0 0 auto;
-    padding: 5px 14px;
-    border-top: 1px solid var(--ro-line);
-    background: var(--ro-panel);
-    font-size: 10.5px;
     color: var(--ro-faint);
 }
 
