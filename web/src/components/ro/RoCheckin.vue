@@ -1,19 +1,23 @@
 <script setup>
 import { computed } from 'vue';
 import { fmtClock, fmtInt } from '../../format.js';
-import { providerLabel } from '../../composables/useChannelMeta.js';
 
 /**
- * 段 3 · 今日签到（只读一瞥）。
+ * 今日签到 · 底部面板组最左。
  *
- * Router 全天错峰签到：这里只看进度、待签、失败与下一轮时刻。
- * 改参数 / 立即补签那些写操作留在「每日签到」页，本段不重复入口。
+ * 版式：左侧一个百分比大读数（这是这张卡唯一要说的结论），右侧一个小环当装饰性进度，
+ * 下面一行三段读数（已签 / 未签 / 失败），底部下一轮时刻。
+ *
+ * 为什么环缩到 72px 挪到右边：原来 104px 的环占满整卡高度，却只表达一个百分比，
+ * 把「43/47 已签」这个更具体的信息挤成了三行小字。
  *
  * 口径：没有应签账号时进度写「—」而不是 0%（不拿 0 冒充「还没开始」）。
  */
 const props = defineProps({
     /** GET /api/router/makeup/status */
-    makeup: { type: Object, default: null }
+    makeup: { type: Object, default: null },
+    /** 本轮读数时刻：只做响应式依赖，让倒计时跟着轮询重算 */
+    updatedAt: { type: Number, default: 0 }
 });
 
 const counts = computed(() => props.makeup?.today?.counts ?? null);
@@ -25,6 +29,13 @@ const rate = computed(() => {
         return null;
     }
     return Math.round((Number(data.done) / Number(data.total)) * 100);
+});
+
+/** 环形进度：半径 28 的周长；进度按百分比换算成弧长 */
+const RING_LEN = 2 * Math.PI * 28;
+const ringDash = computed(() => {
+    const value = rate.value;
+    return value === null ? 0 : (RING_LEN * Math.min(100, Math.max(0, value))) / 100;
 });
 
 /** 状态文案：进行中 / 主轮进行中 / 主轮已完成 / 等待开跑 */
@@ -48,103 +59,104 @@ const stateText = computed(() => {
 /** 状态色档：进行中 / 完成走 ok，等待走 muted */
 const stateTone = computed(() => {
     const text = stateText.value;
-    if (text === '进行中' || text === '主轮进行中') {
-        return 'ok';
-    }
-    if (text === '主轮已完成') {
+    if (text === '进行中' || text === '主轮进行中' || text === '主轮已完成') {
         return 'ok';
     }
     return 'muted';
 });
 
-/** 下一轮开跑时刻（毫秒 → hh:mm） */
-const nextRunText = computed(() => {
+/** 下一轮：时刻 + 倒计时（读一次 updatedAt 让它成为依赖） */
+const nextRun = computed(() => {
+    void props.updatedAt;
     const at = Number(props.makeup?.nextRunAt);
     if (!Number.isFinite(at) || at <= 0) {
-        return '—';
+        return { text: '—', remain: '' };
     }
-    return fmtClock(at);
+    const left = at - Date.now();
+    let remain = '';
+    if (left > 0) {
+        const minutes = Math.round(left / 60000);
+        remain = minutes >= 60 ? `${Math.floor(minutes / 60)} 小时后` : `${Math.max(1, minutes)} 分钟后`;
+    } else {
+        remain = '已到点';
+    }
+    return { text: fmtClock(at), remain };
 });
 
-/** 各渠道进度：待签多的排前，取前 3 家 */
-const providers = computed(() => {
-    const items = props.makeup?.today?.items ?? [];
-    const map = new Map();
-    for (const item of items) {
-        const provider = String(item?.provider ?? '');
-        if (!provider) {
-            continue;
-        }
-        const bucket = map.get(provider) ?? { provider, total: 0, done: 0, pending: 0, failed: 0 };
-        bucket.total += 1;
-        if (item.status === 'done') {
-            bucket.done += 1;
-        } else if (item.status === 'failed') {
-            bucket.failed += 1;
-        } else {
-            bucket.pending += 1;
-        }
-        map.set(provider, bucket);
+/** 三段读数：已签到 / 未签到 / 失败（失败有值才转红） */
+const stats = computed(() => {
+    const data = counts.value;
+    if (!data) {
+        return [];
     }
-    return [...map.values()]
-        .sort((left, right) => (right.pending - left.pending) || (right.total - left.total))
-        .slice(0, 3);
-});
-
-/** 流光只在「进行中且没签满」时跑（签满 / 未开跑不流动） */
-const flowing = computed(() => {
-    const value = rate.value;
-    if (value === null) {
-        return false;
-    }
-    return value > 0 && value < 100 && props.makeup?.running === true;
+    return [
+        { key: 'done', label: '已签', value: fmtInt(data.done), tone: 'brand' },
+        { key: 'pending', label: '未签', value: fmtInt(data.pending), tone: 'ok' },
+        { key: 'failed', label: '失败', value: fmtInt(data.failed), tone: Number(data.failed) > 0 ? 'danger' : 'muted' }
+    ];
 });
 </script>
 
 <template>
     <section class="ro-checkin">
-        <div class="ro-checkin-head">
-            <h2 class="ro-band-title">今日签到</h2>
+        <header class="ro-checkin-head">
+            <h2 class="ro-band-title">签到情况</h2>
             <span class="ro-state" :class="stateTone">{{ stateText }}</span>
+        </header>
+
+        <!-- 主读数：百分比 + 应签总数，右边小环当装饰 -->
+        <div class="ro-checkin-body">
+            <div class="ro-checkin-lead">
+                <strong class="ro-checkin-rate">{{ rate === null ? '—' : `${rate}%` }}</strong>
+                <span class="ro-checkin-sub">
+                    <template v-if="counts">共 {{ fmtInt(counts.total) }} 个号应签</template>
+                    <template v-else>读数没到</template>
+                </span>
+            </div>
+            <div class="ro-ring" aria-hidden="true">
+                <svg viewBox="0 0 72 72">
+                    <circle class="ro-ring-track" cx="36" cy="36" r="28" />
+                    <circle
+                        class="ro-ring-bar"
+                        cx="36"
+                        cy="36"
+                        r="28"
+                        :stroke-dasharray="`${ringDash} ${RING_LEN}`"
+                        transform="rotate(-90 36 36)"
+                    />
+                </svg>
+            </div>
         </div>
 
-        <template v-if="counts">
-            <div class="ro-checkin-main">
-                <span class="ro-checkin-num">
-                    {{ fmtInt(counts.done) }}<i>/{{ fmtInt(counts.total) }}</i>
-                </span>
-                <span class="ro-checkin-pct">{{ rate === null ? '—' : `${rate}%` }}</span>
+        <!-- 三段读数一行：标签在上、数值在下，比原来三行横排更省高度 -->
+        <div v-if="counts" class="ro-checkin-stats">
+            <div v-for="item in stats" :key="item.key" class="ro-stat" :class="`tone-${item.tone}`">
+                <span class="ro-stat-label"><i></i>{{ item.label }}</span>
+                <b class="ro-stat-value">{{ item.value }}</b>
             </div>
-            <div class="ro-progress" :class="{ 'is-flowing': flowing }">
-                <i :style="{ width: `${rate === null ? 0 : rate}%` }">
-                    <em class="ro-flow"></em>
-                </i>
-            </div>
-            <div class="ro-checkin-nums">
-                <span>待签 <b>{{ fmtInt(counts.pending) }}</b></span>
-                <span :class="{ 'is-danger': Number(counts.failed) > 0 }">失败 <b>{{ fmtInt(counts.failed) }}</b></span>
-                <span>下一轮 <b>{{ nextRunText }}</b></span>
-            </div>
-            <div v-if="providers.length > 0" class="ro-checkin-chips">
-                <span v-for="item in providers" :key="item.provider" :title="item.provider">
-                    {{ providerLabel(item.provider, { withAccess: false }) }}
-                    <b>{{ item.done }}/{{ item.total }}</b>
-                </span>
-            </div>
-        </template>
-        <div v-else class="ro-checkin-empty">
-            签到读数没读到
-            <span>Router 全天错峰签到；进度与逐号明细去「每日签到」页</span>
+        </div>
+        <div v-else class="ro-checkin-empty">签到读数没读到</div>
+
+        <div v-if="counts" class="ro-checkin-next">
+            下一轮 <b>{{ nextRun.text }}</b>
+            <span v-if="nextRun.remain">{{ nextRun.remain }}</span>
         </div>
     </section>
 </template>
 
 <style scoped>
+/* 白卡：标题 / 百分比 + 小环 / 三段读数 / 下一轮 */
 .ro-checkin {
     display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 9px 14px;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    height: 100%;
+    padding: 14px 16px 12px;
+    border-radius: 16px;
+    background: var(--ro-panel);
+    box-shadow: var(--ro-card-shadow);
+    overflow: hidden;
 }
 
 .ro-checkin-head {
@@ -156,183 +168,191 @@ const flowing = computed(() => {
 
 .ro-band-title {
     margin: 0;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
+    font-size: 14px;
+    font-weight: 700;
     color: var(--ro-text);
     white-space: nowrap;
 }
 
 .ro-state {
-    padding: 1px 7px;
-    border-radius: 99px;
-    font-size: 10px;
-    line-height: 15px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
     white-space: nowrap;
 }
 
+.ro-state::before {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
 .ro-state.ok {
-    background: var(--ro-ok-soft);
     color: var(--ro-ok);
 }
 
 .ro-state.muted {
-    background: var(--ro-panel-3);
     color: var(--ro-muted);
 }
 
-/* 大读数：已签 / 总数 */
-.ro-checkin-main {
+/* ── 主读数区：百分比 + 小环 ────────────────────────────── */
+.ro-checkin-body {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ro-checkin-lead {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.ro-checkin-rate {
+    font-family: var(--font-mono);
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: var(--ro-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.ro-checkin-sub {
+    overflow: hidden;
+    font-size: 10.5px;
+    color: var(--ro-faint);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 小环：只当进度装饰，不再承担读数职责 */
+.ro-ring {
+    position: relative;
+    flex: 0 0 auto;
+    width: 62px;
+    height: 62px;
+}
+
+.ro-ring svg {
+    width: 100%;
+    height: 100%;
+}
+
+.ro-ring-track {
+    fill: none;
+    stroke: #eef1f7;
+    stroke-width: 7;
+}
+
+.ro-ring-bar {
+    fill: none;
+    stroke: var(--ro-brand);
+    stroke-width: 7;
+    stroke-linecap: round;
+    transition: stroke-dasharray 0.3s var(--vr-ease);
+}
+
+/* ── 三段读数：一行三列，标签在上、数值在下 ─────────────── */
+.ro-checkin-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
     flex: 0 0 auto;
 }
 
-.ro-checkin-num {
+.ro-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: var(--ro-panel-2);
+}
+
+.ro-stat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    color: var(--ro-muted);
+    white-space: nowrap;
+}
+
+.ro-stat-label i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ro-faint);
+}
+
+.ro-stat.tone-brand .ro-stat-label i {
+    background: var(--ro-brand);
+}
+
+.ro-stat.tone-ok .ro-stat-label i {
+    background: var(--ro-ok);
+}
+
+.ro-stat.tone-danger .ro-stat-label i {
+    background: var(--ro-danger);
+}
+
+.ro-stat-value {
     font-family: var(--font-mono);
-    font-size: 20px;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ro-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.ro-stat.tone-danger .ro-stat-value {
+    color: var(--ro-danger);
+}
+
+.ro-checkin-empty {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--ro-faint);
+}
+
+.ro-checkin-next {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    flex: 0 0 auto;
+    padding-top: 7px;
+    border-top: 1px solid #f1f3f8;
+    font-size: 10.5px;
+    color: var(--ro-muted);
+    white-space: nowrap;
+}
+
+.ro-checkin-next b {
+    font-family: var(--font-mono);
     font-weight: 650;
     color: var(--ro-text);
     font-variant-numeric: tabular-nums;
 }
 
-.ro-checkin-num i {
-    font-size: 12px;
-    font-style: normal;
-    font-weight: 500;
+.ro-checkin-next span {
     color: var(--ro-faint);
-}
-
-.ro-checkin-pct {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--ro-brand);
-}
-
-/* 进度条：宽度过渡是唯一允许的非 transform 过渡（只改盒子宽度，不产生位移错觉） */
-.ro-progress {
-    position: relative;
-    flex: 1 1 auto;
-    min-width: 60px;
-    height: 7px;
-    border-radius: 99px;
-    background: var(--ro-panel-3);
-    overflow: hidden;
-}
-
-.ro-progress > i {
-    position: relative;
-    display: block;
-    height: 100%;
-    border-radius: 99px;
-    background: linear-gradient(90deg, rgba(124, 131, 255, 0.85), rgba(56, 189, 248, 0.85));
-    transition: width 0.3s var(--vr-ease);
-    overflow: hidden;
-}
-
-/* 流光：条内一道白亮带平移 */
-.ro-flow {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: 40%;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
-    opacity: 0;
-}
-
-.ro-progress.is-flowing .ro-flow {
-    opacity: 1;
-    animation: ro-checkin-flow 2.2s linear infinite;
-}
-
-.ro-checkin-nums {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex: 0 0 auto;
-    font-size: 11px;
-    color: var(--ro-muted);
-    white-space: nowrap;
-}
-
-.ro-checkin-nums b {
-    font-family: var(--font-mono);
-    font-weight: 600;
-    color: var(--ro-text-soft);
-    font-variant-numeric: tabular-nums;
-}
-
-.ro-checkin-nums span.is-danger b {
-    color: var(--ro-danger);
-}
-
-/* 渠道进度胶囊 */
-.ro-checkin-chips {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 0 1 auto;
-    overflow: hidden;
-}
-
-.ro-checkin-chips span {
-    flex: 0 0 auto;
-    padding: 1px 7px;
-    border-radius: 99px;
-    background: var(--ro-panel-2);
-    font-size: 10px;
-    color: var(--ro-muted);
-    white-space: nowrap;
-}
-
-.ro-checkin-chips b {
-    margin-left: 3px;
-    font-family: var(--font-mono);
-    font-weight: 600;
-    color: var(--ro-text-soft);
-}
-
-.ro-checkin-empty {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    flex: 1 1 auto;
-    font-size: 11px;
-    color: var(--ro-faint);
-}
-
-.ro-checkin-empty span {
-    font-size: 10.5px;
-    color: var(--ro-muted);
-}
-
-@keyframes ro-checkin-flow {
-    from {
-        transform: translateX(-100%);
-    }
-
-    to {
-        transform: translateX(300%);
-    }
-}
-
-/* 窄屏：胶囊先让位，读数与进度保留 */
-@media (max-width: 1280px) {
-    .ro-checkin-chips {
-        display: none;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ro-progress > i {
+    .ro-ring-bar {
         transition: none;
-    }
-
-    .ro-progress.is-flowing .ro-flow {
-        animation: none;
-        opacity: 0;
     }
 }
 </style>
