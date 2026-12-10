@@ -1,62 +1,78 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import ProviderLogo from '../ProviderLogo.vue';
-import AccessChip from '../AccessChip.vue';
-import SimplePager from '../SimplePager.vue';
-import { fmtDuration, fmtInt, fmtTokensZh } from '../../format.js';
+import { fmtClock, fmtDuration, fmtInt, fmtTokensZh } from '../../format.js';
 import { providerLabel } from '../../composables/useChannelMeta.js';
-import { describeReason } from '../../../../shared/switchReasons.js';
 import { useFreshKeys } from './useRoMotion.js';
 import {
-    accessOfProvider,
     accountText,
     isOkRow,
     shortProviderOf,
     shortSession,
-    statusTextOf,
     statusToneOf
 } from './roFormat.js';
 
 /**
- * 段 2 · 实时链路：会话 → 请求 → 尝试 → 结果。
+ * 段 2 · 实时链路：会话 → 请求，曲线汇流（页面主体大卡）。
  *
- * 一条横向流水线，四列同时可见，原来「请求流水 / 换号链路」两个页签合并成这一条：
- * - 左列会话：同一 sessionId 只列一次，按最近活动倒序；没有 sessionId 的请求各自成匿名会话；
- * - 第二列请求：选中会话下的每次请求（requestId）；
- * - 第三列尝试：选中请求的每次尝试，换号事件插在两次尝试之间；
- * - 第四列结果：选中请求的最终结果、跨度、token、换号次数。
+ * 版式：左窄列摆会话节点，右宽列摆请求大列表（一行一次请求），
+ * 中间一条曲线槽：每个会话画一条贝塞尔曲线，连到它**自己那段请求的第一行**。
+ *
+ * 为什么请求列表按会话分组排，而不是全局按时间混排：
+ * 混排时老会话的最新请求可能落在可视区之外，曲线就断了（节点孤零零挂着）；
+ * 分组后每个会话的请求连续排，最新一条必然是自己那段的第一行，曲线永远连得上，
+ * 也顺带看得出「这个会话都发了哪些请求」。组内仍按时间倒序，组间按最近活动倒序。
+ *
+ * 纵向坐标全部由行高常量算出，不测 DOM 行位置：
+ * 第 j 行中心 = j × 行高 + 行高 / 2；会话节点中心 = 它那段的垂直中心。
+ * 行高常量以 CSS 变量写进根节点，JS 与 CSS 不会各写一份漂开。
+ *
+ * 行数按卡片可视高度算（ResizeObserver 实测），正好铺满、列表不内滚 ——
+ * 一内滚，会话节点就会跟着滚动内容跑出屏幕。
  *
  * 口径红线：
  * 1. 会话「换号 M 次」优先用 monitor.switches.bySession（后端按当天流水算），
- *    只有当天流水没有这个会话时才退回内存流水累加 —— 重启后内存只剩几条也不能显示 0；
- * 2. 尝试状态文案 / 色档走 roFormat 的三件套，与全站一致；
- * 3. 「跨度」是首次尝试到末次尝试的墙钟时间（含排队与重试间隔），不是逐次耗时之和。
+ *    当天流水没有这个会话时才退回内存流水累加 —— 重启后内存只剩几条也不能显示 0；
+ * 2. 「跨度」是首次尝试到末次尝试的墙钟时间（含排队与重试间隔），不是逐次耗时之和。
  */
 const props = defineProps({
     /** 最近 100 条请求流水（每行一次尝试） */
     requests: { type: Array, default: () => [] },
     /** 最近 100 条换号流水 */
     switches: { type: Array, default: () => [] },
-    /** monitor：只用来取 switches.bySession 与今日换号总数 */
+    /** monitor：取 switches.bySession、今日换号总数、Top 渠道 / 模型 */
     monitor: { type: Object, default: null },
-    /** 运行态：取处理中合计（决定连线流不流动） */
+    /** 运行态：取处理中合计（决定曲线流不流动） */
     status: { type: Object, default: null }
 });
 
-/**
- * 每列一页几行：按链路段在 1440×900 下的实际高度（约 300px）定，
- * 让一列排满内容而不是底下空一大块；行高约 36px（尝试行 30px）。
- */
-const SESSION_PAGE_SIZE = 6;
-const CHAIN_PAGE_SIZE = 6;
-const ATTEMPT_PAGE_SIZE = 7;
+// ── 版面几何（JS 与 CSS 共用这一组常量） ──────────────────────
+/** 会话列宽 */
+const SESSION_W = 176;
+/** 曲线槽宽（曲线横向跨度） */
+const GUTTER_W = 88;
+/** 会话节点自身高度 */
+const SESSION_H = 56;
+/** 请求行高 */
+const REQUEST_ROW_H = 38;
+/** 最多画几条会话曲线（再多就是蜘蛛网） */
+const MAX_SESSIONS = 10;
+/** 没测到可视高度时的兜底行数（首帧 / 隐藏页签用） */
+const FALLBACK_ROWS = 9;
+/** 最少列几行 */
+const MIN_ROWS = 4;
+/** 单个会话最多露几行（大会话不能把整屏吃掉，别的会话就看不见了） */
+const GROUP_MAX_ROWS = 4;
 
-const sessionPage = ref(1);
-const chainPage = ref(1);
-const attemptPage = ref(1);
-/** 选中的会话（key）与请求（requestId）；空 = 自动取最新 */
-const selectedSessionKey = ref('');
-const selectedRequestId = ref('');
+/** 根节点上的 CSS 变量：CSS 侧只读这几个值，不再写死像素 */
+const layoutVars = {
+    '--ro-session-w': `${SESSION_W}px`,
+    '--ro-gutter-w': `${GUTTER_W}px`,
+    '--ro-session-h': `${SESSION_H}px`,
+    '--ro-request-row-h': `${REQUEST_ROW_H}px`
+};
+
+// ── 数据整理 ────────────────────────────────────────────────
 
 /** 换号事件按 requestId 归组 */
 const switchByRequest = computed(() => {
@@ -107,6 +123,7 @@ const chains = computed(() => {
             startedAt: Number(first?.ts) || 0,
             endedAt: Number(last?.ts) || 0,
             ok: isOkRow(last),
+            last,
             truncatedHead: (Number(first?.attempt) || 1) > 1,
             sessionId: String(last?.sessionId ?? '')
         });
@@ -125,458 +142,427 @@ const switchCountBySession = computed(() => {
 });
 
 /**
- * 会话分组：同一 sessionId 只出现一次，按最近活动时间倒序。
- * 没有 sessionId 的链路各自成一个匿名会话（key 前缀 c:），不硬拼。
+ * 会话分组：同一 sessionId 归一组，组内请求按最近活动倒序，组间也按最近活动倒序。
+ * 没有 sessionId 的请求各自成匿名会话。
  */
-const sessions = computed(() => {
+const sessionGroups = computed(() => {
     const groups = new Map();
     for (const chain of chains.value) {
         const key = chain.sessionId ? `s:${chain.sessionId}` : `c:${chain.id}`;
         let group = groups.get(key);
         if (!group) {
-            group = { key, sessionId: chain.sessionId, chains: [], lastAt: 0, ok: 0, fail: 0, switches: 0 };
+            group = { key, sessionId: chain.sessionId, chains: [], lastAt: 0, fail: 0 };
             groups.set(key, group);
         }
         group.chains.push(chain);
         group.lastAt = Math.max(group.lastAt, chain.endedAt);
-        if (chain.ok) {
-            group.ok += 1;
-        } else {
+        if (!chain.ok) {
             group.fail += 1;
         }
     }
+
+    const list = [];
     for (const group of groups.values()) {
         group.chains.sort((left, right) => right.endedAt - left.endedAt);
         const todaySwitches = group.sessionId ? switchCountBySession.value.get(group.sessionId) : undefined;
+        let switchCount = 0;
         if (todaySwitches !== undefined) {
-            group.switches = todaySwitches;
+            switchCount = todaySwitches;
         } else {
-            let local = 0;
+            // 当天流水没有这个会话：退回内存流水累加，不能显示 0
             for (const chain of group.chains) {
-                local += chain.switches.length;
+                switchCount += chain.switches.length;
             }
-            group.switches = local;
         }
+        list.push({
+            key: group.key,
+            sessionId: group.sessionId,
+            title: group.sessionId ? shortSession(group.sessionId) : shortId(group.chains[0].id),
+            full: group.sessionId || group.chains[0].id,
+            chains: group.chains,
+            requestCount: group.chains.length,
+            switchCount,
+            failCount: group.fail,
+            lastAt: group.lastAt,
+            tone: group.fail > 0 ? 'warn' : 'ok'
+        });
     }
-    return [...groups.values()].sort((left, right) => right.lastAt - left.lastAt);
+    list.sort((left, right) => right.lastAt - left.lastAt);
+    return list;
 });
 
-/** 当前会话：选中的还在就用它，否则取最新的（数据刷新把旧会话挤出去时自动跟随） */
-const currentSession = computed(() => {
-    const rows = sessions.value;
-    if (rows.length === 0) {
-        return null;
+// ── 可视高度与列出行数 ──────────────────────────────────────
+
+/**
+ * 列表可视高度（px）。挂载后测一次，尺寸变化由 ResizeObserver 重测。
+ * 行数必须正好铺满可视区：行多了要内滚（会话节点会被滚出屏幕），行少了底下留一大块空白。
+ */
+const viewportHeight = ref(0);
+/** 可视区元素引用 */
+const wrapRef = ref(null);
+let resizeObserver = null;
+
+/** 实际列出的请求行数 */
+const visibleRowCount = computed(() => {
+    if (viewportHeight.value <= 0) {
+        return FALLBACK_ROWS;
     }
-    const picked = rows.find(item => item.key === selectedSessionKey.value);
-    if (picked) {
-        return picked;
-    }
-    return rows[0];
+    return Math.max(MIN_ROWS, Math.floor(viewportHeight.value / REQUEST_ROW_H));
 });
 
-/** 当前请求：选中的还在这个会话里就用它，否则取该会话最新一条 */
-const currentChain = computed(() => {
-    const session = currentSession.value;
-    if (!session || session.chains.length === 0) {
-        return null;
-    }
-    const picked = session.chains.find(item => item.id === selectedRequestId.value);
-    if (picked) {
-        return picked;
-    }
-    return session.chains[0];
-});
-
-// ── 分页 ────────────────────────────────────────────────────
-
-const sessionPageCount = computed(() => Math.max(1, Math.ceil(sessions.value.length / SESSION_PAGE_SIZE)));
-const sessionPageRows = computed(() => {
-    const start = (sessionPage.value - 1) * SESSION_PAGE_SIZE;
-    return sessions.value.slice(start, start + SESSION_PAGE_SIZE);
-});
-
-const chainPageCount = computed(() => {
-    const total = currentSession.value ? currentSession.value.chains.length : 0;
-    return Math.max(1, Math.ceil(total / CHAIN_PAGE_SIZE));
-});
-const chainPageRows = computed(() => {
-    const rows = currentSession.value ? currentSession.value.chains : [];
-    const start = (chainPage.value - 1) * CHAIN_PAGE_SIZE;
-    return rows.slice(start, start + CHAIN_PAGE_SIZE);
-});
-
-/** 尝试列表：换号事件按 attempt 插到对应尝试之前（换号发生在「换到的那次尝试」之前） */
-const attemptRows = computed(() => {
-    const chain = currentChain.value;
-    if (!chain) {
-        return [];
-    }
-    const rows = [];
-    for (const step of chain.attempts) {
-        const event = chain.switches.find(item => Number(item?.attempt) === Number(step?.attempt));
-        if (event) {
-            rows.push({ kind: 'switch', key: `sw-${event.ts}-${event.attempt}`, event });
+/**
+ * 可见的会话组：按组顺序往下列，累计行数到上限为止。
+ * 每组至少露第一行（第一行就是曲线终点，不能截掉），单组最多 GROUP_MAX_ROWS 行 ——
+ * 一个 68 次请求的大会话不能把整屏吃掉，否则别的会话连节点都看不见。
+ */
+const visibleGroups = computed(() => {
+    const limit = visibleRowCount.value;
+    const out = [];
+    let used = 0;
+    for (const group of sessionGroups.value) {
+        if (used >= limit) {
+            break;
         }
-        rows.push({ kind: 'attempt', key: `at-${step.ts}-${step.attempt}`, step });
+        if (out.length >= MAX_SESSIONS) {
+            break;
+        }
+        // 单组行数：受「剩余空间」与「单组上限」两个约束，至少 1 行
+        const room = Math.min(limit - used, GROUP_MAX_ROWS);
+        const rows = group.chains.slice(0, Math.max(1, room));
+        out.push({
+            ...group,
+            rows,
+            startRow: used,
+            rowCount: rows.length,
+            truncated: rows.length < group.chains.length,
+            // 节点纵向中心：这一段的垂直中心（与行高常量同一套算法）
+            centerY: (used + rows.length / 2) * REQUEST_ROW_H
+        });
+        used += rows.length;
     }
-    return rows;
+    return out;
 });
 
-const attemptPageCount = computed(() => Math.max(1, Math.ceil(attemptRows.value.length / ATTEMPT_PAGE_SIZE)));
-const attemptPageRows = computed(() => {
-    const start = (attemptPage.value - 1) * ATTEMPT_PAGE_SIZE;
-    return attemptRows.value.slice(start, start + ATTEMPT_PAGE_SIZE);
+/** 画布高度：至少铺满可视区（行少时也不让会话列悬在半空） */
+const canvasHeight = computed(() => Math.max(
+    visibleGroups.value.reduce((sum, group) => sum + group.rowCount, 0) * REQUEST_ROW_H,
+    viewportHeight.value,
+    REQUEST_ROW_H
+));
+
+/** 请求列表被截掉多少条 */
+const hiddenRequestCount = computed(() => Math.max(0, chains.value.length - visibleRowCount.value));
+
+/** 没露出的会话组数 */
+const hiddenSessionCount = computed(() => Math.max(0, sessionGroups.value.length - visibleGroups.value.length));
+
+// ── 请求行 ──────────────────────────────────────────────────
+
+/**
+ * 拍平成一维行（模板逐行渲染），每行带所属组与行号。
+ * 行号用来算纵坐标（曲线终点）与组内首行的强调线。
+ */
+const requestRows = computed(() => {
+    const list = [];
+    for (const group of visibleGroups.value) {
+        group.rows.forEach((chain, offset) => {
+            const last = chain.last ?? {};
+            const attemptCount = chain.attempts.length;
+            // 单次尝试看这一次自己的耗时；多次尝试看首末墙钟跨度（含排队与重试间隔）
+            const spanText = attemptCount === 1
+                ? fmtDuration(last?.durationMs)
+                : fmtDuration(Math.max(0, chain.endedAt - chain.startedAt));
+            const tokens = Number(last?.totalTokens) || 0;
+            list.push({
+                id: chain.id,
+                groupKey: group.key,
+                isGroupHead: offset === 0,
+                timeText: fmtClock(chain.endedAt),
+                requestTitle: shortId(chain.id),
+                requestFull: chain.id,
+                /** 这一段还有多少条没露出来（只标在组末行，提示这段被截断） */
+                groupRest: offset === group.rows.length - 1 && group.truncated
+                    ? group.requestCount - group.rowCount
+                    : 0,
+                provider: String(last?.provider ?? ''),
+                providerLabel: providerLabel(String(last?.provider ?? ''), { withAccess: false }),
+                channelText: shortProviderOf(last?.provider),
+                model: String(last?.upstreamModel ?? '') || '—',
+                attemptCount,
+                attemptSwitches: chain.switches.length,
+                account: accountText(last ?? {}),
+                resultText: resultTextOf(last),
+                resultTone: statusToneOf(last),
+                resultTitle: String(last?.error ?? ''),
+                spanLabel: attemptCount === 1 ? '耗时' : '跨度',
+                spanText,
+                tokenText: tokens > 0 ? fmtTokensZh(tokens) : '',
+                ok: chain.ok
+            });
+        });
+    }
+    return list;
 });
 
-/** 页码夹回：5 秒刷新数据变短时不能停在空页 */
-watch(sessionPageCount, (count) => {
-    if (sessionPage.value > count) {
-        sessionPage.value = count;
-    }
-});
-watch(chainPageCount, (count) => {
-    if (chainPage.value > count) {
-        chainPage.value = count;
-    }
-});
-watch(attemptPageCount, (count) => {
-    if (attemptPage.value > count) {
-        attemptPage.value = count;
-    }
-});
+// ── 曲线几何 ────────────────────────────────────────────────
 
-/** 换会话：请求页回 1、选中请求清空（跟随该会话最新一条） */
-watch(() => currentSession.value?.key, (key) => {
-    if (!key) {
-        return;
-    }
-    chainPage.value = 1;
-    if (selectedSessionKey.value !== key) {
-        selectedRequestId.value = '';
-    }
-});
-
-/** 换请求：尝试页回 1 */
-watch(() => currentChain.value?.id, () => {
-    attemptPage.value = 1;
-});
-
-function pickSession(key) {
-    selectedSessionKey.value = key;
-    selectedRequestId.value = '';
+/** 三次贝塞尔：出线水平、入线水平，控制点横向外扩，读起来像「汇流」而不是折线 */
+function curvePath(x1, y1, x2, y2) {
+    const span = Math.max(14, (x2 - x1) * 0.45);
+    return `M${x1} ${y1} C${x1 + span} ${y1} ${x2 - span} ${y2} ${x2} ${y2}`;
 }
 
-function pickChain(id) {
-    selectedRequestId.value = id;
-}
+/**
+ * 每个会话一条曲线：起点在会话节点右缘中点（段中心），终点在该段第一行（最新那条请求）左缘中点。
+ * 分组排列保证终点一定在可视区内，不会出现「节点挂着但没有线」。
+ */
+const curves = computed(() => {
+    return visibleGroups.value.map((group) => {
+        const y1 = group.centerY;
+        const y2 = group.startRow * REQUEST_ROW_H + REQUEST_ROW_H / 2;
+        return {
+            key: group.key,
+            tone: group.tone,
+            /** 起点纵坐标（会话节点中心） */
+            y1,
+            /** 终点纵坐标（该段首行中心） */
+            y2,
+            d: curvePath(SESSION_W, y1, SESSION_W + GUTTER_W, y2)
+        };
+    });
+});
 
-// ── 新行入场 ────────────────────────────────────────────────
+// ── 交互与动效 ──────────────────────────────────────────────
 
-/** 新到的会话 / 请求：只给头部几条挂入场动画，一帧超过 6 条不标（切页回来不整列抖） */
-const freshSessions = useFreshKeys(computed(() => sessionPageRows.value), item => item.key);
-const freshChains = useFreshKeys(computed(() => chainPageRows.value), item => item.id);
+/** 悬停的会话 key：悬停时只亮这一条曲线，其余淡化 */
+const hoverKey = ref('');
 
-// ── 展示辅助 ────────────────────────────────────────────────
-
-/** 处理中合计：全部渠道为 0 时连线转静态（没流量却在流动是假信号） */
+/** 处理中合计：决定曲线上的虚线流不流动 */
 const inflight = computed(() => {
-    const rows = props.status?.channels ?? [];
-    return rows.reduce((sum, channel) => sum + (Number(channel.inFlight) || 0), 0);
+    const list = props.status?.channels ?? [];
+    return list.reduce((sum, channel) => sum + (Number(channel.inFlight) || 0), 0);
 });
 
 const busy = computed(() => inflight.value > 0);
 
-/** 换号来源文案：渠道 + 账号（脱敏） */
-function fromText(event) {
-    if (!event?.fromAccount) {
-        return '（没有旧号）';
-    }
-    const channel = providerLabel(event.fromProvider ?? '', { withAccess: false });
-    const account = accountText({ account: event.fromAccount, accountName: event.fromAccountName });
-    return `${channel} / ${account}`;
-}
+/** 新到的请求行：只给头部几条挂入场动画 */
+const freshRows = useFreshKeys(requestRows, item => item.id);
 
-/** 换号原因文案：后端已按 shared/switchReasons.js 翻成人话 */
-function reasonTextOf(event) {
-    const text = String(event?.reasonText ?? '').trim();
-    if (text) {
-        return text;
-    }
-    const code = String(event?.reason ?? event?.cause ?? '').trim();
-    if (code) {
-        return code;
-    }
-    return '原因未记录';
-}
-
-/** 请求列标题：requestId 前 8 位 */
-function shortId(id) {
-    const text = String(id ?? '');
-    return text.length > 8 ? `${text.slice(0, 8)}…` : text;
-}
-
-/** 会话列标题：有 sessionId 用短显，匿名会话用首条 requestId */
-function sessionTitle(session) {
-    if (session.sessionId) {
-        return shortSession(session.sessionId);
-    }
-    return shortId(session.chains[0]?.id ?? '');
-}
-
-/** 尝试序号：attempt 从 0 起，人读用「第 N 次」 */
-function attemptNo(step) {
-    return (Number(step?.attempt) || 0) + 1;
-}
-
-/**
- * 耗时读数：单次尝试用这一次自己的耗时（标「耗时」）；
- * 多次尝试用首末尝试的墙钟时间（标「跨度」，含排队与重试间隔，不是逐次耗时之和）。
- * 单次尝试时首末时间戳相同，硬算跨度会得到 0 毫秒，对读者没有意义。
- */
-const spanInfo = computed(() => {
-    const chain = currentChain.value;
-    if (!chain || chain.attempts.length === 0) {
-        return { label: '耗时', text: '—', title: '' };
-    }
-    const last = chain.attempts[chain.attempts.length - 1];
-    if (chain.attempts.length === 1) {
-        return {
-            label: '耗时',
-            text: fmtDuration(last.durationMs),
-            title: '这次请求只有一次尝试，显示这一次的耗时'
-        };
-    }
-    return {
-        label: '跨度',
-        text: fmtDuration(Math.max(0, chain.endedAt - chain.startedAt)),
-        title: '首次尝试到末次尝试的墙钟时间，含排队与重试间隔；不是逐次耗时之和'
-    };
-});
-
-/** 结果列的失败摘要：最后一次尝试的错误 */
-const failSummary = computed(() => {
-    const chain = currentChain.value;
-    if (!chain || chain.ok) {
-        return '';
-    }
-    const last = chain.attempts[chain.attempts.length - 1];
-    return String(last?.error ?? '') || statusTextOf(last);
-});
-
-/** 当前请求的 token 合计（各次尝试按最终结果只算一次：取最后一次的 token） */
-const chainTokens = computed(() => {
-    const chain = currentChain.value;
-    if (!chain || chain.attempts.length === 0) {
-        return null;
-    }
-    const last = chain.attempts[chain.attempts.length - 1];
-    return Number(last?.totalTokens) || 0;
-});
-
-/** 今日换号总数（右上角） */
+/** 今日换号总数 */
 const switchTotal = computed(() => {
     const count = props.monitor?.switches?.count;
     return count === undefined || count === null ? '—' : fmtInt(count);
 });
+
+/** 顶部小字汇总：Top 渠道 / Top 模型（极简文字，不做大图表） */
+const topChannels = computed(() => (props.monitor?.byChannel ?? []).slice(0, 2));
+const topModels = computed(() => (props.monitor?.byModel ?? []).slice(0, 2));
+
+/** 悬停态跟着数据走：被刷掉的会话不能继续留在高亮里 */
+watch(sessionGroups, (groups) => {
+    if (!hoverKey.value) {
+        return;
+    }
+    const alive = groups.some(group => group.key === hoverKey.value);
+    if (!alive) {
+        hoverKey.value = '';
+    }
+});
+
+function hoverOn(key) {
+    hoverKey.value = key;
+}
+
+function hoverOff() {
+    hoverKey.value = '';
+}
+
+/** requestId 短显：尾 8 位（同一个前缀的请求太多，前缀区分不开） */
+function shortId(id) {
+    const text = String(id ?? '');
+    return text.length > 10 ? `…${text.slice(-8)}` : text;
+}
+
+/**
+ * 结果徽章文案：成功 / 限流 / 冷却 / 中断 / 上游错误 / 失败。
+ * 429 是限流，401·403 是账号或渠道被冷却，5xx 是上游错误，
+ * 没回 HTTP 就断的是中断 —— 不都糊成「失败」。
+ */
+function resultTextOf(step) {
+    if (isOkRow(step)) {
+        return '成功';
+    }
+    const code = Number(step?.status);
+    if (code === 429) {
+        return '限流';
+    }
+    if (code === 401 || code === 403) {
+        return '冷却';
+    }
+    if (Number.isFinite(code) && code >= 500) {
+        return '上游错误';
+    }
+    if (Number.isFinite(code) && code > 0) {
+        return `HTTP ${code}`;
+    }
+    if (step?.error) {
+        return '中断';
+    }
+    return '失败';
+}
+
+// ── 生命周期 ────────────────────────────────────────────────
+
+/** 测量可视区高度；变化超过 1px 才写（避免浮点抖动引发无谓重渲染） */
+function measureViewport() {
+    const element = wrapRef.value;
+    if (!element) {
+        return;
+    }
+    const height = element.getBoundingClientRect().height;
+    if (height > 0 && Math.abs(height - viewportHeight.value) > 1) {
+        viewportHeight.value = height;
+    }
+}
+
+onMounted(() => {
+    measureViewport();
+    // 卡片高度随窗口 / 侧栏 / 页面布局变化，用 ResizeObserver 跟住（比监听 window.resize 准）
+    if (typeof ResizeObserver === 'function' && wrapRef.value) {
+        resizeObserver = new ResizeObserver(() => measureViewport());
+        resizeObserver.observe(wrapRef.value);
+    }
+});
+
+onBeforeUnmount(() => {
+    if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+    }
+});
 </script>
 
 <template>
-    <section class="ro-chain">
-        <div class="ro-chain-head">
+    <section class="ro-chain" :style="layoutVars">
+        <header class="ro-chain-head">
             <h2 class="ro-band-title">实时链路</h2>
-            <span class="ro-chain-flow">会话 → 请求 → 尝试 → 结果</span>
-            <span class="ro-chain-node" :class="{ 'is-busy': busy }">
-                处理中 {{ fmtInt(inflight) }}
+            <span class="ro-chain-flow">会话 → 请求</span>
+            <span class="ro-chain-node" :class="{ 'is-busy': busy }">处理中 {{ fmtInt(inflight) }}</span>
+            <span class="ro-chain-sum">
+                <span class="ro-sum-group">
+                    Top 渠道
+                    <template v-for="row in topChannels" :key="row.provider">
+                        <em :title="row.provider">{{ shortProviderOf(row.provider) }}</em><b>{{ fmtInt(row.requests) }}</b>
+                    </template>
+                </span>
+                <span class="ro-sum-group">
+                    Top 模型
+                    <template v-for="row in topModels" :key="row.model">
+                        <em :title="row.model">{{ row.model }}</em><b>{{ fmtInt(row.requests) }}</b>
+                    </template>
+                </span>
+                <span class="ro-sum-group">今日换号 <b>{{ switchTotal }}</b></span>
+                <span v-if="hiddenRequestCount > 0" class="ro-sum-group">
+                    另有 <b>{{ fmtInt(hiddenRequestCount) }}</b> 条更早
+                </span>
             </span>
-            <span class="ro-chain-meta">最近 100 条流水 · 5 秒刷新 · 今日换号 {{ switchTotal }}</span>
-        </div>
+        </header>
 
-        <div class="ro-flow-grid">
-            <!-- ── 列 1：会话 ───────────────────────────── -->
-            <div class="ro-col">
-                <div class="ro-col-head">
-                    <span class="ro-col-title">会话</span>
-                    <span class="ro-col-count">{{ sessions.length }}</span>
-                </div>
-                <div class="ro-col-body">
-                    <button
-                        v-for="session in sessionPageRows"
-                        :key="session.key"
-                        class="ro-row ro-session"
-                        :class="{ 'is-active': currentSession && session.key === currentSession.key, 'is-new': freshSessions.has(session.key) }"
-                        @click="pickSession(session.key)"
+        <div ref="wrapRef" class="ro-flow-wrap">
+            <div class="ro-flow-cols" :style="{ height: `${canvasHeight}px` }">
+                <!-- 曲线层：绝对定位盖在两列之间的槽上，随内容一起排（不滚动，不会漂） -->
+                <svg
+                    class="ro-curves"
+                    :width="SESSION_W + GUTTER_W"
+                    :height="canvasHeight"
+                    :viewBox="`0 0 ${SESSION_W + GUTTER_W} ${canvasHeight}`"
+                    aria-hidden="true"
+                >
+                    <g
+                        v-for="curve in curves"
+                        :key="curve.key"
+                        class="ro-curve"
+                        :class="[
+                            `tone-${curve.tone}`,
+                            {
+                                'is-dim': hoverKey && hoverKey !== curve.key,
+                                'is-active': hoverKey === curve.key,
+                                'is-busy': busy
+                            }
+                        ]"
                     >
-                        <span class="ro-row-main">
-                            <span class="ro-row-id" :title="session.sessionId || session.chains[0]?.id">
-                                {{ sessionTitle(session) }}
-                            </span>
-                            <span class="ro-row-sub">{{ session.chains.length }} 次请求 · 换号 {{ session.switches }} 次</span>
-                        </span>
-                        <span class="ro-pill" :class="session.fail > 0 ? 'danger' : 'ok'">
-                            {{ session.fail > 0 ? '有失败' : '全部成功' }}
+                        <path class="ro-curve-base" :d="curve.d" />
+                        <path v-if="busy" class="ro-curve-pulse" :d="curve.d" />
+                        <circle class="ro-curve-port" :cx="SESSION_W" :cy="curve.y1" r="2.5" />
+                        <!-- 终点圆点：落在该段首行（最新那条请求）左缘，让「汇入」有落点 -->
+                        <circle class="ro-curve-tip" :cx="SESSION_W + GUTTER_W" :cy="curve.y2" r="2.5" />
+                    </g>
+                </svg>
+
+                <!-- 列 1：会话节点（绝对定位到各自那段的垂直中心，与曲线起点同一算法） -->
+                <div class="ro-sessions">
+                    <button
+                        v-for="group in visibleGroups"
+                        :key="group.key"
+                        class="ro-session"
+                        :class="[`tone-${group.tone}`, { 'is-active': hoverKey === group.key }]"
+                        :style="{ top: `${group.centerY}px` }"
+                        :title="group.full"
+                        @mouseenter="hoverOn(group.key)"
+                        @mouseleave="hoverOff"
+                        @focus="hoverOn(group.key)"
+                        @blur="hoverOff"
+                    >
+                        <span class="ro-session-main">{{ group.title }}</span>
+                        <span class="ro-session-sub">{{ group.requestCount }} 次请求 · 换号 {{ group.switchCount }}</span>
+                        <span class="ro-tag" :class="group.failCount > 0 ? 'danger' : 'ok'">
+                            {{ group.failCount > 0 ? `失败 ${group.failCount}` : '全部成功' }}
                         </span>
                     </button>
-                    <div v-if="sessionPageRows.length === 0" class="ro-col-empty">最近还没有请求</div>
-                    <div v-else-if="sessions.length <= SESSION_PAGE_SIZE" class="ro-col-tail">
-                        共 {{ sessions.length }} 个会话 · 流水只保最近 100 条
+                    <div v-if="visibleGroups.length === 0" class="ro-empty">最近还没有请求</div>
+                    <div v-else-if="hiddenSessionCount > 0" class="ro-session-more">
+                        另有 {{ hiddenSessionCount }} 个会话
                     </div>
                 </div>
-                <SimplePager
-                    v-if="sessionPageCount > 1"
-                    :page="sessionPage"
-                    :page-size="SESSION_PAGE_SIZE"
-                    :total="sessions.length"
-                    unit="个会话"
-                    @update:page="sessionPage = $event"
-                />
-            </div>
 
-            <!-- 轨道 1 -->
-            <div class="ro-rail" :class="{ 'is-busy': busy && currentSession }" aria-hidden="true">
-                <i></i>
-            </div>
+                <!-- 列 2：曲线槽（只占位） -->
+                <div class="ro-gutter"></div>
 
-            <!-- ── 列 2：请求 ───────────────────────────── -->
-            <div class="ro-col">
-                <div class="ro-col-head">
-                    <span class="ro-col-title">请求</span>
-                    <span class="ro-col-count">{{ currentSession ? currentSession.chains.length : 0 }}</span>
-                </div>
-                <div class="ro-col-body">
-                    <button
-                        v-for="chain in chainPageRows"
-                        :key="chain.id"
-                        class="ro-row ro-request"
-                        :class="{ 'is-active': currentChain && chain.id === currentChain.id, 'is-new': freshChains.has(chain.id) }"
-                        @click="pickChain(chain.id)"
+                <!-- 列 3：请求大列表（按会话分组，组内时间倒序） -->
+                <div class="ro-requests">
+                    <div
+                        v-for="row in requestRows"
+                        :key="row.id"
+                        class="ro-request"
+                        :class="{
+                            'is-new': freshRows.has(row.id),
+                            'is-head': row.isGroupHead,
+                            'is-active': hoverKey === row.groupKey
+                        }"
+                        @mouseenter="hoverOn(row.groupKey)"
+                        @mouseleave="hoverOff"
                     >
-                        <span class="ro-row-main">
-                            <span class="ro-row-id" :title="chain.id">{{ shortId(chain.id) }}</span>
-                            <span class="ro-row-sub">
-                                {{ chain.attempts.length }} 次尝试 · 换号 {{ chain.switches.length }} 次
-                            </span>
+                        <span class="ro-request-time">{{ row.timeText }}</span>
+                        <span class="ro-request-id" :title="row.requestFull">{{ row.requestTitle }}</span>
+                        <span class="ro-request-model" :title="`${row.channelText} · ${row.model}`">
+                            <ProviderLogo :provider="row.provider" :label="row.providerLabel" :size="12" :radius="3" />
+                            <em>{{ row.channelText }}</em>
+                            <b>{{ row.model }}</b>
                         </span>
-                        <span class="ro-pill" :class="chain.ok ? 'ok' : 'danger'">{{ chain.ok ? '成功' : '失败' }}</span>
-                    </button>
-                    <div v-if="chainPageRows.length === 0" class="ro-col-empty">这个会话没有请求</div>
-                    <div v-else-if="currentSession && currentSession.chains.length <= CHAIN_PAGE_SIZE" class="ro-col-tail">
-                        点任一条看它每次尝试与换号
+                        <span class="ro-request-attempt" :title="row.account">
+                            <template v-if="row.attemptCount > 1">{{ row.attemptCount }} 次尝试 · 换号 {{ row.attemptSwitches }}</template>
+                            <template v-else>1 次尝试</template>
+                        </span>
+                        <span class="ro-request-result" :class="`tone-${row.resultTone}`" :title="row.resultTitle">
+                            {{ row.resultText }}
+                        </span>
+                        <span class="ro-request-span">
+                            {{ row.spanText }}<template v-if="row.tokenText"> · {{ row.tokenText }}</template>
+                        </span>
+                        <!-- 这段被截断：组末行标出还有几条，不假装这就是全部 -->
+                        <i v-if="row.groupRest > 0" class="ro-request-rest">+{{ row.groupRest }}</i>
                     </div>
-                </div>
-                <SimplePager
-                    v-if="chainPageCount > 1"
-                    :page="chainPage"
-                    :page-size="CHAIN_PAGE_SIZE"
-                    :total="currentSession ? currentSession.chains.length : 0"
-                    unit="条"
-                    @update:page="chainPage = $event"
-                />
-            </div>
-
-            <!-- 轨道 2 -->
-            <div class="ro-rail" :class="{ 'is-busy': busy && currentChain }" aria-hidden="true">
-                <i></i>
-            </div>
-
-            <!-- ── 列 3：尝试 ───────────────────────────── -->
-            <div class="ro-col">
-                <div class="ro-col-head">
-                    <span class="ro-col-title">尝试</span>
-                    <span class="ro-col-count">{{ currentChain ? currentChain.attempts.length : 0 }}</span>
-                </div>
-                <div class="ro-col-body">
-                    <template v-for="row in attemptPageRows" :key="row.key">
-                        <!-- 换号条：插在换到的那次尝试之前 -->
-                        <div v-if="row.kind === 'switch'" class="ro-switch">
-                            <span class="ro-switch-arrow">⇄</span>
-                            <span class="ro-switch-text">
-                                换号：<b>{{ reasonTextOf(row.event) }}</b>
-                            </span>
-                            <span class="ro-switch-from" :title="`来自 ${row.event.fromProvider ?? ''}`">
-                                {{ fromText(row.event) }}
-                            </span>
-                        </div>
-                        <div v-else class="ro-attempt">
-                            <span class="ro-attempt-no">{{ attemptNo(row.step) }}</span>
-                            <ProviderLogo
-                                :provider="row.step.provider"
-                                :label="providerLabel(row.step.provider, { withAccess: false })"
-                                :size="14"
-                                :radius="3"
-                            />
-                            <span class="ro-attempt-channel" :title="row.step.provider">
-                                {{ shortProviderOf(row.step.provider) }}
-                            </span>
-                            <span class="ro-attempt-model" :title="row.step.upstreamModel">{{ row.step.upstreamModel || '—' }}</span>
-                            <span class="ro-attempt-acct" :title="row.step.account || ''">{{ accountText(row.step) }}</span>
-                            <span class="ro-pill" :class="statusToneOf(row.step)" :title="row.step.error || ''">
-                                {{ statusTextOf(row.step) }}
-                            </span>
-                            <span class="ro-attempt-dur">{{ fmtDuration(row.step.durationMs) }}</span>
-                        </div>
-                    </template>
-                    <div v-if="attemptPageRows.length === 0" class="ro-col-empty">选一条请求看过程</div>
-                    <div v-else-if="currentChain && currentChain.attempts.length <= 1" class="ro-col-tail">
-                        这条请求一次就成功，没有换号
-                    </div>
-                </div>
-                <SimplePager
-                    v-if="attemptPageCount > 1"
-                    :page="attemptPage"
-                    :page-size="ATTEMPT_PAGE_SIZE"
-                    :total="attemptRows.length"
-                    unit="步"
-                    @update:page="attemptPage = $event"
-                />
-            </div>
-
-            <!-- 轨道 3 -->
-            <div class="ro-rail" :class="{ 'is-busy': busy && currentChain }" aria-hidden="true">
-                <i></i>
-            </div>
-
-            <!-- ── 列 4：结果 ───────────────────────────── -->
-            <div class="ro-col ro-col-result">
-                <div class="ro-col-head">
-                    <span class="ro-col-title">结果</span>
-                    <AccessChip
-                        v-if="currentChain"
-                        :access-id="accessOfProvider(currentChain.attempts[currentChain.attempts.length - 1]?.provider)"
-                    />
-                </div>
-                <div class="ro-col-body">
-                    <template v-if="currentChain">
-                        <div class="ro-result-verdict" :class="currentChain.ok ? 'ok' : 'danger'">
-                            {{ currentChain.ok ? '成功' : '失败' }}
-                        </div>
-                        <!-- 四格读数铺满列宽，不留右侧空档 -->
-                        <div class="ro-result-grid">
-                            <div class="ro-result-cell">
-                                <span class="ro-result-label">尝试次数</span>
-                                <b class="ro-result-num">{{ currentChain.attempts.length }}</b>
-                                <span class="ro-result-sub">换号 {{ currentChain.switches.length }} 次</span>
-                            </div>
-                            <div class="ro-result-cell" :title="spanInfo.title">
-                                <span class="ro-result-label">{{ spanInfo.label }}</span>
-                                <b class="ro-result-num">{{ spanInfo.text }}</b>
-                                <span class="ro-result-sub">{{ currentChain.attempts.length > 1 ? '含排队与重试' : '单次尝试' }}</span>
-                            </div>
-                            <div class="ro-result-cell">
-                                <span class="ro-result-label">Token</span>
-                                <b class="ro-result-num">{{ chainTokens === null ? '—' : fmtTokensZh(chainTokens) }}</b>
-                                <span class="ro-result-sub">本次请求</span>
-                            </div>
-                            <div class="ro-result-cell" :class="{ 'is-danger': Boolean(failSummary) }">
-                                <span class="ro-result-label">最终状态</span>
-                                <b class="ro-result-num">{{ statusTextOf(currentChain.attempts[currentChain.attempts.length - 1]) }}</b>
-                                <span class="ro-result-sub" :title="failSummary">{{ failSummary || '无错误' }}</span>
-                            </div>
-                        </div>
-                        <div v-if="currentChain.truncatedHead" class="ro-result-note">
-                            前段尝试已滚出内存流水，这里只显示最近几次
-                        </div>
-                    </template>
-                    <div v-else class="ro-col-empty">选一条请求看结果</div>
+                    <div v-if="requestRows.length === 0" class="ro-empty">最近还没有请求</div>
                 </div>
             </div>
         </div>
@@ -584,440 +570,432 @@ const switchTotal = computed(() => {
 </template>
 
 <style scoped>
+/* ── 段容器：一张白卡 ─────────────────────────────────────── */
 .ro-chain {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     min-height: 0;
-    padding: 10px 14px 8px;
+    height: 100%;
+    padding: 16px 18px 12px;
+    border-radius: 16px;
+    background: var(--ro-panel);
+    box-shadow: var(--ro-card-shadow);
+    overflow: hidden;
 }
 
 .ro-chain-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 10px;
     flex: 0 0 auto;
+    padding-bottom: 12px;
 }
 
 .ro-band-title {
     margin: 0;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
+    font-size: 16px;
+    font-weight: 700;
     color: var(--ro-text);
+    white-space: nowrap;
 }
 
 .ro-chain-flow {
-    font-size: 11px;
-    color: var(--ro-brand);
-    letter-spacing: 0.04em;
+    font-size: 11.5px;
+    color: var(--ro-faint);
+    white-space: nowrap;
 }
 
-/* 处理中节点：有在飞时呼吸，没有时静默 */
 .ro-chain-node {
-    position: relative;
-    padding-left: 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 10px;
+    border-radius: 99px;
+    background: var(--ro-ok-soft);
+    color: var(--ro-ok);
     font-size: 11px;
-    color: var(--ro-muted);
+    font-weight: 600;
+    line-height: 17px;
+    white-space: nowrap;
 }
 
 .ro-chain-node::before {
     content: '';
-    position: absolute;
-    top: 50%;
-    left: 2px;
-    width: 6px;
-    height: 6px;
-    margin-top: -3px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: var(--ro-ok);
+    background: currentColor;
 }
 
 .ro-chain-node.is-busy::before {
     animation: ro-node-breathe 1.6s ease-in-out infinite alternate;
 }
 
-.ro-chain-meta {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--ro-faint);
-}
-
-/* ── 四列 + 三条轨道 ──────────────────────────────────── */
-.ro-flow-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 24fr) 20px minmax(0, 28fr) 20px minmax(0, 30fr) 20px minmax(0, 18fr);
-    gap: 0;
-    flex: 1 1 auto;
-    min-height: 0;
-}
-
-.ro-col {
+/* 顶部小字汇总：极简文字，不做大图表 */
+.ro-chain-sum {
     display: flex;
-    flex-direction: column;
+    align-items: baseline;
+    gap: 16px;
     min-width: 0;
-    min-height: 0;
-    border: 1px solid var(--ro-line);
-    border-radius: 8px;
-    background: var(--ro-panel);
-}
-
-.ro-col-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 0 0 auto;
-    padding: 5px 9px;
-    border-bottom: 1px solid var(--ro-line);
-    background: var(--ro-panel-2);
-    border-radius: 8px 8px 0 0;
-}
-
-.ro-col-title {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ro-text-soft);
-}
-
-.ro-col-count {
     margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
+    overflow: hidden;
+    font-size: 11px;
     color: var(--ro-faint);
+    white-space: nowrap;
 }
 
-.ro-col-body {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+.ro-sum-group {
+    display: inline-flex;
+    align-items: baseline;
+    flex: 0 1 auto;
+    gap: 5px;
+    min-width: 0;
+}
+
+.ro-sum-group em {
+    max-width: 118px;
+    overflow: hidden;
+    font-style: normal;
+    color: var(--ro-muted);
+    text-overflow: ellipsis;
+}
+
+.ro-sum-group b {
+    font-family: var(--font-mono);
+    font-weight: 650;
+    color: var(--ro-text-soft);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 容器与三列布局 ──────────────────────────────────────── */
+/* 不内滚：行数按可视高度算过，正好铺满；一内滚会话节点就会跟着内容滚出屏幕 */
+.ro-flow-wrap {
     flex: 1 1 auto;
     min-height: 0;
-    padding: 6px;
     overflow: hidden;
 }
 
-.ro-col-tail {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 1 auto;
-    min-height: 28px;
-    font-size: 10px;
-    color: var(--ro-faint);
+/* 三列：会话 | 曲线槽 | 请求；曲线层绝对定位在这一层上 */
+.ro-flow-cols {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--ro-session-w) var(--ro-gutter-w) minmax(0, 1fr);
+    align-items: start;
+    min-width: 0;
 }
 
-.ro-col-empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 1 auto;
-    min-height: 40px;
-    font-size: 11px;
-    color: var(--ro-faint);
+/* ── 曲线层 ──────────────────────────────────────────────── */
+.ro-curves {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
 }
 
-/* ── 行 ───────────────────────────────────────────────── */
-.ro-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 7px 9px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: var(--ro-panel-2);
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: transform 0.18s var(--vr-ease), border-color 0.18s var(--vr-ease), background-color 0.18s var(--vr-ease);
+.ro-curve-base {
+    fill: none;
+    stroke: var(--ro-brand);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    opacity: 0.55;
+    transition: opacity 0.18s var(--vr-ease);
 }
 
-.ro-row:hover {
-    transform: translateX(2px);
-    border-color: var(--ro-line-strong);
+.ro-curve.tone-warn .ro-curve-base {
+    stroke: var(--ro-warn);
 }
 
-/* 选中：左侧品牌色竖条 + 品牌软底 */
-.ro-row.is-active {
-    border-color: rgba(124, 131, 255, 0.42);
-    background: var(--ro-brand-soft);
-    box-shadow: inset 2px 0 0 var(--ro-brand);
+.ro-curve.is-dim .ro-curve-base {
+    opacity: 0.1;
 }
 
-.ro-row.is-new {
-    animation: ro-row-in 0.24s var(--vr-ease) both;
+.ro-curve.is-active .ro-curve-base {
+    opacity: 1;
+    stroke-width: 2.2;
 }
 
-.ro-row-main {
+/* 流动虚线：只有处理中才跑；dasharray 与 offset 同周期，循环无缝 */
+.ro-curve-pulse {
+    fill: none;
+    stroke: var(--ro-brand);
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-dasharray: 5 27;
+    opacity: 0.85;
+    animation: ro-flow 2.2s linear infinite;
+}
+
+.ro-curve.tone-warn .ro-curve-pulse {
+    stroke: var(--ro-warn);
+}
+
+.ro-curve.is-dim .ro-curve-pulse {
+    opacity: 0.12;
+}
+
+/* 起点小圆点：贴着会话节点右缘 */
+.ro-curve-port {
+    fill: var(--ro-brand);
+    opacity: 0.55;
+}
+
+/* 终点小圆点：落在该段首行左缘，稍实一点（汇入的落点） */
+.ro-curve-tip {
+    fill: var(--ro-brand);
+    opacity: 0.8;
+}
+
+.ro-curve.tone-warn .ro-curve-port,
+.ro-curve.tone-warn .ro-curve-tip {
+    fill: var(--ro-warn);
+}
+
+.ro-curve.is-dim .ro-curve-port,
+.ro-curve.is-dim .ro-curve-tip {
+    opacity: 0.12;
+}
+
+/* ── 列 1：会话节点（绝对定位到各自那段的垂直中心） ──────── */
+.ro-sessions {
+    position: relative;
+    min-width: 0;
+    height: 100%;
+}
+
+.ro-session {
+    position: absolute;
+    left: 0;
+    right: 8px;
+    /* top 由 JS 写：段垂直中心；translateY(-50%) 让节点中心压在坐标上 */
+    transform: translateY(-50%);
     display: flex;
     flex-direction: column;
     gap: 1px;
     min-width: 0;
-    flex: 1 1 auto;
+    height: var(--ro-session-h);
+    padding: 6px 11px;
+    border: 1px solid var(--ro-line);
+    border-radius: 11px;
+    background: var(--ro-panel);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s var(--vr-ease), background-color 0.16s var(--vr-ease);
 }
 
-.ro-row-id {
+.ro-session:hover,
+.ro-session.is-active {
+    border-color: var(--ro-brand);
+    background: var(--ro-brand-soft);
+}
+
+.ro-session-main {
     overflow: hidden;
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.3;
     color: var(--ro-text);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.ro-row-sub {
+.ro-session-sub {
     overflow: hidden;
     font-size: 10px;
-    color: var(--ro-faint);
+    color: var(--ro-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* ── 状态胶囊 ─────────────────────────────────────────── */
-.ro-pill {
-    flex: 0 0 auto;
-    padding: 1px 6px;
-    border-radius: 99px;
-    font-size: 10px;
-    line-height: 15px;
-    white-space: nowrap;
+.ro-tag {
+    position: absolute;
+    right: 8px;
+    bottom: 6px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 14px;
 }
 
-.ro-pill.ok {
+.ro-tag.ok {
     background: var(--ro-ok-soft);
     color: var(--ro-ok);
 }
 
-.ro-pill.warn {
-    background: var(--ro-warn-soft);
-    color: var(--ro-warn);
-}
-
-.ro-pill.danger {
+.ro-tag.danger {
     background: var(--ro-danger-soft);
     color: var(--ro-danger);
 }
 
-/* ── 尝试行 ───────────────────────────────────────────── */
-/* 行保持自然高度：内容少时列内留白在底部，不把两三行拉成三倍高 */
-.ro-col-body > .ro-row {
-    flex: 0 0 auto;
-    min-height: 36px;
-}
-
-.ro-col-body > .ro-attempt {
-    flex: 0 0 auto;
-    min-height: 30px;
-}
-
-.ro-attempt {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 9px;
-    border-radius: 6px;
-    background: var(--ro-panel-2);
-    font-size: 10.5px;
-}
-
-.ro-attempt-no {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    width: 15px;
-    height: 15px;
-    border-radius: 50%;
-    background: var(--ro-panel-3);
-    color: var(--ro-muted);
-    font-family: var(--font-mono);
-    font-size: 9.5px;
-}
-
-.ro-attempt-channel {
-    flex: 0 0 auto;
-    color: var(--ro-text-soft);
-    white-space: nowrap;
-}
-
-.ro-attempt-model {
-    overflow: hidden;
-    min-width: 0;
-    flex: 1 1 auto;
-    color: var(--ro-faint);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.ro-attempt-acct {
-    flex: 0 0 auto;
-    color: var(--ro-muted);
-    font-family: var(--font-mono);
-    white-space: nowrap;
-}
-
-.ro-attempt-dur {
-    flex: 0 0 auto;
-    color: var(--ro-faint);
-    font-family: var(--font-mono);
-    white-space: nowrap;
-}
-
-/* 换号条：两次尝试之间，左侧一条竖线接到上一次 */
-.ro-switch {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin-left: 7px;
-    padding: 2px 7px 2px 10px;
-    border-left: 1px solid rgba(124, 131, 255, 0.42);
+/* 「另有 N 个会话」贴底绝对定位：不参与节点定位 */
+.ro-session-more {
+    position: absolute;
+    left: 0;
+    right: 8px;
+    bottom: 0;
+    padding: 2px 2px 0;
     font-size: 10px;
-    color: var(--ro-muted);
+    color: var(--ro-faint);
 }
 
-.ro-switch-arrow {
-    color: var(--ro-brand);
+/* ── 列 3：请求大列表 ────────────────────────────────────── */
+.ro-requests {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
 }
 
-.ro-switch-text b {
+/* 行高固定：曲线纵坐标按这个行高算，改这里必须同步改 REQUEST_ROW_H */
+.ro-request {
+    display: grid;
+    grid-template-columns: 6% 12% minmax(0, 1fr) 14% 8% 16%;
+    align-items: center;
+    gap: 10px;
+    height: var(--ro-request-row-h);
+    min-width: 0;
+    padding: 0 10px;
+    border-radius: 7px;
+    border-bottom: 1px solid #f4f6fa;
+    font-size: 11.5px;
     color: var(--ro-text-soft);
-    font-weight: 600;
+    transition: background-color 0.14s var(--vr-ease);
 }
 
-.ro-switch-from {
+/* 组首行（= 曲线终点）：加一道深一档的上边线，一眼看出这是另一段会话的开头 */
+.ro-request.is-head {
+    border-top: 1px solid #e6eaf2;
+}
+
+.ro-request:hover,
+.ro-request.is-active {
+    background: #f7f9fd;
+}
+
+.ro-request.is-new {
+    animation: ro-row-in 0.24s var(--vr-ease) both;
+}
+
+.ro-request-time {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ro-faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.ro-request-id {
     overflow: hidden;
-    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ro-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ro-request-model {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.ro-request-model em {
+    flex: 0 0 auto;
+    overflow: hidden;
+    max-width: 40%;
+    font-style: normal;
+    font-weight: 600;
+    color: var(--ro-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ro-request-model b {
+    overflow: hidden;
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ro-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ro-request-attempt {
+    overflow: hidden;
+    font-size: 10.5px;
     color: var(--ro-faint);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* ── 结果列 ───────────────────────────────────────────── */
-.ro-col-result .ro-col-body {
-    gap: 6px;
-}
-
-.ro-result-verdict {
-    flex: 0 0 auto;
-    font-size: 26px;
+.ro-request-result {
     font-weight: 700;
-    letter-spacing: 0.01em;
-    line-height: 1.1;
+    white-space: nowrap;
 }
 
-.ro-result-verdict.ok {
+.ro-request-result.tone-ok {
     color: var(--ro-ok);
 }
 
-.ro-result-verdict.danger {
+.ro-request-result.tone-warn {
+    color: var(--ro-warn);
+}
+
+.ro-request-result.tone-danger {
     color: var(--ro-danger);
 }
 
-/* 四格读数：2×2 铺满列宽，每格一行标签 + 大数字 + 说明 */
-.ro-result-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 5px;
-    flex: 1 1 auto;
-    min-height: 0;
-}
-
-.ro-result-cell {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-    padding: 5px 8px;
-    border: 1px solid var(--ro-line);
-    border-radius: 6px;
-    background: var(--ro-panel-2);
-}
-
-.ro-result-label {
+.ro-request-span {
+    overflow: hidden;
+    padding-right: 30px;
+    font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--ro-muted);
-}
-
-.ro-result-num {
-    overflow: hidden;
-    font-family: var(--font-mono);
-    font-size: 15px;
-    font-weight: 650;
-    color: var(--ro-text);
+    text-align: right;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
 
-.ro-result-sub {
-    overflow: hidden;
-    font-size: 10px;
-    color: var(--ro-faint);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.ro-result-cell.is-danger .ro-result-num,
-.ro-result-cell.is-danger .ro-result-sub {
-    color: var(--ro-danger);
-}
-
-.ro-result-note {
-    flex: 0 0 auto;
-    padding: 3px 6px;
-    border-radius: 5px;
-    background: var(--ro-warn-soft);
-    color: var(--ro-warn);
-    font-size: 10px;
-}
-
-/* ── 轨道：连线 + 流动亮点 ────────────────────────────── */
-.ro-rail {
+/* 段末「还有 N 条」：绝对定位到行右缘，不挤占读数列（否则会把读数挤出去） */
+.ro-request {
     position: relative;
+}
+
+.ro-request-rest {
+    position: absolute;
+    right: -2px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 0 3px;
+    border-radius: 4px;
+    background: var(--ro-panel-3);
+    color: var(--ro-muted);
+    font-style: normal;
+    font-size: 9px;
+    line-height: 13px;
+}
+
+.ro-empty {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-width: 0;
-}
-
-.ro-rail::before {
-    content: '';
-    width: 100%;
-    height: 2px;
-    border-radius: 99px;
-    background: var(--ro-line);
-}
-
-/* 亮点：有在飞时沿线平移；没流量就停住（假信号） */
-.ro-rail i {
-    position: absolute;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ro-brand);
-    opacity: 0;
-}
-
-.ro-rail.is-busy i {
-    animation: ro-rail-flow 1.8s linear infinite;
-}
-
-/* 分页条：贴列底，不参与滚动 */
-.ro-col :deep(.simple-pager) {
-    flex: 0 0 auto;
-    padding: 3px 7px 5px;
-    border-top: 1px solid var(--ro-line);
-}
-
-.ro-col :deep(.simple-pager-info) {
-    font-size: 10px;
+    min-height: 80px;
+    font-size: 12px;
     color: var(--ro-faint);
 }
 
-.ro-col :deep(.btn) {
-    padding: 1px 7px;
-    font-size: 10.5px;
+@keyframes ro-flow {
+    from {
+        stroke-dashoffset: 0;
+    }
+
+    to {
+        stroke-dashoffset: -32;
+    }
 }
 
 @keyframes ro-row-in {
@@ -1035,59 +1013,37 @@ const switchTotal = computed(() => {
 @keyframes ro-node-breathe {
     from {
         opacity: 0.45;
-        transform: scale(1);
     }
 
     to {
         opacity: 0.12;
-        transform: scale(1.35);
     }
 }
 
-@keyframes ro-rail-flow {
-    0% {
-        opacity: 0;
-        transform: translateX(-2px);
+/* 窄屏：汇总让位，请求行收窄 */
+@media (max-width: 1280px) {
+    .ro-chain-sum {
+        display: none;
     }
 
-    40% {
-        opacity: 1;
+    .ro-request {
+        grid-template-columns: 15% minmax(0, 1fr) 20% 10% 17%;
     }
 
-    100% {
-        opacity: 0;
-        transform: translateX(18px);
-    }
-}
-
-/* ── 宽度不足：1280 以下按比例收窄，1024 以下改单列堆叠 ── */
-@media (max-width: 1440px) {
-    .ro-flow-grid {
-        grid-template-columns: minmax(0, 26fr) 18px minmax(0, 26fr) 18px minmax(0, 30fr) 18px minmax(0, 18fr);
-    }
-}
-
-@media (max-width: 1180px) {
-    .ro-flow-grid {
-        grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr);
-        grid-template-rows: auto 14px auto;
-        row-gap: 0;
-    }
-
-    /* 2×2：会话 / 请求 一行，尝试 / 结果 一行；轨道改竖向 */
-    .ro-rail {
+    .ro-request-id {
         display: none;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ro-row,
-    .ro-row.is-new,
+    .ro-request.is-new,
     .ro-chain-node.is-busy::before,
-    .ro-rail.is-busy i {
+    .ro-curve-pulse {
         animation: none;
+    }
+
+    .ro-curve-base {
         transition: none;
-        transform: none;
     }
 }
 </style>
