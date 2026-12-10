@@ -605,7 +605,7 @@ table td.num,
     display: flex;
     flex-direction: column;
     gap: 7px;
-    /* 在飞高亮只换颜色与光晕，不改边框宽度，避免卡片尺寸跳动 */
+    /* 处理中高亮只换颜色与光晕，不改边框宽度，避免卡片尺寸跳动 */
     position: relative;
     transition: border-color 0.3s ease, background 0.3s ease, box-shadow 0.3s ease;
 }
@@ -689,7 +689,7 @@ table td.num,
     flex-wrap: wrap;
 }
 
-/* ── 渠道卡「在飞」高亮 ─────────────────────────────────
+/* ── 渠道卡「处理中」高亮 ─────────────────────────────────
    该渠道此刻有请求在处理时（/api/router/status 的 inFlight > 0）：
    整卡同色呼吸光晕 + 右上角一枚独立的大印章徽标（绝对定位、铺在内容下面）。
    不新增占位、不改读数位置，卡片尺寸与文字排布一概不动。 */
@@ -5160,7 +5160,7 @@ button.score-open:hover {
     flex: 1 1 auto;
 }
 
-/* 渠道族标：冠军行的换号档 / 在飞 / 最久没服务是族级读数，同族两行显示同一个值，标出避免误读 */
+/* 渠道族标：冠军行的换号档 / 进行中 / 最久没服务是族级读数，同族两行显示同一个值，标出避免误读 */
 .ranking-table .rk-family {
     margin-left: 5px;
     padding: 0 5px;
