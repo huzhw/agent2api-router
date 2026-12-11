@@ -1577,6 +1577,15 @@ app.get('/api/router/ledger/monthly', async (request) => {
 });
 
 /**
+ * 账号稳定性：按号聚合近 N 天成败与延迟（窗口 = 归档表保留期内，默认 3 天；
+ * 明细只留这么久，更早的没有逐条成败）。日报管家挂件用它把不稳定 / 证据不足的号
+ * 从「可用余额」里剔掉。只读，不写任何东西。
+ */
+app.get('/api/router/ledger/stability', async (request) => requestArchive.readStability({
+    days: request.query?.days
+}));
+
+/**
  * 逐条请求明细（读自己的归档表 agent2api_usage_row）：筛选（日期/渠道/成败/搜账号名·模型）
  * + 后端分页 + 当前筛选合计块。fold=1：明细翻到底接着翻「已折叠的日汇总」行。
  * fresh=1（「最近调用」卡头「刷新」）：先现搬一轮归档增量再回读，不等下一个归档周期。

@@ -256,6 +256,8 @@ nssm start agent2api-router
 - `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）；`?access=zcode2api` 读 zcode2api 那本（无计价）
 - `GET /api/router/ledger/monthly`：请求汇总（当月逐日 + 往月每月）；同样支持 `?access=`
 - `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）；同样支持 `?access=`
+- `GET /api/router/ledger/stability`：按号聚合近 N 天（默认 3 天，窗口 = 明细归档保留期）的成败与延迟
+  （`accounts[]` 与渠道级 `providers[]`，排除测试请求）；日报管家挂件判「余额能否算进可用」用，只读
 - `GET /api/router/ledger/status` / `POST /api/router/ledger/sync`：账本与归档状态、手动补一轮
   （body `{sync: 'ledger' | 'archive'}`，正在跑回 409；`access: 'zcode2api'` 走 zcode2api 那本）
 - `GET /api/router/model-disable`：Router 自动停用名单 + 正在观察的熔断计数（只读）；

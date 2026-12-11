@@ -838,6 +838,126 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         }
     }
 
+    // ── 页面读数：账号稳定性（读归档表近 N 天成败与延迟）────────────────────
+
+    /**
+     * 按号聚合近 N 天的成败与延迟，供日报管家挂件判「这个号的余额还能不能算进可用」。
+     *
+     * 口径：
+     * - 窗口 = 归档表保留期内（默认 3 天，上限 keepDays；明细只留这么久，更早的没有逐条成败）；
+     * - 排除 is_test=1 的测试请求（测试失败不该把一个号判死）；
+     * - 「成功」用归档表的 ARCHIVE_OK（2xx 且无 error_text）；
+     * - 失败按状态码分桶：429 限流 / 408 超时 / 5xx 上游错 / 4xx 其它（参数、权限）；
+     * - 延迟只算成功请求（失败耗时没有参考意义）；
+     * - account_id 为空的历史行也保留（accountId=null），渠道级汇总照样把它们算进去。
+     *
+     * @param {{days?: number}} [options] 窗口天数（1..keepDays）
+     * @returns {Promise<object>} { ok, at, windowDays, from, to, accounts, providers }
+     */
+    async function readStability({ days = 3 } = {}) {
+        await ensureArchiveTable();
+        const windowDays = Math.max(1, Math.min(keepDays, Number(days) || 3));
+        const to = fmtDate(new Date());
+        const fromDate = new Date();
+        fromDate.setDate(fromDate.getDate() - (windowDays - 1));
+        const from = fmtDate(fromDate);
+        try {
+            const rows = await q(`SELECT provider, account_id AS accountId, account_name AS accountName,
+        COUNT(*) AS req,
+        SUM(CASE WHEN ${ARCHIVE_OK} THEN 1 ELSE 0 END) AS okc,
+        SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) AS c429,
+        SUM(CASE WHEN status = 408 THEN 1 ELSE 0 END) AS c408,
+        SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) AS c5xx,
+        SUM(CASE WHEN status >= 400 AND status < 500 AND status <> 429 AND status <> 408 THEN 1 ELSE 0 END) AS c4xx,
+        AVG(CASE WHEN ${ARCHIVE_OK} THEN duration_ms END) AS avgMs,
+        AVG(CASE WHEN ${ARCHIVE_OK} THEN first_response_ms END) AS avgFirstMs,
+        DATE_FORMAT(MAX(CASE WHEN ${ARCHIVE_OK} THEN at END), '%Y-%m-%d %H:%i:%s') AS lastOkAt
+      FROM agent2api_usage_row
+      WHERE stat_date >= ? AND stat_date <= ? AND is_test = 0
+      GROUP BY provider, account_id, account_name
+      ORDER BY req DESC`, [from, to]);
+            const accounts = rows.map((row) => {
+                const req = Number(row.req) || 0;
+                const okc = Number(row.okc) || 0;
+                return {
+                    provider: row.provider || '',
+                    providerLabel: providerLabel(row.provider),
+                    accountId: row.accountId || null,
+                    accountName: row.accountName || null,
+                    req,
+                    ok: okc,
+                    okRate: req > 0 ? Math.round((okc / req) * 1000) / 10 : null,
+                    c429: Number(row.c429) || 0,
+                    c408: Number(row.c408) || 0,
+                    c5xx: Number(row.c5xx) || 0,
+                    c4xx: Number(row.c4xx) || 0,
+                    avgMs: row.avgMs === null || row.avgMs === undefined ? null : Math.round(Number(row.avgMs)),
+                    avgFirstMs: row.avgFirstMs === null || row.avgFirstMs === undefined ? null : Math.round(Number(row.avgFirstMs)),
+                    lastOkAt: row.lastOkAt || null
+                };
+            });
+            // 渠道级：同渠道的号相加；平均延迟按成功数加权（直接相加平均会被小样本号带偏）
+            const provMap = new Map();
+            for (const acc of accounts) {
+                const key = acc.provider;
+                let p = provMap.get(key);
+                if (!p) {
+                    p = {
+                        provider: key, providerLabel: acc.providerLabel,
+                        req: 0, ok: 0, c429: 0, c408: 0, c5xx: 0, c4xx: 0,
+                        avgMsSum: 0, avgFirstSum: 0, okWithLatency: 0
+                    };
+                    provMap.set(key, p);
+                }
+                p.req += acc.req;
+                p.ok += acc.ok;
+                p.c429 += acc.c429;
+                p.c408 += acc.c408;
+                p.c5xx += acc.c5xx;
+                p.c4xx += acc.c4xx;
+                // 只把有成功延迟读数的号算进加权（avgMs/avgFirstMs 为空表示这个号没有成功请求）
+                if (acc.avgMs !== null && acc.ok > 0) {
+                    p.avgMsSum += acc.avgMs * acc.ok;
+                    p.avgFirstSum += (acc.avgFirstMs ?? acc.avgMs) * acc.ok;
+                    p.okWithLatency += acc.ok;
+                }
+            }
+            const providers = [...provMap.values()].map((p) => ({
+                provider: p.provider,
+                providerLabel: p.providerLabel,
+                req: p.req,
+                ok: p.ok,
+                okRate: p.req > 0 ? Math.round((p.ok / p.req) * 1000) / 10 : null,
+                c429: p.c429,
+                c408: p.c408,
+                c5xx: p.c5xx,
+                c4xx: p.c4xx,
+                avgMs: p.okWithLatency > 0 ? Math.round(p.avgMsSum / p.okWithLatency) : null,
+                avgFirstMs: p.okWithLatency > 0 ? Math.round(p.avgFirstSum / p.okWithLatency) : null
+            }));
+            return {
+                ok: true,
+                at: fmtDateTime(new Date()),
+                windowDays,
+                from,
+                to,
+                accounts,
+                providers
+            };
+        } catch (error) {
+            return {
+                ok: false,
+                error: String(error?.message || error),
+                at: fmtDateTime(new Date()),
+                windowDays,
+                from,
+                to,
+                accounts: [],
+                providers: []
+            };
+        }
+    }
+
     // ── 调度 ────────────────────────────────────────────────────────────────
 
     /** 解析 HH:MM；非法回 null */
@@ -953,5 +1073,5 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         };
     }
 
-    return { ensureArchiveTable, syncArchiveRows, foldArchiveRows, readRequests, start, stop, status };
+    return { ensureArchiveTable, syncArchiveRows, foldArchiveRows, readRequests, readStability, start, stop, status };
 }
