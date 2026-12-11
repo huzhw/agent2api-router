@@ -334,14 +334,38 @@ const healthGapSentence = computed(() => {
     return `跨档兜底：低档渠道「有实测」且健康分比高档差到 ${gap} 分以上时，高档先试（中性 / 样本不足不让位；阈值在「运行参数」页调）。`;
 });
 
-/** 明细行尝试顺序悬停：该行模型条目档位在「同模型各渠道」里编出的先试顺位。 */
+/** 口径条正文：只留一行主线，含跨档阈值与「哪些键本页没有」，不占三行高度。 */
+const noticeShort = computed(() => {
+    const gap = Number(healthGap.value);
+    let gapText = '跨档兜底已关闭';
+    if (Number.isFinite(gap) && gap > 0) {
+        // 阈值开启：写明差多少分才让位
+        gapText = `跨档兜底 ${gap} 分`;
+    }
+    return `渠道级尝试顺序 → 模型评分 → 实测健康分 → 来源类型；规格档 / 上下文 / 输出仅本页并列兜底，换号档 / 处理中 / 最久没服务是实时键、本页不含；${gapText}。`;
+});
+
+/** 口径条悬停全文：调度器真实键序、本页多出来的兜底键与「本页是静态对照」一次写全。 */
+const noticeFull = computed(() => {
+    return '明细按模型分节：节内 渠道级尝试顺序（渠道家底口径：按渠道内最小启用模型的规格档从小到大编号，同一渠道所有模型共用一个号）→ 模型评分（按来源比例扣减：'
+        + '官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%）'
+        + '→ 实测健康分 → 来源类型 →〔成本，默认关〕→ 换号档 → 处理中 → 最久没服务。'
+        + `后面三个是实时值，本页是静态快照、不含（冠军表才带）。${healthGapSentence.value}`
+        + '「规格档 / 上下文 / 输出」只是本页行序的并列兜底：调度器推给比较器的候选没有这三个字段，真实选路里不生效。'
+        + '调度器真实选路按「本单可服务条目」取最小档编渠道顺位，大请求会排除小档条目、顺位可能变；本页明细是该口径的静态对照。';
+});
+
+/** 明细行尝试顺序悬停：渠道级顺位（调度器第一排序键）为主，本行条目在同模型内的批次作对照。 */
 function attemptOrderTitle(row) {
     const tier = row.maxTier > 0 ? `第 ${row.maxTier} 档` : '档位未定';
-    const home = row.channelOrder !== null && row.channelOrder !== undefined
-        ? `渠道家底顺位 ${row.channelOrder}（按渠道内最小启用模型档位编，仅供对照）`
-        : '该渠道没有带规格的启用模型，家底顺位排最后';
-    return `尝试顺序 ${channelOrderText(row.attemptOrder)}：本行条目为 ${tier}，在同模型启用的渠道里按档位编到第 ${row.attemptOrder} 位。`
-        + `并列时再按模型评分、实测健康分、来源类型分先后；低档有实测且差距到越档阈值时高档先试。${home}。`;
+    let home = '该渠道没有带规格的启用模型，排在最后';
+    if (row.channelMinTier !== null && row.channelMinTier !== undefined) {
+        // 有家底读数：写明渠道内最小启用模型是第几档
+        home = `渠道内最小启用模型为第 ${row.channelMinTier} 档`;
+    }
+    return `尝试顺序 ${channelOrderText(row.channelOrder)}（渠道级 · 家底口径）：${home}，按它从小到大编号，同一渠道所有模型共用这一个号。`
+        + '调度器真实选路按「本单可服务条目」取最小档，大请求会排除小档条目、顺位可能变。'
+        + `本行条目 ${tier}，在同模型内排第 ${channelOrderText(row.attemptOrder)} 批（仅作对照，调度器不读）。`;
 }
 
 /** 冠军表尝试顺序悬停：渠道家底口径（渠道内最小启用模型的上下文 / 输出规格定出）。 */
@@ -408,16 +432,18 @@ function specTitle(row) {
             <div v-if="error" class="plan-notice danger">读取失败：{{ error }}（保留上次数据）</div>
 
             <template v-if="tab === 'detail'">
-                <div class="stat-grid stat-grid-4">
-                    <div v-for="item in stats" :key="item.label" class="stat-card">
-                        <div class="stat-label">{{ item.label }}</div>
-                        <div class="stat-value">{{ item.value }}</div>
-                        <div class="stat-hint">{{ item.hint }}</div>
-                    </div>
+                <!-- 读数条：四格统计卡压成一行，纵向空间让给下面的明细表 -->
+                <div class="rk-stats">
+                    <span v-for="item in stats" :key="item.label" class="rk-stat" :title="item.hint">
+                        <span class="rk-stat-label">{{ item.label }}</span>
+                        <b class="rk-stat-value">{{ item.value }}</b>
+                    </span>
                 </div>
 
-                <div class="plan-notice info">
-                    排序口径（明细按模型分节）：节内 <b>尝试顺序</b>（1 起，按该模型条目的规格档从小到大）→ <b>模型评分</b>（按来源比例扣减：官转 0；官渠·自部署 -5%；官渠·转售 -10%；官渠·未证 -12%；无法确认 -15%）→ <b>实测健康分</b> → <b>来源类型</b> → 规格档 / 上下文 / 输出。{{ healthGapSentence }}调度器真实选路按「本单可服务条目」取最小档编渠道顺位，本页明细是该口径的静态对照。
+                <!-- 口径条：正文只留一行，完整口径（扣减比例 / 跨档规则）进悬停 -->
+                <div class="plan-notice info rk-notice" :title="noticeFull">
+                    <b>排序口径</b>（明细按模型分节）：{{ noticeShort }}
+                    <span class="rk-notice-hint">（悬停看完整口径）</span>
                 </div>
             </template>
 
@@ -437,7 +463,7 @@ function specTitle(row) {
                             <div class="plan-pool-badge">排</div>
                             <div>
                                 <div class="channel-name">调度排序明细</div>
-                                <div class="channel-id">按模型分节 · 节内 = 该模型请求的渠道先试顺序 · 悬停列头看各列口径</div>
+                                <div class="channel-id">按模型分节 · 节内按渠道级尝试顺序排 · 悬停列头看各列口径</div>
                             </div>
                         </div>
                         <div class="channel-counts">
@@ -473,7 +499,7 @@ function specTitle(row) {
                                     <th title="每百万 token 参考价（输入输出各半，展示币种）；未定价显示「—」">参考价</th>
                                     <th title="来源类型：官转 = 厂牌官方直转；官渠·自部署 = 官方自建算力；官渠·转售 = 官方转售第三方；官渠·未证 = 上游形态未证实；无法确认 = 黑箱 / 未收录">来源类型</th>
                                     <th title="规格档（能力档位页最高可服务规格，人工指定优先）／ 上下文 ／ 最大输出">规格</th>
-                                    <th title="尝试顺序（1 起）：同一模型内按条目规格档从小到大编号，小规格先试、大规格留兜底；同顺位再比模型评分、实测健康分、来源类型；低档有实测且差距到阈值时高档越档先试">尝试顺序</th>
+                                    <th title="尝试顺序（1 起，渠道级 · 家底口径）：按渠道内最小启用模型的规格档从小到大编号，同一渠道所有模型共用一个号；小规格先试、大规格留兜底，同顺位再比模型评分、实测健康分、来源类型；低档有实测且差距到阈值时高档越档先试。调度器真实选路按「本单可服务条目」取最小档，大请求会排除小档条目、顺位可能变">尝试顺序<span class="rk-th-sub">渠道级</span></th>
                                     <th title="该「渠道 × 模型」在模型目录里是启用还是停用">启用状态</th>
                                     <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
                                 </tr>
@@ -491,8 +517,11 @@ function specTitle(row) {
                                         <div class="plan-ch">
                                             <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider, { withAccess: false })" :size="20" :radius="5" />
                                             <div class="rk-ch-text">
-                                                <span class="account-name" :title="providerLabel(row.provider, { withAccess: false })">{{ providerLabel(row.provider, { withAccess: false }) }}</span>
-                                                <AccessChip :access-id="accessIdOfRow(row)" />
+                                                <!-- 名称与接入芯片同排：原来竖排三行把行高撑到 56px -->
+                                                <div class="rk-ch-line">
+                                                    <span class="account-name" :title="providerLabel(row.provider, { withAccess: false })">{{ providerLabel(row.provider, { withAccess: false }) }}</span>
+                                                    <AccessChip :access-id="accessIdOfRow(row)" />
+                                                </div>
                                                 <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                             </div>
                                         </div>
@@ -526,7 +555,7 @@ function specTitle(row) {
                                             <span class="rk-spec-sub">{{ fmtTokens(row.contextTokens) }} / {{ fmtTokens(row.outputTokens) }}</span>
                                         </div>
                                     </td>
-                                    <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.attemptOrder) }}</td>
+                                    <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                     <td>
                                         <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                             <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
@@ -730,5 +759,76 @@ function specTitle(row) {
 .acct-toolbar :deep(.acct-search.n-input--focus .n-input__state-border) {
     border-color: var(--brand);
     box-shadow: var(--vr-focus);
+}
+
+/* ── 版面：读数条与口径条各压成一行，纵向空间让给明细表 ── */
+.rk-stats {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 22px;
+    padding: 8px 12px 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.rk-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.rk-stat-label {
+    flex: none;
+}
+
+.rk-stat-value {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 口径条：一行截断，完整口径在悬停里 */
+.rk-notice {
+    margin: 8px 12px 0;
+    padding: 5px 10px;
+    line-height: 1.5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rk-notice-hint {
+    margin-left: 6px;
+    opacity: 0.72;
+}
+
+/* 列头小注：把「渠道级」这类口径限定词直接摆在列名后面，别让人误读成模型内编号 */
+.rk-th-sub {
+    margin-left: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--muted);
+}
+
+/* 渠道列：名称与接入芯片同排，裸 id 留在第二行 */
+.rk-ch-line {    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.rk-ch-line .account-name {
+    flex: 0 1 auto;
+}
+
+.rk-ch-line :deep(.access-chip) {
+    flex: none;
 }
 </style>
