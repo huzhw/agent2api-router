@@ -163,6 +163,7 @@ function fmtExact(value) {
  * 余额读数：balance 为 null 或 remaining 为 null = 未查询 → 「—」；
  * unlimited = true 写「不限量」；否则只显示数值（精确到个位，不折万 / 亿、不加单位）。
  * 不拼上游单位（credit 这类英文单位只会添乱）；百分比读数保留 %。
+ * 有总量（balance.total）时写成「剩余 / 总量」，让「还剩多少」一眼看得出来。
  */
 function balanceText(balance) {
     if (!balance || typeof balance !== 'object') {
@@ -178,6 +179,9 @@ function balanceText(balance) {
     const amount = fmtExact(balance.remaining);
     if (unit === '%') {
         return `${amount}%`;
+    }
+    if (balance.total !== null && balance.total !== undefined && Number(balance.total) > 0) {
+        return `${amount} / ${fmtExact(balance.total)}`;
     }
     return amount;
 }

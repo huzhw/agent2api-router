@@ -137,6 +137,8 @@ export function normalizeAccount(raw) {
         balance: raw?.balance && typeof raw.balance === 'object'
             ? {
                 remaining: numberOrNull(raw.balance.remaining),
+                /** 总量（可空）：有就便于页面写「剩余 / 总量」，没有不影响零额度硬闸 */
+                total: numberOrNull(raw.balance.total),
                 unlimited: raw.balance.unlimited === true,
                 unit: textOf(raw.balance.unit),
                 source: textOf(raw.balance.source),

@@ -9,6 +9,7 @@
 
 ### 新功能
 
+- 新增 Workbuddy2API 直连接入，按真实账号走 CodeArts 与小浣熊（5b5a123）
 - 新增监控大屏独立页 screen.html，不进管理台菜单（a2e0ddb）
 
 ### 其他

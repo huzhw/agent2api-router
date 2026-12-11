@@ -387,7 +387,14 @@ export function createWorkbuddy2apiAdapter({
      * 按某渠道的模型清单与真实账号拼契约快照（渠道 + N 个账号 + 池各一）。
      *
      * 账号级的可路由判定跟 hub 走（它知道冷却 / 停用 / 重登），Router 再叠自己的
-     * 单活跃号与冷却——两边状态不一致时以 Router 为准（它才是这轮选路的决定者）。
+     * 单活跃号、冷却与**零余额硬闸**——两边状态不一致时以 Router 为准（它才是这轮
+     * 选路的决定者）。
+     *
+     * 余额口径（hub `/v1/pool-accounts` 的 `credits`，hub 只读内存缓存、不主动打上游）：
+     * - `remain` 读不到 → `balance = null` → 页面「—」，**不参与**零额度硬闸（读不到不等于 0）；
+     * - `remain === 0` 且读数在 10 分钟内 → `zeroBalanceBlocked` 为真 → 该号 `routable=false`，
+     *   不进池、不轮询（判据见 registry.zeroBalanceBlocked，与 Agent2API 单号同一套）；
+     * - 读数过期（>10 分钟）自动放行，避免拿旧 0 长期挡号。
      *
      * @param {object} def 渠道定义
      * @param {number} now 当前毫秒
@@ -452,19 +459,46 @@ export function createWorkbuddy2apiAdapter({
                 ? enabledModelIds
                 : enabledModelIds.filter(id => hubModels.some(
                     hubModel => hubModel.toLowerCase() === id.toLowerCase()));
+            /**
+             * 逐号余额：hub 那边只给内存缓存里的积分读数（不主动打上游），
+             * 拿不到就是 null —— 页面显示「—」，不参与零额度硬闸。
+             * source=snapshot：零额度硬闸按快照新鲜度判（10 分钟内 0 才算真 0）。
+             */
+            const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
+            const remaining = credits ? numberOrNull(credits.remain) : null;
+            const total = credits ? numberOrNull(credits.total) : null;
+            const balance = (credits && (remaining !== null || total !== null))
+                ? {
+                    remaining,
+                    total,
+                    unlimited: false,
+                    unit: textOf(credits.unit) || 'credit',
+                    source: 'snapshot',
+                    at: state.at
+                }
+                : null;
+            /** 零额度硬闸：这个号积分 ≤ 0 且读数新鲜就不进池（判据见 registry.zeroBalanceBlocked） */
+            const zeroBlocked = zeroBalanceBlocked({
+                balance,
+                usageAt: state.at,
+                now
+            });
+            const expiresAtRaw = numberOrNull(row?.expiresAt);
             accounts.push({
                 id: uid,
                 channelId: def.id,
                 name: textOf(row?.nickname) || uid,
                 status,
                 enabled: !disabled,
-                routable,
+                /** 积分归零也判不可路由：不进池、不参与轮询（与 Agent2API 单号同一口径） */
+                routable: routable && !zeroBlocked,
                 capabilities,
-                /** 逐号余额在 hub 侧只有出口合计，这里不下发单号余额（不编） */
-                balance: null,
+                balance,
                 quotas: [],
                 hasCredentials: !needsRelogin,
                 needsRelogin,
+                /** 到期时刻（毫秒）：hub 给的是 epoch 秒，0 = 没读到 */
+                expiresAt: expiresAtRaw && expiresAtRaw > 0 ? Math.round(expiresAtRaw * 1000) : 0,
                 coolingUntil: cooling
                     ? now + numberOrZero(row?.coolingSeconds) * 1000
                     : 0,
