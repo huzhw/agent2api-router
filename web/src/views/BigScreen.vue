@@ -10,7 +10,7 @@ import {
     fetchSwitches
 } from '../api.js';
 import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
-import { accountText, bareProvider, fmtMs, isOkRow, shortProviderOf } from '../components/ro/roFormat.js';
+import { accountText, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
 import { useCountUp } from '../components/ro/useRoMotion.js';
@@ -544,7 +544,7 @@ const topModels = computed(() => {
 
 // ── 失败构成（环形） ────────────────────────────────────────
 
-const DONUT_COLORS = ['#f87171', '#fbbf24', '#38bdf8', '#a78bfa', '#34d399', '#94a3b8'];
+const DONUT_COLORS = ['#dc2626', '#d97706', '#0284c7', '#7c3aed', '#059669', '#94a3b8'];
 const DONUT_R = 40;
 const DONUT_C = 2 * Math.PI * DONUT_R;
 
@@ -628,6 +628,103 @@ const streamRows = computed(() => {
         }
     }
     return list;
+});
+
+// ── 实时链路（会话 → 请求） ─────────────────────────────────
+
+/**
+ * 会话分组：同一 sessionId 的请求归一个会话，统计「请求次数 / 用过的模型 / 换号次数 / 最后活动」。
+ * 没有 sessionId 的请求各自算一条匿名记录（照后端流水口径，不硬凑）。
+ *
+ * 模型列只放前 3 个：一个会话跨多个模型时，再多也读不出重点，剩下的折成「+N」。
+ */
+const chainSessions = computed(() => {
+    const rows = Array.isArray(requests.value) ? requests.value : [];
+    const groups = new Map();
+    for (const row of rows) {
+        if (!row) {
+            continue;
+        }
+        const sessionId = String(row.sessionId ?? '');
+        let key = '';
+        if (sessionId) {
+            key = `s:${sessionId}`;
+        } else {
+            key = `c:${String(row.requestId ?? row.ts ?? '')}`;
+        }
+        let group = groups.get(key);
+        if (!group) {
+            group = {
+                key,
+                sessionId,
+                requests: 0,
+                models: new Set(),
+                lastAt: 0,
+                ok: true,
+                tokens: 0
+            };
+            groups.set(key, group);
+        }
+        group.requests += 1;
+        group.tokens += numOf(row.totalTokens);
+        const model = String(row.upstreamModel ?? '');
+        if (model) {
+            group.models.add(model);
+        }
+        const ts = numOf(row.ts);
+        if (ts >= group.lastAt) {
+            group.lastAt = ts;
+            group.ok = isOkRow(row);
+        }
+    }
+
+    /** 会话 → 今日换号次数（monitor 按当天流水算，重启后内存只剩几条也不显示 0） */
+    const switchBySession = new Map();
+    for (const item of monitor.value?.switches?.bySession ?? []) {
+        switchBySession.set(String(item.sessionId), numOf(item.count));
+    }
+
+    const list = [...groups.values()].map(group => {
+        const models = [...group.models];
+        let title = '匿名';
+        if (group.sessionId) {
+            title = shortSession(group.sessionId);
+        }
+        let switches = 0;
+        if (group.sessionId) {
+            switches = switchBySession.get(group.sessionId) ?? 0;
+        }
+        return {
+            key: group.key,
+            title,
+            full: group.sessionId || group.key,
+            requests: group.requests,
+            models: models.slice(0, 3),
+            modelMore: Math.max(0, models.length - 3),
+            switches,
+            tokens: group.tokens,
+            lastAt: group.lastAt,
+            time: fmtClock(group.lastAt),
+            tone: group.ok ? 'ok' : 'danger'
+        };
+    });
+    list.sort((left, right) => right.lastAt - left.lastAt);
+    // 卡内高度放得下 8 组；再多的会话滚动看不到，只留最近的
+    return list.slice(0, 8);
+});
+
+/** 链路小结：N 个会话 · M 次请求 */
+const chainSummary = computed(() => {
+    const rows = Array.isArray(requests.value) ? requests.value : [];
+    const sessions = new Set();
+    for (const row of rows) {
+        const sessionId = String(row?.sessionId ?? '');
+        if (sessionId) {
+            sessions.add(sessionId);
+        }
+    }
+    const sessionText = sessions.size > 0 ? `${sessions.size} 个会话` : '无会话';
+    return `${sessionText} · ${rows.length} 次请求`;
 });
 
 // ── 今日签到 ────────────────────────────────────────────────
@@ -768,10 +865,25 @@ const readFailed = computed(() => error.value !== '');
 
 <template>
     <div class="bs-page">
-        <!-- 背景：网格 + 两团光晕（纯装饰，不承载信息） -->
+        <!-- 背景：静态渐变 + 三层海浪（只做位移与透明度，都是合成层动画） -->
         <div class="bs-bg" aria-hidden="true">
-            <span class="bs-bg-glow is-a"></span>
-            <span class="bs-bg-glow is-b"></span>
+            <!-- 海浪：远 / 中 / 近三层，各自不同周期平移；
+                 viewBox 宽 1200 = 两个整周期（600 一格），svg 宽 200%，平移 -50% 正好一格，首尾波形一致 -->
+            <div class="bs-wave is-far">
+                <svg viewBox="0 0 1200 120" preserveAspectRatio="none">
+                    <path d="M0 62 C75 38 225 38 300 62 C375 86 525 86 600 62 C675 38 825 38 900 62 C975 86 1125 86 1200 62 L1200 120 L0 120 Z" />
+                </svg>
+            </div>
+            <div class="bs-wave is-mid">
+                <svg viewBox="0 0 1200 120" preserveAspectRatio="none">
+                    <path d="M0 78 C75 56 225 56 300 78 C375 100 525 100 600 78 C675 56 825 56 900 78 C975 100 1125 100 1200 78 L1200 120 L0 120 Z" />
+                </svg>
+            </div>
+            <div class="bs-wave is-near">
+                <svg viewBox="0 0 1200 120" preserveAspectRatio="none">
+                    <path d="M0 92 C75 66 225 66 300 92 C375 118 525 118 600 92 C675 66 825 66 900 92 C975 118 1125 118 1200 92 L1200 120 L0 120 Z" />
+                </svg>
+            </div>
             <span class="bs-bg-grid"></span>
         </div>
 
@@ -893,7 +1005,7 @@ const readFailed = computed(() => error.value !== '');
             </article>
 
             <!-- 渠道实时 -->
-            <article class="bs-card">
+            <article class="bs-card is-channels">
                 <header class="bs-card-head">
                     <h2>渠道实时</h2>
                     <span class="bs-card-meta">
@@ -915,7 +1027,7 @@ const readFailed = computed(() => error.value !== '');
             </article>
 
             <!-- Top 渠道 -->
-            <article class="bs-card">
+            <article class="bs-card is-topchan">
                 <header class="bs-card-head">
                     <h2>Top 渠道</h2>
                     <span class="bs-card-meta">今日请求数</span>
@@ -932,7 +1044,7 @@ const readFailed = computed(() => error.value !== '');
             </article>
 
             <!-- 今日 24 小时趋势 -->
-            <article class="bs-card">
+            <article class="bs-card is-hours">
                 <header class="bs-card-head">
                     <h2>今日 24 小时</h2>
                     <span class="bs-card-meta">峰值 <b>{{ fmtInt(hourPeak) }}</b>/时</span>
@@ -960,7 +1072,7 @@ const readFailed = computed(() => error.value !== '');
             </article>
 
             <!-- Top 模型 -->
-            <article class="bs-card">
+            <article class="bs-card is-topmodel">
                 <header class="bs-card-head">
                     <h2>Top 模型</h2>
                     <span class="bs-card-meta">今日请求数</span>
@@ -972,6 +1084,30 @@ const readFailed = computed(() => error.value !== '');
                         <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
                     </li>
                     <li v-if="topModels.length === 0" class="bs-empty">今天还没有请求</li>
+                </ul>
+            </article>
+
+            <!-- 实时链路：会话 → 请求次数 → 请求的模型 -->
+            <article class="bs-card is-chain">
+                <header class="bs-card-head">
+                    <h2>实时链路</h2>
+                    <span class="bs-card-meta">{{ chainSummary }}</span>
+                </header>
+                <ul class="bs-chain-list">
+                    <li v-for="row in chainSessions" :key="row.key" :class="`is-${row.tone}`" :title="row.full">
+                        <div class="bs-chain-top">
+                            <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                            <span class="bs-chain-session">{{ row.title }}</span>
+                            <span class="bs-chain-count" title="这个会话最近的请求次数">{{ row.requests }} 次</span>
+                            <span v-if="row.switches > 0" class="bs-tag is-warn">换号 {{ row.switches }}</span>
+                            <span class="bs-chain-time">{{ row.time }}</span>
+                        </div>
+                        <div class="bs-chain-models">
+                            <span v-for="model in row.models" :key="model" class="bs-model-chip">{{ model }}</span>
+                            <span v-if="row.modelMore > 0" class="bs-model-more">+{{ row.modelMore }}</span>
+                        </div>
+                    </li>
+                    <li v-if="chainSessions.length === 0" class="bs-empty">还没有会话流水</li>
                 </ul>
             </article>
         </section>
@@ -1139,29 +1275,29 @@ const readFailed = computed(() => error.value !== '');
 .bs-page {
     /* 本页独立入口，不加载管理台的 styles.css：等宽字体变量在这里本地声明一份 */
     --font-mono: "JetBrains Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
-    --bs-bg: #070b16;
-    --bs-bg-2: #0b1120;
-    --bs-panel: rgba(17, 25, 45, 0.72);
-    --bs-panel-solid: #111a2c;
-    --bs-line: rgba(99, 116, 160, 0.20);
-    --bs-line-strong: rgba(120, 140, 190, 0.34);
-    --bs-text: #eef2ff;
-    --bs-text-soft: #c7d0e8;
-    --bs-muted: #8b97b8;
-    --bs-faint: #5f6b8c;
-    --bs-brand: #6366f1;
-    --bs-brand-soft: rgba(99, 102, 241, 0.16);
-    --bs-ok: #34d399;
-    --bs-warn: #fbbf24;
-    --bs-danger: #f87171;
-    --bs-info: #38bdf8;
+    --bs-bg: #f4f6fb;
+    --bs-bg-2: #eef2fa;
+    --bs-panel: #ffffff;
+    --bs-panel-solid: #ffffff;
+    --bs-line: rgba(17, 24, 39, 0.08);
+    --bs-line-strong: rgba(17, 24, 39, 0.16);
+    --bs-text: #111827;
+    --bs-text-soft: #374151;
+    --bs-muted: #6b7280;
+    --bs-faint: #9ca3af;
+    --bs-brand: #4f46e5;
+    --bs-brand-soft: rgba(79, 70, 229, 0.10);
+    --bs-ok: #059669;
+    --bs-warn: #b45309;
+    --bs-danger: #dc2626;
+    --bs-info: #0284c7;
 
     position: relative;
     display: grid;
     grid-template-rows: auto auto minmax(0, 1.55fr) minmax(0, 1fr);
     gap: clamp(6px, 0.9vh, 12px);
     height: 100vh;
-    padding: clamp(10px, 1.4vh, 20px) clamp(12px, 1.4vw, 26px);
+    padding: clamp(10px, 1.4vh, 20px) clamp(12px, 1.4vw, 26px) clamp(14px, 2vh, 26px);
     overflow: hidden;
     background: var(--bs-bg);
     color: var(--bs-text);
@@ -1176,33 +1312,96 @@ const readFailed = computed(() => error.value !== '');
     pointer-events: none;
 }
 
-.bs-bg-glow {
+/* 底层渐变：静态三色大底（不做 background-position 动画 —— 那会整屏重绘） */
+.bs-bg::before {
     position: absolute;
-    width: 62vw;
-    height: 62vw;
-    border-radius: 50%;
-    filter: blur(90px);
-    opacity: 0.5;
+    inset: 0;
+    background: linear-gradient(
+        118deg,
+        #eef2ff 0%,
+        #f4f6fb 30%,
+        #e8f4fd 55%,
+        #f2f0ff 78%,
+        #f4f6fb 100%
+    );
+    content: "";
 }
 
-.bs-bg-glow.is-a {
-    top: -34vw;
-    left: -14vw;
-    background: radial-gradient(circle, rgba(79, 70, 229, 0.42), transparent 62%);
+/* ── 海浪：三层，底部平铺，横向无限平移 ───────────────────
+   每条浪的 svg 宽 200%（两个整周期），animation 平移 -50% = 正好一个周期，
+   首尾波形一致所以看不出接缝。只动 transform，走合成层不重绘路径。 */
+.bs-wave {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: clamp(260px, 64vh, 760px);
+    pointer-events: none;
+    will-change: transform;
 }
 
-.bs-bg-glow.is-b {
-    right: -18vw;
-    bottom: -40vw;
-    background: radial-gradient(circle, rgba(14, 165, 233, 0.30), transparent 62%);
+.bs-wave svg {
+    display: block;
+    width: 200%;
+    height: 100%;
+}
+
+.bs-wave path {
+    display: block;
+}
+
+.bs-wave.is-far {
+    --bs-wave-op: 0.85;
+    animation: bs-wave-x 14s linear infinite, bs-wave-fade 9s ease-in-out infinite;
+}
+
+.bs-wave.is-far path {
+    fill: rgba(79, 70, 229, 0.42);
+}
+
+.bs-wave.is-mid {
+    --bs-wave-op: 0.78;
+    animation: bs-wave-x 10s linear infinite reverse, bs-wave-fade 7s ease-in-out infinite;
+}
+
+.bs-wave.is-mid path {
+    fill: rgba(14, 165, 233, 0.44);
+}
+
+.bs-wave.is-near {
+    --bs-wave-op: 0.62;
+    animation: bs-wave-x 7s linear infinite, bs-wave-fade 5s ease-in-out infinite;
+}
+
+.bs-wave.is-near path {
+    fill: rgba(99, 102, 241, 0.50);
+}
+
+@keyframes bs-wave-x {
+    from {
+        transform: translateX(0);
+    }
+    to {
+        transform: translateX(-50%);
+    }
+}
+
+/* 浪的透明度呼吸：只改 opacity，走合成层，不触发重绘 */
+@keyframes bs-wave-fade {
+    0%, 100% {
+        opacity: calc(var(--bs-wave-op) * 0.6);
+    }
+    50% {
+        opacity: var(--bs-wave-op);
+    }
 }
 
 .bs-bg-grid {
     position: absolute;
     inset: 0;
     background-image:
-        linear-gradient(rgba(120, 140, 190, 0.055) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(120, 140, 190, 0.055) 1px, transparent 1px);
+        linear-gradient(rgba(17, 24, 39, 0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(17, 24, 39, 0.045) 1px, transparent 1px);
     background-size: 46px 46px;
     mask-image: radial-gradient(ellipse at 50% 0%, #000 12%, transparent 78%);
 }
@@ -1239,7 +1438,7 @@ const readFailed = computed(() => error.value !== '');
     font-size: clamp(12px, 1vw, 16px);
     font-weight: 700;
     letter-spacing: 0.04em;
-    box-shadow: 0 0 24px -6px rgba(99, 102, 241, 0.85);
+    box-shadow: 0 6px 18px -8px rgba(79, 70, 229, 0.55);
 }
 
 .bs-brand-text {
@@ -1273,9 +1472,9 @@ const readFailed = computed(() => error.value !== '');
     font-weight: 600;
     line-height: 1;
     letter-spacing: 0.02em;
-    color: #fff;
+    color: #0f172a;
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 0 30px rgba(99, 102, 241, 0.55);
+    text-shadow: none;
 }
 
 .bs-clock span {
@@ -1329,9 +1528,9 @@ const readFailed = computed(() => error.value !== '');
 }
 
 @keyframes bs-pulse {
-    0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65); }
-    70% { box-shadow: 0 0 0 9px rgba(52, 211, 153, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    0% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.45); }
+    70% { box-shadow: 0 0 0 9px rgba(5, 150, 105, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0); }
 }
 
 /* ── 圆点与色块 ─────────────────────────────────────────── */
@@ -1345,27 +1544,27 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-dot.is-ok {
     background: var(--bs-ok);
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+    box-shadow: 0 0 6px rgba(5, 150, 105, 0.45);
 }
 
 .bs-dot.is-busy {
     background: var(--bs-info);
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.9);
+    box-shadow: 0 0 6px rgba(2, 132, 199, 0.45);
     animation: bs-blink 1.4s ease-in-out infinite;
 }
 
 .bs-dot.is-warn {
     background: var(--bs-warn);
-    box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
+    box-shadow: 0 0 6px rgba(180, 83, 9, 0.45);
 }
 
 .bs-dot.is-danger {
     background: var(--bs-danger);
-    box-shadow: 0 0 8px rgba(248, 113, 113, 0.85);
+    box-shadow: 0 0 6px rgba(220, 38, 38, 0.45);
 }
 
 .bs-dot.is-off {
-    background: #475569;
+    background: #cbd5e1;
 }
 
 @keyframes bs-blink {
@@ -1409,21 +1608,21 @@ const readFailed = computed(() => error.value !== '');
     padding: clamp(7px, 1vh, 13px) clamp(9px, 0.85vw, 16px);
     border: 1px solid var(--bs-line);
     border-radius: 12px;
-    background: var(--bs-panel);
-    backdrop-filter: blur(6px);
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 26px -20px rgba(30, 41, 89, 0.30);
 }
 
 .bs-kpi-cell.is-lead {
-    background: linear-gradient(140deg, rgba(99, 102, 241, 0.24), rgba(17, 25, 45, 0.72) 62%);
-    border-color: rgba(129, 140, 248, 0.38);
+    background: linear-gradient(140deg, rgba(79, 70, 229, 0.10), #ffffff 62%);
+    border-color: rgba(79, 70, 229, 0.42);
 }
 
 .bs-kpi-cell.is-warn {
-    border-color: rgba(251, 191, 36, 0.42);
+    border-color: rgba(180, 83, 9, 0.28);
 }
 
 .bs-kpi-cell.is-live {
-    border-color: rgba(56, 189, 248, 0.42);
+    border-color: rgba(2, 132, 199, 0.28);
 }
 
 .bs-kpi-label {
@@ -1441,7 +1640,7 @@ const readFailed = computed(() => error.value !== '');
     font-weight: 650;
     line-height: 1.15;
     letter-spacing: -0.01em;
-    color: #fff;
+    color: #0f172a;
     font-variant-numeric: tabular-nums;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1479,8 +1678,8 @@ const readFailed = computed(() => error.value !== '');
     overflow: hidden;
     border: 1px solid var(--bs-line);
     border-radius: 13px;
-    background: var(--bs-panel);
-    backdrop-filter: blur(6px);
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 30px -22px rgba(30, 41, 89, 0.32);
 }
 
 /* 卡片顶部一道主色细光：区分卡片与背景 */
@@ -1490,7 +1689,7 @@ const readFailed = computed(() => error.value !== '');
     left: 14%;
     width: 72%;
     height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(129, 140, 248, 0.55), transparent);
+    background: linear-gradient(90deg, transparent, rgba(79, 70, 229, 0.28), transparent);
     content: "";
 }
 
@@ -1559,13 +1758,41 @@ const readFailed = computed(() => error.value !== '');
     position: relative;
     z-index: 1;
     display: grid;
-    grid-template-columns: 1.55fr 1fr 1fr;
+    grid-template-columns: 1.5fr 1fr 1fr 1.2fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
     gap: clamp(6px, 0.7vw, 12px);
     min-height: 0;
 }
 
 .bs-main > .is-flow {
+    grid-column: 1;
+    grid-row: span 2;
+}
+
+/* 主区落位固定写死，别靠自动流：卡片顺序一改，链路就会被挤到第二行 */
+.bs-main > .is-channels {
+    grid-column: 2;
+    grid-row: 1;
+}
+
+.bs-main > .is-topchan {
+    grid-column: 3;
+    grid-row: 1;
+}
+
+.bs-main > .is-hours {
+    grid-column: 2;
+    grid-row: 2;
+}
+
+.bs-main > .is-topmodel {
+    grid-column: 3;
+    grid-row: 2;
+}
+
+/* 实时链路独占最右一列、跨两行：会话多，需要整列高度 */
+.bs-main > .is-chain {
+    grid-column: 4;
     grid-row: span 2;
 }
 
@@ -1584,7 +1811,7 @@ const readFailed = computed(() => error.value !== '');
 }
 
 .bs-grid-lines line {
-    stroke: rgba(120, 140, 190, 0.14);
+    stroke: rgba(17, 24, 39, 0.08);
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
 }
@@ -1639,7 +1866,7 @@ const readFailed = computed(() => error.value !== '');
     gap: 7px;
     min-width: 0;
     padding: 2px 0;
-    border-bottom: 1px solid rgba(120, 140, 190, 0.07);
+    border-bottom: 1px solid rgba(17, 24, 39, 0.05);
     font-size: clamp(9.5px, 0.7vw, 12.5px);
 }
 
@@ -1686,19 +1913,19 @@ const readFailed = computed(() => error.value !== '');
     flex: 0 0 auto;
     padding: 0 5px;
     border-radius: 4px;
-    background: rgba(120, 140, 190, 0.16);
+    background: rgba(17, 24, 39, 0.07);
     color: var(--bs-muted);
     font-size: clamp(8px, 0.56vw, 10.5px);
     white-space: nowrap;
 }
 
 .bs-tag.is-warn {
-    background: rgba(251, 191, 36, 0.16);
+    background: rgba(180, 83, 9, 0.10);
     color: var(--bs-warn);
 }
 
 .bs-tag.is-danger {
-    background: rgba(248, 113, 113, 0.16);
+    background: rgba(220, 38, 38, 0.10);
     color: var(--bs-danger);
 }
 
@@ -1739,26 +1966,26 @@ const readFailed = computed(() => error.value !== '');
     height: clamp(4px, 0.62vh, 8px);
     overflow: hidden;
     border-radius: 99px;
-    background: rgba(120, 140, 190, 0.14);
+    background: rgba(17, 24, 39, 0.07);
 }
 
 .bs-rank-bar i {
     display: block;
     height: 100%;
     border-radius: 99px;
-    background: linear-gradient(90deg, rgba(99, 102, 241, 0.55), #818cf8);
-    box-shadow: 0 0 12px -2px rgba(129, 140, 248, 0.9);
+    background: linear-gradient(90deg, rgba(79, 70, 229, 0.45), #6366f1);
+    box-shadow: none;
     transition: width 0.5s ease;
 }
 
 .bs-rank-bar.is-model i {
-    background: linear-gradient(90deg, rgba(14, 165, 233, 0.5), #38bdf8);
-    box-shadow: 0 0 12px -2px rgba(56, 189, 248, 0.85);
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.4), #0ea5e9);
+    box-shadow: none;
 }
 
 .bs-rank-bar.is-warn i {
-    background: linear-gradient(90deg, rgba(251, 191, 36, 0.5), #fbbf24);
-    box-shadow: 0 0 12px -2px rgba(251, 191, 36, 0.8);
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.4), #f59e0b);
+    box-shadow: none;
 }
 
 .bs-rank-value {
@@ -1799,6 +2026,89 @@ const readFailed = computed(() => error.value !== '');
     grid-template-columns: 2.1fr 1.15fr 1.05fr 1.05fr 1.05fr;
     gap: clamp(6px, 0.7vw, 12px);
     min-height: 0;
+}
+
+/* ── 实时链路（会话 → 请求 → 模型） ─────────────────────── */
+.bs-chain-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: clamp(4px, 0.6vh, 9px);
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+}
+
+.bs-chain-list li {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding-bottom: clamp(3px, 0.4vh, 6px);
+    border-bottom: 1px solid rgba(17, 24, 39, 0.06);
+}
+
+.bs-chain-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: clamp(9.5px, 0.7vw, 12.5px);
+}
+
+.bs-chain-session {
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--bs-text-soft);
+    font-family: var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-chain-count {
+    flex: 0 0 auto;
+    color: var(--bs-info);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.bs-chain-time {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--bs-faint);
+    font-family: var(--font-mono);
+    font-size: clamp(8.5px, 0.6vw, 11px);
+    font-variant-numeric: tabular-nums;
+}
+
+.bs-chain-models {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* 模型胶囊：一个会话用过的模型，按出现顺序排 */
+.bs-model-chip {
+    max-width: 100%;
+    overflow: hidden;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(2, 132, 199, 0.10);
+    color: #0369a1;
+    font-size: clamp(8px, 0.58vw, 10.5px);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-model-more {
+    padding: 0 3px;
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10px);
 }
 
 /* ── 实时请求流 ─────────────────────────────────────────── */
@@ -1904,7 +2214,7 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-ring-track {
     fill: none;
-    stroke: rgba(120, 140, 190, 0.18);
+    stroke: rgba(17, 24, 39, 0.10);
     stroke-width: 6;
 }
 
@@ -1918,7 +2228,7 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-ring-value.is-ok {
     stroke: var(--bs-ok);
-    filter: drop-shadow(0 0 6px rgba(52, 211, 153, 0.7));
+    filter: none;
 }
 
 .bs-ring.is-fail .bs-ring-track {
@@ -1939,7 +2249,7 @@ const readFailed = computed(() => error.value !== '');
 }
 
 .bs-ring-text b {
-    color: #fff;
+    color: #0f172a;
     font-family: var(--font-mono);
     font-size: clamp(15px, 1.5vw, 28px);
     font-weight: 650;
@@ -2071,7 +2381,7 @@ const readFailed = computed(() => error.value !== '');
     flex-wrap: wrap;
     gap: clamp(5px, 0.6vw, 12px);
     padding-top: clamp(3px, 0.4vh, 6px);
-    border-top: 1px solid rgba(120, 140, 190, 0.1);
+    border-top: 1px solid rgba(17, 24, 39, 0.07);
     color: var(--bs-faint);
     font-size: clamp(8.5px, 0.6vw, 11px);
 }
@@ -2134,7 +2444,7 @@ const readFailed = computed(() => error.value !== '');
     flex-direction: column;
     gap: 1px;
     padding-top: clamp(3px, 0.4vh, 6px);
-    border-top: 1px solid rgba(120, 140, 190, 0.1);
+    border-top: 1px solid rgba(17, 24, 39, 0.07);
 }
 
 .bs-pair {
@@ -2175,7 +2485,10 @@ const readFailed = computed(() => error.value !== '');
 /* ── 减少动态效果：停掉所有动画 ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
     .bs-pulse,
-    .bs-dot.is-busy {
+    .bs-dot.is-busy,
+    .bs-wave.is-far,
+    .bs-wave.is-mid,
+    .bs-wave.is-near {
         animation: none;
     }
 

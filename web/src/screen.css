@@ -21,8 +21,8 @@ body,
 
 body {
     overflow: hidden;
-    background: #070b16;
-    color: #eef2ff;
+    background: #f4f6fb;
+    color: #111827;
     font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
 }
