@@ -4,12 +4,23 @@ import vue from '@vitejs/plugin-vue';
 /**
  * 前端构建配置：产物进 web/dist，由后端 Fastify 静态托管；
  * dev 模式把接口代理到后端 18796。
+ *
+ * 两个入口（多页）：
+ * - index.html = 管理台（App.vue 整套外壳与菜单）；
+ * - screen.html = 监控大屏（独立页，不加载 App.vue，也不进任何菜单）。
+ * 产物分别在 dist/index.html 与 dist/screen.html，后端按文件路径直接命中。
  */
 export default defineConfig({
     plugins: [vue()],
     build: {
         outDir: 'dist',
-        emptyOutDir: true
+        emptyOutDir: true,
+        rollupOptions: {
+            input: {
+                main: 'index.html',
+                screen: 'screen.html'
+            }
+        }
     },
     server: {
         port: 5180,

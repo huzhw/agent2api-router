@@ -767,6 +767,15 @@ function reloadPage() {
 }
 
 /**
+ * 另开监控大屏窗口：大屏是独立页 `/screen.html`（第二入口，不加载 App.vue、不进菜单）。
+ * 用 window.open 而不是改当前页地址 —— 大屏是挂墙看的，管理台这一页要留着继续用。
+ * 必须在点击回调里同步调用，否则浏览器按弹窗拦截。
+ */
+function openBigScreen() {
+    window.open('/screen.html', '_blank', 'noopener');
+}
+
+/**
  * 网关发布页地址：只放行 http(s)。
  * pageUrl 来自网关自己的更新接口（/api/update/status），不是用户输入；但万一上游回
  * `javascript:` 之类协议，拼进 href 就成了脚本执行面 —— 这里按白名单挡掉，退回 `#`。
@@ -1451,6 +1460,12 @@ const maskToggleTip = computed(() => {
                         <p class="sub" :title="viewMeta.subtitle">{{ viewMeta.subtitle }}</p>
                     </div>
                     <div class="top-actions">
+                        <!-- 监控大屏：另开一个独立窗口挂墙看（不进左栏菜单，这里是唯一入口） -->
+                        <button
+                            class="btn small"
+                            title="另开一个监控大屏窗口（深色 · 一屏十三块 · 每 5 秒刷新）"
+                            @click="openBigScreen"
+                        >大屏</button>
                         <!-- 接入总览不在左栏了（进接入先看账号），这里给兜底入口：那页放着接入启停开关 -->
                         <button
                             v-if="overviewJump"

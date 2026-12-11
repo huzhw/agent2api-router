@@ -1,0 +1,33 @@
+/**
+ * 监控大屏的全局基线（独立入口专用，管理台的 styles.css 不在这里加载）。
+ *
+ * 只做四件事：视口归零、禁掉滚动条、深色底、等宽字体变量 ——
+ * 大屏页自己的一屏布局全部在 BigScreen.vue 的 scoped 样式里。
+ */
+html,
+body,
+#screen {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+/* 全局改盒模型：大屏按 100vh 分配行高，padding 不能额外撑出一截（否则底区会被裁） */
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+body {
+    overflow: hidden;
+    background: #070b16;
+    color: #eef2ff;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* 数字列统一等宽：读数跳动时宽度不抖 */
+:root {
+    --font-mono: "JetBrains Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+}
