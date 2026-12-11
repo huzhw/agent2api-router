@@ -153,6 +153,25 @@ export function createWorkbuddy2apiAdapter({
 } = {}) {
     /** 每渠道一份读数：{ models, accounts, balance, error, at } */
     const perChannel = new Map();
+    /** 已记过日志的「渠道 + 文案」：同一条错每 60 秒重刷一次会把日志刷爆，这里去重 */
+    const loggedOnce = new Set();
+    /** 同一条文案只记一次；文案变了（新错误）才再记一条 */
+    function logOnce(channelId, message) {
+        const key = `${channelId}|${message}`;
+        if (loggedOnce.has(key)) {
+            return;
+        }
+        loggedOnce.add(key);
+        logLine(ADAPTER_KIND, `渠道 ${channelId} ${message}`);
+    }
+    /** 某渠道恢复正常后清掉它的去重键，下次再坏要能重新记一条 */
+    function clearLogged(channelId) {
+        for (const key of [...loggedOnce]) {
+            if (key.startsWith(`${channelId}|`)) {
+                loggedOnce.delete(key);
+            }
+        }
+    }
     /** 每渠道刷新中的 promise（防并发重复拉） */
     const refreshing = new Map();
     let lastKeyError = '';
@@ -300,7 +319,7 @@ export function createWorkbuddy2apiAdapter({
      * 拉某出口的余额合计（hub `/v1/balance-summary` + X-Realm，缓存快照不打上游）。
      * 读不到如实返回 null（未查询），绝不拿 0 冒充。
      */
-    async function fetchBalance(baseUrl, key, realm) {
+    async function fetchBalance(baseUrl, key, realm, logKey = realm) {
         try {
             const body = await fetchJson(`${baseUrl}/v1/balance-summary`, key, realm);
             const remaining = numberOrNull(body?.balance);
@@ -313,7 +332,7 @@ export function createWorkbuddy2apiAdapter({
                 at: toMillis(body?.updated_at) || Date.now()
             };
         } catch (error) {
-            logLine(ADAPTER_KIND, `余额读取失败（${realm}）：${messageOf(error)}`);
+            logOnce(logKey, `余额读取失败：${messageOf(error)}`);
             return null;
         }
     }
@@ -353,7 +372,7 @@ export function createWorkbuddy2apiAdapter({
             } catch (error) {
                 healthOk = false;
                 healthDetail = `账号清单读取失败：${messageOf(error)}`;
-                logLine(ADAPTER_KIND, `渠道 ${def.id} ${healthDetail}`);
+                logOnce(def.id, healthDetail);
             }
             try {
                 models = applyModelAllowlist(await fetchModels(baseUrl, key, def.realm), settings);
@@ -363,9 +382,12 @@ export function createWorkbuddy2apiAdapter({
                 if (!healthDetail) {
                     healthDetail = detail;
                 }
-                logLine(ADAPTER_KIND, `渠道 ${def.id} ${detail}`);
+                logOnce(def.id, detail);
             }
-            const balance = await fetchBalance(baseUrl, key, def.realm);
+            const balance = await fetchBalance(baseUrl, key, def.realm, def.id);
+            if (healthOk) {
+                clearLogged(def.id);
+            }
             perChannel.set(def.id, {
                 models,
                 accounts,
@@ -703,6 +725,17 @@ export function createWorkbuddy2apiAdapter({
             return false;
         }
         if (numberOrZero(row.coolingSeconds) > 0) {
+            return false;
+        }
+        // 零余额硬闸必须和快照同口径：快照里已把 0 积分号标成 routable=false，
+        // 这里漏判的话调度器会绕过快照重新选中它（hub 只认适配器这一口）。
+        const state = perChannel.get(def.id);
+        const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
+        const remaining = credits ? numberOrNull(credits.remain) : null;
+        const balance = credits && remaining !== null
+            ? { remaining, unlimited: false, source: 'snapshot', at: state?.at ?? 0 }
+            : null;
+        if (zeroBalanceBlocked({ balance, usageAt: state?.at ?? 0, now: Date.now() })) {
             return false;
         }
         return row.usable === true;
