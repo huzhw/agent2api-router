@@ -42,7 +42,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 ### 1.2 一次请求的路径
 
 1. 客户端把 `baseURL` 指到 18796；`/v1/models` 只下发一个统一代理模型（id `Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool`，能力位取池成员交集）。
-2. Router 按请求上下文与输出需求选规格档，再按「尝试顺序（本单可服务条目的最小规格档，1 起；低档有实测且健康分差距到阈值时高档越档先试，中性不让位）→ 模型评分 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 在飞 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.8），闸拦下就跳过这条渠道、换下一条。「渠道参数 / 上下文不兼容」类失败（豆包 710020202 / tabbit 工具预算 / codearts 10MiB）不罚换号锁，且该「渠道 × 模型」条目本单排除不再重撞。
+2. Router 按请求上下文与输出需求选规格档，再按「尝试顺序（本单可服务条目的最小规格档，1 起；低档有实测且健康分差距到阈值时高档越档先试，中性不让位）→ 模型评分 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 处理中 → 最久没服务」选渠道，取该渠道当前活跃号。渠道上游是别的号池入口时先过外部并发闸（见 1.8），闸拦下就跳过这条渠道、换下一条。「渠道参数 / 上下文不兼容」类失败（豆包 710020202 / tabbit 工具预算 / codearts 10MiB）不罚换号锁，且该「渠道 × 模型」条目本单排除不再重撞。
 3. 把请求改写成该（渠道, 模型, 账号）的单号组 `acct-*` 转发网关；组内只有一个号，网关不再自己挑号。
 4. 上游响应原样回传（SSE 不缓冲）；失败按 429 / 401 / 403 / 5xx 分级冷却、退避、换渠道或换号。
    换号锁（稳定锁）在激活 / 换号 / 失败时写，另在**每次沿用现有活跃号接请求**时续期：
@@ -163,7 +163,7 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
   不是同上游证据（同一批手机号注册了多家平台）；
 - **自动更新**：族表在账号同步成功后重算（`index.js` 的 `refreshChannelFamilies` 钩子 →
   `channelState.setFamilyMap`），新加 `xx-plugin` 渠道下一轮同步自动归族，不用改代码；
-- **按族共享的状态**（`channelState` 收口在 `stateOf`）：单活跃号、在飞计数与上限、渠道退避、
+- **按族共享的状态**（`channelState` 收口在 `stateOf`）：单活跃号、处理中请求数与上限、渠道退避、
   换号锁、轮换游标、429 升级计数；条目级惩罚（模型排除 / 图片屏蔽 / 上下文上限 / 号×模型排除 /
   特性限制）同样按族键记；账号冷却按账号 id 记，同族同号共享；
 - **Redis 写穿键一律按族键存**（`a2a:router:*`），恢复时旧裸渠道键在族表下自动归一，无需迁移；
@@ -190,12 +190,12 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 ### 1.8 外部并发闸（上游是别的号池入口的渠道）
 
 渠道上游是别的号池入口时（面板的 WorkBuddy 池入口，入口并发总闸 4 路），同一份额度还有别的调用方在用
-（DSH 的 `wbhub-pool` 段也打这个入口），Router 只看自己的在飞数不知道入口已经满了 —— 选路前先读入口在飞数再决定发不发。
+（DSH 的 `wbhub-pool` 段也打这个入口），Router 只看自己的处理中请求数，不知道入口已经满了 —— 选路前先读入口处理中请求数再决定发不发。
 
-- **闸目标**（`shared/externalInflight.js`，前后端同一份）：渠道 id（裸）、入口在飞读数地址、给入口其它
+- **闸目标**（`shared/externalInflight.js`，前后端同一份）：渠道 id（裸）、入口处理中读数地址、给入口其它
   调用方留几路（`reserve`）、这条渠道属于哪个接入（`access`，规则表按它归属）。
   **过渡期两条并存**：旧的自定义提供商渠道 `custom-4d3e7712d39c`（走 Agent2API 网关）与新的 workbuddy
-  接入渠道 `wbhub`，上游是同一个面板入口、读同一份在飞数；网关侧删掉自定义提供商后，第一条一并删掉；
+  接入渠道 `wbhub`，上游是同一个面板入口、读同一份处理中读数；网关侧删掉自定义提供商后，第一条一并删掉；
 - **预检**（`server/src/externalInflight.js`）：后台每秒刷新入口读数，选路时同步读快照
   （`scheduler.select` 是同步函数，选路路径里不能 await）。口径是「发出去之后仍给其它调用方留够
   `reserve` 路才放行」，否则**只跳过这一次、不写冷却** —— 满载是「此刻忙」，冷却会把渠道长时间白摘；
@@ -208,8 +208,8 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
   新渠道 `wbhub` 那条属 `workbuddy` 接入；
 - **运行参数**在 `config.json` 的 `externalInflight`（总开关 / 刷新间隔 / 过期阈值 / 探测超时 / 地址覆盖），
   时长与路数在 `shared/failureDurations.js` 的 `EXTERNAL_INFLIGHT_POLICY`；
-- **核对入口**：管理台「换号规则与失败 → 渠道专属失败」页有被拒规则与预检说明（含入口实时在飞数），
-  `GET /api/router/external-inflight` 只读返回各目标的在飞 / 上限 / 读数时刻。
+- **核对入口**：管理台「换号规则与失败 → 渠道专属失败」页有被拒规则与预检说明（含入口实时处理中数），
+  `GET /api/router/external-inflight` 只读返回各目标的处理中 / 上限 / 读数时刻。
 - **余额读数**：旧的网关自定义提供商（`custom-4d3e7712d39c`）靠 `balanceScheme=sub2api` 让网关按 Sub2API 方案
   读入口的 `GET /wbhub/v1/usage`（面板转 hub `/v1/balance-summary` 的只读缓存快照）；该提供商删除后这个口没有消费者。
   新的 workbuddy 接入不走网关余额链路（`balance: false`）。
@@ -222,7 +222,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - **契约**：`access/contract.js` 定义快照形状（channels / accounts / models / pools）与适配器方法
   `snapshot / resolveTarget / isTargetReady / isAccountModelBlocked / isAccountRoutable / isModelEnabled /
   entryPricing / classifyError`；`access/hub.js` 合并多家快照、按复合键分派。
-- **复合键**：`channelKeyOf(accessId, channelId)` → `接入id::渠道id`。调度状态（单活跃号 / 在飞 / 冷却 /
+- **复合键**：`channelKeyOf(accessId, channelId)` → `接入id::渠道id`。调度状态（单活跃号 / 处理中 / 冷却 /
   换号锁）、Redis 键、流水、锁页全部按复合键；知识库（模型评分 / 官方性 / 归类 / 实测健康分）、人工视觉工具
   名单、`contextLimits`、渠道专属失败规则、外部并发闸按裸渠道 id。scheduler 在成员循环里同时维护两者，
   改动时别把两者用反。
@@ -366,7 +366,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
 - `server/src/poolMaintenance.js`：池自动维护纯逻辑（挑自动加模型的候选、清失效归类）
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
-- `server/src/channelState.js` + `statePersistence.js`：活跃号 / 在飞 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
+- `server/src/channelState.js` + `statePersistence.js`：活跃号 / 处理中 / 锁 / 冷却 / 图片能力屏蔽 + Redis 写穿恢复
 - `server/src/failurePolicy.js`：失败分级与重试预算（含图片能力失败 visionUnsupported、渠道参数/上下文不兼容 channelIncompatible、号×模型权限受限 modelRestricted——排除「账号 × 模型」组合，不锁整号）
 - `server/src/requestFeatures.js`：请求特征（带图识别，content part 类型判定）
 - `server/src/checkinMakeup.js`：每日签到三轮（主轮全天错峰 / 复检捡漏 / 晚场补 Trae：名单 / 排除渠道过滤 / 错峰排期 / 单号签到 / 重试 / 当天进度）
@@ -375,7 +375,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - `scripts/gen-changelog.mjs`：更新日志生成器（`git log` 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、全量重写 `CHANGELOG.md`、幂等；归类先认提交前缀再按关键词表兜底；`web` 的 `npm run build` 先跑一次）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
-- `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口在飞读数 / 选路同步预检 / 被拒升级计数，见 1.8）
+- `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口处理中读数 / 选路同步预检 / 被拒升级计数，见 1.8）
 - `server/src/gatewayDb.js`：网关 SQLite 只读入口（`withDb` / 生产口径 SQL 片段 / 汇率与折算 / 聚合速度）
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/ledgerZcode2api.js`：zcode2api 自己那本账（读它的 `usage_log` / 每 10 分钟 / 无计价 / `brief` `monthly` `requests`）
@@ -464,7 +464,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
    （带 `expected_group_id` 乐观锁）；不写它的 SQLite、不碰 `status` / `label`、不调账号启停接口。
 4. **转发 `model` 必须是 `acct-*` 单号组 id**（Agent2API 接入）或该接入解析出的真实模型 id（zcode2api 接入）：
    Agent2API 写错会静默回落全局路由、跨 provider 换号；zcode2api 用单号 key + 真实模型 id，不能拿复合键当 model。
-5. **渠道约束**：每渠道单活跃号、在飞不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。**渠道级约束按「渠道族」生效**（见 1.7）：同一家上游的多个插件条目共享单活跃号 / 在飞 / 冷却 / 换号锁 / 条目级惩罚。
+5. **渠道约束**：每渠道单活跃号、处理中不超过 `maxInFlightPerChannel`（默认 2）、换号锁互斥、不做时间轮换；换号只在失效 / 冷却 / 停用 / 模型不支持 / 手动时发生。**渠道级约束按「渠道族」生效**（见 1.7）：同一家上游的多个插件条目共享单活跃号 / 处理中 / 冷却 / 换号锁 / 条目级惩罚。
 6. **配置只走 routingStore**：保存是全量重写 + 版本乐观锁；不绕过它直接改表或热改 config.json；`server/config.json` 只做启动引导与首灌种子。
 7. **不入库**：`server/config.json`（含 MySQL / Redis 密码）、`server/data/`、`memory-ai/`、`web/dist/`、`node_modules/`、`.codegraph/`。
 8. **不碰上游本体**：不重构、不修改 Agent2API 网关源码 / 配置 / 插件；它的问题按 `D:\tools\Agent2API\AGENTS.md` 的排障规矩来。
@@ -501,4 +501,4 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-10
+最后修改：2026-12-11

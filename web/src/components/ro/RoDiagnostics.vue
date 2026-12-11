@@ -18,7 +18,7 @@ import { fmtMs, shortProviderOf } from './roFormat.js';
  * 剩余时间才跟着重算（照搬改造前 RouterOverview.vue 的 `void updatedAt.value` 写法）。
  */
 const props = defineProps({
-    /** 运行态：渠道在飞 / 暂停 / 锁 / 退避 */
+    /** 运行态：渠道处理中 / 暂停 / 锁 / 退避 */
     status: { type: Object, default: null },
     /** GET /api/router/locks：本侧各类锁 + 网关侧受限 */
     locks: { type: Array, default: () => [] },
