@@ -10,6 +10,8 @@ import { DATA_DIR } from './config.js';
 export function createStateStore(config) {
     const keep = Number(config?.routing?.requestLogKeep ?? 200);
     const store = createJsonlStore({ prefix: 'requests', keep, keepDays: 7, dir: DATA_DIR });
+    // 启动预热：把当天（不够再昨天）的流水尾部读回内存环形，重启后页面立刻有历史可看
+    store.preload();
 
     return {
         /**

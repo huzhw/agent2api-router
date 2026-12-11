@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expandHome, logLine } from './config.js';
+import { expandHome, logLine, DATA_DIR } from './config.js';
 
 /**
  * 实测健康分：从网关自己的请求流水里，按「渠道 × 模型」算首字延迟与成功率。
@@ -16,6 +17,10 @@ import { expandHome, logLine } from './config.js';
  *
  * EWMA 口径参考 Netflix Finagle 的 peak EWMA：越新的样本权重越大，
  * 半衰期默认 10 分钟；样本数不够时返回中性分（不奖不罚），避免新渠道被饿死。
+ *
+ * 持久化：每轮增量后把条目与游标落一份快照（server/data/metrics-snapshot.json），
+ * 启动先恢复快照再按游标续读；没有可用快照才回看最近 1 小时重建。
+ * 快照只带 24 小时内的条目，恢复后不再回看同一批行（否则样本会被重复计一遍）。
  */
 
 /** 只看 Router 自己的流量：对外模型 id 统一是 acct- 前缀 */
@@ -26,6 +31,21 @@ const POLL_LIMIT = 1000;
 
 /** 连续多少轮零行才去核对游标（正常闲时也可能几轮没流量，别一两次就动手） */
 const EMPTY_ROLLS_BEFORE_RESET = 3;
+
+/** 实测指标快照文件名（落 server/data，gitignore；可用 config.metricsSnapshotFile 覆盖，测试用） */
+const SNAPSHOT_FILE = 'metrics-snapshot.json';
+
+/** 快照结构版本：结构变了就 bump，读到别的版本一律当没有快照 */
+const SNAPSHOT_VERSION = 1;
+
+/** 快照只带 / 只收这么多小时内的条目：停机太久的老读数不当实测 */
+const RESTORE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** 快照最多带多少条目（按最近样本时刻取新的）：目录膨胀后别把文件撑大 */
+const MAX_SNAPSHOT_ENTRIES = 2000;
+
+/** 快照写失败日志的最小间隔（毫秒）：每轮增量都落一次盘，失败时不刷屏 */
+const SAVE_ERROR_LOG_GAP_MS = 60 * 1000;
 
 /**
  * 客户端原因的失败状态（不记渠道健康分）：
@@ -59,6 +79,12 @@ export function createChannelMetrics(config) {
     let lastError = '';
     /** 连续零行的轮数：攒够才去核对游标（网关库重建后 row_id 从头来，游标要跟着回退） */
     let emptyPollStreak = 0;
+    /** 快照文件：默认落运行数据目录，测试可用 config.metricsSnapshotFile 指到临时目录 */
+    const snapshotFile = String(config.metricsSnapshotFile ?? '').trim() || path.join(DATA_DIR, SNAPSHOT_FILE);
+    /** 上一份快照还没写完：这一轮跳过，别叠着写同一个临时文件 */
+    let snapshotBusy = false;
+    /** 上次记快照写失败日志的时刻（节流） */
+    let lastSaveErrorLogAt = 0;
 
     const dbFile = expandHome(config.gateway.dbFile);
 
@@ -298,6 +324,151 @@ export function createChannelMetrics(config) {
     }
 
     /**
+     * 快照里的数值字段：非有限数一律当没测过（null），别把 NaN / 字符串带进 EWMA。
+     * 先判 null / undefined：Number(null) 是 0，不判会把「没测过」变成 0 分样本。
+     */
+    function finiteOrNull(value) {
+        if (value === null || value === undefined) {
+            return null;
+        }
+        const number = Number(value);
+        return Number.isFinite(number) ? number : null;
+    }
+
+    /**
+     * 快照内容：只带 24 小时内有样本的条目（停机太久的老读数恢复出来只会误导选路），
+     * 条目多时按最近样本时刻取新的若干条。内存里的条目不删，进程内行为不变。
+     * 同时带上增量游标：恢复后从游标续读，不重复吃快照里已经算过的行。
+     */
+    function serializeSnapshot() {
+        const cutoff = Date.now() - RESTORE_MAX_AGE_MS;
+        const rows = [];
+        for (const entry of entries.values()) {
+            if (!(entry.lastAt > cutoff)) {
+                continue;
+            }
+            rows.push({
+                provider: entry.provider,
+                model: entry.model,
+                ttft: entry.ttft,
+                success: entry.success,
+                fail429: entry.fail429,
+                fail403: entry.fail403,
+                fail5xx: entry.fail5xx,
+                samples: entry.samples,
+                lastAt: entry.lastAt,
+                outputs: entry.outputs
+            });
+        }
+        if (rows.length > MAX_SNAPSHOT_ENTRIES) {
+            rows.sort((left, right) => right.lastAt - left.lastAt);
+            rows.length = MAX_SNAPSHOT_ENTRIES;
+        }
+        return { version: SNAPSHOT_VERSION, savedAt: Date.now(), lastRowId, entries: rows };
+    }
+
+    /**
+     * 落一份快照（异步、原子）：先写临时文件再改名，读的一方永远看不到写了一半的内容。
+     * 上一份没写完就跳过这一轮；写失败只记日志（节流），不影响转发。
+     *
+     * @returns {Promise<void>} 写完（或跳过 / 失败）后结束
+     */
+    function flushSnapshot() {
+        if (snapshotBusy) {
+            return Promise.resolve();
+        }
+        if (lastRowId <= 0) {
+            // 还没吃过任何行（网关库暂时读不到 / 刚启动）：这份快照缺游标恢复不了，
+            // 写出去只会把上一份好的盖掉 —— 不写
+            return Promise.resolve();
+        }
+        let payload;
+        try {
+            payload = JSON.stringify(serializeSnapshot());
+        } catch (error) {
+            logLine('metrics', `实测指标快照序列化失败（不影响转发）：${error.message}`);
+            return Promise.resolve();
+        }
+        snapshotBusy = true;
+        const tempFile = `${snapshotFile}.tmp`;
+        return fs.promises.writeFile(tempFile, payload)
+            .then(() => fs.promises.rename(tempFile, snapshotFile))
+            .catch((error) => {
+                const now = Date.now();
+                if (now - lastSaveErrorLogAt >= SAVE_ERROR_LOG_GAP_MS) {
+                    lastSaveErrorLogAt = now;
+                    logLine('metrics', `实测指标快照写入失败（不影响转发）：${error.message}`);
+                }
+            })
+            .finally(() => {
+                snapshotBusy = false;
+            });
+    }
+
+    /**
+     * 读回快照：恢复条目与增量游标。
+     *
+     * @returns {boolean} true = 恢复成功（调用方跳过 1 小时回看，只按游标续读，
+     *                    避免与快照里的样本重复计）；false = 没有可用快照，走原来的回看
+     */
+    function restoreSnapshot() {
+        let raw;
+        try {
+            raw = fs.readFileSync(snapshotFile, 'utf8');
+        } catch {
+            // 没有快照（首次启动 / 文件被清掉）：正常路径
+            return false;
+        }
+        let decoded;
+        try {
+            decoded = JSON.parse(raw);
+        } catch (error) {
+            logLine('metrics', `实测指标快照解析失败，按无快照启动：${error.message}`);
+            return false;
+        }
+        if (!decoded || typeof decoded !== 'object'
+            || Number(decoded.version) !== SNAPSHOT_VERSION
+            || !Array.isArray(decoded.entries)) {
+            logLine('metrics', '实测指标快照格式不符，按无快照启动');
+            return false;
+        }
+        // 游标是续读的前提：没有游标就会把快照里已算过的行再吃一遍，样本数虚高
+        const cursor = Number(decoded.lastRowId);
+        if (!Number.isFinite(cursor) || cursor <= 0) {
+            logLine('metrics', '实测指标快照缺游标，按无快照启动');
+            return false;
+        }
+        const cutoff = Date.now() - RESTORE_MAX_AGE_MS;
+        let restored = 0;
+        for (const row of decoded.entries.slice(0, MAX_SNAPSHOT_ENTRIES)) {
+            const provider = String(row?.provider ?? '');
+            const model = String(row?.model ?? '');
+            const lastAt = Number(row?.lastAt);
+            if (!provider || !model || !Number.isFinite(lastAt) || lastAt <= 0 || lastAt < cutoff) {
+                continue;
+            }
+            const entry = entryOf(provider, model);
+            entry.ttft = finiteOrNull(row.ttft);
+            entry.success = finiteOrNull(row.success);
+            entry.fail429 = finiteOrNull(row.fail429);
+            entry.fail403 = finiteOrNull(row.fail403);
+            entry.fail5xx = finiteOrNull(row.fail5xx);
+            entry.samples = Math.max(0, Math.floor(Number(row.samples) || 0));
+            entry.lastAt = lastAt;
+            const outputs = Array.isArray(row.outputs)
+                ? row.outputs.map(Number).filter(value => Number.isFinite(value) && value > 0)
+                : [];
+            entry.outputs = outputs.slice(-outputWindow);
+            entry.outputP95 = p95Of(entry.outputs);
+            restored += 1;
+        }
+        lastRowId = Math.floor(cursor);
+        recomputeMedian();
+        logLine('metrics', `实测指标快照恢复 ${restored} 条，游标 ${lastRowId}`);
+        return true;
+    }
+
+    /**
      * 某条目的实测健康分（0–100，50 = 中性）：
      * 成功率占七成，首字延迟占三成（以全体中位数为参照，越快分越高）。
      * 样本不足返回中性分，既不奖励也不惩罚。
@@ -337,14 +508,26 @@ export function createChannelMetrics(config) {
         }));
     }
 
-    /** 启动：回看灌数据 + 定时增量。 */
+    /** 启动：有快照先恢复（之后按游标续读），没有就回看 1 小时把 EWMA 热起来；之后定时增量 + 落快照。 */
     function start() {
+        let restored = false;
         try {
-            warmup();
+            restored = restoreSnapshot();
         } catch (error) {
-            lastError = `回看失败：${error.message}`;
+            lastError = `快照恢复失败：${error.message}`;
             logLine('metrics', lastError);
-            close();
+        }
+        if (restored) {
+            // 快照已恢复：游标之后的新行由增量轮询接着吃，不再回看（回看会把同一批行算两遍）
+            lastPollAt = Date.now();
+        } else {
+            try {
+                warmup();
+            } catch (error) {
+                lastError = `回看失败：${error.message}`;
+                logLine('metrics', lastError);
+                close();
+            }
         }
         timer = setInterval(() => {
             try {
@@ -354,19 +537,27 @@ export function createChannelMetrics(config) {
                 logLine('metrics', lastError);
                 close();
             }
+            // 读失败也落一次：游标与已吃进去的样本得跟盘上对齐
+            void flushSnapshot();
         }, refreshMs);
         if (typeof timer.unref === 'function') {
             timer.unref();
         }
     }
 
-    /** 停表并关库（服务退出时调用）。 */
+    /**
+     * 停表并关库（服务退出时调用）；退出前再落一份快照。
+     *
+     * @returns {Promise<void>} 快照落盘完成后结束
+     */
     function stop() {
         if (timer) {
             clearInterval(timer);
             timer = null;
         }
+        const flushing = flushSnapshot();
         close();
+        return flushing;
     }
 
     /** 状态读数（页面「实测数据」区块用）。 */
@@ -381,5 +572,5 @@ export function createChannelMetrics(config) {
         };
     }
 
-    return { start, stop, scoreOf, outputP95Of, snapshot, info, ingestForTest: ingest };
+    return { start, stop, scoreOf, outputP95Of, snapshot, info, flushSnapshot, ingestForTest: ingest };
 }

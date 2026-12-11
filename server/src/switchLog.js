@@ -13,6 +13,8 @@ import { DATA_DIR } from './config.js';
 export function createSwitchLog(config) {
     const keep = Number(config?.routing?.switchLogKeep ?? 200);
     const store = createJsonlStore({ prefix: 'switches', keep, keepDays: 7, dir: DATA_DIR });
+    // 启动预热：把当天（不够再昨天）的换号流水尾部读回内存环形，重启后「换号监控」立刻有历史可看
+    store.preload();
 
     return {
         /**
