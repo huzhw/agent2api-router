@@ -2,6 +2,8 @@ import { createGatewayDb, PROD_COND, OK_COND, GEN_MS_SQL, GEN_COMP_SQL, usdCnyRa
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { resolveProviderAliases } from './channelHistory.js';
 import { logLine as defaultLogLine } from './config.js';
+import { createAihotCost } from './aihotCost.js';
+import { ensureTableColumns } from './db.js';
 
 /**
  * Agent2API 消耗账本（Router 自有长期账）。
@@ -91,6 +93,10 @@ function timeOf(value) {
  */
 export function createLedger({ config, pool, logLine = defaultLogLine }) {
     const gateway = createGatewayDb({ config });
+    /** AIHOT 官方价计价器：日账/月账写入时算好成本冻结（与面板 aihotPricing.js 同一套算法） */
+    const aihot = createAihotCost({ pool });
+    /** 库名（补列要查 information_schema） */
+    const database = String(config.db?.database || 'daily_panel');
     /** 每小时第几分同步（config.ledger.syncMinute，默认 8） */
     const rawMinute = Number(config.ledger?.syncMinute ?? DEFAULT_SYNC_MINUTE);
     const syncMinute = Number.isFinite(rawMinute)
@@ -166,6 +172,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
   credit             DECIMAL(20,4) NOT NULL DEFAULT 0.0000 COMMENT '积分合计(各家单位不一,展示按原样)',
   cost_usd           DECIMAL(20,6) NOT NULL DEFAULT 0.000000 COMMENT '成本合计(美元,网关自己算的)',
   cost_cny           DECIMAL(20,6) NOT NULL DEFAULT 0.000000 COMMENT '成本合计(元,同步当时汇率折算冻结)',
+  cost_cny_aihot     DECIMAL(20,6) NOT NULL DEFAULT 0.000000 COMMENT 'AIHOT 官方价成本合计(元,入账时算好冻结)',
+  unpriced_count     INT NOT NULL DEFAULT 0 COMMENT '算不出 AIHOT 价的请求数(单列,不混进成本)',
   gen_ms_sum         BIGINT NOT NULL DEFAULT 0 COMMENT '生成耗时合计(整次-首字,只累计两读数齐全的行)',
   gen_completion     BIGINT NOT NULL DEFAULT 0 COMMENT '有效行的输出 token 合计(与 gen_ms_sum 配套算平均速度)',
   first_at           DATETIME DEFAULT NULL COMMENT '这段第一次调用的时刻',
@@ -182,6 +190,26 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (k)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent2API:勾选与写回状态'`);
+        // 存量补列（2026-12-11 加 AIHOT 官方价成本）：现网表早就建好，CREATE TABLE IF NOT EXISTS 不会加列
+        await ensureTableColumns({
+            query: (sql, params) => pool.query(sql, params),
+            database,
+            table: 'agent2api_usage_daily',
+            columns: [
+                {
+                    name: 'cost_cny_aihot',
+                    ddl: `ALTER TABLE agent2api_usage_daily
+                          ADD COLUMN cost_cny_aihot DECIMAL(20,6) NOT NULL DEFAULT 0.000000
+                          COMMENT 'AIHOT 官方价成本合计(元,入账时算好冻结)' AFTER cost_cny`
+                },
+                {
+                    name: 'unpriced_count',
+                    ddl: `ALTER TABLE agent2api_usage_daily
+                          ADD COLUMN unpriced_count INT NOT NULL DEFAULT 0
+                          COMMENT '算不出 AIHOT 价的请求数(单列,不混进成本)' AFTER cost_cny_aihot`
+                }
+            ]
+        });
         tableReady = true;
     }
 
@@ -222,14 +250,19 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     GROUP BY d, provider, upstream_model ORDER BY d`).all(since));
     }
 
-    /** 一行聚合 → 入库参数（null → 0，时刻换算成本地时间串） */
-    function toRowParams(row, rate) {
+    /**
+     * 一行聚合 → 入库参数（null → 0，时刻换算成本地时间串）。
+     * costAihot / unpriced 是 AIHOT 官方价成本（2026-12-11 加）：入账时算好冻结，
+     * 与网关自己那把美元尺（cost_usd → cost_cny）并存，各走各的列。
+     */
+    function toRowParams(row, rate, costAihot, unpriced) {
         const num = (value) => (value === null || value === undefined ? 0 : Number(value) || 0);
         const msToDate = (ts) => (Number(ts) > 0 ? fmtDateTime(new Date(Number(ts))) : null);
         return [
             num(row.okc), num(row.costMissing), num(row.promptTokens), num(row.completionTokens),
             num(row.cachedTokens), num(row.totalTokens), num(row.credit), num(row.costUsd),
-            toCny(num(row.costUsd), rate) ?? 0, num(row.genMsSum), num(row.genCompletion),
+            toCny(num(row.costUsd), rate) ?? 0, num(costAihot), num(unpriced),
+            num(row.genMsSum), num(row.genCompletion),
             msToDate(row.firstTs), msToDate(row.lastTs)
         ];
     }
@@ -294,19 +327,31 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
                 continue;
             }
-            const params = toRowParams(row, rate);
+            // AIHOT 官方价成本（2026-12-11）：这一格（天 × 渠道 × 上游模型）按 token 算一次，
+            // 入账时冻结。算不出就记 0 金额 + unpriced_count（单列，不混进金额）。
+            const cost = await aihot.costOfRow({
+                model: String(row.upstream_model || ''),
+                prompt_tokens: Number(row.promptTokens) || 0,
+                completion_tokens: Number(row.completionTokens) || 0,
+                cached_tokens: Number(row.cachedTokens) || 0
+            });
+            const costAihot = cost ? cost.cny : 0;
+            const unpriced = cost ? 0 : (Number(row.requests) || 0);
+            const params = toRowParams(row, rate, costAihot, unpriced);
             if (d === today) {
                 // 今天在涨：整行覆盖（下一轮再覆盖，收盘数字由最后一轮定格）
                 await x(`INSERT INTO agent2api_usage_daily
         (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
          prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
-         gen_ms_sum, gen_completion, first_at, last_at, stat_days)
-        VALUES ('day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+         cost_cny_aihot, unpriced_count, gen_ms_sum, gen_completion, first_at, last_at, stat_days)
+        VALUES ('day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         ON DUPLICATE KEY UPDATE requests = VALUES(requests), ok_count = VALUES(ok_count),
           cost_missing_count = VALUES(cost_missing_count), prompt_tokens = VALUES(prompt_tokens),
           completion_tokens = VALUES(completion_tokens), cached_tokens = VALUES(cached_tokens),
           total_tokens = VALUES(total_tokens), credit = VALUES(credit), cost_usd = VALUES(cost_usd),
-          cost_cny = VALUES(cost_cny), gen_ms_sum = VALUES(gen_ms_sum), gen_completion = VALUES(gen_completion),
+          cost_cny = VALUES(cost_cny), cost_cny_aihot = VALUES(cost_cny_aihot),
+          unpriced_count = VALUES(unpriced_count),
+          gen_ms_sum = VALUES(gen_ms_sum), gen_completion = VALUES(gen_completion),
           first_at = VALUES(first_at), last_at = VALUES(last_at)`,
                 [d, String(row.provider || ''), String(row.upstream_model || ''), Number(row.requests) || 0, ...params]);
                 upserted += 1;
@@ -321,8 +366,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     await x(`INSERT IGNORE INTO agent2api_usage_daily
           (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
            prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
-           gen_ms_sum, gen_completion, first_at, last_at, stat_days)
-          VALUES ('day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+           cost_cny_aihot, unpriced_count, gen_ms_sum, gen_completion, first_at, last_at, stat_days)
+          VALUES ('day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
                     [d, String(row.provider || ''), String(row.upstream_model || ''), Number(row.requests) || 0, ...params]);
                     inserted += 1;
                 } else {
@@ -370,14 +415,16 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     } else if (prodReq !== old.requests || prodTok !== old.totalTokens
                         || nextUsd !== old.costUsd || Math.abs(costCny - old.costCny) > 1e-4) {
                         // params 顺序：okc / costMissing / prompt / completion / cached / total /
-                        // credit / costUsd / costCny / genMsSum / genCompletion / firstAt / lastAt
+                        // credit / costUsd / costCny / costAihot / unpriced / genMsSum / genCompletion / firstAt / lastAt
                         await x(`UPDATE agent2api_usage_daily SET
             requests = ?, ok_count = ?, cost_missing_count = ?, prompt_tokens = ?, completion_tokens = ?,
             cached_tokens = ?, total_tokens = ?, credit = ?, cost_usd = ?, cost_cny = ?,
+            cost_cny_aihot = ?, unpriced_count = ?,
             gen_ms_sum = ?, gen_completion = ?, first_at = ?, last_at = ?
             WHERE period = 'day' AND stat_date = ? AND provider = ? AND upstream_model = ?`,
                         [prodReq, params[0], params[1], params[2], params[3], params[4], params[5],
                             params[6], nextUsd, costCny, params[9], params[10], params[11], params[12],
+                            params[13], params[14],
                             d, String(row.provider || ''), String(row.upstream_model || '')]);
                         updated += 1;
                     }
@@ -503,6 +550,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             await conn.beginTransaction();
             const [dayRows] = await conn.query(`SELECT stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
       prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
+      cost_cny_aihot, unpriced_count,
       gen_ms_sum, gen_completion, first_at, last_at
     FROM agent2api_usage_daily WHERE period = 'day' AND stat_date < ?`, [lastMonthStart]);
             if (!dayRows.length) {
@@ -516,7 +564,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 const acc = byMonth.get(key) || {
                     month, provider: String(row.provider || ''), upstream_model: String(row.upstream_model || ''),
                     requests: 0, okc: 0, costMissing: 0, prompt: 0, completion: 0, cached: 0, total: 0,
-                    credit: 0, usd: 0, cny: 0, genMsSum: 0, genCompletion: 0,
+                    credit: 0, usd: 0, cny: 0, aihot: 0, unpriced: 0, genMsSum: 0, genCompletion: 0,
                     firstAt: null, lastAt: null, firstMs: 0, lastMs: 0, days: new Set()
                 };
                 acc.requests += Number(row.requests) || 0;
@@ -529,6 +577,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 acc.credit += Number(row.credit) || 0;
                 acc.usd += Number(row.cost_usd) || 0;
                 acc.cny += Number(row.cost_cny) || 0;
+                // AIHOT 官方价：日行入账时已冻结，月折只求和；未计价条数单独累计
+                acc.aihot += Number(row.cost_cny_aihot) || 0;
+                acc.unpriced += Number(row.unpriced_count) || 0;
                 acc.genMsSum += Number(row.gen_ms_sum) || 0;
                 acc.genCompletion += Number(row.gen_completion) || 0;
                 // distinct 日期：同维度同一天的多行只算一天（累加语义下必须去重）
@@ -549,8 +600,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 await conn.query(`INSERT INTO agent2api_usage_daily
       (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
        prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
+       cost_cny_aihot, unpriced_count,
        gen_ms_sum, gen_completion, first_at, last_at, stat_days)
-      VALUES ('month', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES ('month', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE requests = requests + VALUES(requests), ok_count = ok_count + VALUES(ok_count),
         cost_missing_count = cost_missing_count + VALUES(cost_missing_count),
         prompt_tokens = prompt_tokens + VALUES(prompt_tokens),
@@ -558,13 +610,15 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         cached_tokens = cached_tokens + VALUES(cached_tokens),
         total_tokens = total_tokens + VALUES(total_tokens), credit = credit + VALUES(credit),
         cost_usd = cost_usd + VALUES(cost_usd), cost_cny = cost_cny + VALUES(cost_cny),
+        cost_cny_aihot = cost_cny_aihot + VALUES(cost_cny_aihot),
+        unpriced_count = unpriced_count + VALUES(unpriced_count),
         gen_ms_sum = gen_ms_sum + VALUES(gen_ms_sum), gen_completion = gen_completion + VALUES(gen_completion),
         first_at = LEAST(COALESCE(first_at, VALUES(first_at)), COALESCE(VALUES(first_at), first_at)),
         last_at = GREATEST(COALESCE(last_at, VALUES(last_at)), COALESCE(VALUES(last_at), last_at)),
         stat_days = GREATEST(stat_days, VALUES(stat_days))`,
                 [`${acc.month}-01`, acc.provider, acc.upstream_model, acc.requests, acc.okc, acc.costMissing,
                     acc.prompt, acc.completion, acc.cached, acc.total, acc.credit, acc.usd, acc.cny,
-                    acc.genMsSum, acc.genCompletion, acc.firstAt, acc.lastAt, acc.days.size]);
+                    acc.aihot, acc.unpriced, acc.genMsSum, acc.genCompletion, acc.firstAt, acc.lastAt, acc.days.size]);
             }
             await conn.query(`DELETE FROM agent2api_usage_daily WHERE period = 'day' AND stat_date < ?`, [lastMonthStart]);
             await conn.commit();
@@ -738,6 +792,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
       COALESCE(SUM(completion_tokens),0) completionTokens, COALESCE(SUM(cached_tokens),0) cachedTokens,
       COALESCE(SUM(total_tokens),0) totalTokens, COALESCE(SUM(credit),0) credit,
       COALESCE(SUM(cost_usd),0) costUsd, COALESCE(SUM(cost_cny),0) costCny,
+      COALESCE(SUM(cost_cny_aihot),0) costCnyAihot, COALESCE(SUM(unpriced_count),0) unpriced,
       COALESCE(SUM(gen_ms_sum),0) genMsSum, COALESCE(SUM(gen_completion),0) genCompletion
     FROM agent2api_usage_daily WHERE stat_date < ?`, [today]))[0] || {};
         // 网关库今天现算（活水段）；读不到 = 网关服务 / 库出问题，如实带原因
@@ -755,6 +810,44 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         } catch (error) {
             liveError = error?.message || String(error);
         }
+        // 今天活水按「渠道 × 上游模型」分组 + AIHOT 官方价（2026-12-11）：
+        // 小账/模型分布/渠道价都要用，一次查一次算，别在下游各算一遍。
+        // 算不出价的模型记进 unpriced（单列，不混进金额）。
+        let liveModelRows = null;
+        let liveAihot = null;
+        let liveUnpriced = 0;
+        if (live) {
+            try {
+                liveModelRows = gateway.withDb((db) => db.prepare(`SELECT provider, COALESCE(upstream_model,'') upstream_model,
+          COUNT(*) requests, SUM(total_tokens) totalTokens, SUM(prompt_tokens) promptTokens,
+          SUM(cache_read_tokens) cachedTokens, SUM(completion_tokens) completionTokens,
+          SUM(credit) credit
+        FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
+        GROUP BY provider, upstream_model`).all(dayStart, dayEnd));
+                const costs = await aihot.costOfRows(liveModelRows.map((row) => ({
+                    model: String(row.upstream_model || ''),
+                    prompt_tokens: Number(row.promptTokens) || 0,
+                    completion_tokens: Number(row.completionTokens) || 0,
+                    cached_tokens: Number(row.cachedTokens) || 0
+                })));
+                liveAihot = 0;
+                for (let index = 0; index < liveModelRows.length; index += 1) {
+                    if (costs[index]) {
+                        liveModelRows[index].costCny = costs[index].cny;
+                        liveAihot += costs[index].cny;
+                    } else {
+                        liveModelRows[index].costCny = null;
+                        liveUnpriced += Number(liveModelRows[index].requests) || 0;
+                    }
+                }
+                liveAihot = Math.round(liveAihot * 1e6) / 1e6;
+            } catch {
+                // 成本分段失败只让这一块留 null，不把整段活水判成读不到
+                liveModelRows = null;
+                liveAihot = null;
+                liveUnpriced = 0;
+            }
+        }
         // 每渠道累计调用与 token：页面排渠道先后与展示累计用。
         // 口径与 allTime 同款两段拼：账本 stat_date < 今天（历史定格）+ 网关库今天按渠道现算（活水），
         // 不重叠、不重复计今天的快照行。读不到就写 null（页面退回按今日调用排），绝不拿 0 冒充。
@@ -762,10 +855,10 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         let providersError = null;
         try {
             // 顺带带出每渠道的累计花费(costCny)与累计积分(credit)：挂件「渠道积分价」用 ——
-            // 渠道积分价 = 累计花费 ÷ 渠道余额 JSON 里的已用积分(该渠道自己的记账单位)，
-            // 两个数都是上游自己算好存的，这里只搬运，不重算。
+            // 渠道积分价 = 累计花费 ÷ 渠道余额 JSON 里的已用积分(该渠道自己的记账单位)。
+            // 2026-12-11 起花费统一用 AIHOT 官方价（入账冻结），网关那把美元尺不再当主口径。
             const histProv = await q(`SELECT provider, COALESCE(SUM(requests),0) requests,
-        COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_cny),0) costCny,
+        COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_cny_aihot),0) costCny,
         COALESCE(SUM(credit),0) credit
       FROM agent2api_usage_daily WHERE stat_date < ? GROUP BY provider`, [today]);
             const provMap = new Map(); // provider → { requests, tokens, costCny, credit }
@@ -777,25 +870,16 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     credit: Number(row.credit) || 0
                 });
             }
-            if (live) {
-                // 今天的活水分渠道补上；这条读不到只少今天这一段，历史段照用
-                try {
-                    const liveProv = gateway.withDb((db) => db.prepare(`SELECT provider, COUNT(*) requests,
-            COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_usd),0) costUsd,
-            COALESCE(SUM(credit),0) credit
-          FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND} GROUP BY provider`).all(dayStart, dayEnd));
-                    for (const row of liveProv) {
-                        const key = String(row.provider || '');
-                        const item = provMap.get(key) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
-                        item.requests += Number(row.requests) || 0;
-                        item.tokens += Number(row.tokens) || 0;
-                        // 今天的花费按当前汇率折（与「累计消耗」同一把尺），积分原样累加
-                        item.costCny += toCny(Number(row.costUsd) || 0, rate) ?? 0;
-                        item.credit += Number(row.credit) || 0;
-                        provMap.set(key, item);
-                    }
-                } catch {
-                    // 活水渠道没读到：保留历史段
+            if (live && liveModelRows) {
+                // 今天的活水分渠道补上；成本已在上面按模型算好（AIHOT），这里只按渠道求和
+                for (const row of liveModelRows) {
+                    const key = String(row.provider || '');
+                    const item = provMap.get(key) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
+                    item.requests += Number(row.requests) || 0;
+                    item.tokens += Number(row.totalTokens) || 0;
+                    item.costCny += Number(row.costCny) || 0;
+                    item.credit += Number(row.credit) || 0;
+                    provMap.set(key, item);
                 }
             }
             // 历史渠道归并：同一家上游删了主条目、只剩插件条目后，账本历史仍挂在旧 id 上，
@@ -846,7 +930,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             //   网关库是 SQLite（二进制排序），报表里 "GLM-5.3-Flash" 与 "glm-5.3-flash" 是两个模型；
             //   MySQL 默认排序规则不区分大小写，直接 GROUP BY 会把两条并成一条。
             const dbRows = await q(`SELECT upstream_model, requests, prompt_tokens, completion_tokens,
-        cached_tokens, total_tokens, credit, cost_cny
+        cached_tokens, total_tokens, credit, cost_cny, cost_cny_aihot
       FROM agent2api_usage_daily WHERE stat_date < ?`, [today]);
             const merged = new Map();
             for (const row of dbRows) {
@@ -861,19 +945,13 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 item.cachedTokens += Number(row.cached_tokens) || 0;
                 item.completionTokens += Number(row.completion_tokens) || 0;
                 item.credit += Number(row.credit) || 0;
-                item.costCny += Number(row.cost_cny) || 0;
+                // 成本用 AIHOT 官方价（入账冻结），与明细/汇总同一把尺
+                item.costCny += Number(row.cost_cny_aihot) || 0;
                 merged.set(key, item);
             }
-            if (live) {
-                // 活水段按模型补（今天调用量千条内，毫秒级）
-                // 注意列名是网关库的 cache_read_tokens（不是账本表的 cached_tokens）
-                const liveRows = gateway.withDb((db) => db.prepare(`SELECT COALESCE(upstream_model,'') upstream_model,
-          COUNT(*) requests, SUM(total_tokens) totalTokens, SUM(prompt_tokens) promptTokens,
-          SUM(cache_read_tokens) cachedTokens, SUM(completion_tokens) completionTokens,
-          SUM(credit) credit, SUM(cost_usd) costUsd
-        FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
-        GROUP BY upstream_model`).all(dayStart, dayEnd));
-                for (const row of liveRows) {
+            if (live && liveModelRows) {
+                // 活水段按模型补：成本已在上面的「渠道 × 模型」分组里按 AIHOT 算好，这里按模型求和
+                for (const row of liveModelRows) {
                     const key = String(row.upstream_model || '(unknown)');
                     const item = merged.get(key) || {
                         model: key, requests: 0, totalTokens: 0, promptTokens: 0, cachedTokens: 0,
@@ -886,8 +964,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     item.cachedTokens += Number(row.cachedTokens) || 0;
                     item.completionTokens += Number(row.completionTokens) || 0;
                     item.credit += Number(row.credit) || 0;
-                    // 今天那段按当前汇率折（与「累计消耗」同一把尺：历史按入账当时冻结、今天按当前）
-                    item.costCny += toCny(Number(row.costUsd) || 0, rate) ?? 0;
+                    item.costCny += Number(row.costCny) || 0;
                     item.liveRequests += Number(row.requests) || 0;
                     item.liveTokens += tokens;
                     merged.set(key, item);
@@ -969,7 +1046,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             totalTokens: add(hist.totalTokens, live?.totalTokens),
             credit: add(hist.credit, live?.credit),
             costUsd: add(hist.costUsd, live?.costUsd),
-            costCny: add(hist.costCny, live ? toCny(Number(live.costUsd) || 0, rate) : 0),
+            // 成本 = AIHOT 官方价（历史入账冻结 + 今天按模型现算）；网关那把美元尺只作对照
+            costCny: add(hist.costCnyAihot, liveAihot),
+            unpriced: add(hist.unpriced, liveUnpriced),
             speedTokS: sumSpeed(add(hist.genMsSum, live?.genMsSum), add(hist.genCompletion, live?.genCompletion))
         };
         const todayStat = live ? {
@@ -981,7 +1060,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             totalTokens: Number(live.totalTokens) || 0,
             credit: Number(live.credit) || 0,
             costUsd: Number(live.costUsd) || 0,
-            costCny: toCny(Number(live.costUsd) || 0, rate) ?? 0,
+            costCny: liveAihot,
+            unpriced: liveUnpriced,
             speedTokS: sumSpeed(live.genMsSum, live.genCompletion),
             liveError: liveError || null
         } : null;
@@ -1023,7 +1103,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         // 跨维度 SUM 会把「10 天」算成几百天（2026-12-06 修）。
         const monthRows = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m') m,
       SUM(requests) requests, SUM(ok_count) okc, SUM(total_tokens) tokens,
-      SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(credit) credit,
+      SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(cost_cny_aihot) costCnyAihot,
+      SUM(unpriced_count) unpriced, SUM(credit) credit,
       SUM(gen_ms_sum) genMsSum, SUM(gen_completion) genCompletion,
       MIN(first_at) firstAt, MAX(last_at) lastAt,
       MAX(stat_days) days
@@ -1031,20 +1112,52 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         // 日行：上月 1 号起（当月逐日 + 上月合成月行要用）；今天那行是同步快照，稍后被活水覆盖
         const dayRows = await q(`SELECT stat_date d,
       SUM(requests) requests, SUM(ok_count) okc, SUM(total_tokens) tokens,
-      SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(credit) credit,
+      SUM(cost_usd) costUsd, SUM(cost_cny) costCny, SUM(cost_cny_aihot) costCnyAihot,
+      SUM(unpriced_count) unpriced, SUM(credit) credit,
       SUM(gen_ms_sum) genMsSum, SUM(gen_completion) genCompletion,
       MIN(first_at) firstAt, MAX(last_at) lastAt
     FROM agent2api_usage_daily WHERE period = 'day' AND stat_date >= ? GROUP BY stat_date ORDER BY stat_date`, [lastMonthStart]);
         // 活水：今天网关库现算（准实时）；读不到就沿用账本今天快照，并带原因
         let liveError = null;
         let liveRow = null;
+        // 今天这一行的 AIHOT 官方价（2026-12-11）：按上游模型分组现算，
+        // 不能拿「跨模型 token 合计」乘单价（每个模型价不同）。算不出时留 null。
+        let liveAihot = null;
+        let liveUnpriced = 0;
         try {
+            const dayStart = dayStartMs(new Date());
             liveRow = gateway.withDb((db) => db.prepare(`SELECT COUNT(*) requests,
         SUM(CASE WHEN ${OK_COND} THEN 1 ELSE 0 END) okc, SUM(total_tokens) tokens,
         SUM(cost_usd) costUsd, SUM(credit) credit,
         ${GEN_MS_SQL} genMsSum, ${GEN_COMP_SQL} genCompletion
       FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}`).get(
-                dayStartMs(new Date()), dayStartMs(new Date()) + 24 * 60 * 60 * 1000));
+                dayStart, dayStart + 24 * 60 * 60 * 1000));
+            // 成本单独兜底：模型分组读数失败只影响成本列（留 null），不把整段活水判成读不到
+            try {
+                const modelRows = gateway.withDb((db) => db.prepare(`SELECT COALESCE(upstream_model, '') upstream_model,
+        COUNT(*) requests, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
+        SUM(cache_read_tokens) cachedTokens
+      FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
+      GROUP BY upstream_model`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
+                const costs = await aihot.costOfRows((modelRows || []).map((item) => ({
+                    model: String(item.upstream_model || ''),
+                    prompt_tokens: Number(item.promptTokens) || 0,
+                    completion_tokens: Number(item.completionTokens) || 0,
+                    cached_tokens: Number(item.cachedTokens) || 0
+                })));
+                liveAihot = 0;
+                for (let index = 0; index < (modelRows || []).length; index += 1) {
+                    if (costs[index]) {
+                        liveAihot += costs[index].cny;
+                    } else {
+                        liveUnpriced += Number(modelRows[index].requests) || 0;
+                    }
+                }
+                liveAihot = Math.round(liveAihot * 1e6) / 1e6;
+            } catch {
+                liveAihot = null;
+                liveUnpriced = 0;
+            }
         } catch (error) {
             liveError = error?.message || String(error);
         }
@@ -1056,7 +1169,11 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             okc: Number(row.okc) || 0,
             tokens: Number(row.tokens) || 0,
             costUsd: Number(row.costUsd) || 0,
-            costCny: Number(row.costCny) || 0,
+            // 成本列 = AIHOT 官方价（入账时已冻结）；网关自己那把美元尺留在 costUsd，
+            // 需要时可由 costCnyGateway 取（当前页面不展示，保留字段避免以后再加一次查询）
+            costCny: Number(row.costCnyAihot) || 0,
+            costCnyGateway: Number(row.costCny) || 0,
+            unpriced: Number(row.unpriced) || 0,
             credit: Number(row.credit) || 0,
             speedTokS: sumSpeed(row.genMsSum, row.genCompletion),
             days: Number(row.days) || 0,
@@ -1068,7 +1185,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         const lastMonthHasRow = monthOut.some((row) => row.month === lastMonthKey);
         const dayOut = [];
         const lastMonthAcc = {
-            requests: 0, okc: 0, tokens: 0, costUsd: 0, costCny: 0, credit: 0,
+            requests: 0, okc: 0, tokens: 0, costUsd: 0, costCny: 0, costCnyGateway: 0, unpriced: 0, credit: 0,
             genMsSum: 0, genCompletion: 0, days: 0, firstD: null, lastD: null
         };
         for (const row of dayRows) {
@@ -1083,7 +1200,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 lastMonthAcc.okc += Number(row.okc) || 0;
                 lastMonthAcc.tokens += Number(row.tokens) || 0;
                 lastMonthAcc.costUsd += Number(row.costUsd) || 0;
-                lastMonthAcc.costCny += Number(row.costCny) || 0;
+                lastMonthAcc.costCny += Number(row.costCnyAihot) || 0;
+                lastMonthAcc.costCnyGateway += Number(row.costCny) || 0;
+                lastMonthAcc.unpriced += Number(row.unpriced) || 0;
                 lastMonthAcc.credit += Number(row.credit) || 0;
                 lastMonthAcc.genMsSum += Number(row.genMsSum) || 0;
                 lastMonthAcc.genCompletion += Number(row.genCompletion) || 0;
@@ -1114,7 +1233,9 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 okc: Number(row.okc) || 0,
                 tokens: Number(row.tokens) || 0,
                 costUsd: Number(row.costUsd) || 0,
-                costCny: Number(row.costCny) || 0,
+                costCny: Number(row.costCnyAihot) || 0,
+                costCnyGateway: Number(row.costCny) || 0,
+                unpriced: Number(row.unpriced) || 0,
                 credit: Number(row.credit) || 0,
                 speedTokS: sumSpeed(row.genMsSum, row.genCompletion)
             });
@@ -1129,6 +1250,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 tokens: lastMonthAcc.tokens,
                 costUsd: lastMonthAcc.costUsd,
                 costCny: lastMonthAcc.costCny,
+                costCnyGateway: lastMonthAcc.costCnyGateway,
+                unpriced: lastMonthAcc.unpriced,
                 credit: lastMonthAcc.credit,
                 speedTokS: sumSpeed(lastMonthAcc.genMsSum, lastMonthAcc.genCompletion),
                 days: lastMonthAcc.days,
@@ -1145,7 +1268,11 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 okc: Number(liveRow.okc) || 0,
                 tokens: Number(liveRow.tokens) || 0,
                 costUsd: Number(liveRow.costUsd) || 0,
-                costCny: toCny(Number(liveRow.costUsd) || 0, rate) ?? 0,
+                // 今天成本 = 按上游模型分组现算的 AIHOT 官方价（见上面 liveAihot）；
+                // 算不出留 null（页面标「未计价」），不拿 0 冒充
+                costCny: liveAihot,
+                costCnyGateway: toCny(Number(liveRow.costUsd) || 0, rate) ?? 0,
+                unpriced: liveUnpriced,
                 credit: Number(liveRow.credit) || 0,
                 speedTokS: sumSpeed(liveRow.genMsSum, liveRow.genCompletion)
             });

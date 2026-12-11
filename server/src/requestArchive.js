@@ -1,6 +1,8 @@
-import { createGatewayDb, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
+import { createGatewayDb, usdCnyRate, sumSpeed } from './gatewayDb.js';
 import { shortLabelOf } from '../../shared/channelMeta.js';
 import { logLine as defaultLogLine } from './config.js';
+import { createAihotCost } from './aihotCost.js';
+import { ensureTableColumns } from './db.js';
 
 /**
  * Agent2API 明细归档（Router 自有明细账）。
@@ -55,7 +57,10 @@ const ROW_FIELDS = [
     'model', 'client_model', 'upstream_model', 'status', 'is_test',
     'duration_ms', 'first_response_ms', 'attempts', 'error_text',
     'prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_read_tokens', 'cache_creation_tokens',
-    'credit', 'cost_usd', 'client_reasoning', 'upstream_reasoning', 'client', 'origin', 'api_key_name'
+    'credit', 'cost_usd', 'client_reasoning', 'upstream_reasoning', 'client', 'origin', 'api_key_name',
+    // AIHOT 官方价成本（2026-12-11 加）：入库时算好冻结；成本不在网关的瘦字段里，
+    // 由本地按 token × 官方价算（NULL = 算不出，页面标「未计价」）
+    'cost_cny_aihot', 'cost_band'
 ];
 
 /** 归档表里的「成功」判据（列名是 error_text，不能直接用网关库的 OK_COND） */
@@ -112,6 +117,10 @@ function providerLabel(provider) {
  */
 export function createRequestArchive({ config, pool, ledger, logLine = defaultLogLine }) {
     const gateway = createGatewayDb({ config });
+    /** AIHOT 官方价计价器：归档时算好成本冻结（与面板 aihotPricing.js 同一套算法） */
+    const aihot = createAihotCost({ pool });
+    /** 库名（补列要查 information_schema） */
+    const database = String(config.db?.database || 'daily_panel');
     /** 自动搬运间隔（分钟，0 = 停用自动轮）：config.archive.syncMin */
     const rawSyncMin = Number(config.archive?.syncMin ?? DEFAULT_SYNC_MIN);
     const syncMin = Number.isFinite(rawSyncMin) ? Math.max(0, Math.round(rawSyncMin)) : DEFAULT_SYNC_MIN;
@@ -179,6 +188,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
   cache_creation_tokens INT DEFAULT NULL COMMENT '缓存写入 token',
   credit                DECIMAL(16,4) DEFAULT NULL COMMENT '积分',
   cost_usd              DECIMAL(16,6) DEFAULT NULL COMMENT '成本(美元,网关自己算的)',
+  cost_cny_aihot        DECIMAL(16,6) DEFAULT NULL COMMENT 'AIHOT 官方价成本(元,入库时冻结);NULL=算不出',
+  cost_band             VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'AIHOT 计价档位(peak=DeepSeek 忙时峰价)',
   client_reasoning      VARCHAR(32) DEFAULT NULL COMMENT '客户端要的推理档位',
   upstream_reasoning    VARCHAR(32) DEFAULT NULL COMMENT '上游实际推理档位',
   client                VARCHAR(32) DEFAULT NULL COMMENT '客户端标识',
@@ -190,6 +201,26 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
   KEY idx_a2a_row_at (ts),
   KEY idx_a2a_row_provider (provider)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent2API 明细归档(瘦字段;留 N 天,折叠进日汇总后删)'`);
+        // 存量补列（2026-12-11）：现网表早就建好了，CREATE TABLE IF NOT EXISTS 不会加列
+        await ensureTableColumns({
+            query: (sql, params) => pool.query(sql, params),
+            database,
+            table: 'agent2api_usage_row',
+            columns: [
+                {
+                    name: 'cost_cny_aihot',
+                    ddl: `ALTER TABLE agent2api_usage_row
+                          ADD COLUMN cost_cny_aihot DECIMAL(16,6) DEFAULT NULL
+                          COMMENT 'AIHOT 官方价成本(元,入库时冻结);NULL=算不出' AFTER cost_usd`
+                },
+                {
+                    name: 'cost_band',
+                    ddl: `ALTER TABLE agent2api_usage_row
+                          ADD COLUMN cost_band VARCHAR(16) NOT NULL DEFAULT ''
+                          COMMENT 'AIHOT 计价档位(peak=DeepSeek 忙时峰价)' AFTER cost_cny_aihot`
+                }
+            ]
+        });
         tableReady = true;
     }
 
@@ -292,12 +323,28 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         ];
     }
 
-    /** 一批 upsert：同 row_id 覆盖写（在途行更新、重复搬都幂等） */
+    /**
+     * 一批 upsert：同 row_id 覆盖写（在途行更新、重复搬都幂等）。
+     *
+     * 成本在入库这一刻算好冻结（2026-12-11，与 WorkBuddy 同一路子）：
+     * 网关的瘦字段里没有成本，本地按 token × AIHOT 官方价算，一批只读一次价表；
+     * 算不出留 NULL（页面标「未计价」），绝不写 0 冒充。
+     */
     async function upsertRows(rows) {
-        const values = rows.map(toRowValues).filter(Boolean);
-        if (!values.length) {
+        const prepared = rows.map((row) => ({ row, values: toRowValues(row) })).filter((item) => item.values);
+        if (!prepared.length) {
             return 0;
         }
+        const costs = await aihot.costOfRows(prepared.map(({ row }) => ({
+            model: row.upstream_model || row.model || '',
+            prompt_tokens: Number(row.prompt_tokens) || 0,
+            completion_tokens: Number(row.completion_tokens) || 0,
+            cached_tokens: Number(row.cache_read_tokens) || 0
+        }))).catch(() => []);
+        const values = prepared.map(({ values: base }, index) => {
+            const cost = costs[index] || null;
+            return [...base, cost ? cost.cny : null, cost?.band || ''];
+        });
         const tuple = `(${ROW_FIELDS.map(() => '?').join(',')})`;
         const updates = ROW_FIELDS.filter((field) => field !== 'row_id')
             .map((field) => `${field} = VALUES(${field})`)
@@ -447,6 +494,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             const inserted = await x(`INSERT IGNORE INTO agent2api_usage_daily
         (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
          prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
+         cost_cny_aihot, unpriced_count,
          gen_ms_sum, gen_completion, first_at, last_at, stat_days)
         SELECT 'day', ?, provider, COALESCE(upstream_model, ''),
           COUNT(*),
@@ -456,6 +504,9 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
           COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(total_tokens), 0),
           COALESCE(SUM(credit), 0), COALESCE(SUM(cost_usd), 0),
           COALESCE(SUM(ROUND(cost_usd * ?, 6)), 0),
+          -- AIHOT 官方价：直接汇总明细里已算好的那列（成本在入库时已冻结，这里只求和）
+          COALESCE(SUM(cost_cny_aihot), 0),
+          SUM(CASE WHEN cost_cny_aihot IS NULL THEN 1 ELSE 0 END),
           SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
               THEN duration_ms - first_response_ms ELSE 0 END),
           SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
@@ -490,9 +541,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
     /**
      * 明细行 → 页面行形状（前端列不分叉）。
      * @param {object} row 一行 agent2api_usage_row
-     * @param {number} rate 美元兑人民币汇率
      */
-    function detailRowToItem(row, rate) {
+    function detailRowToItem(row) {
         const d = Number(row.durationMs);
         const f = Number(row.firstMs);
         const c = Number(row.completionTokens);
@@ -514,10 +564,12 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
             cacheCreation: Number(row.cacheCreation) || null,
             costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
-            // 明细表只存 cost_usd，没有 cost_cny 列（表结构见 ensureArchiveTable），所以这里只能按
-            // 当前汇率折算。明细最长留 3 天，与「入账冻结」的偏差可忽略；合计块（sum.costCny）
-            // 也用同一把尺，行值与合计对得上。已折叠的日汇总行另有入账时冻结的 cost_cny（见 foldedRowToItem）。
-            costCny: toCny(row.costUsd, rate),
+            // 成本 = 入库时按 AIHOT 官方价算好冻结的那列（2026-12-11）；算不出留 NULL，
+            // 页面显示「未计价」——不拿 0 冒充。网关自己的美元成本另在 costUsd 里，两把尺不混。
+            costCny: row.costCnyAihot === null || row.costCnyAihot === undefined
+                ? null
+                : Number(row.costCnyAihot),
+            costBand: String(row.costBand || ''),
             credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
             clientReasoning: row.clientReasoning || null, upstreamReasoning: row.upstreamReasoning || null,
             isTest: Number(row.isTest) === 1
@@ -529,7 +581,12 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
      * 这类行不是单次请求：没有账号、没有单条成败、没有首字 / 整次耗时，只有那一天的合计。
      * 前端据此画「已折叠 N 条」，单次读数一律 null（页面显示 —，不给 0 冒充）。
      */
-    function foldedRowToItem(row, rate) {
+    function foldedRowToItem(row) {
+        const requests = Number(row.requests) || 0;
+        const unpriced = Number(row.unpricedCount) || 0;
+        // 这一格全是「算不出价」的行 → 成本留 null（页面标「未计价」），不拿 0 冒充；
+        // 部分未计价时给已计价那部分的合计，未计价条数单独带出去（悬浮里说明）。
+        const allUnpriced = requests > 0 && unpriced >= requests;
         return {
             ts: row.d, model: row.model || null, clientModel: null,
             upstreamModel: row.model || null, provider: row.provider || null,
@@ -543,15 +600,18 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             totalTokens: Number(row.totalTokens) || null, cacheRead: Number(row.cacheRead) || null,
             cacheCreation: null,
             costUsd: row.costUsd === null || row.costUsd === undefined ? null : Number(row.costUsd),
-            // 用日汇总里入账当时冻结的 cost_cny（查询已带出 d.cost_cny）：与段内合计
-            // （folded.sum.costCny）同一口径，改过汇率后单行与合计不会一个按旧汇率、一个按新汇率。
-            // 只有老行没存 cost_cny 时才按当前汇率现折。
-            costCny: row.costCny === null || row.costCny === undefined ? toCny(row.costUsd, rate) : Number(row.costCny),
+            // 成本 = 折叠时从明细求和的那列 AIHOT 官方价（入库时已冻结）；unpriced 是这一格里
+            // 算不出价的请求数，页面据此在悬浮里说明，不把它算进金额。
+            costCny: allUnpriced || row.costCnyAihot === null || row.costCnyAihot === undefined
+                ? null
+                : Number(row.costCnyAihot),
+            costBand: '',
+            unpriced,
             credit: row.credit === null || row.credit === undefined ? null : Number(row.credit),
             clientReasoning: null, upstreamReasoning: null,
             isTest: false,
             folded: true,                       // 前端据此画「已折叠 N 条」
-            count: Number(row.requests) || 0,   // 这一格盖住多少次调用
+            count: requests,                    // 这一格盖住多少次调用
             okc: Number(row.okc) || 0,          // 其中成功多少次
             firstAt: row.firstAt || null, lastAt: row.lastAt || null
         };
@@ -602,6 +662,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         SUM(CASE WHEN ${ARCHIVE_OK} THEN 1 ELSE 0 END) okc,
         SUM(total_tokens) tokens, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
         SUM(cache_read_tokens) cacheRead, SUM(cost_usd) costUsd, SUM(credit) credit,
+        SUM(cost_cny_aihot) costCnyAihot,
+        SUM(CASE WHEN cost_cny_aihot IS NULL THEN 1 ELSE 0 END) unpriced,
         AVG(CASE WHEN ${ARCHIVE_OK} THEN duration_ms END) avgMs,
         AVG(CASE WHEN ${ARCHIVE_OK} THEN first_response_ms END) avgFirstMs,
         SUM(CASE WHEN duration_ms > 0 AND first_response_ms > 0 AND duration_ms > first_response_ms
@@ -639,6 +701,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
               COALESCE(SUM(d.cached_tokens), 0) AS cacheRead, COALESCE(SUM(d.total_tokens), 0) AS totalTokens,
               COALESCE(SUM(d.credit), 0) AS credit, COALESCE(SUM(d.cost_usd), 0) AS costUsd,
               COALESCE(SUM(d.cost_cny), 0) AS costCny,
+              COALESCE(SUM(d.cost_cny_aihot), 0) AS costCnyAihot,
+              COALESCE(SUM(d.unpriced_count), 0) AS unpriced,
               COALESCE(SUM(d.gen_ms_sum), 0) AS genMsSum, COALESCE(SUM(d.gen_completion), 0) AS genCompletion
           FROM agent2api_usage_daily d WHERE ${fCond}`, fArgs))[0] || {};
                 foldedCount = Number(fa.c || 0);
@@ -659,12 +723,13 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
           error_text AS error, prompt_tokens AS promptTokens, completion_tokens AS completionTokens,
           total_tokens AS totalTokens, cache_read_tokens AS cacheRead,
           cache_creation_tokens AS cacheCreation, credit, cost_usd AS costUsd,
+          cost_cny_aihot AS costCnyAihot, cost_band AS costBand,
           client_reasoning AS clientReasoning, upstream_reasoning AS upstreamReasoning, is_test AS isTest
         FROM agent2api_usage_row ${cond}
         ORDER BY ts DESC, row_id DESC LIMIT ? OFFSET ?`,
                 [...args, take, offset]);
                 for (const row of rows) {
-                    items.push(detailRowToItem(row, rate));
+                    items.push(detailRowToItem(row));
                 }
             }
             const rest = size - items.length;
@@ -674,6 +739,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
               d.requests, d.ok_count AS okc, d.prompt_tokens AS promptTokens, d.completion_tokens AS completionTokens,
               d.cached_tokens AS cacheRead, d.total_tokens AS totalTokens, d.credit,
               d.cost_usd AS costUsd, d.cost_cny AS costCny,
+              d.cost_cny_aihot AS costCnyAihot, d.unpriced_count AS unpricedCount,
               d.gen_ms_sum AS genMsSum, d.gen_completion AS genCompletion,
               DATE_FORMAT(d.first_at, '%Y-%m-%d %H:%i:%s') AS firstAt,
               DATE_FORMAT(d.last_at, '%Y-%m-%d %H:%i:%s') AS lastAt
@@ -682,7 +748,7 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             ORDER BY d.stat_date DESC, d.requests DESC, d.provider, d.upstream_model
             LIMIT ? OFFSET ?`, [...fArgs, rest, fOffset]);
                 for (const row of fRows) {
-                    items.push(foldedRowToItem(row, rate));
+                    items.push(foldedRowToItem(row));
                 }
             }
             // 渠道下拉：明细与日汇总两边的渠道并起来（老渠道只在汇总行里出现过）
@@ -724,9 +790,12 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
                         completionTokens: Number(foldedSum.completionTokens || 0),
                         cacheRead: Number(foldedSum.cacheRead || 0),
                         costUsd: Number(foldedSum.costUsd || 0),
-                        // 段内合计同样用冻结的 cost_cny 求和：跨月跨汇率求和后
-                        // 再乘当前汇率会把汇兑差异抹平（审查 P1-9）
-                        costCny: Number(foldedSum.costCny || 0),
+                        // 网关自己那把美元尺折的人民币（只作对照）
+                        costCnyGateway: Number(foldedSum.costCny || 0),
+                        // AIHOT 官方价合计（折叠时从明细求和，入库时已冻结）
+                        costCny: Number(foldedSum.costCnyAihot || 0),
+                        // 段内算不出价的请求数：单列，不混进金额（页面悬浮里说明）
+                        unpriced: Number(foldedSum.unpriced || 0),
                         credit: Number(foldedSum.credit || 0),
                         speedTokS: sumSpeed(foldedSum.genMsSum, foldedSum.genCompletion)
                     } : null
@@ -740,7 +809,12 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
                     completionTokens: sumRow.completionTokens === null || sumRow.completionTokens === undefined ? null : Number(sumRow.completionTokens),
                     cacheRead: sumRow.cacheRead === null || sumRow.cacheRead === undefined ? null : Number(sumRow.cacheRead),
                     costUsd: sumRow.costUsd === null || sumRow.costUsd === undefined ? null : Number(sumRow.costUsd),
-                    costCny: toCny(sumRow.costUsd, rate),
+                    // AIHOT 官方价合计（入库时算好冻结）；全段都算不出价时为 null（页面标「未计价」）
+                    costCny: sumRow.costCnyAihot === null || sumRow.costCnyAihot === undefined
+                        ? null
+                        : Number(sumRow.costCnyAihot),
+                    // 算不出价的请求数：单列，不混进金额
+                    unpriced: Number(sumRow.unpriced || 0),
                     credit: sumRow.credit === null || sumRow.credit === undefined ? null : Number(sumRow.credit),
                     avgMs: sumRow.avgMs === null || sumRow.avgMs === undefined ? null : Math.round(Number(sumRow.avgMs)),
                     avgFirstMs: sumRow.avgFirstMs === null || sumRow.avgFirstMs === undefined ? null : Math.round(Number(sumRow.avgFirstMs)),

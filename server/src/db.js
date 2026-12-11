@@ -172,6 +172,43 @@ export async function ensureTaskFailAccessColumn({ query, database, log = logLin
 }
 
 /**
+ * 幂等补列（2026-12-11 加，AIHOT 成本列用）。
+ *
+ * MySQL 不支持 `ADD COLUMN IF NOT EXISTS`，所以按 information_schema 现查现补：
+ * 缺哪列补哪列，已有的跳过。建表语句（CREATE TABLE IF NOT EXISTS）只管新库，
+ * 现网库早就建好 —— 改 DDL 不会给已有表加列，读写侧就会一直报 Unknown column。
+ *
+ * 失败直接抛给调用方：这几列是成本写入的前提，补不上就该让同步报错，
+ * 而不是让 INSERT 带着不存在的列一路失败（那更难看）。
+ *
+ * @param {object} options
+ * @param {Function} options.query 形如 pool.query 的执行器，返回 [rows]
+ * @param {string} options.database 库名（information_schema 过滤用）
+ * @param {string} options.table 表名
+ * @param {Array<{name: string, ddl: string}>} options.columns 缺列时的 ALTER 语句
+ * @returns {Promise<string[]>} 本次实际补上的列名
+ */
+export async function ensureTableColumns({ query, database, table, columns = [] } = {}) {
+    const [columnRows] = await query(
+        `SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+        [database, table]
+    );
+    const have = new Set(
+        (columnRows ?? []).map(row => String(row?.name ?? row?.COLUMN_NAME ?? '').toLowerCase())
+    );
+    const added = [];
+    for (const column of columns) {
+        if (have.has(String(column.name).toLowerCase())) {
+            continue;
+        }
+        await query(column.ddl);
+        added.push(column.name);
+    }
+    return added;
+}
+
+/**
  * 创建连接池。连不上不会在这里抛错（惰性连接），
  * 第一次查询（ensureSchema）才会暴露数据库不可用。
  */
