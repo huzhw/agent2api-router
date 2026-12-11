@@ -26,6 +26,8 @@ import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor } from './monitorStats.js';
 import { createScheduler } from './scheduler.js';
 import { createExternalInflight } from './externalInflight.js';
+import { modelDisableStore } from './modelDisableStore.js';
+import { entryFuse } from './entryFuse.js';
 import { publicAccessOf } from './access.js';
 import { createAccessHub } from './access/hub.js';
 import { createAccessAdapter, hasAccessFactory } from './access/registry.js';
@@ -71,6 +73,26 @@ try {
 } catch (error) {
     logLine('config', `MySQL 不可用，降级用 config.json/默认值：${error.message}`);
 }
+
+// Router 自动停用名单（条目熔断升级到第 2 级后写入）：启动载入一次；
+// 停用事件顺手记一笔失败台账（总览页告警抽屉读的是这张表）。
+// 库不可用时退化成纯内存，停用只在本次进程内有效，不影响选路。
+modelDisableStore.configure({
+    pool: routingStore.pool,
+    logLine,
+    onDisable: row => {
+        routingStore.logTaskFail(
+            '条目自动停用',
+            `${row.provider} ${row.model}：${row.reason}`,
+            accessIdOf(row.provider) || 'agent2api'
+        ).catch(() => {
+            // 台账写不进去只影响告警，不影响停用本身（日志里已有）
+        });
+    }
+});
+modelDisableStore.init().catch(error => {
+    logLine('fuse', `自动停用名单载入失败（按无停用放行）：${error?.message || String(error)}`);
+});
 
 /**
  * 对外返回的路由配置：access 块统一脱敏后再出后端。
@@ -2930,6 +2952,36 @@ app.get('/api/router/locks/rules', async (request) => buildLockRules(config.rout
     /** 给了接入 id 就只出该接入的规则（专属 + 通用）；不给按缺省 Agent2API 出，行为与旧版一致 */
     accessId: String(request.query?.access ?? '').trim() || undefined
 }));
+
+/**
+ * Router 自动停用名单（只读）：条目级熔断升级到第 2 级后写进来的「渠道 × 模型」。
+ * 附带熔断计数快照（正在观察、还没达到熔断阈值的条目），页面用来提前看到「谁在反复被拒」。
+ * 只是 Router 自己的选路名单，不动网关的模型启停。
+ */
+app.get('/api/router/model-disable', async () => ({
+    ok: true,
+    at: Date.now(),
+    loaded: modelDisableStore.isLoaded(),
+    items: modelDisableStore.list(),
+    watching: entryFuse.snapshot()
+}));
+
+/**
+ * 人工恢复一个被自动停用的条目（管理台按钮）。只删 Router 自己的名单，
+ * 不动网关的模型启停；恢复后下一轮选路就会重新用它。
+ */
+app.post('/api/router/model-disable/restore', async (request, reply) => {
+    const body = request.body ?? {};
+    const provider = String(body.provider ?? '').trim();
+    const model = String(body.model ?? '').trim();
+    if (!provider || !model) {
+        reply.code(400).send({ error: 'provider 与 model 必填' });
+        return;
+    }
+    const saved = await modelDisableStore.restore(provider, model);
+    logLine('fuse', `人工恢复自动停用：${provider} ${model}`);
+    return { ok: true, saved, items: modelDisableStore.list() };
+});
 
 /**
  * 按冷却时长反推触发规则（只给升级前写入的旧锁兜底；新锁都带真实原因）：

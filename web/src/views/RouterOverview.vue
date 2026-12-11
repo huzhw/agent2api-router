@@ -5,6 +5,7 @@ import RoChain from '../components/ro/RoChain.vue';
 import RoCheckin from '../components/ro/RoCheckin.vue';
 import RoDiagnostics from '../components/ro/RoDiagnostics.vue';
 import { fetchLocks, fetchMakeupStatus, fetchMetrics, fetchMonitor, fetchRequests, fetchRouterOverview, fetchStatus, fetchSwitches, fetchTaskFails } from '../api.js';
+import { fetchModelDisable } from '../api.js';
 import { fmtClock, fmtInt } from '../format.js';
 import { accessLabelOf, ensureChannelMeta } from '../composables/useChannelMeta.js';
 
@@ -138,6 +139,23 @@ async function pullMakeup() {
     }
 }
 
+/**
+ * Router 自动停用名单（60 秒）：条目级熔断升级到第 2 级后写进来的「渠道 × 模型」。
+ * 读不到不影响主面板；告警抽屉里单独有一条。
+ */
+const modelDisables = ref([]);
+const DISABLES_MS = 60000;
+let disablesTimer = null;
+
+async function pullDisables() {
+    try {
+        const data = await fetchModelDisable();
+        modelDisables.value = Array.isArray(data?.items) ? data.items : [];
+    } catch {
+        // 名单读不到不覆盖上次读数
+    }
+}
+
 /** 手动刷新：四条一起拉 */
 async function pullAll() {
     await Promise.all([pullFast(), pullSlow(), pullFails(), pullMakeup()]);
@@ -251,6 +269,15 @@ const alerts = computed(() => {
         list.push({ tone: 'info', text: `当前有 ${fmtInt(queueDepth.value)} 个请求在排队` });
     }
 
+    // 自动停用的条目：模型被「一直访问不通」摘掉后，页面上要能立刻看到（不然只能翻流水）
+    for (const row of modelDisables.value) {
+        const channel = row?.provider ? String(row.provider).split('::').pop() : '—';
+        list.push({
+            tone: 'warn',
+            text: `模型被自动停用：${channel} / ${row?.model ?? '—'}（${row?.reason || '上游反复拒绝'}，管理台「渠道专属失败」页可恢复）`
+        });
+    }
+
     return list;
 });
 
@@ -315,6 +342,19 @@ onBeforeUnmount(() => {
     }
     if (makeupTimer) {
         clearInterval(makeupTimer);
+    }
+});
+
+// 自动停用名单单独一条节奏（60 秒）：读不到不影响主面板
+onMounted(() => {
+    pullDisables();
+    disablesTimer = setInterval(pullDisables, DISABLES_MS);
+});
+
+onBeforeUnmount(() => {
+    if (disablesTimer) {
+        clearInterval(disablesTimer);
+        disablesTimer = null;
     }
 });
 </script>

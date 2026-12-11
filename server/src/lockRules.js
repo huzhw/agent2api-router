@@ -50,6 +50,8 @@ import {
     ACCESS_ZCODE2API
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
+import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
+import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD } from './providerFailureRules.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 
@@ -531,6 +533,33 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: asDuration(callFailSwitchLockSec),
             params: ['callFailSwitchLockSec'],
             source: 'proxy.js · applyFailureDecision'
+        },
+        {
+            key: 'minimaxCredit',
+            access: ACCESS_AGENT2API,
+            label: 'MiniMax Code 额度码 1008',
+            trigger: `minimax-code 上游返回业务码 ${MINIMAX_CREDIT_CODE}，或文案含「${MINIMAX_CREDIT_WORD}」`
+                + '（usage limit reached: insufficient balance，reset_at 为尝试后 10 分钟起、连撞翻倍）',
+            scope: '账号',
+            action: '只冷却该号，本单换号 / 换渠道重试；不退避渠道、不加失败换号锁'
+                + '（同号其它模型照常；跨号反复撞同一条目由「条目级熔断」接手）',
+            current: `${asDuration(FIXED_FAILURE_SEC.minimaxCreditLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · minimax-code-credit-1008'
+        },
+        {
+            key: 'entryFuse',
+            access: ACCESS_WILDCARD,
+            label: '条目级熔断（只摘条目，不罚渠道）',
+            trigger: `同一「渠道 × 模型」在 ${asDuration(ENTRY_FUSE_POLICY.windowSec)} 内被上游明确拒绝`
+                + `（429 / 额度 / 上游繁忙 / 拒绝访问）满 ${ENTRY_FUSE_POLICY.tripHits} 次、`
+                + `且涉及 ≥ ${ENTRY_FUSE_POLICY.tripAccounts} 个不同账号；该渠道没有别的可用条目时不触发`,
+            scope: '渠道 × 模型',
+            action: '只把该条目排除一段时间：不锁号、不退避渠道、不计 429 升级；到期自动恢复',
+            current: `条目排除 ${asDuration(ENTRY_FUSE_POLICY.excludeSec)}（固定策略值）；`
+                + `跨时段反复熔断（${asDuration(ENTRY_FUSE_POLICY.disableWindowSec)} 内 ≥ ${ENTRY_FUSE_POLICY.disableTrips} 次）升级为自动停用`,
+            params: [],
+            source: 'entryFuse.js · proxy.js applyFailureDecision'
         }
     ].filter(rule => ruleAppliesTo(rule, wantAccess));
 }
@@ -740,6 +769,19 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             current: '见惩罚型锁 · 渠道退避',
             params: ['channelBackoffSec', 'slowChannelBackoffSec'],
             source: 'scheduler.js · channelCooling'
+        },
+        {
+            key: 'routerDisabled',
+            access: ACCESS_WILDCARD,
+            label: REJECT_REASONS.routerDisabled,
+            trigger: `条目熔断升级到第 2 级（${asDuration(ENTRY_FUSE_POLICY.disableWindowSec)} 内熔断 ≥ ${ENTRY_FUSE_POLICY.disableTrips} 次`
+                + `且首次熔断距今 ≥ ${asDuration(ENTRY_FUSE_POLICY.disableSpanSec)}；或窗口内命中 ≥ ${ENTRY_FUSE_POLICY.disableHits} 次、`
+                + `涉及 ≥ ${ENTRY_FUSE_POLICY.disableAccounts} 个账号且首末命中跨度 ≥ ${asDuration(ENTRY_FUSE_POLICY.heavySpanSec)}）`,
+            scope: '渠道 × 模型',
+            action: '写进 Router 自动停用名单，不再参与选路；只停 Router 自己的选路，不动网关的模型启停',
+            current: '人工恢复前一直生效（管理台「渠道专属失败」页可一键恢复）',
+            params: [],
+            source: 'modelDisableStore.js · scheduler.js routerDisabled'
         }
     ].filter(rule => ruleAppliesTo(rule, wantAccess));
 }

@@ -3,6 +3,7 @@ import { estimateRequestCost } from './costModel.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { rawChannelIdOf } from '../../shared/accessKey.js';
+import { modelDisableStore } from './modelDisableStore.js';
 import {
     capabilityScoreOf,
     officialnessOf,
@@ -463,6 +464,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         }
                         continue;
                     }
+                }
+                // Router 自动停用名单（2026-12-11 新增）：条目熔断升级到第 2 级后写进名单，
+                // 调度器不再选它，直到人工恢复。放在门卫链末尾：不重排原有 8 道门的顺序。
+                if (modelDisableStore.isDisabled(member.provider, member.model)) {
+                    rejectMember(member.provider, member.model, 'routerDisabled', 'Router 已自动停用该条目（上游反复拒绝，需人工恢复）', null);
+                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                        activeEntryDrops.set(member.provider, 'routerDisabled');
+                    }
+                    continue;
                 }
                 // 过门卫：逐号判定并记下卡在哪道门（原来只留结果，过程丢了）
                 const usableAccounts = [];

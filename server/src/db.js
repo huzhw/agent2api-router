@@ -91,6 +91,21 @@ const TABLE_DDL = [
         raw_md LONGTEXT NOT NULL COMMENT 'Markdown 原文',
         fetched_at DATETIME NOT NULL,
         UNIQUE KEY uk_aihot_board_day (board, snapshot_date)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+    // Router 自动停用名单（2026-12-11 加）：条目级熔断升级到第 2 级后写一行，
+    // 调度器不再选这个「渠道 × 模型」，直到人工恢复（管理台「渠道专属失败」页）。
+    // 只停 Router 自己的选路，不写网关模型启停 —— 误判可逆、不扩网关写入口。
+    `CREATE TABLE IF NOT EXISTS router_model_disable (
+        provider VARCHAR(128) NOT NULL COMMENT '复合渠道键（接入id::渠道id）',
+        model VARCHAR(160) NOT NULL COMMENT '上游模型 id',
+        reason VARCHAR(500) NOT NULL DEFAULT '' COMMENT '停用原因（人话）',
+        hits INT NOT NULL DEFAULT 0 COMMENT '触发时的窗口内命中次数',
+        accounts INT NOT NULL DEFAULT 0 COMMENT '触发时涉及的不同账号数',
+        trips INT NOT NULL DEFAULT 0 COMMENT '触发时的熔断次数',
+        disabled_at DATETIME NOT NULL COMMENT '停用时刻',
+        updated_at DATETIME NOT NULL,
+        PRIMARY KEY (provider, model)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 ];
 

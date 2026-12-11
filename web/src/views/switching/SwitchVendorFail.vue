@@ -4,7 +4,10 @@ import SwitchShell from './SwitchShell.vue';
 import { useSwitchRules } from './useSwitchRules.js';
 import { fmtDuration } from '../../format.js';
 import { fetchExternalInflight } from '../../api.js';
+import { fetchModelDisable, restoreModelDisable } from '../../api.js';
 import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } from '../../../../shared/failureDurations.js';
+import { ENTRY_FUSE_POLICY } from '../../../../shared/failureDurations.js';
+import { fmtDateTime } from '../../format.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../../../shared/externalInflight.js';
 import { PROVIDER_FAILURE_RULES, ZCODE2API_MODEL_EXCLUDE_SEC, ZCODE2API_AUTH_LOCK_SEC } from '../../../../server/src/providerFailureRules.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
@@ -52,6 +55,64 @@ onBeforeUnmount(() => {
     if (gateTimer) {
         clearInterval(gateTimer);
         gateTimer = null;
+    }
+});
+
+/**
+ * 条目级熔断与自动停用（只读名单 + 人工恢复）：
+ * 同一「渠道 × 模型」被上游反复明确拒绝时，熔断只摘条目、不罚整条渠道；跨时段反复熔断
+ * 升级成自动停用，写进 Router 自己的停用名单（不动网关的模型启停）。
+ * 口径与阈值见 shared/failureDurations.js 的 ENTRY_FUSE_POLICY。
+ */
+const disableState = ref(null);
+const disableError = ref('');
+const disableNotice = ref('');
+const restoringKey = ref('');
+const DISABLE_REFRESH_MS = 30000;
+let disableTimer = null;
+
+async function loadDisable() {
+    try {
+        disableState.value = await fetchModelDisable();
+    } catch (error) {
+        // 读不到保留上一次读数；错误显示在名单上方，不白屏
+        disableError.value = error?.message || String(error);
+    }
+}
+
+/** 恢复一个被自动停用的条目：先确认（恢复后下一轮选路就会重新用它）。 */
+async function restoreEntry(row) {
+    const label = `${providerLabel(row.provider)} / ${row.model}`;
+    if (!window.confirm(`恢复「${label}」？恢复后下一轮选路就会重新用它。`)) {
+        return;
+    }
+    const key = `${row.provider}|${row.model}`;
+    restoringKey.value = key;
+    disableError.value = '';
+    disableNotice.value = '';
+    try {
+        await restoreModelDisable(row.provider, row.model);
+        disableNotice.value = `已恢复：${label}`;
+        await loadDisable();
+    } catch (error) {
+        disableError.value = error?.message || String(error);
+    } finally {
+        restoringKey.value = '';
+    }
+}
+
+const disabledItems = computed(() => (Array.isArray(disableState.value?.items) ? disableState.value.items : []));
+const fuseWatching = computed(() => (Array.isArray(disableState.value?.watching) ? disableState.value.watching : []));
+
+onMounted(() => {
+    loadDisable();
+    disableTimer = setInterval(loadDisable, DISABLE_REFRESH_MS);
+});
+
+onBeforeUnmount(() => {
+    if (disableTimer) {
+        clearInterval(disableTimer);
+        disableTimer = null;
     }
 });
 
@@ -243,6 +304,18 @@ const ROW_TEXT = {
         impact: () => '专用 key 或账号凭证被拒：只冷却该号，不退避渠道（同渠道别的号照常）、不加失败换号锁；本单换渠道重试，错误不透传给客户端',
         rowClass: 'row-acct'
     }
+};
+
+// MiniMax Code 额度码 1008（2026-12-11 加）：额度类先只歇号，跨号反复撞同一条目交给条目级熔断
+ROW_TEXT['minimax-code-credit-1008'] = {
+    how: 'MiniMax Code 上游业务码 1008，或文案含「insufficient balance (1008)」（usage limit reached: insufficient balance，'
+        + 'type = rate_limit_exceeded，reset_at 为尝试后 10 分钟起、连撞翻倍）',
+    who: '该号',
+    lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.minimaxCreditLock * 1000)}（固定值）`,
+    impact: () => '额度类先只歇该号：不退避渠道、不加失败换号锁，本单换号 / 换渠道重试；'
+        + '同号其它模型照常（实测 MiniMax-M3.1-Flash 正常）。跨账号反复撞同一条目由「条目级熔断」接手：'
+        + '先摘条目、跨时段累计够久自动停用',
+    rowClass: 'row-acct'
 };
 
 // 外部并发闸的规则也在规则表里（id = inflight-limit-<provider>），文案按闸目标动态生成
@@ -507,6 +580,102 @@ function goFailure() {
                 <div class="plan-sw-more">
                     <button class="btn small" type="button" @click="goFailure">← 回「失败重试」页看通用分级</button>
                 </div>
+            </div>
+            <div class="plan-sw-card plan-sw-fuse">
+                <div class="plan-sw-head">
+                    <div>
+                        <div class="plan-sw-title">条目级熔断与自动停用</div>
+                        <div class="plan-sw-sub">
+                            同一「渠道 × 模型」被上游明确拒绝（429 / 额度 / 上游繁忙 / 拒绝访问）时，先只摘这个条目：
+                            不锁号、不退避渠道、到期自动恢复；跨时段反复熔断再升级成自动停用。
+                            只停 Router 自己的选路，不动网关的模型启停。
+                        </div>
+                    </div>
+                </div>
+                <div class="plan-notice info">
+                    第 1 级（条目熔断）：{{ fmtDuration(ENTRY_FUSE_POLICY.windowSec * 1000) }} 内被拒满
+                    {{ ENTRY_FUSE_POLICY.tripHits }} 次且涉及 ≥ {{ ENTRY_FUSE_POLICY.tripAccounts }} 个不同账号
+                    → 该条目排除 {{ fmtDuration(ENTRY_FUSE_POLICY.excludeSec * 1000) }}；
+                    第 2 级（自动停用）：{{ fmtDuration(ENTRY_FUSE_POLICY.disableWindowSec * 1000) }} 内熔断 ≥
+                    {{ ENTRY_FUSE_POLICY.disableTrips }} 次且首次熔断距今 ≥ {{ fmtDuration(ENTRY_FUSE_POLICY.disableSpanSec * 1000) }}，
+                    或窗口内命中 ≥ {{ ENTRY_FUSE_POLICY.disableHits }} 次、涉及 ≥ {{ ENTRY_FUSE_POLICY.disableAccounts }} 个账号
+                    且首末命中跨度 ≥ {{ fmtDuration(ENTRY_FUSE_POLICY.heavySpanSec * 1000) }} → 写进下面的停用名单。
+                    护栏：该渠道没有别的可用条目时不摘（照旧按「失败重试」页的通用罚则处理）。
+                </div>
+                <div v-if="disableError" class="plan-notice danger">{{ disableError }}</div>
+                <div v-if="disableNotice" class="plan-notice info">{{ disableNotice }}</div>
+                <div class="plan-sw-cap">自动停用名单（人工恢复后下一轮选路即恢复）</div>
+                <table class="plan-table plan-switch-table">
+                    <colgroup>
+                        <col class="c-access" />
+                        <col class="c-what" />
+                        <col class="c-lock" />
+                        <col class="c-impact" />
+                        <col class="c-cover" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>接入</th>
+                            <th>渠道 × 模型</th>
+                            <th>停用时刻</th>
+                            <th>原因（窗口内命中 / 涉及账号 / 熔断次数）</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-if="disabledItems.length === 0">
+                            <td colspan="5" class="vendor-empty">当前没有自动停用的条目</td>
+                        </tr>
+                        <tr v-for="row in disabledItems" :key="`${row.provider}|${row.model}`">
+                            <td class="vendor-access">
+                                <AccessChip :access-id="accessIdOfRow({ provider: row.provider })" />
+                            </td>
+                            <td>{{ providerLabel(row.provider) }} / <code>{{ row.model }}</code></td>
+                            <td>{{ fmtDateTime(row.disabledAt) }}</td>
+                            <td>{{ row.reason }}（{{ row.hits }} / {{ row.accounts }} / {{ row.trips }}）</td>
+                            <td>
+                                <button
+                                    class="btn small"
+                                    type="button"
+                                    :disabled="restoringKey === `${row.provider}|${row.model}`"
+                                    @click="restoreEntry(row)"
+                                >
+                                    {{ restoringKey === `${row.provider}|${row.model}` ? '恢复中…' : '恢复' }}
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="plan-sw-cap">正在观察（窗口内被拒但还没到熔断阈值）</div>
+                <table class="plan-table plan-switch-table">
+                    <colgroup>
+                        <col class="c-access" />
+                        <col class="c-what" />
+                        <col class="c-lock" />
+                        <col class="c-impact" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>接入</th>
+                            <th>渠道 × 模型</th>
+                            <th>窗口内命中 / 涉及账号</th>
+                            <th>首次 → 最近命中</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-if="fuseWatching.length === 0">
+                            <td colspan="4" class="vendor-empty">窗口内没有被上游明确拒绝的条目</td>
+                        </tr>
+                        <tr v-for="row in fuseWatching" :key="`${row.provider}|${row.model}`">
+                            <td class="vendor-access">
+                                <AccessChip :access-id="accessIdOfRow({ provider: row.provider })" />
+                            </td>
+                            <td>{{ providerLabel(row.provider) }} / <code>{{ row.model }}</code></td>
+                            <td>{{ row.hits }} / {{ row.accounts }}</td>
+                            <td>{{ fmtDateTime(row.firstHitAt) }} → {{ fmtDateTime(row.lastHitAt) }}</td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
     </SwitchShell>
@@ -857,5 +1026,22 @@ function goFailure() {
     margin: 0;
     padding: 12px 16px 14px;
     border-top: 1px solid var(--line);
+}
+
+/* ── 条目级熔断与自动停用：第二章卡（与上面规则表同款，仅多一条间距）── */
+.plan-sw-card + .plan-sw-card {
+    margin-top: 12px;
+}
+
+.plan-sw-fuse .plan-table {
+    margin-bottom: 4px;
+}
+
+.plan-sw-fuse code {
+    padding: 0 4px;
+    border-radius: 4px;
+    background: #f3f5fa;
+    color: var(--text);
+    font-size: 12px;
 }
 </style>

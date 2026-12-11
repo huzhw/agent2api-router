@@ -13,6 +13,7 @@
 - OpenAI 兼容：`GET /v1/models`、`POST /v1/chat/completions`，SSE 直通不缓冲
 - 单渠道单活跃号：渠道并发上限、换号锁、冷却 / 退避 / 排队，避免同渠道多号并行
 - 选路排序：尝试顺序 → 模型评分 → 实测健康分 → 官方来源 → 换号档 → 处理中 / 最久没服务
+- 重启不丢实测：实测健康分与输出窗口落 `server/data/metrics-snapshot.json`，启动恢复后按游标续读（不回看同一批行）；请求 / 换号流水的内存环启动预热当天尾部
 - 失败分级：429 / 401 / 403 / 5xx / 慢响应 / 渠道专属错误，分别歇号、歇渠道或换条目
 - 能力路由：带图请求只走视觉可用条目；上下文上限按目录 / 人工 / 运行时学习取最小
 - 管理台：运行监控（默认首页）、账号余额、模型清单、模型配置中心、实时状态、锁与冷却、请求 / 换号流水、每日签到
@@ -34,7 +35,8 @@ Agent2API Router（Node + Fastify，18796）
   ├─ 选渠道 → 选活跃号 → 选规格 → 选模型条目（算法与单接入时一致）
   ├─ 策略：MySQL router_*（唯一真源）
   ├─ 惩罚状态：Redis a2a:router:*（写穿 + 启动恢复）
-  ├─ 流水：server/data/*.jsonl（7 天滚动）
+  ├─ 流水：server/data/*.jsonl（7 天滚动；启动预热当天尾部进内存环）
+  ├─ 实测指标快照：server/data/metrics-snapshot.json（启动恢复 + 按游标续读）
   └─ 管理台：Vue 3 构建产物，同端口托管
         ▼
 各接入上游（Agent2API 网关 / zcode2api 网关）
@@ -256,6 +258,8 @@ nssm start agent2api-router
 - `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）；同样支持 `?access=`
 - `GET /api/router/ledger/status` / `POST /api/router/ledger/sync`：账本与归档状态、手动补一轮
   （body `{sync: 'ledger' | 'archive'}`，正在跑回 409；`access: 'zcode2api'` 走 zcode2api 那本）
+- `GET /api/router/model-disable`：Router 自动停用名单 + 正在观察的熔断计数（只读）；
+  `POST /api/router/model-disable/restore`（body `{provider, model}`）人工恢复一个条目
 
 完整清单见 `server/src/index.js`。
 
@@ -285,8 +289,18 @@ nssm start agent2api-router
 - 网关 503「所有启用中的账号都被限制器拦下」（组内账号全被网关限制器跳过：余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试
 - 网关限制器按模型拦下（余额快照 `limiterStates` 里带模型限定的条件组命中，如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）：选路直接跳过这个「账号 × 模型」组合，同号其他模型照常用；不设 TTL、不写 Redis，额度回升后下一轮快照自动放行。模型名按小写比较（网关写 `glm-5.3-flash`、模型目录写 `GLM-5.3-Flash`），与网关自己的匹配口径一致
 - 慢响应：锁整渠道，同时换掉当前号
-- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 12 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
+- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 12 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
 - 400 / 404 未命中渠道规则、客户端断开、流式中断：不重试、不冷却，原样处理
+
+### 条目级熔断与自动停用
+
+一条必挂的模型（上游对它没额度 / 不给用）每次被选中都会走通用罚则「锁号 + 退避整条渠道」，同渠道里能用的其它模型被一起罚下场 —— 渠道等于报废。所以失败落地前先过一道条目级熔断：
+
+- **只认上游明确拒绝**：429 / 额度 / 上游繁忙 / 拒绝访问算；5xx、超时、网络、客户端参数错、凭证类、号 × 模型权限不算（那些换号 / 换渠道就够，不是「这个模型在这条渠道上不能使」）。
+- **第 1 级（条目熔断）**：同一「渠道 × 模型」在 6 小时内被拒满 3 次、且涉及 ≥ 2 个不同账号 → 只把该条目排除 2 小时：不锁号、不退避渠道、不计 429 升级，到期自动恢复。该渠道没有别的可用条目时不触发（照旧按通用罚则处理，否则整条渠道静默停摆）。
+- **第 2 级（自动停用）**：24 小时内熔断 ≥ 3 次且首次熔断距今 ≥ 6 小时（偶发限流不算），或窗口内命中 ≥ 10 次、涉及 ≥ 3 个账号且首末命中跨度 ≥ 2 小时 → 把该「渠道 × 模型」写进 Router 自己的停用名单，调度器不再选它，要人工恢复。
+- **只停 Router 自己的选路**：不写网关的模型启停（误判可在管理台一键恢复，也不扩网关写入口）。名单落 MySQL `router_model_disable`，恢复入口在「换号规则与失败 → 渠道专属失败」，恢复后下一轮选路即恢复。
+- 计数纯内存（重启清零）；被排除 / 被停用的状态本身分别落在条目排除（Redis 写穿）与停用名单（MySQL）。阈值与时长在 `shared/failureDurations.js` 的 `ENTRY_FUSE_POLICY`，实现见 `server/src/entryFuse.js` 与 `server/src/modelDisableStore.js`。
 
 ### 外部并发闸
 

@@ -629,3 +629,25 @@ export async function fetchMetrics() {
 export async function fetchZcode2apiBrief() {
     return requestJson('/api/router/access/zcode2api/brief');
 }
+
+/**
+ * Router 自动停用名单（只读）：条目级熔断升级到第 2 级后写进来的「渠道 × 模型」+ 正在观察的熔断计数。
+ * 只停 Router 自己的选路，不动网关的模型启停。
+ */
+export async function fetchModelDisable() {
+    return requestJson('/api/router/model-disable');
+}
+
+/**
+ * 人工恢复一个被自动停用的条目（管理台按钮）。
+ *
+ * @param {string} provider 复合渠道键（接入id::渠道id）
+ * @param {string} model 上游模型 id
+ */
+export async function restoreModelDisable(provider, model) {
+    return requestJson('/api/router/model-disable/restore', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider, model })
+    });
+}

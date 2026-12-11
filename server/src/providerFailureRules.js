@@ -109,6 +109,17 @@ export const RACCOON_CREDIT_CODE = 1000007;
 export const RACCOON_CREDIT_WORD = '积分余额不足';
 
 /**
+ * minimax-code 上游 1008：账号对当前模型的可用额度不足。
+ * 回执原文「usage limit reached: insufficient balance (1008)」，type=rate_limit_exceeded，
+ * reset_at 是尝试后 10 分钟（连撞翻倍 20 / 40 分钟）。实测 2026-12-07 起 MiniMax-M4 在
+ * minimax-code 上 29 次全撞它、同号 MiniMax-M3.1-Flash 照常 200；7 个号全是 Free 套餐、
+ * Credits 窗口都还剩额度 —— 不是账号余额耗尽，是「这个模型在这些号上用不了」。
+ * 处置按额度类先只歇该号（换号即可继续，代价最小），跨号反复撞同一条目由条目熔断接手。
+ */
+export const MINIMAX_CREDIT_CODE = 1008;
+export const MINIMAX_CREDIT_WORD = 'insufficient balance (1008)';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -466,6 +477,29 @@ export const PROVIDER_FAILURE_RULES = [
             punishChannel: false,
             reason: `qwenwork 上游拒绝访问（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock)}`
                 + `、该条目排除 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'minimax-code-credit-1008',
+        access: ACCESS_AGENT2API,
+        provider: 'minimax-code',
+        label: 'MiniMax Code 额度码 1008（余额不足）',
+        match: {
+            // 只认业务码 / 原文文案，不锁状态码：这次上游包成 429，换个形态（400 / 402）也不该漏判
+            upstreamCodes: [MINIMAX_CREDIT_CODE],
+            messageIncludes: [MINIMAX_CREDIT_WORD],
+            ignoreCase: true
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 额度类先按号处理：同号别的模型照常（实测 M3.1-Flash 正常），不罚渠道换号锁、
+            // 不退避整条渠道，本单换号 / 换渠道重试。跨账号反复撞同一条目由条目熔断接手
+            // （摘条目 2 小时；累计够久再自动停用，见 entryFuse.js）。
+            accountCooldownSec: FIXED_FAILURE_SEC.minimaxCreditLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `MiniMax Code 额度码 1008（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.minimaxCreditLock)}，本单换号重试）`
         }
     },
     /**

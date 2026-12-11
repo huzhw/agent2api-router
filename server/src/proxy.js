@@ -7,6 +7,9 @@ import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY 
 import { targetOf } from '../../shared/externalInflight.js';
 import { accessIdOf, rawChannelIdOf } from '../../shared/accessKey.js';
 import { channelAccountKey } from './scheduler.js';
+import { entryFuse } from './entryFuse.js';
+import { modelDisableStore } from './modelDisableStore.js';
+import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
 import { Agent as UndiciAgent } from 'undici';
 
 /**
@@ -216,6 +219,60 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
+     * 该渠道除了这个条目之外，还有没有能接活的条目（条目熔断的护栏用）。
+     *
+     * 口径与调度器的硬门槛大致对齐：池里同渠道的其它模型、目录里启用、没被条目排除、
+     * 没被自动停用，且至少有一个号能过门卫。不做档位 / 视觉 / 工具收窄 —— 熔断只是
+     * 「这个条目不行了，让位给别的」，别的条目能不能接这一单由调度器那一刻再判。
+     */
+    function hasOtherServableEntry(provider, model) {
+        const now = Date.now();
+        const accountById = new Map(accountsOf().map(account => [account.id, account]));
+        const enabled = (candidate) => {
+            if (accessHub && typeof accessHub.isModelEnabled === 'function') {
+                return accessHub.isModelEnabled(provider, candidate) !== false;
+            }
+            return registry.isModelEnabled?.(provider, candidate) !== false;
+        };
+        const routable = (account) => {
+            if (accessHub && typeof accessHub.isAccountRoutable === 'function') {
+                return accessHub.isAccountRoutable(account) !== false;
+            }
+            return registry.isAccountRoutable?.(account) !== false;
+        };
+        for (const pool of poolsOf()) {
+            for (const member of pool.members ?? []) {
+                if (member.provider !== provider || member.model === model) {
+                    continue;
+                }
+                if (!enabled(member.model)) {
+                    continue;
+                }
+                if (channelState.isModelExcluded(provider, member.model, now)) {
+                    continue;
+                }
+                if (modelDisableStore.isDisabled(provider, member.model)) {
+                    continue;
+                }
+                const usable = (member.accounts ?? []).some(accountId => {
+                    const account = accountById.get(accountId);
+                    if (!account) {
+                        return false;
+                    }
+                    if (channelState.accountBlockReason(account, now)) {
+                        return false;
+                    }
+                    return routable(account);
+                });
+                if (usable) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * 重试预算：滑动窗口里重试数不超过总请求数的比例，超了不再重试。
      * 上游整体抖动时，每个请求都换渠道重试会把负载放大数倍，反而把上游压死。
      * 参数现读（readParams）：管理台热改 ratio / windowMs 立即生效，不用重启。
@@ -294,6 +351,38 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 把失败决策落到状态上：冷却账号 / 退避渠道 / 打特性标记 / 排除模型条目。
      */
     function applyFailureDecision(picked, decision) {
+        // 条目级熔断（2026-12-11 新增，通用）：同一「渠道 × 模型」被上游反复明确拒绝时，
+        // 只摘这个条目，不锁号、不退避渠道、不计 429 升级 —— 否则一条必挂的模型会把同渠道里
+        // 能用的模型一起罚下场（实测 minimax-code 的 MiniMax-M4 每次撞都把整条渠道打死）。
+        // 跨时段累计够久再升级成自动停用（要人工恢复）。口径与阈值见 entryFuse.js 与
+        // shared/failureDurations.js 的 ENTRY_FUSE_POLICY。
+        const fuse = entryFuse.note({
+            provider: picked.provider,
+            model: picked.model,
+            accountId: picked.accountId,
+            decision,
+            hasOtherEntry: () => hasOtherServableEntry(picked.provider, picked.model)
+        });
+        if (fuse.level >= 1) {
+            const excludeReason = `条目熔断：${fuse.hits} 次被上游明确拒绝、涉及 ${fuse.accounts} 个号（只排除该条目，不罚渠道）`;
+            channelState.excludeModel(picked.provider, picked.model, ENTRY_FUSE_POLICY.excludeSec, excludeReason);
+            logLine('proxy', `${excludeReason}：${picked.provider} ${picked.model}`);
+            if (fuse.level >= 2) {
+                const disableReason = `${fuse.hits} 次被上游明确拒绝、涉及 ${fuse.accounts} 个号、熔断 ${fuse.trips} 次（跨时段累计）`;
+                modelDisableStore.disable({
+                    provider: picked.provider,
+                    model: picked.model,
+                    reason: disableReason,
+                    hits: fuse.hits,
+                    accounts: fuse.accounts,
+                    trips: fuse.trips
+                }).catch(error => {
+                    logLine('proxy', `条目自动停用落库失败：${picked.provider} ${picked.model}：${error?.message || String(error)}`);
+                });
+                logLine('proxy', `条目自动停用：${picked.provider} ${picked.model}（${disableReason}）`);
+            }
+            return;
+        }
         const reason = failureReason(decision);
         // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道。
         // 纯客户端错误不罚渠道（判据见 shouldPunishChannel）。

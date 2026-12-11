@@ -329,6 +329,27 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   类型没登记或建失败只记日志跳过；`contract.js` 不再枚举 kind。`normalizeAccess` 不丢未知键（其它接入只认 `kind` / `enabled` / `params`），
   `publicAccessOf` 对其它接入只回 `enabled + kind`（params 可能有地址与密钥）。
 
+### 1.10 条目级熔断与自动停用
+
+一条必挂的模型（上游对它没额度 / 不给用）每次被选中都会走通用罚则「锁号 + 退避整条渠道」，
+同渠道里能用的其它模型被一起罚下场 —— 渠道等于报废。失败落地前统一过一道条目级熔断
+（`server/src/entryFuse.js`，`proxy.js` 的 `applyFailureDecision` 开头）：
+
+- **只认上游明确拒绝**：`rateLimit` / `quota` / `upstreamBusy` / `upstreamRefused`；5xx、超时、网络、
+  客户端参数错、凭证类、号 × 模型权限不算（换号 / 换渠道就够，不是「这个模型不能使」）；
+- **第 1 级（条目熔断）**：同一「渠道 × 模型」窗口（6 小时）内被拒满 3 次且涉及 ≥ 2 个不同账号
+  → 只排除该条目 2 小时：不锁号、不退避渠道、不计 429 升级；到期自动恢复；
+  该渠道没有别的可用条目时不触发（照旧罚整条渠道，否则整条渠道静默停摆）；
+- **第 2 级（自动停用）**：24 小时内熔断 ≥ 3 次且首次熔断距今 ≥ 6 小时，或窗口内命中 ≥ 10 次、
+  涉及 ≥ 3 个账号且首末命中跨度 ≥ 2 小时 → 写进 Router 自己的停用名单（MySQL `router_model_disable`），
+  调度器门卫链末尾按 `routerDisabled` 拒绝，人工恢复前一直不选；
+- **只停 Router 自己的选路**：不写网关模型启停（误判可一键恢复，也不扩网关写入口）；
+- 计数纯内存、重启清零；被排除状态仍走 `channelState.excludeModel`（Redis `mexcl` 写穿）；
+  停用事件写失败台账（`router_task_fail`，任务名「条目自动停用」）→ 总览告警抽屉可见；
+- 管理入口：`GET /api/router/model-disable`（名单 + 观察中计数）、`POST /api/router/model-disable/restore`；
+  页面在「换号规则与失败 → 渠道专属失败」（名单 + 一键恢复 + 熔断口径）；
+- 阈值与时长在 `shared/failureDurations.js` 的 `ENTRY_FUSE_POLICY`（唯一真源，前后端同读）。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -384,6 +405,8 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
 - `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它；非 Agent2API 渠道以复合键入表）
 - `server/src/channelHistory.js`：历史渠道别名（已删除的历史 id 在读数时并到当前存活 id，排序 / 累计 / Top 提供商共用；`EXPLICIT_PROVIDER_ALIASES` 登记渠道换归属的显式迁移）
+- `server/src/entryFuse.js`：条目级熔断计数（纯内存 / 两级阈值 / 护栏 / 快照；失败落地前由 `proxy.js` 调 `note`）
+- `server/src/modelDisableStore.js`：Router 自动停用名单（MySQL `router_model_disable` + 内存缓存；调度器同步读、页面一键恢复）
 - `shared/`：模型元数据、渠道元数据（含渠道简称 `shortLabelOf`）、签到范围排除判定（`checkinScope.js`，前后端同一份）、换号原因文案
 - `web/src/views/`：管理台页面。三套菜单：顶部子系统（路由中心 / 各接入，按 `/api/router/access` 的 `list` 动态生成）→ 左侧入口（常用页 + 族入口）→ **第三套菜单在内容区里**（页面头下面的族导航卡片：分组色点 + 条数 + 搜索）。族入口（策略与设置 / 日志与诊断 / 模型知识库 / 模型与能力 / 运行日志）带图标与条数、无箭头，点进去直接到该族第一个页面；卡片只压页面主体、不动页面头，所有族同一套样式。页面头压成一行（面包屑 · 标题 · 说明，说明省略号 + 悬停全文）；脱敏开关在全局顶栏右上角；仓库入口与上游网关状态在左栏左下角（状态按业务区分）。设置族 SETTING_TABS 四组（调度参数 / 调度规则 / 换号规则与失败 / 参考与系统）；换号规则拆五环总览 + 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试 + 渠道专属失败；模型配置中心 MODEL_STD_TABS 分子页。页面 id 与 hash 深链保持稳定，菜单定义见 `web/src/App.vue` 的 `NAV_COMMON` / `NAV_SUBMENUS`；
   「模型档位」（id mapping）= 加模型的唯一写入口，id 与组件不变）
@@ -396,10 +419,12 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 | 数据 | 位置 | 谁写 | 说明 |
 |---|---|---|---|
 | 路由策略 | MySQL `router_setting` / `router_tier` / `router_model_tier` / `router_meta` / `router_task_fail` | 管理台（routingStore） | 唯一真源；首启建表 + config.json 灌种子；保存全量重写 + 版本锁（409）；库不可用降级本地文件、代理照跑、保存 503 |
+| 自动停用名单 | MySQL `router_model_disable`（provider / model / reason / hits / accounts / trips / disabled_at）+ 进程内缓存 | `modelDisableStore.js`（条目熔断第 2 级自动写；管理台人工恢复） | 只停 Router 自己的选路，**不写网关模型启停**；读路径同步走缓存（启动 `init` 全量载入，库不可用退化成纯内存）；调度器门卫链末尾按 `routerDisabled` 拒绝 |
 | 渠道排序 | MySQL `router_channel_order`（provider / requests / tokens / sort_no / updated_at） | registry 的「渠道排序」任务（30 分钟一轮） | 渠道**展示**排序的唯一真源：按消耗账本累计调用从多到少编 `sort_no`；账本读不到沿用上一份；总览卡片 / 账号页 / 模型清单 / 保留积分 / 日报管家账号页都读它。调度排名页与调度器选路**不读它**——那两处按「尝试顺序」（本单可服务条目的最小规格档）口径排，见 1.2 |
 | 惩罚状态 | Redis `a2a:router:*`（cool / chan / strike / feat / mexcl / amexcl / novis / ctxcap） | channelState 写穿 | 值存绝对时间戳；启动只恢复 `until > now`；Redis 挂 → 纯内存照跑；`novis` = 图片能力屏蔽（只挡带图请求），`ctxcap` = 上下文上限（只挡超限请求），`amexcl` = 号×模型排除（403 号×模型权限受限，如豆包工作 doubaowork_model_restricted：不锁整号，只挡该号在该模型上的服务） |
-| 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动 |
-| 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动 |
+| 请求流水 | `server/data/requests-YYYYMMDD.jsonl` | proxy | 每行一次尝试，含路由决策；7 天滚动；启动预热当天（不够再昨天）尾部进内存环 |
+| 换号流水 | `server/data/switches-YYYYMMDD.jsonl` | channelState | 换自谁 / 换到谁 / 原因 / 候选快照；7 天滚动；启动预热当天（不够再昨天）尾部进内存环 |
+| 实测指标快照 | `server/data/metrics-snapshot.json` | channelMetrics | 每轮增量后落一份（条目含输出窗口 + 增量游标 `lastRowId`）；启动先恢复、之后按游标续读（不回看同一批行，样本不重复计）；只带 24 小时内的条目，坏快照 / 缺游标 / 没游标时回落原来的 1 小时回看 |
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
 | 保留积分进度 | `server/data/gateway-reserve.json` | gatewayReserve | 当天逐号结果 + 上一次的取值（用于「每天不同」校正）；跨天覆盖；重启不丢当天结果 |
 | 更新日志 | 仓库根 `CHANGELOG.md`（入 git） | `scripts/gen-changelog.mjs`（构建时生成） | 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、每条提交一行；版本号按时间正序编，主版本由脚本分界常量决定；Router 只读解析，不写库 |

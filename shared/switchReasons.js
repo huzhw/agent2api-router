@@ -47,7 +47,10 @@ export const REJECT_REASONS = {
     toolDisabled: '渠道在人工不支持工具名单里',
     noToolSupport: '目录标记该模型不支持工具调用',
     contextCap: '本轮上下文超过该条目实测上限',
-    externalInflightFull: '上游入口并发已满（外部并发闸，只跳过本次）'
+    externalInflightFull: '上游入口并发已满（外部并发闸，只跳过本次）',
+    // Router 自动停用（2026-12-11 新增）：条目级熔断升级到第 2 级后写进停用名单，
+    // 人工恢复前不再选它（不是号坏了，也不是整条渠道坏了）。
+    routerDisabled: 'Router 已自动停用该条目（上游反复拒绝，需人工恢复）'
 };
 
 /** 事件类：这次换号是被什么触发的。 */

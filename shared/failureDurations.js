@@ -57,7 +57,15 @@ export const FIXED_FAILURE_SEC = {
     /** route_empty 且能力未声明：条目排除 30 分钟（目录问题，重试也白搭） */
     routeEmptyCapabilityExclude: 1800,
     /** 单号组在网关侧缺失：该号短冷却 60 秒 */
-    noGroupCooldown: 60
+    noGroupCooldown: 60,
+    /**
+     * minimax-code 上游 1008（usage limit reached: insufficient balance）：该号冷却 30 分钟。
+     * 1008 语义是「账号余额不足」，按额度类处理：只歇该号、不退避渠道、不加失败换号锁，
+     * 本单换号 / 换渠道重试。实测 7 个 Free 号挨个试全挂、同号 M3.1-Flash 照常 200，
+     * 说明在这条渠道上它等价于「该模型没额度」—— 跨号反复撞同一条目时由条目熔断接手
+     * （见 ENTRY_FUSE_POLICY），不靠这条规则自己把整条渠道罚掉。
+     */
+    minimaxCreditLock: 1800
 };
 
 /** 路由配置里各类时长的默认值（秒）；键名与 DEFAULTS.routing 一一对应 */
@@ -148,3 +156,46 @@ export const CONTEXT_CAP_SAFETY = 0.8;
  * 别让一次同步故障把选路卡死；组真缺失时仍由短冷却兜底。
  */
 export const GROUP_SNAPSHOT_STALE_SEC = 600;
+
+/**
+ * 条目级熔断（通用）：同一「渠道 × 模型」被上游反复明确拒绝时，只摘这个条目，不罚整条渠道。
+ *
+ * 为什么要有这一层：一条必挂的条目（上游对这个模型没额度 / 不给用）每次被选中都会按
+ * 通用罚则锁号 + 退避整条渠道，同渠道里能用的其它模型被一起罚下场 —— 渠道等于报废。
+ * 熔断只摘条目、渠道照常服务；反复熔断说明不是偶发，再升级成「自动停用」（要人工恢复）。
+ *
+ * 口径：
+ * - 只认上游明确拒绝这一单的失败（429 / 额度 / 上游繁忙 / 拒绝访问），5xx、超时、网络、
+ *   客户端参数错、账号凭证类都不算 —— 那些不是「这个模型在这条渠道上不能用」；
+ * - 第 1 级（条目熔断）：窗口内命中 ≥ tripHits 次且涉及 ≥ tripAccounts 个不同账号
+ *   → 只排除该条目 excludeSec，不锁号、不退避渠道、不计 429 升级；到期自动恢复；
+ * - 第 2 级（自动停用）：24 小时内熔断 ≥ disableTrips 次且首次熔断距今 ≥ disableSpanSec
+ *   （跨时段才升级，偶发限流不算），或窗口内命中 ≥ disableHits 次、涉及 ≥ disableAccounts
+ *   个账号且跨度 ≥ disableSpanSec → 停用该条目，要人工恢复；
+ * - 护栏：该渠道没有别的可用条目时两级都不触发，照旧罚整条渠道（不然整条渠道就没了）。
+ *
+ * 计数纯内存（重启清零，与外部并发闸的升级计数同口径）；被排除 / 被停用的状态本身
+ * 分别落在 channelState 的条目排除（Redis 写穿）与 Router 的停用名单（MySQL）。
+ */
+export const ENTRY_FUSE_POLICY = {
+    /** 命中计数的统计窗口 */
+    windowSec: 6 * 3600,
+    /** 第 1 级：窗口内至少命中这么多次 */
+    tripHits: 3,
+    /** 第 1 级：至少涉及这么多个不同账号（单号撞同一堵墙不算模型不可用） */
+    tripAccounts: 2,
+    /** 第 1 级：条目排除多久 */
+    excludeSec: 2 * 3600,
+    /** 第 2 级：这么长时间内熔断满几次 */
+    disableTrips: 3,
+    /** 第 2 级：熔断次数的统计窗口 */
+    disableWindowSec: 24 * 3600,
+    /** 第 2 级：窗口内至少命中这么多次（另一条升级路径） */
+    disableHits: 10,
+    /** 第 2 级：至少涉及这么多个不同账号 */
+    disableAccounts: 3,
+    /** 第 2 级：首次熔断距今至少这么久（跨时段才算「一直访问不通」，偶发限流不算） */
+    disableSpanSec: 6 * 3600,
+    /** 第 2 级（另一条升级路径）：窗口内首末命中至少隔这么久 */
+    heavySpanSec: 2 * 3600
+};
