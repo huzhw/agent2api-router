@@ -337,6 +337,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         }
         const costs = await aihot.costOfRows(prepared.map(({ row }) => ({
             model: row.upstream_model || row.model || '',
+            // DeepSeek 按请求发生的时刻分峰谷（ts 是 epoch 毫秒）
+            at_ts: Number(row.ts) || 0,
             prompt_tokens: Number(row.prompt_tokens) || 0,
             completion_tokens: Number(row.completion_tokens) || 0,
             cached_tokens: Number(row.cache_read_tokens) || 0

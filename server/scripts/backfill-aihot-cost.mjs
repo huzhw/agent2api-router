@@ -6,10 +6,12 @@
  * 这次按它们自己的 token × 当前 AIHOT 官方价补一遍；补完页面（明细/折叠/汇总）就有数了。
  *
  * 口径：
- *   · 明细行：逐行按 upstream_model（没有就用 model）算；算不出 → NULL（页面标「未计价」）。
- *   · 日/月汇总行：按这一格的 upstream_model + token 合计算；算不出 → 金额 0 + unpriced_count = requests。
- *   · 只写这两列，不动网关的原列（cost_usd / cost_cny）与任何其它字段。
- *   · 幂等：重复跑结果一样（同价表同 token 同价格）。
+ *   · 明细行：逐行按 upstream_model（没有就用 model）算；DeepSeek 用请求时刻分峰谷
+ *     （工作日 09–12 / 14–18 北京时间按峰价，其余谷价）；算不出 → NULL（页面标「未计价」）。
+ *   · 日/月汇总行：明细还在的日期按明细逐行求和（精确）；没有明细的旧日期按实测峰时占比
+ *     37.5% 估算（DeepSeek 谷价 × 1.375），算不出 → 金额 0 + unpriced_count = requests。
+ *   · 只写这几列，不动网关的原列（cost_usd / cost_cny）与任何其它字段。
+ *   · 幂等：重复跑结果一样（同价表同 token 同时刻同价格）。
  *
  * 用法（在 server 目录下）：
  *   F:\nvm\v24.22.0\node.exe scripts/backfill-aihot-cost.mjs
@@ -50,20 +52,21 @@ async function ensureColumnsIfTableExists(table, columns) {
     return true;
 }
 
-/** 按行算价：返回 { cost, band } 或 null */
+/** 按行算价：返回 { cost, band } 或 null（DeepSeek 用 at_ts 分峰谷） */
 async function priceRows(rows) {
     return aihot.costOfRows(rows.map((row) => ({
         model: String(row.upstream_model || row.model || ''),
+        at_ts: Number(row.ts) || 0,
         prompt_tokens: Number(row.prompt_tokens) || 0,
         completion_tokens: Number(row.completion_tokens) || 0,
         cached_tokens: Number(row.cache_read_tokens || row.cached_tokens) || 0
     })));
 }
 
-/** 回填明细表 */
+/** 回填明细表（逐行按请求时刻分峰谷） */
 async function backfillDetail() {
     const [rows] = await db.pool.query(
-        `SELECT row_id, model, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens
+        `SELECT row_id, ts, model, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens
            FROM agent2api_usage_row`
     );
     let priced = 0;
@@ -87,37 +90,88 @@ async function backfillDetail() {
     return { total: rows.length, priced, unpriced };
 }
 
-/** 回填日/月汇总表 */
+/**
+ * 历史峰时 token 占比（2026-12-07~12-11 实测加权 37.5%，按 token 加权）。
+ * 没有逐条时刻的旧日账（网关已清明细）按「峰占 37.5%」折中估算：
+ * 平均倍率 = 0.375×2 + 0.625×1 = 1.375。标注为估算，不冒充精确值。
+ */
+const HISTORY_PEAK_SHARE = 0.375;
+
+/**
+ * 回填日/月汇总表：
+ *   · 明细还在的日期 → 按明细逐行求和（明细已按请求时刻分峰谷，精确）；
+ *   · 没有明细的旧日期 → 按历史峰时占比估算（DeepSeek 基准价 × 1.375，其余模型原价）。
+ */
 async function backfillDaily() {
+    // 明细还在的格（天 × 渠道 × 模型）：逐行成本求和 + 未计价条数
+    const [cells] = await db.pool.query(
+        `SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') d, provider, COALESCE(upstream_model, '') model,
+                COALESCE(SUM(cost_cny_aihot), 0) cost,
+                SUM(CASE WHEN cost_cny_aihot IS NULL THEN 1 ELSE 0 END) unpriced
+           FROM agent2api_usage_row
+          WHERE status != 0 AND is_test = 0
+          GROUP BY DATE_FORMAT(stat_date, '%Y-%m-%d'), provider, COALESCE(upstream_model, '')`
+    ).catch(() => []);
+    const detailCells = new Map();
+    for (const cell of cells || []) {
+        detailCells.set(`${String(cell.d)}|${String(cell.provider || '')}|${String(cell.model || '')}`, {
+            cost: Number(cell.cost) || 0,
+            unpriced: Number(cell.unpriced) || 0
+        });
+    }
     const [rows] = await db.pool.query(
-        `SELECT period, stat_date, provider, upstream_model, requests,
+        `SELECT period, stat_date, DATE_FORMAT(stat_date, '%Y-%m-%d') d, provider, upstream_model, requests,
                 prompt_tokens, completion_tokens, cached_tokens
            FROM agent2api_usage_daily`
     );
     let priced = 0;
     let unpriced = 0;
-    for (let offset = 0; offset < rows.length; offset += BATCH) {
-        const slice = rows.slice(offset, offset + BATCH);
-        const costs = await priceRows(slice);
-        for (let index = 0; index < slice.length; index += 1) {
-            const row = slice[index];
-            const cost = costs[index] || null;
-            // 算不出：金额 0 + 这格的全部请求都记「未计价」（单列，不混进金额）
-            const requests = Number(row.requests) || 0;
-            await db.pool.query(
-                `UPDATE agent2api_usage_daily
-                    SET cost_cny_aihot = ?, unpriced_count = ?
-                  WHERE period = ? AND stat_date = ? AND provider = ? AND upstream_model = ?`,
-                [cost ? cost.cny : 0, cost ? 0 : requests, row.period, row.stat_date, row.provider, row.upstream_model]
-            );
-            if (cost) {
-                priced += 1;
+    let estimated = 0;
+    for (const row of rows) {
+        const requests = Number(row.requests) || 0;
+        // stat_date 驱动回来是 Date 对象，直接拼字符串会变成 "Sun Dec 07 2026..."，必须用 DATE_FORMAT 的别名
+        const key = `${String(row.d)}|${String(row.provider || '')}|${String(row.upstream_model || '')}`;
+        const cell = row.period === 'day' ? detailCells.get(key) : null;
+        let costCny = 0;
+        let unpricedCount = 0;
+        if (cell) {
+            // 有明细：直接用明细里按请求时刻算好的合计（精确）
+            costCny = cell.cost;
+            unpricedCount = cell.unpriced;
+        } else {
+            // 没明细：按基准价（谷价）算；DeepSeek 按历史峰时占比折中估算
+            const model = String(row.upstream_model || '');
+            const price = await aihot.priceOf(model);
+            const base = await aihot.costOfRow({
+                model,
+                at_ts: 0,   // 0 = 非峰时 → 基准价（谷价）
+                prompt_tokens: Number(row.prompt_tokens) || 0,
+                completion_tokens: Number(row.completion_tokens) || 0,
+                cached_tokens: Number(row.cached_tokens) || 0
+            });
+            if (!base) {
+                costCny = 0;
+                unpricedCount = requests;
+            } else if (price && String(price.vendor).toLowerCase() === 'deepseek') {
+                costCny = Math.round(base.cny * (1 + HISTORY_PEAK_SHARE) * 1e6) / 1e6;
+                estimated += 1;
             } else {
-                unpriced += 1;
+                costCny = base.cny;
             }
         }
+        await db.pool.query(
+            `UPDATE agent2api_usage_daily
+                SET cost_cny_aihot = ?, unpriced_count = ?
+              WHERE period = ? AND stat_date = ? AND provider = ? AND upstream_model = ?`,
+            [costCny, unpricedCount, row.period, row.stat_date, row.provider, row.upstream_model]
+        );
+        if (unpricedCount >= requests && requests > 0) {
+            unpriced += 1;
+        } else {
+            priced += 1;
+        }
     }
-    return { total: rows.length, priced, unpriced };
+    return { total: rows.length, priced, unpriced, estimated };
 }
 
 try {
@@ -155,7 +209,7 @@ try {
     const detail = hasDetail ? await backfillDetail() : { total: 0, priced: 0, unpriced: 0 };
     const daily = hasDaily ? await backfillDaily() : { total: 0, priced: 0, unpriced: 0 };
     console.log(`[回填] 明细 ${detail.total} 行：已计价 ${detail.priced} · 未计价 ${detail.unpriced}`);
-    console.log(`[回填] 汇总 ${daily.total} 行：已计价 ${daily.priced} · 未计价 ${daily.unpriced}`);
+    console.log(`[回填] 汇总 ${daily.total} 行：已计价 ${daily.priced} · 未计价 ${daily.unpriced} · 历史按峰时占比估算 ${daily.estimated}`);
     console.log('[回填] 完成（只写 cost_cny_aihot / cost_band / unpriced_count，未动网关原列）');
 } catch (error) {
     console.error(`[回填] 失败：${error?.message || error}`);

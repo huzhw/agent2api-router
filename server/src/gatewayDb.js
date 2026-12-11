@@ -28,6 +28,19 @@ export const GEN_MS_SQL = `SUM(CASE WHEN ${GEN_COND} THEN duration_ms - first_re
 export const GEN_COMP_SQL = `SUM(CASE WHEN ${GEN_COND} THEN completion_tokens ELSE 0 END)`;
 
 /**
+ * DeepSeek 忙时（峰）判据（2026-12-11 加，与网关 core/model_pricing/peak.rs 逐条一致）：
+ * UTC 周一至周五、1–3 点 / 6–9 点（= 北京 9–12 / 14–18），2026 年法定节假日除外。
+ * 用在网关库的聚合查询里拆分「峰时段 token / 非峰时段 token」，两部分分别按峰价、谷价算钱。
+ */
+export const PEAK_COND = `(CAST(strftime('%w', ts/1000, 'unixepoch') AS INTEGER) BETWEEN 1 AND 5)
+  AND (CAST(strftime('%H', ts/1000, 'unixepoch') AS INTEGER) IN (1, 2, 3, 6, 7, 8, 9))
+  AND NOT (strftime('%Y', ts/1000, 'unixepoch', '+8 hours') = '2026'
+           AND strftime('%m-%d', ts/1000, 'unixepoch', '+8 hours') IN
+               ('01-01','01-02','01-03','02-15','02-16','02-17','02-18','02-19','02-20','02-21','02-22','02-23',
+                '04-04','04-05','04-06','05-01','05-02','05-03','05-04','05-05','06-19','06-20','06-21',
+                '09-25','09-26','09-27','10-01','10-02','10-03','10-04','10-05','10-06','10-07'))`;
+
+/**
  * 创建网关库只读入口。
  * 只抛错、不在本模块记日志：读失败怎么降级（重试 / 写「—」）由调用方决定，
  * 日志也在调用方那里按自己的节流规则记（原来这里另有一套 logLine 入参，实际没人用）。

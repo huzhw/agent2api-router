@@ -4,9 +4,11 @@
  * 与日报面板 server/src/services/aihotPricing.js 同一套算法（那边给 WorkBuddy 用）：
  *   · 价表 = 本库 router_aihot_model（任务 13 每天落库的 AIHOT 榜单）；
  *   · 三档 = 缓存命中 / 未命中输入 / 输出，单位「元 / 百万 token」；
- *   · DeepSeek 系榜单价是谷时价，统一按忙时（峰）价给出：峰谷比读同库 sys_cfg 的
- *     aitask.costPeakInput / costOffPeakInput（面板「系统配置 → AI 任务」维护），
- *     读不到按官方口径回退 2（空闲时段价 = 高峰时段价的一半）。
+ *   · DeepSeek 系榜单价是**谷时价**，峰不峰按**请求发生的时刻**判：
+ *     工作日 09:00–12:00、14:00–18:00（北京时间，法定节假日除外）算峰时，价 × 峰谷比；
+ *     其余时段按榜单价。峰谷比读同库 sys_cfg 的 aitask.costPeakInput / costOffPeakInput
+ *     （面板「系统配置 → AI 任务」维护），读不到按官方口径回退 2（空闲时段价 = 高峰时段价的一半）。
+ *     判据与网关 peak.rs 一致（网关按 UTC 1–3 / 6–9 点算，换算过来正是北京 9–12 / 14–18）。
  *
  * ⚠️ 两处同源：改这里的匹配或折峰口径，必须同改面板的 aihotPricing.js（反之亦然）——
  *    否则 WorkBuddy 与 Agent2API 两本账会用两把尺，同一个模型算出两个价。
@@ -47,6 +49,20 @@ const ALIASES = {
 const PRICE_MULTIPLIERS = {
     'glm53flashx': { base: 'glm53flash', factor: 2.5 }
 };
+
+/**
+ * 2026 年法定节假日（`MM-DD`，与网关 peak.rs 的名单逐条一致）：
+ * DeepSeek 峰谷判据里节假日不算工作日。跨年要补下一年的名单 —— 漏一天，那天的账就按峰价算错。
+ */
+const CN_HOLIDAYS_2026 = [
+    '01-01', '01-02', '01-03',
+    '02-15', '02-16', '02-17', '02-18', '02-19', '02-20', '02-21', '02-22', '02-23',
+    '04-04', '04-05', '04-06',
+    '05-01', '05-02', '05-03', '05-04', '05-05',
+    '06-19', '06-20', '06-21',
+    '09-25', '09-26', '09-27',
+    '10-01', '10-02', '10-03', '10-04', '10-05', '10-06', '10-07'
+];
 
 /** 数字取值：拿不到就 0。 */
 function num(value) {
@@ -242,41 +258,51 @@ export function createAihotCost({ pool }) {
         if (!hit) {
             return null;
         }
-        // 折峰：DeepSeek 榜单价是谷时价，统一按忙时（峰）价给出
-        // （倍率推导来的价已经沿用了基础款的折峰结果，不再乘第二次）
-        if (!hit.derived && nameKey(hit.vendor) === 'deepseek') {
-            const r = cache.ratio || 2;
-            return {
-                model: hit.model,
-                vendor: hit.vendor,
-                input: hit.input == null ? null : hit.input * r,
-                output: hit.output == null ? null : hit.output * r,
-                cache: hit.cache == null ? null : hit.cache * r,
-                priceText: hit.priceText,
-                snapshotDate: hit.snapshotDate,
-                band: 'peak'
-            };
-        }
-        return { ...hit, band: hit.band || '' };
+        // 榜单价就是谷时价（DeepSeek 官方按峰谷两档计费），峰不峰由请求时刻决定，
+        // 折峰在 costOfRow / costOfSplit 里做，这里给的是基准价。
+        return { ...hit, band: '' };
     }
 
     /**
-     * 一行调用的官方价成本（元）。返回 { cny, band }，算不出返回 null。
-     * row 需要：model / prompt_tokens / completion_tokens / cached_tokens。
-     * 一个 token 都没有 = 这行没 usage 块，算不出（不拿 0 元冒充）。
+     * 某时刻是不是 DeepSeek 的忙时（峰）：
+     * 工作日 09:00–12:00、14:00–18:00（北京时间），法定节假日不算工作日。
+     * 判据与网关 peak.rs 一致（网关按 UTC 1–3 / 6–9 点算，换算过来正好是北京 9–12 / 14–18）。
+     *
+     * @param {number} atMs 时刻（epoch 毫秒；Router 的 ts 列就是毫秒）
+     * @returns {boolean} true = 峰时（价 × 峰谷比）
      */
-    async function costOfRow(row) {
-        const price = await priceOf(row?.model);
-        if (!price) {
-            return null;
+    function isDeepSeekPeakAt(atMs) {
+        const ms = Number(atMs);
+        if (!Number.isFinite(ms) || ms <= 0) {
+            return false;
         }
-        const hit = num(row?.cached_tokens);
-        const miss = Math.max(0, num(row?.prompt_tokens) - hit);
-        const out = num(row?.completion_tokens);
+        const bj = new Date(ms + 8 * 60 * 60 * 1000);   // 毫秒 → 北京时间的 UTC 视角
+        const day = bj.getUTCDay();
+        if (day === 0 || day === 6) {
+            return false;                                 // 周末不是工作日
+        }
+        const mmdd = `${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
+        if (bj.getUTCFullYear() === 2026 && CN_HOLIDAYS_2026.includes(mmdd)) {
+            return false;                                 // 法定节假日
+        }
+        const hour = bj.getUTCHours();
+        return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
+    }
+
+    /**
+     * 一组 token 按给定倍率算钱（元）。
+     * @param {object} price 基准价 {input, output, cache}
+     * @param {object} tokens {prompt_tokens, completion_tokens, cached_tokens}
+     * @param {number} ratio 倍率（1 = 谷价，峰谷比 = 峰价）
+     * @returns {number|null} 算不出（缺档位价 / 没有 token）返回 null
+     */
+    function costOfTokens(price, tokens, ratio) {
+        const hit = num(tokens?.cached_tokens);
+        const miss = Math.max(0, num(tokens?.prompt_tokens) - hit);
+        const out = num(tokens?.completion_tokens);
         if (hit === 0 && miss === 0 && out === 0) {
             return null;
         }
-        // 用到的档位缺价就算不出（不拿别的档顶替）
         if (hit > 0 && price.cache == null) {
             return null;
         }
@@ -290,8 +316,64 @@ export function createAihotCost({ pool }) {
             hit * (price.cache ?? 0)
             + miss * (price.input ?? 0)
             + out * (price.output ?? 0)
-        ) / 1e6;
-        return { cny: Math.round(cny * 1e6) / 1e6, band: price.band || '' };
+        ) * ratio / 1e6;
+        return Math.round(cny * 1e6) / 1e6;
+    }
+
+    /**
+     * 一行调用的官方价成本（元）。返回 { cny, band }，算不出返回 null。
+     * row 需要：model / prompt_tokens / completion_tokens / cached_tokens；
+     * DeepSeek 系还要 at_ts（epoch 毫秒）—— 落在忙时按峰价 × 峰谷比，其余按榜单价（谷价）。
+     * 一个 token 都没有 = 这行没 usage 块，算不出（不拿 0 元冒充）。
+     */
+    async function costOfRow(row) {
+        const price = await priceOf(row?.model);
+        if (!price) {
+            return null;
+        }
+        const peak = nameKey(price.vendor) === 'deepseek' && isDeepSeekPeakAt(row?.at_ts);
+        const ratio = peak ? (cache.ratio || 2) : 1;
+        const cny = costOfTokens(price, row, ratio);
+        if (cny === null) {
+            return null;
+        }
+        return { cny, band: peak ? 'peak' : '' };
+    }
+
+    /**
+     * 聚合行算钱：峰时段 token 按峰价、其余按谷价，分别算再相加。
+     * 聚合行没有逐条时刻时用它（日/月的网关聚合、活水分组）。
+     *
+     * @param {string} model 模型名
+     * @param {object} peak 峰时段 token {prompt_tokens, completion_tokens, cached_tokens}
+     * @param {object} off 非峰时段 token（同上）
+     * @returns {Promise<{cny: number, band: string}|null>}
+     */
+    async function costOfSplit(model, peak, off) {
+        const price = await priceOf(model);
+        if (!price) {
+            return null;
+        }
+        const isDeepseek = nameKey(price.vendor) === 'deepseek';
+        if (!isDeepseek) {
+            // 非 DeepSeek 没有峰谷计费：峰/谷两组 token 合起来按基准价算
+            const totalAll = costOfTokens(price, {
+                prompt_tokens: num(peak?.prompt_tokens) + num(off?.prompt_tokens),
+                completion_tokens: num(peak?.completion_tokens) + num(off?.completion_tokens),
+                cached_tokens: num(peak?.cached_tokens) + num(off?.cached_tokens)
+            }, 1);
+            return totalAll === null ? null : { cny: totalAll, band: '' };
+        }
+        const ratio = cache.ratio || 2;
+        const peakCost = costOfTokens(price, peak, ratio);
+        const offCost = costOfTokens(price, off, 1);
+        const total = peakCost === null
+            ? null
+            : (offCost === null ? peakCost : Math.round((peakCost + offCost) * 1e6) / 1e6);
+        if (total === null) {
+            return null;
+        }
+        return { cny: total, band: 'peak' };
     }
 
     /** 批量算：一次读价表，逐行算。返回值与输入等长，元素 null 表示「算不出价」。 */
@@ -307,5 +389,11 @@ export function createAihotCost({ pool }) {
         return out;
     }
 
-    return { priceOf, costOfRow, costOfRows, reload: () => loadPriceMap(true) };
+    return {
+        priceOf,
+        costOfRow,
+        costOfSplit,
+        costOfRows,
+        reload: () => loadPriceMap(true)
+    };
 }

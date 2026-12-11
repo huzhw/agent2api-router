@@ -1,4 +1,4 @@
-import { createGatewayDb, PROD_COND, OK_COND, GEN_MS_SQL, GEN_COMP_SQL, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
+import { createGatewayDb, PROD_COND, OK_COND, GEN_MS_SQL, GEN_COMP_SQL, PEAK_COND, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { resolveProviderAliases } from './channelHistory.js';
 import { logLine as defaultLogLine } from './config.js';
@@ -318,6 +318,23 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 dayRate.set(info.date, implied);
             }
         }
+        // AIHOT 官方价成本（2026-12-11）：日账的成本直接取「明细归档里已按请求时刻算好冻结的每格成本」
+        // 求和 —— 明细那层已经按峰谷分价（DeepSeek 落在忙时按峰价、其余按谷价），
+        // 拿当天聚合 token 再按某一档价重算会把峰谷分布抹平。
+        const archiveCells = await q(`SELECT DATE_FORMAT(stat_date, '%Y-%m-%d') d, provider,
+      COALESCE(upstream_model, '') model,
+      COALESCE(SUM(cost_cny_aihot), 0) cost,
+      SUM(CASE WHEN cost_cny_aihot IS NULL THEN 1 ELSE 0 END) unpriced
+    FROM agent2api_usage_row
+    WHERE status != 0 AND is_test = 0
+    GROUP BY DATE_FORMAT(stat_date, '%Y-%m-%d'), provider, COALESCE(upstream_model, '')`).catch(() => []);
+        const archiveCosts = new Map();
+        for (const cell of archiveCells || []) {
+            archiveCosts.set(`${String(cell.d)}|${String(cell.provider || '')}|${String(cell.model || '')}`, {
+                cost: Number(cell.cost) || 0,
+                unpriced: Number(cell.unpriced) || 0
+            });
+        }
         let upserted = 0;
         let inserted = 0;
         let updated = 0;
@@ -327,16 +344,25 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
                 continue;
             }
-            // AIHOT 官方价成本（2026-12-11）：这一格（天 × 渠道 × 上游模型）按 token 算一次，
-            // 入账时冻结。算不出就记 0 金额 + unpriced_count（单列，不混进金额）。
-            const cost = await aihot.costOfRow({
-                model: String(row.upstream_model || ''),
-                prompt_tokens: Number(row.promptTokens) || 0,
-                completion_tokens: Number(row.completionTokens) || 0,
-                cached_tokens: Number(row.cachedTokens) || 0
-            });
-            const costAihot = cost ? cost.cny : 0;
-            const unpriced = cost ? 0 : (Number(row.requests) || 0);
+            const cellKey = `${d}|${String(row.provider || '')}|${String(row.upstream_model || '')}`;
+            const cell = archiveCosts.get(cellKey);
+            let costAihot = 0;
+            let unpriced = 0;
+            if (cell) {
+                costAihot = cell.cost;
+                unpriced = cell.unpriced;
+            } else {
+                // 这一格没有明细（归档还没搬到，或已折叠清掉）：退回按基准价（谷价）算，
+                // 算不出就记 0 金额 + 未计价条数（单列，不混进金额）。
+                const cost = await aihot.costOfRow({
+                    model: String(row.upstream_model || ''),
+                    prompt_tokens: Number(row.promptTokens) || 0,
+                    completion_tokens: Number(row.completionTokens) || 0,
+                    cached_tokens: Number(row.cachedTokens) || 0
+                });
+                costAihot = cost ? cost.cny : 0;
+                unpriced = cost ? 0 : (Number(row.requests) || 0);
+            }
             const params = toRowParams(row, rate, costAihot, unpriced);
             if (d === today) {
                 // 今天在涨：整行覆盖（下一轮再覆盖，收盘数字由最后一轮定格）
@@ -821,23 +847,36 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 liveModelRows = gateway.withDb((db) => db.prepare(`SELECT provider, COALESCE(upstream_model,'') upstream_model,
           COUNT(*) requests, SUM(total_tokens) totalTokens, SUM(prompt_tokens) promptTokens,
           SUM(cache_read_tokens) cachedTokens, SUM(completion_tokens) completionTokens,
-          SUM(credit) credit
+          SUM(credit) credit,
+          SUM(CASE WHEN ${PEAK_COND} THEN prompt_tokens ELSE 0 END) promptPeak,
+          SUM(CASE WHEN ${PEAK_COND} THEN completion_tokens ELSE 0 END) completionPeak,
+          SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak
         FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
         GROUP BY provider, upstream_model`).all(dayStart, dayEnd));
-                const costs = await aihot.costOfRows(liveModelRows.map((row) => ({
-                    model: String(row.upstream_model || ''),
-                    prompt_tokens: Number(row.promptTokens) || 0,
-                    completion_tokens: Number(row.completionTokens) || 0,
-                    cached_tokens: Number(row.cachedTokens) || 0
-                })));
                 liveAihot = 0;
-                for (let index = 0; index < liveModelRows.length; index += 1) {
-                    if (costs[index]) {
-                        liveModelRows[index].costCny = costs[index].cny;
-                        liveAihot += costs[index].cny;
+                for (const row of liveModelRows) {
+                    // DeepSeek 按峰/谷两组 token 分别算（峰价、谷价）；其余模型两组按同一基准价
+                    const promptTokens = Number(row.promptTokens) || 0;
+                    const completionTokens = Number(row.completionTokens) || 0;
+                    const cachedTokens = Number(row.cachedTokens) || 0;
+                    const promptPeak = Number(row.promptPeak) || 0;
+                    const completionPeak = Number(row.completionPeak) || 0;
+                    const cachePeak = Number(row.cachePeak) || 0;
+                    const cost = await aihot.costOfSplit(
+                        String(row.upstream_model || ''),
+                        { prompt_tokens: promptPeak, completion_tokens: completionPeak, cached_tokens: cachePeak },
+                        {
+                            prompt_tokens: Math.max(0, promptTokens - promptPeak),
+                            completion_tokens: Math.max(0, completionTokens - completionPeak),
+                            cached_tokens: Math.max(0, cachedTokens - cachePeak)
+                        }
+                    );
+                    if (cost) {
+                        row.costCny = cost.cny;
+                        liveAihot += cost.cny;
                     } else {
-                        liveModelRows[index].costCny = null;
-                        liveUnpriced += Number(liveModelRows[index].requests) || 0;
+                        row.costCny = null;
+                        liveUnpriced += Number(row.requests) || 0;
                     }
                 }
                 liveAihot = Math.round(liveAihot * 1e6) / 1e6;
@@ -1136,21 +1175,34 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             try {
                 const modelRows = gateway.withDb((db) => db.prepare(`SELECT COALESCE(upstream_model, '') upstream_model,
         COUNT(*) requests, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
-        SUM(cache_read_tokens) cachedTokens
+        SUM(cache_read_tokens) cachedTokens,
+        SUM(CASE WHEN ${PEAK_COND} THEN prompt_tokens ELSE 0 END) promptPeak,
+        SUM(CASE WHEN ${PEAK_COND} THEN completion_tokens ELSE 0 END) completionPeak,
+        SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak
       FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
       GROUP BY upstream_model`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
-                const costs = await aihot.costOfRows((modelRows || []).map((item) => ({
-                    model: String(item.upstream_model || ''),
-                    prompt_tokens: Number(item.promptTokens) || 0,
-                    completion_tokens: Number(item.completionTokens) || 0,
-                    cached_tokens: Number(item.cachedTokens) || 0
-                })));
                 liveAihot = 0;
-                for (let index = 0; index < (modelRows || []).length; index += 1) {
-                    if (costs[index]) {
-                        liveAihot += costs[index].cny;
+                for (const item of modelRows || []) {
+                    // DeepSeek 按峰/谷两组 token 分别算（峰价、谷价）；其余模型两组按同一基准价
+                    const promptTokens = Number(item.promptTokens) || 0;
+                    const completionTokens = Number(item.completionTokens) || 0;
+                    const cachedTokens = Number(item.cachedTokens) || 0;
+                    const promptPeak = Number(item.promptPeak) || 0;
+                    const completionPeak = Number(item.completionPeak) || 0;
+                    const cachePeak = Number(item.cachePeak) || 0;
+                    const cost = await aihot.costOfSplit(
+                        String(item.upstream_model || ''),
+                        { prompt_tokens: promptPeak, completion_tokens: completionPeak, cached_tokens: cachePeak },
+                        {
+                            prompt_tokens: Math.max(0, promptTokens - promptPeak),
+                            completion_tokens: Math.max(0, completionTokens - completionPeak),
+                            cached_tokens: Math.max(0, cachedTokens - cachePeak)
+                        }
+                    );
+                    if (cost) {
+                        liveAihot += cost.cny;
                     } else {
-                        liveUnpriced += Number(modelRows[index].requests) || 0;
+                        liveUnpriced += Number(item.requests) || 0;
                     }
                 }
                 liveAihot = Math.round(liveAihot * 1e6) / 1e6;
