@@ -3,7 +3,8 @@ import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
 import { zeroBalanceBlocked } from '../../registry.js';
 
 /**
- * Workbuddy2API 接入适配器：上游是**日报管家面板给 Router 单独开的不兜底入口**（`/wbhub-router`）。
+ * 日报管家接入适配器（接入 id 仍是 `workbuddy`，页面显示名已改为「日报管家」）：
+ * 上游是**日报管家面板给 Router 单独开的不兜底入口**（`/wbhub-router`）。
  *
  * 链路：Router → 面板 18787 `/wbhub-router` → 面板自己选号（会话锁号 + 单时刻单号）→ hub 18791 `/u/<uid>/v1`。
  *
@@ -33,10 +34,10 @@ import { zeroBalanceBlocked } from '../../registry.js';
  */
 
 const ADAPTER_KIND = 'workbuddy';
-const ADAPTER_LABEL = 'Workbuddy2API';
+const ADAPTER_LABEL = '日报管家';
 /** 渠道 id：面板池入口那一段（`/wbhub`）。外部并发闸与失败规则表按这个裸 id 匹配 */
 const CHANNEL_ID = 'wbhub';
-const CHANNEL_LABEL = 'Workbuddy2API 池';
+const CHANNEL_LABEL = '日报管家池';
 /** 伪账号 id：代表整个池入口（选号在面板，Router 看不到具体 WorkBuddy 号） */
 const PSEUDO_ACCOUNT_ID = 'wbhub-pool';
 const POOL_ID = 'wbhub-pool';
@@ -444,14 +445,14 @@ export function createWorkbuddyAdapter({
                     id: CHANNEL_ID,
                     label: CHANNEL_LABEL,
                     familyKey: CHANNEL_ID,
-                    meta: { note: 'Workbuddy2API 池入口：选号在面板（会话锁号 + 单时刻单号）' }
+                    meta: { note: '日报管家池入口：选号在面板（会话锁号 + 单时刻单号）' }
                 }
             ],
             accounts: [
                 {
                     id: PSEUDO_ACCOUNT_ID,
                     channelId: CHANNEL_ID,
-                    name: 'Workbuddy2API 池入口（选号在面板）',
+                    name: '日报管家池入口（选号在面板）',
                     status: 'active',
                     enabled: true,
                     /** 整体积分归零且读数新鲜时为 false：整条渠道不参与选路 */

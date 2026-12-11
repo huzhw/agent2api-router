@@ -1,6 +1,7 @@
 import { createAgent2apiAdapter } from './agent2api/index.js';
 import { createZcode2apiAdapter } from './zcode2api/index.js';
 import { createWorkbuddyAdapter } from './workbuddy/index.js';
+import { createWorkbuddy2apiAdapter } from './workbuddy2api/index.js';
 
 /**
  * 接入类型登记表：类型（kind）→ 适配器工厂。
@@ -17,7 +18,8 @@ import { createWorkbuddyAdapter } from './workbuddy/index.js';
 const ACCESS_FACTORIES = Object.freeze({
     agent2api: deps => createAgent2apiAdapter(deps),
     zcode2api: deps => createZcode2apiAdapter(deps),
-    workbuddy: deps => createWorkbuddyAdapter(deps)
+    workbuddy: deps => createWorkbuddyAdapter(deps),
+    workbuddy2api: deps => createWorkbuddy2apiAdapter(deps)
 });
 
 /**

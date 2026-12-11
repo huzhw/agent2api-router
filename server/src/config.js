@@ -407,6 +407,21 @@ export const DEFAULTS = {
                 accountFamilies: [],
                 /** 账号 / 额度同步周期（秒） */
                 syncIntervalSec: 30
+            },
+            /**
+             * Workbuddy2API 直连接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
+             * 直连 hub 18791，按 X-Realm 分三条渠道（wb / codearts / raccoon）。
+             * wb 渠道与「日报管家」接入撞同一批 WorkBuddy 号，默认关；两台都靠 params.channels 控制。
+             */
+            workbuddy2api: {
+                kind: 'workbuddy2api',
+                enabled: false,
+                params: {
+                    baseUrl: 'http://127.0.0.1:18791',
+                    apiKeyFile: 'F:/idea-workspase-skills/agent2api-router/server/data/workbuddy-hub.key',
+                    channels: { wb: false, codearts: true, raccoon: true },
+                    models: []
+                }
             }
         },
         tiers: [

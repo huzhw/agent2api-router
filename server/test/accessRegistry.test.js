@@ -7,13 +7,14 @@ import { createAccessAdapter, hasAccessFactory, knownAccessKinds } from '../src/
  * 这里只锁「已登记的类型能建、没登记的类型报错」这条边界。
  */
 
-test('登记表：三家已知类型已登记，未知类型不认', () => {
+test('登记表：四家已知类型已登记，未知类型不认', () => {
     assert.equal(hasAccessFactory('agent2api'), true);
     assert.equal(hasAccessFactory('zcode2api'), true);
     assert.equal(hasAccessFactory('workbuddy'), true);
+    assert.equal(hasAccessFactory('workbuddy2api'), true);
     assert.equal(hasAccessFactory('nope'), false);
     assert.equal(hasAccessFactory(''), false);
-    assert.deepEqual(knownAccessKinds().sort(), ['agent2api', 'workbuddy', 'zcode2api']);
+    assert.deepEqual(knownAccessKinds().sort(), ['agent2api', 'workbuddy', 'workbuddy2api', 'zcode2api']);
 });
 
 test('登记表：未知类型建适配器直接抛错（调用方记日志跳过这一家）', () => {

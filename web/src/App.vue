@@ -265,7 +265,8 @@ const ACCESS_TEMPLATES = {
 const ACCESS_BUSINESS_META = {
     agent2api: { label: '接入 · Agent2API', mark: 'A2' },
     zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
-    workbuddy: { label: '接入 · Workbuddy2API', mark: 'W2' }
+    workbuddy: { label: '接入 · 日报管家', mark: 'RB' },
+    workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' }
 };
 
 /** 接入接口快照：成功前 / 失败后都为 null，左侧菜单回落静态三块，不能白屏 */

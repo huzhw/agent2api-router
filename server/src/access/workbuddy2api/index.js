@@ -1,0 +1,732 @@
+import fs from 'node:fs';
+import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
+import { zeroBalanceBlocked } from '../../registry.js';
+
+/**
+ * Workbuddy2API 直连接入适配器：上游是 **workbuddy2api-hub 本体**（`http://127.0.0.1:18791`）。
+ *
+ * 与「日报管家」接入（`access/workbuddy/`）的分工（改动前先读两份头注释）：
+ * - 日报管家 = Router → 面板 `/wbhub-router` → hub。面板持有选号、会话锁号、两道闸与 4 路总闸，
+ *   整个池只暴露一个伪账号（选号在面板），是 WorkBuddy 池的**正路**。
+ * - 本接入 = Router → hub 直连，**按真实账号选路**：单活跃号、换号锁、冷却、排队都走 Router 自己的
+ *   逻辑；出站走 hub 的定址口 `/u/<realm>:<uid>/v1/chat/completions`，一个请求只发给选中的那个号。
+ * - 三条渠道按 hub 的 X-Realm 出口划分：wb（cn）/ codearts / raccoon。每条渠道的账号从 hub
+ *   `/v1/pool-accounts` 读真实号（该口是本机补丁新增，网关密钥可读）。
+ * - 🔴 wb 渠道与日报管家撞同一批 WorkBuddy 号：**两边只许开一边**（默认本接入 wb 关），
+ *   同时开会绕过面板两道闸、直连 hub 挤同一批号，是封号风险。
+ * - 用量账本：hub 记 usage.jsonl，面板会搬进自己的库 —— 本接入同样 `usage: false`
+ *   （Router 没有可读的用量源），今日调用读数走 hub `/v1/usage`（与面板同源）。
+ * - 签到不碰（`checkin: false`）；不需要在网关侧建组 / 建 key（`groups: false`）。
+ *
+ * 配置（`routing.access.<接入id>.params`，不出后端）：
+ * - `baseUrl`：hub 根地址，缺省 `http://127.0.0.1:18791`（不带 `/v1`）；
+ * - `apiKeyFile` / `apiKeyEnv`：hub 的 api_key（accounts/settings.json 那把），文件优先；
+ * - `channels`：渠道开关表 `{ wb, codearts, raccoon }`。wb 默认 false（正路在日报管家），
+ *   codearts / raccoon 默认 true；
+ * - `models`：**全局模型启用名单**（小写、渠道内生效）。名单外的模型仍列目录但标停用；
+ *   不配 = 全启用。
+ */
+
+const ADAPTER_KIND = 'workbuddy2api';
+const ADAPTER_LABEL = 'Workbuddy2API 直连';
+
+/**
+ * 三条渠道定义：id / 展示名 / hub X-Realm 头值 / 默认开关。
+ * 渠道 id 是裸 id（hub 合并时拼成 `workbuddy2api.<id>` 复合键）。
+ */
+const CHANNEL_DEFS = Object.freeze([
+    {
+        id: 'wb',
+        label: 'WorkBuddy 池（hub 直连）',
+        realm: 'cn',
+        /** 默认关：正路在日报管家接入，同时开会抢同一批 9 个号（见头注释红线） */
+        defaultEnabled: false
+    },
+    {
+        id: 'codearts',
+        label: 'CodeArts（华为云）',
+        realm: 'codearts',
+        defaultEnabled: true
+    },
+    {
+        id: 'raccoon',
+        label: '小浣熊（商汤）',
+        realm: 'raccoon',
+        defaultEnabled: true
+    }
+]);
+
+const DEFAULT_BASE_URL = 'http://127.0.0.1:18791';
+const SNAPSHOT_TTL_MS = 60 * 1000;
+const FETCH_TIMEOUT_MS = 8000;
+
+const ADAPTER_CAPABILITIES = Object.freeze({
+    /** 按真实账号定向：定址口 /u/<realm>:<uid>/v1 让 Router 决定用哪个号 */
+    singleAccount: true,
+    /** 有可读的模型目录（hub /v1/models + X-Realm） */
+    catalog: true,
+    /** 有余额读数（hub /v1/balance-summary + X-Realm，按渠道展示） */
+    balance: true,
+    /** 签到归 hub 自己，Router 不碰 */
+    checkin: false,
+    /** 不需要在网关侧维护单号组 / 单号 key（定址口就是单号手段） */
+    groups: false,
+    /** 没有 Router 可读的独立用量源（hub 台账由面板搬） */
+    usage: false
+});
+
+function textOf(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function numberOrZero(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+}
+
+function numberOrNull(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+function toMillis(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) {
+        return 0;
+    }
+    if (number < 1e12) {
+        return Math.round(number * 1000);
+    }
+    return Math.round(number);
+}
+
+function messageOf(error) {
+    return String(error?.message ?? error ?? '');
+}
+
+function tiersOfConfig(config) {
+    const tiers = config?.routing?.tiers;
+    if (Array.isArray(tiers) && tiers.length > 0) {
+        return tiers;
+    }
+    return USAGE_TIERS;
+}
+
+/**
+ * hub `/v1/models` 条目 → 契约能力位。
+ * hub 目录没有工具位这一栏，出口是 OpenAI 兼容口、实际支持工具调用；不声明会被调度器的
+ * 「带工具请求工具硬门槛」挡掉整条渠道，按实测口径声明（目录若给真值则以它为准）。
+ */
+function capabilitiesOf(entry) {
+    const declaredTools = entry?.supports_tool_call;
+    return {
+        maxInputTokens: numberOrZero(entry?.context_length),
+        maxOutputTokens: numberOrZero(entry?.max_output_tokens),
+        supportsImages: entry?.supports_images === true,
+        supportsToolCall: declaredTools === true || declaredTools == null,
+        supportsReasoning: entry?.supports_reasoning === true
+    };
+}
+
+/**
+ * 创建 Workbuddy2API 直连接入适配器。
+ *
+ * @param {object} options
+ * @param {object} options.config 运行配置（读 `routing.access.<接入id>.params`）
+ * @param {string} [options.accessId] 接入 id（缺省 workbuddy2api）
+ * @param {Function} [options.logLine] 日志函数
+ * @param {Function} [options.fetchImpl] fetch 实现（测试注入）
+ * @param {Function} [options.readFileImpl] 密钥文件读取实现（测试注入）
+ * @param {object} [options.env] 环境变量（测试注入）
+ * @returns {object} 适配器实例
+ */
+export function createWorkbuddy2apiAdapter({
+    config,
+    accessId = 'workbuddy2api',
+    logLine = () => {},
+    fetchImpl = fetch,
+    readFileImpl = fs.readFileSync,
+    env = process.env
+} = {}) {
+    /** 每渠道一份读数：{ models, accounts, balance, error, at } */
+    const perChannel = new Map();
+    /** 每渠道刷新中的 promise（防并发重复拉） */
+    const refreshing = new Map();
+    let lastKeyError = '';
+    let currentKeyValue = '';
+
+    /** 本接入的连接参数（`routing.access.<接入id>.params`；没配就空对象） */
+    function settingsOf() {
+        const params = config?.routing?.access?.[accessId]?.params;
+        if (!params || typeof params !== 'object' || Array.isArray(params)) {
+            return {};
+        }
+        return params;
+    }
+
+    /** 渠道开关（params.channels.<id>，缺省用 CHANNEL_DEFS 的 defaultEnabled） */
+    function channelEnabledOf(def) {
+        const channels = settingsOf().channels;
+        if (channels && typeof channels === 'object' && !Array.isArray(channels)
+            && typeof channels[def.id] === 'boolean') {
+            return channels[def.id];
+        }
+        return def.defaultEnabled;
+    }
+
+    /** 模型启用名单（params.models，小写、去空）。没配 = 空数组 = 全启用 */
+    function enabledModelsOf(settings) {
+        if (!Array.isArray(settings.models)) {
+            return [];
+        }
+        return settings.models.map(item => textOf(item).toLowerCase()).filter(Boolean);
+    }
+
+    /** 按启用名单打启停：名单外的仍列目录但标停用（与日报管家/旧网关口径一致） */
+    function applyModelAllowlist(models, settings) {
+        const allow = enabledModelsOf(settings);
+        return models.map(model => {
+            if (allow.length === 0) {
+                return { ...model, enabled: true };
+            }
+            return { ...model, enabled: allow.includes(model.id.toLowerCase()) };
+        });
+    }
+
+    /**
+     * 读 hub 的 api_key：优先 `apiKeyFile`（文件内容就是密钥），其次 `apiKeyEnv`。
+     * 密钥只在内存里用：不进日志、不出后端接口。
+     */
+    function readKey(settings) {
+        const file = textOf(settings.apiKeyFile);
+        if (file) {
+            try {
+                const text = textOf(readFileImpl(file, 'utf8'));
+                lastKeyError = '';
+                return text;
+            } catch (error) {
+                const message = messageOf(error);
+                if (message !== lastKeyError) {
+                    lastKeyError = message;
+                    logLine(ADAPTER_KIND, `读取密钥文件失败：${message}`);
+                }
+                return '';
+            }
+        }
+        const envName = textOf(settings.apiKeyEnv);
+        if (envName) {
+            return textOf(env[envName]);
+        }
+        return '';
+    }
+
+    /**
+     * 带密钥（与可选 X-Realm）的 GET。
+     * 连接抖动重试一次：hub 偶发 WinError 10054（对端在 keep-alive 上关连接）。
+     */
+    async function fetchJson(url, key, realm, tries = 2) {
+        let lastError = null;
+        for (let attempt = 0; attempt < tries; attempt += 1) {
+            try {
+                const headers = {};
+                if (key) {
+                    headers.authorization = `Bearer ${key}`;
+                }
+                if (realm) {
+                    headers['x-realm'] = realm;
+                }
+                const response = await fetchImpl(url, {
+                    headers,
+                    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+                });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return await response.json();
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        throw lastError ?? new Error('请求失败');
+    }
+
+    /** 拉某出口的模型目录（`GET {baseUrl}/v1/models` + X-Realm） */
+    async function fetchModels(baseUrl, key, realm) {
+        const body = await fetchJson(`${baseUrl}/v1/models`, key, realm);
+        const list = Array.isArray(body?.data) ? body.data : [];
+        const models = [];
+        for (const entry of list) {
+            const id = textOf(entry?.id);
+            if (!id) {
+                continue;
+            }
+            models.push({
+                id,
+                name: textOf(entry?.name) || id,
+                capabilities: capabilitiesOf(entry),
+                reasoningLevels: Array.isArray(entry?.reasoning_efforts)
+                    ? entry.reasoning_efforts.map(textOf).filter(Boolean)
+                    : []
+            });
+        }
+        return models;
+    }
+
+    /**
+     * 拉三家出口的真实账号清单（`GET {baseUrl}/v1/pool-accounts`，网关密钥）。
+     * 这个口是本机补丁新增的：只出选路需要的字段，不出凭证。
+     *
+     * @returns {Promise<Map<string, object[]>>} realm → 账号行
+     */
+    async function fetchPoolAccounts(baseUrl, key) {
+        const body = await fetchJson(`${baseUrl}/v1/pool-accounts`, key, '');
+        const realms = Array.isArray(body?.realms) ? body.realms : [];
+        const byRealm = new Map();
+        for (const group of realms) {
+            const realm = textOf(group?.realm);
+            if (!realm) {
+                continue;
+            }
+            const rows = Array.isArray(group?.accounts) ? group.accounts : [];
+            byRealm.set(realm, rows);
+        }
+        return byRealm;
+    }
+
+    /**
+     * 拉某出口的余额合计（hub `/v1/balance-summary` + X-Realm，缓存快照不打上游）。
+     * 读不到如实返回 null（未查询），绝不拿 0 冒充。
+     */
+    async function fetchBalance(baseUrl, key, realm) {
+        try {
+            const body = await fetchJson(`${baseUrl}/v1/balance-summary`, key, realm);
+            const remaining = numberOrNull(body?.balance);
+            if (remaining === null) {
+                return null;
+            }
+            return {
+                remaining,
+                unit: textOf(body?.unit) || 'credit',
+                at: toMillis(body?.updated_at) || Date.now()
+            };
+        } catch (error) {
+            logLine(ADAPTER_KIND, `余额读取失败（${realm}）：${messageOf(error)}`);
+            return null;
+        }
+    }
+
+    /** 后台刷新一条渠道的目录、账号与余额（互斥；失败沿用上一份） */
+    function refreshChannel(def) {
+        if (refreshing.has(def.id)) {
+            return refreshing.get(def.id);
+        }
+        const job = (async () => {
+            const now = Date.now();
+            const settings = settingsOf();
+            const baseUrl = textOf(settings.baseUrl) || DEFAULT_BASE_URL;
+            const key = readKey(settings);
+            currentKeyValue = key;
+            const previous = perChannel.get(def.id) ?? {};
+            if (!key) {
+                perChannel.set(def.id, {
+                    ...previous,
+                    models: previous.models ?? [],
+                    accounts: previous.accounts ?? [],
+                    balance: null,
+                    error: 'hub 密钥未配置（params.apiKeyFile 或 params.apiKeyEnv）',
+                    at: now
+                });
+                return;
+            }
+            let models = previous.models ?? [];
+            let accounts = previous.accounts ?? [];
+            let healthOk = true;
+            let healthDetail = '';
+            // 账号清单是一次读全三家（hub 那个口自带缓存，三条渠道各读一次代价可忽略）；
+            // 失败时沿用上一份账号，健康标记如实写失败。
+            try {
+                const pool = await fetchPoolAccounts(baseUrl, key);
+                accounts = pool.get(def.realm) ?? [];
+            } catch (error) {
+                healthOk = false;
+                healthDetail = `账号清单读取失败：${messageOf(error)}`;
+                logLine(ADAPTER_KIND, `渠道 ${def.id} ${healthDetail}`);
+            }
+            try {
+                models = applyModelAllowlist(await fetchModels(baseUrl, key, def.realm), settings);
+            } catch (error) {
+                healthOk = false;
+                const detail = `模型目录读取失败：${messageOf(error)}`;
+                if (!healthDetail) {
+                    healthDetail = detail;
+                }
+                logLine(ADAPTER_KIND, `渠道 ${def.id} ${detail}`);
+            }
+            const balance = await fetchBalance(baseUrl, key, def.realm);
+            perChannel.set(def.id, {
+                models,
+                accounts,
+                balance,
+                error: healthOk ? '' : healthDetail,
+                at: now
+            });
+        })().catch(error => {
+            // 后台任务没人接返回值：必须自兜，避免 unhandledRejection 拖垮整个 Router
+            logLine(ADAPTER_KIND, `渠道 ${def.id} 后台刷新异常：${messageOf(error)}`);
+        }).finally(() => {
+            refreshing.delete(def.id);
+        });
+        refreshing.set(def.id, job);
+        return job;
+    }
+
+    /**
+     * 按某渠道的模型清单与真实账号拼契约快照（渠道 + N 个账号 + 池各一）。
+     *
+     * 账号级的可路由判定跟 hub 走（它知道冷却 / 停用 / 重登），Router 再叠自己的
+     * 单活跃号与冷却——两边状态不一致时以 Router 为准（它才是这轮选路的决定者）。
+     *
+     * @param {object} def 渠道定义
+     * @param {number} now 当前毫秒
+     * @returns {object} 未归一快照片段（channels / accounts / models / pools 数组）
+     */
+    function buildChannelSnapshot(def, now) {
+        const state = perChannel.get(def.id)
+            ?? { models: [], accounts: [], balance: null, error: '', at: now };
+        const tiers = tiersOfConfig(config);
+        const balance = state.balance
+            ? {
+                remaining: state.balance.remaining,
+                unlimited: false,
+                unit: state.balance.unit,
+                /** source = snapshot：零额度硬闸按快照新鲜度判（与 Agent2API 同一口径） */
+                source: 'snapshot',
+                at: state.balance.at
+            }
+            : null;
+        /** 渠道级零额度硬闸：整出口余额 ≤ 0 且读数新鲜时，该渠道所有号都不选 */
+        const channelRoutable = !zeroBalanceBlocked({
+            balance,
+            usageAt: state.balance?.at ?? 0,
+            now
+        });
+        // 池成员只放启用的模型：停用的进不了选路，只会撑大候选面。
+        const enabledModels = state.models.filter(model => model.enabled !== false);
+        const enabledModelIds = enabledModels.map(model => model.id);
+        const accounts = [];
+        for (const row of state.accounts) {
+            const uid = textOf(row?.uid);
+            if (!uid) {
+                continue;
+            }
+            const cooling = numberOrZero(row?.coolingSeconds) > 0;
+            const needsRelogin = row?.needsRelogin === true;
+            const disabled = row?.disabled === true;
+            const usable = row?.usable === true;
+            // 状态词收敛成契约那几档：停用 → disabled，要重登 → relogin，
+            // 冷却中 → limited，hub 说能用 → active，其余 → unknown（unknown 不可路由）
+            let status = 'unknown';
+            if (disabled) {
+                status = 'disabled';
+            } else if (needsRelogin) {
+                status = 'relogin';
+            } else if (cooling) {
+                status = 'limited';
+            } else if (usable) {
+                status = 'active';
+            }
+            const routable = channelRoutable
+                && !disabled
+                && !needsRelogin
+                && !cooling
+                && usable;
+            // 账号能服务的模型：hub 给的清单与目录取交集；hub 没给清单（还没发现）
+            // 就按渠道全部启用模型算——宁可让它试一次，也别整条渠道空着。
+            const hubModels = Array.isArray(row?.models)
+                ? row.models.map(item => textOf(item)).filter(Boolean)
+                : [];
+            const capabilities = hubModels.length === 0
+                ? enabledModelIds
+                : enabledModelIds.filter(id => hubModels.some(
+                    hubModel => hubModel.toLowerCase() === id.toLowerCase()));
+            accounts.push({
+                id: uid,
+                channelId: def.id,
+                name: textOf(row?.nickname) || uid,
+                status,
+                enabled: !disabled,
+                routable,
+                capabilities,
+                /** 逐号余额在 hub 侧只有出口合计，这里不下发单号余额（不编） */
+                balance: null,
+                quotas: [],
+                hasCredentials: !needsRelogin,
+                needsRelogin,
+                coolingUntil: cooling
+                    ? now + numberOrZero(row?.coolingSeconds) * 1000
+                    : 0,
+                lastError: textOf(row?.lastError),
+                meta: {
+                    realm: def.realm,
+                    maxConcurrent: numberOrZero(row?.maxConcurrent),
+                    note: '直连 hub 定址口 /u/<realm>:<uid>/v1'
+                }
+            });
+        }
+        const routableIds = accounts.filter(account => account.routable).map(account => account.id);
+        const members = enabledModels.map(model => ({
+            channelId: def.id,
+            model: model.id,
+            /** 池成员 = 这个模型 × 本渠道可路由的号；全不可路由时留空，调度器跳过这条 */
+            accounts: routableIds,
+            capabilities: model.capabilities,
+            maxTier: maxTierOf(model.capabilities, tiers),
+            gatewayOrder: 0
+        }));
+        return {
+            syncedAt: now,
+            channels: [
+                {
+                    id: def.id,
+                    label: def.label,
+                    familyKey: def.id,
+                    meta: {
+                        note: `${def.label}：直连 hub，定址口按真实账号选路（X-Realm: ${def.realm}）`,
+                        realm: def.realm
+                    }
+                }
+            ],
+            accounts,
+            models: state.models.map(model => ({
+                id: model.id,
+                channelId: def.id,
+                name: model.name,
+                enabled: model.enabled !== false,
+                capabilities: model.capabilities,
+                /** hub 不透传计价：null = 未定价 */
+                pricing: null,
+                reasoningLevels: model.reasoningLevels,
+                meta: { accessKind: ADAPTER_KIND, realm: def.realm }
+            })),
+            pools: [
+                {
+                    id: `${def.id}-pool`,
+                    name: def.label,
+                    members
+                }
+            ]
+        };
+    }
+
+    /** 契约快照（同步）：缓存过期就后台刷，本次仍返回上一份缓存拼出的结果 */
+    function snapshot(force = false) {
+        const now = Date.now();
+        const result = {
+            syncedAt: now,
+            health: { ok: true, version: '', detail: '', checkedAt: now },
+            channels: [],
+            accounts: [],
+            models: [],
+            pools: [],
+            issues: []
+        };
+        let stale = false;
+        for (const def of CHANNEL_DEFS) {
+            const state = perChannel.get(def.id);
+            if (force || !state || now - state.at >= SNAPSHOT_TTL_MS) {
+                void refreshChannel(def);
+                stale = true;
+            }
+            if (!channelEnabledOf(def)) {
+                // 停用的渠道不进快照：调度器看不到就不会选它（与接入停用同口径）
+                continue;
+            }
+            const piece = buildChannelSnapshot(def, now);
+            result.channels.push(...piece.channels);
+            result.accounts.push(...piece.accounts);
+            result.models.push(...piece.models);
+            result.pools.push(...piece.pools);
+            const error = perChannel.get(def.id)?.error ?? '';
+            if (error) {
+                result.issues.push(`${def.id}：${error}`);
+            }
+        }
+        if (stale && result.channels.length === 0) {
+            result.health = { ok: false, version: '', detail: '模型目录还没读到', checkedAt: now };
+        }
+        return result;
+    }
+
+    /**
+     * 解析出站目标：hub 定址口 + 密钥 + 真实模型 id。
+     * 出站地址是 `/u/<realm>:<uid>/v1`，proxy 会拼 `/chat/completions`——
+     * 一个请求只发给选中的那个号，不换号（换号是 Router 的事）。
+     */
+    function resolveTarget({ channelId, model, accountId } = {}) {
+        const def = CHANNEL_DEFS.find(item => item.id === channelId);
+        if (!def) {
+            return { ok: false, reason: `未知渠道：${textOf(channelId)}` };
+        }
+        const settings = settingsOf();
+        const baseUrl = textOf(settings.baseUrl) || DEFAULT_BASE_URL;
+        if (!currentKeyValue) {
+            // 快照还没刷过就先读一次密钥，别让首轮请求因为时序拿不到 key
+            currentKeyValue = readKey(settings);
+        }
+        if (!currentKeyValue) {
+            return { ok: false, reason: 'hub 密钥未配置（params.apiKeyFile 或 params.apiKeyEnv）' };
+        }
+        if (!model) {
+            return { ok: false, reason: '缺少模型 id' };
+        }
+        const uid = textOf(accountId);
+        if (!uid) {
+            // 定址口必须有号：没有号的请求走不了这条渠道（日报管家接入才是池选号）
+            return { ok: false, reason: '缺少账号 id（直连接入按真实账号定址）' };
+        }
+        return {
+            ok: true,
+            baseUrl: `${baseUrl}/u/${encodeURIComponent(`${def.realm}:${uid}`)}`,
+            apiKey: currentKeyValue,
+            outboundModel: model,
+            /** 出口路由头：proxy 把 target.headers 原样并进出站请求 */
+            headers: { 'X-Realm': def.realm },
+            accessId,
+            channelId: def.id
+        };
+    }
+
+    /** 目标是否就绪：密钥读到 + 这个号在最近一次快照里 */
+    function isTargetReady(channelId, model, accountId) {
+        const def = CHANNEL_DEFS.find(item => item.id === channelId);
+        if (!def) {
+            return false;
+        }
+        if (!currentKeyValue) {
+            currentKeyValue = readKey(settingsOf());
+        }
+        if (!currentKeyValue) {
+            return false;
+        }
+        const uid = textOf(accountId);
+        if (!uid) {
+            return false;
+        }
+        const accounts = perChannel.get(def.id)?.accounts ?? [];
+        return accounts.some(row => textOf(row?.uid) === uid);
+    }
+
+    /**
+     * 「号 × 模型」是否被挡：hub 的账号清单里，这个号的模型列表不含该模型就算挡。
+     * 清单为空（还没发现模型）时放行，让它试一次。
+     *
+     * @returns {boolean} true = 挡（hub 口径：返回 true 表示这个组合不能用）
+     */
+    function isAccountModelBlocked(channelId, accountId, model) {
+        const def = CHANNEL_DEFS.find(item => item.id === channelId);
+        if (!def) {
+            return false;
+        }
+        const rows = perChannel.get(def.id)?.accounts ?? [];
+        const row = rows.find(item => textOf(item?.uid) === textOf(accountId));
+        if (!row) {
+            return false;
+        }
+        const models = Array.isArray(row?.models)
+            ? row.models.map(item => textOf(item).toLowerCase()).filter(Boolean)
+            : [];
+        if (models.length === 0) {
+            return false;
+        }
+        return !models.includes(textOf(model).toLowerCase());
+    }
+
+    /**
+     * 账号此刻可路由吗：hub 调用口径是传合并后的账号对象（含 id / routable / meta.realm），
+     * 这里按 id 反查本渠道的读数，与快照里的 routable 同口径（冷却 / 停用 / 重登）。
+     */
+    function isAccountRoutable(account) {
+        const uid = textOf(account?.id ?? account?.uid);
+        if (!uid) {
+            return null;
+        }
+        const realm = textOf(account?.meta?.realm);
+        const def = realm
+            ? CHANNEL_DEFS.find(item => item.realm === realm)
+            : CHANNEL_DEFS.find(item => item.id === textOf(account?.channelId));
+        if (!def) {
+            return null;
+        }
+        const rows = perChannel.get(def.id)?.accounts ?? [];
+        const row = rows.find(item => textOf(item?.uid) === uid);
+        if (!row) {
+            return null;
+        }
+        if (row.disabled === true || row.needsRelogin === true) {
+            return false;
+        }
+        if (numberOrZero(row.coolingSeconds) > 0) {
+            return false;
+        }
+        return row.usable === true;
+    }
+
+    function isModelEnabled(channelId, modelId) {
+        const allow = enabledModelsOf(settingsOf());
+        if (allow.length === 0) {
+            return true;
+        }
+        return allow.includes(textOf(modelId).toLowerCase());
+    }
+
+    /** 计价：hub 不透传，null = 未定价 */
+    function entryPricing() {
+        return null;
+    }
+
+    /**
+     * 今日调用读数：hub 的 `/v1/usage` 属**面板会话口**（要 X-Panel-Token，网关 API key
+     * 读不了），本接入没有面板密码，这里如实返回 null，页面写「—」。
+     * 调用明细与消耗统计仍由面板搬 hub 台账负责，Router 这边不编数字。
+     */
+    async function usageToday() {
+        return null;
+    }
+
+    /**
+     * 失败分级补充：hub 直连的错误形状（503 池里没号 / 429 上游限流）通用 HTTP 分级已能处理，
+     * 这里不另立一套，避免和规则表两处真源。
+     */
+    function classifyError() {
+        return null;
+    }
+
+    // 注册后立刻各刷一次，别让首轮 hub 合并拿到空目录
+    for (const def of CHANNEL_DEFS) {
+        if (channelEnabledOf(def)) {
+            void refreshChannel(def);
+        }
+    }
+
+    return {
+        id: accessId,
+        kind: ADAPTER_KIND,
+        label: ADAPTER_LABEL,
+        enabled() {
+            return config?.routing?.access?.[accessId]?.enabled === true;
+        },
+        capabilities: ADAPTER_CAPABILITIES,
+        snapshot,
+        resolveTarget,
+        isTargetReady,
+        isAccountModelBlocked,
+        isAccountRoutable,
+        isModelEnabled,
+        entryPricing,
+        usageToday,
+        classifyError
+    };
+}
