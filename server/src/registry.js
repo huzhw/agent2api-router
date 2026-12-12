@@ -295,6 +295,17 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 选路判定只看这份：网关写 `glm-5.3-flash`、目录写 `GLM-5.3-Flash`，按原样比会对不上。
      */
     let limiterBlockedModelKeysById = new Map();
+    /**
+     * accountId → 网关算好的生效条件组（账号清单里的 `limiterGroups` 原样）。
+     * 只给「限制器配置」只读页用：不进 state.accounts（那个每 15 秒被多个页面轮询，
+     * 塞进去会让载荷变胖），也不参与选路判定（选路只认上面那两份命中名单）。
+     */
+    let limiterGroupsById = new Map();
+    /**
+     * accountId → 余额快照里的逐组判定（`limiterStates[账号 id]` 原样）。
+     * 与条件组按位置一一对应；两份快照周期不同，对不上时页面只显示配置不显示读数。
+     */
+    let limiterStatesById = new Map();
     /** accountId → 连接数 */
     let connectionsById = new Map();
     /** provider → 网关排序规则（credit / balance / added） */
@@ -1352,6 +1363,31 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 account.priority
             ]));
             baseAccounts = accounts;
+            // 限制器条件组另存一份（只给只读页用）：账号清单里网关已经把生效组算好了
+            // （显式配置 / 旧版 limiters / lowBalance / 渠道缺省推导），原样收下不二次解释。
+            // 顺手按当前账号 id 清掉已删除的号，避免快照越攒越大。
+            const nextLimiterGroups = new Map();
+            for (const raw of rawAccounts) {
+                const id = String(raw?.id ?? '');
+                if (!id) {
+                    continue;
+                }
+                if (Array.isArray(raw?.limiterGroups)) {
+                    nextLimiterGroups.set(id, raw.limiterGroups);
+                    continue;
+                }
+                // 网关这次没下发这个字段（老版本 / 局部响应）时保留上一份：
+                // 配置展示宁可沿用旧值，也不要把「读不到」当成「没有限制器」。
+                if (limiterGroupsById.has(id)) {
+                    nextLimiterGroups.set(id, limiterGroupsById.get(id));
+                }
+            }
+            limiterGroupsById = nextLimiterGroups;
+            for (const id of [...limiterStatesById.keys()]) {
+                if (!nextLimiterGroups.has(id)) {
+                    limiterStatesById.delete(id);
+                }
+            }
             state.gatewayOk = true;
             state.lastError = null;
             state.lastSyncAt = Date.now();
@@ -1408,6 +1444,15 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 limiterBlockedById = blocked.accounts;
                 limiterBlockedModelsById = blocked.models;
                 limiterBlockedModelKeysById = blocked.modelKeys;
+                // 逐组原始判定另存一份（只给只读页用）：与条件组按位置对应，
+                // 页面靠它显示「已触发 / 当前读数」。同样 null = 这轮没给，保留上一份。
+                const nextStates = new Map();
+                for (const [id, states] of Object.entries(limiterStates)) {
+                    if (Array.isArray(states)) {
+                        nextStates.set(id, states);
+                    }
+                }
+                limiterStatesById = nextStates;
             }
             usageById = next;
             state.usageAt = at || Date.now();
@@ -2313,6 +2358,26 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     function isAccountModelBlocked(accountId, model) {
         const blocked = limiterBlockedModelKeysById.get(String(accountId ?? ''));
         return blocked ? blocked.has(limiterModelKey(model)) : false;
+    }
+
+    /**
+     * 限制器配置只读视图的数据源：两份快照（条件组 / 逐组判定）原样交出去，
+     * 由 limiterView 的纯函数做归一与分组。
+     *
+     * 刻意不做合并：两份快照周期不同（账号 15 秒 / 余额 60 秒），
+     * 组数对不上时该由展示层决定「只显示配置」，而不是在这里补一份假的读数。
+     *
+     * @returns {object} { accounts, channels, groupsById, statesById, accountsAt, usageAt }
+     */
+    function limiterSnapshot() {
+        return {
+            accounts: state.accounts,
+            channels: state.channels,
+            groupsById: limiterGroupsById,
+            statesById: limiterStatesById,
+            accountsAt: state.lastSyncAt,
+            usageAt: state.usageAt
+        };
     }
 
     /**
@@ -3270,5 +3335,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch, limiterSnapshot };
 }

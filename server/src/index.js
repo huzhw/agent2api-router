@@ -8,6 +8,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
 import { createGatewayReserve } from './gatewayReserve.js';
+import { buildLimiterSnapshot } from './limiterView.js';
 import { createGatewayCheckinSwitch } from './gatewayCheckinSwitch.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
@@ -1727,6 +1728,18 @@ app.get('/api/router/families', async () => {
 app.get('/api/router/accounts', async () => ({
     accounts: registry.state.accounts
 }));
+
+/**
+ * 限制器配置（只读）：每个账号在网关里的生效条件组 + 当前判定。
+ *
+ * 数据来自 Router 已同步好的两份快照，不额外打网关、不写任何网关配置：
+ * - 条件组取账号清单里的 `limiterGroups`（网关算好的生效组，含旧版配置与渠道缺省的推导）；
+ * - 当前判定取余额快照里的 `limiterStates`（与条件组按位置对应）。
+ * 两份快照周期不同，组数对不上时该行只显示配置、不显示读数（页面注明等下一轮）。
+ *
+ * 只读页，没有任何写入入口：改限制器仍回 Agent2API 网关。
+ */
+app.get('/api/router/limiters', async () => buildLimiterSnapshot(registry.limiterSnapshot()));
 
 /**
  * 手动刷新：强制把账号、模型、渠道目录、余额快照、连接数、图标从网关重拉一遍再返回。

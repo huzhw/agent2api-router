@@ -212,6 +212,14 @@ export async function fetchModels() {
 }
 
 /**
+ * 限制器配置（只读）：每个号的生效条件组 + 当前判定（数据来自 Router 已同步的两份快照）。
+ * 组数与读数对不上时该行只给配置，`readingsMatched=false`，页面据此注明等下一轮。
+ */
+export async function fetchLimiters() {
+    return requestJson('/api/router/limiters');
+}
+
+/**
  * 外部并发闸读数（只读）：受闸渠道、入口当前处理中 / 上限、读数新不新鲜。
  */
 export async function fetchExternalInflight() {

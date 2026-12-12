@@ -10,6 +10,7 @@ import Vision from './views/Vision.vue';
 import Requests from './views/Requests.vue';
 import SwitchLog from './views/SwitchLog.vue';
 import Accounts from './views/Accounts.vue';
+import Limiters from './views/Limiters.vue';
 import Models from './views/Models.vue';
 import PolicyParams from './views/PolicyParams.vue';
 import PolicyTiers from './views/PolicyTiers.vue';
@@ -167,6 +168,7 @@ const STATIC_BUSINESSES = [
                 items: [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
+                    { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定：为什么被跳过（只读）' },
                     { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
                     { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
                 ]
@@ -447,6 +449,7 @@ const VIEWS = {
     requests: Requests,
     switchlog: SwitchLog,
     accounts: Accounts,
+    limiters: Limiters,
     models: Models,
     params: PolicyParams,
     tiers: PolicyTiers,
@@ -509,6 +512,7 @@ const VIEW_META = {
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号监控', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
+    limiters: { title: '限制器配置', subtitle: '每个号在网关里的生效条件组 + 此刻判定（跳过自动恢复 / 禁用需手动启用）· 只读' },
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格（跨接入共用一份）' },
@@ -935,7 +939,7 @@ const NAV_COMMON = {
     ],
     agent2api: [
         // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
-        { title: '核心运行', ids: ['accounts', 'a2a-overview', 'models'] },
+        { title: '核心运行', ids: ['accounts', 'limiters', 'a2a-overview', 'models'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
         { title: '任务与配额', ids: ['makeup', 'acc-tasks'] },
         { title: '失败', ids: ['acc-rules'] }
