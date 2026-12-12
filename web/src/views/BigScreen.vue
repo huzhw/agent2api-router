@@ -672,11 +672,11 @@ const failRate = computed(() => {
 
 // ── 实时请求流 ──────────────────────────────────────────────
 
-/** 请求流：最新的在最上面（流水本身是追加写，倒过来看） */
+/** 请求流：最新的在最上面（接口 /api/router/requests 已是新 → 旧，顺序直读） */
 const streamRows = computed(() => {
     const rows = Array.isArray(requests.value) ? requests.value : [];
     const list = [];
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
+    for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index];
         if (!row) {
             continue;
