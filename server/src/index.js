@@ -930,6 +930,33 @@ async function hiddenTaskRows() {
         logLine('tasks', `读取每日签到状态失败：${error?.message || String(error)}`);
     }
 
+    // 签到手动轮续跑：独立任务（30 分钟一次），专门兜「立即补签被服务重启打断」——
+    // tick 只拉主轮 / 复检轮 / 晚场轮，手动轮没有自动入口，剩余号会永远停在等待。
+    try {
+        const resume = checkinMakeup.resumeStatus();
+        rows.push(withTaskScope({
+            label: '签到手动轮续跑',
+            desc: '「立即补签」被服务重启打断后，接着跑剩余号',
+            descDetail: '今天的手动轮已开始但没收到收尾（进程重启 / 异常中断）时，按网关未签名单重新排期剩余号；'
+                + '开跑前先按网关「今天已签」对账，已签的号不再打；同渠道仍守 30–60 分钟间隔，'
+                + '当天重试次数照旧累计。每 30 分钟检查一次，开机 1 分钟后先查一次；'
+                + `当前${resume.pendingManual ? '有' : '没有'}未收尾的手动轮`,
+            source: '本服务签到进度（checkin-makeup.json）',
+            kind: '自动维护',
+            intervalSec: resume.intervalSec,
+            lastAt: resume.lastAt,
+            lastMs: null,
+            lastOk: resume.lastOk,
+            lastDetail: resume.lastDetail,
+            nextAt: resume.nextAt,
+            // 任务是瞬时检查，不占 running 态；有轮在跑时点「立即跑」会被后端 409 拦住
+            running: false,
+            runs: []
+        }, { accessId: 'agent2api' }));
+    } catch (error) {
+        logLine('tasks', `读取签到手动轮续跑状态失败：${error?.message || String(error)}`);
+    }
+
     // 保留积分轮换：功能已停用（enabled=false）时整行不展示 —— 停用的东西挂在任务页上
     // 还带「立即跑」，容易让人以为它还在跑；重新启用后下一轮刷新自动恢复这一行。
     if (config.routing?.gatewayReserve?.enabled === true) {
@@ -1160,6 +1187,22 @@ const MANUAL_TASK_RUNNERS = {
             return { ok: false, reason: result?.reason === 'running' ? 'running' : 'skipped', detail: '签到轮正在跑' };
         }
         return { ok: true, reason: 'started' };
+    },
+    'agent2api::签到手动轮续跑': async () => {
+        const result = checkinMakeup.resumeTick();
+        if (result.resumed) {
+            return { ok: true, reason: 'started' };
+        }
+        if (result.reason === 'running') {
+            return { ok: false, reason: 'running' };
+        }
+        if (result.reason === 'disabled') {
+            return { ok: false, reason: 'disabled' };
+        }
+        if (result.reason === 'error') {
+            return { ok: false, reason: 'done', detail: checkinMakeup.resumeStatus().lastDetail };
+        }
+        return { ok: true, reason: 'done' };
     },
     'agent2api::保留积分轮换': async () => {
         const result = gatewayReserve.startRotate({ trigger: 'manual' });

@@ -12,6 +12,8 @@ import {
     classifyCheckinFailure,
     shouldRetryAccount,
     reconcileSignedItems,
+    shouldResumeManualRound,
+    MANUAL_RESUME_INTERVAL_SEC,
     START_OFFSET_MIN,
     EVENING_PROVIDER,
     EVENING_START,
@@ -627,4 +629,35 @@ test('重试预算：晚场与主轮各记各的，manualOnly 号进晚场不会
     // 主轮/复检仍然拦住（上游明确要求人工，自动轮不重打）
     assert.equal(shouldRetryAccount(usedUpByBoot, { trigger: 'boot', maxAttempts: 2 }), false);
     assert.equal(shouldRetryAccount(usedUpByBoot, { trigger: 'makeup', maxAttempts: 2 }), false);
+});
+
+// ── 手动轮续跑：重启打断「立即补签」后由独立任务接上 ──────────────
+// 背景：手动轮的执行循环在进程内，服务重启后 tick 只拉主轮 / 复检轮 / 晚场轮，
+// 手动轮剩余号永远停在「等待」（2026-12-13 实测 38 个号挂在 00:06–07:31 的计划时刻）。
+
+test('手动轮续跑：今天手动轮开过且未收尾才续跑', () => {
+    const today = '2026-12-13';
+    const pending = { date: today, rounds: { manual: { startedAt: 1000, finishedAt: null } } };
+    assert.deepEqual(shouldResumeManualRound(pending, today), { resume: true, reason: 'resume' });
+
+    const finished = { date: today, rounds: { manual: { startedAt: 1000, finishedAt: 2000 } } };
+    assert.deepEqual(shouldResumeManualRound(finished, today), { resume: false, reason: 'nothing' });
+
+    const neverStarted = { date: today, rounds: {} };
+    assert.deepEqual(shouldResumeManualRound(neverStarted, today), { resume: false, reason: 'nothing' });
+});
+
+test('手动轮续跑：昨天的进度不续跑（跨天只认今天）', () => {
+    const state = { date: '2026-12-12', rounds: { manual: { startedAt: 1000, finishedAt: null } } };
+    assert.deepEqual(shouldResumeManualRound(state, '2026-12-13'), { resume: false, reason: 'nothing' });
+});
+
+test('手动轮续跑：功能停用或已有轮在跑时不重复拉起', () => {
+    const state = { date: '2026-12-13', rounds: { manual: { startedAt: 1000, finishedAt: null } } };
+    assert.deepEqual(shouldResumeManualRound(state, '2026-12-13', { enabled: false }), { resume: false, reason: 'disabled' });
+    assert.deepEqual(shouldResumeManualRound(state, '2026-12-13', { running: true }), { resume: false, reason: 'running' });
+});
+
+test('手动轮续跑：间隔常量 30 分钟（改值必须连测试一起改）', () => {
+    assert.equal(MANUAL_RESUME_INTERVAL_SEC, 1800);
 });

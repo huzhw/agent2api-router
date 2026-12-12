@@ -45,6 +45,8 @@ import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScop
  *
  * - 进度：server/data/checkin-makeup.json，只留当天；重启后按网关名单续跑，
  *   已经签上的号不会再打（幂等）。
+ * - 手动轮续跑：独立任务每 30 分钟查一次（开机 1 分钟后先查），「立即补签」被
+ *   服务重启打断时接着跑剩余号，已签的跳过、同渠道间隔照旧。
  *
  * 只读网关签到窗口（checkin-schedules）、只调它的单号签到接口；
  * 不写网关库、不改网关源码。网关条目的停用由 gatewayCheckinSwitch 负责。
@@ -52,6 +54,17 @@ import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScop
 
 /** 调度 tick：每分钟看一次到没到点 */
 const TICK_MS = 60 * 1000;
+
+/**
+ * 手动轮续跑：独立任务，每 30 分钟查一次。
+ * 「立即补签」被服务重启打断后，原来没有任何入口会接着跑剩余号（tick 只拉主轮 /
+ * 复检轮 / 晚场轮），剩余项会永远停在「等待」。这里把它作为单独任务接上：
+ * 今天手动轮已开始且未收尾就按原口径重排（先与网关已签对账、已签的不再打、
+ * 同渠道仍守 30–60 分钟间隔）。
+ */
+export const MANUAL_RESUME_INTERVAL_SEC = 30 * 60;
+/** 开机后首次续跑检查的延迟：等首轮账号同步完，别在网关还没加载完时白跑一轮 */
+const MANUAL_RESUME_FIRST_DELAY_MS = 60 * 1000;
 
 /**
  * 失败回执分级：决定这个号今天还要不要再打上游。
@@ -126,6 +139,36 @@ export function shouldRetryAccount(prior, { trigger, maxAttempts } = {}) {
         return false;
     }
     return true;
+}
+
+/**
+ * 手动轮要不要续跑（纯函数，单测覆盖）。
+ *
+ * 「立即补签」是人的一次性意图，被服务重启 / 异常打断后没有入口会接着跑，
+ * 剩余项会永远停在「等待」。判据：功能开着、没有别的轮在跑、今天的手动轮
+ * 开过（startedAt > 0）且没收到 finishedAt。
+ *
+ * @param {object} state 当天进度（date / rounds）
+ * @param {string} today 北京时间今天 YYYY-MM-DD
+ * @param {{enabled?:boolean, running?:boolean}} [runtime]
+ * @returns {{resume:boolean, reason:'disabled'|'running'|'nothing'|'resume'}}
+ */
+export function shouldResumeManualRound(state, today, { enabled = true, running = false } = {}) {
+    if (!enabled) {
+        return { resume: false, reason: 'disabled' };
+    }
+    if (running) {
+        return { resume: false, reason: 'running' };
+    }
+    // 跨天的旧进度不是今天的续跑对象
+    if (!state || String(state.date ?? '') !== String(today ?? '')) {
+        return { resume: false, reason: 'nothing' };
+    }
+    const book = state.rounds?.manual;
+    if (!book || !Number(book.startedAt) || book.finishedAt) {
+        return { resume: false, reason: 'nothing' };
+    }
+    return { resume: true, reason: 'resume' };
 }
 
 /** 进度文件（当天一份，跨天重置） */
@@ -593,6 +636,10 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
     let providerStartTimes = new Map();
     /** 网关窗口上次真读的时刻（毫秒）；0 = 还没读过 */
     let mainRoundReadAt = 0;
+    /** 手动轮续跑任务的定时器与最近一次检查读数（任务行展示用） */
+    let resumeTimer = null;
+    let resumeFirstTimer = null;
+    let resumeState = { lastAt: 0, lastOk: null, lastDetail: '', nextAt: 0 };
 
     /** 当前生效配置（每次现读，页面保存后立即生效，不必重启）。 */
     function settings() {
@@ -1159,8 +1206,15 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         // 网关一个账号都没返回 = 还没加载完（刚开机常见）：整轮不记账，下一分钟重试。
         // 不这么判的话，08:00 刚起来会被当成「今天都已签到」直接把这一轮标成跑完。
         if (total === 0 && accounts.length === 0) {
-            delete state.rounds[trigger];
-            persist();
+            if (trigger === 'manual') {
+                // 手动轮不能删账本：续跑任务靠 startedAt + 空 finishedAt 识别「还没跑完」，
+                // 删掉的话这次点击就彻底丢了，剩下的号永远没人补
+                state.rounds[trigger].finishedAt = null;
+                persist();
+            } else {
+                delete state.rounds[trigger];
+                persist();
+            }
             logLine('makeup', `网关还没加载出账号，本轮跳过（${trigger}），稍后重试`);
             return;
         }
@@ -1464,6 +1518,63 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         return kick('manual');
     }
 
+    /**
+     * 手动轮续跑检查（独立任务，30 分钟一次）：
+     * 今天「立即补签」已开始但没收到 finishedAt（被服务重启 / 异常打断）就接着跑。
+     *
+     * 为什么不能并进 tick()：tick 管的是三个自动轮，手动轮是人的意图；把续跑塞进
+     * 每分钟的 tick 会在重启后一分钟内立刻重排，太勤也容易和自动轮抢。
+     * 续跑复用 run('manual')：先按网关「今天已签」对账、已签的不再打，排期带
+     * seedLastAt（各渠道今天已排时刻），同渠道 30–60 分钟间隔照旧守住。
+     *
+     * @returns {{resumed:boolean, reason:string}} 供任务行记账
+     */
+    function resumeManual() {
+        const current = settings();
+        const verdict = shouldResumeManualRound(state, beijingClock().date, {
+            enabled: current.enabled === true,
+            running
+        });
+        // 开关关着（含降级到默认配置）就不自动续跑：手动轮本身是人的一次性意图，
+        // 功能整体停用后不该还在后台悄悄打上游
+        if (!verdict.resume) {
+            return { resumed: false, reason: verdict.reason };
+        }
+        const result = kick('manual');
+        return result.started ? { resumed: true, reason: 'started' } : { resumed: false, reason: result.reason ?? 'running' };
+    }
+
+    /**
+     * 跑一次续跑检查并更新任务行读数；异常只记日志，不向外抛。
+     * 任务行（index.js「签到手动轮续跑」）与定时器都走这里，口径只有一份。
+     */
+    function resumeTick() {
+        resumeState.lastAt = Date.now();
+        resumeState.nextAt = resumeState.lastAt + MANUAL_RESUME_INTERVAL_SEC * 1000;
+        try {
+            const result = resumeManual();
+            // 只有真出错才算失败；开关关着 / 有轮在跑 / 今天没手动轮都是「这次不用动」，
+            // 记成功，免得任务页每 30 分钟闪一次红
+            resumeState.lastOk = true;
+            if (result.resumed) {
+                resumeState.lastDetail = '已续跑';
+                logLine('makeup', '手动签到轮续跑：上一轮未收尾，按未签名单重排剩余号');
+            } else if (result.reason === 'running') {
+                resumeState.lastDetail = '签到轮正在跑，跳过';
+            } else if (result.reason === 'disabled') {
+                resumeState.lastDetail = '签到功能未启用，跳过';
+            } else {
+                resumeState.lastDetail = '';
+            }
+            return result;
+        } catch (error) {
+            resumeState.lastOk = false;
+            resumeState.lastDetail = String(error?.message ?? error).slice(0, 160);
+            logLine('makeup', `手动签到轮续跑检查出错：${resumeState.lastDetail}`);
+            return { resumed: false, reason: 'error' };
+        }
+    }
+
     function start() {
         loadState();
         timer = setInterval(() => {
@@ -1472,6 +1583,17 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         timer.unref();
         // 启动补看一次：服务在到点之后拉起也能接上当天补签
         tick().catch(error => logLine('makeup', `补签到点检查出错：${error.message}`));
+
+        // 手动轮续跑：独立任务 30 分钟一次；开机 1 分钟后先查一次 ——
+        // 重启把执行循环杀掉的场景，等半小时才接上太久；1 分钟足够首轮账号同步完成
+        const first = setTimeout(() => {
+            resumeTick();
+            resumeTimer = setInterval(resumeTick, MANUAL_RESUME_INTERVAL_SEC * 1000);
+            resumeTimer.unref();
+        }, MANUAL_RESUME_FIRST_DELAY_MS);
+        first.unref();
+        resumeFirstTimer = first;
+        resumeState.nextAt = Date.now() + MANUAL_RESUME_FIRST_DELAY_MS;
     }
 
     function stop() {
@@ -1479,8 +1601,41 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
             clearInterval(timer);
             timer = null;
         }
+        if (resumeTimer) {
+            clearInterval(resumeTimer);
+            resumeTimer = null;
+        }
+        if (resumeFirstTimer) {
+            clearTimeout(resumeFirstTimer);
+            resumeFirstTimer = null;
+        }
         state.stopped = true;
     }
 
-    return { start, stop, status, runNow };
+    /**
+     * 手动轮续跑任务行读数（index.js「定时任务」页用）。
+     * @returns {{intervalSec:number,lastAt:number,lastOk:boolean|null,lastDetail:string,nextAt:number,running:boolean,pendingManual:boolean}}
+     */
+    function resumeStatus() {
+        const verdict = shouldResumeManualRound(state, beijingClock().date, {
+            enabled: settings().enabled === true,
+            running
+        });
+        // 是否还有未收尾的手动轮只看进度本身（与开关 / 正在跑无关），
+        // 任务行文案用；否则有轮在跑时会误写「当前没有未收尾的手动轮」
+        const book = roundBookOf('manual');
+        const unfinishedManual = Boolean(book && book.startedAt && !book.finishedAt);
+        return {
+            intervalSec: MANUAL_RESUME_INTERVAL_SEC,
+            lastAt: resumeState.lastAt,
+            lastOk: resumeState.lastOk,
+            lastDetail: resumeState.lastDetail,
+            nextAt: resumeState.nextAt,
+            running: running === true,
+            pendingManual: unfinishedManual,
+            canResume: verdict.resume
+        };
+    }
+
+    return { start, stop, status, runNow, resumeTick, resumeStatus };
 }

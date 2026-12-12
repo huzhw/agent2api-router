@@ -797,6 +797,7 @@ onBeforeUnmount(() => {
                 <div class="mk-guard-item"><b>封顶</b>排不下的号留到次日，不在 {{ BOOT_END_TIME }} 之后硬签</div>
                 <div class="mk-guard-item"><b>晚场</b>白天被 Trae「暂时拒绝」的号 19:00–22:00 限次补试（最多 {{ evening?.maxAttempts ?? 2 }} 次），22 点后绝不上游</div>
                 <div class="mk-guard-item"><b>重启不连打</b>服务重启重排时带上各渠道今天已排的时刻，刚签过的渠道不会被提前再打</div>
+                <div class="mk-guard-item"><b>手动轮续跑</b>「立即补签」被重启打断时，独立任务每 30 分钟接着跑剩余号（已签跳过、间隔照旧）</div>
             </div>
         </section>
 
