@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describeReason } from '../../shared/switchReasons.js';
+import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { rawChannelIdOf } from '../../shared/accessKey.js';
 
 /**
  * 监控页统计（只读）：把当天的两份流水折成页面要看的几组数。
@@ -145,9 +147,15 @@ function percentile(values, p) {
  * @param {string} options.dataDir 流水目录（server/data）
  * @param {number} [options.now] 当前时刻（毫秒），测试可注入
  * @param {number} [options.maxFileBytes] 单份文件读取上限
+ * @param {object} [options.modelAliases] 架构师的模型归类映射（routing.modelAliases），供 byModelFamily 归家族行
  * @returns {object} 监控读数
  */
-export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAULT_MAX_FILE_BYTES } = {}) {
+export function collectMonitor({
+    dataDir,
+    now = Date.now(),
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+    modelAliases = {}
+} = {}) {
     const today = new Date(now);
     const stamp = dayStampOf(today);
     const requestsRead = readJsonl(path.join(dataDir, `requests-${stamp}.jsonl`), maxFileBytes);
@@ -211,6 +219,8 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
     /** 今日 Top：渠道 / 模型 / 失败类型（页面「今日 Top」块用；渠道这一份同时供「渠道成功率」用） */
     const byChannelMap = new Map();
     const byModelMap = new Map();
+    /** 「渠道 × 模型」对：按 provider 应用归类映射后，再并成家族行（byModelFamily） */
+    const modelPairMap = new Map();
     const failMap = new Map();
 
     for (const row of finalRows.values()) {
@@ -269,6 +279,16 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
                 modelBucket.fail += 1;
             }
             byModelMap.set(model, modelBucket);
+
+            // 「渠道 × 模型」对：归类按渠道配（modelAliases 键是 provider|模型），不能先按模型名合并
+            const pairKey = `${provider}\u0000${model}`;
+            const pairBucket = modelPairMap.get(pairKey) ?? { provider, model, requests: 0, fail: 0, tokens: 0 };
+            pairBucket.requests += 1;
+            pairBucket.tokens += rowTokens;
+            if (!rowOk) {
+                pairBucket.fail += 1;
+            }
+            modelPairMap.set(pairKey, pairBucket);
         }
 
         // 失败类型：只统计失败请求（最后一次尝试的结果）
@@ -385,6 +405,32 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
     const reasons = [...reasonMap.values()].sort((left, right) => right.count - left.count);
     const pairs = [...pairMap.values()].sort((left, right) => right.count - left.count);
 
+    // 模型家族榜：先按「渠道 × 模型」应用架构师归类映射（modelAliases）定家族行，再并请求 / 失败 / token；
+    // 展示名用知识库的官方版本号，认不出的保留原名；members 留合并进来的原始模型名供页面悬浮说明。
+    const byModelFamilyMap = new Map();
+    for (const pair of modelPairMap.values()) {
+        // 流水里的 provider 是复合键（接入id::渠道id）；归类映射的键是裸渠道 id，先剥掉接入前缀再查
+        const resolved = resolveModelGroup(rawChannelIdOf(pair.provider), pair.model, modelAliases);
+        const groupKey = resolved.key !== '' ? resolved.key : pair.model;
+        const family = byModelFamilyMap.get(groupKey) ?? {
+            key: groupKey,
+            model: resolved.meta?.version ?? pair.model,
+            requests: 0,
+            fail: 0,
+            tokens: 0,
+            members: new Set()
+        };
+        family.requests += pair.requests;
+        family.fail += pair.fail;
+        family.tokens += pair.tokens;
+        family.members.add(pair.model);
+        byModelFamilyMap.set(groupKey, family);
+    }
+    const byModelFamily = [...byModelFamilyMap.values()]
+        .sort((left, right) => right.requests - left.requests)
+        .slice(0, 10)
+        .map(row => ({ ...row, members: [...row.members] }));
+
     return {
         at: now,
         /** 任一流水文件超限被跳过：页面标「仅按内存流水」，不把不完整读数当完整今日 */
@@ -421,6 +467,12 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
         byModel: [...byModelMap.values()]
             .sort((left, right) => right.requests - left.requests)
             .slice(0, 10),
+        /**
+         * 今日 Top 模型（按知识库 / 架构师归类并成家族行，最多 10 条）。
+         * 与 byModel 的区别：byModel 保留上游原始模型名（运行监控页仍用），
+         * 这份把同一家族的变体（如 deepseek-v4.1-flash 各后缀）并成一行，供大屏「Top 模型」。
+         */
+        byModelFamily,
         /** 今日失败类型（按次数） */
         failKinds: [...failMap.values()].sort((left, right) => right.count - left.count),
         latency: {

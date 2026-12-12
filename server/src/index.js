@@ -1503,7 +1503,12 @@ app.get('/api/router/monitor', async () => {
     }
     if (!monitorPending) {
         monitorPending = (async () => {
-            const data = collectMonitor({ dataDir: DATA_DIR, now: Date.now() });
+            // 模型家族榜跟账本 / 模型能力页同一把尺：架构师的归类映射（routing.modelAliases）
+            const data = collectMonitor({
+                dataDir: DATA_DIR,
+                now: Date.now(),
+                modelAliases: config.routing?.modelAliases ?? {}
+            });
             return {
                 ...data,
                 /** 进程运行时长（秒）：页面状态带显示「Router 运行了多久」 */

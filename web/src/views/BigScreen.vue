@@ -25,9 +25,9 @@ import { useCountUp } from '../components/ro/useRoMotion.js';
  * 版面（一屏十四块，全部按可视高度分配，页面本身不出滚动条）：
  * 1. 顶带：大时钟 / 日期 / 运行时长 / 接入健康 / 告警 / 链路脉冲；
  * 2. KPI 带：今日请求 / 成功率 / Token / 处理中 / 排队 / 换号 / 首字 P50 / 耗时 P95；
- * 3. 主区：左列上下两块（近 60 分钟流量 / 渠道成功率，左右两列排），中间两列四块
- *    （渠道实时 / Top 渠道 / 今日 24 小时趋势 / Top 模型），最右一列实时链路；
- * 4. 底区五列：实时请求流、今日签到、接入读数、失败构成、换号原因。
+ * 3. 主区：左列上下两块（近 60 分钟流量 / 渠道成功率，左右两列排），中间两列五块
+ *    （渠道实时 / 今日 24 小时趋势 / 第三列三张等高小卡：Top 渠道 / Top 模型 / 失败构成），最右一列实时链路；
+ * 4. 底区五列：实时请求流、今日签到、接入读数、实测健康、换号原因。
  *
  * 取数节奏：运行态与流水 5 秒、今日统计与接入 15 秒、签到 60 秒。
  * 数据全部来自 Router 自己的运行态与流水（monitor / status / requests / switches / makeup / overview / metrics），
@@ -528,9 +528,16 @@ const topChannels = computed(() => {
     });
 });
 
-/** Top 模型：按今日请求数，取前 6 */
+/**
+ * Top 模型：按今日请求数，取前 6。
+ *
+ * 口径是「家族行」：后端 byModelFamily 已按知识库 / 架构师的模型归类把同一家族的变体并成一行
+ * （如 deepseek-v4.1-flash 各后缀 → DeepSeek-V4.1-Flash），展示名用官方版本号；
+ * 后端还没上这个字段时回落 byModel 的原始模型名，卡面照样出数。
+ */
 const topModels = computed(() => {
-    const rows = Array.isArray(monitor.value?.byModel) ? monitor.value.byModel : [];
+    const familyRows = Array.isArray(monitor.value?.byModelFamily) ? monitor.value.byModelFamily : null;
+    const rows = familyRows ?? (Array.isArray(monitor.value?.byModel) ? monitor.value.byModel : []);
     const sorted = [...rows].sort((left, right) => numOf(right.requests) - numOf(left.requests)).slice(0, 6);
     const peak = sorted.reduce((max, row) => Math.max(max, numOf(row.requests)), 0);
     return sorted.map((row, index) => {
@@ -539,11 +546,18 @@ const topModels = computed(() => {
         if (peak > 0) {
             width = Math.max(4, Math.round((requests / peak) * 100));
         }
+        const members = Array.isArray(row.members) ? row.members.filter(Boolean) : [];
+        // 悬浮说明：这行家族合并了哪些上游原始模型名（认不出的单行就显示原名）
+        let title = String(row.model ?? '');
+        if (members.length > 0) {
+            title = `${title} · ${members.join(' / ')}`;
+        }
         return {
             index,
             model: String(row.model ?? ''),
             requests,
             tokens: numOf(row.tokens),
+            title,
             width
         };
     });
@@ -941,19 +955,45 @@ const switchPairs = computed(() => {
     }));
 });
 
-// ── 实测指标小结 ────────────────────────────────────────────
+// ── 实测健康（最差条目） ────────────────────────────────────
 
-/** 实测健康：样本数前 3 条「渠道 × 模型」的成功率（底区接入读数下方一行） */
-const metricTop = computed(() => {
+/** 样本门槛：少于这么多，成功率还看不出问题，不排进「最差」榜 */
+const HEALTH_MIN_SAMPLES = 10;
+
+/**
+ * 实测健康：近窗「渠道 × 模型」实测里成功率最低的 5 条。
+ *
+ * 数据源是 Router 自己的 channelMetrics（半衰期窗口 EWMA，15 秒一拉），**不是今日口径**——
+ * 卡头必须标「近窗」，别和「渠道成功率（今日）」混读。样本都不到门槛时放宽门槛，
+ * 但成功率缺失的条目不参与（不拿 0 冒充失败）。
+ */
+const healthRows = computed(() => {
     const rows = Array.isArray(metrics.value?.entries) ? metrics.value.entries : [];
-    const sorted = [...rows].sort((left, right) => numOf(right.samples) - numOf(left.samples)).slice(0, 3);
-    return sorted.map(row => ({
-        key: `${row.provider}::${row.model}`,
-        label: rankLabelOf(row.provider),
-        model: String(row.model ?? ''),
-        rate: row.successRate === null || row.successRate === undefined ? null : Math.round(numOf(row.successRate) * 1000) / 10,
-        ttft: row.ttftMs ?? null
-    }));
+    const withRate = rows.filter(row => row && row.successRate !== null && row.successRate !== undefined);
+    const enough = withRate.filter(row => numOf(row.samples) >= HEALTH_MIN_SAMPLES);
+    const pool = enough.length > 0 ? enough : withRate;
+    return [...pool]
+        .sort((left, right) => numOf(left.successRate) - numOf(right.successRate))
+        .slice(0, 5)
+        .map(row => {
+            const rate = Math.round(numOf(row.successRate) * 1000) / 10;
+            // 成功率分档：<60% 红、<90% 黄、其余绿
+            let tone = 'ok';
+            if (rate < 60) {
+                tone = 'danger';
+            } else if (rate < 90) {
+                tone = 'warn';
+            }
+            return {
+                key: `${row.provider}::${row.model}`,
+                provider: row.provider,
+                label: rankLabelOf(row.provider),
+                model: String(row.model ?? ''),
+                rate,
+                samples: numOf(row.samples),
+                tone
+            };
+        });
 });
 
 /** 读数失败提示 */
@@ -1165,26 +1205,6 @@ const readFailed = computed(() => error.value !== '');
                 </ul>
             </article>
 
-            <!-- Top 渠道 -->
-            <article class="bs-card is-topchan">
-                <header class="bs-card-head">
-                    <h2>Top 渠道</h2>
-                    <span class="bs-card-meta">今日请求数</span>
-                </header>
-                <ul class="bs-rank-list">
-                    <li v-for="row in topChannels" :key="row.provider">
-                        <span class="bs-rank-name is-logo" :title="row.provider">
-                            <ProviderLogo :provider="row.provider" :label="row.label" :size="12" :radius="3" />
-                            <em>{{ row.label }}</em>
-                        </span>
-                        <span class="bs-rank-bar"><i :style="{ width: `${row.width}%` }"></i></span>
-                        <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
-                        <span v-if="row.fail > 0" class="bs-rank-fail">{{ fmtInt(row.fail) }}</span>
-                    </li>
-                    <li v-if="topChannels.length === 0" class="bs-empty">今天还没有请求</li>
-                </ul>
-            </article>
-
             <!-- 今日 24 小时趋势 -->
             <article class="bs-card is-hours">
                 <header class="bs-card-head">
@@ -1213,21 +1233,82 @@ const readFailed = computed(() => error.value !== '');
                 </footer>
             </article>
 
-            <!-- Top 模型 -->
-            <article class="bs-card is-topmodel">
-                <header class="bs-card-head">
-                    <h2>Top 模型</h2>
-                    <span class="bs-card-meta">今日请求数</span>
-                </header>
-                <ul class="bs-rank-list">
-                    <li v-for="row in topModels" :key="row.model">
-                        <span class="bs-rank-name" :title="row.model">{{ row.model }}</span>
-                        <span class="bs-rank-bar is-model"><i :style="{ width: `${row.width}%` }"></i></span>
-                        <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
-                    </li>
-                    <li v-if="topModels.length === 0" class="bs-empty">今天还没有请求</li>
-                </ul>
-            </article>
+            <!-- 第三列：Top 渠道 / Top 模型 / 失败构成 三张等高小卡（跨主区两行，均分高度） -->
+            <div class="bs-stack">
+                <article class="bs-card is-topchan">
+                    <header class="bs-card-head">
+                        <h2>Top 渠道</h2>
+                        <span class="bs-card-meta">今日请求数</span>
+                    </header>
+                    <ul class="bs-rank-list">
+                        <li v-for="row in topChannels" :key="row.provider">
+                            <span class="bs-rank-name is-logo" :title="row.provider">
+                                <ProviderLogo :provider="row.provider" :label="row.label" :size="12" :radius="3" />
+                                <em>{{ row.label }}</em>
+                            </span>
+                            <span class="bs-rank-bar"><i :style="{ width: `${row.width}%` }"></i></span>
+                            <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
+                            <span v-if="row.fail > 0" class="bs-rank-fail">{{ fmtInt(row.fail) }}</span>
+                        </li>
+                        <li v-if="topChannels.length === 0" class="bs-empty">今天还没有请求</li>
+                    </ul>
+                </article>
+
+                <article class="bs-card is-topmodel">
+                    <header class="bs-card-head">
+                        <h2>Top 模型</h2>
+                        <span class="bs-card-meta">今日请求数 · 按家族</span>
+                    </header>
+                    <ul class="bs-rank-list">
+                        <li v-for="row in topModels" :key="row.model">
+                            <span class="bs-rank-name" :title="row.title">{{ row.model }}</span>
+                            <span class="bs-rank-bar is-model"><i :style="{ width: `${row.width}%` }"></i></span>
+                            <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
+                        </li>
+                        <li v-if="topModels.length === 0" class="bs-empty">今天还没有请求</li>
+                    </ul>
+                </article>
+
+                <article class="bs-card is-failcard">
+                    <header class="bs-card-head">
+                        <h2>失败构成</h2>
+                        <span class="bs-card-meta">
+                            今日 <b>{{ fmtInt(failTotal) }}</b> 次
+                            <template v-if="failRate !== null">· {{ failRate }}%</template>
+                        </span>
+                    </header>
+                    <div class="bs-fail is-compact">
+                        <div class="bs-ring is-fail">
+                            <svg viewBox="0 0 100 100" aria-hidden="true">
+                                <circle class="bs-ring-track" cx="50" cy="50" :r="DONUT_R" />
+                                <circle
+                                    v-for="segment in failDonut.segments"
+                                    :key="segment.code"
+                                    class="bs-ring-value"
+                                    cx="50"
+                                    cy="50"
+                                    :r="DONUT_R"
+                                    :style="{ stroke: segment.color }"
+                                    :stroke-dasharray="segment.dash"
+                                    :stroke-dashoffset="segment.offset"
+                                    transform="rotate(-90 50 50)"
+                                />
+                            </svg>
+                            <span class="bs-ring-text is-small">
+                                <b>{{ fmtInt(failDonut.total) }}</b>
+                            </span>
+                        </div>
+                        <ul class="bs-fail-legend">
+                            <li v-for="segment in failDonut.segments" :key="segment.code">
+                                <i class="bs-swatch" :style="{ background: segment.color }"></i>
+                                <span :title="segment.label">{{ segment.label }}</span>
+                                <b>{{ fmtInt(segment.count) }}</b>
+                            </li>
+                            <li v-if="failDonut.segments.length === 0" class="bs-empty">今天没有失败</li>
+                        </ul>
+                    </div>
+                </article>
+            </div>
 
             <!-- 实时链路：会话 → 请求次数 → 请求的模型 -->
             <article class="bs-card is-chain">
@@ -1347,52 +1428,26 @@ const readFailed = computed(() => error.value !== '');
                     </li>
                     <li v-if="accessRows.length === 0" class="bs-empty">还没读到接入清单</li>
                 </ul>
-                <div v-if="metricTop.length > 0" class="bs-metric-strip">
-                    <span v-for="row in metricTop" :key="row.key" :title="`${row.label} / ${row.model}`">
-                        {{ row.label }} <b>{{ row.rate === null ? '—' : `${row.rate}%` }}</b>
-                    </span>
-                </div>
             </article>
 
-            <!-- 失败构成 -->
+            <!-- 实测健康：样本够的「渠道 × 模型」里成功率最低的几条（近窗，不是今日） -->
             <article class="bs-card">
                 <header class="bs-card-head">
-                    <h2>失败构成</h2>
-                    <span class="bs-card-meta">
-                        今日 <b>{{ fmtInt(failTotal) }}</b> 次
-                        <template v-if="failRate !== null">· {{ failRate }}%</template>
-                    </span>
+                    <h2>实测健康</h2>
+                    <span class="bs-card-meta">近窗 · 最差 5 条</span>
                 </header>
-                <div class="bs-fail">
-                    <div class="bs-ring is-fail">
-                        <svg viewBox="0 0 100 100" aria-hidden="true">
-                            <circle class="bs-ring-track" cx="50" cy="50" :r="DONUT_R" />
-                            <circle
-                                v-for="segment in failDonut.segments"
-                                :key="segment.code"
-                                class="bs-ring-value"
-                                cx="50"
-                                cy="50"
-                                :r="DONUT_R"
-                                :style="{ stroke: segment.color }"
-                                :stroke-dasharray="segment.dash"
-                                :stroke-dashoffset="segment.offset"
-                                transform="rotate(-90 50 50)"
-                            />
-                        </svg>
-                        <span class="bs-ring-text is-small">
-                            <b>{{ fmtInt(failDonut.total) }}</b>
+                <ul class="bs-health-list">
+                    <li v-for="row in healthRows" :key="row.key" :title="`${row.label} / ${row.model} · 样本 ${row.samples}`">
+                        <ProviderLogo :provider="row.provider" :label="row.label" :size="12" :radius="3" />
+                        <span class="bs-health-name">
+                            <em>{{ row.label }}</em>
+                            <i>{{ row.model }}</i>
                         </span>
-                    </div>
-                    <ul class="bs-fail-legend">
-                        <li v-for="segment in failDonut.segments" :key="segment.code">
-                            <i class="bs-swatch" :style="{ background: segment.color }"></i>
-                            <span :title="segment.label">{{ segment.label }}</span>
-                            <b>{{ fmtInt(segment.count) }}</b>
-                        </li>
-                        <li v-if="failDonut.segments.length === 0" class="bs-empty">今天没有失败</li>
-                    </ul>
-                </div>
+                        <span class="bs-health-rate" :class="`is-${row.tone}`">{{ row.rate === null ? '—' : `${row.rate}%` }}</span>
+                        <span class="bs-health-samples">{{ fmtInt(row.samples) }}</span>
+                    </li>
+                    <li v-if="healthRows.length === 0" class="bs-empty">样本还不够，暂无实测</li>
+                </ul>
             </article>
 
             <!-- 换号原因 -->
@@ -1936,19 +1991,33 @@ const readFailed = computed(() => error.value !== '');
     grid-row: 1;
 }
 
-.bs-main > .is-topchan {
-    grid-column: 3;
-    grid-row: 1;
-}
-
 .bs-main > .is-hours {
     grid-column: 2;
     grid-row: 2;
 }
 
-.bs-main > .is-topmodel {
+/* 第三列：Top 渠道 / Top 模型 / 失败构成 三张等高小卡，跨主区两行均分高度 */
+.bs-main > .bs-stack {
+    display: grid;
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    gap: clamp(6px, 0.7vw, 12px);
+    min-height: 0;
     grid-column: 3;
-    grid-row: 2;
+    grid-row: 1 / span 2;
+}
+
+/* 半高小卡里的榜单：行距与字号收一档，保证 5 行家族排在格子里放得下 */
+.bs-stack .bs-rank-list {
+    gap: clamp(1px, 0.25vh, 3px);
+}
+
+.bs-stack .bs-rank-list li {
+    font-size: clamp(9px, 0.66vw, 11.5px);
+}
+
+/* 半高格更窄：给模型名多让一点宽度（家族名如 DeepSeek-V4.1-Flash-1017 尾巴才看得见） */
+.bs-stack .bs-rank-name {
+    width: 46%;
 }
 
 /* 实时链路独占最右一列、跨两行：会话多，需要整列高度 */
@@ -2703,21 +2772,83 @@ const readFailed = computed(() => error.value !== '');
     text-align: right;
 }
 
-.bs-metric-strip {
+/* ── 实测健康 ───────────────────────────────────────────── */
+.bs-health-list {
     display: flex;
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    gap: clamp(5px, 0.6vw, 12px);
-    padding-top: clamp(3px, 0.4vh, 6px);
-    border-top: 1px solid rgba(17, 24, 39, 0.07);
-    color: var(--bs-faint);
-    font-size: clamp(8.5px, 0.6vw, 11px);
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: clamp(3px, 0.5vh, 7px);
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
 }
 
-.bs-metric-strip b {
-    color: var(--bs-ok);
+.bs-health-list li {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-size: clamp(9.5px, 0.68vw, 12px);
+}
+
+/* 两行：渠道简称在上、模型名在下；卡片窄，两者都省略尾巴 */
+.bs-health-name {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.15;
+}
+
+.bs-health-name em {
+    overflow: hidden;
+    color: var(--bs-text-soft);
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-health-name i {
+    overflow: hidden;
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10.5px);
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-health-rate {
+    flex: 0 0 auto;
+    min-width: 3.2em;
     font-family: var(--font-mono);
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.bs-health-rate.is-ok {
+    color: var(--bs-ok);
+}
+
+.bs-health-rate.is-warn {
+    color: var(--bs-warn);
+}
+
+.bs-health-rate.is-danger {
+    color: var(--bs-danger);
+}
+
+.bs-health-samples {
+    flex: 0 0 auto;
+    min-width: 2.6em;
+    color: var(--bs-faint);
+    font-family: var(--font-mono);
+    font-size: clamp(8px, 0.58vw, 10.5px);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
 }
 
 /* ── 失败构成 ───────────────────────────────────────────── */
@@ -2727,6 +2858,24 @@ const readFailed = computed(() => error.value !== '');
     align-items: center;
     gap: clamp(8px, 0.9vw, 16px);
     min-height: 0;
+}
+
+/* 半高卡里的版本：环形缩小，图例字号收一档 */
+.bs-fail.is-compact {
+    gap: clamp(8px, 0.7vw, 12px);
+}
+
+.bs-fail.is-compact .bs-ring {
+    width: clamp(48px, 4vw, 64px);
+    height: clamp(48px, 4vw, 64px);
+}
+
+.bs-fail.is-compact .bs-ring-text.is-small b {
+    font-size: clamp(11px, 0.95vw, 16px);
+}
+
+.bs-fail.is-compact .bs-fail-legend li {
+    font-size: clamp(8.5px, 0.6vw, 11px);
 }
 
 .bs-fail-legend {

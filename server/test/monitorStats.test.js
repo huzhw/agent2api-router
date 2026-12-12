@@ -147,3 +147,54 @@ test('流水文件超过上限时标 partial，不拿不完整读数冒充今日
     assert.equal(data.partial, true);
     assert.equal(data.today.requests, 0);
 });
+
+test('Top 模型家族榜：按知识库归类并行，byModel 仍保留原始模型名', () => {
+    const dir = makeDir();
+    const now = new Date(2026, 11, 10, 10, 30, 0).getTime();
+    writeJsonl(dir, 'requests', new Date(now), [
+        { ts: new Date(2026, 11, 10, 10, 1, 0).getTime(), requestId: 'req-1', provider: 'raccoon', upstreamModel: 'deepseek-v4.1-flash', status: 200, totalTokens: 10 },
+        { ts: new Date(2026, 11, 10, 10, 2, 0).getTime(), requestId: 'req-2', provider: 'raccoon', upstreamModel: 'deepseek-v4.1-flash-max', status: 200, totalTokens: 20 },
+        { ts: new Date(2026, 11, 10, 10, 3, 0).getTime(), requestId: 'req-3', provider: 'trae', upstreamModel: 'MiniMax-M3.1-Flash', status: 200, totalTokens: 30 },
+        { ts: new Date(2026, 11, 10, 10, 4, 0).getTime(), requestId: 'req-4', provider: 'trae', upstreamModel: 'unknown-model-x', status: 500 }
+    ]);
+    const data = collectMonitor({ dataDir: dir, now });
+
+    // 老字段 byModel 保持上游原始模型名（运行监控页还在用），不跟着归类
+    assert.deepEqual(
+        data.byModel.map(row => row.model).sort(),
+        ['MiniMax-M3.1-Flash', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-max', 'unknown-model-x']
+    );
+
+    // 同家族两个变体并成一行：请求 / token 累加，展示知识库官方版本名，members 留原名
+    const top = data.byModelFamily.find(row => row.key === 'ds-v41f');
+    assert.equal(top.model, 'DeepSeek-V4.1-Flash');
+    assert.equal(top.requests, 2);
+    assert.equal(top.tokens, 30);
+    assert.deepEqual(top.members.sort(), ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-max']);
+
+    // 知识库认不出的模型独立成行，展示原名
+    const unknown = data.byModelFamily.find(row => row.key === 'unknown-model-x');
+    assert.equal(unknown.model, 'unknown-model-x');
+    assert.equal(unknown.fail, 1);
+});
+
+test('Top 模型家族榜：架构师归类映射优先于知识库猜法', () => {
+    const dir = makeDir();
+    const now = new Date(2026, 11, 10, 10, 30, 0).getTime();
+    writeJsonl(dir, 'requests', new Date(now), [
+        { ts: new Date(2026, 11, 10, 10, 1, 0).getTime(), requestId: 'req-1', provider: 'agent2api::trae', upstreamModel: 'MiniMax-M3.1-Flash', status: 200 },
+        { ts: new Date(2026, 11, 10, 10, 2, 0).getTime(), requestId: 'req-2', provider: 'agent2api::trae', upstreamModel: 'MiniMax-M4', status: 200 }
+    ]);
+    const data = collectMonitor({
+        dataDir: dir,
+        now,
+        // 架构师把 M3.1 明确归到 M4 行：应放弃知识库默认的 mm-m31f；映射键用裸渠道 id（不带队接入前缀）
+        modelAliases: { 'trae|minimax-m3-1-flash': 'mm-m4' }
+    });
+
+    assert.equal(data.byModelFamily.length, 1);
+    assert.equal(data.byModelFamily[0].key, 'mm-m4');
+    assert.equal(data.byModelFamily[0].model, 'MiniMax-M4');
+    assert.equal(data.byModelFamily[0].requests, 2);
+    assert.deepEqual(data.byModelFamily[0].members.sort(), ['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+});
