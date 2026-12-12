@@ -930,23 +930,26 @@ async function hiddenTaskRows() {
         logLine('tasks', `读取每日签到状态失败：${error?.message || String(error)}`);
     }
 
-    // 保留积分轮换（已停用时只停轮换，任务行照常显示方便核对；不调 status()：它会重建逐号清单，页面上不需要）
-    rows.push(withTaskScope({
-        label: '保留积分轮换',
-        desc: '按渠道每天轮换网关的余额跳过阈值',
-        descDetail: '每天 04:10 起逐号串行写网关账号的余额限制器阈值（只改「账号级 / 余额 / 小于 / 跳过」那一组），'
-            + '写完回读核对；功能停用时只停轮换，已写的阈值要点「还原网关阈值」才清',
-        source: '网关 /api/accounts/{id}',
-        kind: '自动维护',
-        intervalSec: 60,
-        lastAt: 0,
-        lastMs: null,
-        lastOk: null,
-        lastDetail: '',
-        nextAt: 0,
-        running: false,
-        runs: []
-    }, { accessId: 'agent2api' }));
+    // 保留积分轮换：功能已停用（enabled=false）时整行不展示 —— 停用的东西挂在任务页上
+    // 还带「立即跑」，容易让人以为它还在跑；重新启用后下一轮刷新自动恢复这一行。
+    if (config.routing?.gatewayReserve?.enabled === true) {
+        rows.push(withTaskScope({
+            label: '保留积分轮换',
+            desc: '按渠道每天轮换网关的余额跳过阈值',
+            descDetail: '每天 04:10 起逐号串行写网关账号的余额限制器阈值（只改「账号级 / 余额 / 小于 / 跳过」那一组），'
+                + '写完回读核对；功能停用时只停轮换，已写的阈值要点「还原网关阈值」才清',
+            source: '网关 /api/accounts/{id}',
+            kind: '自动维护',
+            intervalSec: 60,
+            lastAt: 0,
+            lastMs: null,
+            lastOk: null,
+            lastDetail: '',
+            nextAt: 0,
+            running: false,
+            runs: []
+        }, { accessId: 'agent2api' }));
+    }
 
     // 实测健康分：常驻轮询网关库，没有手动入口
     const metricsInfo = metrics.info();
