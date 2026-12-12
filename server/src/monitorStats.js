@@ -208,7 +208,7 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
     const durationSamples = [];
     /** 按接入分账：accessId → 今日读数（页面接入卡用 Router 自己的流水，不在各接入账本之间混算） */
     const byAccessMap = new Map();
-    /** 今日 Top：渠道 / 模型 / 失败类型（页面「今日 Top」块用） */
+    /** 今日 Top：渠道 / 模型 / 失败类型（页面「今日 Top」块用；渠道这一份同时供「渠道成功率」用） */
     const byChannelMap = new Map();
     const byModelMap = new Map();
     const failMap = new Map();
@@ -250,10 +250,12 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
         // 渠道 / 模型 Top：按今日请求数排
         const provider = String(row.provider ?? '');
         if (provider) {
-            const channelBucket = byChannelMap.get(provider) ?? { provider, requests: 0, fail: 0, tokens: 0 };
+            const channelBucket = byChannelMap.get(provider) ?? { provider, requests: 0, ok: 0, fail: 0, tokens: 0 };
             channelBucket.requests += 1;
             channelBucket.tokens += rowTokens;
-            if (!rowOk) {
+            if (rowOk) {
+                channelBucket.ok += 1;
+            } else {
                 channelBucket.fail += 1;
             }
             byChannelMap.set(provider, channelBucket);
@@ -393,7 +395,28 @@ export function collectMonitor({ dataDir, now = Date.now(), maxFileBytes = DEFAU
         /** 今日 Top 渠道（按请求数，最多 10 条） */
         byChannel: [...byChannelMap.values()]
             .sort((left, right) => right.requests - left.requests)
-            .slice(0, 10),
+            .slice(0, 10)
+            .map(row => ({
+                provider: row.provider,
+                requests: row.requests,
+                fail: row.fail,
+                tokens: row.tokens
+            })),
+        /**
+         * 今日各渠道成功率（全部有量渠道，不截断）。
+         *
+         * 与 byChannel 的区别：byChannel 是「量最大的 10 个渠道」，只够画榜；
+         * 这份是当天所有接过请求的渠道，供大屏「渠道成功率」逐条列。
+         * 口径与 today 相同（按 requestId 去重、结果取最后一次尝试），ok 就是成功数。
+         */
+        channelRates: [...byChannelMap.values()]
+            .sort((left, right) => right.requests - left.requests)
+            .map(row => ({
+                provider: row.provider,
+                requests: row.requests,
+                ok: row.ok,
+                fail: row.fail
+            })),
         /** 今日 Top 模型（按请求数，最多 10 条） */
         byModel: [...byModelMap.values()]
             .sort((left, right) => right.requests - left.requests)

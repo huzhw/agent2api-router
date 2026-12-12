@@ -100,6 +100,42 @@ test('换号汇总：原因分档与「从谁换到谁」计数', () => {
     assert.equal(bySession.get('sess-1'), 2);
 });
 
+test('渠道成功率分账：今日全部有量渠道都出，不按请求数截断', () => {
+    const dir = makeDir();
+    const now = new Date(2026, 11, 10, 10, 30, 0).getTime();
+    const rows = [];
+    // 12 个渠道各 1 次请求：超过 byChannel 的 10 条上限，channelRates 要全给
+    for (let index = 0; index < 12; index += 1) {
+        rows.push({
+            ts: new Date(2026, 11, 10, 10, 10, index).getTime(),
+            requestId: `req-${index}`,
+            provider: `agent2api::p${index}`,
+            status: index === 0 ? 500 : 200
+        });
+    }
+    // 同一个渠道再来一次成功，凑成「1 成功 1 失败」
+    rows.push({
+        ts: new Date(2026, 11, 10, 10, 20, 0).getTime(),
+        requestId: 'req-ok',
+        provider: 'agent2api::p0',
+        status: 200
+    });
+    writeJsonl(dir, 'requests', new Date(now), rows);
+    const data = collectMonitor({ dataDir: dir, now });
+
+    // Top 榜仍只给 10 条
+    assert.equal(data.byChannel.length, 10);
+    // 成功率表给全部 12 个渠道
+    assert.equal(data.channelRates.length, 12);
+    const byProvider = new Map(data.channelRates.map(item => [item.provider, item]));
+    assert.equal(byProvider.get('agent2api::p0').requests, 2);
+    assert.equal(byProvider.get('agent2api::p0').ok, 1);
+    assert.equal(byProvider.get('agent2api::p0').fail, 1);
+    assert.equal(byProvider.get('agent2api::p1').requests, 1);
+    assert.equal(byProvider.get('agent2api::p1').ok, 1);
+    assert.equal(byProvider.get('agent2api::p1').fail, 0);
+});
+
 test('流水文件超过上限时标 partial，不拿不完整读数冒充今日', () => {
     const dir = makeDir();
     const now = new Date(2026, 11, 10, 10, 30, 0).getTime();

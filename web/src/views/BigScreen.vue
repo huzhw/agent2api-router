@@ -20,10 +20,11 @@ import { useCountUp } from '../components/ro/useRoMotion.js';
  *
  * 定位：不进任何菜单（VIEWS 里有它、NAV_* 里没有），只能靠深链或运行监控页头「大屏」按钮打开。
  *
- * 版面（一屏十三块，全部按可视高度分配，页面本身不出滚动条）：
+ * 版面（一屏十四块，全部按可视高度分配，页面本身不出滚动条）：
  * 1. 顶带：大时钟 / 日期 / 运行时长 / 接入健康 / 告警 / 链路脉冲；
  * 2. KPI 带：今日请求 / 成功率 / Token / 处理中 / 排队 / 换号 / 首字 P50 / 耗时 P95；
- * 3. 主区三列：近 60 分钟流量（大图）、渠道实时、Top 渠道、今日 24 小时趋势、Top 模型；
+ * 3. 主区：左列上下两块（近 60 分钟流量 / 渠道成功率），中间两列四块
+ *    （渠道实时 / Top 渠道 / 今日 24 小时趋势 / Top 模型），最右一列实时链路；
  * 4. 底区五列：实时请求流、今日签到、接入读数、失败构成、换号原因。
  *
  * 取数节奏：运行态与流水 5 秒、今日统计与接入 15 秒、签到 60 秒。
@@ -149,6 +150,12 @@ onMounted(() => {
     clockTimer = setInterval(() => {
         clock.value = Date.now();
     }, 1000);
+    // 「渠道成功率」卡按实测高度算放得下几行：卡高随窗口变，得跟住
+    measureRateList();
+    if (typeof ResizeObserver === 'function' && rateListRef.value) {
+        rateObserver = new ResizeObserver(() => measureRateList());
+        rateObserver.observe(rateListRef.value);
+    }
 });
 
 onBeforeUnmount(() => {
@@ -156,6 +163,10 @@ onBeforeUnmount(() => {
     clearInterval(slowTimer);
     clearInterval(makeupTimer);
     clearInterval(clockTimer);
+    if (rateObserver) {
+        rateObserver.disconnect();
+        rateObserver = null;
+    }
 });
 
 // ── 顶带 ────────────────────────────────────────────────────
@@ -541,6 +552,99 @@ const topModels = computed(() => {
         };
     });
 });
+
+// ── 渠道成功率 ──────────────────────────────────────────────
+
+/**
+ * 今日每个有量渠道的访问成功率。
+ *
+ * 数据优先取 monitor.channelRates（后端给当天全部有量渠道，不截断）；
+ * 后端还没上这个字段时回落 byChannel（只到请求数前 10），卡面照样出数。
+ *
+ * 口径红线：ok / requests 由后端算好（按 requestId 去重、结果取最后一次尝试），
+ * 与 KPI 带的「成功率」同一把尺；前端不拿「失败次数 / 尝试次数」自己除，
+ * 那样会把重试算成多次请求，口径会漂。
+ *
+ * 排序：成功率低的排前面 —— 这块卡是给「找出不行的渠道」用的。
+ * 同一成功率按请求数倒序（量大的排前）。
+ */
+const channelRateRows = computed(() => {
+    const source = Array.isArray(monitor.value?.channelRates) && monitor.value.channelRates.length > 0
+        ? monitor.value.channelRates
+        : (Array.isArray(monitor.value?.byChannel) ? monitor.value.byChannel : []);
+    const list = source.map(row => {
+        const requests = numOf(row?.requests);
+        // channelRates 带 ok；回落 byChannel 时只有 fail，成功数用「请求数 − 失败数」补
+        const ok = row?.ok === undefined || row?.ok === null ? requests - numOf(row?.fail) : numOf(row?.ok);
+        const rate = requests > 0 ? Math.round((ok / requests) * 1000) / 10 : null;
+        let tone = 'idle';
+        if (rate !== null) {
+            if (rate < 95) {
+                tone = 'danger';
+            } else if (rate < 100) {
+                tone = 'warn';
+            } else {
+                tone = 'ok';
+            }
+        }
+        return {
+            provider: String(row?.provider ?? ''),
+            label: rankLabelOf(row?.provider),
+            requests,
+            fail: numOf(row?.fail),
+            rate,
+            tone,
+            width: rate === null ? 0 : Math.max(2, Math.min(100, rate))
+        };
+    });
+    list.sort((left, right) => {
+        if (left.rate !== right.rate) {
+            return (left.rate ?? 101) - (right.rate ?? 101);
+        }
+        return right.requests - left.requests;
+    });
+    return list;
+});
+
+/**
+ * 行高（px）：JS 算「卡里放得下几行」、CSS 排行高都读这一个数，两边不会各写一份漂开。
+ * 卡高随窗口变，固定行数会漏（多出来的被裁掉）或留白，所以行数按实测高度算。
+ */
+const RATE_ROW_H = 18;
+/** 行数上限：再多也塞不进一块卡，别白渲染 */
+const RATE_ROWS_MAX = 12;
+
+/** 列表可视高度（px） */
+const rateListHeight = ref(0);
+/** 列表元素引用 */
+const rateListRef = ref(null);
+let rateObserver = null;
+
+/** 量列表可视高度：变化超过 1px 才写（避免浮点抖动引发无谓重渲染） */
+function measureRateList() {
+    const element = rateListRef.value;
+    if (!element) {
+        return;
+    }
+    const height = element.getBoundingClientRect().height;
+    if (height > 0 && Math.abs(height - rateListHeight.value) > 1) {
+        rateListHeight.value = height;
+    }
+}
+
+/** 卡里放得下的行：按实测高度算，装不满时再按上限收 */
+const channelRateVisible = computed(() => {
+    const list = channelRateRows.value;
+    if (rateListHeight.value <= 0) {
+        return list.slice(0, RATE_ROWS_MAX);
+    }
+    const fit = Math.floor(rateListHeight.value / RATE_ROW_H);
+    const count = Math.max(1, Math.min(RATE_ROWS_MAX, fit, list.length));
+    return list.slice(0, count);
+});
+
+/** 没露出的渠道数（卡脚提示，不假装这就是全部） */
+const channelRateHidden = computed(() => Math.max(0, channelRateRows.value.length - channelRateVisible.value.length));
 
 // ── 失败构成（环形） ────────────────────────────────────────
 
@@ -1001,6 +1105,37 @@ const readFailed = computed(() => error.value !== '');
                     <span><i class="bs-swatch is-brand"></i>请求量</span>
                     <span><i class="bs-swatch is-danger"></i>失败量</span>
                     <span class="bs-card-foot-right">每分钟一桶 · 5 秒刷新</span>
+                </footer>
+            </article>
+
+            <!-- 渠道成功率：今日每个有量渠道的访问成功率 -->
+            <article class="bs-card is-chanrates" :style="{ '--bs-rate-row-h': `${RATE_ROW_H}px` }">
+                <header class="bs-card-head">
+                    <h2>渠道成功率</h2>
+                    <span class="bs-card-meta">今日 · 按请求去重</span>
+                </header>
+                <div class="bs-rate-head">
+                    <span>渠道</span>
+                    <span></span>
+                    <span>成功率</span>
+                    <span>请求</span>
+                    <span>失败</span>
+                </div>
+                <ul ref="rateListRef" class="bs-rate-list">
+                    <li v-for="row in channelRateVisible" :key="row.provider" class="bs-rate-row" :class="`is-${row.tone}`">
+                        <span class="bs-rate-name" :title="row.provider">
+                            <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                            <em>{{ row.label }}</em>
+                        </span>
+                        <span class="bs-rate-bar"><i :style="{ width: `${row.width}%` }"></i></span>
+                        <span class="bs-rate-value">{{ row.rate === null ? '—' : `${row.rate}%` }}</span>
+                        <span class="bs-rate-count">{{ fmtInt(row.requests) }}</span>
+                        <span class="bs-rate-fail" :class="{ 'is-zero': row.fail === 0 }">{{ fmtInt(row.fail) }}</span>
+                    </li>
+                    <li v-if="channelRateVisible.length === 0" class="bs-empty">今天还没有请求</li>
+                </ul>
+                <footer v-if="channelRateHidden > 0" class="bs-card-foot">
+                    <span>另有 {{ channelRateHidden }} 个渠道未显示</span>
                 </footer>
             </article>
 
@@ -1764,9 +1899,16 @@ const readFailed = computed(() => error.value !== '');
     min-height: 0;
 }
 
+/* 近 60 分钟流量：只占左列第一行，流量图不再霸一整列 */
 .bs-main > .is-flow {
     grid-column: 1;
-    grid-row: span 2;
+    grid-row: 1;
+}
+
+/* 渠道成功率：左列第二行 */
+.bs-main > .is-chanrates {
+    grid-column: 1;
+    grid-row: 2;
 }
 
 /* 主区落位固定写死，别靠自动流：卡片顺序一改，链路就会被挤到第二行 */
@@ -1844,6 +1986,125 @@ const readFailed = computed(() => error.value !== '');
     height: 100%;
     color: var(--bs-faint);
     font-size: clamp(9px, 0.66vw, 12px);
+}
+
+/* ── 渠道成功率 ───────────────────────────────────────────── */
+/* 表头与数据行共用同一套列宽：渠道 | 条 | 成功率 | 请求 | 失败 */
+.bs-rate-head,
+.bs-rate-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 3.6em 2.9em 2.4em;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.bs-rate-head {
+    flex: 0 0 auto;
+    padding-bottom: 3px;
+    border-bottom: 1px solid rgba(17, 24, 39, 0.07);
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10.5px);
+}
+
+.bs-rate-head span:nth-child(3),
+.bs-rate-head span:nth-child(4),
+.bs-rate-head span:nth-child(5) {
+    text-align: right;
+}
+
+.bs-rate-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+}
+
+/* 行高固定（行高常量由 JS 注入同一份，JS 算放得下几行、CSS 排行高不漂） */
+.bs-rate-row {
+    flex: 0 0 auto;
+    height: var(--bs-rate-row-h);
+    font-size: clamp(9.5px, 0.7vw, 12.5px);
+}
+
+.bs-rate-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.bs-rate-name em {
+    overflow: hidden;
+    font-style: normal;
+    color: var(--bs-text-soft);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-rate-bar {
+    position: relative;
+    height: clamp(4px, 0.62vh, 8px);
+    overflow: hidden;
+    border-radius: 99px;
+    background: rgba(17, 24, 39, 0.07);
+}
+
+.bs-rate-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--bs-ok);
+    transition: width 0.5s ease;
+}
+
+.bs-rate-row.is-warn .bs-rate-bar i {
+    background: var(--bs-warn);
+}
+
+.bs-rate-row.is-danger .bs-rate-bar i {
+    background: var(--bs-danger);
+}
+
+.bs-rate-value {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: clamp(9.5px, 0.7vw, 12.5px);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.bs-rate-row.is-warn .bs-rate-value {
+    color: var(--bs-warn);
+}
+
+.bs-rate-row.is-danger .bs-rate-value {
+    color: var(--bs-danger);
+}
+
+.bs-rate-count {
+    color: var(--bs-muted);
+    font-family: var(--font-mono);
+    font-size: clamp(9px, 0.66vw, 12px);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.bs-rate-fail {
+    color: var(--bs-danger);
+    font-family: var(--font-mono);
+    font-size: clamp(9px, 0.66vw, 12px);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.bs-rate-fail.is-zero {
+    color: var(--bs-faint);
 }
 
 /* ── 渠道实时 ───────────────────────────────────────────── */
