@@ -9,6 +9,8 @@ import {
     fetchStatus,
     fetchSwitches
 } from '../api.js';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { ensureIcons } from '../icons.js';
 import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
 import { accountText, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
@@ -143,6 +145,10 @@ async function pullAll() {
 onMounted(() => {
     // 独立入口没有外壳帮忙预热渠道标签：本页自己拉一次（渠道名 / 简称 / 接入名都靠它）
     ensureChannelMeta();
+    // 渠道图标表（约 1.2MB，进程内只拉一次）：不预热的话 ProviderLogo 全落首字母色块
+    ensureIcons().catch(() => {
+        // 图标拉不到不影响读数：组件会退回首字母色块，不弹错、不占顶部红条
+    });
     pullAll();
     fastTimer = setInterval(pullFast, FAST_MS);
     slowTimer = setInterval(pullSlow, SLOW_MS);
@@ -685,6 +691,8 @@ const streamRows = computed(() => {
         list.push({
             key: String(row.requestId ?? `${row.ts}-${index}`) + index,
             time: fmtClock(numOf(row.ts)),
+            /** 原始渠道键（复合键照传）：渠道图标按它查，标签另有 provider */
+            providerId: String(row.provider ?? ''),
             provider: rankLabelOf(row.provider),
             model: String(row.upstreamModel ?? ''),
             account: accountText(row),
@@ -709,6 +717,7 @@ const streamRows = computed(() => {
  * 没有 sessionId 的请求各自算一条匿名记录（照后端流水口径，不硬凑）。
  *
  * 模型列只放前 3 个：一个会话跨多个模型时，再多也读不出重点，剩下的折成「+N」。
+ * 渠道同理只放前 2 个（卡片窄，再多把时间列挤出去），第 3 个起折成「+N」。
  */
 const chainSessions = computed(() => {
     const rows = Array.isArray(requests.value) ? requests.value : [];
@@ -731,6 +740,8 @@ const chainSessions = computed(() => {
                 sessionId,
                 requests: 0,
                 models: new Set(),
+                /** 渠道 → 出现次数（会话内换过渠道时按次数排，主用渠道排前面） */
+                providers: new Map(),
                 lastAt: 0,
                 ok: true,
                 tokens: 0
@@ -742,6 +753,10 @@ const chainSessions = computed(() => {
         const model = String(row.upstreamModel ?? '');
         if (model) {
             group.models.add(model);
+        }
+        const provider = String(row.provider ?? '');
+        if (provider) {
+            group.providers.set(provider, (group.providers.get(provider) ?? 0) + 1);
         }
         const ts = numOf(row.ts);
         if (ts >= group.lastAt) {
@@ -758,6 +773,10 @@ const chainSessions = computed(() => {
 
     const list = [...groups.values()].map(group => {
         const models = [...group.models];
+        /** 渠道按出现次数倒序：会话内换过渠道时，用得多的排前面 */
+        const providers = [...group.providers.entries()]
+            .sort((left, right) => right[1] - left[1])
+            .map(([provider]) => provider);
         let title = '匿名';
         if (group.sessionId) {
             title = shortSession(group.sessionId);
@@ -773,6 +792,12 @@ const chainSessions = computed(() => {
             requests: group.requests,
             models: models.slice(0, 3),
             modelMore: Math.max(0, models.length - 3),
+            /** 渠道（最多 2 个）：图标查原始键，文字用简称 */
+            channels: providers.slice(0, 2).map(provider => ({
+                id: provider,
+                label: rankLabelOf(provider)
+            })),
+            channelMore: Math.max(0, providers.length - 2),
             switches,
             tokens: group.tokens,
             lastAt: group.lastAt,
@@ -1101,7 +1126,8 @@ const readFailed = computed(() => error.value !== '');
                     <ul class="bs-rate-list" :style="{ '--bs-rate-rows': `${RATE_ROWS_PER_COL}` }">
                         <li v-for="row in channelRateVisible" :key="row.provider" class="bs-rate-row" :class="`is-${row.tone}`">
                             <span class="bs-rate-name" :title="row.provider">
-                                <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                                <!-- 渠道图标替代状态圆点：成功率的颜色已表达好/坏，图标负责认渠道 -->
+                                <ProviderLogo :provider="row.provider" :label="row.label" :size="12" :radius="3" />
                                 <em>{{ row.label }}</em>
                             </span>
                             <span class="bs-rate-value">{{ row.rate === null ? '—' : `${row.rate}%` }}</span>
@@ -1126,7 +1152,8 @@ const readFailed = computed(() => error.value !== '');
                 </header>
                 <ul class="bs-chan-list">
                     <li v-for="row in channelRows" :key="row.provider" :class="`is-${row.tone}`">
-                        <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                        <!-- 渠道图标替代状态圆点：锁 / 退避 / 在跑 已由右侧标签与数字表达 -->
+                        <ProviderLogo :provider="row.provider" :label="row.label" :size="13" :radius="3" />
                         <span class="bs-chan-name" :title="row.provider">{{ row.label }}</span>
                         <span class="bs-chan-account">{{ row.account }}</span>
                         <span class="bs-chan-count">{{ fmtInt(row.inflight) }}</span>
@@ -1146,7 +1173,10 @@ const readFailed = computed(() => error.value !== '');
                 </header>
                 <ul class="bs-rank-list">
                     <li v-for="row in topChannels" :key="row.provider">
-                        <span class="bs-rank-name" :title="row.provider">{{ row.label }}</span>
+                        <span class="bs-rank-name is-logo" :title="row.provider">
+                            <ProviderLogo :provider="row.provider" :label="row.label" :size="12" :radius="3" />
+                            <em>{{ row.label }}</em>
+                        </span>
                         <span class="bs-rank-bar"><i :style="{ width: `${row.width}%` }"></i></span>
                         <span class="bs-rank-value">{{ fmtInt(row.requests) }}</span>
                         <span v-if="row.fail > 0" class="bs-rank-fail">{{ fmtInt(row.fail) }}</span>
@@ -1211,6 +1241,17 @@ const readFailed = computed(() => error.value !== '');
                             <i class="bs-dot" :class="`is-${row.tone}`"></i>
                             <span class="bs-chain-session">{{ row.title }}</span>
                             <span class="bs-chain-count" title="这个会话最近的请求次数">{{ row.requests }} 次</span>
+                            <!-- 渠道：图标 + 简称，最多 2 个，其余折成 +N（卡片窄，再多会把时间列挤出去） -->
+                            <span
+                                v-for="channel in row.channels"
+                                :key="channel.id"
+                                class="bs-chain-chan"
+                                :title="channel.id"
+                            >
+                                <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
+                                <em>{{ channel.label }}</em>
+                            </span>
+                            <span v-if="row.channelMore > 0" class="bs-chain-chan-more">+{{ row.channelMore }}</span>
                             <span v-if="row.switches > 0" class="bs-tag is-warn">换号 {{ row.switches }}</span>
                             <span class="bs-chain-time">{{ row.time }}</span>
                         </div>
@@ -1235,7 +1276,8 @@ const readFailed = computed(() => error.value !== '');
                 <div class="bs-stream">
                     <div v-for="row in streamRows" :key="row.key" class="bs-stream-row" :class="`is-${row.tone}`">
                         <span class="bs-stream-time">{{ row.time }}</span>
-                        <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                        <!-- 渠道图标替代原来的结果圆点：图标自带渠道配色，结果色由状态文字体现 -->
+                        <ProviderLogo :provider="row.providerId" :label="row.provider" :size="13" :radius="3" />
                         <span class="bs-stream-chan">{{ row.provider }}</span>
                         <span class="bs-stream-model">{{ row.model }}</span>
                         <span class="bs-stream-account">{{ row.account }}</span>
@@ -2202,6 +2244,21 @@ const readFailed = computed(() => error.value !== '');
     white-space: nowrap;
 }
 
+/* 带图标的榜单名（Top 渠道）：图标与文字一行排，文字超出仍省略 */
+.bs-rank-name.is-logo {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.bs-rank-name.is-logo em {
+    overflow: hidden;
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .bs-rank-bar {
     position: relative;
     flex: 1 1 auto;
@@ -2316,6 +2373,35 @@ const readFailed = computed(() => error.value !== '');
     font-family: var(--font-mono);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+}
+
+/* 渠道胶囊：图标 + 简称；卡片窄，名字超出就省略，不挤掉右侧时间 */
+.bs-chain-chan {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 7.5em;
+    padding: 0 4px 0 2px;
+    border-radius: 4px;
+    background: rgba(17, 24, 39, 0.05);
+}
+
+.bs-chain-chan em {
+    overflow: hidden;
+    font-style: normal;
+    font-size: clamp(8px, 0.58vw, 10.5px);
+    color: var(--bs-text-soft);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 第 3 个渠道起折成 +N */
+.bs-chain-chan-more {
+    flex: 0 0 auto;
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10px);
 }
 
 .bs-chain-time {
