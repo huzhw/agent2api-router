@@ -1103,7 +1103,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                                     </span>
                                     <span
                                         class="hero-fact"
-                                        :title="`需要处理：重登 ${summary.relogin} · 到期 ${summary.expired}`"
+                                        :title="`需要处理：重登 ${summary.relogin} · 凭证到期 ${summary.expired}`"
                                     >
                                         <i class="fact-dot danger"></i>
                                         <em>异常</em>
@@ -1299,7 +1299,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                                 <span class="channel-stat is-ok" title="正常可路由的启用号">可用 {{ channel.counts.ok }}</span>
                                 <span v-if="channel.counts.limited" class="channel-stat is-warn" title="冷却中 / 余额低于阈值 / 被网关标记受限的号">受限 {{ channel.counts.limited }}</span>
                                 <span v-if="channel.counts.relogin" class="channel-stat is-warn" title="需要重新登录的号">重登 {{ channel.counts.relogin }}</span>
-                                <span v-if="channel.counts.expired" class="channel-stat is-danger" title="凭证已过期、当前不可用的号">到期 {{ channel.counts.expired }}</span>
+                                <span v-if="channel.counts.expired" class="channel-stat is-danger" title="凭证已过期、当前不可用的号">凭证到期 {{ channel.counts.expired }}</span>
                                 <span v-if="channel.counts.disabled" class="channel-stat is-muted" title="已停用的号">停用 {{ channel.counts.disabled }}</span>
                                 <span
                                     v-if="channel.refresh"

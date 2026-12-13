@@ -248,7 +248,7 @@ function routableText(account) {
     return '不参与';
 }
 
-/** 到期：没有到期时间写「—」；已过期 / 剩余时长分档说人话 */
+/** 凭证到期：没有到期时间写「—」；已过期 / 剩余时长分档说人话 */
 function expiryText(account) {
     const at = toNumber(account?.expiresAt);
     if (!at) {
@@ -264,9 +264,9 @@ function expiryText(account) {
 function expiryTitle(account) {
     const at = toNumber(account?.expiresAt);
     if (!at) {
-        return '没有到期时间';
+        return '没有凭证到期时间';
     }
-    return fmtDateTime(at);
+    return `凭证到期 ${fmtDateTime(at)}`;
 }
 
 /** 冷却：没有冷却时刻或已过写「—」 */
@@ -438,8 +438,9 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 到期 · 冷却 · 余额 · 按模型额度桶。
+            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 按模型额度桶。
             额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。
+            「凭证到期」是登录令牌的到期时间；按模型额度那一列里的「到期」是额度本身的到期，两者不是一回事。
         </p>
 
         <div v-if="error" class="ax-alert danger" role="alert">
@@ -525,7 +526,7 @@ onBeforeUnmount(() => {
                             <th>账号</th>
                             <th>状态</th>
                             <th>可路由</th>
-                            <th>到期</th>
+                            <th>凭证到期</th>
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
                             <th>按模型额度（剩余 / 总量）</th>

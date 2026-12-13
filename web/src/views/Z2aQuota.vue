@@ -77,7 +77,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="z2a-page">
         <p class="z2a-intro">
-            按模型汇总全部账号的上游额度：剩余 / 已用 / 总量，以及最近的到期时刻（日额度每天 08:00 重置）。
+            按模型汇总全部账号的上游额度：剩余 / 已用 / 总量，以及最近的额度到期时刻（日额度每天 08:00 重置）。
         </p>
 
         <div v-if="error" class="z2a-alert danger" role="alert">
@@ -175,7 +175,7 @@ onBeforeUnmount(() => {
                             <th class="num">已用</th>
                             <th class="num">总量</th>
                             <th class="num">账号数</th>
-                            <th class="num">最近到期</th>
+                            <th class="num" title="这一行额度（按模型汇总）的到期时刻；日额度每天 08:00 重置">额度到期</th>
                         </tr>
                     </thead>
                     <tbody>

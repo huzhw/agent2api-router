@@ -167,7 +167,7 @@ const STATIC_BUSINESSES = [
                 title: '概览',
                 items: [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
-                    { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 到期 / 状态（只读）' },
+                    { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
                     { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定：为什么被跳过（只读）' },
                     { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
                     { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
@@ -206,7 +206,7 @@ const STATIC_BUSINESSES = [
                 items: [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'z2a-accounts', label: '账号池', icon: 'channels', hint: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
-                    { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+                    { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
                     { id: 'z2a-tiers', label: '模型档位', icon: 'stack', hint: '每个号池模型落在第几档规格（按能力自动算 · 只读）' },
                     { id: 'z2a-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与每模型可用号数（只读）' },
                     { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
@@ -237,7 +237,7 @@ const GENERIC_ACCESS_BUSINESS = {
         {
             title: '概览',
             items: [
-                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 到期 / 冷却 / 额度桶（只读）' },
+                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 凭证到期 / 冷却 / 额度桶（只读）' },
                 { id: 'acc-tiers', label: '模型档位', icon: 'stack', hint: '每个池成员落在第几档规格（按能力自动算 · 只读）' },
                 { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
                 { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '连接参数（脱敏）与能力位（只读）' }
@@ -519,7 +519,7 @@ const VIEW_META = {
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型（按模型，跨接入共用）' },
     alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效（跨接入；「移出池」只对 Agent2API 的行可用）' },
-    ranking: { title: '调度排名', subtitle: '按模型分节的排序键明细 · 尝试顺序（1 起）=渠道内最小启用模型的规格档从小到大，同一渠道所有模型共用一个号（调度器真实选路按本单可服务条目取最小档）' },
+    ranking: { title: '调度排名', subtitle: '按模型分节的排序键明细 · 尝试顺序（1 起）=渠道内最小启用模型的规格档从小到大，同一渠道所有模型共用一个号（调度器真实选路按本单可服务条目取最小档）；行可展开账号挑选顺序' },
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示（跨接入）' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格 · 每天 12:00 同步落库 · 编程分是调度基础分的一档' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
@@ -545,7 +545,7 @@ const VIEW_META = {
     'a2a-home': { title: '接入总览 · Agent2API', subtitle: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
-    'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 到期 / 冷却 / 余额与按模型额度桶（只读）' },
+    'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 凭证到期 / 冷却 / 余额与按模型额度桶（只读）' },
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
     'acc-params': { title: '接入参数', subtitle: '通用读数：连接参数（脱敏）与能力位（只读）' },
@@ -553,7 +553,7 @@ const VIEW_META = {
     'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
     'z2a-accounts': { title: '账号池 · Zcode2API', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
-    'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与到期（只读）' },
+    'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
     'z2a-tiers': { title: '模型档位 · Zcode2API', subtitle: '号池模型落在第几档规格 · 按能力自动算（5% 容差）· 只读' },
     'z2a-models': { title: '模型目录 · Zcode2API', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
     'z2a-settings': { title: '接入参数 · Zcode2API', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
