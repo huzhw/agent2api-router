@@ -114,6 +114,29 @@ const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
 
 /**
+ * 对外模型 id 的历史默认值集合（都不是用户亲手填的）：
+ * - 含模型版本的初版默认：模型升级换代就过时；
+ * - 通用名 Agent2API-pool：2026-12-13 前的过渡默认，后被「按池成员自动拼」取代。
+ * 读库时遇到这几个串按「没自定义过」处理，落到 DEFAULTS 里的空串（= 自动拼）；
+ * 用户真自定义过的名字不动。
+ */
+const LEGACY_PUBLIC_MODEL_IDS = new Set([
+    'Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool',
+    'Agent2API-pool'
+]);
+
+/**
+ * 对外模型 id 迁移（纯函数，导出给测试）：历史默认串 → 空串（自动拼），其它值原样返回。
+ * 单独抽出来是为了能不起数据库直接验这条规则。
+ */
+export function migratePublicModelId(value) {
+    if (LEGACY_PUBLIC_MODEL_IDS.has(value)) {
+        return DEFAULTS.routing.publicModelId;
+    }
+    return value;
+}
+
+/**
  * 数字型参数的硬下限：并发与队列深度不能是 0。
  * 0 不是「不限制」，而是「一个都不接」：冲突发生在 tryAcquire 的 `inFlight >= max`，
  * maxInFlightPerChannel=0 时所有请求都抢不到位置；queueMaxDepthPerChannel=0 时排队直接满。
@@ -121,7 +144,10 @@ const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
  */
 const SCALAR_MIN = {
     maxInFlightPerChannel: 1,
-    queueMaxDepthPerChannel: 1
+    queueMaxDepthPerChannel: 1,
+    /** 对外广告规格不能是 0：客户端会照这个值算输入 / 输出上限，0 等于告诉它「什么都发不了」 */
+    publicModelMaxInputTokens: 1,
+    publicModelMaxOutputTokens: 1
 };
 
 /**
@@ -144,7 +170,10 @@ const SCALAR_MAX = {
     taskFailKeepDays: 3650,
     switchLogKeep: 5000,
     requestLogKeep: 5000,
-    poolDeadMemberThreshold: 100
+    poolDeadMemberThreshold: 100,
+    /** 对外广告规格上限：防手滑把「万」填成「亿」把客户端吓跑（真实模型远到不了 10M / 1M） */
+    publicModelMaxInputTokens: 10000000,
+    publicModelMaxOutputTokens: 1000000
 };
 
 /** 允许的溢出策略：其他值一律回落到 queue。 */
@@ -167,16 +196,30 @@ function clone(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
-/** JSON 列读取：mysql2 可能返回字符串，也可能已经解析成对象。 */
-function parseJson(value) {
-    if (typeof value === 'string') {
-        try {
-            return JSON.parse(value);
-        } catch {
-            return null;
-        }
+/**
+ * 配置值读取：mysql2 对 JSON 列已经解析成 JS 值（字符串标量就是普通字符串），
+ * 只有拿到「JSON 文本」（对象 / 数组 / 带引号的字符串）时才需要再解一层。
+ *
+ * 不能见字符串就 JSON.parse：自定义的对外模型 id / 名字（如 `my-gateway`）不是合法 JSON，
+ * 旧实现解析失败返回 null 被当坏值跳过，配置一重启就回落默认。
+ */
+export function parseSettingValue(value) {
+    if (typeof value !== 'string') {
+        return value;
     }
-    return value;
+    const text = value.trim();
+    if (!text) {
+        return value;
+    }
+    const first = text[0];
+    if (first !== '{' && first !== '[' && first !== '"') {
+        return value;
+    }
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
 }
 
 /** 校验失败：统一抛 VALIDATION，调用方映射成 400。 */
@@ -659,7 +702,7 @@ export function createRoutingStore(config) {
         for (const row of settingRows) {
             // 整块 JSON 参数（模型评分 / 归类映射 / 补签配置），不在标量白名单里
             if (JSON_KEYS.includes(row.k)) {
-                const parsed = parseJson(row.v_json);
+                const parsed = parseSettingValue(row.v_json);
                 if (parsed !== null) {
                     routing[row.k] = parsed;
                 }
@@ -668,13 +711,16 @@ export function createRoutingStore(config) {
             if (!SCALAR_KEYS.includes(row.k)) {
                 continue;
             }
-            const value = parseJson(row.v_json);
+            const value = parseSettingValue(row.v_json);
             if (value !== null) {
                 routing[row.k] = value;
             }
         }
         // 补签配置再归一化一次：库里可能是旧形状 / 手工改过的值
         routing.checkinMakeup = normalizeCheckinMakeup(routing.checkinMakeup);
+        // 对外模型 id 旧默认值迁移：老库存的是带模型版本的旧默认串时按「没自定义」处理，
+        // 落到新默认通用名（模型升级不用再改）；用户自定义过的名字原样保留。
+        routing.publicModelId = migratePublicModelId(routing.publicModelId);
         // 人工无视觉 / 有视觉名单、工具名单、上下文上限同理：老库没有这几行 / 手工改过形状，都收回到稳定形状
         routing.visionDisabledProviders = normalizeProviderList(routing.visionDisabledProviders);
         routing.visionEnabledProviders = normalizeProviderList(routing.visionEnabledProviders);

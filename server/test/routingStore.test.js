@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeRouting } from '../src/routingStore.js';
+import { migratePublicModelId, normalizeRouting, parseSettingValue } from '../src/routingStore.js';
 
 /**
  * 配置归一化回归（2026-12-01）：
@@ -93,4 +93,31 @@ test('保留积分配置：整块归一化（min/max 对调、非法丢弃、时
     // 时刻必须是 HH:MM；'4:10' 不是合法形状，回落默认 04:10
     assert.equal(routing.gatewayReserve.dailyAt, '04:10');
     assert.deepEqual(routing.gatewayReserve.providers, { officeace: { min: 10, max: 20 } });
+});
+
+test('对外模型 id：历史默认串迁移成空串（自动拼），自定义名不动', () => {
+    // 两代历史默认（写死版本的长串 / 过渡通用名）都按「没自定义过」处理 → 空串 = 按池成员自动拼
+    assert.equal(migratePublicModelId('Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool'), '');
+    assert.equal(migratePublicModelId('Agent2API-pool'), '');
+    // 用户自定义的名字原样保留
+    assert.equal(migratePublicModelId('my-gateway'), 'my-gateway');
+    assert.equal(migratePublicModelId(''), '');
+    assert.equal(migratePublicModelId(undefined), undefined);
+});
+
+test('配置值读取：普通字符串原样返回，JSON 文本才解析', () => {
+    // mysql2 对 JSON 列已解析：字符串标量（自定义模型 id / 名字）就是普通字符串，不能再 parse
+    assert.equal(parseSettingValue('my-gateway'), 'my-gateway');
+    assert.equal(parseSettingValue('queue'), 'queue');
+    // 真 JSON 文本（对象 / 数组 / 带引号字符串）照旧解析
+    assert.deepEqual(parseSettingValue('{"a":1}'), { a: 1 });
+    assert.deepEqual(parseSettingValue('[1,2]'), [1, 2]);
+    assert.equal(parseSettingValue('"my-gateway"'), 'my-gateway');
+    // 对象 / 数字 / 布尔 / 空值原样返回
+    assert.deepEqual(parseSettingValue({ a: 1 }), { a: 1 });
+    assert.equal(parseSettingValue(45), 45);
+    assert.equal(parseSettingValue(true), true);
+    assert.equal(parseSettingValue(null), null);
+    // 坏 JSON 文本仍按坏值处理（返回 null，调用方跳过）
+    assert.equal(parseSettingValue('{bad'), null);
 });
