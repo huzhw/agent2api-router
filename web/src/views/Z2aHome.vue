@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess, fetchZcode2apiBrief, fetchZcode2apiPool, saveAccess } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtTokenUsage } from '../format.js';
 
 /**
@@ -44,6 +45,19 @@ async function pull() {
 
 async function toggle() {
     const current = access.value?.zcode2api?.enabled === true;
+    // 停用方向要确认：一停这家接入的全部渠道立刻退出选路（启用方向是恢复，不拦）
+    if (current) {
+        const ok = await askConfirm({
+            title: '停用 Zcode2API 接入？',
+            text: '停用后 Router 不再从这家接入选路，它下面全部渠道立即退出候选。',
+            points: ['正在处理中的请求不受影响', '随时可以再启用'],
+            okText: '停用',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
     saving.value = true;
     error.value = '';
     notice.value = '';

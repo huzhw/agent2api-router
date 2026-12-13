@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import { fetchConfig, fetchState, readAuthToken, saveAuthToken } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtDuration } from '../format.js';
 
 /**
@@ -24,8 +25,26 @@ const authToken = ref(readAuthToken());
 const authSaved = ref(false);
 let authSavedTimer = null;
 
-function saveAuth() {
-    saveAuthToken(authToken.value);
+/**
+ * 保存本机 token：清空输入框再保存等于删掉已存的 token，
+ * 之后所有写接口都会 401 而页面只显示「已保存」——这种方向先问一句。
+ */
+async function saveAuth() {
+    const next = String(authToken.value ?? '').trim();
+    const had = String(readAuthToken() ?? '').trim();
+    if (had && !next) {
+        const ok = await askConfirm({
+            title: '清掉本机 token？',
+            text: '输入框是空的，保存会删掉这台浏览器已存的 token。',
+            hint: '鉴权开着时，删掉后所有写操作都会 401。',
+            okText: '清掉',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
+    saveAuthToken(next);
     authSaved.value = true;
     if (authSavedTimer) {
         clearTimeout(authSavedTimer);

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { fetchAccess, fetchCatalog, saveAccessModels } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtTokensCoarse } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
@@ -132,18 +133,47 @@ function resetDraft() {
     draft.value = next;
 }
 
+/** 放弃修改按钮：有未保存勾选时先问一句，确认才丢 */
+async function askResetDraft() {
+    const changed = allModelIds.value.filter(id => isChecked(id) !== baselineOf(id)).length;
+    const ok = await askConfirm({
+        title: '放弃未保存的勾选？',
+        text: `这次改了 ${changed} 个模型的勾选，放弃后回到已保存的名单。`,
+        okText: '放弃修改',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
+    resetDraft();
+}
+
 /** 勾 / 取消勾一个模型（只动草稿，保存才写配置） */
 function toggle(id, checked) {
     draft.value = { ...draft.value, [id]: checked === true };
 }
 
-/** 保存启用名单：一个都不勾 = 留空 = 全启用 */
+/** 保存启用名单：一个都不勾 = 留空 = 全启用（整表覆盖，保存前把数量摆出来） */
 async function save() {
+    const checked = allModelIds.value.filter(id => isChecked(id));
+    const total = allModelIds.value.length;
+    const ok = await askConfirm({
+        title: '保存启用名单？',
+        text: '会整表覆盖这个接入的启用名单。',
+        points: checked.length === 0
+            ? [`一个都没勾 = 留空 = 全部 ${total} 个模型全部启用`, '保存后停用的模型会重新参与选路']
+            : [`启用 ${checked.length} 个，停用 ${total - checked.length} 个`, '保存后立即生效'],
+        okText: '保存',
+        tone: checked.length === 0 ? 'danger' : 'primary'
+    });
+    if (!ok) {
+        return;
+    }
     saving.value = true;
     saveMessage.value = '';
     saveError.value = '';
     try {
-        const models = allModelIds.value.filter(id => isChecked(id));
+        const models = checked;
         const result = await saveAccessModels(props.accessId, models, revision.value);
         if (result?.revision !== undefined) {
             revision.value = result.revision;
@@ -389,7 +419,7 @@ onBeforeUnmount(() => {
                         <template v-if="savedList.length === 0"> · 未配名单 = 全部启用</template>
                         · 每 60 秒自动刷新
                     </span>
-                    <button v-if="dirty" class="btn small" :disabled="saving" @click="resetDraft">放弃修改</button>
+                    <button v-if="dirty" class="btn small" :disabled="saving" @click="askResetDraft">放弃修改</button>
                     <button class="btn small primary" :disabled="!dirty || saving" @click="save">
                         {{ saving ? '保存中…' : '保存启用名单' }}
                     </button>

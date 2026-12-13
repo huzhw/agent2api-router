@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NSwitch } from 'naive-ui';
 import { fetchAccess, saveAccess } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtDateTime, fmtInt } from '../format.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
 import { repoLinksOf } from '../accessRepos.js';
@@ -182,6 +183,19 @@ async function pull() {
 async function toggleEnabled(row, next) {
     if (!row || savingId.value) {
         return;
+    }
+    // 停用方向要确认：一停这家接入的全部渠道立刻退出选路（启用方向可逆且是恢复，不拦）
+    if (next !== true) {
+        const ok = await askConfirm({
+            title: `停用 ${accessLabelOf(row.id)} 接入？`,
+            text: '停用后 Router 不再从这家接入选路，它下面全部渠道立即退出候选。',
+            points: ['正在处理中的请求不受影响', '网关自身照常运行，随时可以再启用'],
+            okText: '停用',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
     }
     savingId.value = row.id;
     error.value = '';

@@ -4,6 +4,7 @@ import { NInput } from 'naive-ui';
 import Icon from '../components/Icon.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { fetchState, runTaskNow } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtDuration, fmtDurationTitle } from '../format.js';
 import SimplePager from '../components/SimplePager.vue';
 
@@ -278,6 +279,26 @@ function isBusy(task) {
 async function trigger(task) {
     if (isBusy(task)) {
         return;
+    }
+    // 自动维护 / 外部检测类会真写网关或打真实上游（池维护、模型启停清理、签到、保留积分轮换…），
+    // 数据同步类只重拉本地台账；前者先问一句，后者点了就跑
+    const kind = kindOf(task);
+    if (kind === '自动维护' || kind === '外部检测') {
+        const ok = await askConfirm({
+            title: `立即跑「${task.label}」？`,
+            text: '不等定时，马上跑一轮；成败看本行结果。',
+            points: [
+                kind === '自动维护'
+                    ? '这类任务会写网关（池成员 / 单号通道 / 模型启停 / 签到条目 / 保留积分阈值）'
+                    : '这类任务会向真实上游发请求（探测 / 拉目录 / 检测版本）',
+                '正在跑同一任务时后端会拒绝（409），不会重复执行'
+            ],
+            okText: '立即跑',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
     }
     const next = new Set(pendingKeys.value);
     next.add(rowKeyOf(task));
