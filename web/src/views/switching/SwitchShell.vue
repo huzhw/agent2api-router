@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, inject } from 'vue';
 import { fmtClock } from '../../format.js';
 
 /**
@@ -19,6 +19,12 @@ const props = defineProps({
 });
 const emit = defineEmits(['refresh']);
 
+/**
+ * 是否由合并页（SwitchRules）统一管顶部阶段导航：
+ * 合并页 provide 了这个标记，壳子就只留页底上一环 / 下一环，顶部六阶段胶囊由合并页出，避免两条导航叠一起。
+ */
+const mergedNav = inject('switchMergedNav', false);
+
 /** 五环顺序：与菜单 id 一一对应；阶段页靠它算上一环 / 下一环。 */
 const STAGES = [
     { id: 'sw-demand', label: '定需求' },
@@ -31,9 +37,14 @@ const STAGES = [
 const prevStage = computed(() => (props.stage > 1 ? STAGES[props.stage - 2] : null));
 const nextStage = computed(() => (props.stage > 0 && props.stage < STAGES.length ? STAGES[props.stage] : null));
 
-/** 跳环：改地址栏 hash，App.vue 的 hashchange 负责切页。 */
+/** 跳环：改地址栏 hash（带业务段），App.vue 的 hashchange 负责切页。 */
 function go(id) {
-    window.location.hash = `#${id}`;
+    window.location.hash = `#route/${id}`;
+}
+
+/** 去「运行参数」页改数字：只改 hash，由 App.vue 负责切页。 */
+function goParams() {
+    window.location.hash = '#route/params';
 }
 </script>
 
@@ -49,7 +60,7 @@ function go(id) {
                 </div>
             </div>
 
-            <nav v-if="stage > 0" class="plan-sw-nav" aria-label="五环导航">
+            <nav v-if="stage > 0 && !mergedNav" class="plan-sw-nav" aria-label="五环导航">
                 <template v-for="(item, idx) in STAGES" :key="item.id">
                     <button
                         type="button"
@@ -76,8 +87,11 @@ function go(id) {
             </div>
 
             <div class="acct-footer">
-                <span v-if="flow" class="footer-note">完整顺序：定需求 → 渠道候选 11 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
-                <span class="footer-note">只读说明页 · 数字去「运行参数」页改，改完点刷新即见</span>
+                <div class="footer-notes">
+                    <span v-if="flow" class="footer-note">完整顺序：定需求 → 渠道候选 11 关 → 挑模型 → 跨渠道排序 → 定号（渠道内直连 → 激活 → 换号）→ 失败分级重试</span>
+                    <span class="footer-note">只读说明页 · 数字去「运行参数」页改，改完点刷新即见</span>
+                </div>
+                <button type="button" class="btn small" title="打开「运行参数」页改数字" @click="goParams">去运行参数页改 →</button>
             </div>
         </section>
     </div>
@@ -189,6 +203,25 @@ function go(id) {
     border-color: #c7d2fe;
     background: linear-gradient(180deg, #ffffff 0%, #f2f5ff 100%);
     color: #4338ca;
+}
+
+/* 页脚左侧两条说明：并排占满剩余宽度，长文本照全站规则省略 */
+.footer-notes {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.footer-notes .footer-note {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+/* 页脚右侧「去运行参数页改」按钮：不参与压缩，始终可点 */
+.acct-footer .btn.small {
+    flex: 0 0 auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

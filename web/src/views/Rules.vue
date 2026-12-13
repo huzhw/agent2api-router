@@ -64,6 +64,11 @@ async function syncNow() {
     }
 }
 
+/** 去「运行参数」页改数字：只改地址栏 hash，由 App.vue 负责切页。 */
+function goParams() {
+    window.location.hash = '#route/params';
+}
+
 onMounted(() => {
     refreshLocal();
     pullConfig();
@@ -443,8 +448,11 @@ const modelRows = computed(() => {
             </div>
 
             <div class="acct-footer rules-footer">
-                <span class="footer-note">跨渠道取用顺序：尝试顺序（本单可服务条目的最小规格档，小规格先试，1 起）→ 模型评分 → 实测健康分（有实测且差距到阈值可越档）→ 官方来源 → 换号档 → 进行中平局 → 选账号</span>
-                <span class="footer-note">只读说明页 · 分数去「排行榜补录」页改，其他数字去「运行参数」页</span>
+                <div class="footer-notes">
+                    <span class="footer-note">跨渠道取用顺序：尝试顺序（本单可服务条目的最小规格档，小规格先试，1 起）→ 模型评分 → 实测健康分（有实测且差距到阈值可越档）→ 官方来源 → 换号档 → 进行中平局 → 选账号</span>
+                    <span class="footer-note">只读说明页 · 分数去「排行榜补录」页改，其他数字去「运行参数」页</span>
+                </div>
+                <button type="button" class="btn small" title="打开「运行参数」页改数字" @click="goParams">去运行参数页改 →</button>
             </div>
         </section>
     </div>
@@ -1045,5 +1053,23 @@ const modelRows = computed(() => {
     padding: 8px 16px;
     background: linear-gradient(180deg, #fcfdff 0%, #f7f9fe 100%);
     font-size: 11.5px;
+}
+
+/* 页脚左侧两条说明并排占满剩余宽度，右侧「去运行参数页改」按钮不被压缩 */
+.rules-footer .footer-notes {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.rules-footer .footer-notes .footer-note {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.rules-footer .btn.small {
+    flex: 0 0 auto;
 }
 </style>

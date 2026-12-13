@@ -495,9 +495,9 @@ onMounted(() => {
     });
 });
 
-/** 回通用失败页：改 hash，由 App.vue 的 hashchange 切页。 */
+/** 回通用失败页：改 hash（带业务段），由 App.vue 的 hashchange 切页。 */
 function goFailure() {
-    window.location.hash = '#sw-fail';
+    window.location.hash = '#route/sw-fail';
 }
 </script>
 

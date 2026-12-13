@@ -23,12 +23,7 @@ import AiLeaderboard from './views/AiLeaderboard.vue';
 import Ranking from './views/Ranking.vue';
 import RouteVerdicts from './views/RouteVerdicts.vue';
 import Rules from './views/Rules.vue';
-import SwitchOverview from './views/switching/SwitchOverview.vue';
-import SwitchDemand from './views/switching/SwitchDemand.vue';
-import SwitchChannel from './views/switching/SwitchChannel.vue';
-import SwitchSort from './views/switching/SwitchSort.vue';
-import SwitchAccount from './views/switching/SwitchAccount.vue';
-import SwitchFail from './views/switching/SwitchFail.vue';
+import SwitchRules from './views/switching/SwitchRules.vue';
 import SwitchVendorFail from './views/switching/SwitchVendorFail.vue';
 import ChannelClients from './views/ChannelClients.vue';
 import ChannelFamilies from './views/ChannelFamilies.vue';
@@ -42,6 +37,7 @@ import Reserve from './views/Reserve.vue';
 import Changes from './views/Changes.vue';
 import IterLog from './views/IterLog.vue';
 import Settings from './views/Settings.vue';
+import ConfigHistory from './views/ConfigHistory.vue';
 import A2aHome from './views/A2aHome.vue';
 import AccessRegistry from './views/AccessRegistry.vue';
 import AccessGenericHome from './views/AccessGenericHome.vue';
@@ -54,6 +50,7 @@ import Z2aAccounts from './views/Z2aAccounts.vue';
 import Z2aQuota from './views/Z2aQuota.vue';
 import Z2aModels from './views/Z2aModels.vue';
 import Z2aSettings from './views/Z2aSettings.vue';
+import SyncConfig from './views/SyncConfig.vue';
 import { fetchAccess, fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
 import { repoLinksOf } from './accessRepos.js';
 import { ensureChannelMeta } from './composables/useChannelMeta.js';
@@ -154,7 +151,7 @@ const STATIC_BUSINESSES = [
             {
                 title: '设置',
                 items: [
-                    { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统（含接入登记）' }
+                    { id: 'settings', label: '设置', icon: 'settings', hint: '调度参数 · 调度规则 · 换号规则与失败 · 参考与系统（含接入登记与配置变更历史）' }
                 ]
             }
         ]
@@ -367,7 +364,8 @@ const businesses = computed(() => {
 /**
  * 「设置」页二级导航：配置与参考类页面的第二套菜单栏（照 Agent2API 网关设置页形态）。
  * 四段分组：调度参数（可改）→ 调度规则（只读）→ 换号规则与失败 → 参考与系统。
- * 换号规则拆成五个阶段页 + 一个总览页；总览沿用旧 id `switching`，老深链原样有效。
+ * 换号规则的六个说明阶段（总览 / 定需求 / 渠道候选 / 挑模型排序 / 定号换号 / 失败重试）
+ * 合并成一页「换号规则」，阶段在页内胶囊导航切；六个老 id 仍映射到合并页（带 stage），老深链原样有效。
  * 这些 id 不挂主侧栏，但 hash 深链（#/params 等）原样有效——直进时主侧栏高亮落在「设置」上。
  */
 const SETTING_GROUPS = [
@@ -379,24 +377,24 @@ const SETTING_GROUPS = [
 
 const SETTING_TABS = [
     { id: 'params', label: '运行参数', icon: 'sliders', group: 'params' },
+    { id: 'sync', label: '同步与维护', icon: 'clock', group: 'params' },
     { id: 'rules', label: '路由规则', icon: 'flow', group: 'rules' },
-    { id: 'switching', label: '五环总览', icon: 'policy', group: 'switching' },
-    { id: 'sw-demand', label: '定需求', icon: 'policy', group: 'switching' },
-    { id: 'sw-channel', label: '渠道候选', icon: 'policy', group: 'switching' },
-    { id: 'sw-sort', label: '挑模型排序', icon: 'policy', group: 'switching' },
-    { id: 'sw-account', label: '定号换号', icon: 'swap', group: 'switching' },
-    { id: 'sw-fail', label: '失败重试', icon: 'clock', group: 'switching' },
+    { id: 'switching', label: '换号规则', icon: 'policy', group: 'switching' },
     { id: 'sw-vendor-fail', label: '渠道专属失败', icon: 'policy', group: 'switching' },
     { id: 'channelclients', label: '渠道客户端', icon: 'policy', group: 'system' },
     { id: 'access-registry', label: '接入登记', icon: 'channels', group: 'system' },
-    { id: 'settings', label: '服务设置', icon: 'settings', group: 'system' }
+    { id: 'settings', label: '服务设置', icon: 'settings', group: 'system' },
+    { id: 'cfghistory', label: '配置变更历史', icon: 'clock', group: 'system' }
 ];
-
-/** 设置族 id 集合：判断当前页是否由「设置」页二级导航承载。 */
-const SETTING_IDS = new Set(SETTING_TABS.map((item) => item.id));
 
 /** 换号规则族 id 集合：顶栏标题按「换号规则 · 阶段名」显示，不再套「设置 · 」前缀。 */
 const SW_RULE_IDS = new Set(['switching', 'sw-demand', 'sw-channel', 'sw-sort', 'sw-account', 'sw-fail', 'sw-vendor-fail']);
+
+/** 合并进「换号规则」一页的六个阶段 id（不含单独成页的「渠道专属失败」）。 */
+const SW_MERGED_IDS = new Set(['switching', 'sw-demand', 'sw-channel', 'sw-sort', 'sw-account', 'sw-fail']);
+
+/** 设置族 id 集合：菜单项 + 换号规则合并页的六个老阶段 id（老深链直进也算设置族）。 */
+const SETTING_IDS = new Set([...SETTING_TABS.map((item) => item.id), ...SW_RULE_IDS]);
 
 /**
  * 「模型配置中心」页二级导航（Agent2API 专属）：只留写网关 / 读网关路由组的四页。
@@ -418,7 +416,7 @@ const KNOWLEDGE_TABS = [
     { id: 'vision', label: '能力补录', icon: 'eye', group: 'setting', hint: '设置项：补视觉 / 上下文 / 工具人工值（跨接入；同名渠道共用一份标注）' },
     { id: 'alias', label: '模型归类', icon: 'policy', group: 'setting', hint: '设置项：渠道 × 模型归到哪个模型家族（跨接入）' },
     { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分（按模型，与渠道无关）' },
-    { id: 'tiers', label: '规格档位', icon: 'stack', group: 'readonly', hint: '只读查看：请求按上下文 / 输出规格档从小到大匹配' },
+    { id: 'tiers', label: '规格档位', icon: 'stack', group: 'setting', hint: '设置项：请求按上下文 / 输出规格档从小到大匹配；可增删、改名、调上下文与最大输出，保存写库' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对（跨接入）' },
     { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' }
 ];
@@ -454,6 +452,7 @@ const VIEWS = {
     limiters: Limiters,
     models: Models,
     params: PolicyParams,
+    sync: SyncConfig,
     tiers: PolicyTiers,
     mapping: PolicyModels,
     score: ScoreReference,
@@ -462,12 +461,12 @@ const VIEWS = {
     ranking: Ranking,
     verdicts: RouteVerdicts,
     rules: Rules,
-    switching: SwitchOverview,
-    'sw-demand': SwitchDemand,
-    'sw-channel': SwitchChannel,
-    'sw-sort': SwitchSort,
-    'sw-account': SwitchAccount,
-    'sw-fail': SwitchFail,
+    switching: SwitchRules,
+    'sw-demand': SwitchRules,
+    'sw-channel': SwitchRules,
+    'sw-sort': SwitchRules,
+    'sw-account': SwitchRules,
+    'sw-fail': SwitchRules,
     'sw-vendor-fail': SwitchVendorFail,
     channelclients: ChannelClients,
     channelfamilies: ChannelFamilies,
@@ -481,6 +480,7 @@ const VIEWS = {
     changes: Changes,
     iterlog: IterLog,
     settings: Settings,
+    cfghistory: ConfigHistory,
     'a2a-home': A2aHome,
     'a2a-overview': Overview,
     'access-registry': AccessRegistry,
@@ -517,6 +517,7 @@ const VIEW_META = {
     limiters: { title: '限制器配置', subtitle: '每个号在网关里的生效条件组 + 此刻判定（跳过自动恢复 / 禁用需手动启用）· 只读' },
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
+    sync: { title: '同步与维护', subtitle: '同步周期 · 池自动维护 · 模型清理 · 账本与归档 · 外部并发闸（保存即生效，标「需重启」的除外）' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格（跨接入共用一份）' },
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型（按模型，跨接入共用）' },
@@ -525,9 +526,9 @@ const VIEW_META = {
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示（跨接入）' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格 · 每天 12:00 同步落库 · 编程分是调度基础分的一档' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
-    switching: { title: '换号规则', subtitle: '一次请求五环总览 · 换号是其中两环' },
+    switching: { title: '换号规则', subtitle: '六个说明阶段：总览 · 定需求 · 渠道候选 · 挑模型排序 · 定号换号 · 失败重试' },
     'sw-demand': { title: '定需求', subtitle: '算清上下文与输出，落到哪条规格' },
-    'sw-channel': { title: '渠道候选', subtitle: '10 关门禁 + 单号 10 项检查，全过才有票' },
+    'sw-channel': { title: '渠道候选', subtitle: '11 关门禁 + 单号 11 项检查，全过才有票' },
     'sw-sort': { title: '挑模型排序', subtitle: '渠道内挑代表模型，再跨渠道排主次' },
     'sw-account': { title: '定号换号', subtitle: '活跃号直连优先，换号是渠道内的最后手段' },
     'sw-fail': { title: '失败重试', subtitle: '失败分级歇号 / 歇渠道，重试重新选路' },
@@ -544,6 +545,7 @@ const VIEW_META = {
     changes: { title: '变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' },
+    cfghistory: { title: '配置变更历史', subtitle: '每次保存都留一份快照 · 可整份回滚到任意一版' },
     'a2a-home': { title: '接入总览 · Agent2API', subtitle: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
@@ -631,7 +633,14 @@ const activeView = ref(parseHash().view);
  */
 const VIEW_PROPS = {
     /** 路由中心总览的「看这一家」：切到对应子系统 */
-    overview: { onOpenAccess: (key) => switchBusiness(key) }
+    overview: { onOpenAccess: (key) => switchBusiness(key) },
+    // 换号规则合并页：六个老 id 都挂同一个组件，靠 stage 决定首屏显示哪个阶段（老深链照旧落对阶段）
+    switching: { stage: 'switching' },
+    'sw-demand': { stage: 'sw-demand' },
+    'sw-channel': { stage: 'sw-channel' },
+    'sw-sort': { stage: 'sw-sort' },
+    'sw-account': { stage: 'sw-account' },
+    'sw-fail': { stage: 'sw-fail' }
 };
 
 /**
@@ -909,6 +918,10 @@ for (const business of STATIC_BUSINESSES) {
 for (const tab of SETTING_TABS) {
     VIEW_BUSINESS.set(tab.id, 'route');
 }
+// 换号规则合并页的六个老阶段 id 也归路由组（深链直进时业务落对）
+for (const id of SW_RULE_IDS) {
+    VIEW_BUSINESS.set(id, 'route');
+}
 for (const tab of KNOWLEDGE_TABS) {
     VIEW_BUSINESS.set(tab.id, 'route');
 }
@@ -1087,7 +1100,17 @@ const commonGroups = computed(() => {
 const submenuEntries = computed(() => NAV_SUBMENUS[activeBusinessKey.value] ?? []);
 
 /** 当前页属于哪个族：属于某个族时，内容区左侧出这张族的导航卡片（照网关设置页的「设置导航」）。 */
-const areaMenu = computed(() => submenuEntries.value.find(menu => (menu.ids ?? []).includes(activeView.value)) ?? null);
+const areaMenu = computed(() => {
+    const byIds = submenuEntries.value.find(menu => (menu.ids ?? []).includes(activeView.value));
+    if (byIds) {
+        return byIds;
+    }
+    // 换号规则合并页的六个老阶段 id 不在菜单项里（菜单只留一条），但仍属「策略与设置」族
+    if (SW_RULE_IDS.has(activeView.value)) {
+        return submenuEntries.value.find(menu => menu.key === 'settings') ?? null;
+    }
+    return null;
+});
 
 /** 族导航卡片里的页面：有 groups 的按分组显示，没有的平铺 */
 const areaGroups = computed(() => {
@@ -1137,6 +1160,14 @@ const visibleAreaGroups = computed(() => {
         }))
         .filter(group => group.items.length > 0);
 });
+
+/** 族导航卡片里的页面是否激活：合并页的六个阶段 id 都算「换号规则」这一项。 */
+function areaItemActive(id) {
+    if (id === 'switching') {
+        return SW_MERGED_IDS.has(activeView.value);
+    }
+    return activeView.value === id;
+}
 
 /** 分组色点：按分组顺序取固定色（蓝 / 绿 / 紫 / 橙 / 红 / 灰），同一位永远同色。 */
 const GROUP_DOT_COLORS = ['#3b82f6', '#22c55e', '#8b5cf6', '#f59e0b', '#ef4444', '#64748b'];
@@ -1205,9 +1236,15 @@ function openArea(menu) {
     navOpen.value = false;
 }
 
-/** 族入口是否处于激活态：当前页在不在这一族里 */
+/** 族入口是否处于激活态：当前页在不在这一族里（换号规则老阶段 id 也算「策略与设置」一族） */
 function isAreaActive(menu) {
-    return (menu.ids ?? []).includes(activeView.value);
+    if ((menu.ids ?? []).includes(activeView.value)) {
+        return true;
+    }
+    if (menu.key === 'settings' && SW_RULE_IDS.has(activeView.value)) {
+        return true;
+    }
+    return false;
 }
 
 /** 顶部业务标签的短名：左右两列已经写明「接入 · 某某」，顶部只留业务名 */
@@ -1538,7 +1575,7 @@ const maskToggleTip = computed(() => {
                                 v-for="item in group.items"
                                 :key="item.id"
                                 class="areanav-item"
-                                :class="{ active: activeView === item.id, 'is-child': group.title }"
+                                :class="{ active: areaItemActive(item.id), 'is-child': group.title }"
                                 :title="item.hint"
                                 @click="activeView = item.id"
                             >

@@ -118,7 +118,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                 </table>
                 <div class="plan-sw-section">
                     <span class="plan-sw-section-title">第 4 关拆开看：账号上岗前过 11 项检查</span>
-                    <span class="plan-sw-section-sub">10 项账号检查 + 单号组就绪 · 一项不过该号就被过滤掉，条目里还有别的号就继续</span>
+                    <span class="plan-sw-section-sub">11 项账号检查（含单号组就绪、号×模型权限） · 一项不过该号就被过滤掉，条目里还有别的号就继续</span>
                 </div>
                 <table class="plan-table plan-switch-table check-table">
                     <colgroup>

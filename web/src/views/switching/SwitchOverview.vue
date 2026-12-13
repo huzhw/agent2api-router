@@ -18,9 +18,9 @@ const cards = [
     { id: 'sw-fail', no: 5, title: '失败重试', sub: '失败分级歇号 / 歇渠道，重试重新选路', exit: '成功回客户端 · 全失败 502' }
 ];
 
-/** 跳环：改地址栏 hash，App.vue 的 hashchange 负责切页。 */
+/** 跳环：改地址栏 hash（带业务段），App.vue 的 hashchange 负责切页。 */
 function go(id) {
-    window.location.hash = `#${id}`;
+    window.location.hash = `#route/${id}`;
 }
 </script>
 
