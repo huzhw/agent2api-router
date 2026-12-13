@@ -318,6 +318,17 @@ ROW_TEXT['minimax-code-credit-1008'] = {
     rowClass: 'row-acct'
 };
 
+// ModelScope 多模态下载超时（2026-12-13 加）：上游拉图偶发超时被通用 400 误透传，按图片能力失败短屏蔽
+ROW_TEXT['modelscope-vision-timeout-400'] = {
+    how: 'ModelScope 返回 400 且文案含「multimodal download failure」（Temporary multimodal download failure: timeout，'
+        + '上游在拉取请求里的图片素材时超时，不分大小写）',
+    who: '该「渠道 × 模型」条目的图片能力',
+    lock: () => `图片屏蔽 ${fmtDuration(FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock * 1000)}（固定值）`,
+    impact: () => '上游偶发拉图超时（实测失败后 74 秒同渠道同模型带同样的图就 200 了），不是渠道不支持图片：'
+        + '不锁号、不退避渠道、不加失败换号锁；本单换渠道重试，该条目图片能力短屏蔽（只挡带图请求，纯文本照常），到期自动恢复',
+    rowClass: ''
+};
+
 // 外部并发闸的规则也在规则表里（id = inflight-limit-<provider>），文案按闸目标动态生成
 for (const target of EXTERNAL_INFLIGHT_TARGETS) {
     ROW_TEXT[`inflight-limit-${target.provider}`] = {

@@ -51,7 +51,7 @@ import {
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
-import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD } from './providerFailureRules.js';
+import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MODELSCOPE_VISION_TIMEOUT_WORD } from './providerFailureRules.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 
@@ -546,6 +546,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.minimaxCreditLock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · minimax-code-credit-1008'
+        },
+        {
+            key: 'modelscopeVisionTimeout',
+            access: ACCESS_AGENT2API,
+            label: 'ModelScope 多模态下载超时',
+            trigger: `modelscope 返回 400 且文案含「${MODELSCOPE_VISION_TIMEOUT_WORD}」`
+                + '（上游拉取请求里的图片素材超时，偶发抖动：失败后一分钟内同渠道同模型带同样的图就能 200）',
+            scope: '渠道 × 模型（条目图片能力）',
+            action: '本单换渠道重试；该条目的图片能力短屏蔽（只挡带图请求，纯文本照常），不锁号、不退避渠道',
+            current: `图片屏蔽 ${asDuration(FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · modelscope-vision-timeout-400'
         },
         {
             key: 'entryFuse',

@@ -120,6 +120,16 @@ export const MINIMAX_CREDIT_CODE = 1008;
 export const MINIMAX_CREDIT_WORD = 'insufficient balance (1008)';
 
 /**
+ * ModelScope 上游多模态素材下载超时：400 + 文案「Temporary multimodal download failure: timeout」。
+ * 上游自己在拉取请求里的图片素材时超时（实测 2026-12-13 两次，间隔 7 分钟；失败后 74 秒
+ * 同渠道同模型带同样的图就 200 了），是偶发抖动不是渠道不支持图片——按「图片能力失败」
+ * 处置：不锁号、不退避渠道、本单换渠道重试，只把该「渠道 × 模型」条目的图片能力短屏蔽
+ * （时长 FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock），纯文本照常。
+ * 通用分支会把 400 判成 badRequest 原样透传、整单直接失败，必须先于通用判断命中。
+ */
+export const MODELSCOPE_VISION_TIMEOUT_WORD = 'multimodal download failure';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -500,6 +510,30 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `MiniMax Code 额度码 1008（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.minimaxCreditLock)}，本单换号重试）`
+        }
+    },
+    {
+        id: 'modelscope-vision-timeout-400',
+        access: ACCESS_AGENT2API,
+        provider: 'modelscope',
+        label: 'ModelScope 上游多模态素材下载超时',
+        match: {
+            statuses: [400],
+            // 上游在拉取请求里的图片素材时超时，文案唯一、不带业务码，认文案就够了
+            messageIncludes: [MODELSCOPE_VISION_TIMEOUT_WORD],
+            ignoreCase: true
+        },
+        decision: {
+            kind: 'visionUnsupported',
+            retryable: true,
+            // 偶发抖动不是号坏也不是渠道坏：不锁号、不退避渠道、不罚换号锁；
+            // 本单换渠道继续，条目图片能力短屏蔽（纯文本照常），到期自动恢复。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            punishChannel: false,
+            visionBlockSec: FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock,
+            visionScope: 'model',
+            reason: `ModelScope 多模态下载超时（该条目图片能力屏蔽 ${asMinutes(FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock)}，本单换渠道重试）`
         }
     },
     /**

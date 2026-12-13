@@ -62,10 +62,17 @@ export const FIXED_FAILURE_SEC = {
      * minimax-code 上游 1008（usage limit reached: insufficient balance）：该号冷却 30 分钟。
      * 1008 语义是「账号余额不足」，按额度类处理：只歇该号、不退避渠道、不加失败换号锁，
      * 本单换号 / 换渠道重试。实测 7 个 Free 号挨个试全挂、同号 M3.1-Flash 照常 200，
-     * 说明在这条渠道上它等价于「该模型没额度」—— 跨号反复撞同一条目时由条目熔断接手
+     * 说明在这条渠道上它等价于「该模型没额度」—— 跨账号反复撞同一条目由条目熔断接手
      * （见 ENTRY_FUSE_POLICY），不靠这条规则自己把整条渠道罚掉。
      */
-    minimaxCreditLock: 1800
+    minimaxCreditLock: 1800,
+    /**
+     * ModelScope 上游多模态素材下载超时（400 + 文案「Temporary multimodal download failure」）：
+     * 只屏蔽该「渠道 × 模型」条目的图片能力 10 分钟。上游自己拉图超时是偶发（实测失败后
+     * 74 秒同渠道同模型带同样的图就 200 了），不是渠道不支持图片；短屏蔽让带图请求
+     * 这段时间绕开它，纯文本照常，到期自动恢复。
+     */
+    modelscopeVisionTimeoutBlock: 600
 };
 
 /** 路由配置里各类时长的默认值（秒）；键名与 DEFAULTS.routing 一一对应 */
