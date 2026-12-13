@@ -6,6 +6,7 @@ import ModelName from '../components/ModelName.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
+import { askConfirm } from '../confirm.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
@@ -393,6 +394,48 @@ async function pullAll() {
     ]);
 }
 
+/**
+ * 只重读网关侧状态（池计划 / 渠道名 / 目录），不碰配置与规格草稿。
+ * 网关操作（加 / 移出 / 换成）之后用它收尾：草稿保持原样，页面以网关真实状态为准。
+ */
+async function pullGatewayState() {
+    await Promise.all([
+        pullPlan(),
+        ensureChannelMeta().catch(() => {}),
+        pullCatalog()
+    ]);
+}
+
+/** 刷新按钮：有未保存的规格改动时先问一句（refresh 会用服务端值覆盖草稿） */
+async function refreshAll() {
+    if (dirtyCount.value > 0) {
+        const ok = await askConfirm({
+            title: '放弃未保存的规格改动？',
+            text: `本页有 ${dirtyCount.value} 处未保存的改动，刷新会按服务端最新配置重载并丢掉它们。`,
+            okText: '放弃并刷新',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
+    await pullAll();
+}
+
+/** 还原按钮：一键丢弃本页全部未保存改动 */
+async function resetDrafts() {
+    const ok = await askConfirm({
+        title: '还原未保存的改动？',
+        text: `会把本页 ${dirtyCount.value} 处未保存的规格改动恢复成上次保存/读取的值。`,
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
+    reset();
+}
+
 /** 池成员键：渠道 + \u0000 + 模型 id 小写，大小写不一致也能对上。 */
 function poolKey(provider, model) {
     return `${String(provider).toLowerCase()}\u0000${String(model).toLowerCase()}`;
@@ -525,7 +568,8 @@ async function doAdd() {
             return;
         }
         closeAdd();
-        await pullAll();
+        // 加成功只重读网关侧状态：本页未保存的规格改动不能被顺带冲掉
+        await pullGatewayState();
     } catch (e) {
         actionError.value = e.message || String(e);
     } finally {
@@ -586,6 +630,22 @@ async function doFix(row) {
     if (!target) {
         return;
     }
+    // 一键「加新 + 移旧」会直写网关、清掉旧模型的单号通道，且多池逐个写可能部分成功
+    const pools = poolIdsOf(row).length;
+    const ok = await askConfirm({
+        title: `把 ${row.provider} / ${row.model} 换成 ${target}？`,
+        text: '会把新模型加进它所在的每个池，再把旧模型移出并清掉它的单号通道，直写网关。',
+        points: [
+            `涉及 ${pools} 个池，逐个写；中途失败时已写的池不回滚`,
+            '换完后调度立即按新模型走',
+            '本页未保存的规格改动不受影响'
+        ],
+        okText: '换成',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
     acting.value = true;
     actionError.value = '';
     try {
@@ -597,14 +657,21 @@ async function doFix(row) {
     } catch (e) {
         actionError.value = e.message || String(e);
     } finally {
-        // 中途失败也可能已经动过某个池：一律重读计划，页面以网关真实状态为准
-        await pullAll();
+        // 中途失败也可能已经动过某个池：一律重读网关侧状态，规格草稿保持原样
+        await pullGatewayState();
         acting.value = false;
     }
 }
 
 async function doRemove(row) {
-    if (!window.confirm(`确定从网关池组里移出 ${row.provider} / ${row.model}？\n移出后会连带清掉它的单号通道，调度立即不再使用；未保存的规格改动不受影响。`)) {
+    const ok = await askConfirm({
+        title: `从网关池组里移出 ${row.provider} / ${row.model}？`,
+        text: '移出后会连带清掉它的单号通道，调度立即不再使用这个模型。',
+        hint: '本页未保存的规格改动不受影响。',
+        okText: '移出',
+        tone: 'danger'
+    });
+    if (!ok) {
         return;
     }
     acting.value = true;
@@ -625,8 +692,8 @@ async function doRemove(row) {
     } catch (e) {
         actionError.value = e.message || String(e);
     } finally {
-        // 成功 / 中途失败都重读计划：网关真实状态以重读结果为准
-        await pullAll();
+        // 成功 / 中途失败都重读网关侧状态：网关真实状态以重读结果为准，草稿不动
+        await pullGatewayState();
         acting.value = false;
     }
 }
@@ -665,7 +732,7 @@ onMounted(() => {
                 <div class="pm-toolbar-actions">
                     <span v-if="savedAt" class="pm-note">已保存 · {{ fmtClock(savedAt) }}</span>
                     <span class="pm-note">配置版本 {{ db?.revision ?? '—' }}</span>
-                    <button class="btn small" :disabled="loadingPlan" @click="pullAll">刷新</button>
+                    <button class="btn small" :disabled="loadingPlan" @click="refreshAll">刷新</button>
                     <button class="btn small primary" @click="openAdd">加模型</button>
                 </div>
             </div>
@@ -838,7 +905,7 @@ onMounted(() => {
                     <span v-else class="pm-muted">没有未保存的修改</span>
                 </div>
                 <div class="pm-savebar-actions">
-                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetDrafts">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
                         {{ saving ? '保存中…' : '保存' }}
                     </button>
