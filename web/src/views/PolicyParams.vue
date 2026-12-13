@@ -7,7 +7,7 @@ import { fmtClock, fmtSecondsHuman } from '../format.js';
 
 /**
  * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
- * 保存写 MySQL，立即生效；数据库不可用时页面顶部有降级提示。
+ * 保存写 MySQL；标「需重启」的项在服务启动时被读取，保存后要重启服务才生效。
  */
 const GROUPS = [
     {
@@ -68,18 +68,18 @@ const GROUPS = [
             { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，超过后请求走 1M 档起步', min: 0, step: 10000 },
             { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「声明值 / 实测 P95×系数 / 这个封顶」三者取最小；0 = 不封顶（只看客户端声明）', min: 0, step: 1000 },
             { key: 'tierEstimateSafety', label: '实测输出安全系数', hint: '实测 P95 × 这个系数当需求，留余量；默认 1.5', min: 0.1, step: 0.1, precision: 1 },
-            { key: 'tierEstimateWindow', label: '实测输出取最近多少条', hint: '每个渠道×模型保留最近多少条真实输出算 P95；样本不足跳过实测', min: 1, step: 10 }
+            { key: 'tierEstimateWindow', label: '实测输出取最近多少条', hint: '每个渠道×模型保留最近多少条真实输出算 P95；样本不足跳过实测（改完需重启服务）', min: 1, step: 10 }
         ]
     },
     {
         title: '实测健康分与成本',
         hint: '用实测首字延迟与成功率参与排序 · 成本上限与比价',
         fields: [
-            { key: 'observedHalfLifeSec', label: '实测指标半衰期（秒）', hint: '越新的样本权重越大；默认 10 分钟', min: 60, step: 60 },
-            { key: 'observedMinSamples', label: '样本数少于多少算没数据', hint: '样本不够给中性分，不奖也不罚', min: 1, step: 1 },
+            { key: 'observedHalfLifeSec', label: '实测指标半衰期（秒）', hint: '越新的样本权重越大；默认 10 分钟（改完需重启服务）', min: 60, step: 60 },
+            { key: 'observedMinSamples', label: '样本数少于多少算没数据', hint: '样本不够给中性分，不奖也不罚（改完需重启服务）', min: 1, step: 1 },
             { key: 'observedWeight', label: '实测健康分放大系数', hint: '0 = 完全不看实测，1 = 原始分', min: 0, step: 0.1, precision: 1 },
             { key: 'healthCrossTierGap', label: '健康分越档阈值（分）', hint: '低档渠道有实测且健康分比高档差到这个数以上时，高档先试；中性 / 样本不足不让位（保护新渠道）；0 = 关', min: 0, step: 5 },
-            { key: 'metricsRefreshSec', label: '实测数据刷新间隔（秒）', hint: '从网关请求流水增量读新请求', min: 5, step: 5 },
+            { key: 'metricsRefreshSec', label: '实测数据刷新间隔（秒）', hint: '从网关请求流水增量读新请求（改完需重启服务）', min: 5, step: 5 },
             { key: 'maxPricePerMTokens', label: '每百万 token 价格上限', hint: '超过的条目直接不用；0 = 不设上限', min: 0, step: 0.1, precision: 2 },
             { key: 'usdCny', label: '美元兑人民币汇率', hint: '消耗账本与报表卡把网关的美元成本折成人民币；历史日行按同步当时汇率冻结，改这里不重算历史', min: 0.1, step: 0.1, precision: 2 }
         ],
@@ -105,6 +105,19 @@ const GROUPS = [
         fields: [
             { key: 'poolDeadMemberThreshold', label: '连续缺席多少次自动摘除', hint: '模型清单每 3 小时同步一次，2 次 ≈ 6 小时；已停用的把模型重新启用、查无的在「能力档位」重新加回，即取消倒计时', min: 1, step: 1 }
         ]
+    },
+    {
+        title: '日志与诊断',
+        hint: '内存流水保留条数 · 换号决策快照明细 · 任务失败台账保留期',
+        fields: [
+            { key: 'switchLogKeep', label: '换号流水内存条数', restart: true, hint: '换号流水在内存环形缓冲里留多少条（按天 JSONL 另有 7 天）；环形缓冲在启动时按这个值建，改完需重启服务才生效', min: 20, step: 10 },
+            { key: 'requestLogKeep', label: '请求流水内存条数', restart: true, hint: '请求流水在内存环形缓冲里留多少条（按天 JSONL 另有 7 天）；环形缓冲在启动时按这个值建，改完需重启服务才生效', min: 20, step: 10 },
+            { key: 'switchTrace', label: '记录换号决策快照', type: 'bool', hint: '开 = 每次换号记下候选排序与淘汰原因（排查用，占一点内存）；关 = 只记「换自谁 → 换到谁 + 原因」；保存即生效' },
+            { key: 'switchTraceMaxCandidates', label: '快照最多记几个候选', hint: '换号决策快照里候选渠道的条数上限，超出的只留计数；保存即生效', min: 1, step: 1 },
+            { key: 'switchTraceMaxRejected', label: '快照最多记几条渠道淘汰原因', hint: '换号决策快照里渠道级淘汰原因的条数上限；保存即生效', min: 1, step: 1 },
+            { key: 'switchTraceMaxMembers', label: '快照最多记几条模型淘汰原因', hint: '换号决策快照里模型条目级淘汰原因的条数上限；保存即生效', min: 1, step: 1 },
+            { key: 'taskFailKeepDays', label: '任务失败台账保留天数', hint: '定时任务失败记录留几天，0 = 永久保留；启动时与每天各清一次，保存即生效', min: 0, step: 1 }
+        ]
     }
 ];
 
@@ -119,6 +132,11 @@ const config = useRoutingConfig({
     pick(routing) {
         const patch = {};
         for (const field of FIELDS) {
+            if (field.type === 'bool') {
+                // 布尔按「只有显式 false 才是关」取值，与服务端 normalizeRouting 同口径
+                patch[field.key] = routing[field.key] !== false;
+                continue;
+            }
             patch[field.key] = routing[field.key];
         }
         patch.overflowPolicy = routing.overflowPolicy;
@@ -132,6 +150,12 @@ const config = useRoutingConfig({
     diff(current, original) {
         let count = 0;
         for (const field of FIELDS) {
+            if (field.type === 'bool') {
+                if ((current[field.key] !== false) !== (original[field.key] !== false)) {
+                    count += 1;
+                }
+                continue;
+            }
             if (Number(current[field.key]) !== Number(original[field.key])) {
                 count += 1;
             }
@@ -232,8 +256,8 @@ onMounted(refresh);
     <div class="account-page">
         <section class="acct-panel pp-panel">
             <div class="pp-toolbar">
-                <span class="pp-toolbar-note" title="改完点「保存」立即生效，不用重启；参数存在数据库里">
-                    改完点「保存」立即生效，不用重启；参数存在数据库里
+                <span class="pp-toolbar-note" title="改完点「保存」即写入数据库；标「需重启」的项要重启服务才生效">
+                    改完点「保存」即写入数据库；标「需重启」的项要重启服务才生效
                 </span>
                 <div class="pp-toolbar-actions">
                     <span v-if="savedAt" class="pp-note">已保存 · {{ fmtClock(savedAt) }}</span>
@@ -275,12 +299,21 @@ onMounted(refresh);
                     <div class="pp-list">
                         <div v-for="field in group.fields" :key="field.key" class="pp-row">
                             <div class="pp-text">
-                                <span class="pp-label">{{ field.label }}</span>
+                                <span class="pp-label">
+                                    {{ field.label }}
+                                    <span v-if="field.restart" class="pp-restart">需重启</span>
+                                </span>
                                 <span class="pp-key">{{ field.key }}</span>
                                 <span class="pp-hint" :title="field.hint">{{ field.hint }}</span>
                             </div>
                             <div class="pp-input">
+                                <n-switch
+                                    v-if="field.type === 'bool'"
+                                    v-model:value="routing[field.key]"
+                                    size="small"
+                                />
                                 <n-input-number
+                                    v-else
                                     v-model:value="routing[field.key]"
                                     size="small"
                                     :min="field.min"
@@ -333,7 +366,7 @@ onMounted(refresh);
                             <div class="pp-text">
                                 <span class="pp-label">实测健康分参与排序</span>
                                 <span class="pp-key">useObservedMetrics</span>
-                                <span class="pp-hint">关掉后只按尝试顺序、模型评分和官方来源排</span>
+                                <span class="pp-hint">关掉后只按尝试顺序、模型评分和官方来源排（改完需重启服务）</span>
                             </div>
                             <div class="pp-input">
                                 <n-switch v-model:value="routing.useObservedMetrics" size="small" />
@@ -392,7 +425,7 @@ onMounted(refresh);
             </div>
 
             <div class="pp-footer">
-                <span>保存后立即生效 · 重启后从数据库重新读取</span>
+                <span>保存即写入数据库 · 标「需重启」的项重启后生效 · 重启后从数据库重新读取</span>
                 <span>改错了点「刷新」能拿回当前保存的值</span>
             </div>
         </section>
@@ -654,6 +687,21 @@ onMounted(refresh);
     font-family: var(--font-mono);
     font-size: 10.5px;
     line-height: 1.3;
+}
+
+/* 「需重启」徽标：启动时被捕获的参数，保存只写库、重启才生效 */
+.pp-restart {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border: 1px solid #f5ddb0;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    color: #b45309;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 15px;
+    vertical-align: 1px;
 }
 
 .pp-hint {

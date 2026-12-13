@@ -269,6 +269,40 @@ export async function saveConfig(routing, revision) {
 }
 
 /**
+ * 配置变更历史：每次保存路由配置前留的整份快照列表（不含快照本体，省流量）。
+ * 返回 { items: [{ id, revision, summary, source, changedAt }], keepVersions, keepDays }。
+ *
+ * @param {number} [limit=50] 取最近多少版（后端夹在 1–200）
+ */
+export async function configHistory(limit = 50) {
+    return requestJson(`/api/router/config/history?limit=${limit}`);
+}
+
+/**
+ * 某一版的完整快照：返回 { id, revision, source, changedAt, routing }。
+ * 「看详情」弹窗用它读整份 routing，回滚前也靠它核对。
+ *
+ * @param {number} id 历史记录 id
+ */
+export async function configSnapshot(id) {
+    return requestJson(`/api/router/config/history/${id}`);
+}
+
+/**
+ * 回滚到某一版：把该版快照整份恢复成当前配置。
+ * 回滚本身也会记一版历史（source=rollback），随时可以再滚回来。
+ *
+ * @param {number} id 历史记录 id
+ */
+export async function configRollback(id) {
+    return requestJson('/api/router/config/rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+    });
+}
+
+/**
  * 池组成员管理：加 / 移出模型（写网关池组名单）。
  * 加模型自动补建它的单号组；移出自动清掉遗留组。
  * HTTP 200 但 ok=false 也是业务失败（如「已经在池里」），同样抛错。
@@ -657,5 +691,42 @@ export async function restoreModelDisable(provider, model) {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ provider, model })
+    });
+}
+
+/**
+ * 同步与维护配置：GET 全部可改项（后端按 groups 顺序 + 每项类型 / 范围 / 默认值 / 当前值）。
+ * 这些参数原本只能改 config.json 重启，现在存库、保存即生效（标「需重启」的除外）。
+ */
+export async function appConfig() {
+    return requestJson('/api/router/app-config');
+}
+
+/**
+ * 保存单项配置：body={key,value}。
+ * 返回 { ok, key, value, applyMode }；applyMode 为 hot / next-run / restart。
+ *
+ * @param {string} key 配置键（点路径，如 sync.accountsIntervalSec）
+ * @param {*} value 按类型给值：数字 / 布尔 / 字符串 / 数组
+ */
+export async function appConfigSave(key, value) {
+    return requestJson('/api/router/app-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, value })
+    });
+}
+
+/**
+ * 把单项配置恢复默认：body={key}，后端删掉库里的覆盖值。
+ * 返回 { ok, key, value }，value 是恢复后的生效值。
+ *
+ * @param {string} key 配置键（点路径）
+ */
+export async function appConfigReset(key) {
+    return requestJson('/api/router/app-config/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key })
     });
 }
