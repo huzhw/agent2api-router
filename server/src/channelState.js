@@ -792,6 +792,11 @@ export function createChannelState(config, persistence = null) {
         return state.cursor++;
     }
 
+    /** 只读游标位置（调度排名页展示「下一次从哪个号开始挑」用，不推进）。 */
+    function peekCursor(provider) {
+        return stateOf(provider).cursor;
+    }
+
     function snapshot(now = Date.now()) {
         // 顺手清掉过期条目，四个表不会无限长
         for (const [key, until] of modelExclusions) {
@@ -1162,6 +1167,7 @@ export function createChannelState(config, persistence = null) {
         tryAcquire,
         release,
         nextCursor,
+        peekCursor,
         snapshot,
         restrictions,
         restoreFromPersistence,

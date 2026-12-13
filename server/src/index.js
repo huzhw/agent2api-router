@@ -25,7 +25,7 @@ import { createStatePersistence } from './statePersistence.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor } from './monitorStats.js';
-import { createScheduler } from './scheduler.js';
+import { createScheduler, orderAccountsForPick } from './scheduler.js';
 import { createExternalInflight } from './externalInflight.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { entryFuse } from './entryFuse.js';
@@ -46,6 +46,7 @@ import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { accessIdOf, channelKeyOf, isCompositeChannelKey, rawChannelIdOf, splitChannelKey } from '../../shared/accessKey.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
 import { familyKeyOf } from '../../shared/channelFamily.js';
 import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { buildLockRules } from './lockRules.js';
@@ -1889,6 +1890,100 @@ app.get('/api/router/ranking', async () => {
         : {};
     const pools = accessHub.getPools();
     const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
+    const now = Date.now();
+    // 选号策略与账号摘要：排名页每行挂「这个条目下按调度口径排好的账号清单」。
+    // 只读：游标用 peekCursor，不推进；门卫与调度器同一批函数（冷却 / 可路由 / 号×模型）。
+    const accountPickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
+    const creditExpiryFreshSec = Number(routing.creditExpiryFreshSec ?? 3600);
+    const hubAccountById = new Map((accessHub.snapshot().accounts ?? []).map(account => [account.id, account]));
+
+    /** 账号为什么不能选（空串 = 可选）；文案与账号页的门卫口径一致。 */
+    function accountBlockTextOf(account, provider, model) {
+        const reason = channelState.accountBlockReason(account, now);
+        if (reason === 'disabled') {
+            return '已停用';
+        }
+        if (reason === 'noCredentials') {
+            return '凭证缺失';
+        }
+        if (reason === 'needsRelogin') {
+            return '要重登';
+        }
+        if (reason === 'expired') {
+            return '凭证过期';
+        }
+        if (reason === 'gatewayCooling') {
+            return '网关冷却中';
+        }
+        if (reason === 'localCooldown') {
+            return '本侧冷却中';
+        }
+        if (reason === 'missing') {
+            return '账号不存在';
+        }
+        if (!accessHub.isAccountRoutable(account)) {
+            const limitedReason = account.limitedReason ?? account.lastError ?? '';
+            if (limitedReason === 'balance') {
+                return '余额受限';
+            }
+            if (limitedReason === 'cooldown') {
+                return '冷却中';
+            }
+            if (limitedReason === 'gateway') {
+                return '网关限流';
+            }
+            return '不可路由';
+        }
+        if (accessHub.isAccountModelBlocked(account.id, model, provider)) {
+            return '号 × 模型被拦';
+        }
+        return '';
+    }
+
+    /** 一个条目下挂的账号摘要：按当前选号策略排序，带可选 / 不可选原因。 */
+    function accountRowsOf(member) {
+        const ids = Array.isArray(member.accounts) ? member.accounts : [];
+        const accounts = ids.map(id => hubAccountById.get(id)).filter(Boolean);
+        if (accounts.length === 0) {
+            return [];
+        }
+        const stateKey = isCompositeChannelKey(member.provider) ? member.provider : channelKeyOf('agent2api', member.provider);
+        const state = channelState.stateOf(stateKey);
+        const cursorStart = channelState.peekCursor(stateKey) % accounts.length;
+        const orderedIds = orderAccountsForPick(accounts.map(account => account.id), hubAccountById, {
+            mode: accountPickMode,
+            freshSec: creditExpiryFreshSec,
+            cursorStart,
+            now
+        });
+        return orderedIds.slice(0, 60).map((id, index) => {
+            const account = hubAccountById.get(id);
+            const soonest = soonestCreditExpiry(account.usage, now);
+            const blockReason = accountBlockTextOf(account, member.provider, member.model);
+            return {
+                id,
+                name: account.name ?? account.id,
+                pickOrder: index + 1,
+                active: id === state.activeAccountId,
+                enabled: account.enabled !== false,
+                needsRelogin: account.needsRelogin === true,
+                credentialExpiresAt: Number(account.expiresAt) || 0,
+                limitedReason: account.limitedReason ?? account.lastError ?? '',
+                blockedSource: account.blockedSource ?? '',
+                balance: account.balance
+                    ? {
+                        remaining: account.balance.remaining ?? null,
+                        unit: account.balance.unit ?? '',
+                        unlimited: account.balance.unlimited === true
+                    }
+                    : null,
+                creditExpiryAt: soonest ? soonest.at : null,
+                creditExpirySource: soonest ? soonest.source : '',
+                selectable: blockReason === '',
+                blockReason
+            };
+        });
+    }
     // 尝试顺序（渠道家底口径，冠军表用）：按渠道内最小启用模型的上下文 / 输出规格档从小到大编号。
     // 调度器真实选路按「本单可服务条目」取最小档（scheduler 传 canServe，2026-12-09 起），
     // 明细页按模型分组展示各条目自己的档位顺位；渠道家底顺位保留在冠军表与行悬停里作对照。
@@ -1948,7 +2043,9 @@ app.get('/api/router/ranking', async () => {
                 channelMinOutput: orderInfo?.minOutput ?? null,
                 poolOrder: Number.isInteger(order) ? order : null,
                 enabled: accessHub.isModelEnabled(member.provider, member.model),
-                accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0
+                accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0,
+                // 展开子表用：账号挑选顺序 + 状态 / 到期 / 可选原因（只读快照）
+                accountRows: accountRowsOf(member)
             });
         }
     }
@@ -1999,7 +2096,6 @@ app.get('/api/router/ranking', async () => {
     // 跨渠道冠军：每个渠道按「渠道内条目排序」挑代表（与调度器挑条目同一口径：
     // 模型评分 → 实测健康分 → 官方性 → 规格档 → 上下文 → 输出 → 网关顺序）。
     // 不再依赖明细行全局排序——明细行现在按模型分组排，跨模型全局序里取「每渠道第一个启用行」会挑错代表。
-    const now = Date.now();
     /** 渠道内代表条目比较：true = left 比 right 更该当代表（与 scheduler 渠道内 ranked 排序同口径）。 */
     const entryBetter = (left, right) => {
         const leftCap = left.capScore ?? -1;
@@ -2104,6 +2200,9 @@ app.get('/api/router/ranking', async () => {
         rows,
         champions,
         mode: compareCtx.mode,
+        // 选号策略：页面账号子表的「挑选顺序」按它排（cursor / expiry），与调度器同一份
+        accountPickMode,
+        creditExpiryFreshSec,
         // 跨档越档阈值：页面口径横幅展示（0 = 关闭越档）
         healthCrossTierGap: compareCtx.healthCrossTierGap
     };

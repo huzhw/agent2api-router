@@ -5,15 +5,20 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
-import { fmtClock, fmtTokens, fmtDuration } from '../format.js';
+import { fmtClock, fmtTokens, fmtDuration, fmtFullTime } from '../format.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { maskAccountName } from '../mask.js';
+import { fmtNumber } from '../usageReadings.js';
 import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 调度排序页（只读）：池里全部「渠道 × 模型」按调度器口径排成一张连续名次表，
  * 每个排序键的实际值各占一列，调度器为什么把某渠道排前面、某模型排后面，
  * 对着这一行就能看全；顶部可切到「跨渠道冠军」实时快照（每渠道第 1 名同场比拼）。
+ *
+ * 每行可展开「账号子表」：这个条目下挂的账号，按当前选号策略（游标 / 到期优先）排好序，
+ * 标出当前活跃号、不可选原因、凭证到期与积分到期 —— 调度器挑号的口径与页面同一份。
  */
 const REFRESH_MS = 60 * 1000;
 
@@ -28,6 +33,10 @@ const error = ref('');
 const updatedAt = ref(0);
 /** 跨档健康分越档阈值（后端 routing.healthCrossTierGap；0 = 关闭越档） */
 const healthGap = ref(30);
+/** 选号策略（后端口径）：cursor = 游标轮换；expiry = 到期优先 */
+const pickMode = ref('cursor');
+/** 展开的条目键集合（形如 provider|model） */
+const expanded = ref(new Set());
 /** 当前渠道优先口径：capAsc = 按渠道内最小模型的上下文/输出规格从小到大先试；capDesc = 不按规格分批、直接按模型评分从高到低（老口径） */
 const mode = ref('capAsc');
 let timer = null;
@@ -41,6 +50,7 @@ async function refreshLocal() {
         champions.value = Array.isArray(payload.champions) ? payload.champions : [];
         mode.value = payload.mode ?? 'capAsc';
         healthGap.value = Number(payload.healthCrossTierGap ?? 30);
+        pickMode.value = payload.accountPickMode ?? 'cursor';
         updatedAt.value = payload.at ?? Date.now();
         error.value = '';
     } catch (e) {
@@ -92,6 +102,72 @@ const filteredEnabledCount = computed(() => filteredRows.value.filter(row => row
 
 /** 当前列表里停用的条数（卡头计数徽标用）。 */
 const filteredDisabledCount = computed(() => filteredRows.value.length - filteredEnabledCount.value);
+
+/** 条目键：展开状态用（池 + 渠道 + 模型，避免跨池同名条目串开合状态）。 */
+function rowKey(row) {
+    return `${row.poolId}|${row.provider}|${row.model}`;
+}
+
+/** 展开 / 收起某个条目的账号子表。 */
+function toggleRow(key) {
+    const next = new Set(expanded.value);
+    if (next.has(key)) {
+        next.delete(key);
+    } else {
+        next.add(key);
+    }
+    expanded.value = next;
+}
+
+/** 账号子表行：到期时刻写相对时长（完整时刻进 title）。 */
+function expiryTextOf(at) {
+    if (!at) {
+        return '—';
+    }
+    const left = Number(at) - Date.now();
+    if (left <= 0) {
+        return '已过期';
+    }
+    if (left < 3600000) {
+        return `${Math.max(1, Math.round(left / 60000))} 分钟后`;
+    }
+    if (left < 48 * 3600000) {
+        return `${(left / 3600000).toFixed(1)} 小时后`;
+    }
+    return `${Math.floor(left / 86400000)} 天后`;
+}
+
+/** 限流原因文案：与账号页同一套字段（balance / cooldown / gateway）。 */
+function limitTextOf(reason) {
+    if (reason === 'balance') {
+        return '余额受限';
+    }
+    if (reason === 'cooldown') {
+        return '冷却中';
+    }
+    if (reason === 'gateway') {
+        return '网关限流';
+    }
+    return '—';
+}
+
+/** 账号余额读数文案：不限 / 数值 + 单位。 */
+function balanceTextOf(balance) {
+    if (!balance) {
+        return '—';
+    }
+    if (balance.unlimited) {
+        return '不限';
+    }
+    if (balance.remaining === null || balance.remaining === undefined) {
+        return '—';
+    }
+    const unit = balance.unit ? ` ${balance.unit}` : '';
+    return `${fmtNumber(balance.remaining)}${unit}`;
+}
+
+/** 选号策略文案：账号子表的挑选顺序按它排（与调度器同一份）。 */
+const pickModeText = computed(() => (pickMode.value === 'expiry' ? '到期优先' : '游标轮换'));
 
 /** 顶部 4 格统计读数。 */
 const stats = computed(() => {
@@ -505,64 +581,141 @@ function specTitle(row) {
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr
-                                    v-for="(row, index) in filteredRows"
-                                    :key="`${row.poolId}|${row.provider}|${row.model}`"
-                                    :class="{ 'row-disabled': !row.enabled, 'rk-group-start': index > 0 && filteredRows[index - 1].model !== row.model }"
-                                >
-                                    <td>
-                                        <span class="rk-rank-badge" :class="{ top: row.rank <= 3, 'top-1': row.rank === 1 }">{{ row.rank }}</span>
-                                    </td>
-                                    <td>
-                                        <div class="plan-ch">
-                                            <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider, { withAccess: false })" :size="20" :radius="5" />
-                                            <div class="rk-ch-text">
-                                                <!-- 名称与接入芯片同排：原来竖排三行把行高撑到 56px -->
-                                                <div class="rk-ch-line">
-                                                    <span class="account-name" :title="providerLabel(row.provider, { withAccess: false })">{{ providerLabel(row.provider, { withAccess: false }) }}</span>
-                                                    <AccessChip :access-id="accessIdOfRow(row)" />
+                                <template v-for="(row, index) in filteredRows" :key="rowKey(row)">
+                                    <tr
+                                        :class="{ 'row-disabled': !row.enabled, 'rk-group-start': index > 0 && filteredRows[index - 1].model !== row.model }"
+                                    >
+                                        <td>
+                                            <span class="rk-rank-badge" :class="{ top: row.rank <= 3, 'top-1': row.rank === 1 }">{{ row.rank }}</span>
+                                        </td>
+                                        <td>
+                                            <div class="plan-ch">
+                                                <ProviderLogo :provider="row.provider" :label="providerLabel(row.provider, { withAccess: false })" :size="20" :radius="5" />
+                                                <div class="rk-ch-text">
+                                                    <!-- 名称与接入芯片同排：原来竖排三行把行高撑到 56px -->
+                                                    <div class="rk-ch-line">
+                                                        <span class="account-name" :title="providerLabel(row.provider, { withAccess: false })">{{ providerLabel(row.provider, { withAccess: false }) }}</span>
+                                                        <AccessChip :access-id="accessIdOfRow(row)" />
+                                                    </div>
+                                                    <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                                 </div>
-                                                <span class="account-sub" :title="row.provider">{{ row.provider }}</span>
                                             </div>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <ModelName :provider="row.provider" :model="row.model" />
-                                    </td>
-                                    <td>
-                                        <span v-if="row.capScore !== null && row.capScore !== undefined" class="score-cell" :title="scoreTitle(row)">
-                                            <span class="score-badge">{{ capText(row.capScore) }}</span>
-                                            <span v-if="row.capPenalty > 0" class="score-penalty">-{{ row.capPenalty }}</span>
-                                        </span>
-                                        <span v-else class="chip status muted">其他组</span>
-                                    </td>
-                                    <td :title="observedTitle(row.observed)">
-                                        <span v-if="hasObservedScore(row.observed)" class="chip status" :class="observedTone(row.observed)">
-                                            <i class="chip-dot"></i>{{ observedText(row.observed) }}
-                                        </span>
-                                        <span v-else class="muted-text">—</span>
-                                    </td>
-                                    <td class="num" :class="{ 'muted-text': row.pricePerMillion === null }">{{ priceText(row.pricePerMillion) }}</td>
-                                    <td :title="routeTitle(row.route)">
-                                        <span class="chip status" :class="routeClass(row.route)">
-                                            <i class="chip-dot"></i>{{ routeText(row.route) }}
-                                        </span>
-                                    </td>
-                                    <td>
-                                        <div class="rk-spec" :title="specTitle(row)">
-                                            <span v-if="row.maxTier > 0" class="plan-tier" :class="tierBadgeClass(row.maxTier)">第{{ row.maxTier }}档</span>
+                                        </td>
+                                        <td>
+                                            <ModelName :provider="row.provider" :model="row.model" />
+                                        </td>
+                                        <td>
+                                            <span v-if="row.capScore !== null && row.capScore !== undefined" class="score-cell" :title="scoreTitle(row)">
+                                                <span class="score-badge">{{ capText(row.capScore) }}</span>
+                                                <span v-if="row.capPenalty > 0" class="score-penalty">-{{ row.capPenalty }}</span>
+                                            </span>
+                                            <span v-else class="chip status muted">其他组</span>
+                                        </td>
+                                        <td :title="observedTitle(row.observed)">
+                                            <span v-if="hasObservedScore(row.observed)" class="chip status" :class="observedTone(row.observed)">
+                                                <i class="chip-dot"></i>{{ observedText(row.observed) }}
+                                            </span>
                                             <span v-else class="muted-text">—</span>
-                                            <span class="rk-spec-sub">{{ fmtTokens(row.contextTokens) }} / {{ fmtTokens(row.outputTokens) }}</span>
-                                        </div>
-                                    </td>
-                                    <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
-                                    <td>
-                                        <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
-                                            <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
-                                        </span>
-                                    </td>
-                                    <td class="num">{{ row.accountCount }}</td>
-                                </tr>
+                                        </td>
+                                        <td class="num" :class="{ 'muted-text': row.pricePerMillion === null }">{{ priceText(row.pricePerMillion) }}</td>
+                                        <td :title="routeTitle(row.route)">
+                                            <span class="chip status" :class="routeClass(row.route)">
+                                                <i class="chip-dot"></i>{{ routeText(row.route) }}
+                                            </span>
+                                        </td>
+                                        <td>
+                                            <div class="rk-spec" :title="specTitle(row)">
+                                                <span v-if="row.maxTier > 0" class="plan-tier" :class="tierBadgeClass(row.maxTier)">第{{ row.maxTier }}档</span>
+                                                <span v-else class="muted-text">—</span>
+                                                <span class="rk-spec-sub">{{ fmtTokens(row.contextTokens) }} / {{ fmtTokens(row.outputTokens) }}</span>
+                                            </div>
+                                        </td>
+                                        <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
+                                        <td>
+                                            <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
+                                                <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
+                                            </span>
+                                        </td>
+                                        <td class="num">
+                                            <button
+                                                v-if="row.accountRows && row.accountRows.length"
+                                                class="rk-acc-toggle"
+                                                :class="{ open: expanded.has(rowKey(row)) }"
+                                                :title="`展开账号挑选顺序（${pickModeText}）`"
+                                                @click="toggleRow(rowKey(row))"
+                                            >
+                                                {{ row.accountCount }}<span class="rk-acc-caret">{{ expanded.has(rowKey(row)) ? '▾' : '▸' }}</span>
+                                            </button>
+                                            <span v-else class="muted-text">{{ row.accountCount }}</span>
+                                        </td>
+                                    </tr>
+                                    <tr v-if="expanded.has(rowKey(row)) && row.accountRows && row.accountRows.length" class="rk-acc-detail-row">
+                                        <td :colspan="11">
+                                            <div class="rk-acc-detail">
+                                                <div class="rk-acc-detail-head">
+                                                    <span class="rk-acc-detail-title">账号挑选顺序 · {{ pickModeText }}</span>
+                                                    <span class="rk-acc-detail-hint">只读快照 · 与调度器同一套门卫；点「可选账号」收起</span>
+                                                </div>
+                                                <table class="plan-table rk-acc-table">
+                                                    <colgroup>
+                                                        <col class="rk-acc-order" />
+                                                        <col class="rk-acc-name" />
+                                                        <col class="rk-acc-state" />
+                                                        <col class="rk-acc-limit" />
+                                                        <col class="rk-acc-expiry" />
+                                                        <col class="rk-acc-expiry" />
+                                                        <col class="rk-acc-balance" />
+                                                        <col class="rk-acc-active" />
+                                                    </colgroup>
+                                                    <thead>
+                                                        <tr>
+                                                            <th>顺序</th>
+                                                            <th>账号</th>
+                                                            <th>可选</th>
+                                                            <th>限流</th>
+                                                            <th>积分到期</th>
+                                                            <th>凭证到期</th>
+                                                            <th>余额</th>
+                                                            <th>活跃</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <tr
+                                                            v-for="acc in row.accountRows"
+                                                            :key="acc.id"
+                                                            :class="{ 'rk-acc-active': acc.active, 'rk-acc-blocked': !acc.selectable }"
+                                                        >
+                                                            <td class="num">{{ acc.pickOrder }}</td>
+                                                            <td>
+                                                                <span class="rk-acc-name-text" :title="acc.id">{{ maskAccountName(acc.name) }}</span>
+                                                            </td>
+                                                            <td>
+                                                                <span class="chip status" :class="acc.selectable ? 'ok' : 'warn'">
+                                                                    <i class="chip-dot"></i>{{ acc.selectable ? '可选' : (acc.blockReason || '不可选') }}
+                                                                </span>
+                                                            </td>
+                                                            <td class="num">{{ limitTextOf(acc.limitedReason) }}</td>
+                                                            <td class="num" :title="acc.creditExpiryAt ? `${fmtFullTime(acc.creditExpiryAt)}${acc.creditExpirySource ? `（${acc.creditExpirySource}）` : ''}` : '没有可读的积分到期时间'">
+                                                                {{ expiryTextOf(acc.creditExpiryAt) }}
+                                                            </td>
+                                                            <td class="num" :title="acc.credentialExpiresAt ? fmtFullTime(acc.credentialExpiresAt) : '没有凭证到期时间'">
+                                                                {{ expiryTextOf(acc.credentialExpiresAt) }}
+                                                            </td>
+                                                            <td class="num">{{ balanceTextOf(acc.balance) }}</td>
+                                                            <td class="num">
+                                                                <span v-if="acc.active" class="chip status ok"><i class="chip-dot"></i>活跃</span>
+                                                                <span v-else class="muted-text">—</span>
+                                                            </td>
+                                                        </tr>
+                                                    </tbody>
+                                                </table>
+                                                <div v-if="row.accountCount > row.accountRows.length" class="rk-acc-more">
+                                                    还有 {{ row.accountCount - row.accountRows.length }} 个号未展示（每行最多 60 个）
+                                                </div>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                </template>
                             </tbody>
                         </table>
                     </div>
@@ -830,5 +983,127 @@ function specTitle(row) {
 
 .rk-ch-line :deep(.access-chip) {
     flex: none;
+}
+
+/* ── 可选账号：展开的账号子表 ─────────────────────────────── */
+
+/* 触发按钮：数量 + 展开箭头，放在「可选账号」格内 */
+.rk-acc-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--brand);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+
+.rk-acc-toggle:hover,
+.rk-acc-toggle.open {
+    background: #eef2ff;
+}
+
+.rk-acc-caret {
+    font-size: 9px;
+    color: var(--muted);
+}
+
+/* 子表整行：铺满表宽，去掉主表的单元格内边距 */
+.rk-acc-detail-row > td {
+    padding: 0 !important;
+    background: #f8fafc;
+}
+
+.rk-acc-detail {
+    padding: 8px 12px 10px 44px;
+}
+
+.rk-acc-detail-head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 2px 0 6px;
+}
+
+.rk-acc-detail-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.rk-acc-detail-hint {
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.rk-acc-table {
+    width: 100%;
+    table-layout: fixed;
+    background: #fff;
+}
+
+.rk-acc-table col.rk-acc-order {
+    width: 6%;
+}
+
+.rk-acc-table col.rk-acc-name {
+    width: 22%;
+}
+
+.rk-acc-table col.rk-acc-state {
+    width: 16%;
+}
+
+.rk-acc-table col.rk-acc-limit {
+    width: 10%;
+}
+
+.rk-acc-table col.rk-acc-expiry {
+    width: 12%;
+}
+
+.rk-acc-table col.rk-acc-balance {
+    width: 14%;
+}
+
+.rk-acc-table col.rk-acc-active {
+    width: 8%;
+}
+
+.rk-acc-table th {
+    padding: 4px 8px;
+    font-size: 10px;
+}
+
+.rk-acc-table td {
+    padding: 4px 8px;
+    font-size: 11.5px;
+}
+
+/* 当前活跃号：淡绿底；不可选的号整行降灰 */
+.rk-acc-table tr.rk-acc-active {
+    background: #f0fdf4;
+}
+
+.rk-acc-table tr.rk-acc-blocked {
+    color: #94a3b8;
+}
+
+.rk-acc-name-text {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rk-acc-more {
+    padding-top: 6px;
+    font-size: 10.5px;
+    color: var(--muted);
 }
 </style>
