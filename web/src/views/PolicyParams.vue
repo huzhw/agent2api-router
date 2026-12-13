@@ -173,10 +173,10 @@ const channelPriorityOptions = [
     { label: '模型评分先上（老口径，直接按评分排）', value: 'capDesc' }
 ];
 
-/** 选号策略：cursor = 从轮换游标位置挑下一个可用号（现状）；expiry = 积分最快到期且还有剩余的号优先。 */
+/** 选号策略：expiry = 积分最快到期且还有剩余的号优先（默认）；cursor = 从轮换游标位置挑下一个可用号。 */
 const accountPickOptions = [
-    { label: '游标轮换（现状）', value: 'cursor' },
-    { label: '到期优先（快过期的积分先用）', value: 'expiry' }
+    { label: '到期优先（快过期的积分先用）', value: 'expiry' },
+    { label: '游标轮换', value: 'cursor' }
 ];
 
 const costOptions = [
@@ -330,7 +330,7 @@ onMounted(refresh);
                             <div class="pp-text">
                                 <span class="pp-label">换号时先挑谁</span>
                                 <span class="pp-key">accountPickMode</span>
-                                <span class="pp-hint">从游标位置轮换下一个可用号（现状）／积分最快到期且还有剩余的号优先（只在首次激活、换号时生效，活跃号直连不受影响）</span>
+                                <span class="pp-hint">积分最快到期且还有剩余的号优先（默认；只在首次激活、换号时生效，活跃号直连不受影响）／从游标位置轮换下一个可用号</span>
                             </div>
                             <div class="pp-input">
                                 <n-select
