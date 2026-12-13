@@ -1,4 +1,5 @@
 import { isValidAccessId } from '../../shared/accessKey.js';
+import { DEFAULTS } from './config.js';
 
 /**
  * 接入开关的解析与归一化（三块业务里的「接入」部分）。
@@ -11,21 +12,11 @@ import { isValidAccessId } from '../../shared/accessKey.js';
  * 读数与写库都要用同一套归一化，避免页面改一个字段把别的接入清掉。
  */
 
-/** zcode2api 默认连接参数（config.js 的 DEFAULTS.routing.access 与此同源） */
-export const ZCODE2API_DEFAULTS = {
-    enabled: false,
-    baseUrl: 'http://127.0.0.1:18798',
-    adminUrl: 'http://127.0.0.1:18799',
-    dbFile: 'D:\\tools\\zcode2api\\data\\zcode2api.db',
-    /** 管理密码文件：建组 / 改账号分组 / 建 key 之前先换会话 token；密码不进日志 */
-    adminPasswordFile: 'D:\\tools\\zcode2api\\data\\admin-password.txt',
-    /** 是否接管 zcode2api 的分组做单号控制（每号一组 + 每组一键） */
-    manageAccounts: true,
-    /** 接管范围：空数组 = 全部账号；填 family（如 bigmodel）则只接管这些族 */
-    accountFamilies: [],
-    /** 账号 / 额度同步周期（秒） */
-    syncIntervalSec: 30
-};
+/**
+ * zcode2api 默认连接参数：直接引用 config.js 的 DEFAULTS.routing.access.zcode2api，
+ * 全仓只保留 config.js 那一份字面量，改默认值只改那里。
+ */
+export const ZCODE2API_DEFAULTS = DEFAULTS.routing.access.zcode2api;
 
 /** 字符串数组：去空白、去重、保持原顺序；非数组一律当空 */
 function stringList(value) {

@@ -79,8 +79,16 @@ export function createChannelMetrics(config) {
     let lastError = '';
     /** 连续零行的轮数：攒够才去核对游标（网关库重建后 row_id 从头来，游标要跟着回退） */
     let emptyPollStreak = 0;
-    /** 快照文件：默认落运行数据目录，测试可用 config.metricsSnapshotFile 指到临时目录 */
-    const snapshotFile = String(config.metricsSnapshotFile ?? '').trim() || path.join(DATA_DIR, SNAPSHOT_FILE);
+    /** 快照文件：默认落运行数据目录；config.metricsSnapshotFile 只写文件名就落 DATA_DIR，写绝对路径原样用（测试指临时目录） */
+    const configuredSnapshotFile = String(config.metricsSnapshotFile ?? '').trim();
+    let snapshotFile = path.join(DATA_DIR, SNAPSHOT_FILE);
+    if (configuredSnapshotFile) {
+        if (path.isAbsolute(configuredSnapshotFile)) {
+            snapshotFile = configuredSnapshotFile;
+        } else {
+            snapshotFile = path.join(DATA_DIR, configuredSnapshotFile);
+        }
+    }
     /** 上一份快照还没写完：这一轮跳过，别叠着写同一个临时文件 */
     let snapshotBusy = false;
     /** 上次记快照写失败日志的时刻（节流） */

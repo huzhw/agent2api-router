@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULTS } from '../../config.js';
 
 /**
  * zcode2api 管理端 HTTP 客户端（只读查询 + 单号组写操作）。
@@ -19,8 +20,13 @@ import path from 'node:path';
  * 安全红线：管理密码与 key 明文只在内存里用，绝不写日志、不拼进错误信息。
  */
 
-const DEFAULT_ADMIN_URL = 'http://127.0.0.1:18799';
-const DEFAULT_PASSWORD_FILE = 'D:\\tools\\zcode2api\\data\\admin-password.txt';
+/**
+ * 兜底默认值：取自 config.js 的 DEFAULTS.routing.access.zcode2api（全仓唯一一份字面量）。
+ * 上层没传 settings（降级启动 / 单测直造客户端）时用它，保证与页面默认值一致。
+ */
+const ZCODE2API_DEFAULTS = DEFAULTS.routing.access.zcode2api;
+const DEFAULT_ADMIN_URL = ZCODE2API_DEFAULTS.adminUrl;
+const DEFAULT_PASSWORD_FILE = ZCODE2API_DEFAULTS.adminPasswordFile;
 const REQUEST_TIMEOUT_MS = 5000;
 
 /**

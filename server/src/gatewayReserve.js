@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR, DEFAULTS } from './config.js';
 import { beijingClock, parseHm } from './checkinMakeup.js';
 
 /**
@@ -34,12 +34,13 @@ import { beijingClock, parseHm } from './checkinMakeup.js';
  * 补回网关缺省余额规则：给缺省被写空的账号补回那条规则，支持先预览（dryRun）再写。
  */
 
-/** 保留积分配置默认值：开关默认关，时刻默认 04:10（避开 10 点签到与白天高峰）。 */
-export const RESERVE_DEFAULTS = {
-    enabled: false,
-    dailyAt: '04:10',
-    providers: {}
-};
+/**
+ * 保留积分配置默认值：开关默认关，时刻默认 04:10（避开 10 点签到与白天高峰）。
+ *
+ * 唯一真源在 config.js 的 DEFAULTS.routing.gatewayReserve（页面「保留积分」读的也是它）；
+ * 这里只做别名，别再抄一份字面量 —— 两处分叉会让「页面显示默认 04:10、执行却用另一个时刻」。
+ */
+export const RESERVE_DEFAULTS = DEFAULTS.routing.gatewayReserve;
 
 /** 每个渠道最多配多少行、阈值上限（防手滑填个天文数字把号全跳掉） */
 const MAX_PROVIDERS = 200;

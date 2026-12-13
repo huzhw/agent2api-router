@@ -26,7 +26,8 @@ export function createExternalInflight({ config, fetchImpl = fetch, logLine = ()
     const refreshMs = Math.max(200, Number(cfg.refreshMs) || 1000);
     const staleMs = Math.max(1000, Number(cfg.staleMs) || 5000);
     const timeoutMs = Math.max(200, Number(cfg.timeoutMs) || 800);
-    // 探测地址覆盖：留空用 shared 表里的默认地址
+    // 探测地址覆盖：留空用 shared 表里的默认地址。
+    // 目前只支持全局单 URL（目标表只有 1 条）；将来加第二个目标时改成按 target 分键覆盖。
     const urlOverride = String(cfg.url ?? '').trim();
 
     /** 渠道 id → 最近一次成功读数 { at, inflight, maxConcurrent } */

@@ -146,6 +146,11 @@ export const DEFAULTS = {
         /** 探测地址覆盖：留空用 shared 表里的默认地址 */
         url: ''
     },
+    /**
+     * 实测指标快照文件名（默认落在 DATA_DIR 下）；换名可并存多份。
+     * 相对文件名由 channelMetrics 解析到 DATA_DIR，绝对路径原样使用（测试指临时目录）。
+     */
+    metricsSnapshotFile: 'metrics-snapshot.json',
     routing: {
         maxInFlightPerChannel: 2,
         /**
@@ -400,6 +405,10 @@ export const DEFAULTS = {
             agent2api: {
                 enabled: true
             },
+            /**
+             * zcode2api 默认连接参数：这里是全仓唯一一份字面量。
+             * access.js 的 ZCODE2API_DEFAULTS 与 access/zcode2api/admin.js 的兜底值都直接引用本块。
+             */
             zcode2api: {
                 enabled: false,
                 /** 推理网关地址（客户端/转发用这个） */
@@ -430,7 +439,8 @@ export const DEFAULTS = {
                 enabled: false,
                 params: {
                     baseUrl: 'http://127.0.0.1:18791',
-                    apiKeyFile: 'F:/idea-workspase-skills/agent2api-router/server/data/workbuddy-hub.key',
+                    /** 密钥文件落运行数据目录：仓库搬家后默认值仍指向本机 data/ */
+                    apiKeyFile: path.join(DATA_DIR, 'workbuddy-hub.key'),
                     channels: { wb: false, codearts: true, raccoon: true },
                     models: []
                 }

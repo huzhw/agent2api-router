@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
 /**
@@ -41,6 +41,39 @@ const GIT_CANDIDATES = [
 const execFileAsync = promisify(execFile);
 
 /**
+ * 用 `where git` 探测 PATH 上的 git.exe：先于候选表，能跟上本机 PATH 变化。
+ * 输出可能多行（先 ucrt64/bin 再 cmd），取第一行并去掉 CR；返回空串表示没找到。
+ *
+ * @returns {string} git.exe 绝对路径；探测失败返回空串
+ */
+function detectGitOnPath() {
+    let stdout = '';
+    try {
+        stdout = execFileSync('where', ['git'], {
+            encoding: 'utf8',
+            timeout: 3000,
+            windowsHide: true
+        });
+    } catch {
+        // where 找不到时退出码非 0（也会进 catch），按没找到处理
+        return '';
+    }
+    const firstLine = String(stdout).split(/\r?\n/).find(line => line.trim());
+    if (!firstLine) {
+        return '';
+    }
+    const candidate = firstLine.trim();
+    // 只认 .exe：where 也可能匹配到 git.cmd / git-bash 之类的壳，execFile 直接用会失败
+    if (!/\.exe$/i.test(candidate)) {
+        return '';
+    }
+    if (!existsSync(candidate)) {
+        return '';
+    }
+    return candidate;
+}
+
+/**
  * 创建上游更新检测器。
  *
  * @param {object} options
@@ -49,7 +82,19 @@ const execFileAsync = promisify(execFile);
  */
 export function createUpdateCheck({ config, logLine = () => {} }) {
     const configuredPath = String(config?.git?.path ?? '').trim();
-    const gitPath = configuredPath || GIT_CANDIDATES.find(candidate => existsSync(candidate)) || '';
+    // 探测顺序：显式配置 > `where git`（跟本机 PATH）> 常见安装位置候选表；都没有就禁用检测
+    let gitPath = '';
+    if (configuredPath) {
+        gitPath = configuredPath;
+    } else {
+        gitPath = detectGitOnPath();
+        if (!gitPath) {
+            const found = GIT_CANDIDATES.find(candidate => existsSync(candidate));
+            if (found) {
+                gitPath = found;
+            }
+        }
+    }
     const remote = String(config?.git?.remote ?? 'origin');
     const branch = String(config?.git?.branch ?? 'master');
 
