@@ -317,7 +317,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             case 'regionBlocked':
                 return '403 区域限制（换渠道重试）';
             case 'modelRestricted':
-                return '403 号×模型权限受限（换渠道重试）';
+                return '号×模型不可用（换渠道重试）';
             case 'feature':
                 return '403 特性限制（不支持工具，换渠道重试）';
             case 'upstreamBusy':
@@ -386,8 +386,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const reason = failureReason(decision);
         // 失败后独立加一把换号锁（与账号锁无关）：锁期内同渠道不换号，请求只能换渠道。
         // 纯客户端错误不罚渠道（判据见 shouldPunishChannel）。
-        // 「号 × 模型权限受限」例外：它不是整条渠道的问题，同渠道换个号可能就能接
-        // （不同号订阅不同模型），先让本单在同渠道内换号，穷尽后再靠选路自然跨渠道；
+        // 「号 × 模型不可用」例外：它不是整条渠道的问题，同渠道换个号可能就能接
+        // （不同号订阅不同模型 / 开通不同规格档），先让本单在同渠道内换号，穷尽后再靠选路自然跨渠道；
         // 排除状态只落在（账号 × 模型）上，不会反复撞同一个号。
         if (shouldPunishChannel(decision) && decision.kind !== 'modelRestricted') {
             channelState.lockSwitch(
@@ -947,8 +947,23 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (attempt >= maxAttempts) {
                 break;
             }
-            // 重试预算：窗口内重试占比超限就停手，避免把上游压死
-            if (!retryBudget.allowed()) {
+            // 重试预算：窗口内重试占比超限就停手，避免把上游压死。
+            //
+            // **本单的第一次重试不受预算约束**（2026-12-13）：预算按「窗口内所有请求」统计，
+            // 忙时段别的请求把额度用掉后，一个新请求撞一次失败就连第一次换渠道都不给，
+            // 直接 429「重试预算用尽」——客户端表现成「撞到失效渠道/模型就卡住」。
+            // 跨渠道兜底是这个 Router 的核心价值，不能被窗口统计一刀切掉；
+            // 第 2 次重试起照旧受预算压，proxyAttempts 本身也封顶，放大最多 2 倍。
+            // ratio 配 0 是管理台的紧急停重试开关，那次不保底（仍走 allowed 的 0 判定）。
+            const firstRetry = attempt === 1;
+            // 占比上限配 0 是「紧急停重试」开关：那时连第一次重试也不放（否则关不掉）
+            const budgetParams = retryBudgetParams();
+            const emergencyStop = Number(budgetParams.ratio) === 0;
+            if ((!firstRetry || emergencyStop) && !retryBudget.allowed()) {
+                // 预算拦下要有痕迹：原来只回客户端一句 429，请求流水与日志都没有，
+                // 页面上查不到「为什么这单没重试」，只能翻客户端日志（2026-12-13 排查实证）。
+                logLine('proxy', `重试预算用尽：${poolModel} 本单第 ${attempt} 次重试被拦下`
+                    + `（窗口 ${Math.round(budgetParams.windowMs / 1000)} 秒，占比上限 ${budgetParams.ratio}）`);
                 return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(retryBudgetError(poolModel));
             }
             retryBudget.record(true);
@@ -1438,6 +1453,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let usage = null;
         let tail = '';
         let streamError = null;
+        /** 这条流是否出现过上游错误帧（区别于空闲超时 / 读失败，只有它要罚渠道） */
+        let frameError = false;
         const decoder = new TextDecoder();
         let chunk = firstChunk;
         // 流空闲计时器（审查 P1-2）：bodyTimeout 关掉后首块没有任何上限，上游半开连接
@@ -1512,6 +1529,29 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     if (!dataPart || dataPart === '[DONE]') {
                         continue;
                     }
+                    // 流内错误帧（网关把上游断流包成 `data: {"error":{...}}` + `[DONE]` 正常收尾）：
+                    // 这时 HTTP 状态已是 200，旧实现只透传不解析，流水把这次记成 ok:true 成功 ——
+                    // 既不罚渠道也不再换号，客户端却只收到半截回答（2026-12-13 Trae 断流实证：
+                    // 客户端报 Model request failed，Router 流水显示 200/成功/无 usage）。
+                    // 记下第一帧的错误文案，流结束后按失败收口（此时已 hijack、内容已发，
+                    // 换不了渠道，但至少罚对渠道 + 别把失败统计成成功）。
+                    if (!streamError && dataPart.includes('"error"')) {
+                        try {
+                            const parsed = JSON.parse(dataPart);
+                            const frameErrorValue = parsed?.error;
+                            // 只认非空对象 / 非空串：正常 chunk 可能带 error:null / error:"" 占位
+                            if (frameErrorValue
+                                && (typeof frameErrorValue === 'object' || (typeof frameErrorValue === 'string' && frameErrorValue.trim() !== ''))) {
+                                const frameText = typeof frameErrorValue === 'string'
+                                    ? frameErrorValue
+                                    : String(frameErrorValue.message ?? frameErrorValue.code ?? '上游流中断');
+                                streamError = new Error(frameText);
+                                frameError = true;
+                            }
+                        } catch {
+                            // 半行 JSON 忽略，等下一块
+                        }
+                    }
                     // 只认含 "usage" 的行：原来还要求 total_tokens 同时出现，只回
                     // prompt/completion_tokens 的最终 chunk 会被丢掉，流水 usage 记 null
                     if (dataPart.includes('"usage"')) {
@@ -1555,6 +1595,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 流式中断（上游断流 / 客户端提前断开）不算成功：状态记 0，请求流水按失败统计；
         // 正常走完的流才记上游 2xx。ok 显式标一次，页面以后可直接按它判。
         const interrupted = Boolean(streamError) || clientGone;
+        // 上游在流里回了错误帧（不是客户端断开 / 流空闲超时）：此时响应已 hijack、
+        // 内容已发给客户端，换不了渠道，但渠道这轮确实不健康 —— 按连接层失败罚一次
+        // （退避渠道 + 换号锁），后续请求换其他渠道，别让它接着接。
+        // 不罚的话这条渠道会一直以「每次都半截」的形态吃流量（2026-12-13 Trae 实证）。
+        // 只对「流内错误帧」罚：流空闲超时 / 读失败维持原口径，不在这次改动范围里放大惩罚面。
+        let streamFailKind = null;
+        if (frameError && streamError && !clientGone) {
+            const decision = classifyFailure({ kind: 'network', status: 0, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
+            applyFailureDecision(picked, decision);
+            streamFailKind = decision.kind;
+            logLine('proxy', `流内错误帧：${picked.provider} ${picked.model}（${streamError.message}）`
+                + '——已退避该渠道，本单客户端已收到错误');
+        }
         record({
             started: startedAt,
             status: interrupted ? 0 : response.status,
@@ -1564,6 +1617,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             totalTokens: usage?.total_tokens ?? null,
             stream: true,
             ok: !interrupted,
+            failKind: streamFailKind,
             error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
         });
         return { handled: true };

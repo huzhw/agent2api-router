@@ -260,9 +260,9 @@ export const DEFAULTS = {
          */
         regionBlockSec: ROUTING_DURATION_DEFAULTS.regionBlockSec,
         /**
-         * 403 「号 × 模型权限受限」时把该「账号 × 模型」组合排除多久（秒）。
+         * 「号 × 模型不可用」时把该「账号 × 模型」组合排除多久（秒）。
          * 只挡这个号在这个模型上的服务：同号其他模型、同渠道其他号照常；
-         * 本单换渠道重试，不原样回客户端。
+         * 本单换渠道重试，不原样回客户端。按错误码判，不限状态码。
          */
         accountModelExcludeSec: ROUTING_DURATION_DEFAULTS.accountModelExcludeSec,
         /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */

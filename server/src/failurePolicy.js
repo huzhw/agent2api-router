@@ -15,9 +15,10 @@
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
  * - regionBlocked：403 且上游明说「这个模型在这个地区不给用」——不是号坏了，只排除该
  *   「渠道 × 模型」条目，本单换渠道重试；
- * - modelRestricted：403 且上游明说「这个号没这个模型的权限」（如豆包工作
- *   doubaowork_model_restricted）——号没坏、只是没这个模型的权限，只排除该
- *   「账号 × 模型」组合（同号其他模型照常），本单换渠道重试；
+ * - modelRestricted：上游明说「这个号没这个模型的权限 / 没提供这个模型」（如豆包工作
+ *   doubaowork_model_restricted、trae-cn 的 account_model_unavailable）——号没坏、只是没这个
+ *   模型的权限，只排除该「账号 × 模型」组合（同号其他模型照常），本单换渠道重试。
+ *   按错误码判、不按状态码判：同一个码会夹在 400 / 403 / 502 里出来；
  * - feature：403 且是「仅支持单轮、不支持工具调用」这类，只挡带工具的请求，不封整号，
  *   本单换渠道重试；
  * - routeEmptyCapability：503 route_empty 且原因是能力未声明（目录数据问题，不重试）；
@@ -150,23 +151,40 @@ export const INCOMPATIBLE_CODES = new Set(['doubaowork_invalid_input']);
 export const INCOMPATIBLE_WORDS = ['不适用于当前模型', '参数不兼容'];
 
 /**
- * 403 里属于「号 × 模型权限受限」的错误码。
+ * 网关 / 上游明说「这个账号没这个模型」的错误码集合。
  *
- * 语义：这个号没这个模型的权限（没订阅 / 被官方限制），不是号坏了。
- * 豆包工作 doubaowork_model_restricted 实测 403 + 「官方限制了当前模型的使用」，
- * 命中后同号同模型再也回不来（当天两次 200 之间隔 3 秒就翻脸），但同号其他模型照常。
+ * 语义：这个号没这个模型的权限（没订阅 / 没开通这个规格档 / 被官方限制），不是号坏了。
+ * 命中后同号同模型再也回不来，但同号其他模型、同渠道其他号照常。
+ *
+ * 三个码来自网关自己的判定（`upstream/error_policy.rs` 的 `account_model` 分支，
+ * 网关命中它们时同样强制 `scope = Model`），Router 抄同一口径：
+ * - doubaowork_model_restricted：豆包工作 403 + 「官方限制了当前模型的使用」；
+ * - account_model_unavailable：账号没提供这个模型。**状态码不固定**——
+ *   trae-cn 实测回 502 + 「当前账号未提供所选模型」，2026-12-13 之前 Router 按通用 5xx
+ *   处理，于是每单都先白撞一次再换渠道，一天 41 次，把重试预算烧光；
+ * - account_model_permissions_unknown / model_not_available_for_account：同义（权限未知 / 该账号无此模型）。
+ *
+ * 判据按「错误码」而不是「状态码」：这三个码可能夹在 400 / 403 / 502 里出来，
+ * 状态码分支各管各的只会漏。
  */
-export const MODEL_RESTRICTED_CODES = new Set(['doubaowork_model_restricted']);
+export const MODEL_RESTRICTED_CODES = new Set([
+    'doubaowork_model_restricted',
+    'account_model_unavailable',
+    'account_model_permissions_unknown',
+    'model_not_available_for_account'
+]);
 
 /**
- * 「号 × 模型权限受限」的文案关键词（错误码之外的兜底）。
+ * 「号 × 模型不可用」的文案关键词（错误码之外的兜底）。
  *
- * 只收明确说「限制 / 权限 / 订阅」的，不收泛化的「模型不可用」（那句可能只是临时故障）。
+ * 只收明确说「限制 / 权限 / 订阅 / 这个号没提供这个模型」的，不收泛化的「模型不可用」
+ * （那句可能只是临时故障）。「当前账号未提供所选模型」是网关对 trae-cn 这类渠道的固定话术，
+ * 指向账号维度（不是模型本身坏了），可以放心当判据。
  */
-export const MODEL_RESTRICTED_WORDS = ['限制了当前模型的使用', '订阅与模型权限'];
+export const MODEL_RESTRICTED_WORDS = ['限制了当前模型的使用', '订阅与模型权限', '当前账号未提供所选模型'];
 
 /**
- * 这条错误是不是「号 × 模型权限受限」。
+ * 这条错误是不是「号 × 模型不可用」。
  * 入参用解析后的 code / message，便于测试与复用。
  */
 export function isModelRestricted({ code = '', message = '' } = {}) {
@@ -590,19 +608,29 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
+    // 号 × 模型不可用（这个号没这个模型的权限 / 没开通这个规格档 / 被官方限制）：
+    // 不是号坏了，只让这个号在这个模型上歇着，同号其他模型、同渠道其他号照常；
+    // 本单换渠道重试。
+    //
+    // **按错误码判、不按状态码判**：同一个码会夹在不同状态码里出来 ——
+    // 豆包工作回 403、trae-cn 回 502（「当前账号未提供所选模型」）、网关本机前置判定回 400。
+    // 原来这条只在 `status === 403` 分支里，trae-cn 的 502 就落进了通用 5xx：
+    // 每单都先白撞一次失效模型、罚渠道退避，再换渠道重试，一天 41 次把重试预算烧光
+    // （2026-12-13 实测，客户端表现为「撞到失效模型就卡住不重试」）。
+    // 位置放在 401 / 402 / 429 之后：那三类的凭证 / 限流语义优先，不受这里影响。
+    if (isModelRestricted({ code, message })) {
+        const excludeSec = Number(routing.accountModelExcludeSec ?? ROUTING_DURATION_DEFAULTS.accountModelExcludeSec);
+        return decision({
+            kind: 'modelRestricted',
+            retryable: true,
+            accountModelExcludeSec: excludeSec,
+            reason: `号×模型不可用（该号不用此模型 ${Math.round(excludeSec / 3600)} 小时，本单换渠道重试）`
+        });
+    }
+
     if (status === 403) {
         const text = `${code} ${message}`;
-        // 号 × 模型权限受限：这个号没这个模型的权限（没订阅 / 被官方限制），不是号坏了。
-        // 只排除该「账号 × 模型」组合，同号其他模型、同渠道其他号照常；本单换渠道重试。
-        if (isModelRestricted({ code, message })) {
-            const excludeSec = Number(routing.accountModelExcludeSec ?? ROUTING_DURATION_DEFAULTS.accountModelExcludeSec);
-            return decision({
-                kind: 'modelRestricted',
-                retryable: true,
-                accountModelExcludeSec: excludeSec,
-                reason: `403 号×模型权限受限（该号不用此模型 ${Math.round(excludeSec / 3600)} 小时，本单换渠道重试）`
-            });
-        }
+        // 号 × 模型不可用已在状态码分支之前判过（它可能夹在 400 / 403 / 502 里出来），这里不再重复。
         // 区域限制：上游明说这个模型在这个地区不给用。不是号坏了（同渠道换号出口地区一样），
         // 换渠道通常能接，所以不锁号、本单换渠道重试，并把这个「渠道 × 模型」条目排除一段时间，
         // 后续请求不再反复撞同一堵墙。

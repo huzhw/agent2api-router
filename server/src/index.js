@@ -2863,7 +2863,7 @@ app.get('/api/router/locks', async () => {
             accountId: item.accountId,
             model: item.model,
             until: item.until,
-            reason: item.reason || '403 号×模型权限受限（同号其他模型照常）',
+            reason: item.reason || '号×模型不可用（同号其他模型照常）',
             inferred: !item.reason,
             at: item.at ?? 0
         });

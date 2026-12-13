@@ -437,6 +437,36 @@ test('5xx / 连接失败 / 超时：可重试', () => {
     assert.ok(timeout.accountCooldownSec > 0);
 });
 
+test('502 号×模型不可用（trae-cn「当前账号未提供所选模型」）：按错误码认，不按通用 5xx 罚渠道', () => {
+    // 2026-12-13 实测：trae-cn 对没开通的规格档回 502 + account_model_unavailable。
+    // 旧实现只在 status===403 分支判这个码，502 落进通用 5xx（罚渠道退避 + 每单白撞一次），
+    // 一天 41 次把重试预算烧光，客户端表现成「撞到失效模型就卡住」。
+    const decision = classifyFailure({
+        status: 502,
+        bodyText: '{"error":{"code":"account_model_unavailable","message":"当前账号未提供所选模型","type":"proxy_error"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+    assert.equal(decision.retryable, true);
+    // 不锁整号、不退避渠道、不透传：只让这个号在这个模型上歇着
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+    assert.equal(decision.passthrough, false);
+    assert.ok(decision.accountModelExcludeSec > 0, `号×模型排除 ${decision.accountModelExcludeSec}`);
+});
+
+test('号×模型不可用的三个同义码都认（400 / 403 / 502 都能收口）', () => {
+    for (const [status, code] of [[400, 'model_not_available_for_account'], [403, 'account_model_permissions_unknown'], [502, 'account_model_unavailable']]) {
+        const decision = classifyFailure({
+            status,
+            bodyText: JSON.stringify({ error: { code, message: 'no such model for this account' } }),
+            routing
+        });
+        assert.equal(decision.kind, 'modelRestricted', `${status} + ${code} 应归 modelRestricted`);
+        assert.equal(decision.retryable, true);
+    }
+});
+
 test('重试预算：前三次放行，超限拦住，窗口滚动后恢复', () => {
     const budget = createRetryBudget({ ratio: 0.2, windowMs: 1000, minRetries: 3 });
     const now = 1000000;
