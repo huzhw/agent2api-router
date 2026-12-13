@@ -4,6 +4,9 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { ROOT_DIR, DATA_DIR, ensureDataDir, loadConfig, logLine, createAuthChecker, csrfAllowed, buildCsrfHosts, readGatewayKey, hostAllowed, isApiPath } from './config.js';
 import { createRoutingStore } from './routingStore.js';
+import { initAppSettings, loadAppSettings, seedFromFile, saveAppSetting, resetAppSetting, applyPath, readPath, listAppSettings } from './appSettings.js';
+import { initConfigHistory, recordConfigSnapshot, listConfigHistory, getConfigSnapshot } from './configHistory.js';
+import { SCHEMA_BY_KEY } from './configSchema.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup } from './checkinMakeup.js';
@@ -74,6 +77,30 @@ try {
     logLine('config', `路由配置已从 MySQL 载入：${info.host}/${info.database} · revision ${info.revision}`);
 } catch (error) {
     logLine('config', `MySQL 不可用，降级用 config.json/默认值：${error.message}`);
+}
+
+// 配置变更历史：建表并清掉超期版本；库不可用时只记日志，保存与启动照常
+try {
+    await initConfigHistory(config);
+    if (configSource === 'mysql') {
+        // 启动种子快照：回滚要有起点（写失败由 recordConfigSnapshot 内部吞掉）
+        await recordConfigSnapshot(config, config.routing, routingStore.info(true).revision, 'seed', '启动种子快照');
+    }
+} catch (error) {
+    logLine('config', `配置历史表不可用（历史与回滚不可用，保存照常）：${error.message}`);
+}
+
+// 文件组配置的库覆盖（sync / ledger / archive / externalInflight 等）：
+// 优先级 DEFAULTS < config.json < router_app_setting；库不可用时降级用文件与默认值
+let appOverrides = {};
+try {
+    await initAppSettings(config);
+    await seedFromFile(config, config);   // 库里空、config.json 改过 → 灌种子
+    appOverrides = await loadAppSettings(config);
+    for (const [key, value] of Object.entries(appOverrides)) applyPath(config, key, value);
+    logLine('config', `应用配置覆盖 ${Object.keys(appOverrides).length} 项（sync/账本/归档/外部并发闸）`);
+} catch (error) {
+    logLine('config', `配置覆盖表不可用，降级用 config.json：${error.message}`);
 }
 
 // Router 自动停用名单（条目熔断升级到第 2 级后写入）：启动载入一次；
@@ -2307,6 +2334,8 @@ app.put('/api/router/config', async (request, reply) => {
         const saved = await routingStore.save(merged, body.revision);
         Object.assign(config.routing, saved.routing);
         configSource = 'mysql';
+        // 留一版快照：保存是把三张表整份重写，旧值当场没了，回滚只能靠快照（写失败内部吞掉）
+        await recordConfigSnapshot(config, saved.routing, saved.revision, 'panel', '页面保存');
         logLine('config', `策略已保存到 MySQL（revision ${saved.revision}）：并发 ${saved.routing.maxInFlightPerChannel} / 升级线 ${saved.routing.tierUpgradeContext} / ${saved.routing.tiers.length} 档`);
         await registry.syncRoutingGroups();
         return {
@@ -2320,6 +2349,145 @@ app.put('/api/router/config', async (request, reply) => {
             reply.code(409).send({ error: error.message });
             return;
         }
+        if (error.code === 'VALIDATION') {
+            reply.code(400).send({ error: error.message });
+            return;
+        }
+        reply.code(503).send({ error: error.message });
+    }
+});
+
+/**
+ * 文件组配置（sync / ledger / archive / externalInflight 等）读写。
+ *
+ * 这些键存在 router_app_setting 表里，优先级 DEFAULTS < config.json < 库覆盖：
+ * - GET  取全部可改项（schema + 当前生效值 + 是否被库覆盖）；
+ * - PUT  校验后写库，并立刻写进内存 config —— 定时任务每轮现读 config，保存即生效；
+ * - POST reset 删掉库里的覆盖行，把内存值恢复成 config.json 的值（没有就回到出厂默认）。
+ *
+ * 只认 schema 里登记过、且 scope 为 file 的键；routing 组仍走 /api/router/config。
+ */
+app.get('/api/router/app-config', async () => listAppSettings(config, appOverrides));
+
+app.put('/api/router/app-config', async (request, reply) => {
+    const body = request.body ?? {};
+    const key = String(body.key ?? '').trim();
+    if (!key) {
+        reply.code(400).send({ error: '缺少配置键' });
+        return;
+    }
+    if (!Object.hasOwn(body, 'value')) {
+        reply.code(400).send({ error: '缺少配置值' });
+        return;
+    }
+    const saved = await saveAppSetting(config, key, body.value);
+    if (!saved.ok) {
+        reply.code(400).send({ error: saved.message });
+        return;
+    }
+    // 内存同步：定时任务每轮现读 config，写进内存后下一轮就按新值排
+    applyPath(config, key, saved.value);
+    appOverrides[key] = saved.value;
+    const item = SCHEMA_BY_KEY.get(key);
+    logLine('config', `配置项已保存：${key} = ${JSON.stringify(saved.value)}（${item?.applyMode ?? 'hot'}）`);
+    return {
+        ok: true,
+        key,
+        value: saved.value,
+        // 生效方式：hot = 保存即生效；next-run = 下一轮任务生效；restart = 要重启服务
+        applyMode: item?.applyMode ?? 'hot'
+    };
+});
+
+app.post('/api/router/app-config/reset', async (request, reply) => {
+    const body = request.body ?? {};
+    const key = String(body.key ?? '').trim();
+    if (!key) {
+        reply.code(400).send({ error: '缺少配置键' });
+        return;
+    }
+    const item = SCHEMA_BY_KEY.get(key);
+    if (!item) {
+        reply.code(400).send({ error: `未知配置键：${key}` });
+        return;
+    }
+    // routing 组存在 router_setting 表，恢复默认要走 /api/router/config 的保存流程
+    if (item.scope === 'routing') {
+        reply.code(400).send({ error: `${key} 属于路由配置，请走 /api/router/config 保存` });
+        return;
+    }
+    const reset = await resetAppSetting(config, key);
+    if (!reset.ok) {
+        reply.code(400).send({ error: reset.message });
+        return;
+    }
+    delete appOverrides[key];
+    // 恢复成「config.json 的值」：重新 loadConfig 拿一份干净配置，读该键的值写回内存
+    const clean = loadConfig();
+    const fileValue = readPath(clean, key);
+    if (fileValue === undefined) {
+        // config.json 没配这一项：按 schema 默认值回填（loadConfig 已含 DEFAULTS，走不到这里时兜底）
+        applyPath(config, key, reset.value);
+    } else {
+        applyPath(config, key, fileValue);
+    }
+    logLine('config', `配置项已恢复默认：${key}`);
+    return { ok: true, key, value: readPath(config, key), applyMode: item.applyMode };
+});
+
+/**
+ * 配置变更历史与回滚。
+ *
+ * - GET  /api/router/config/history?limit=50  历史列表（不含快照本体）
+ * - GET  /api/router/config/history/:id       某一版的完整快照
+ * - POST /api/router/config/rollback {id}     把某一版重新保存一次（强制覆盖当前配置）
+ *
+ * 回滚不带 revision 乐观锁：用户点回滚就是要覆盖，带上当前版本反而会因并发改动失败。
+ * 回滚后同步内存 routing、记一版 rollback 快照、重算路由组。
+ */
+app.get('/api/router/config/history', async (request) => listConfigHistory(config, request.query?.limit));
+
+app.get('/api/router/config/history/:id', async (request, reply) => {
+    const id = Number(request.params?.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        reply.code(400).send({ error: '历史版本 id 不合法' });
+        return;
+    }
+    const snapshot = await getConfigSnapshot(config, id);
+    if (!snapshot) {
+        reply.code(404).send({ error: '没有这一版配置' });
+        return;
+    }
+    // 快照存的是整份 routing（access 里有管理密码文件路径等本机敏感项）：
+    // 对外与 GET /api/router/config 同一口径脱敏；回滚走库里的原始快照，不受影响
+    return {
+        ...snapshot,
+        routing: { ...snapshot.routing, access: publicAccessOf(snapshot.routing.access) }
+    };
+});
+
+app.post('/api/router/config/rollback', async (request, reply) => {
+    const body = request.body ?? {};
+    const id = Number(body.id);
+    if (!Number.isInteger(id) || id <= 0) {
+        reply.code(400).send({ error: '缺少要回滚的历史版本 id' });
+        return;
+    }
+    const snapshot = await getConfigSnapshot(config, id);
+    if (!snapshot) {
+        reply.code(404).send({ error: '没有这一版配置' });
+        return;
+    }
+    try {
+        // 不带 expectedRevision：回滚是强制覆盖
+        const saved = await routingStore.save(snapshot.routing);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        await recordConfigSnapshot(config, saved.routing, saved.revision, 'rollback', `回滚到第 ${id} 版（原 revision ${snapshot.revision}）`);
+        logLine('config', `配置已回滚到第 ${id} 版（新 revision ${saved.revision}）`);
+        await registry.syncRoutingGroups();
+        return { ok: true, revision: saved.revision };
+    } catch (error) {
         if (error.code === 'VALIDATION') {
             reply.code(400).send({ error: error.message });
             return;

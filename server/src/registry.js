@@ -2775,8 +2775,13 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (plan.reason !== 'started') {
             return { ok: false, reason: plan.reason };
         }
-        // runTask 的加锁是同步的（第一个 await 之前就 add），返回后立刻置灰
-        runTask(plan.label, plan.entry.intervalSec, plan.entry.run).catch(() => {});
+        // runTask 的加锁是同步的（第一个 await 之前就 add），返回后立刻置灰。
+        // 间隔现读：手动跑也按页面当前配置记台账，不沿用开机时的旧值
+        let intervalSec = plan.entry.intervalSec;
+        if (typeof plan.entry.resolveInterval === 'function') {
+            intervalSec = plan.entry.resolveInterval();
+        }
+        runTask(plan.label, intervalSec, plan.entry.run).catch(() => {});
         return { ok: true, reason: 'started' };
     }
 
@@ -2892,11 +2897,14 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 成功 → 正常间隔；失败 → 退避重试（几秒就再试，不等满周期）。
      * 用 setTimeout 串行排下一轮，同一个任务不会叠着跑。
      *
+     * resolveInterval：间隔取值函数（() => number），每轮现读配置 ——
+     * 页面改完间隔，下一轮就按新值排，不用重启；返回值非法时由它自己回落默认值。
+     *
      * firstRunDone：首轮是否已经跑完。
      * true  → 首轮结果已知，按它定下一轮间隔；
      * false → 首轮交给本链自己跑，跑完才知道该等多久（否则首轮失败会被误判成成功）。
      */
-    function scheduleTask(label, intervalSec, run, firstRunDone) {
+    function scheduleTask(label, resolveInterval, run, firstRunDone) {
         let failStreak = 0;
         /** 挂下一轮定时器，并把真实触发时刻写进台账（页面「下次预计」读它）。 */
         const arm = (delaySec) => {
@@ -2908,6 +2916,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             setTimeout(tick, delaySec * 1000);
         };
         const tick = async () => {
+            // 每轮现读：配置改小 → 本轮跑完就按新间隔排；改大 → 同理延后
+            const intervalSec = resolveInterval();
             const result = await runTask(label, intervalSec, run);
             if (result.skipped) {
                 // 手动触发正在跑同一任务：本轮让路，间隔后照常再来，不计成败
@@ -2926,6 +2936,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         };
         if (firstRunDone) {
             // 首轮已经跑完：按它的结果定下一轮间隔
+            const intervalSec = resolveInterval();
             let firstDelaySec = intervalSec;
             if (!lastRunOk(label)) {
                 failStreak = 1;
@@ -3298,24 +3309,34 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         // 探测期间页面也能看到任务清单（状态是「尚未运行」）
         const tasks = [];
         for (const [label, key, run, awaitFirst, desc, source, descDetail, kind] of plan) {
-            const intervalSec = Number(config.sync[key]) || 1800;
+            // 间隔改成取值函数：定时任务每轮现读 config.sync，页面改完下一轮生效（不用重启）。
+            // 配置被清空 / 写坏时回落 1800 秒，与原来 `Number(...) || 1800` 一致。
+            const resolveInterval = () => {
+                const n = Number(config.sync[key]);
+                if (!Number.isFinite(n) || n <= 0) {
+                    return 1800;
+                }
+                return n;
+            };
+            // 台账占位与手动触发表各存一份初值（手动触发记的间隔与自动跑同一口径）
+            const intervalSec = resolveInterval();
             taskBook.set(label, { desc, descDetail, source, kind, intervalSec, lastFailReason: '', nextAt: 0, runs: [] });
-            tasks.push({ label, intervalSec, run, awaitFirst });
+            tasks.push({ label, resolveInterval, run, awaitFirst });
             // 手动触发按名字找回跑法（页面「立即跑」按钮走 runTaskNow）
-            taskRunners.set(label, { intervalSec, run });
+            taskRunners.set(label, { intervalSec, resolveInterval, run });
         }
         publishTasks();
         // 开机探测：网关起来再跑首轮全量同步（开机顺序不定，本服务常比网关先起）
         await waitForGateway();
         for (const task of tasks) {
-            const { label, intervalSec, run, awaitFirst } = task;
+            const { label, resolveInterval, run, awaitFirst } = task;
             if (awaitFirst) {
                 // 首轮等它跑完：后面的任务依赖它的结果（账号 → 模型 → 插件 → 路由组有先后）
-                await runTask(label, intervalSec, run);
-                scheduleTask(label, intervalSec, run, true);
+                await runTask(label, resolveInterval(), run);
+                scheduleTask(label, resolveInterval, run, true);
             } else {
                 // 首轮交给自排程链自己跑，跑完按结果定下一轮间隔
-                scheduleTask(label, intervalSec, run, false);
+                scheduleTask(label, resolveInterval, run, false);
             }
         }
     }
