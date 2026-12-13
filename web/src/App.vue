@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import { NConfigProvider, NGlobalStyle } from 'naive-ui';
 import Icon from './components/Icon.vue';
+// 全站唯一的二次确认弹窗（页面通过 confirm.js 的 askConfirm 调起，App 只挂这一个实例）
+import ConfirmDialog from './components/ConfirmDialog.vue';
 import Overview from './views/Overview.vue';
 import RouterOverview from './views/RouterOverview.vue';
 import Live from './views/Live.vue';
@@ -1558,5 +1560,7 @@ const maskToggleTip = computed(() => {
             </main>
             </div>
         </div>
+        <!-- 全站唯一的二次确认弹窗：页面调 confirm.js 的 askConfirm() 调起，这里只挂一个实例 -->
+        <ConfirmDialog />
     </n-config-provider>
 </template>
