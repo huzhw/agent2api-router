@@ -2266,7 +2266,12 @@ button.version-chip {
 }
 
 .acct-table col.col-usage {
-    width: 21%;
+    width: 15%;
+}
+
+/* 积分到期：最快到期的一笔（相对时长），窄列 */
+.acct-table col.col-points {
+    width: 6%;
 }
 
 .acct-table col.col-checkin {
@@ -2531,6 +2536,7 @@ button.version-chip {
 .cell-models,
 .cell-checkin,
 .cell-expiry,
+.cell-points,
 .cell-detail {
     text-align: center;
 }
@@ -2573,6 +2579,24 @@ button.version-chip {
 .cell-expiry {
     color: #475569;
     font-size: 11.5px;
+}
+
+/* 凭证到期格的副标签：自动续期 / 长期凭据 / 续期未知用灰，手动续期用警示黄 */
+.cell-expiry .expiry-sub {
+    margin-top: 1px;
+    font-size: 10px;
+    color: var(--muted);
+}
+
+.cell-expiry .expiry-sub.warn {
+    color: var(--warn);
+}
+
+/* 积分到期：只写最快到期的相对时长，完整时刻放 title */
+.cell-points {
+    color: #475569;
+    font-size: 11.5px;
+    white-space: nowrap;
 }
 
 .usage-box {

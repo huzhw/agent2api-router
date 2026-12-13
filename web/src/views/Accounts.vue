@@ -9,7 +9,7 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
-import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
+import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber, creditPacksOf, usageNumberOrNull } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
@@ -466,14 +466,10 @@ function modelsTitle(account, group) {
 }
 
 /**
- * 有效期文案：与原生一致，列宽有限，完整时刻放 title。
+ * 相对时长文案（凭证到期 / 积分到期共用）：只算剩余时长，列宽有限。
  */
-function expiryText(account) {
-    const expiresAt = toMillis(account.expiresAt);
-    if (!expiresAt) {
-        return '—';
-    }
-    const left = expiresAt - Date.now();
+function leftText(at) {
+    const left = at - Date.now();
     if (left <= 0) {
         return '已过期';
     }
@@ -489,12 +485,173 @@ function expiryText(account) {
     return `${Math.floor(left / 24 / 3600000)} 天后`;
 }
 
-function expiryTitle(account) {
+/**
+ * 凭证到期文案：只算登录凭证（令牌）的剩余时长，与原生一致，列宽有限，完整时刻放 title。
+ * 积分到期不在这里 —— 那是「积分到期」列的事。
+ */
+function expiryText(account) {
     const expiresAt = toMillis(account.expiresAt);
     if (!expiresAt) {
-        return '记录里没有过期时间';
+        return '—';
     }
-    return `${expiryText(account)}过期（${fmtFullTime(expiresAt)}）`;
+    return leftText(expiresAt);
+}
+
+/**
+ * 续期方式（凭证到期格的副标签）：
+ * - canRefresh=true：网关能自动续期，到期时刻会往后滚，不用人工处理；
+ * - canRefresh=false：没有续期通道。有到期时间 = 到期要人工重登；无到期时间 = 纯 API key 这类长期凭据；
+ * - canRefresh=null：网关没下发该字段，按「未知」展示，不猜成手动。
+ * 返回 null 表示这行不用副标签（无到期时间且不需要续期）。
+ */
+function renewalMeta(account) {
+    const hasExpiry = toMillis(account.expiresAt) > 0;
+    if (account.canRefresh === true) {
+        if (!hasExpiry) {
+            return null;
+        }
+        return {
+            text: '自动续期',
+            cls: 'muted',
+            title: '网关会自动刷新凭证，到期时刻会往后滚，不用人工处理',
+            detail: '自动续期（网关自动刷新凭证）'
+        };
+    }
+    if (account.canRefresh === false) {
+        if (!hasExpiry) {
+            return {
+                text: '长期凭据',
+                cls: 'muted',
+                title: '记录里没有到期时间、网关也没有续期通道（纯 API key 这类），不存在到期重登',
+                detail: '长期凭据（没有到期时间，不用续期）'
+            };
+        }
+        return {
+            text: '手动续期',
+            cls: 'warn',
+            title: '网关没有自动续期通道：到期后要人工重新登录，过期这个号就不可用',
+            detail: '手动续期（到期要人工重新登录）'
+        };
+    }
+    if (!hasExpiry) {
+        return null;
+    }
+    return {
+        text: '续期未知',
+        cls: 'muted',
+        title: '网关没有下发续期方式（canRefresh），判断不了到期后能否自动续期',
+        detail: '网关未上报续期方式'
+    };
+}
+
+/**
+ * 凭证到期的悬停说明：剩余时长 + 续期方式 + 一句「不是积分有效期」的澄清。
+ */
+function expiryTitle(account) {
+    const expiresAt = toMillis(account.expiresAt);
+    const renewal = renewalMeta(account);
+    const parts = [];
+    if (!expiresAt) {
+        parts.push('记录里没有到期时间');
+    } else if (expiresAt <= Date.now()) {
+        parts.push(`凭证已于 ${fmtFullTime(expiresAt)} 过期`);
+    } else {
+        parts.push(`${expiryText(account)}过期（${fmtFullTime(expiresAt)}）`);
+    }
+    if (renewal) {
+        parts.push(renewal.title);
+    }
+    parts.push('这是登录凭证（令牌）的到期时间，不是积分有效期；积分到期看「积分到期」列');
+    return parts.join('；');
+}
+
+/**
+ * 积分到期：该账号最快到期的一笔积分包 / 额度窗口。
+ * 只认真正的到期字段（credits[].expireAt / windows[].expiresAt）；
+ * resetsAt 是周期重置、不是到期，不参与；已用光（剩余 ≤ 0）的也不参与。
+ * 没有到期读数返回 null，页面写「—」。
+ */
+function pointsExpiryMeta(account) {
+    const usage = account.usage;
+    if (!usage || usage.error) {
+        return null;
+    }
+    const now = Date.now();
+    let soonest = null;
+    // 积分包：与明细弹层同一套清单口径（creditPacksOf 处理旧版魔粒转换）
+    for (const pack of creditPacksOf(usage)) {
+        if (!pack || pack.snapshot === true) {
+            continue;
+        }
+        const expireAt = usageNumberOrNull(pack.expireAt);
+        const remain = usageNumberOrNull(pack.remain) ?? usageNumberOrNull(pack.balance);
+        const percent = usageNumberOrNull(pack.remainingPercent);
+        const leftValue = remain ?? percent;
+        if (expireAt === null || expireAt <= now || leftValue === null || leftValue <= 0) {
+            continue;
+        }
+        if (soonest === null || expireAt < soonest.at) {
+            soonest = {
+                at: expireAt,
+                source: String(pack.name || '').trim() || '积分包',
+                remain,
+                percent: remain === null ? percent : null,
+                unit: typeof pack.unit === 'string' ? pack.unit : (typeof usage.unit === 'string' ? usage.unit : ''),
+                unlimited: false
+            };
+        }
+    }
+    // 额度窗口：MiniMax 的 Credits 窗口这类，窗口自带 expiresAt
+    for (const row of Array.isArray(usage.windows) ? usage.windows : []) {
+        if (!row || row.aside === true) {
+            continue;
+        }
+        const expiresAt = usageNumberOrNull(row.expiresAt);
+        const remaining = usageNumberOrNull(row.remaining);
+        const percent = usageNumberOrNull(row.remainingPercent);
+        const unlimited = row.unlimited === true;
+        if (expiresAt === null || expiresAt <= now) {
+            continue;
+        }
+        if (!unlimited && (remaining ?? percent) === null) {
+            continue;
+        }
+        if (!unlimited && (remaining ?? percent) <= 0) {
+            continue;
+        }
+        if (soonest === null || expiresAt < soonest.at) {
+            const windowName = [row.window, row.label].find(value => typeof value === 'string' && value.trim()) || '';
+            soonest = {
+                at: expiresAt,
+                source: [row.group, windowName].filter(Boolean).join(' · ') || '额度窗口',
+                remain: unlimited ? null : remaining,
+                percent: unlimited ? null : (remaining === null ? percent : null),
+                unit: typeof row.unit === 'string' ? row.unit : (typeof usage.unit === 'string' ? usage.unit : ''),
+                unlimited
+            };
+        }
+    }
+    if (soonest === null) {
+        return null;
+    }
+    // 剩余读数文案：不限额度 / 绝对值带单位（积分类统一写「积分」）/ 只剩百分比
+    let remainText;
+    if (soonest.unlimited) {
+        remainText = '不限';
+    } else if (soonest.remain !== null) {
+        const unitLabel = usageUnitLabel(soonest.unit);
+        remainText = unitLabel === '%'
+            ? `${fmtNumber(soonest.remain)}%`
+            : `${fmtNumber(soonest.remain)}${unitLabel ? ` ${unitLabel}` : ''}`;
+    } else if (soonest.percent !== null) {
+        remainText = `${fmtNumber(Math.round(soonest.percent))}%`;
+    } else {
+        remainText = '—';
+    }
+    return {
+        text: leftText(soonest.at),
+        title: `最快到期：${fmtFullTime(soonest.at)}（${soonest.source}，剩 ${remainText}）`
+    };
 }
 
 /**
@@ -630,7 +787,8 @@ function detailRows(account) {
         { label: '代理', value: proxyText(account) },
         { label: '并发上限', value: account.maxConcurrent > 0 ? String(account.maxConcurrent) : '不限' },
         { label: '可用模型', value: modelText },
-        { label: '有效期', value: account.expiresAt ? `${expiryText(account)}（${fmtFullTime(account.expiresAt)}）` : '—' },
+        { label: '凭证到期', value: account.expiresAt ? `${expiryText(account)}（${fmtFullTime(account.expiresAt)}）` : '—' },
+        { label: '续期方式', value: renewalMeta(account)?.detail ?? '—' },
         { label: '暂停至', value: account.coolingUntil ? fmtFullTime(account.coolingUntil) : '—' },
         { label: '今日已签', value: account.checkedInToday ? `已签（${fmtFullTime(account.checkedInAt)}）` : '未签' },
         { label: '连续签到', value: account.streakDays > 0 ? `${account.streakDays} 天` : '—' },
@@ -772,6 +930,7 @@ function detailRows(account) {
                                 <col class="col-models" />
                                 <col class="col-expiry" />
                                 <col class="col-usage" />
+                                <col class="col-points" />
                                 <col class="col-checkin" />
                                 <col class="col-detail" />
                             </colgroup>
@@ -784,8 +943,9 @@ function detailRows(account) {
                                     <th class="ta-center">状态</th>
                                     <th class="ta-center">限流</th>
                                     <th class="ta-center num">模型</th>
-                                    <th class="ta-center">有效期</th>
+                                    <th class="ta-center">凭证到期</th>
                                     <th class="ta-center">余额</th>
+                                    <th class="ta-center" title="该账号最快到期的积分包 / 额度窗口（只看还有剩余的）；没有到期读数写 —">积分到期</th>
                                     <th class="ta-center">今日已签</th>
                                     <th class="ta-center">操作</th>
                                 </tr>
@@ -822,7 +982,14 @@ function detailRows(account) {
                                         </span>
                                     </td>
                                     <td class="cell-models num" :title="modelsTitle(account, group)">{{ modelsText(group) }}</td>
-                                    <td class="cell-expiry" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
+                                    <td class="cell-expiry" :title="expiryTitle(account)">
+                                        <div>{{ expiryText(account) }}</div>
+                                        <div
+                                            v-if="renewalMeta(account)"
+                                            class="expiry-sub"
+                                            :class="renewalMeta(account).cls"
+                                        >{{ renewalMeta(account).text }}</div>
+                                    </td>
                                     <td class="cell-usage">
                                         <div class="usage-box" :class="usageState(account).kind" :title="usageState(account).title">
                                             <!-- 窗口型额度（Tabbit / 豆包工作 / DuMate 等）：逐窗口一行 -->
@@ -853,6 +1020,10 @@ function detailRows(account) {
                                                 </div>
                                             </template>
                                         </div>
+                                    </td>
+                                    <td class="cell-points" :title="pointsExpiryMeta(account)?.title || '没有可读的积分 / 额度到期时间'">
+                                        <span v-if="pointsExpiryMeta(account)">{{ pointsExpiryMeta(account).text }}</span>
+                                        <span v-else class="cell-empty">—</span>
                                     </td>
                                     <td class="cell-checkin">
                                         <span v-if="account.checkedInToday" class="chip status ok" :title="`已签（${fmtFullTime(account.checkedInAt)}）`">
