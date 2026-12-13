@@ -124,6 +124,29 @@ const SCALAR_MIN = {
     queueMaxDepthPerChannel: 1
 };
 
+/**
+ * 高风险数字参数的上限：防手滑把「秒」填成「毫秒」、把比例填成百分数。
+ * 超上限夹到上限，不回落默认值——回落会让人以为改动没生效；没列出的键不设上限。
+ */
+const SCALAR_MAX = {
+    maxInFlightPerChannel: 200,
+    queueMaxDepthPerChannel: 1000,
+    queueTimeoutSec: 3600,
+    proxyAttempts: 20,
+    switchLockSec: 86400,
+    accountCooldownSec: 86400,
+    accountHardBlockSec: 604800,
+    channelBackoffSec: 86400,
+    slowFirstByteSec: 600,
+    /** 重试预算占比是 0~1 的小数：填 5 等于关掉预算，必须夹住 */
+    retryBudgetRatio: 1,
+    retryBudgetWindowSec: 86400,
+    taskFailKeepDays: 3650,
+    switchLogKeep: 5000,
+    requestLogKeep: 5000,
+    poolDeadMemberThreshold: 100
+};
+
 /** 允许的溢出策略：其他值一律回落到 queue。 */
 const OVERFLOW_POLICIES = new Set(['queue', 'reject']);
 
@@ -186,7 +209,16 @@ export function normalizeRouting(input) {
                 continue;
             }
             const floor = SCALAR_MIN[key] ?? 0;
-            routing[key] = num < floor ? floor : num;
+            if (num < floor) {
+                routing[key] = floor;
+                continue;
+            }
+            const ceiling = SCALAR_MAX[key];
+            if (ceiling !== undefined && num > ceiling) {
+                routing[key] = ceiling;
+                continue;
+            }
+            routing[key] = num;
         } else if (typeof fallback === 'boolean') {
             // 布尔型只收布尔：false 也是有效值（「实测健康分参与排序」必须能关掉）
             routing[key] = typeof value === 'boolean' ? value : fallback;
@@ -229,8 +261,10 @@ export function normalizeRouting(input) {
         routing.creditExpiryFreshSec = Math.min(Math.max(freshSec, 60), 86400);
     }
 
-    routing.tiers = normalizeTiers(source.tiers);
-    routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length);
+    // 规格按上下文升序重排后，人工指定档位号要跟着换：order 记「排序后位置 → 输入位置」
+    const tierOrder = [];
+    routing.tiers = normalizeTiers(source.tiers, tierOrder);
+    routing.modelTiers = normalizeModelTiers(source.modelTiers, routing.tiers.length, tierOrder);
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
     routing.modelAliases = normalizeModelAliases(source.modelAliases);
     routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
@@ -241,6 +275,11 @@ export function normalizeRouting(input) {
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.access = normalizeAccess(source.access);
+
+    // 稳定锁续期：补锁目标不能小于触发阈值，否则每次请求都触发补锁、锁永远不缩
+    if (routing.switchLockRefreshWithinSec > routing.switchLockRefreshToSec) {
+        routing.switchLockRefreshToSec = routing.switchLockRefreshWithinSec;
+    }
     return routing;
 }
 
@@ -420,10 +459,15 @@ function normalizeContextLimits(input) {
 }
 
 /**
- * 规格表校验：至少一条、每条上下文/输出大于 0、id 唯一、数量有上限。
- * 返回按页面顺序排好的数组（数组下标 +1 就是规格序号）。
+ * 规格表校验：至少一条、每条上下文/输出大于 0、输出不超过上下文、id 唯一、数量有上限。
+ * 返回按上下文窗口升序排好的数组（数组下标 +1 就是规格序号）；顺序就是尝试顺序，
+ * 乱序会让小请求先撞大档，所以填乱了也在这里收回升序。
+ *
+ * @param {Array} input 外部传入的规格数组
+ * @param {number[]} [orderOut] 可选：排序后依次写入「输出位置 → 输入位置」的下标映射，
+ *                              供 modelTiers 把旧档位号换算成排序后的新档位号
  */
-function normalizeTiers(input) {
+function normalizeTiers(input, orderOut) {
     const list = Array.isArray(input) ? input : DEFAULTS.routing.tiers;
     if (list.length === 0) {
         throw validationError('至少要保留一条规格');
@@ -432,8 +476,8 @@ function normalizeTiers(input) {
         throw validationError(`规格最多 ${MAX_TIERS} 条`);
     }
 
-    const usedIds = new Set();
-    return list.map((tier, index) => {
+    // 第一遍：数值校验 + 文字清洗（id 暂不补，排序后按下标统一补，保证 id 与序号对齐）
+    const checked = list.map((tier, index) => {
         const context = Number(tier?.context);
         const output = Number(tier?.output);
         if (!Number.isFinite(context) || context <= 0) {
@@ -442,8 +486,32 @@ function normalizeTiers(input) {
         if (!Number.isFinite(output) || output <= 0) {
             throw validationError(`第 ${index + 1} 条规格的「最大输出 Token」必须大于 0`);
         }
+        if (output > context) {
+            throw validationError(`第 ${index + 1} 条规格的「最大输出 Token」不能超过「上下文窗口」`);
+        }
+        const label = String(tier?.label ?? '').trim();
+        const enter = String(tier?.enter ?? '').trim();
+        // 编码防护：外部请求若用错编码，中文会被解成替换字符；宁可拒收也别写进库
+        if (label.includes('\uFFFD') || enter.includes('\uFFFD')) {
+            throw validationError(`第 ${index + 1} 条规格的文字编码不对，请重新输入`);
+        }
+        return {
+            rawId: typeof tier?.id === 'string' ? tier.id.trim() : '',
+            label,
+            context: Math.round(context),
+            output: Math.round(output),
+            enter: enter.slice(0, 500),
+            sourceIndex: index
+        };
+    });
 
-        let id = typeof tier?.id === 'string' ? tier.id.trim() : '';
+    // 按上下文窗口升序（稳定排序：窗口相同的保持输入先后）
+    checked.sort((left, right) => left.context - right.context);
+
+    // 第二遍：按排好的顺序补 id 与默认标签
+    const usedIds = new Set();
+    return checked.map((tier, index) => {
+        let id = tier.rawId;
         if (!id || usedIds.has(id)) {
             id = `t${index + 1}`;
         }
@@ -454,19 +522,15 @@ function normalizeTiers(input) {
             id = `t${suffix}`;
         }
         usedIds.add(id);
-
-        const label = String(tier?.label ?? '').trim() || `第${index + 1}条规格`;
-        const enter = String(tier?.enter ?? '').trim();
-        // 编码防护：外部请求若用错编码，中文会被解成替换字符；宁可拒收也别写进库
-        if (label.includes('\uFFFD') || enter.includes('\uFFFD')) {
-            throw validationError(`第 ${index + 1} 条规格的文字编码不对，请重新输入`);
+        if (Array.isArray(orderOut)) {
+            orderOut.push(tier.sourceIndex);
         }
         return {
             id,
-            label: label.slice(0, 64),
-            context: Math.round(context),
-            output: Math.round(output),
-            enter: enter.slice(0, 500)
+            label: tier.label.slice(0, 64) || `第${index + 1}条规格`,
+            context: tier.context,
+            output: tier.output,
+            enter: tier.enter
         };
     });
 }
@@ -474,8 +538,13 @@ function normalizeTiers(input) {
 /**
  * 人工指定校验：键必须是「provider|model」，规格号在 1..规格总数之间。
  * 0 或越界的条目直接丢弃（等价于回到自动选择）。
+ *
+ * @param {object} input 键 = provider|model，值 = 规格号（1 起）
+ * @param {number} tierCount 规格总数
+ * @param {number[]} [tierOrder] 规格重排映射：新位置 → 输入位置（0 起）；
+ *                              给了就按它把旧规格号换算成排序后的新规格号
  */
-function normalizeModelTiers(input, tierCount) {
+function normalizeModelTiers(input, tierCount, tierOrder) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         return {};
     }
@@ -489,7 +558,18 @@ function normalizeModelTiers(input, tierCount) {
         if (!Number.isInteger(tierNo) || tierNo < 1 || tierNo > tierCount) {
             continue;
         }
-        result[key] = tierNo;
+        let mapped = tierNo;
+        if (Array.isArray(tierOrder) && tierOrder.length === tierCount) {
+            // 旧规格号对应的输入位置，在排序后的数组里找它的新位置
+            const sourceIndex = tierNo - 1;
+            for (let index = 0; index < tierOrder.length; index += 1) {
+                if (tierOrder[index] === sourceIndex) {
+                    mapped = index + 1;
+                    break;
+                }
+            }
+        }
+        result[key] = mapped;
     }
     return result;
 }
