@@ -6,6 +6,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { maskAccount, maskAccountName, maskOn } from '../mask.js';
 import { providerTint } from '../providerTint.js';
 import { fetchReserveStatus, runReserveRotate, saveReserveConfig, resetReserveThresholds, restoreReserveDefaults } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtAmount } from '../format.js';
 
 /**
@@ -93,7 +94,13 @@ const dirty = computed(() => snapshot.value !== '' && JSON.stringify(normalizedP
  * 下次保存就静默覆盖别人的改动 —— 必须两者一起重载。
  */
 async function reloadFromServer() {
-    if (!window.confirm('放弃当前未保存的区间改动，按服务端最新配置重载？')) {
+    const ok = await askConfirm({
+        title: '放弃未保存的区间改动？',
+        text: '会按服务端最新配置重载本页表单，本地没保存的区间改动全部丢掉。',
+        okText: '放弃并重载',
+        tone: 'danger'
+    });
+    if (!ok) {
         return;
     }
     // 先把本地表单形状对齐服务端，dirty 变 false，pull 才会真正 applyConfig
@@ -394,6 +401,18 @@ async function save() {
         error.value = '配置版本号还没读到，先点「刷新」再保存';
         return;
     }
+    // 开关开着时保存会由后端立即按新配置逐号写网关，先问一句
+    if (payload.enabled) {
+        const ok = await askConfirm({
+            title: '保存并立即重写今天的阈值？',
+            text: '总开关开着，保存后后端会立刻按新配置对每个账号逐个写一次今天的网关阈值。',
+            points: [`渠道数：${Object.keys(payload.providers).length} 个`, '逐号串行，期间请勿关闭页面'],
+            okText: '保存并重写'
+        });
+        if (!ok) {
+            return;
+        }
+    }
     saving.value = true;
     try {
         const saved = await saveReserveConfig(payload, revision.value);
@@ -443,6 +462,18 @@ async function toggleEnabled() {
         error.value = '配置版本号还没读到，先点「刷新」再操作';
         return;
     }
+    // 开启方向会由后端立即按当前配置逐号写一次网关，先问一句（停用只写库，不拦）
+    if (!enabled) {
+        const ok = await askConfirm({
+            title: '启用自动轮换？',
+            text: '启用后会立即按当前配置对每个账号逐个写一次今天的阈值，此后每天到点再轮换。',
+            points: ['逐号串行，期间请勿关闭页面', '已写入的阈值可以停用后用「还原网关阈值」撤销'],
+            okText: '启用'
+        });
+        if (!ok) {
+            return;
+        }
+    }
     saving.value = true;
     try {
         const saved = await saveReserveConfig(next, revision.value);
@@ -470,7 +501,14 @@ async function resetGateway() {
         return;
     }
     // 二次确认：这个动作会对每个账号逐个写网关（移除余额跳过组），误点代价大
-    if (!window.confirm('逐号移除保留积分写进网关的余额跳过组（账号回到网关自己的缺省）？\n会按顺序对全部账号各写一次网关，期间请勿关闭页面。')) {
+    const ok = await askConfirm({
+        title: '还原网关阈值？',
+        text: '逐号移除保留积分写进网关的余额跳过组，账号回到网关自己的缺省。',
+        points: ['会按顺序对全部账号各写一次网关', '期间请勿关闭页面', '只在总开关关着时可用'],
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
         return;
     }
     error.value = '';
@@ -504,7 +542,14 @@ async function restoreDefaults(dryRun) {
     // 真写网关（dryRun=false）要二次确认：逐号写限制器组，误点会改掉一批账号的网关配置
     if (dryRun !== true) {
         const pending = restoreResult.value?.wouldWrite ?? 0;
-        if (!window.confirm(`把预览清单里的 ${pending} 个号逐个写回「余额 < 1 → 跳过」？\n会按顺序对每个号各写一次网关，期间请勿关闭页面。`)) {
+        const ok = await askConfirm({
+            title: `把 ${pending} 个号写回网关？`,
+            text: '按预览清单逐个写回「余额 < 1 → 跳过」。',
+            points: ['会按顺序对每个号各写一次网关', '期间请勿关闭页面'],
+            okText: '写回网关',
+            tone: 'danger'
+        });
+        if (!ok) {
             return;
         }
     }
@@ -539,8 +584,24 @@ async function rotate(force) {
     if (rotating.value) {
         return;
     }
-    // 强制重跑会按今天的取值逐号重写网关：确认一次，避免误点
-    if (force === true && !window.confirm('强制重跑今天？会对每个账号逐个重写今天的余额阈值（取值按日期固定，值没变就不重复写）。')) {
+    // 两个方向都会逐号写网关：手动轮换只在今天没跑过时启动，强制重跑则无条件重写一遍
+    let ok = false;
+    if (force === true) {
+        ok = await askConfirm({
+            title: '强制重跑今天？',
+            text: '会对每个账号逐个重写今天的余额阈值（取值按日期固定，值没变就不重复写）。',
+            okText: '强制重跑',
+            tone: 'danger'
+        });
+    } else {
+        ok = await askConfirm({
+            title: '立即开始今天的轮换？',
+            text: '会按今天的取值对每个账号逐个写一次网关（余额低于阈值的号会被跳过）。',
+            points: ['逐号串行，期间请勿关闭页面', '今天已经跑过则不会重复跑，要重跑用「强制重跑今天」'],
+            okText: '立即轮换'
+        });
+    }
+    if (!ok) {
         return;
     }
     error.value = '';

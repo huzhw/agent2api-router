@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { NInput, NInputNumber } from 'naive-ui';
 import Icon from '../components/Icon.vue';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { askConfirm } from '../confirm.js';
 import { fmtTokens, fmtInt, fmtClock } from '../format.js';
 
 /**
@@ -67,10 +68,24 @@ function addTier() {
     });
 }
 
-function removeTier(index) {
+async function removeTier(index) {
     if (routing.value.tiers.length <= 1) {
         notice.value = '至少要保留一条规格';
         return;
+    }
+    // 已有模型人工指定了规格序号时，删一条会让后面的序号整体前移，指向跟着漂
+    if (pinnedCount.value > 0) {
+        const tier = routing.value.tiers[index];
+        const ok = await askConfirm({
+            title: '删除这条规格？',
+            text: `已有 ${pinnedCount.value} 个模型人工指定了规格序号，删掉「${tier?.name || `第 ${index + 1} 条`}」会让后面的序号整体前移。`,
+            points: ['保存后这些模型的指向会跟着变，需要回「能力档位」页核对', '删到越界时该指定退回自动'],
+            okText: '删除',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
     }
     notice.value = '';
     routing.value.tiers.splice(index, 1);
@@ -113,6 +128,36 @@ async function reload() {
     await refresh();
 }
 
+/** 刷新按钮：有未保存改动时先问一句（refresh 会用服务端值覆盖草稿） */
+async function reloadGuarded() {
+    if (dirtyCount.value > 0) {
+        const ok = await askConfirm({
+            title: '放弃未保存的规格改动？',
+            text: `本页有 ${dirtyCount.value} 处未保存的改动，刷新会按服务端最新配置重载并丢掉它们。`,
+            okText: '放弃并刷新',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
+    await reload();
+}
+
+/** 还原按钮：一键丢弃本页全部未保存改动 */
+async function resetGuarded() {
+    const ok = await askConfirm({
+        title: '还原未保存的改动？',
+        text: `会把本页 ${dirtyCount.value} 处未保存的改动恢复成上次保存/读取的值。`,
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
+    reset();
+}
+
 onMounted(reload);
 </script>
 
@@ -126,7 +171,7 @@ onMounted(reload);
                 <div class="pt-toolbar-actions">
                     <span v-if="savedAt" class="pt-note">已保存 · {{ fmtClock(savedAt) }}</span>
                     <span class="pt-note">配置版本 {{ db?.revision ?? '—' }}</span>
-                    <button class="btn small" :disabled="loading" @click="reload">刷新</button>
+                    <button class="btn small" :disabled="loading" @click="reloadGuarded">刷新</button>
                     <button class="btn small primary" @click="addTier">加一条规格</button>
                 </div>
             </div>
@@ -262,7 +307,7 @@ onMounted(reload);
                     <span v-else class="pt-muted">没有未保存的修改</span>
                 </div>
                 <div class="pt-savebar-actions">
-                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetGuarded">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="doSave">
                         {{ saving ? '保存中…' : '保存' }}
                     </button>

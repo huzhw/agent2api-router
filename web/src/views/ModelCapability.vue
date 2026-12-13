@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { fetchCatalog, updatePoolModel, fetchAiLeaderboard } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import AccessChip from '../components/AccessChip.vue';
@@ -595,7 +596,13 @@ async function removeMember(m) {
         memberError.value = '该接入的池成员由它自己管理，不能从这里移出';
         return;
     }
-    if (!window.confirm(`确定从网关池组里移出 ${m.channelId} / ${m.model}？\n移出后会连带清掉它的单号通道，直写网关、不走本页草稿保存。`)) {
+    const ok = await askConfirm({
+        title: `从网关池组里移出 ${m.channelId} / ${m.model}？`,
+        text: '移出后会连带清掉它的单号通道，直写网关、不走本页草稿保存。',
+        okText: '移出',
+        tone: 'danger'
+    });
+    if (!ok) {
         return;
     }
     removing.value = memberKey(m);
@@ -852,8 +859,17 @@ function confirmCleanup() {
     cleanOpen.value = false;
 }
 
-/** 还原：配置回到上次装载值。 */
-function resetAll() {
+/** 还原：配置回到上次装载值（一键丢弃本页全部未保存改动，先问一句）。 */
+async function resetAll() {
+    const ok = await askConfirm({
+        title: '还原未保存的改动？',
+        text: `会把本页 ${dirtyCount.value} 处未保存的改动恢复成上次保存/读取的值。`,
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
     reset();
     scoreRev.value += 1;
 }

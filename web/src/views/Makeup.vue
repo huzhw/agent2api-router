@@ -9,6 +9,7 @@ import {
     fetchGatewayCheckinSwitch
 } from '../api.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
+import { askConfirm } from '../confirm.js';
 import { providerBaseKey } from '../../../shared/checkinScope.js';
 
 /**
@@ -185,7 +186,13 @@ async function pull() {
  * 下次保存会静默覆盖别人的改动 —— 必须两者一起重载。
  */
 async function reloadFromServer() {
-    if (!window.confirm('放弃当前未保存的改动，按服务端最新配置重载？')) {
+    const ok = await askConfirm({
+        title: '放弃未保存的改动？',
+        text: '会按服务端最新配置重载表单，本地没保存的改动全部丢掉。',
+        okText: '放弃并重载',
+        tone: 'danger'
+    });
+    if (!ok) {
         return;
     }
     form.value = null;
@@ -258,7 +265,12 @@ async function save() {
 
 async function runNow() {
     // 二次确认：手动轮不看失败分级与次数上限，会对今天没签上的号强制补试一次，先讲清楚再动手
-    if (!window.confirm('立即开始签到？只打今天还没签上的号，已签的不会重复打。')) {
+    const ok = await askConfirm({
+        title: '立即开始签到？',
+        text: '只打今天还没签上的号，已签的不会重复打；手动轮不看失败分级与次数上限。',
+        okText: '开始签到'
+    });
+    if (!ok) {
         return;
     }
     error.value = '';
@@ -414,7 +426,25 @@ function setScopeDraft(row, participate) {
         return;
     }
     scopeDraft.value = { ...scopeDraft.value, [row.key]: participate };
-    scopeDraftChanged.value += 1;
+    scopeDraftChanged.value += 1;}
+
+/**
+ * 关闭「调整范围」弹窗：改了草稿还没保存时先问一句，确认才丢。
+ * 点「取消」与点遮罩都走这里；保存成功路径不经过它。
+ */
+async function closeScopeDraft() {
+    if (scopeDraftChanged.value > 0) {
+        const ok = await askConfirm({
+            title: '放弃未保存的范围改动？',
+            text: `这次改了 ${scopeDraftChanged.value} 项，关闭后全部丢掉。`,
+            okText: '放弃改动',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
+    scopeOpen.value = false;
 }
 
 /**
@@ -833,7 +863,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- 调整签到范围弹窗：逐渠道开关，底部一次保存 -->
-        <div v-if="scopeOpen" class="acct-modal-mask" @click.self="scopeOpen = false">
+        <div v-if="scopeOpen" class="acct-modal-mask" @click.self="closeScopeDraft">
             <div class="acct-modal scope-modal" role="dialog" aria-label="调整签到范围">
                 <div class="acct-modal-head">
                     <div>
@@ -843,7 +873,7 @@ onBeforeUnmount(() => {
                             改动点「保存并关闭」才生效
                         </div>
                     </div>
-                    <button class="btn small" @click="scopeOpen = false">取消</button>
+                    <button class="btn small" @click="closeScopeDraft">取消</button>
                 </div>
                 <div class="scope-list">
                     <label

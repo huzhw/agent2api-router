@@ -5,6 +5,7 @@ import { useSwitchRules } from './useSwitchRules.js';
 import { fmtDuration } from '../../format.js';
 import { fetchExternalInflight } from '../../api.js';
 import { fetchModelDisable, restoreModelDisable } from '../../api.js';
+import { askConfirm } from '../../confirm.js';
 import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } from '../../../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../../../shared/failureDurations.js';
 import { fmtDateTime } from '../../format.js';
@@ -83,7 +84,12 @@ async function loadDisable() {
 /** 恢复一个被自动停用的条目：先确认（恢复后下一轮选路就会重新用它）。 */
 async function restoreEntry(row) {
     const label = `${providerLabel(row.provider)} / ${row.model}`;
-    if (!window.confirm(`恢复「${label}」？恢复后下一轮选路就会重新用它。`)) {
+    const ok = await askConfirm({
+        title: `恢复「${label}」？`,
+        text: '恢复后下一轮选路就会重新用它。',
+        okText: '恢复'
+    });
+    if (!ok) {
         return;
     }
     const key = `${row.provider}|${row.model}`;

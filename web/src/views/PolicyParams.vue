@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue';
 import { NInputNumber, NSelect, NSwitch } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 
 /**
@@ -159,6 +160,36 @@ const config = useRoutingConfig({
 
 const { routing, loading, saving, error, savedAt, dirtyCount, source, db, loaded, refresh, reset, save } = config;
 
+/** 刷新按钮：有未保存改动时先问一句（refresh 会用服务端值覆盖草稿） */
+async function refreshGuarded() {
+    if (dirtyCount.value > 0) {
+        const ok = await askConfirm({
+            title: '放弃未保存的参数改动？',
+            text: `本页有 ${dirtyCount.value} 处未保存的改动，刷新会按服务端最新配置重载并丢掉它们。`,
+            okText: '放弃并刷新',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
+    await refresh();
+}
+
+/** 还原按钮：一键丢弃本页全部未保存改动 */
+async function resetGuarded() {
+    const ok = await askConfirm({
+        title: '还原未保存的改动？',
+        text: `会把本页 ${dirtyCount.value} 处未保存的参数改动恢复成上次保存/读取的值。`,
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
+    reset();
+}
+
 /** 页面内数值输入 / 下拉统一 30px 高（naive small 默认 28px，只改本页主题变量） */
 const controlTheme = { heightSmall: '30px' };
 
@@ -207,7 +238,7 @@ onMounted(refresh);
                 <div class="pp-toolbar-actions">
                     <span v-if="savedAt" class="pp-note">已保存 · {{ fmtClock(savedAt) }}</span>
                     <span class="pp-note">配置版本 {{ db?.revision ?? '—' }}</span>
-                    <button class="btn small" :disabled="loading" @click="refresh">刷新</button>
+                    <button class="btn small" :disabled="loading" @click="refreshGuarded">刷新</button>
                 </div>
             </div>
 
@@ -353,7 +384,7 @@ onMounted(refresh);
                     <span v-else class="pp-muted">没有未保存的修改</span>
                 </div>
                 <div class="pp-savebar-actions">
-                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="reset">还原</button>
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetGuarded">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
                         {{ saving ? '保存中…' : '保存' }}
                     </button>

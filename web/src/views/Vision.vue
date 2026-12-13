@@ -7,6 +7,7 @@ import ChannelRail from '../components/ChannelRail.vue';
 import Icon from '../components/Icon.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { fetchConfig, fetchVision, saveConfig } from '../api.js';
+import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtDuration, fmtTokens } from '../format.js';
 import { accessLabelOf, ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
 import { ensureIcons } from '../icons.js';
@@ -429,10 +430,35 @@ async function save() {
     }
 }
 
-/** 重读配置（放弃未保存编辑）。 */
+/** 重读配置（会放弃未保存编辑：有改动时先问一句）。 */
 async function reloadConfig() {
+    if (dirtyCount.value > 0) {
+        const ok = await askConfirm({
+            title: '放弃未保存的人工列改动？',
+            text: `本页有 ${dirtyCount.value} 处未保存的改动，刷新配置会按服务端最新值重载并丢掉它们。`,
+            okText: '放弃并重载',
+            tone: 'danger'
+        });
+        if (!ok) {
+            return;
+        }
+    }
     await pull(true);
     savedAt.value = 0;
+}
+
+/** 还原按钮：一键丢弃本页全部未保存改动 */
+async function resetGuarded() {
+    const ok = await askConfirm({
+        title: '还原未保存的改动？',
+        text: `会把本页 ${dirtyCount.value} 处未保存的人工列改动恢复成上次保存/读取的值。`,
+        okText: '还原',
+        tone: 'danger'
+    });
+    if (!ok) {
+        return;
+    }
+    resetEdits();
 }
 </script>
 
@@ -689,7 +715,7 @@ async function reloadConfig() {
                     <span v-else class="vis-muted">人工列没有改动</span>
                 </div>
                 <div class="vis-savebar-actions">
-                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetEdits">还原</button>
+                    <button class="btn small" :disabled="saving || dirtyCount === 0" @click="resetGuarded">还原</button>
                     <button class="btn small primary" :disabled="saving || dirtyCount === 0" @click="save">
                         {{ saving ? '保存中…' : '保存人工列' }}
                     </button>
