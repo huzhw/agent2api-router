@@ -811,3 +811,65 @@ test('/v1/models：池里有别的接入成员时按成员目录兜底下发', a
     const empty = await emptyProxy.handlers['GET /v1/models']();
     assert.deepEqual(empty, { object: 'list', data: [] }, '网关没同步完时不下发模型');
 });
+
+/**
+ * 对外模型可配（2026-12-13）：
+ * id / 显示名 / 广告规格从 routing 现读，页面「对外模型」保存即生效；
+ * id / 名字留空按池成员自动拼（publicModelIdentity），规格空串回落出厂默认值；
+ * 选路逻辑完全不看这几个键。
+ */
+test('/v1/models：对外模型 id 与广告规格按 routing 现读，留空按池成员自动拼', async () => {
+    const { registerProxy } = await import('../src/proxy.js');
+    const accessHub = {
+        getPools: () => [{
+            id: 'zcode2api::zcode-pool',
+            members: [{ provider: 'zcode2api::zcode', channelId: 'zcode', model: 'glm-5.3-flash' }]
+        }],
+        snapshot: () => ({
+            accounts: [],
+            modelCatalog: {
+                providers: [{
+                    id: 'zcode2api::zcode',
+                    models: [{ id: 'glm-5.3-flash', provider: 'zcode2api::zcode', supportsToolCall: true }]
+                }]
+            }
+        })
+    };
+    const build = (routing) => {
+        const { app, handlers } = fakeApp();
+        registerProxy({
+            app,
+            config: { routing, gateway: { baseUrl: 'http://127.0.0.1:1' } },
+            registry: { getPools: () => [], state: { accounts: [], publicModels: [] } },
+            scheduler: { select: () => null },
+            channelState: { isVisionBlocked: () => false },
+            store: { record() {} },
+            switchLog: { record() {} },
+            waitQueue: { depth: () => 0, notifyOne() {}, wait: async () => {} },
+            accessHub
+        });
+        return handlers['GET /v1/models'];
+    };
+
+    const custom = await build({
+        publicModelId: 'my-router-model',
+        publicModelName: '我的统一模型',
+        publicModelMaxInputTokens: 512000,
+        publicModelMaxOutputTokens: 128000
+    })();
+    assert.equal(custom.data[0].id, 'my-router-model');
+    assert.equal(custom.data[0].name, '我的统一模型');
+    assert.equal(custom.data[0].max_input_tokens, 512000);
+    assert.equal(custom.data[0].max_output_tokens, 128000);
+
+    // 空串 / 缺键：id 与显示名按池成员自动拼（唯一成员 glm-5.3-flash → A2A-glm5.3f-pool）
+    const auto = await build({ publicModelId: '', publicModelName: '' })();
+    assert.equal(auto.data[0].id, 'A2A-glm5.3f-pool');
+    assert.equal(auto.data[0].name, 'GLM 5.3 Flash');
+    assert.equal(auto.data[0].max_input_tokens, 1000000);
+    assert.equal(auto.data[0].max_output_tokens, 300000);
+
+    // 旗舰开关打开：非 flash 家族也拼进 id（这里池里只有 flash 成员，结果与关着一致）
+    const flagship = await build({ publicModelIncludeFlagship: true })();
+    assert.equal(flagship.data[0].id, 'A2A-glm5.3f-pool');
+});

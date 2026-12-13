@@ -25,6 +25,7 @@ import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
+import { buildPublicModelIdentity } from './publicModelIdentity.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor } from './monitorStats.js';
@@ -2315,6 +2316,40 @@ app.get('/api/router/config', async () => {
         },
         sync: config.sync,
         listen: config.listen
+    };
+});
+
+/**
+ * 对外模型自动拼装预览（「对外模型」页右卡用）：
+ * 按池成员现算 id / 名字（publicModelIdentity，与 /v1/models 同口径），
+ * 附参与的家族明细与页面配置值叠加后的最终下发结果。
+ */
+app.get('/api/router/public-model', async () => {
+    const pools = accessHub.getPools();
+    const members = [];
+    for (const pool of Array.isArray(pools) ? pools : []) {
+        for (const member of pool.members ?? []) {
+            members.push(member);
+        }
+    }
+    const includeFlagship = config.routing.publicModelIncludeFlagship === true;
+    const auto = buildPublicModelIdentity(members, {
+        aliases: config.routing.modelAliases,
+        includeFlagship
+    });
+    const customId = String(config.routing.publicModelId ?? '').trim();
+    const customName = String(config.routing.publicModelName ?? '').trim();
+    return {
+        auto,
+        configured: {
+            id: customId,
+            name: customName,
+            includeFlagship
+        },
+        effective: {
+            id: customId || auto.id,
+            name: customName || auto.name
+        }
     };
 });
 

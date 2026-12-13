@@ -202,6 +202,22 @@ export const DEFAULTS = {
         /** 请求流水：内存环形保留条数（按天 JSONL 固定留 7 天） */
         requestLogKeep: 200,
         /**
+         * 对外模型清单（GET /v1/models 下发给客户端的那一条统一代理模型）。
+         * 选路不看这几个值：客户端传什么 model 名都照样按档位选渠道与号；
+         * 它们只决定客户端「看到什么名字、按什么规格算上下文」。
+         * id / name 留空 = 按池成员自动拼（publicModelIdentity.js）：
+         * 形如 A2A-deepseek4.1f+glm5.3f+minimax3.1f-pool，池里模型升级名字跟着变，不用改配置；
+         * 想钉死一个名字在页面「对外模型」填，填了就用填的。
+         */
+        publicModelId: '',
+        publicModelName: '',
+        /** 自动拼 id / 名字时是否把非 flash（旗舰）家族也拼进去：默认只报 flash 档 */
+        publicModelIncludeFlagship: false,
+        /** 对外广告的最大上下文（token）：客户端会照这个值估算自己的输入上限 */
+        publicModelMaxInputTokens: 1000000,
+        /** 对外广告的最大输出（token）：客户端会照这个值抄进 max_tokens */
+        publicModelMaxOutputTokens: 300000,
+        /**
          * 429 升级锁号：同一个渠道（族）在窗口内累计撞满这么多次限流，就当「结构性不够用」锁一段时间，
          * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
          * 计数按渠道族累计、不区分账号（channelState.noteRateLimit）。

@@ -10,6 +10,7 @@ import { channelAccountKey } from './scheduler.js';
 import { entryFuse } from './entryFuse.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
+import { buildPublicModelIdentity, FALLBACK_PUBLIC_MODEL_ID } from './publicModelIdentity.js';
 import { Agent as UndiciAgent } from 'undici';
 
 /**
@@ -31,14 +32,15 @@ const FORWARD_DISPATCHER = new UndiciAgent({
 });
 
 /**
- * 对外统一代理模型 id(2026-11-30 定):客户端只认这一个名字。
- * 选路不看它(调度器按上下文/输出档位选渠道与号),所以池子/成员怎么变,这个名字都不用改。
+ * 对外统一代理模型 id / 名字的取值（页面「对外模型」可改，存 routing.publicModelId / Name）：
+ * 留空 = 按池成员自动拼（publicModelIdentity.js，池里模型升级名字跟着变，不用改配置）；
+ * 填了 = 用填的。两道都空时最后兜底 FALLBACK_PUBLIC_MODEL_ID（通用名，不含模型版本）。
+ * 选路不看这些名字（调度器按上下文/输出档位选渠道与号）。
  */
-const PUBLIC_MODEL_ID = 'Agent2API-dp4.1flash+glm5.3flash+m3.1flash-pool';
 
-/** 对外统一模型固定上报的规格：1M 上下文 / 300K 输出（2026-11-30 定）。选路仍按成员能力与档位，不看这两个数。 */
-const PUBLIC_MAX_INPUT_TOKENS = 1000000;
-const PUBLIC_MAX_OUTPUT_TOKENS = 300000;
+/** 对外统一模型上报规格的出厂默认值（页面可改，存 routing.publicModelMaxInputTokens / ...OutputTokens）。选路仍按成员能力与档位，不看这两个数。 */
+const PUBLIC_MAX_INPUT_TOKENS_DEFAULT = 1000000;
+const PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT = 300000;
 
 /**
  * SSE 首块之后的流空闲上限（毫秒）：上游超过这么久没有新块就 abort，给客户端补一条 SSE 错误事件。
@@ -663,10 +665,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 一个成员都查不到 = 目录没同步完 / 名单对不上 → 回落旧口径。
         // 池列表与成员目录同源（接入层用 hub 的复合键池组，否则用注册表池组）。
         const memberEntries = [];
+        /** 池成员原始清单：自动拼对外模型 id / 名字用（publicModelIdentity） */
+        const poolMembers = [];
         /** 池里是否有「不靠 Agent2API 网关目录」的成员（其它接入的复合键） */
         let hasOtherAccessMember = false;
         for (const pool of poolsOf()) {
             for (const member of pool.members ?? []) {
+                poolMembers.push(member);
                 const memberAccess = accessIdOf(member.provider);
                 if (memberAccess && memberAccess !== 'agent2api') {
                     hasOtherAccessMember = true;
@@ -696,6 +701,20 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 名称沿用池条目（去掉开头的 1M）；兜底路径没有池条目，留空让下面回落统一 id
         const baseName = list.length > 0 ? String(list[0].name || '').replace(/^1M/, '').trim() : '';
 
+        // 对外模型 id / 显示名 / 广告规格：页面「对外模型」可改（存 routing，保存即生效）。
+        // 每次请求现读 routing —— registerProxy 拿的是同一个 config.routing 对象引用，
+        // 保存走 Object.assign 原地更新，不用重启。id / 名字留空 = 按池成员自动拼：
+        // 池里有哪些模型名字就长什么样，模型升级换代不用改配置。
+        // 优先级：页面填的 > 自动拼 > 兜底通用名（A2A-pool）。
+        const autoIdentity = buildPublicModelIdentity(poolMembers, {
+            aliases: routing.modelAliases,
+            includeFlagship: routing.publicModelIncludeFlagship === true
+        });
+        const publicId = String(routing.publicModelId ?? '').trim() || autoIdentity.id || FALLBACK_PUBLIC_MODEL_ID;
+        const publicName = String(routing.publicModelName ?? '').trim();
+        const maxInput = intOr(routing.publicModelMaxInputTokens, PUBLIC_MAX_INPUT_TOKENS_DEFAULT) || PUBLIC_MAX_INPUT_TOKENS_DEFAULT;
+        const maxOutput = intOr(routing.publicModelMaxOutputTokens, PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT) || PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT;
+
         // 人工标「有视觉」的渠道：先把目录的 false 提升为 true，再算并集；
         // 人工标「无视觉」/ 运行时屏蔽的成员不参与并集。
         const visionEntries = memberEntries.map(entry => (
@@ -709,16 +728,17 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             object: 'list',
             data: [{
                 object: 'model',
-                id: PUBLIC_MODEL_ID,
-                name: baseName || PUBLIC_MODEL_ID,
+                id: publicId,
+                // 显示名优先级：页面填的 > 自动拼的版本名 > 池条目名 > id
+                name: publicName || autoIdentity.name || baseName || publicId,
                 created: 0,
                 kind: 'chat',
                 owned_by: 'routing-group',
                 routing_group: true,
                 is_default: true,
                 source_model: String(list[0]?.id || ''),
-                max_input_tokens: PUBLIC_MAX_INPUT_TOKENS,
-                max_output_tokens: PUBLIC_MAX_OUTPUT_TOKENS,
+                max_input_tokens: maxInput,
+                max_output_tokens: maxOutput,
                 supports_images: images,
                 supports_reasoning: everyOf('supports_reasoning', 'supportsReasoning'),
                 supports_tool_call: toolCall,
