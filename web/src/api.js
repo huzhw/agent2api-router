@@ -269,6 +269,22 @@ export async function saveConfig(routing, revision) {
 }
 
 /**
+ * 对外模型清单：直接读 GET /v1/models —— 和客户端拿到的是同一份，不做二次加工。
+ * 「对外模型」页拿它做实时预览；鉴权开着时 requestJson 会自动带已存的 token。
+ * 返回 { object: 'list', data: [统一代理模型] }；没有可用成员时 data 为空数组。
+ */
+export async function fetchPublicModels() {
+    return requestJson('/v1/models');
+}
+
+/**
+ * 对外模型自动拼装预览：池成员现算的 id / 名字、家族明细、配置值叠加后的最终下发结果。
+ */
+export async function fetchPublicModel() {
+    return requestJson('/api/router/public-model');
+}
+
+/**
  * 配置变更历史：每次保存路由配置前留的整份快照列表（不含快照本体，省流量）。
  * 返回 { items: [{ id, revision, summary, source, changedAt }], keepVersions, keepDays }。
  *

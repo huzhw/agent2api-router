@@ -51,6 +51,7 @@ import Z2aQuota from './views/Z2aQuota.vue';
 import Z2aModels from './views/Z2aModels.vue';
 import Z2aSettings from './views/Z2aSettings.vue';
 import SyncConfig from './views/SyncConfig.vue';
+import PublicModel from './views/PublicModel.vue';
 import { fetchAccess, fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
 import { repoLinksOf } from './accessRepos.js';
 import { ensureChannelMeta } from './composables/useChannelMeta.js';
@@ -378,6 +379,7 @@ const SETTING_GROUPS = [
 const SETTING_TABS = [
     { id: 'params', label: '运行参数', icon: 'sliders', group: 'params' },
     { id: 'sync', label: '同步与维护', icon: 'clock', group: 'params' },
+    { id: 'publicmodel', label: '对外模型', icon: 'models', group: 'params' },
     { id: 'rules', label: '路由规则', icon: 'flow', group: 'rules' },
     { id: 'switching', label: '换号规则', icon: 'policy', group: 'switching' },
     { id: 'sw-vendor-fail', label: '渠道专属失败', icon: 'policy', group: 'switching' },
@@ -453,6 +455,7 @@ const VIEWS = {
     models: Models,
     params: PolicyParams,
     sync: SyncConfig,
+    publicmodel: PublicModel,
     tiers: PolicyTiers,
     mapping: PolicyModels,
     score: ScoreReference,
@@ -518,6 +521,7 @@ const VIEW_META = {
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     sync: { title: '同步与维护', subtitle: '同步周期 · 池自动维护 · 模型清理 · 账本与归档 · 外部并发闸（保存即生效，标「需重启」的除外）' },
+    publicmodel: { title: '对外模型', subtitle: '客户端在 /v1/models 看到的那一条 · 名字与广告规格可改 · 选路不看它' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格（跨接入共用一份）' },
     mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型（按模型，跨接入共用）' },
