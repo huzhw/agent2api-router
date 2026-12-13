@@ -145,6 +145,12 @@ export function normalizeAccount(raw) {
                 at: numberOrNull(raw.balance.at)
             }
             : null,
+        /**
+         * 余额明细（可选）：逐份积分包 / 额度窗口，含 expireAt / expiresAt。
+         * 调度器「到期优先」与账号页「积分到期」读它；适配器不提供就是 null，
+         * 按「没有到期读数」处理（回退游标顺序）。原样透传，内核只读不改。
+         */
+        usage: raw?.usage && typeof raw.usage === 'object' && !Array.isArray(raw.usage) ? raw.usage : null,
         quotas,
         /** 内核门卫（channelState.accountBlockReason）认的旧字段名，契约层统一补齐 */
         enabled,

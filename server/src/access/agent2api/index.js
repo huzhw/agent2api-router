@@ -270,6 +270,8 @@ function mapAccount(account, context) {
         coolingUntil: numberOrZero(account?.coolingUntil),
         limited: account?.limited === true,
         lastError: textOf(account?.limitedReason),
+        // 余额明细（逐份积分包 / 额度窗口，含到期）：调度器「到期优先」与排名页账号子表要读
+        usage: account?.usage && typeof account.usage === 'object' ? account.usage : null,
         meta: accountMetaOf(account)
     };
 }

@@ -133,6 +133,9 @@ const COST_MODES = new Set(['off', 'tiebreak', 'prefer']);
 /** 允许的渠道优先顺序：其他值一律回落到 capAsc（小能力模型所在渠道先试）。 */
 const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
 
+/** 允许的选号策略：cursor = 游标轮换（现状），expiry = 到期优先；其他值回落到 cursor。 */
+const ACCOUNT_PICK_MODES = new Set(['cursor', 'expiry']);
+
 /** 规格数量上限：防止页面误加出几百条。 */
 const MAX_TIERS = 20;
 
@@ -211,6 +214,19 @@ export function normalizeRouting(input) {
         routing.channelPriorityMode = source.channelPriorityMode;
     } else {
         routing.channelPriorityMode = 'capAsc';
+    }
+
+    // 选号策略只允许 cursor / expiry，别的一律当 cursor（保持现状）
+    if (ACCOUNT_PICK_MODES.has(source.accountPickMode)) {
+        routing.accountPickMode = source.accountPickMode;
+    } else {
+        routing.accountPickMode = 'cursor';
+    }
+
+    // 到期读数新鲜度：0 = 不检查；正数夹在 60 秒 ~ 24 小时，防止页面误填成毫秒或超长
+    const freshSec = Number(routing.creditExpiryFreshSec);
+    if (Number.isFinite(freshSec) && freshSec > 0) {
+        routing.creditExpiryFreshSec = Math.min(Math.max(freshSec, 60), 86400);
     }
 
     routing.tiers = normalizeTiers(source.tiers);

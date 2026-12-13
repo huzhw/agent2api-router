@@ -91,6 +91,14 @@ const GROUPS = [
         extra: 'priority'
     },
     {
+        title: '选号策略',
+        hint: '渠道选定后从候选账号里挑谁 · 到期优先的读数新鲜度',
+        fields: [
+            { key: 'creditExpiryFreshSec', label: '到期读数多久内算新鲜（秒）', hint: '账号余额读数超过这么久没刷新，就不参与「到期优先」排序，回退游标顺序；0 = 不检查（不推荐：旧快照可能把已经用完的号排到前面）', min: 0, step: 60 }
+        ],
+        extra: 'pick'
+    },
+    {
         title: '死成员自动清理',
         hint: '渠道模型清单里消失或已被停用的池成员，连续缺席达到次数就自动移出，并清掉它的单号通道',
         fields: [
@@ -116,6 +124,7 @@ const config = useRoutingConfig({
         patch.costMode = routing.costMode ?? 'off';
         patch.useObservedMetrics = routing.useObservedMetrics !== false;
         patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
+        patch.accountPickMode = routing.accountPickMode ?? 'cursor';
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
         return patch;
     },
@@ -136,6 +145,9 @@ const config = useRoutingConfig({
             count += 1;
         }
         if ((current.channelPriorityMode ?? 'capAsc') !== (original.channelPriorityMode ?? 'capAsc')) {
+            count += 1;
+        }
+        if ((current.accountPickMode ?? 'cursor') !== (original.accountPickMode ?? 'cursor')) {
             count += 1;
         }
         if (Number(current.poolDeadMemberThreshold ?? 2) !== Number(original.poolDeadMemberThreshold ?? 2)) {
@@ -159,6 +171,12 @@ const overflowOptions = [
 const channelPriorityOptions = [
     { label: '小规格先试（上下文/输出小的先试）', value: 'capAsc' },
     { label: '模型评分先上（老口径，直接按评分排）', value: 'capDesc' }
+];
+
+/** 选号策略：cursor = 从轮换游标位置挑下一个可用号（现状）；expiry = 积分最快到期且还有剩余的号优先。 */
+const accountPickOptions = [
+    { label: '游标轮换（现状）', value: 'cursor' },
+    { label: '到期优先（快过期的积分先用）', value: 'expiry' }
 ];
 
 const costOptions = [
@@ -302,6 +320,23 @@ onMounted(refresh);
                                     v-model:value="routing.channelPriorityMode"
                                     size="small"
                                     :options="channelPriorityOptions"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-select"
+                                />
+                                <div class="pp-convert"></div>
+                            </div>
+                        </div>
+                        <div v-if="group.extra === 'pick'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">换号时先挑谁</span>
+                                <span class="pp-key">accountPickMode</span>
+                                <span class="pp-hint">从游标位置轮换下一个可用号（现状）／积分最快到期且还有剩余的号优先（只在首次激活、换号时生效，活跃号直连不受影响）</span>
+                            </div>
+                            <div class="pp-input">
+                                <n-select
+                                    v-model:value="routing.accountPickMode"
+                                    size="small"
+                                    :options="accountPickOptions"
                                     :theme-overrides="controlTheme"
                                     class="pp-select"
                                 />

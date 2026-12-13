@@ -3,6 +3,7 @@ import { estimateRequestCost } from './costModel.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { rawChannelIdOf } from '../../shared/accessKey.js';
+import { creditExpiryOrderOf } from '../../shared/creditExpiry.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import {
     capabilityScoreOf,
@@ -47,6 +48,50 @@ import {
  */
 export function channelAccountKey(provider, accountId) {
     return `${String(provider ?? '')}|${String(accountId ?? '')}`;
+}
+
+/**
+ * 候选账号的挑选顺序（纯函数，导出给单测）：
+ * - cursor：从轮换游标位置起按原顺序（现状）；
+ * - expiry：积分最快到期且读数新鲜的排前面（升序），没有到期读数的按游标顺序垫后。
+ * 到期只决定先后，能不能用仍由调用方逐号过门卫（冷却 / 限流 / 模型权限等）。
+ *
+ * @param {string[]} accountIds 渠道条目下挂的账号 id（原顺序）
+ * @param {Map<string, object>} accountById 账号 id → 归一化账号
+ * @param {{mode?: string, freshSec?: number, cursorStart?: number, now?: number}} options
+ * @returns {string[]} 按挑选先后排好的账号 id
+ */
+export function orderAccountsForPick(accountIds, accountById, {
+    mode = 'cursor',
+    freshSec = 0,
+    cursorStart = 0,
+    now = Date.now()
+} = {}) {
+    const count = accountIds.length;
+    if (count <= 1) {
+        return [...accountIds];
+    }
+    const items = accountIds.map((id, index) => {
+        const distance = ((index - cursorStart) % count + count) % count;
+        let expiry = null;
+        if (mode === 'expiry') {
+            expiry = creditExpiryOrderOf(accountById.get(id), now, freshSec);
+        }
+        return { id, distance, expiry };
+    });
+    if (mode !== 'expiry') {
+        // 游标轮换：从游标位置起绕一圈，顺序与原来的 for 循环完全一致
+        return items.sort((left, right) => left.distance - right.distance).map(item => item.id);
+    }
+    items.sort((left, right) => {
+        const leftAt = left.expiry === null ? Infinity : left.expiry;
+        const rightAt = right.expiry === null ? Infinity : right.expiry;
+        if (leftAt !== rightAt) {
+            return leftAt - rightAt;
+        }
+        return left.distance - right.distance;
+    });
+    return items.map(item => item.id);
 }
 
 export function createScheduler({ config, channelState, registry, metrics = null, externalInflight = null }) {
@@ -260,6 +305,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
         const maxPricePerMillion = Number(routing.maxPricePerMTokens ?? 0);
         // 渠道优先顺序：capAsc = 小能力模型所在渠道先试（新口径）；capDesc = 能力强的先上（老口径，一键回退）
         const priorityMode = String(routing.channelPriorityMode ?? 'capAsc') === 'capDesc' ? 'capDesc' : 'capAsc';
+        // 选号策略：cursor = 游标轮换（现状）；expiry = 到期优先（只在首次激活 / 换号时生效）
+        const accountPickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
+        const creditExpiryFreshSec = Number(routing.creditExpiryFreshSec ?? 3600);
 
         // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长
         const traceEnabled = routing.switchTrace !== false;
@@ -751,8 +799,13 @@ export function createScheduler({ config, channelState, registry, metrics = null
         let cursorStart = null;
         if (!accountId) {
             cursorStart = uniqueAccounts.length > 0 ? channelState.nextCursor(picked.provider) % uniqueAccounts.length : 0;
-            for (let offset = 0; offset < uniqueAccounts.length; offset++) {
-                const candidate = uniqueAccounts[(cursorStart + offset) % uniqueAccounts.length];
+            const ordered = orderAccountsForPick(uniqueAccounts, accountById, {
+                mode: accountPickMode,
+                freshSec: creditExpiryFreshSec,
+                cursorStart,
+                now
+            });
+            for (const candidate of ordered) {
                 const account = accountById.get(candidate);
                 if (channelState.isAccountUsable(account, now) && registry.isAccountRoutable(account)
                     && !registry.isAccountModelBlocked?.(candidate, picked.entry.model, picked.provider)
@@ -775,7 +828,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 reason: picked.switchReason ?? 'notInEntry',
                 cooldownRemainingSec: channelState.accountCooldownRemaining(picked.provider, state.activeAccountId, now),
                 cursorStart,
-                accountsInEntry: uniqueAccounts.length
+                accountsInEntry: uniqueAccounts.length,
+                // 选号策略进流水：换号审计能看出这次是按游标还是按到期挑的号
+                accountPickMode
             };
         }
 

@@ -80,7 +80,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>② 换</td>
-                            <td>从轮换游标位置起挑下一个过检查的号，挑之前再核 8 项检查（单号组不重核；检查项可能刚变）</td>
+                            <td>按选号策略挑下一个过检查的号（游标轮换 / 到期优先；到期优先时积分最快到期且还有剩余的号排前面，没有到期读数的垫后），挑之前再核 8 项检查（单号组不重核；检查项可能刚变）</td>
                         </tr>
                         <tr>
                             <td>③ 再锁</td>

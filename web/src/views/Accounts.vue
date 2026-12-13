@@ -9,7 +9,8 @@ import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
 import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
-import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber, creditPacksOf, usageNumberOrNull } from '../usageReadings.js';
+import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
+import { soonestCreditExpiry } from '../../../shared/creditExpiry.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
@@ -567,79 +568,21 @@ function expiryTitle(account) {
 
 /**
  * 积分到期：该账号最快到期的一笔积分包 / 额度窗口。
- * 只认真正的到期字段（credits[].expireAt / windows[].expiresAt）；
- * resetsAt 是周期重置、不是到期，不参与；已用光（剩余 ≤ 0）的也不参与。
- * 没有到期读数返回 null，页面写「—」。
+ * 判据收口在 shared/creditExpiry.js（与调度器「到期优先」同一份口径）：
+ * 只认真正的到期字段，snapshot / daily / record / unlimited 不参与，
+ * resetsAt 是周期重置、不是到期；没有到期读数返回 null，页面写「—」。
  */
 function pointsExpiryMeta(account) {
-    const usage = account.usage;
-    if (!usage || usage.error) {
-        return null;
-    }
-    const now = Date.now();
-    let soonest = null;
-    // 积分包：与明细弹层同一套清单口径（creditPacksOf 处理旧版魔粒转换）
-    for (const pack of creditPacksOf(usage)) {
-        if (!pack || pack.snapshot === true) {
-            continue;
-        }
-        const expireAt = usageNumberOrNull(pack.expireAt);
-        const remain = usageNumberOrNull(pack.remain) ?? usageNumberOrNull(pack.balance);
-        const percent = usageNumberOrNull(pack.remainingPercent);
-        const leftValue = remain ?? percent;
-        if (expireAt === null || expireAt <= now || leftValue === null || leftValue <= 0) {
-            continue;
-        }
-        if (soonest === null || expireAt < soonest.at) {
-            soonest = {
-                at: expireAt,
-                source: String(pack.name || '').trim() || '积分包',
-                remain,
-                percent: remain === null ? percent : null,
-                unit: typeof pack.unit === 'string' ? pack.unit : (typeof usage.unit === 'string' ? usage.unit : ''),
-                unlimited: false
-            };
-        }
-    }
-    // 额度窗口：MiniMax 的 Credits 窗口这类，窗口自带 expiresAt
-    for (const row of Array.isArray(usage.windows) ? usage.windows : []) {
-        if (!row || row.aside === true) {
-            continue;
-        }
-        const expiresAt = usageNumberOrNull(row.expiresAt);
-        const remaining = usageNumberOrNull(row.remaining);
-        const percent = usageNumberOrNull(row.remainingPercent);
-        const unlimited = row.unlimited === true;
-        if (expiresAt === null || expiresAt <= now) {
-            continue;
-        }
-        if (!unlimited && (remaining ?? percent) === null) {
-            continue;
-        }
-        if (!unlimited && (remaining ?? percent) <= 0) {
-            continue;
-        }
-        if (soonest === null || expiresAt < soonest.at) {
-            const windowName = [row.window, row.label].find(value => typeof value === 'string' && value.trim()) || '';
-            soonest = {
-                at: expiresAt,
-                source: [row.group, windowName].filter(Boolean).join(' · ') || '额度窗口',
-                remain: unlimited ? null : remaining,
-                percent: unlimited ? null : (remaining === null ? percent : null),
-                unit: typeof row.unit === 'string' ? row.unit : (typeof usage.unit === 'string' ? usage.unit : ''),
-                unlimited
-            };
-        }
-    }
+    const soonest = soonestCreditExpiry(account.usage, Date.now());
     if (soonest === null) {
         return null;
     }
-    // 剩余读数文案：不限额度 / 绝对值带单位（积分类统一写「积分」）/ 只剩百分比
+    // 剩余读数文案：不限额度 / 绝对值带单位（积分类统一写「积分」，单位缺省回落账号级 unit）/ 只剩百分比
     let remainText;
     if (soonest.unlimited) {
         remainText = '不限';
     } else if (soonest.remain !== null) {
-        const unitLabel = usageUnitLabel(soonest.unit);
+        const unitLabel = usageUnitLabel(soonest.unit || account.usage?.unit || '');
         remainText = unitLabel === '%'
             ? `${fmtNumber(soonest.remain)}%`
             : `${fmtNumber(soonest.remain)}${unitLabel ? ` ${unitLabel}` : ''}`;
