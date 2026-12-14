@@ -803,10 +803,12 @@ const liveByChannel = computed(() => {
             : [channel.provider];
         for (const id of members) {
             map.set(id, channel);
-            // 总览渠道卡用的是 state.channels 的裸渠道 id；status 的成员是复合键，补一份裸键索引
-            const index = String(id).indexOf('::');
-            if (index > 0) {
-                map.set(String(id).slice(index + 2), channel);
+            // 总览渠道卡用的是 state.channels（Agent2API 账号清单）的裸渠道 id；
+            // 只有 agent2api:: 开头的成员才补一份裸键索引 —— 其它接入（zcode2api:: / workbuddy:: 等）
+            // 也有同名渠道，剥前缀会互相覆盖，把别家的处理中数与活跃号贴到 Agent2API 渠道卡上
+            const key = String(id);
+            if (key.startsWith('agent2api::')) {
+                map.set(key.slice('agent2api::'.length), channel);
             }
         }
     }
