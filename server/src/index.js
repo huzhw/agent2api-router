@@ -55,6 +55,7 @@ import { familyKeyOf, channelFamiliesOf, matchesProviderName } from '../../share
 import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { buildLockRules } from './lockRules.js';
+import { buildAutoChainRules } from '../../shared/autoChainRules.js';
 import { registerProxy } from './proxy.js';
 
 /**
@@ -3416,6 +3417,19 @@ app.get('/api/router/vision', async () => {
 app.get('/api/router/locks/rules', async (request) => buildLockRules(config.routing, {
     /** 给了接入 id 就只出该接入的规则（专属 + 通用）；不给按缺省 Agent2API 出，行为与旧版一致 */
     accessId: String(request.query?.access ?? '').trim() || undefined
+}));
+
+/**
+ * Agent2API 自动链路规则目录（只读）：Router 会自动写网关的几个后台任务的
+ * 触发时机 / 判定规则 / 写哪个网关接口 / 当前生效参数，外加任务台账里的最近一次运行。
+ * 规则文案与阈值口径在 shared/autoChainRules.js（与前端同一份），这里只补实时配置与台账。
+ */
+app.get('/api/router/auto-rules', async () => buildAutoChainRules({
+    sync: config.sync,
+    routing: config.routing,
+    // 台账要带隐藏作业行（签到守卫 / 每日签到 / 保留积分在这里），走 15 秒缓存别把网关打爆
+    tasks: [...registry.state.tasks, ...(await hiddenTaskRowsCached())],
+    guardIntervalSec: GATEWAY_CHECKIN_GUARD_INTERVAL_MS / 1000
 }));
 
 /**

@@ -30,6 +30,7 @@ import ChannelFamilies from './views/ChannelFamilies.vue';
 import Groups from './views/Groups.vue';
 import Pools from './views/Pools.vue';
 import Tasks from './views/Tasks.vue';
+import AutoChain from './views/AutoChain.vue';
 import TaskLogs from './views/TaskLogs.vue';
 import Makeup from './views/Makeup.vue';
 import MakeupLogs from './views/MakeupLogs.vue';
@@ -186,6 +187,7 @@ const STATIC_BUSINESSES = [
                     { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
                     { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
                     { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
+                    { id: 'a2a-auto', label: '自动链路', icon: 'flow', hint: 'Router 会自动写网关的几件事：什么条件、禁谁、写哪个接口、当前参数（只读）' },
                     ACCESS_TASK_ITEM,
                     { id: 'changes', label: '变更记录', icon: 'list', hint: 'Agent2API 网关同步事件：账号状态变化 / 模型目录同步 / 首次同步' }
                 ]
@@ -485,6 +487,7 @@ const VIEWS = {
     pools: Pools,
     tasks: Tasks,
     tasklogs: TaskLogs,
+    'a2a-auto': AutoChain,
     makeup: Makeup,
     makeuplogs: MakeupLogs,
     reserve: Reserve,
@@ -563,6 +566,7 @@ const VIEW_META = {
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用（只读核对 · 只有「清理多余账号通道」会写网关）' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '全部后台任务：路由级一块 + 每家接入一块 · 下次预计 = 上次跑完 + 间隔' },
+    'a2a-auto': { title: '自动链路', subtitle: 'Router 会自动写 Agent2API 网关的几个任务：触发时机 · 判定规则 · 写的接口 · 当前参数 · 最近一次' },
     tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
@@ -984,7 +988,7 @@ const NAV_COMMON = {
         { title: '核心运行', ids: ['accounts', 'limiters', 'a2a-overview', 'models'] },
         { title: '日志', ids: ['acc-requests'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
-        { title: '任务与配额', ids: ['makeup', 'acc-tasks'] },
+        { title: '任务与配额', ids: ['makeup', 'acc-tasks', 'a2a-auto'] },
         { title: '失败', ids: ['acc-rules'] }
     ],
     zcode2api: [

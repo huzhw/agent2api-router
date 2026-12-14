@@ -453,6 +453,14 @@ export async function fetchLockRules(accessId = '') {
 }
 
 /**
+ * Agent2API 自动链路规则目录（只读）：Router 会自动写网关的几个后台任务，
+ * 规则口径与当前生效参数由后端下发（规则文案在 shared/autoChainRules.js，前后端同一份）。
+ */
+export async function fetchAutoChainRules() {
+    return requestJson('/api/router/auto-rules');
+}
+
+/**
  * 无视觉名单（只读）：池内全部「渠道 × 模型」的视觉能力来源与生效结论。
  */
 export async function fetchVision() {
