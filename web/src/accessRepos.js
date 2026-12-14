@@ -7,7 +7,7 @@
  * 只放**代码仓库**：npm 包页 / 官网下载页不算仓库，包名写文档与接入说明，别塞这里。
  */
 
-const ROUTER_REPO = { label: 'Router 仓库', url: 'https://github.com/huzhw/agent2api-router' };
+export const ROUTER_REPO = { label: 'Router 仓库', url: 'https://github.com/huzhw/agent2api-router', role: 'router' };
 
 const ACCESS_REPOS = {
     agent2api: [
@@ -18,7 +18,13 @@ const ACCESS_REPOS = {
         { label: 'Zcode2API 网关仓库', url: 'https://github.com/7sen1ot/zcode2api' },
         ROUTER_REPO
     ],
+    // 日报管家接入的上游是面板自己开的 /wbhub-router 池入口，仓库归面板
     workbuddy: [
+        { label: '日报管家面板仓库', url: 'https://github.com/huzhw/daily-report-panel' },
+        ROUTER_REPO
+    ],
+    // 直连 hub 的接入：上游是 Workbuddy2API Hub，和面板那条入口用的是同一个号池
+    workbuddy2api: [
         { label: 'Workbuddy2API Hub 仓库', url: 'https://github.com/niyouqianma/workbuddy2api-hub' },
         ROUTER_REPO
     ],
@@ -40,4 +46,15 @@ export function repoLinksOf(key) {
         return [ROUTER_REPO];
     }
     return ACCESS_REPOS[key] ?? [ROUTER_REPO];
+}
+
+/**
+ * 只取上游仓库（去掉 Router 自己的仓库）。
+ * 用 role 标记判断，不再按 label 中文文案匹配 —— 改文案不会把过滤逻辑改坏。
+ *
+ * @param {string} key 业务 key（route / 各接入 id）
+ * @returns {{label: string, url: string, role?: string}[]} 上游仓库入口
+ */
+export function upstreamRepoLinksOf(key) {
+    return repoLinksOf(key).filter(repo => repo.role !== 'router');
 }

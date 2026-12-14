@@ -5,7 +5,8 @@ import { fetchAccess, saveAccess } from '../api.js';
 import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtDateTime, fmtInt } from '../format.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
-import { repoLinksOf } from '../accessRepos.js';
+import { upstreamRepoLinksOf } from '../accessRepos.js';
+import RepoLink from '../components/RepoLink.vue';
 
 /**
  * 接入登记（只读读数 + 开关）。
@@ -136,7 +137,7 @@ function upstreamRepos(row) {
     if (!key) {
         return [];
     }
-    return repoLinksOf(key).filter(repo => repo.label !== 'Router 仓库');
+    return upstreamRepoLinksOf(key);
 }
 
 function issuesOf(row) {
@@ -353,15 +354,13 @@ onBeforeUnmount(() => {
                             </td>
                             <td>
                                 <!-- 只列这家接入自己的上游仓库（Router 仓库每行都一样，不重复占列） -->
-                                <a
+                                <RepoLink
                                     v-for="repo in upstreamRepos(row)"
                                     :key="repo.url"
                                     class="ax-repo-link ellipsis"
-                                    :href="repo.url"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    :title="repo.url"
-                                >{{ repo.label }}</a>
+                                    :label="repo.label"
+                                    :url="repo.url"
+                                />
                                 <span v-if="upstreamRepos(row).length === 0" class="muted-text">—</span>
                             </td>
                         </tr>

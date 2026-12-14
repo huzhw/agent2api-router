@@ -32,6 +32,7 @@ import { NCollapse, NCollapseItem, NDataTable, NModal, NTag } from 'naive-ui';
 import { askConfirm } from '../confirm.js';
 import { configHistory, configRollback, configSnapshot } from '../api.js';
 import { fmtClock, fmtInt, fmtTokens } from '../format.js';
+import { accessLabelOf } from '../composables/useChannelMeta.js';
 
 /**
  * 配置变更历史页：每次保存路由配置前，后端都留一份整份快照。
@@ -62,12 +63,6 @@ const detail = ref(null);
 
 /** 正在回滚的那一行 id：只禁那一行的按钮，别的行照常可点。 */
 const rollingId = ref(null);
-
-const ACCESS_LABELS = {
-    agent2api: 'Agent2API',
-    zcode2api: 'Zcode2API',
-    workbuddy2api: 'Workbuddy2API'
-};
 
 /** 错误对象 → 一句人话：优先用后端 / 浏览器给的原话。 */
 function errorTextOf(e) {
@@ -350,10 +345,7 @@ const detailAccess = computed(() => {
         if (!item || typeof item !== 'object') {
             item = {};
         }
-        let label = ACCESS_LABELS[key];
-        if (!label) {
-            label = key;
-        }
+        const label = accessLabelOf(key);
         const enabled = item.enabled === true;
         let tagType = 'default';
         let stateText = '停用';

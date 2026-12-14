@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
+import RepoLink from '../components/RepoLink.vue';
 import { fetchIterLog } from '../api.js';
 import { fmtClock } from '../format.js';
+import { repoLinksOf } from '../accessRepos.js';
 
 /**
  * 更新日志页：只读展示仓库根 CHANGELOG.md 里的版本记录。
@@ -15,6 +17,9 @@ import { fmtClock } from '../format.js';
  * 顶部一行工具栏，更新步骤收成一张说明卡。
  */
 const REFRESH_MS = 30000;
+
+/** 更新日志页固定展示 Agent2API 网关仓库 + Router 仓库（与左下角同一份清单） */
+const repoLinks = repoLinksOf('agent2api');
 
 const list = ref([]);
 const version = ref('');
@@ -116,9 +121,10 @@ onBeforeUnmount(() => {
                     </ol>
                     <p class="iter-hint">只改后端代码时也要重启服务；前端构建后浏览器强刷一次，避免旧 index.html 缓存。</p>
                     <p class="iter-repos">
-                        <a href="https://github.com/aimod-cc/Agent2API" target="_blank" rel="noopener noreferrer">Agent2API 网关仓库</a>
-                        <span>·</span>
-                        <a href="https://github.com/huzhw/agent2api-router" target="_blank" rel="noopener noreferrer">Agent2API 路由仓库</a>
+                        <template v-for="(repo, index) in repoLinks" :key="repo.url">
+                            <span v-if="index > 0" class="iter-repo-sep">·</span>
+                            <RepoLink :label="repo.label" :url="repo.url" />
+                        </template>
                     </p>
                 </section>
 
@@ -459,7 +465,7 @@ onBeforeUnmount(() => {
     text-decoration: underline;
 }
 
-.iter-repos span {
+.iter-repos .iter-repo-sep {
     margin: 0 6px;
     color: var(--faint);
 }
