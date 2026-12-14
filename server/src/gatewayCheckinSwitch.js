@@ -17,8 +17,8 @@ import { createGatewayClient } from './gatewayClient.js';
 
 /** 页面状态缓存：30 秒内不重复读网关 */
 const CACHE_TTL_MS = 30 * 1000;
-/** 自动守卫周期：5 分钟检查一次，发现被重新打开就自动停掉 */
-const ENFORCE_INTERVAL_MS = 5 * 60 * 1000;
+/** 自动守卫周期：5 分钟检查一次，发现被重新打开就自动停掉；index.js「网关签到守卫」任务行的 intervalSec 也从这换算 */
+export const ENFORCE_INTERVAL_MS = 5 * 60 * 1000;
 
 /** 补签轮开着吗：retryTime 有值就算开。 */
 export function retryRoundOpen(entry) {

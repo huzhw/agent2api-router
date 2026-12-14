@@ -101,7 +101,7 @@ export function taskFailRowOf(row) {
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'fallbackProviders'];
 
 /**
  * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
@@ -318,6 +318,10 @@ export function normalizeRouting(input) {
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.access = normalizeAccess(source.access);
+    // 兜底渠道名单：渠道族键（小写去空白去重）；名单里的渠道平时不参与选路，走投无路才进候选。
+    // 先小写再去重 —— normalizeProviderList 的去重按原串比，'ZCode' 与 'zcode' 会双双存活。
+    const fallbackRaw = normalizeProviderList(source.fallbackProviders).map(item => item.toLowerCase());
+    routing.fallbackProviders = [...new Set(fallbackRaw)];
 
     // 稳定锁续期：补锁目标不能小于触发阈值，否则每次请求都触发补锁、锁永远不缩
     if (routing.switchLockRefreshWithinSec > routing.switchLockRefreshToSec) {

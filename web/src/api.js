@@ -64,6 +64,31 @@ function timeoutSignalOf(ms) {
     return controller.signal;
 }
 
+/**
+ * 从后端错误响应体里取人话文案：优先 message，再取 error（后端手工回的 error 字段）。
+ * error 可能是对象（CSRF / 鉴权钩子回 {error:{message,type,code}}）：取 error.message；
+ * 还取不到再 String 兜底，绝不把对象直接塞进 Error 文案。
+ *
+ * @param {object} payload 已解析的响应 JSON（解析失败时是空对象）
+ * @param {number} status HTTP 状态码（两条文案都没有时的兜底）
+ * @returns {string} 给页面展示的错误文案
+ */
+function errorMessageOf(payload, status) {
+    if (payload.message) {
+        return String(payload.message);
+    }
+    if (payload.error) {
+        if (typeof payload.error === 'string') {
+            return payload.error;
+        }
+        if (payload.error.message) {
+            return String(payload.error.message);
+        }
+        return String(payload.error);
+    }
+    return `HTTP ${status}`;
+}
+
 async function requestJson(url, options = {}) {
     const token = readAuthToken();
     const headers = { ...options.headers };
@@ -89,7 +114,7 @@ async function requestJson(url, options = {}) {
     }
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-        const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
+        const error = new Error(errorMessageOf(payload, response.status));
         error.status = response.status;
         throw error;
     }

@@ -121,3 +121,13 @@ test('配置值读取：普通字符串原样返回，JSON 文本才解析', () 
     // 坏 JSON 文本仍按坏值处理（返回 null，调用方跳过）
     assert.equal(parseSettingValue('{bad'), null);
 });
+
+test('兜底渠道名单：大小写归一、去空白去重；缺失回落空数组（不启用）', () => {
+    const normalized = normalizeRouting({
+        fallbackProviders: [' ZCode ', 'zcode', 'ZCODE-PLUGIN', '']
+    });
+    assert.deepEqual(normalized.fallbackProviders, ['zcode', 'zcode-plugin'], '小写去重去空');
+
+    assert.deepEqual(normalizeRouting({}).fallbackProviders, [], '没配 = 空名单（不启用兜底）');
+    assert.deepEqual(normalizeRouting({ fallbackProviders: 'not-an-array' }).fallbackProviders, [], '非数组回落空');
+});
