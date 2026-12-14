@@ -9,10 +9,10 @@ import { initConfigHistory, recordConfigSnapshot, listConfigHistory, getConfigSn
 import { SCHEMA_BY_KEY } from './configSchema.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
-import { createCheckinMakeup } from './checkinMakeup.js';
-import { createGatewayReserve } from './gatewayReserve.js';
+import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
+import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { buildLimiterSnapshot } from './limiterView.js';
-import { createGatewayCheckinSwitch } from './gatewayCheckinSwitch.js';
+import { createGatewayCheckinSwitch, ENFORCE_INTERVAL_MS as GATEWAY_CHECKIN_GUARD_INTERVAL_MS } from './gatewayCheckinSwitch.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
@@ -53,6 +53,7 @@ import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
 import { familyKeyOf } from '../../shared/channelFamily.js';
 import { buildCheckinScope } from '../../shared/checkinScope.js';
+import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { buildLockRules } from './lockRules.js';
 import { registerProxy } from './proxy.js';
 
@@ -228,12 +229,76 @@ const registry = createRegistry(config, {
          * 同家上游的插件条目（raccoon / raccoon-plugin、trae / trae-cn）共享调度状态。
          */
         refreshChannelFamilies: () => refreshAccessHub()
-    }
+    },
+    // 其它接入的「渠道 × 模型」目录（惰性读取）：失效归类清理据此区分「渠道真删了」与
+    // 「这个渠道 / 模型属于别的接入」，避免只看 Agent2API 目录时误删跨接入共用的归类。
+    extraCatalogProviders: () => collectExtraCatalogProviders()
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 
 const accessHub = createAccessHub({ logLine });
+
+/**
+ * 其它接入（非 Agent2API）的「渠道 × 模型」目录：给 registry 的失效归类清理当跨接入对照。
+ *
+ * pruneStaleAliases 认的形状是 `{ id, models: [{ id }] }`，且 id 必须是**裸渠道 id**：
+ * 归类映射按裸 id 跨接入共享，复合键（`接入id::渠道id`）写进去会被当成另一个渠道，
+ * 同名渠道的模型会被漏判成「已消失」并落库删除。因此这里按快照的 `channelId` 归并，
+ * 同一裸 id 出现在多个接入时模型取并集；只有模型清单非空的渠道才算「目录可信」，
+ * 免得某个接入目录还没同步完就把整条渠道的归类清掉。
+ *
+ * 惰性调用：清理任务运行时 accessHub 早已初始化；快照还没合并、没有别家目录或读取抛错时
+ * 返回 null，让 registry 退回「只按本目录判」的保守口径（见 pruneStaleAliases 注释）。
+ *
+ * @returns {Array<{id: string, models: Array<{id: string}>}>|null} 其它接入的目录
+ */
+function collectExtraCatalogProviders() {
+    try {
+        const providers = accessHub.snapshot()?.modelCatalog?.providers;
+        if (!Array.isArray(providers) || providers.length === 0) {
+            return null;
+        }
+        // 裸渠道 id → 模型 id 集合（同名渠道跨接入取并集，同一模型只保留一条）
+        const byChannel = new Map();
+        for (const row of providers) {
+            if (!row || row.accessId === 'agent2api') {
+                continue;
+            }
+            const channelId = String(row.channelId ?? '').trim();
+            if (!channelId) {
+                continue;
+            }
+            let modelIds = byChannel.get(channelId);
+            if (!modelIds) {
+                modelIds = new Set();
+                byChannel.set(channelId, modelIds);
+            }
+            for (const model of Array.isArray(row.models) ? row.models : []) {
+                const modelId = String(model?.id ?? '').trim();
+                if (modelId) {
+                    modelIds.add(modelId);
+                }
+            }
+        }
+        // 模型清单为空的渠道不参与对照：目录没同步完时不能据此判「模型已消失」
+        const extra = [];
+        for (const [id, modelIds] of byChannel) {
+            if (modelIds.size === 0) {
+                continue;
+            }
+            extra.push({ id, models: [...modelIds].map(modelId => ({ id: modelId })) });
+        }
+        if (extra.length === 0) {
+            return null;
+        }
+        return extra;
+    } catch (error) {
+        // 接入快照读取失败不中断清理：registry 收到 null 会退回保守口径，下轮再试
+        logLine('config', `其它接入目录读取失败（失效归类清理退回保守口径）：${error?.message || error}`);
+        return null;
+    }
+}
 
 /**
  * 接入注册表：按 routing.access 里配的接入逐个建适配器（类型 → 工厂登记在 access/registry.js）。
@@ -859,6 +924,29 @@ function withTaskScope(row, { accessId = null, manual = true } = {}) {
 }
 
 /**
+ * 保存类接口的异常出口：把 routingStore.save 抛的错翻译成状态码并回统一形状的 JSON。
+ * - REVISION_CONFLICT：版本乐观锁冲突 → 409（页面会提示刷新后重存）；
+ * - VALIDATION：配置校验不过 → 400（入参问题，重试也没用）；
+ * - 其余（库不可用 / 网关写失败等）→ 503（依赖暂时不可用，稍后可重试）。
+ * 响应体形状固定为 { error: 中文原因 }，六处保存接口（配置 / 回滚 / 接入开关 /
+ * 模型名单 / 签到 / 保留积分）共用这一份映射。
+ *
+ * @param {import('fastify').FastifyReply} reply Fastify 回包句柄
+ * @param {Error} error routingStore.save 抛出的异常
+ */
+function sendSaveError(reply, error) {
+    if (error.code === 'REVISION_CONFLICT') {
+        reply.code(409).send({ error: error.message });
+        return;
+    }
+    if (error.code === 'VALIDATION') {
+        reply.code(400).send({ error: error.message });
+        return;
+    }
+    reply.code(503).send({ error: error.message });
+}
+
+/**
  * 原来没上报的后台作业（失败只进日志文件，管理台「定时任务」页看不到），现在补成任务行：
  * - 接入层：拓扑合并（路由级）+ 逐接入的周期同步结果；
  * - Agent2API：网关签到守卫、每日签到、保留积分轮换；
@@ -923,12 +1011,12 @@ async function hiddenTaskRows() {
                 + '整条回读只翻这两个字段再回写，缺 time / providers 的条目拒绝回写；网关界面改回来 5 分钟内会被再次停掉',
             source: '网关 /api/checkin-schedules',
             kind: '自动维护',
-            intervalSec: 300,
+            intervalSec: GATEWAY_CHECKIN_GUARD_INTERVAL_MS / 1000,
             lastAt: Number(guard.at) || 0,
             lastMs: null,
             lastOk: guard.at ? guard.ok === true : null,
             lastDetail: guard.error || '',
-            nextAt: guard.at ? Number(guard.at) + 300 * 1000 : 0,
+            nextAt: guard.at ? Number(guard.at) + GATEWAY_CHECKIN_GUARD_INTERVAL_MS : 0,
             running: false,
             runs: []
         }, { accessId: 'agent2api' }));
@@ -946,7 +1034,7 @@ async function hiddenTaskRows() {
                 + '晚场轮 19:00–22:00 只补 Trae。一次一个号、串行错峰，失败按回执分级',
             source: '网关签到中心 + 单号签到接口',
             kind: '自动维护',
-            intervalSec: 60,
+            intervalSec: CHECKIN_MAKEUP_TICK_MS / 1000,
             lastAt: 0,
             lastMs: null,
             lastOk: makeup.lastError ? false : null,
@@ -996,7 +1084,7 @@ async function hiddenTaskRows() {
                 + '写完回读核对；功能停用时只停轮换，已写的阈值要点「还原网关阈值」才清',
             source: '网关 /api/accounts/{id}',
             kind: '自动维护',
-            intervalSec: 60,
+            intervalSec: GATEWAY_RESERVE_TICK_MS / 1000,
             lastAt: 0,
             lastMs: null,
             lastOk: null,
@@ -1009,7 +1097,7 @@ async function hiddenTaskRows() {
 
     // 实测健康分：常驻轮询网关库，没有手动入口
     const metricsInfo = metrics.info();
-    const metricsIntervalSec = Math.max(5, Number(config.routing?.metricsRefreshSec ?? 30));
+    const metricsIntervalSec = Math.max(5, Number(config.routing?.metricsRefreshSec ?? ROUTING_DURATION_DEFAULTS.metricsRefreshSec));
     rows.push(withTaskScope({
         label: '实测健康分',
         desc: '按渠道 × 模型统计实测首字 / 输出耗时，供调度排序用',
@@ -2380,15 +2468,7 @@ app.put('/api/router/config', async (request, reply) => {
             db: routingStore.info(true)
         };
     } catch (error) {
-        if (error.code === 'REVISION_CONFLICT') {
-            reply.code(409).send({ error: error.message });
-            return;
-        }
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        sendSaveError(reply, error);
     }
 });
 
@@ -2523,11 +2603,8 @@ app.post('/api/router/config/rollback', async (request, reply) => {
         await registry.syncRoutingGroups();
         return { ok: true, revision: saved.revision };
     } catch (error) {
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        // 回滚是强制覆盖（不带 expectedRevision），不会撞版本冲突；校验与库故障出口与其它保存接口一致
+        sendSaveError(reply, error);
     }
 });
 
@@ -2660,15 +2737,7 @@ app.put('/api/router/access', async (request, reply) => {
         logLine('access', `接入开关已保存：${summary}`);
         return { ok: true, access: publicAccessOf(saved.routing.access), revision: saved.revision };
     } catch (error) {
-        if (error.code === 'REVISION_CONFLICT') {
-            reply.code(409).send({ error: error.message });
-            return;
-        }
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        sendSaveError(reply, error);
     }
 });
 
@@ -2770,15 +2839,7 @@ app.put('/api/router/access/models', async (request, reply) => {
         logLine('access', `接入 ${accessId} 的模型启用名单已保存：${cleaned.length} 条${cleaned.length === 0 ? '（空 = 全启用）' : ''}`);
         return { ok: true, access: accessId, models: cleaned, revision: saved.revision };
     } catch (error) {
-        if (error.code === 'REVISION_CONFLICT') {
-            reply.code(409).send({ error: error.message });
-            return;
-        }
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        sendSaveError(reply, error);
     }
 });
 
@@ -3307,7 +3368,7 @@ app.get('/api/router/vision', async () => {
         at: now,
         entries,
         config: {
-            visionBlockSec: Number(config.routing.visionBlockSec ?? 3600),
+            visionBlockSec: Number(config.routing.visionBlockSec ?? ROUTING_DURATION_DEFAULTS.visionBlockSec),
             visionDisabledProviders: [...visionDisabled],
             visionEnabledProviders: [...visionEnabled],
             toolDisabledProviders: [...toolDisabled],
@@ -3578,15 +3639,7 @@ app.put('/api/router/makeup/config', async (request, reply) => {
             db: routingStore.info(true)
         };
     } catch (error) {
-        if (error.code === 'REVISION_CONFLICT') {
-            reply.code(409).send({ error: error.message });
-            return;
-        }
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        sendSaveError(reply, error);
     }
 });
 
@@ -3703,15 +3756,7 @@ app.put('/api/router/reserve/config', async (request, reply) => {
             db: routingStore.info(true)
         };
     } catch (error) {
-        if (error.code === 'REVISION_CONFLICT') {
-            reply.code(409).send({ error: error.message });
-            return;
-        }
-        if (error.code === 'VALIDATION') {
-            reply.code(400).send({ error: error.message });
-            return;
-        }
-        reply.code(503).send({ error: error.message });
+        sendSaveError(reply, error);
     }
 });
 
