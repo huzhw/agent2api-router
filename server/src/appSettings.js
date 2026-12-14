@@ -15,7 +15,7 @@
  *   · 敏感项（密码 / token / 密钥）**不入库**，只在文件里；这里只存非敏感配置
  *   · 建表 / 读写失败一律不阻断启动：降级用 config.json + 默认值，与原来一致
  */
-import { createDb } from './db.js';
+import { createDb, queryRows, execSql } from './db.js';
 import { CONFIG_SCHEMA, SCHEMA_BY_KEY } from './configSchema.js';
 
 const CREATE_SQL = `CREATE TABLE IF NOT EXISTS router_app_setting (
@@ -38,16 +38,14 @@ function getPool(config) {
     return pool;
 }
 
-/** 统一查询：返回行数组 */
+/** 统一查询：返回行数组（解包收敛进 db.js 的 queryRows，本模块只注入自己的池） */
 async function query(config, sql, params) {
-    const [rows] = await getPool(config).query(sql, params);
-    return rows;
+    return queryRows(getPool(config), sql, params);
 }
 
-/** 统一写入：返回 affectedRows */
+/** 统一写入：返回 affectedRows（解包收敛进 db.js 的 execSql） */
 async function exec(config, sql, params) {
-    const [result] = await getPool(config).query(sql, params);
-    return result;
+    return execSql(getPool(config), sql, params);
 }
 
 /** 建表（幂等） */

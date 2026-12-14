@@ -10,7 +10,7 @@
  *
  * 红线：写历史绝不影响主保存 —— 全程 try/catch，失败只记日志。
  */
-import { createDb } from './db.js';
+import { createDb, queryRows, execSql } from './db.js';
 
 const KEEP_VERSIONS = 100;
 const KEEP_DAYS = 90;
@@ -32,13 +32,13 @@ function getPool(config) {
     if (!pool) pool = createDb(config).pool;
     return pool;
 }
+/** 统一查询：返回行数组（解包收敛进 db.js 的 queryRows） */
 async function query(config, sql, params) {
-    const [rows] = await getPool(config).query(sql, params);
-    return rows;
+    return queryRows(getPool(config), sql, params);
 }
+/** 统一写入：返回结果对象（解包收敛进 db.js 的 execSql） */
 async function exec(config, sql, params) {
-    const [result] = await getPool(config).query(sql, params);
-    return result;
+    return execSql(getPool(config), sql, params);
 }
 
 /** 建表（幂等）+ 清理超期与超量 */

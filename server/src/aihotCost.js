@@ -26,6 +26,7 @@
  * 只剥上面这几种已核实的写法；其余认不准的后缀不剥 —— 宁可算不出（NULL，页面标「未计价」），
  * 也不拿基础款的价格冒充。
  */
+import { queryRows } from './db.js';
 
 /** 价表缓存：60 秒内复用，别每行都去读一次库。 */
 const PRICE_TTL_MS = 60_000;
@@ -130,11 +131,8 @@ function modelKeyCandidates(model) {
  * @returns {{priceOf: Function, costOfRow: Function, costOfRows: Function, reload: Function}}
  */
 export function createAihotCost({ pool }) {
-    /** 查询返回 rows */
-    async function q(sql, params = []) {
-        const [rows] = await pool.query(sql, params);
-        return rows;
-    }
+    /** 查询返回 rows（解包收敛进 db.js 的 queryRows，注入本模块的池） */
+    const q = (sql, params = []) => queryRows(pool, sql, params);
 
     /** 价表缓存；map = 归一化模型名 → 价，alias = 去日期后缀的备用索引 */
     let cache = { at: 0, map: null, alias: null, ratio: 2 };

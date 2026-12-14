@@ -209,6 +209,39 @@ export async function ensureTableColumns({ query, database, table, columns = [] 
 }
 
 /**
+ * 统一查询包装：执行一条 SQL 并返回行数组。
+ *
+ * mysql2 的 pool.query 返回 [rows, fields]，各调用方只关心 rows ——
+ * 原先 appSettings / configHistory / aihotCost / ledger / ledgerZcode2api /
+ * requestArchive 各写了一个「const [rows] = await pool.query(...); return rows」
+ * 的小包装，这里收敛成一份。连接池仍由各模块自建自管，这里只做解包、不建池。
+ *
+ * @param {object} pool MySQL 连接池（mysql2/promise 的 Pool）
+ * @param {string} sql SQL 语句（可带 ? 占位符）
+ * @param {Array} [params] 占位符参数
+ * @returns {Promise<Array>} 结果行数组
+ */
+export async function queryRows(pool, sql, params = []) {
+    const [rows] = await pool.query(sql, params);
+    return rows;
+}
+
+/**
+ * 统一写入包装：执行 INSERT / UPDATE / DELETE / DDL 并返回结果对象
+ * （affectedRows / insertId 等，即 mysql2 的 ResultSetHeader）。
+ * 与 queryRows 配对：那边取 [rows]，这边取 [result]。
+ *
+ * @param {object} pool MySQL 连接池
+ * @param {string} sql SQL 语句
+ * @param {Array} [params] 占位符参数
+ * @returns {Promise<object>} mysql2 的执行结果对象
+ */
+export async function execSql(pool, sql, params = []) {
+    const [result] = await pool.query(sql, params);
+    return result;
+}
+
+/**
  * 创建连接池。连不上不会在这里抛错（惰性连接），
  * 第一次查询（ensureSchema）才会暴露数据库不可用。
  */
