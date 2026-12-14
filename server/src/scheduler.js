@@ -4,7 +4,7 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { rawChannelIdOf } from '../../shared/accessKey.js';
 import { creditExpiryOrderOf } from '../../shared/creditExpiry.js';
-import { familyKeyOf, channelFamiliesOf } from '../../shared/channelFamily.js';
+import { familyKeyOf, channelFamiliesOf, matchesProviderName } from '../../shared/channelFamily.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import {
     capabilityScoreOf,
@@ -636,18 +636,19 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
             familyMap = channelFamiliesOf(allIds);
         }
-        // 兜底族键判定：命中名单返回族键，没命中返回 null
+        // 兜底族键判定：命中名单返回族键，没命中返回 null。
+        // 用 matchesProviderName：池里可能只剩插件条目（只配到 zcode-plugin、没有 zcode 主条目），
+        // 按判族规则算它独立成族，名单写 zcode 会匹配不到 —— 这个函数会剥 -plugin / -cn 比基名。
         const fallbackOf = (provider) => {
             if (fallbackFamilies.size === 0) {
                 return null;
             }
             const channelId = rawChannelIdOf(provider);
-            const family = familyKeyOf(channelId, familyMap);
-            const key = String(family || channelId).toLowerCase();
-            if (fallbackFamilies.has(key)) {
-                return key;
+            if (!matchesProviderName(channelId, fallbackFamilies, familyMap)) {
+                return null;
             }
-            return null;
+            const family = familyKeyOf(channelId, familyMap);
+            return String(family || channelId).toLowerCase();
         };
         const scored = [];
         for (const [provider, entries] of byProvider) {

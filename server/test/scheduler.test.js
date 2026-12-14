@@ -923,3 +923,22 @@ test('兜底渠道：按族匹配，<base>-plugin 跟着 base 一起兜底', () 
         '候补重选只出 raccoon 族成员'
     );
 });
+
+test('兜底渠道：名单写基名也能兜住只剩插件条目的渠道', () => {
+    // 实见：池里只有 zcode-plugin（没有 zcode 主条目）。按判族规则它独立成族，
+    // 名单写 'zcode' 若只比族键就匹配不到 —— 兜底等于没配。这里锁住「剥后缀比基名」。
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::zcode-plugin', 'm1', 'accz')]
+        ],
+        routing: { fallbackProviders: ['zcode'] }
+    });
+    const body = bodyOf();
+
+    const normal = scheduler.select({ pools, accounts, body });
+    assert.equal(normal?.provider, 'agent2api::raccoon', '只剩插件条目的兜底渠道也要被正常排除');
+
+    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
+    assert.equal(fb?.provider, 'agent2api::zcode-plugin', '候选耗尽时它要被放进来兜底');
+});

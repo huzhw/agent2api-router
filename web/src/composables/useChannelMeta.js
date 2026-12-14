@@ -1,5 +1,7 @@
 import { ref } from 'vue';
-import { fetchState, fetchFamilies, fetchAccessChannels, fetchChannelOrder, fetchAccess } from '../api.js';
+import { fetchState, fetchFamilies, fetchAccessChannels, fetchChannelOrder, fetchAccess, fetchConfig } from '../api.js';
+// 别名导入：模块内已有同名 ref familyKeyOf（渠道 id → 族键映射），别撞名
+import { matchesProviderName } from '../../../shared/channelFamily.js';
 
 /**
  * 渠道元信息共享层：显示名（labels）、渠道顺位（providerOrder）、原始渠道列表、渠道族。
@@ -35,6 +37,8 @@ const familyMembers = ref({});
 const familyKeyOf = ref({});
 /** 接口下发的接入表（原样保存 list；顺序即徽标配色位次） */
 const accessRows = ref([]);
+/** 兜底渠道族键集合（routing.fallbackProviders，小写）；空集 = 没启用兜底 */
+const fallbackFamilies = ref(new Set());
 let loading = null;
 
 /** 接口还没返回 / 读失败时的内置回落：新接入没拉到清单也能显示中文名 */
@@ -94,7 +98,7 @@ function labelKeyOf(provider) {
 async function load() {
     // 网关状态是主数据源，但另外四个读不到都不该连坐 —— 各带 catch，一起等；
     // state 失败时沿用上一次的渠道表（channels 不清空），页面至少还有上个业务的名字可显示
-    const [state, families, accessChannels, channelOrder, access] = await Promise.all([
+    const [state, families, accessChannels, channelOrder, access, config] = await Promise.all([
         fetchState().catch(() => null),
         // 族表读不到（后端旧版本）不阻断：按真渠道独立处理
         fetchFamilies().catch(() => null),
@@ -103,8 +107,13 @@ async function load() {
         // 渠道排序表读不到不阻断：顺位退回网关渠道顺序
         fetchChannelOrder().catch(() => null),
         // 接入表读不到不阻断：接入名沿用上一次成功的那份，再没有就回落内置两家
-        fetchAccess().catch(() => null)
+        fetchAccess().catch(() => null),
+        // 兜底名单读不到不阻断：徽章退回空集（不显示「兜底」）
+        fetchConfig().catch(() => null)
     ]);
+    // 兜底渠道族键：列表归一（小写去重）后进集合；页面用 isFallbackProvider() 判断加不加徽章
+    const fallbackList = Array.isArray(config?.routing?.fallbackProviders) ? config.routing.fallbackProviders : [];
+    fallbackFamilies.value = new Set(fallbackList.map(item => String(item).trim().toLowerCase()).filter(Boolean));
     const nextAccessRows = Array.isArray(access?.list) ? access.list : null;
     if (nextAccessRows) {
         // 只保留有 id 的行：后面按 id 查名、按顺序取配色，脏行会把位次挤乱
@@ -211,6 +220,28 @@ export function familyMembersOf(provider) {
     const key = familyKeyOf.value[channelId] || channelId;
     const members = familyMembers.value[key] ?? [channelId];
     return members.map(member => withAccess(accessId, member));
+}
+
+/**
+ * 这条渠道是不是兜底渠道（routing.fallbackProviders 名单内）。
+ * 页面据此加「兜底」徽章：这类渠道平时不参与选路（调度器排除），候选耗尽才进场。
+ * 与后端同一份判据（matchesProviderName）：名单写基名（如 zcode）也能覆盖只剩插件条目的情况
+ * （池里只有 zcode-plugin、没有 zcode 主条目时，按判族规则它独立成族，否则名单匹配不到）。
+ *
+ * @param {string} provider 复合键或旧裸渠道 id
+ * @returns {boolean} true = 在兜底名单里
+ */
+export function isFallbackProvider(provider) {
+    if (fallbackFamilies.value.size === 0) {
+        return false;
+    }
+    const { channelId } = splitProvider(provider);
+    if (!channelId) {
+        return false;
+    }
+    // 已载入的族表转成 Map（familyKeyOf / matchesProviderName 要 Map），让族键级比对也生效
+    const families = new Map(Object.entries(familyMembers.value ?? {}));
+    return matchesProviderName(channelId, fallbackFamilies.value, families);
 }
 
 /**

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
+import { channelFamiliesOf, familyKeyOf, matchesProviderName } from '../../shared/channelFamily.js';
 
 /** 帮手：族表 → 「族键=成员」的可读清单，断言用 */
 function dump(families) {
@@ -102,4 +102,23 @@ test('名称亲和精确匹配 base：base 不存在时不被前缀渠道吞并'
     // 「base 不存在的带后缀条目独立成族」：foo 不存在，foobar 不能被当成 foo 的族
     assert.equal(dump(channelFamiliesOf(['foobar', 'foo-plugin'])), 'foo-plugin=foo-plugin | foobar=foobar');
     assert.equal(dump(channelFamiliesOf(['traexyz', 'trae-cn'])), 'trae-cn=trae-cn | traexyz=traexyz');
+});
+
+test('matchesProviderName：名单写基名也能覆盖只剩插件条目的渠道', () => {
+    // 实见：池里只有 zcode-plugin，没有 zcode 主条目；按判族规则它独立成族，
+    // 直接比族键会让 routing.fallbackProviders=['zcode'] 匹配不到它。
+    assert.equal(matchesProviderName('zcode-plugin', ['zcode']), true, '剥 -plugin 比基名');
+    assert.equal(matchesProviderName('trae-cn', ['trae']), true, '剥 -cn 比基名');
+    assert.equal(matchesProviderName('ZCode-PLUGIN', ['zcode']), true, '大小写不敏感');
+    assert.equal(matchesProviderName('zcode-plugin', ['zcode-plugin']), true, '精确命中');
+    assert.equal(matchesProviderName('zcode', ['zcode']), true);
+    assert.equal(matchesProviderName('raccoon', ['zcode']), false, '无关渠道不牵连');
+    assert.equal(matchesProviderName('zcode-plugin', []), false, '空名单全 false');
+    assert.equal(matchesProviderName('', ['zcode']), false, '空 id 不命中');
+});
+
+test('matchesProviderName：有族表时按族键命中', () => {
+    const families = channelFamiliesOf(['raccoon', 'raccoon-plugin']);
+    assert.equal(matchesProviderName('raccoon-plugin', ['raccoon'], families), true);
+    assert.equal(matchesProviderName('other', ['raccoon'], families), false);
 });

@@ -178,3 +178,58 @@ export function familyKeyOf(providerId, families) {
     }
     return id;
 }
+
+/**
+ * 渠道 id 是否落在某个名单里（前后端同一份，兜底渠道 / 人工名单共用）。
+ *
+ * 与判族不同：这里**不做**「base 必须真实存在」的校验 —— 名单是人手填的愿望，
+ * 而池里可能只剩插件条目（实见只配到 zcode-plugin、没有 zcode 主条目）。
+ * 所以按三级比对，命中任一即算：
+ *   ① 名单里有该 id 本身（大小写不敏感）；
+ *   ② 名单里有它的族键（传了族表时）；
+ *   ③ 名单里有剥掉 -plugin / -cn 后的基名（`zcode-plugin` 认 `zcode`）。
+ * 第 ③ 级只在名单明确写了基名时生效，不会把无关渠道牵扯进来。
+ *
+ * @param {string} providerId 渠道 id（裸 id，不带接入前缀）
+ * @param {Iterable<string>} names 名单（如 routing.fallbackProviders）
+ * @param {Map<string, string[]>} [families] channelFamiliesOf 的返回（可选）
+ * @returns {boolean} true = 命中名单
+ */
+export function matchesProviderName(providerId, names, families = null) {
+    const id = String(providerId ?? '').trim().toLowerCase();
+    if (!id) {
+        return false;
+    }
+    const wanted = new Set();
+    for (const name of names ?? []) {
+        const text = String(name ?? '').trim().toLowerCase();
+        if (text) {
+            wanted.add(text);
+        }
+    }
+    if (wanted.size === 0) {
+        return false;
+    }
+    if (wanted.has(id)) {
+        return true;
+    }
+    if (families instanceof Map) {
+        const family = familyKeyOf(id, families);
+        if (family && wanted.has(String(family).toLowerCase())) {
+            return true;
+        }
+    }
+    // 剥后缀比对基名：zcode-plugin / zcode-cn 都认 zcode；叠后缀只剥一层，与判族一致
+    for (const suffix of FAMILY_SUFFIXES) {
+        if (!id.endsWith(suffix)) {
+            continue;
+        }
+        const base = id.slice(0, -suffix.length);
+        if (wanted.has(base)) {
+            return true;
+        }
+        break;
+    }
+    return false;
+}
+
