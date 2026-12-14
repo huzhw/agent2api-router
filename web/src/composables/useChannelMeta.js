@@ -37,18 +37,24 @@ const familyKeyOf = ref({});
 const accessRows = ref([]);
 let loading = null;
 
-/** 接口还没返回 / 读失败时的内置回落：只认当前已有的两家 */
+/** 接口还没返回 / 读失败时的内置回落：新接入没拉到清单也能显示中文名 */
 const ACCESS_FALLBACK_LABELS = {
     agent2api: 'Agent2API',
-    zcode2api: 'Zcode2API'
+    zcode2api: 'Zcode2API',
+    workbuddy: '日报管家',
+    workbuddy2api: 'Workbuddy2API',
+    deveco: 'DevEco Code'
 };
 
 /**
- * 接入显示名覆盖：接口下发的 label 可能是接入 id（适配器没配品牌名）时按这张表统一展示。
+ * 接入显示名覆盖：接口下发的 label 可能是接入 id / 带后缀的适配器名时，按这张表统一展示。
  * 只影响显示文案，不改接入 id / 接口路径 / 落库标识。
  */
 const ACCESS_DISPLAY_NAMES = {
-    zcode2api: 'Zcode2API'
+    zcode2api: 'Zcode2API',
+    workbuddy: '日报管家',
+    workbuddy2api: 'Workbuddy2API',
+    deveco: 'DevEco Code'
 };
 
 /**
@@ -321,10 +327,14 @@ export function accessIdOfRow(row) {
  */
 export function providerRank(provider) {
     const { accessId, channelId } = splitProvider(provider);
-    // 排序表一行一族：渠道本身没有行时按族键查（主渠道已删、只剩插件条目的族）
+    // 排序表一行一族：渠道本身没有行时按族键查（主渠道已删、只剩插件条目的族）。
+    // 排序表里 Agent2API 一行一族、存的是裸族键（如 raccoon），复合成员 agent2api::raccoon-plugin
+    // 用复合键查不到；非 Agent2API 接入存的是复合键（接入id::族键），所以两档都要查。
+    // 顺序：精确复合键 → 裸 channelId → 裸族键 → 复合族键，精确键始终优先于族键。
     const family = familyKeyOf.value[channelId] || channelId;
     const fromTable = orderByProvider.value[provider]
         ?? orderByProvider.value[channelId]
+        ?? orderByProvider.value[family]
         ?? orderByProvider.value[withAccess(accessId, family)];
     if (Number.isInteger(fromTable) && fromTable > 0) {
         return fromTable;
