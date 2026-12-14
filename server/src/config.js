@@ -224,6 +224,13 @@ export const DEFAULTS = {
          * count = 0 关掉升级，退回「只按单次冷却」的老口径。
          */
         rateLimitEscalateCount: 2,
+        /**
+         * 兜底渠道（按族匹配，如 'zcode' 含 zcode-plugin）：平时不参与选路，
+         * 只有「走投无路」时才放进候选池——没有可服务候选 / 排队满 / 排队超时 / 重试穷尽。
+         * 放进来之后完全按正常选路与换号流程走（同样的闸、同样的重试预算），不是特殊通道。
+         * 空数组 = 不启用兜底。
+         */
+        fallbackProviders: [],
         /** 429 升级计数窗口（秒）：默认 1 小时 */
         rateLimitEscalateWindowSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec,
         /** 429 升级后的锁号时长（秒）：默认 4 小时 */

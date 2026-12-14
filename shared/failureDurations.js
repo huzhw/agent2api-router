@@ -72,7 +72,23 @@ export const FIXED_FAILURE_SEC = {
      * 74 秒同渠道同模型带同样的图就 200 了），不是渠道不支持图片；短屏蔽让带图请求
      * 这段时间绕开它，纯文本照常，到期自动恢复。
      */
-    modelscopeVisionTimeoutBlock: 600
+    modelscopeVisionTimeoutBlock: 600,
+    /**
+     * zcode2api 模型不可用（上游 404「不认识 / 不允许这个模型」）：
+     * 只把这个「渠道 × 模型」条目排除 60 秒，本单换渠道重试。
+     * 与 Agent2API 的 route_empty 排除同值，但两边是各自接入的固定口径，不互相引用。
+     */
+    zcode2apiModelExclude: 60,
+    /**
+     * zcode2api 专用 key / 账号凭证被拒（401 / 403）：只冷却该号 10 分钟，
+     * 渠道不退避（同渠道别的号照常），本单换渠道重试。
+     */
+    zcode2apiAuthLock: 600,
+    /**
+     * 上游 reset_at 的信任上限（24 小时）：超过按「上游没给时间」处理，走配置兜底 + 抖动。
+     * 防异常 / 恶意上游给个远期 reset_at 把号锁到公元后。
+     */
+    resetTrustMaxSec: 24 * 3600
 };
 
 /** 路由配置里各类时长的默认值（秒）；键名与 DEFAULTS.routing 一一对应 */

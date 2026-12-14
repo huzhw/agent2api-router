@@ -40,6 +40,7 @@
 
 import { matchProviderRule } from './providerFailureRules.js';
 import {
+    FIXED_FAILURE_SEC,
     ROUTING_DURATION_DEFAULTS,
     CONTEXT_CAP_MIN_TOKENS,
     CONTEXT_CAP_SAFETY
@@ -336,7 +337,7 @@ export function upstreamRecoverAtMs(text, now = Date.now()) {
     // 恢复时间的信任上限（24 小时）：恶意 / 异常上游给个远期 reset_at 就能把号锁到公元后
     // （2026-12-06 全项目审查实锤：超大秒数与远期时间戳都被照单全收）。超过上限按
     // 「上游没给时间」处理，走配置兜底 + 抖动。
-    const RECOVER_TRUST_MAX_MS = 24 * 60 * 60 * 1000;
+    const RECOVER_TRUST_MAX_MS = FIXED_FAILURE_SEC.resetTrustMaxSec * 1000;
     // 绝对时间：毫秒时间戳 / 秒级时间戳 / RFC3339 字符串
     const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
     for (const key of absoluteKeys) {
@@ -736,7 +737,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     return decision({
         kind: 'unknown',
         retryable: true,
-        channelBackoffSec: Number(routing.channelBackoffSec ?? 10)
+        channelBackoffSec: Number(routing.channelBackoffSec ?? ROUTING_DURATION_DEFAULTS.channelBackoffSec)
     });
 }
 
@@ -782,7 +783,7 @@ function decision(input) {
  * @param {number} options.windowMs 统计窗口
  * @param {number} options.minRetries 最少允许的重试数（窗口内）
  */
-export function createRetryBudget({ ratio = 0.2, windowMs = 60000, minRetries = 3, readParams = null } = {}) {
+export function createRetryBudget({ ratio = 0.2, windowMs = ROUTING_DURATION_DEFAULTS.retryBudgetWindowSec * 1000, minRetries = 3, readParams = null } = {}) {
     /** 窗口内的事件：{ at, retry } */
     let events = [];
 

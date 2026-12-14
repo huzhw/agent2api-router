@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expandHome, logLine, DATA_DIR } from './config.js';
+import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 /**
  * 实测健康分：从网关自己的请求流水里，按「渠道 × 模型」算首字延迟与成功率。
@@ -62,8 +63,8 @@ export function isClientFaultStatus(status) {
 
 export function createChannelMetrics(config) {
     const routing = config.routing ?? {};
-    const halfLifeMs = Math.max(60, Number(routing.observedHalfLifeSec ?? 600)) * 1000;
-    const refreshMs = Math.max(5, Number(routing.metricsRefreshSec ?? 30)) * 1000;
+    const halfLifeMs = Math.max(60, Number(routing.observedHalfLifeSec ?? ROUTING_DURATION_DEFAULTS.observedHalfLifeSec)) * 1000;
+    const refreshMs = Math.max(5, Number(routing.metricsRefreshSec ?? ROUTING_DURATION_DEFAULTS.metricsRefreshSec)) * 1000;
     const minSamples = Math.max(1, Number(routing.observedMinSamples ?? 5));
     const warmupMs = 60 * 60 * 1000;
     // 输出需求实测窗口：每个「渠道 × 模型」保留最近多少条真实输出算 P95（档位定需求用，与上面的健康分无关）

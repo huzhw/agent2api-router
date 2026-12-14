@@ -12,6 +12,7 @@
  */
 import { DEFAULTS } from './config.js';
 import { familyKeyOf } from '../../shared/channelFamily.js';
+import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 export function createChannelState(config, persistence = null) {
     const routing = config.routing ?? {};
@@ -339,7 +340,7 @@ export function createChannelState(config, persistence = null) {
      * @returns {{ strikes: number, escalated: boolean }} 窗口内第几次撞、是否升级
      */
     function noteRateLimit(provider, now = Date.now()) {
-        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
         // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上
         const key = familyKey(provider);
@@ -365,7 +366,7 @@ export function createChannelState(config, persistence = null) {
         } else {
             rateLimitStrikes.set(key, history);
             // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏渠道不用重新撞满窗口
-            const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+            const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
             persistence?.saveRateLimitStrikes(key, history, windowSec, now);
         }
         return { strikes: history.length, escalated: escalate };
@@ -373,7 +374,7 @@ export function createChannelState(config, persistence = null) {
 
     /** 某渠道当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
     function rateLimitStrikesOf(provider, now = Date.now()) {
-        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const list = rateLimitStrikes.get(familyKey(provider)) ?? [];
         const since = now - windowSec * 1000;
         return list.filter(at => at > since).length;
@@ -385,7 +386,7 @@ export function createChannelState(config, persistence = null) {
      * 计数按渠道累计，accountId 固定为 null（页面只显示条数）。
      */
     function rateLimitStrikesSnapshot(now = Date.now()) {
-        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+        const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
         const since = now - windowSec * 1000;
         const list = [];
@@ -1034,7 +1035,7 @@ export function createChannelState(config, persistence = null) {
                 if (!famProvider || accountId || !Array.isArray(value)) {
                     continue;
                 }
-                const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? 3600));
+                const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
                 const since = now - windowSec * 1000;
                 const history = value.filter(at => Number.isFinite(at) && at > since && at <= now);
                 if (history.length === 0) {
