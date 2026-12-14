@@ -3,7 +3,8 @@ import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { resolveProviderAliases } from './channelHistory.js';
 import { logLine as defaultLogLine } from './config.js';
 import { createAihotCost } from './aihotCost.js';
-import { ensureTableColumns } from './db.js';
+import { ensureTableColumns, queryRows, execSql } from './db.js';
+import { fmtDate, fmtDateTime, timeOf } from './timeUtil.js';
 
 /**
  * Agent2API 消耗账本（Router 自有长期账）。
@@ -41,24 +42,6 @@ const BOOT_CATCHUP_MS = 55 * 60 * 1000;
 const RETRY_BASE_MS = 60 * 1000;
 const RETRY_MAX_MS = 30 * 60 * 1000;
 
-/** 本地日 YYYY-MM-DD */
-function fmtDate(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-}
-
-/** 本地时刻 YYYY-MM-DD HH:mm:ss */
-function fmtDateTime(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    return `${fmtDate(d)} ${hh}:${mi}:${ss}`;
-}
-
 /** 本地日 00:00 的毫秒时间戳 */
 function dayStartMs(value = new Date()) {
     const d = value instanceof Date ? new Date(value) : new Date(value);
@@ -72,15 +55,6 @@ function monthKeyOf(value) {
         return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}`;
     }
     return String(value ?? '').slice(0, 7);
-}
-
-/** 时间值（Date / 字符串）→ 毫秒；无效返回 0（月折叠比较用） */
-function timeOf(value) {
-    if (!value) {
-        return 0;
-    }
-    const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
-    return Number.isFinite(ms) ? ms : 0;
 }
 
 /**
@@ -103,17 +77,11 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         ? Math.min(59, Math.max(0, Math.round(rawMinute)))
         : DEFAULT_SYNC_MINUTE;
 
-    /** 查询返回 rows */
-    async function q(sql, params = []) {
-        const [rows] = await pool.query(sql, params);
-        return rows;
-    }
+    /** 查询返回 rows（解包收敛进 db.js 的 queryRows，注入模块传入的池） */
+    const q = (sql, params = []) => queryRows(pool, sql, params);
 
-    /** 写入返回结果对象 */
-    async function x(sql, params = []) {
-        const [result] = await pool.query(sql, params);
-        return result;
-    }
+    /** 写入返回结果对象（解包收敛进 db.js 的 execSql） */
+    const x = (sql, params = []) => execSql(pool, sql, params);
 
     /** 同步状态（内存）；启动后从 agent2api_state 的 ledger_last_sync 恢复一次 */
     let lastSync = { at: 0, ok: null, error: null, message: '', trigger: '' };

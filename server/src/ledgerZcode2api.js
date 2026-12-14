@@ -1,5 +1,7 @@
 import { createZcode2apiDb } from './zcode2apiDb.js';
+import { queryRows, execSql } from './db.js';
 import { logLine as defaultLogLine } from './config.js';
+import { fmtDate, fmtDateTime, timeOf } from './timeUtil.js';
 
 /**
  * zcode2api 消耗账本（独立一本，与 Agent2API 那本完全分开）。
@@ -36,33 +38,6 @@ const ROW_KEEP_DAYS = 3;
  */
 const ROW_WATERMARK_KEY = 'ledger_zcode2api_watermark';
 
-/** 本地日 YYYY-MM-DD */
-function fmtDate(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-}
-
-/** 本地时刻 YYYY-MM-DD HH:mm:ss */
-function fmtDateTime(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    return `${fmtDate(d)} ${hh}:${mi}:${ss}`;
-}
-
-/** 时间值（Date / 字符串）→ 毫秒；无效返回 0（比较首末时刻用，不能比字符串） */
-function timeOf(value) {
-    if (!value) {
-        return 0;
-    }
-    const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
-    return Number.isFinite(ms) ? ms : 0;
-}
-
 /**
  * 创建 zcode2api 账本。
  *
@@ -75,17 +50,11 @@ function timeOf(value) {
 export function createLedgerZcode2api({ config, pool, logLine = defaultLogLine }) {
     const source = createZcode2apiDb({ config, logLine });
 
-    /** 查询返回 rows */
-    async function q(sql, params = []) {
-        const [rows] = await pool.query(sql, params);
-        return rows;
-    }
+    /** 查询返回 rows（解包收敛进 db.js 的 queryRows，注入模块传入的池） */
+    const q = (sql, params = []) => queryRows(pool, sql, params);
 
-    /** 写入返回结果对象 */
-    async function x(sql, params = []) {
-        const [result] = await pool.query(sql, params);
-        return result;
-    }
+    /** 写入返回结果对象（解包收敛进 db.js 的 execSql） */
+    const x = (sql, params = []) => execSql(pool, sql, params);
 
     let tableReady = false;
     let syncing = false;

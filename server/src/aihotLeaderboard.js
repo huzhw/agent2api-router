@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { pad2 } from './timeUtil.js';
 
 /**
  * AIHOT 模型榜单同步（第三方实测聚合榜）。
@@ -93,11 +94,6 @@ const RUN_HOUR = 12;
 const FETCH_TIMEOUT_MS = 20 * 1000;
 /** 北京时区偏移（毫秒） */
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-/** 补零：2 位数字。 */
-function pad2(value) {
-    return String(value).padStart(2, '0');
-}
 
 /** 北京时间的「日期 + 小时」，定时判断用（不依赖本机时区设置）。 */
 function beijingClock() {

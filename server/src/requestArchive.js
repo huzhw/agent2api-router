@@ -2,7 +2,8 @@ import { createGatewayDb, usdCnyRate, sumSpeed } from './gatewayDb.js';
 import { shortLabelOf } from '../../shared/channelMeta.js';
 import { logLine as defaultLogLine } from './config.js';
 import { createAihotCost } from './aihotCost.js';
-import { ensureTableColumns } from './db.js';
+import { ensureTableColumns, queryRows, execSql } from './db.js';
+import { fmtDate, fmtDateTime } from './timeUtil.js';
 
 /**
  * Agent2API 明细归档（Router 自有明细账）。
@@ -66,24 +67,6 @@ const ROW_FIELDS = [
 /** 归档表里的「成功」判据（列名是 error_text，不能直接用网关库的 OK_COND） */
 const ARCHIVE_OK = "(status >= 200 AND status < 300 AND (error_text IS NULL OR error_text = ''))";
 
-/** 本地日 YYYY-MM-DD */
-function fmtDate(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-}
-
-/** 本地时刻 YYYY-MM-DD HH:mm:ss */
-function fmtDateTime(value) {
-    const d = value instanceof Date ? value : new Date(value);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    return `${fmtDate(d)} ${hh}:${mi}:${ss}`;
-}
-
 /** 单天（YYYY-MM-DD）校验；无效回 null */
 function dayKey(date) {
     const text = String(date ?? '').trim();
@@ -136,17 +119,11 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
     const consoleHost = !listenHost || listenHost === '0.0.0.0' || listenHost === '::' ? '127.0.0.1' : listenHost;
     const routerConsoleUrl = `http://${consoleHost}:${Number(config.listen?.port) || 18796}`;
 
-    /** 查询返回 rows */
-    async function q(sql, params = []) {
-        const [rows] = await pool.query(sql, params);
-        return rows;
-    }
+    /** 查询返回 rows（解包收敛进 db.js 的 queryRows，注入模块传入的池） */
+    const q = (sql, params = []) => queryRows(pool, sql, params);
 
-    /** 写入返回结果对象 */
-    async function x(sql, params = []) {
-        const [result] = await pool.query(sql, params);
-        return result;
-    }
+    /** 写入返回结果对象（解包收敛进 db.js 的 execSql） */
+    const x = (sql, params = []) => execSql(pool, sql, params);
 
     /** 同步状态（内存）；启动后从 agent2api_state 的 archive_last_sync 恢复 */
     let lastSync = { at: 0, ok: null, error: null, message: '', trigger: '' };

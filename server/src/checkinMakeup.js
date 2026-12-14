@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScope.js';
+import { pad2 } from './timeUtil.js';
 
 /**
  * 每日签到（Router 全包）：主轮 + 复检轮 + 晚场轮（只补 Trae）。
@@ -52,8 +53,8 @@ import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScop
  * 不写网关库、不改网关源码。网关条目的停用由 gatewayCheckinSwitch 负责。
  */
 
-/** 调度 tick：每分钟看一次到没到点 */
-const TICK_MS = 60 * 1000;
+/** 调度 tick：每分钟看一次到没到点；index.js「每日签到」任务行的 intervalSec 也从这换算 */
+export const TICK_MS = 60 * 1000;
 
 /**
  * 手动轮续跑：独立任务，每 30 分钟查一次。
@@ -202,11 +203,6 @@ export const EVENING_MAX_ATTEMPTS = 2;
  * 两页同时开着时每 10 秒各问一次，不加缓存每分钟要打网关 12 次。
  */
 const MAIN_ROUND_CACHE_TTL_MS = 30 * 1000;
-
-/** 补零：2 位数字 */
-function pad2(value) {
-    return String(value).padStart(2, '0');
-}
 
 /** 当天零点起的分钟数 → HH:MM（跨天按 24 小时回绕）。 */
 function formatMinutes(totalMinutes) {
