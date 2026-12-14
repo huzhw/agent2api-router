@@ -778,7 +778,7 @@ onMounted(() => {
                             <ProviderLogo :provider="group.id" :label="group.label" :size="22" :radius="5" />
                             <div class="pm-group-text">
                                 <span class="pm-group-name" :title="group.label">{{ group.label }}</span>
-                                <span v-if="isFallbackProvider(group.id)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                <span v-if="isFallbackProvider(group.id)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                 <span class="pm-group-id" :title="group.id">{{ group.id }}</span>
                             </div>
                         </div>

@@ -342,7 +342,7 @@ onBeforeUnmount(() => {
                             <td>
                                 <div class="rv-two-line">
                                     <span class="rv-name" :title="row.providerLabel">{{ row.providerLabel }}</span>
-                                    <span v-if="isFallbackProvider(row.providerId)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                    <span v-if="isFallbackProvider(row.providerId)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                     <span class="rv-id" :title="row.providerId">{{ row.providerId }}</span>
                                     <AccessChip :access-id="row.accessId" />
                                     <!-- 口径甲：同名渠道在多家接入都出现，两行都显示，并标一句共用同一份知识库 -->

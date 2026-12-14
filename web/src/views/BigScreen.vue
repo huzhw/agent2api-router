@@ -1195,7 +1195,7 @@ const readFailed = computed(() => error.value !== '');
                         <!-- 渠道图标替代状态圆点：锁 / 退避 / 在跑 已由右侧标签与数字表达 -->
                         <ProviderLogo :provider="row.provider" :label="row.label" :size="13" :radius="3" />
                         <span class="bs-chan-name" :title="row.provider">{{ row.label }}</span>
-                        <span v-if="isFallbackProvider(row.provider)" class="bs-fb-tag" title="兜底渠道：平时不参与选路，候选耗尽才进场">兜底</span>
+                        <span v-if="isFallbackProvider(row.provider)" class="bs-fb-tag" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路">候补</span>
                         <span class="bs-chan-account">{{ row.account }}</span>
                         <span class="bs-chan-count">{{ fmtInt(row.inflight) }}</span>
                         <span v-if="row.locked" class="bs-tag is-warn">锁</span>
@@ -2278,7 +2278,7 @@ const readFailed = computed(() => error.value !== '');
     color: var(--bs-warn);
 }
 
-/* 兜底渠道标记：与状态标签同族的小字标，琥珀色 */
+/* 候补渠道标记：与状态标签同族的小字标，琥珀色 */
 .bs-fb-tag {
     flex: 0 0 auto;
     padding: 0 5px;

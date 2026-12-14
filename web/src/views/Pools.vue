@@ -186,7 +186,7 @@ const stats = computed(() => {
                             <tr v-for="member in pool.members" :key="member.id">
                                 <td>
                                     <span class="pools-name" :title="providerLabel(member.provider, { withAccess: false })">{{ providerLabel(member.provider, { withAccess: false }) }}</span>
-                                    <span v-if="isFallbackProvider(member.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                    <span v-if="isFallbackProvider(member.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                     <AccessChip :access-id="accessIdOfRow(member)" />
                                     <span class="pools-sub" :title="member.provider">{{ member.provider }}</span>
                                 </td>

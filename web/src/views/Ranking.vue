@@ -632,9 +632,9 @@ function specTitle(row) {
                                         </td>
                                         <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                         <td>
-                                            <!-- 兜底渠道：平时不参与选路（候选耗尽才进场），与启用/停用并列展示 -->
-                                            <span v-if="isFallbackProvider(row.provider)" class="chip status warn">
-                                                <i class="chip-dot"></i>兜底
+                                            <!-- 候补渠道：平时不进候选池（候选耗尽才作为正常候选进场），与启用/停用并列展示 -->
+                                            <span v-if="isFallbackProvider(row.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路">
+                                                <i class="chip-dot"></i>候补
                                             </span>
                                             <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                                 <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}

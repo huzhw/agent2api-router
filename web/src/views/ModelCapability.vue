@@ -1020,7 +1020,7 @@ onMounted(() => {
                                         <span class="cap-provider-cell">
                                             <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider, { withAccess: false })" :size="16" :radius="4" />
                                             <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider, { withAccess: false }) }}</span>
-                                            <span v-if="isFallbackProvider(m.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                            <span v-if="isFallbackProvider(m.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                             <AccessChip :access-id="m.accessId" />
                                         </span>
                                         <span class="account-sub">{{ m.provider }}</span>

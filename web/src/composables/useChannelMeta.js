@@ -37,7 +37,7 @@ const familyMembers = ref({});
 const familyKeyOf = ref({});
 /** 接口下发的接入表（原样保存 list；顺序即徽标配色位次） */
 const accessRows = ref([]);
-/** 兜底渠道族键集合（routing.fallbackProviders，小写）；空集 = 没启用兜底 */
+/** 候补渠道族键集合（routing.fallbackProviders，小写）；空集 = 没启用候补 */
 const fallbackFamilies = ref(new Set());
 let loading = null;
 
@@ -111,7 +111,7 @@ async function load() {
         // 兜底名单读不到不阻断：徽章退回空集（不显示「兜底」）
         fetchConfig().catch(() => null)
     ]);
-    // 兜底渠道族键：列表归一（小写去重）后进集合；页面用 isFallbackProvider() 判断加不加徽章
+    // 候补渠道族键：列表归一（小写去重）后进集合；页面用 isFallbackProvider() 判断加不加徽章
     const fallbackList = Array.isArray(config?.routing?.fallbackProviders) ? config.routing.fallbackProviders : [];
     fallbackFamilies.value = new Set(fallbackList.map(item => String(item).trim().toLowerCase()).filter(Boolean));
     const nextAccessRows = Array.isArray(access?.list) ? access.list : null;
@@ -223,7 +223,7 @@ export function familyMembersOf(provider) {
 }
 
 /**
- * 这条渠道是不是兜底渠道（routing.fallbackProviders 名单内）。
+ * 这条渠道是不是候补渠道（routing.fallbackProviders 名单内）。
  * 页面据此加「兜底」徽章：这类渠道平时不参与选路（调度器排除），候选耗尽才进场。
  * 与后端同一份判据（matchesProviderName）：名单写基名（如 zcode）也能覆盖只剩插件条目的情况
  * （池里只有 zcode-plugin、没有 zcode 主条目时，按判族规则它独立成族，否则名单匹配不到）。

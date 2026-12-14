@@ -61,8 +61,8 @@ const GROUPS = [
         extra: 'overflow'
     },
     {
-        title: '兜底渠道',
-        hint: '走投无路才出场的候补渠道（如只用于兜底的订阅号）',
+        title: '候选渠道（候补）',
+        hint: '平时不进候选池、候选耗尽才出场的候补渠道（如只用于候补的订阅号）',
         fields: [],
         extra: 'fallback'
     },
@@ -251,7 +251,7 @@ const costOptions = [
     { label: '官方性之后直接比价格', value: 'prefer' }
 ];
 
-/** 兜底渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 fallbackProviders 数组互转。 */
+/** 候补渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 fallbackProviders 数组互转。 */
 const fallbackText = computed({
     get() {
         const list = routing.value.fallbackProviders;
@@ -372,9 +372,9 @@ onMounted(refresh);
                         </div>
                         <div v-if="group.extra === 'fallback'" class="pp-row">
                             <div class="pp-text">
-                                <span class="pp-label">兜底渠道（走投无路才用）</span>
+                                <span class="pp-label">候补渠道（候选耗尽才上场）</span>
                                 <span class="pp-key">fallbackProviders</span>
-                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，同族插件条目一起生效）；留空 = 不启用。平时不参与选路；没有可服务候选 / 排队满 / 排队超时 / 重试穷尽时才放进候选，之后完全按正常换号与重试流程走，请求流水带 fallback 标记。保存即生效</span>
+                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。平时不进候选池；没有可服务候选 / 排队满 / 排队超时 / 重试穷尽时才作为正常候选放进选路，之后完全按正常换号与重试流程走，请求流水带 fallback 标记。保存即生效</span>
                             </div>
                             <div class="pp-input">
                                 <n-input
@@ -771,7 +771,7 @@ onMounted(refresh);
     width: 240px;
 }
 
-/* 兜底渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
+/* 候补渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
 .pp-input-wide {
     flex: 0 0 240px;
     width: 240px;

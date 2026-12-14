@@ -600,7 +600,7 @@ async function doClean() {
                                     <tr v-for="item in filteredStale" :key="item.account">
                                         <td>
                                             <span class="groups-name">{{ providerLabel(item.provider, { withAccess: false }) }}</span>
-                                            <span v-if="isFallbackProvider(item.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                            <span v-if="isFallbackProvider(item.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                             <AccessChip :access-id="accessIdOfRow(item)" />
                                             <span class="groups-account-sub">{{ item.provider }}</span>
                                         </td>

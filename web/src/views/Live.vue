@@ -337,7 +337,7 @@ function coolingTitle(channel) {
                                         <div class="live-channel">
                                             <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider)" :size="20" :radius="5" />
                                             <span class="live-channel-name" :title="providerLabel(channel.provider)">{{ providerLabel(channel.provider, { withAccess: false }) }}</span>
-                                            <span v-if="isFallbackProvider(channel.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
+                                            <span v-if="isFallbackProvider(channel.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
                                             <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
                                             <AccessChip :access-id="accessIdOfRow(channel)" />
                                             <span

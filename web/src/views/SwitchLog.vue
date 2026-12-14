@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
                                             <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
                                             <div class="sw-channel-text">
                                                 <span class="sw-channel-name">{{ providerLabel(event.provider, { withAccess: false }) }}</span>
-                                                <span v-if="isFallbackProvider(event.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，这单是候选耗尽后由它承接的"><i class="chip-dot"></i>兜底</span>
+                                                <span v-if="isFallbackProvider(event.provider)" class="chip status warn" title="候补渠道：平时不进候选池，这单是候选耗尽后由候补承接的"><i class="chip-dot"></i>候补</span>
                                                 <span class="sw-channel-sub">
                                                     <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
                                                     <AccessChip :access-id="accessIdOfRow(event)" />
