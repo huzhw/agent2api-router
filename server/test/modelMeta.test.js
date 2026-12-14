@@ -63,3 +63,36 @@ test('渠道名大小写不敏感：映射键归一小写渠道，命中不受�
     const resolved = resolveModelGroup('CatPaw', 'deepseek-v4.1-flash', { 'catpaw|deepseek-v4-1-flash': 'ds-v41f' });
     assert.equal(resolved.key, 'ds-v41f');
 });
+
+test('复合 provider（accessId::channelId）先还原裸渠道 id，再命中精确归类条', () => {
+    const aliases = { 'raccoon|deepseek-v4-1-flash': 'ds-v41f-1017' };
+    // 池成员的 provider 是复合键，精确归类条按裸渠道 id 存
+    const composite = resolveModelGroup('agent2api::raccoon', 'deepseek-v4.1-flash', aliases);
+    assert.equal(composite.key, 'ds-v41f-1017');
+    // 大小写混写同样还原后再小写
+    assert.equal(resolveModelGroup('Agent2API::Raccoon', 'deepseek-v4.1-flash', aliases).key, 'ds-v41f-1017');
+    // 裸 provider 行为不变，仍命中同一条
+    assert.equal(resolveModelGroup('raccoon', 'deepseek-v4.1-flash', aliases).key, 'ds-v41f-1017');
+    // 复合键没配精确条时仍走知识库兜底，不因复合键断掉默认归组
+    assert.equal(resolveModelGroup('agent2api::raccoon', 'deepseek-v4.1-flash', {}).key, 'ds-v41f');
+});
+
+test('复合 provider 下精确条优先于 *|模型 通配条', () => {
+    const aliases = {
+        '*|deepseek-v4-1-flash': 'ds-v41f',
+        'raccoon|deepseek-v4-1-flash': 'ds-v41f-1017'
+    };
+    const resolved = resolveModelGroup('agent2api::raccoon', 'deepseek-v4.1-flash', aliases);
+    assert.equal(resolved.key, 'ds-v41f-1017');
+});
+
+test('provider 为空或带 :: 但不合法时不抛错，按没配精确条兜底', () => {
+    const aliases = { 'raccoon|deepseek-v4-1-flash': 'ds-v41f-1017' };
+    assert.doesNotThrow(() => resolveModelGroup('', 'totally-unknown-model-x', aliases));
+    assert.doesNotThrow(() => resolveModelGroup(undefined, 'totally-unknown-model-x', aliases));
+    assert.doesNotThrow(() => resolveModelGroup('::', 'totally-unknown-model-x', aliases));
+    assert.doesNotThrow(() => resolveModelGroup('agent2api::', 'totally-unknown-model-x', aliases));
+    // 还原后渠道为空 / 是残缺复合键 → 不命中精确条，按知识库兜底独立成行
+    assert.equal(resolveModelGroup('::', 'totally-unknown-model-x', aliases).key, 'totally-unknown-model-x');
+    assert.equal(resolveModelGroup('agent2api::', 'totally-unknown-model-x', aliases).key, 'totally-unknown-model-x');
+});

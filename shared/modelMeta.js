@@ -1183,7 +1183,15 @@ export function resolveModelGroup(provider, model, aliases = {}) {
         return { key: '', meta: null };
     }
     const map = aliases && typeof aliases === 'object' && !Array.isArray(aliases) ? aliases : {};
-    const channel = String(provider ?? '').trim().toLowerCase();
+    // 归类表按裸渠道 id 存（如 raccoon|模型）；池成员的 provider 常是复合键 accessId::channelId
+    // （如 agent2api::raccoon），复合键进来要先还原成裸渠道 id，否则精确归类永远拼不上，
+    // 只剩 *|模型 通配条生效。
+    let rawChannel = String(provider ?? '').trim();
+    const compositeSep = rawChannel.lastIndexOf('::');
+    if (compositeSep >= 0) {
+        rawChannel = rawChannel.slice(compositeSep + 2).trim();
+    }
+    const channel = rawChannel.toLowerCase();
     const exact = channel ? String(map[`${channel}|${normalized}`] ?? '').trim() : '';
     if (exact) {
         return aliasResolved(exact);
