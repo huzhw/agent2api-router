@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
 import { zeroBalanceBlocked } from '../../registry.js';
+import { normalizeBalance } from '../../../../shared/balanceView.js';
 
 /**
  * Workbuddy2API 直连接入适配器：上游是 **workbuddy2api-hub 本体**（`http://127.0.0.1:18791`）。
@@ -426,15 +427,16 @@ export function createWorkbuddy2apiAdapter({
         const state = perChannel.get(def.id)
             ?? { models: [], accounts: [], balance: null, error: '', at: now };
         const tiers = tiersOfConfig(config);
+        // 渠道级余额构造后过形状归一（补字段，不改取值与判据）
         const balance = state.balance
-            ? {
+            ? normalizeBalance({
                 remaining: state.balance.remaining,
                 unlimited: false,
                 unit: state.balance.unit,
                 /** source = snapshot：零额度硬闸按快照新鲜度判（与 Agent2API 同一口径） */
                 source: 'snapshot',
                 at: state.balance.at
-            }
+            })
             : null;
         /** 渠道级零额度硬闸：整出口余额 ≤ 0 且读数新鲜时，该渠道所有号都不选 */
         const channelRoutable = !zeroBalanceBlocked({
@@ -489,15 +491,16 @@ export function createWorkbuddy2apiAdapter({
             const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
             const remaining = credits ? numberOrNull(credits.remain) : null;
             const total = credits ? numberOrNull(credits.total) : null;
+            // 逐号余额构造后过形状归一（字段已全，只收紧类型）；读不到如实给 null（未查询）
             const balance = (credits && (remaining !== null || total !== null))
-                ? {
+                ? normalizeBalance({
                     remaining,
                     total,
                     unlimited: false,
                     unit: textOf(credits.unit) || 'credit',
                     source: 'snapshot',
                     at: state.at
-                }
+                })
                 : null;
             /** 零额度硬闸：这个号积分 ≤ 0 且读数新鲜就不进池（判据见 registry.zeroBalanceBlocked） */
             const zeroBlocked = zeroBalanceBlocked({
@@ -732,8 +735,9 @@ export function createWorkbuddy2apiAdapter({
         const state = perChannel.get(def.id);
         const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
         const remaining = credits ? numberOrNull(credits.remain) : null;
+        // 构造后过形状归一（补 total/used/unit 空位）；只喂零额度硬闸，remaining/source/at 原样、判据不变
         const balance = credits && remaining !== null
-            ? { remaining, unlimited: false, source: 'snapshot', at: state?.at ?? 0 }
+            ? normalizeBalance({ remaining, unlimited: false, source: 'snapshot', at: state?.at ?? 0 })
             : null;
         if (zeroBalanceBlocked({ balance, usageAt: state?.at ?? 0, now: Date.now() })) {
             return false;

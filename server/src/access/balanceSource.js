@@ -30,6 +30,7 @@
  * - **单位照抄上游**：上游写 token 就显示 token，不擅自换算成「积分」。
  * - **TTL 缓存**：额度口常常慢（上游要现查），读数按 TTL 缓存，失败不缓存（下次立刻重试）。
  */
+import { normalizeBalance } from '../../../shared/balanceView.js';
 
 /** 默认取数超时（毫秒）：额度口慢，但也不能把选路卡住 */
 const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
@@ -215,14 +216,15 @@ export function parseBalanceSource(body, map, { defaultUnit = '' } = {}) {
         usage.resetsAt = resetsAt;
     }
 
-    const balance = {
+    // 构造后过形状归一（字段已全，只收紧类型、对齐 shared 口径）；deveco 等接入经此拿到余额
+    const balance = normalizeBalance({
         remaining: mainRemaining,
         total: mainTotal,
         unlimited: false,
         unit: unit || '',
         source: 'snapshot',
         at: Date.now()
-    };
+    });
     return { usage, balance };
 }
 

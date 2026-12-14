@@ -11,6 +11,7 @@
  * 两份快照周期不同（15 秒 / 60 秒），组数或每组条件数对不上时一律**不挂读数**：
  * 宁可这一轮只显示配置，也不能把上一版的读数张冠李戴到新改的条件组上。
  */
+import { normalizeBalance } from '../../shared/balanceView.js';
 
 /** 已知的度量词：白名单外的值原样保留（页面按未知词兜底显示），不在这里丢 */
 const KNOWN_METRICS = new Set(['remaining', 'remaining_percent', 'used', 'used_percent', 'tokens', 'requests']);
@@ -183,7 +184,10 @@ export function buildLimiterRow(account, rawGroups, rawStates) {
             groups.push(group);
         }
     }
-    const balance = account?.balance && typeof account.balance === 'object' ? account.balance : null;
+    // 余额折叠走统一归一：出参三个读数（unit / balanceRemaining / balanceUnlimited）
+    // 与原来手工逐字段判的类型口径一致（非数字 → null=未查询，unlimited 只认 true）；
+    // 输入不是对象时 normalizeBalance 给 null，与原判 `account?.balance && typeof ... === 'object'` 等价
+    const balance = normalizeBalance(account?.balance);
     return {
         accountId: textOf(account?.id),
         provider: textOf(account?.provider),

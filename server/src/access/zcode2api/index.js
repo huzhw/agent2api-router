@@ -4,6 +4,7 @@ import { createZcode2apiDb } from '../../zcode2apiDb.js';
 import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
 // 失败语义的唯一真源：规则表按接入隔离，本接入的两条规则写在那里（不再在适配器里写死）
 import { matchProviderRule } from '../../providerFailureRules.js';
+import { normalizeBalance } from '../../../../shared/balanceView.js';
 
 /**
  * zcode2api 接入适配器（契约 v1）。
@@ -342,13 +343,14 @@ function balanceOf(buckets, at) {
             remaining += bucket.remaining;
         }
     }
-    return {
+    // 合计逻辑不动（known=false 就是未查询 null），只过形状归一补 total/used 空位
+    return normalizeBalance({
         remaining: known ? remaining : null,
         unlimited: false,
         unit: 'token',
         source: 'account.last_balance',
         at
-    };
+    });
 }
 
 /**

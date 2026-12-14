@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
 import { zeroBalanceBlocked } from '../../registry.js';
+import { normalizeBalance } from '../../../../shared/balanceView.js';
 
 /**
  * 日报管家接入适配器（接入 id 仍是 `workbuddy`，页面显示名已改为「日报管家」）：
@@ -412,16 +413,16 @@ export function createWorkbuddyAdapter({
     /** 按模型清单拼契约快照（渠道一条、伪账号一个、池一个） */
     function buildSnapshot(models, now, health) {
         const tiers = tiersOfConfig(config);
-        /** 池整体积分：读不到就是 null（未查询，绝不拿 0 冒充） */
+        /** 池整体积分：读不到就是 null（未查询，绝不拿 0 冒充）；构造后过一遍形状归一补齐字段 */
         const balance = lastBalance
-            ? {
+            ? normalizeBalance({
                 remaining: lastBalance.remaining,
                 unlimited: false,
                 unit: lastBalance.unit,
                 /** source = snapshot：零额度硬闸按快照新鲜度判（与 Agent2API 同一口径） */
                 source: 'snapshot',
                 at: lastBalance.at
-            }
+            })
             : null;
         /** 零额度硬闸：整体积分 ≤ 0 且读数新鲜才不选这条渠道；读数过期就放行（不拿旧 0 长期挡渠道） */
         const routable = !zeroBalanceBlocked({ balance, usageAt: lastBalance?.at ?? 0, now });

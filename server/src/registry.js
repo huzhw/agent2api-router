@@ -9,6 +9,7 @@ import { buildChannelOrderRows } from './channelRank.js';
 import { explicitAliasOf } from './channelHistory.js';
 import { channelFamiliesOf, familyKeyOf } from '../../shared/channelFamily.js';
 import { ACCESS_KEY_SEPARATOR, splitChannelKey } from '../../shared/accessKey.js';
+import { normalizeBalance } from '../../shared/balanceView.js';
 
 /**
  * 本模块所有定时任务所属的接入 id：registry 里的任务全是 Agent2API 网关专属
@@ -558,26 +559,21 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     function balanceOf(id, usage, sorting, usageView) {
         const gatewayBalance = sorting?.balances?.[id];
         if (gatewayBalance && typeof gatewayBalance === 'object') {
-            return {
-                remaining: gatewayBalance.remaining === null || gatewayBalance.remaining === undefined
-                    ? null
-                    : Number(gatewayBalance.remaining),
-                unlimited: gatewayBalance.unlimited === true,
-                unit: typeof gatewayBalance.unit === 'string' ? gatewayBalance.unit : '',
-                source: 'gateway'
-            };
+            // 形状归一：数值只认有限数（乱值 / 空串 → null=未查询），补齐 total/used/at 空位；
+            // 取值来源与优先级不变（仍是 网关清单 → 快照 → 只读库）
+            return normalizeBalance({ ...gatewayBalance, source: 'gateway' });
         }
         const fromSnapshot = snapshotQuotaReading(usageView);
         if (fromSnapshot) {
-            return { ...fromSnapshot, source: 'snapshot' };
+            return normalizeBalance({ ...fromSnapshot, source: 'snapshot' });
         }
         if (usage) {
-            return {
+            return normalizeBalance({
                 remaining: usage.remaining,
                 unlimited: usage.unlimited,
                 unit: '',
                 source: 'db'
-            };
+            });
         }
         return null;
     }
@@ -904,8 +900,12 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         // 不能看对象在就当有读数 —— 空读数正是要补的那一种。
         const hasOwnReading = Boolean(own) && (own.unlimited === true || own.remaining !== null);
         const fromSnapshot = hasOwnReading ? null : snapshotQuotaReading(usage);
-        // 快照补出来的读数补一个 source 标记：下面的零额度硬闸要按读数来源判新鲜度
-        const balance = hasOwnReading ? own : (fromSnapshot ? { ...fromSnapshot, source: 'snapshot' } : (own ?? null));
+        // 快照补出来的读数补一个 source 标记：下面的零额度硬闸要按读数来源判新鲜度；
+        // 两个分支都过一遍形状归一（只补字段 / 收紧类型，不改取值与判据）；
+        // 最后一支保留原兜底：own 是对象但没有任何读数（OfficeAce 空余额）时原样透出，页面仍能看到单位
+        const balance = hasOwnReading
+            ? normalizeBalance(own)
+            : (fromSnapshot ? normalizeBalance({ ...fromSnapshot, source: 'snapshot' }) : (own ?? null));
         const threshold = Number(account.balanceThreshold) > 0 ? Number(account.balanceThreshold) : 0;
         const balanceShort = Boolean(balance && !balance.unlimited
             && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
@@ -1034,7 +1034,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             if (remaining === null || !unit || unit === '%') {
                 continue;
             }
-            return { remaining, unit };
+            // 形状归一：补齐 total / used / unlimited / source / at 空位（调用方只读 remaining / unit）
+            return normalizeBalance({ remaining, unit });
         }
         return null;
     }

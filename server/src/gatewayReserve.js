@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, DEFAULTS } from './config.js';
 import { beijingClock, parseHm } from './checkinMakeup.js';
+import { normalizeBalance } from '../../shared/balanceView.js';
 
 /**
  * 保留积分（网关层）：每天把「余额低于阈值跳过」的限制器阈值换一个值，写回网关账号。
@@ -47,6 +48,8 @@ const MAX_PROVIDERS = 200;
 const MAX_THRESHOLD = 1000000;
 /** 逐号写入的间隔（毫秒）：与单号组写入口径一致，别把网关打满 */
 const WRITE_GAP_MS = 60;
+/** 调度 tick：每分钟看一次到没到点；index.js「保留积分轮换」任务行的 intervalSec 也从这换算 */
+export const TICK_MS = 60 * 1000;
 /** 进度文件里最多留多少条逐号结果 */
 const MAX_ITEMS = 500;
 /** 进度文件（当天一份；跨天由新的一轮覆盖，取值留一份给「每天不同」校正） */
@@ -904,7 +907,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             } catch (error) {
                 logLine('reserve', `保留积分巡检异常：${error.message}`);
             }
-        }, 60 * 1000);
+        }, TICK_MS);
         tick();
     }
 
@@ -933,7 +936,9 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             }
             byProvider.get(famKey).push(account);
             metaById.set(String(account.id), {
-                balance: account.balance ?? null,
+                // 形状归一（只补字段 / 收紧类型）：下游读 unit / unlimited / remaining，
+                // 输入缺字段时补成 null / false / ''，取值与区间算法不动
+                balance: normalizeBalance(account.balance),
                 uid: typeof account.uid === 'string' ? account.uid : '',
                 shortId: typeof account.shortId === 'string'
                     ? account.shortId
