@@ -86,10 +86,16 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>不锁号（同渠道换号出口地区一样，锁了也没用），只关这个渠道上的这个模型；本单换渠道重试，后续请求直接跳过它</td>
                         </tr>
                         <tr class="row-acct">
-                            <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试）</td>
+                            <td>403 上游繁忙（系统繁忙 / 使用人数较多 / 请稍后重试 / overloaded）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.acctCd }} 秒 ±20% 抖动</td>
                             <td>冷却该号；失败换号锁 {{ eff.failLock }} 秒同时生效，本单换渠道重试；不当凭证失效长锁</td>
+                        </tr>
+                        <tr class="row-chan">
+                            <td>流式首帧就是上游错误帧（上游过载 / 服务繁忙，如「Built-in model service is currently overloaded」）</td>
+                            <td>整条渠道</td>
+                            <td class="num">{{ eff.backoff }} 秒</td>
+                            <td>首块就到、客户端还没收到任何字节：不锁号，直接换渠道重试（最多 {{ eff.attempts }} 次转发）；同块已带正文或半行 JSON 不在此列，照常透传、流结束后按连接层罚渠道</td>
                         </tr>
                         <tr class="row-acct">
                             <td>401 上游凭证失效</td>
@@ -164,10 +170,10 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>本次直接结束，不重试不冷却</td>
                         </tr>
                         <tr class="row-none">
-                            <td>流式传输中断</td>
+                            <td>流式传输中断（已开始输出）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>已写回客户端，本次结束，不重试不冷却</td>
+                            <td>客户端已经收到内容、换不了渠道：本次结束、不重试；流内的上游错误帧按连接层记一次失败并退避该渠道（上面「首帧就是错误帧」那行会在写回前换渠道重试，不在此列）</td>
                         </tr>
                     </tbody>
                 </table>
@@ -189,7 +195,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
@@ -197,7 +203,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；号×模型不可用：不锁号只排除该「账号 × 模型」组合，也不加失败换号锁 —— 本单先在同渠道换号，号穷尽后选路自然换到别的渠道；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；上游过载（流式首帧错误帧）：整渠道短退避、不锁号，本单换渠道重试；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；号×模型不可用：不锁号只排除该「账号 × 模型」组合，也不加失败换号锁 —— 本单先在同渠道换号，号穷尽后选路自然换到别的渠道；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>

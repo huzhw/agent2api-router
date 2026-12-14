@@ -115,6 +115,11 @@ function failKindOf(row) {
     if (String(row?.failKind || '') === 'quota') {
         return { code: 'quota', label: '额度耗尽' };
     }
+    // 上游过载（流式首帧错误帧，HTTP 200、流水 status 0）：不按「中断 / 无响应」算，
+    // 否则页面看不出这是可达但繁忙的上游。
+    if (String(row?.failKind || '') === 'upstreamOverloaded') {
+        return { code: 'upstream_overloaded', label: '上游过载' };
+    }
     const status = Number(row?.status);
     if (status === 429) {
         return { code: 'rate_limit', label: '429 限流' };

@@ -1,7 +1,7 @@
 import { readGatewayKey, logLine } from './config.js';
 import { externalModelId } from './groupReconciler.js';
 import { describeReason } from '../../shared/switchReasons.js';
-import { classifyFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
+import { classifyFailure, classifyStreamFrameFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
@@ -95,6 +95,64 @@ export function maskPhoneInText(value) {
  * 每次空转都 await 让出事件循环，这里再兜一层，保证不可能出现打死进程的死循环。
  */
 const MAX_SELECT_SPINS = 50;
+
+/**
+ * 从一块 SSE 文本里探测「首帧错误帧」：返回 { message, hasContent }，没有完整错误帧返回 null。
+ *
+ * 只解析能完整 JSON.parse 的 data 行（跨块拆开的半行 JSON 跳过，留给 hijack 之后的流内解析）：
+ * - message：解析出的 error 文案（对象取 message / code，字符串原样）；
+ * - hasContent：同块里有没有带正文的 choices（delta.content / tool_calls）——有正文就不算
+ *   「首帧失败」，调用方照常透传，不能重试（否则会丢掉已经生成的内容）。
+ * 导出给测试用。
+ */
+export function readStreamFrameError(text) {
+    let message = '';
+    let hasContent = false;
+    for (const line of String(text ?? '').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) {
+            continue;
+        }
+        const dataPart = trimmed.slice(5).trim();
+        if (!dataPart || dataPart === '[DONE]') {
+            continue;
+        }
+        let parsed = null;
+        try {
+            parsed = JSON.parse(dataPart);
+        } catch {
+            // 半行 JSON（跨块拆开）：这里判不了，交给 hijack 之后的流内解析
+            continue;
+        }
+        if (!parsed || typeof parsed !== 'object') {
+            continue;
+        }
+        const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+        for (const choice of choices) {
+            const delta = choice?.delta ?? choice?.message ?? null;
+            if (!delta || typeof delta !== 'object') {
+                continue;
+            }
+            if (typeof delta.content === 'string' && delta.content !== '') {
+                hasContent = true;
+            }
+            if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+                hasContent = true;
+            }
+        }
+        const errorValue = parsed.error;
+        if (message === '' && errorValue
+            && (typeof errorValue === 'object' || (typeof errorValue === 'string' && errorValue.trim() !== ''))) {
+            message = typeof errorValue === 'string'
+                ? errorValue
+                : String(errorValue.message ?? errorValue.code ?? '上游流内错误');
+        }
+    }
+    if (message === '') {
+        return null;
+    }
+    return { message, hasContent };
+}
 
 /**
  * 对外模型能力位：按池成员目录自算，与调度器同口径。
@@ -324,6 +382,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '403 特性限制（不支持工具，换渠道重试）';
             case 'upstreamBusy':
                 return '403 上游繁忙（换号重试）';
+            case 'upstreamOverloaded':
+                return '上游过载（换渠道重试）';
             case 'channelFreeze':
                 return '40302 风控（锁号+冻渠道）';
             case 'timeout':
@@ -1516,6 +1576,31 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (!firstChunk || firstChunk.done) {
             reply.raw.off('close', onClose);
             return bodyFailure('上游流为空');
+        }
+        // 首帧错误帧预检（hijack 之前）：上游把「服务过载」这类瞬时故障包成 HTTP 200 +
+        // `data:{"error":{...}}` 错误帧（DevEco 内置模型服务 overloaded 实测），此时客户端
+        // 一个字节都没收到 —— 在这里判出来就能 abort 这次尝试、换渠道真正重试，而不是
+        // hijack 之后才罚渠道、客户端收一句「auth_failed 不重试」。
+        // 只认能完整 JSON.parse 且文案命中过载的帧；带正文（choices 里有内容）的块照常透传；
+        // 半行 JSON / 其它错误文案维持原行为，不放大重试面。
+        const firstText = new TextDecoder().decode(firstChunk.value, { stream: true });
+        const frameProbe = readStreamFrameError(firstText);
+        if (frameProbe && !frameProbe.hasContent) {
+            const frameDecision = classifyStreamFrameFailure({ message: frameProbe.message, routing });
+            if (frameDecision) {
+                controller.abort();
+                reply.raw.off('close', onClose);
+                if (clientGone) {
+                    record({ status: 0, error: '客户端断开' });
+                    return { handled: true };
+                }
+                applyFailureDecision(picked, frameDecision);
+                const safeFrameMsg = maskPhoneInText(frameProbe.message);
+                record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, 160)}`, failKind: frameDecision.kind });
+                logLine('proxy', `流首帧错误（换渠道重试）：${picked.provider} ${picked.model}（${safeFrameMsg.slice(0, 120)}）`
+                    + `——已退避该渠道 ${frameDecision.channelBackoffSec} 秒`);
+                return { handled: false, error: `上游过载：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
+            }
         }
         const raw = reply.raw;
         /**

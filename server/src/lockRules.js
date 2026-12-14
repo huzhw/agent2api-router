@@ -17,6 +17,7 @@ import {
     FEATURE_CODES,
     FEATURE_WORDS,
     BUSY_WORDS,
+    OVERLOAD_WORDS,
     REGION_CODES,
     REGION_WORDS,
     CAPABILITY_WORDS,
@@ -178,6 +179,17 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}`,
             params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
             source: 'failurePolicy.js · upstreamBusy'
+        },
+        {
+            key: 'upstreamOverloaded',
+            access: ACCESS_WILDCARD,
+            label: '渠道退避（上游过载）',
+            trigger: `流式响应首块就是错误帧（HTTP 200 + data:{"error":...}），文案含「${OVERLOAD_WORDS.join(' / ')}」`,
+            scope: '整条渠道',
+            action: '客户端还没收到任何字节：直接换渠道重试；退避该渠道一小段，不锁号、不计条目熔断',
+            current: `渠道退避 ${asDuration(channelBackoffSec)}`,
+            params: ['channelBackoffSec'],
+            source: 'failurePolicy.js · upstreamOverloaded'
         },
         {
             key: 'authBlock',

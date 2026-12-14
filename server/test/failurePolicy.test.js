@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     classifyFailure,
+    classifyStreamFrameFailure,
     createRetryBudget,
     parseErrorBody,
     upstreamRecoverAtMs,
     withJitter
 } from '../src/failurePolicy.js';
+import { readStreamFrameError } from '../src/proxy.js';
 
 /** 测试用路由参数：与默认值一致，改这里不影响线上 */
 const routing = {
@@ -625,4 +627,53 @@ test('恢复时间解析：超过 24 小时信任上限的值按「没给时间�
     assert.equal(upstreamRecoverAtMs(`{"reset_at":${now + DAY_MS}}`, now), now + DAY_MS);
     assert.equal(upstreamRecoverAtMs(`{"reset_at":${now + DAY_MS + 1000}}`, now), null);
     assert.equal(upstreamRecoverAtMs('{"retryAfter":3600}', now), now + 3600000);
+});
+
+test('403 英文过载文案（currently overloaded）：按上游繁忙软冷却，不按凭证失效长锁', () => {
+    const bodyText = JSON.stringify({ error: { message: 'Built-in model service is currently overloaded. Please retry later or set up a custom model.' } });
+    const decision = classifyFailure({ status: 403, bodyText, routing });
+    assert.equal(decision.kind, 'upstreamBusy');
+    assert.equal(decision.retryable, true, '繁忙要能换号 / 换渠道');
+    // 兜底值带 ±20% 抖动：配置 300 秒 → 落在 240–360 之间
+    assert.ok(decision.accountCooldownSec >= 240 && decision.accountCooldownSec <= 360,
+        `按配置的账号软冷却（带抖动），实际 ${decision.accountCooldownSec} 秒`);
+    assert.equal(decision.passthrough, false, '不能把过载错误原样回给客户端');
+});
+
+test('流式首帧过载错误帧：可重试 + 渠道短退避，不锁号、不计条目熔断', () => {
+    const decision = classifyStreamFrameFailure({
+        message: 'Built-in model service is currently overloaded. Please retry later or set up a custom model.',
+        routing
+    });
+    assert.ok(decision, '命中过载文案要出决策');
+    assert.equal(decision.kind, 'upstreamOverloaded');
+    assert.equal(decision.retryable, true, '还没写回客户端，必须能换渠道重试');
+    assert.equal(decision.channelBackoffSec, 10, '渠道短退避走 channelBackoffSec');
+    assert.equal(decision.accountCooldownSec, null, '过载是服务级问题，不锁号');
+    assert.equal(decision.modelExcludeSec, null);
+    assert.equal(decision.accountModelExcludeSec, null);
+    assert.equal(decision.reason.includes('上游过载'), true);
+});
+
+test('流式首帧错误帧：非过载文案不归这条规则管（返回 null，维持原行为）', () => {
+    assert.equal(classifyStreamFrameFailure({ message: 'content filter blocked', routing }), null);
+    assert.equal(classifyStreamFrameFailure({ message: '', routing }), null);
+});
+
+test('流式首帧错误帧探测：完整错误帧认出来，带正文 / 半行 / 空 error 都不算', () => {
+    // 完整错误帧（DevEco 实测形态）
+    const frame = readStreamFrameError('data: {"error":{"message":"Built-in model service is currently overloaded. Please retry later."}}\n\ndata: [DONE]\n\n');
+    assert.ok(frame);
+    assert.equal(frame.message.includes('currently overloaded'), true);
+    assert.equal(frame.hasContent, false);
+
+    // 同块里已经有正文：不能按首帧失败重试
+    const withContent = readStreamFrameError('data: {"choices":[{"delta":{"content":"你好"}}]}\n\ndata: {"error":{"message":"service is overloaded"}}\n\n');
+    assert.equal(withContent.hasContent, true, '带正文的块要标出来，调用方据此放弃重试');
+
+    // 半行 JSON：解析不了，不能误判
+    assert.equal(readStreamFrameError('data: {"error":{"message":"currently overlo'), null);
+    // error 为空占位：不算错误帧
+    assert.equal(readStreamFrameError('data: {"error":null}\n\n'), null);
+    assert.equal(readStreamFrameError('data: {"choices":[{"delta":{"content":"x"}}]}\n\n'), null);
 });

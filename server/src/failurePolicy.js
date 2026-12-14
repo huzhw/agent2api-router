@@ -13,6 +13,9 @@
  * - quota：额度耗尽（没积分 / 套餐额度用尽）。上游可能回 402，也可能包成 429 +「exceeded the
  *   quota / 额度不足」这类文案（码 / 文案识别见 isQuotaExhausted）——只冷却该号、本单换号 /
  *   换渠道，不计 429 升级、不退避渠道：额度是号的问题，不是风控；
+ * - upstreamOverloaded：流式首帧就是上游错误帧、文案是「服务过载 / 繁忙」（如 DevEco 内置模型
+ *   服务 overloaded）——服务级瞬时问题，退避该渠道、本单换渠道重试，不锁号；此时还没写回
+ *   客户端，所以能真正重试（已开始输出的流内错误帧仍只能事后罚渠道）；
  * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
  *   网关自身 Key 失效（code / type 命中 invalid_api_key、model_api_key_required 等网关标记）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
@@ -110,8 +113,61 @@ const GATEWAY_AUTH_MESSAGE = 'Unauthorized: invalid or missing API key';
  * 这类 403 不是凭证问题（如 AutoClaw「当前使用人数较多，系统繁忙，请稍后重试」），
  * 换号或换渠道就可能成功，按凭证失效处理会把整号白锁一小时、这一单还直接失败。
  * 不用错误码兜底：810001 是插件通用码，无法保证只对应繁忙。
+ * 英文过载文案也收（「service is currently overloaded / please retry later」），
+ * 同一句在流式首帧里出现时走下面的 classifyStreamFrameFailure。
  */
-export const BUSY_WORDS = ['系统繁忙', '使用人数较多', '请稍后重试', '请求过于频繁'];
+export const BUSY_WORDS = [
+    '系统繁忙',
+    '使用人数较多',
+    '请稍后重试',
+    '请求过于频繁',
+    'currently overloaded',
+    'service is overloaded'
+];
+
+/**
+ * 上游过载 / 服务过载的文案关键词（小写比较）。
+ *
+ * 不只在 403 里出现：DevEco 内置模型服务会以 HTTP 200 + SSE 错误帧回
+ * 「Built-in model service is currently overloaded. Please retry later or set up a custom model.」，
+ * 首帧就到、客户端一个字节都还没收到。这类是「此刻忙」，换渠道重试就够，
+ * 不能当凭证失效把号锁掉，也不能把错误帧原样透传给客户端（客户端会判成 auth_failed 不重试）。
+ */
+export const OVERLOAD_WORDS = ['currently overloaded', 'service is overloaded', '服务过载', '系统过载'];
+
+/**
+ * 这条错误文案是不是「上游过载 / 服务繁忙」。
+ * 入参用解析后的 message，便于测试与复用。
+ */
+export function isUpstreamOverloaded({ message = '' } = {}) {
+    const text = String(message ?? '').toLowerCase();
+    return OVERLOAD_WORDS.some(word => text.includes(word.toLowerCase()));
+}
+
+/**
+ * 流式首帧错误帧的失败判定：只在「首块就是错误帧、还没写回客户端」时用。
+ *
+ * 命中过载 / 繁忙 → 可重试 + 渠道短退避（服务级瞬时问题：不锁号、不计条目熔断），
+ * 由外层换渠道重试；返回 null 表示不归这条规则管，调用方维持原行为
+ * （把错误帧照转给客户端，事后按连接层罚渠道）。
+ *
+ * @param {object} input
+ * @param {string} input.message 错误帧里的文案
+ * @param {object} input.routing 当前路由配置
+ * @returns {object|null} 失败决策；null = 不是过载类错误帧
+ */
+export function classifyStreamFrameFailure({ message = '', routing = {} } = {}) {
+    if (!isUpstreamOverloaded({ message })) {
+        return null;
+    }
+    const channelBackoffSec = Number(routing.channelBackoffSec ?? ROUTING_DURATION_DEFAULTS.channelBackoffSec);
+    return decision({
+        kind: 'upstreamOverloaded',
+        retryable: true,
+        channelBackoffSec,
+        reason: `上游过载（渠道退避 ${channelBackoffSec} 秒，本单换渠道重试）`
+    });
+}
 
 /**
  * 429 里属于「额度耗尽」的错误码：上游把「没积分 / 套餐额度用尽」也包成 429
@@ -748,7 +804,9 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         }
         // 上游临时繁忙 / 高峰限流：不是凭证问题，换号或换渠道可能立刻成功。
         // 按账号软冷却处理并允许本单重试，不把整号按凭证失效长锁。
-        if (BUSY_WORDS.some(word => text.includes(word))) {
+        // 英文文案按小写比较（上游大小写不固定，如「Currently Overloaded」）。
+        const busyText = text.toLowerCase();
+        if (BUSY_WORDS.some(word => busyText.includes(word.toLowerCase()))) {
             const configured = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
             const upstreamSec = cooldownSeconds(configured);
             return decision({
