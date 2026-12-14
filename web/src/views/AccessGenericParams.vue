@@ -5,18 +5,18 @@ import { fmtClock } from '../format.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
 
 /**
- * 通用接入参数（只读，给没有专属页面的接入用）。
+ * 接入参数（只读，所有接入共用这一页）。
  *
- * 这一页管什么：Router 连接这家接入用的参数（已脱敏）+ 它声明的能力位。
+ * 这一页管什么：Router 连接这家接入用的参数（已脱敏）+ 上游是谁 + 它声明的能力位。
  *
- * 数据从哪来：GET /api/router/access 的 `config`（后端 publicAccessOf 脱敏后的各接入参数：
- * 地址 / 库路径可见，密码文件路径与密钥不出后端）与 `list` 里该接入的 `capabilities`。
+ * 数据从哪来：GET /api/router/access 的 `config`。后端 accessPublic.js 按每家接入的
+ * 白名单下发 `upstream`（上游名称与入口说明）与 `params`（参数行数组）；
+ * 密钥只回 `configured`，路径与明文不出后端。所有接入走同一份视图，不再各写一套页面。
  *
  * 为什么只读：这些是本机连接参数，改它们等于把凭据发到任意地址 —— 只能改配置文件后重启 Router。
  * 页面只做展示与核对，不提供编辑入口。
  *
- * 参数渲染规则：把该接入的配置对象递归摊平成「键 → 值」两列（嵌套最多两层，够覆盖 params），
- * 布尔值写「是 / 否」，空对象 / 空数组写「（空）」，其余按原值显示。
+ * 参数行：后端给什么顺序就按什么顺序显示；没配的键后端不下发，页面不补空行。
  */
 const props = defineProps({
     accessId: { type: String, required: true }
@@ -48,109 +48,80 @@ const exists = computed(() => accessKnown.value && row.value !== null);
 const enabled = computed(() => row.value?.enabled === true);
 
 /** 该接入的脱敏配置块：接口没给就是 null */
-const configBlock = computed(() => {
+const block = computed(() => {
     const config = snapshot.value?.config;
     if (!config || typeof config !== 'object') {
         return null;
     }
-    const block = config[props.accessId];
-    if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    const value = config[props.accessId];
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return null;
     }
-    return block;
+    return value;
 });
 
-/** 已知字段的中文名：不认识的键原样显示（新接入加字段不用改页面） */
-const FIELD_LABELS = {
-    enabled: '启用',
-    kind: '类型 kind',
-    baseUrl: '推理网关地址',
-    adminUrl: '控制台地址',
-    dbFile: '账号库文件',
-    manageAccounts: '接管单号分组',
-    accountFamilies: '接管范围（账号族）',
-    syncIntervalSec: '同步周期（秒）',
-    adminPasswordConfigured: '管理密码文件',
-    params: '连接参数 params'
-};
-
-/** 值的展示文案：布尔 / 空容器 / 数组 / 其他 */
-function valueText(value) {
-    if (value === null || value === undefined) {
-        return '—';
+/** 上游说明：后端没声明就是 null（未登记对外视图的接入只有 enabled + kind） */
+const upstream = computed(() => {
+    const value = block.value?.upstream;
+    if (!value || typeof value !== 'object') {
+        return null;
     }
-    if (typeof value === 'boolean') {
-        if (value) {
+    return value;
+});
+
+/** 参数行：后端白名单数组；旧后端没这个字段时给空数组 */
+const rows = computed(() => {
+    const list = block.value?.params;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+    return list.filter(item => item && typeof item === 'object');
+});
+
+/** 值的展示文案：按后端声明的 kind 分支，不猜键名 */
+function rowText(item) {
+    if (item.kind === 'secret') {
+        if (item.configured === true) {
+            return '已配置（值/路径不出后端）';
+        }
+        return '未配置';
+    }
+    if (item.kind === 'bool') {
+        if (item.value === true) {
             return '是';
         }
         return '否';
     }
-    if (Array.isArray(value)) {
-        if (value.length === 0) {
+    if (item.kind === 'list') {
+        const list = Array.isArray(item.value) ? item.value : [];
+        if (list.length === 0) {
             return '（空）';
         }
-        return value.map(item => String(item)).join(' / ');
+        return list.join(' / ');
     }
-    if (typeof value === 'object') {
-        if (Object.keys(value).length === 0) {
+    if (item.kind === 'map') {
+        const entries = Object.entries(item.value ?? {});
+        if (entries.length === 0) {
             return '（空）';
         }
-        return '（见下方分项）';
+        return entries.map(([key, on]) => `${key}：${on ? '开' : '关'}`).join(' · ');
     }
-    const text = String(value);
-    if (text === '') {
-        return '（空）';
+    if (item.value === null || item.value === undefined || item.value === '') {
+        return '—';
     }
-    return text;
+    return String(item.value);
 }
 
-/** 文本兜底：空串 / 缺值换成占位文案（纯取值兜底，单层；2026-12-09 补定义——模板在用但此前漏了，渲染时 ReferenceError 整页白屏） */
-function displayOr(value, fallback) {
-    const text = String(value ?? '').trim();
-    if (text === '') {
-        return fallback;
+/** 等宽字体只给地址 / 数字这类单行值，列表与开关不用 */
+function isMono(item) {
+    if (item.kind === 'text') {
+        return true;
     }
-    return text;
+    if (item.kind === 'number') {
+        return true;
+    }
+    return false;
 }
-
-/**
- * 把配置对象摊平成两列：顶层键一行；嵌套对象（如 params）再摊一层，键写成 `params.子键`。
- * 只摊两层：接入参数不会有更深的业务结构，多摊只会把页面撑乱。
- */
-const rows = computed(() => {
-    const block = configBlock.value;
-    if (!block) {
-        return [];
-    }
-    const list = [];
-    for (const [key, value] of Object.entries(block)) {
-        const title = FIELD_LABELS[key] ?? key;
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const children = Object.entries(value);
-            if (children.length === 0) {
-                list.push({ key, title, value: '（空）', mono: false });
-                continue;
-            }
-            list.push({ key, title, value: '（见下方分项）', mono: false });
-            for (const [childKey, childValue] of children) {
-                list.push({
-                    key: `${key}.${childKey}`,
-                    title: `${title} · ${childKey}`,
-                    value: valueText(childValue),
-                    mono: typeof childValue === 'string' && childValue !== ''
-                });
-            }
-            continue;
-        }
-        list.push({
-            key,
-            title,
-            value: valueText(value),
-            mono: typeof value === 'string' && value !== ''
-        });
-    }
-    return list;
-});
 
 /** 能力位：后端补齐缺省值，这里只做展示 */
 const CAPABILITY_LABELS = {
@@ -214,7 +185,7 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的接入参数（只读）：Router 连接它用的地址 / 库路径 / 开关等，已由后端脱敏。
+            {{ label }} 的接入参数（只读）：上游是谁、Router 连它用的地址 / 库路径 / 开关，已由后端脱敏。
             改参数只能改配置文件（routing.access.{{ accessId }}）后重启 Router，页面不开放编辑。
         </p>
 
@@ -233,7 +204,7 @@ onBeforeUnmount(() => {
                             {{ label }}
                             <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
                         </div>
-                        <div class="ax-panel-sub">参数来自 MySQL router_setting 的 access 键（脱敏后下发）</div>
+                        <div class="ax-panel-sub">参数来自 MySQL router_setting 的 access 键（按白名单脱敏后下发）</div>
                     </div>
                 </div>
                 <div class="ax-panel-actions">
@@ -243,9 +214,16 @@ onBeforeUnmount(() => {
                 </div>
             </header>
 
-            <!-- 参数概览：只做展示汇总，字段值仍逐项读 configBlock -->
-            <div v-if="exists && configBlock" class="ax-kpis">
-                <span class="ax-kpi">类型 <strong>{{ displayOr(row?.kind, '—') }}</strong></span>
+            <!-- 上游：这家接入到底连的是谁，页面第一眼给出人话说明 -->
+            <div v-if="exists && upstream" class="ax-upstream">
+                <span class="ax-upstream-label">上游</span>
+                <strong class="ax-upstream-name">{{ upstream.name }}</strong>
+                <span class="ax-upstream-detail">{{ upstream.detail }}</span>
+            </div>
+
+            <!-- 参数概览：只做展示汇总，字段值仍逐项读 params -->
+            <div v-if="exists && block" class="ax-kpis">
+                <span class="ax-kpi">类型 <strong>{{ row?.kind || block.kind || '—' }}</strong></span>
                 <span class="ax-kpi">参数项 <strong>{{ rows.length }}</strong></span>
                 <span class="ax-kpi info">能力位 <strong>{{ capOnCount }} / {{ capabilityRows.length }}</strong></span>
             </div>
@@ -261,23 +239,35 @@ onBeforeUnmount(() => {
                     加一家的步骤见「接入登记」页底部的说明。
                 </span>
             </div>
-            <div v-else-if="!configBlock" class="ax-empty">
+            <div v-else-if="!block" class="ax-empty">
                 <span class="ax-empty-title">接口没有下发这家的参数</span>
                 <span class="ax-empty-text">
-                    接入已登记，但 /api/router/access 的 config 里没有这一块：可能是后端只对已知两家下发完整参数
-                    （其它接入按红线只回 enabled 与 kind）。这种情况请直接看配置文件里的 routing.access.{{ accessId }}。
+                    接入已登记，但 /api/router/access 的 config 里没有这一块：未登记对外视图的接入
+                    只回 enabled 与 kind。这种情况请直接看配置文件里的 routing.access.{{ accessId }}。
                 </span>
             </div>
             <template v-else>
-                <div class="ax-detail-list">
+                <div v-if="!upstream" class="ax-alert notice" role="note">
+                    <span class="ax-alert-title">这家接入还没登记上游说明</span>
+                    <span class="ax-alert-text">
+                        在 server/src/accessPublic.js 补 upstream 与参数白名单后重启 Router，
+                        页面就会显示上游与可展示参数。
+                    </span>
+                </div>
+
+                <div v-if="rows.length > 0" class="ax-detail-list">
                     <div v-for="item in rows" :key="item.key" class="ax-detail-row">
-                        <span class="ax-detail-label" :title="item.key">{{ item.title }}</span>
+                        <span class="ax-detail-label" :title="item.key">{{ item.label }}</span>
                         <span
                             class="ax-detail-value"
-                            :class="{ mono: item.mono }"
-                            :title="item.value"
-                        >{{ item.value }}</span>
+                            :class="{ mono: isMono(item), masked: item.kind === 'secret' && item.configured === true }"
+                            :title="item.hint || rowText(item)"
+                        >{{ rowText(item) }}<span v-if="item.hint" class="ax-detail-hint">{{ item.hint }}</span></span>
                     </div>
+                </div>
+                <div v-else class="ax-empty">
+                    <span class="ax-empty-title">这家接入没有可展示的参数</span>
+                    <span class="ax-empty-text">上游说明已给出；连接参数请在配置文件 routing.access.{{ accessId }} 里核对。</span>
                 </div>
 
                 <div v-if="capabilityRows.length > 0" class="ax-caps-block">
@@ -294,7 +284,7 @@ onBeforeUnmount(() => {
             </template>
 
             <footer class="ax-foot">
-                <span>密钥与密码文件路径只回「配没配」，明文不出后端、不进日志</span>
+                <span>密钥与密码文件只回「配没配」，明文不出后端、不进日志</span>
                 <span>改参数：编辑 routing.access.{{ accessId }} 后重启 Router</span>
             </footer>
         </section>
@@ -302,7 +292,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* ── 通用接入参数：本组件内的表面层（不改全局 ax- 基线）──────────── */
+/* ── 接入参数：本组件内的表面层（不改全局 ax- 基线）──────────── */
 
 .ax-panel {
     background: var(--vr-surface-grad);
@@ -324,6 +314,38 @@ onBeforeUnmount(() => {
         inset 0 1px 0 rgba(255, 255, 255, 0.30),
         0 1px 2px rgba(49, 46, 129, 0.20),
         0 8px 16px -10px rgba(79, 70, 229, 0.85);
+}
+
+/* 上游说明：一行三列，名称加粗、说明次要色 */
+.ax-upstream {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #fbfcff 0%, #f7f9fe 100%);
+}
+
+.ax-upstream-label {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.ax-upstream-name {
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.ax-upstream-detail {
+    min-width: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 /* 参数概览：软底细边胶囊 */
@@ -376,6 +398,18 @@ onBeforeUnmount(() => {
     background: #f8faff;
 }
 
+.ax-detail-hint {
+    margin-left: 6px;
+    color: var(--faint);
+    font-size: 11px;
+}
+
+/* 密钥行：已配置用点状掩码，不摆明文长度 */
+.ax-detail-value.masked {
+    color: var(--text-soft);
+    letter-spacing: 0.02em;
+}
+
 /* 能力位胶囊：软底细边，亮态绿色 */
 .ax-cap {
     border: 1px solid #e3e8f2;
@@ -413,6 +447,12 @@ onBeforeUnmount(() => {
 
 .ax-alert.danger {
     background: linear-gradient(180deg, #fff7f7 0%, #fef2f2 100%);
+}
+
+.ax-alert.notice {
+    border: 1px solid #fde68a;
+    background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+    color: #92400e;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,6 @@
 import { isValidAccessId } from '../../shared/accessKey.js';
 import { DEFAULTS } from './config.js';
+import { publicAccessView } from './accessPublic.js';
 
 /**
  * 接入开关的解析与归一化（三块业务里的「接入」部分）。
@@ -113,35 +114,34 @@ export function normalizeAccess(input) {
  *
  * 任何 HTTP 接口（包括 GET /api/router/config）都必须走这里，不能把 routing.access
  * 原样吐给前端：密码文件路径会暴露本机目录，密钥字段则可能泄露明文。
- * 其它接入只回 enabled + kind —— params 里可能有地址 / 密钥，一概不出。
+ *
+ * 各家的展示范围由 accessPublic.js 的白名单声明：上游说明 + 允许展示的参数键；
+ * 密钥只回「配没配」。没登记的接入仍只回 enabled + kind，不猜它的参数结构。
  *
  * @param {object} input routing.access 原值
  * @returns {object} 脱敏后的接入配置
  */
 export function publicAccessOf(input) {
     const access = normalizeAccess(input);
-    const result = {
-        agent2api: {
-            enabled: access.agent2api.enabled
-        },
-        zcode2api: {
-            enabled: access.zcode2api.enabled,
-            baseUrl: access.zcode2api.baseUrl,
-            adminUrl: access.zcode2api.adminUrl,
-            dbFile: access.zcode2api.dbFile,
-            manageAccounts: access.zcode2api.manageAccounts,
-            accountFamilies: [...access.zcode2api.accountFamilies],
-            syncIntervalSec: access.zcode2api.syncIntervalSec,
-            /** 只告诉页面「配没配」，路径本身不出后端 */
-            adminPasswordConfigured: Boolean(access.zcode2api.adminPasswordFile)
-        }
-    };
+    const result = {};
     for (const [key, value] of Object.entries(access)) {
-        if (key === 'agent2api' || key === 'zcode2api') {
+        const view = publicAccessView(key, value);
+        if (key !== 'zcode2api') {
+            result[key] = view;
             continue;
         }
-        // 其它接入只回 enabled + kind：params 里可能有地址 / 密钥，一概不出（有测试守着这条口径）
-        result[key] = { enabled: value.enabled, kind: value.kind };
+        // zcode2api 的旧顶层字段保留：老页面与深链仍按这些键读，参数页改用 params 行
+        result[key] = {
+            ...view,
+            baseUrl: value.baseUrl,
+            adminUrl: value.adminUrl,
+            dbFile: value.dbFile,
+            manageAccounts: value.manageAccounts,
+            accountFamilies: [...value.accountFamilies],
+            syncIntervalSec: value.syncIntervalSec,
+            /** 只告诉页面「配没配」，路径本身不出后端 */
+            adminPasswordConfigured: Boolean(value.adminPasswordFile)
+        };
     }
     return result;
 }

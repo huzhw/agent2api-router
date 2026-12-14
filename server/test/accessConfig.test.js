@@ -63,11 +63,73 @@ test('归一：其它接入只认 kind / enabled / params，未知键不再被�
 
 test('对外脱敏：其它接入只回 enabled + kind，params 里的地址与密钥一律不出', () => {
     const publicAccess = publicAccessOf({
-        myproxy: { kind: 'myproxy-kind', enabled: true, params: { baseUrl: 'http://127.0.0.1:19000', token: 'secret' } }
+        myproxy: { kind: 'myproxy-kind', enabled: true, params: { baseUrl: 'http://127.0.0.1:19000', token: 'plain-token-value' } }
     });
     assert.deepEqual(publicAccess.myproxy, { enabled: true, kind: 'myproxy-kind' });
-    assert.equal(JSON.stringify(publicAccess).includes('secret'), false);
+    assert.equal(JSON.stringify(publicAccess).includes('plain-token-value'), false);
     assert.equal(JSON.stringify(publicAccess).includes('19000'), false);
+});
+
+test('对外视图：已登记接入带上游说明与白名单参数，密钥只回配没配', () => {
+    const publicAccess = publicAccessOf({
+        workbuddy2api: {
+            kind: 'workbuddy2api',
+            enabled: true,
+            params: {
+                baseUrl: 'http://127.0.0.1:18791',
+                apiKeyFile: 'D:\\secret\\hub.key',
+                apiKeyEnv: 'HUB_KEY',
+                channels: { wb: false, codearts: true },
+                models: ['glm-5.3-flash'],
+                unknownField: 'should-not-leak'
+            }
+        },
+        deveco: {
+            kind: 'deveco',
+            enabled: true,
+            params: {
+                baseUrl: 'http://127.0.0.1:11000',
+                apiKey: 'plain-bridge-key',
+                balanceUrl: 'http://127.0.0.1:14096/stats/quota',
+                contextTokens: 1000000
+            }
+        }
+    });
+    const hub = publicAccess.workbuddy2api;
+    assert.equal(hub.upstream.name, 'Workbuddy2API Hub');
+    assert.equal(hub.upstream.detail.includes('三条渠道'), true);
+    assert.equal(hub.params.find(row => row.key === 'baseUrl').value, 'http://127.0.0.1:18791');
+    assert.deepEqual(hub.params.find(row => row.key === 'channels').value, { wb: false, codearts: true });
+    assert.equal(hub.params.find(row => row.key === 'apiKeyFile').configured, true);
+    assert.equal('value' in hub.params.find(row => row.key === 'apiKeyFile'), false);
+    const hubText = JSON.stringify(hub);
+    assert.equal(hubText.includes('hub.key'), false);
+    assert.equal(hubText.includes('should-not-leak'), false);
+
+    const dev = publicAccess.deveco;
+    assert.equal(dev.upstream.detail.includes('DevEco'), true);
+    assert.equal(dev.params.find(row => row.key === 'balanceUrl').value, 'http://127.0.0.1:14096/stats/quota');
+    assert.equal(dev.params.find(row => row.key === 'contextTokens').value, 1000000);
+    assert.equal(dev.params.find(row => row.key === 'apiKey').configured, true);
+    assert.equal(JSON.stringify(dev).includes('plain-bridge-key'), false);
+});
+
+test('对外视图：zcode2api 保留旧顶层字段，同时给出上游与参数行', () => {
+    const publicAccess = publicAccessOf({
+        zcode2api: {
+            enabled: true,
+            baseUrl: 'http://127.0.0.1:18798',
+            adminPasswordFile: 'D:\\secret\\admin-password.txt'
+        }
+    });
+    const z2a = publicAccess.zcode2api;
+    assert.equal(z2a.enabled, true);
+    assert.equal(z2a.baseUrl, 'http://127.0.0.1:18798');
+    assert.equal(z2a.adminPasswordConfigured, true);
+    assert.equal(z2a.upstream.name, 'Zcode2API');
+    assert.equal(z2a.params.find(row => row.key === 'baseUrl').value, 'http://127.0.0.1:18798');
+    assert.equal(z2a.params.find(row => row.key === 'adminPasswordFile').configured, true);
+    assert.equal(JSON.stringify(z2a).includes('admin-password'), false);
 });
 
 test('网关客户端：limiterGroups 不是数组时拒绝写入，绝不回落成空组', async () => {

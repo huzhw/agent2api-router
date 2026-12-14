@@ -49,9 +49,9 @@ import Z2aHome from './views/Z2aHome.vue';
 import Z2aAccounts from './views/Z2aAccounts.vue';
 import Z2aQuota from './views/Z2aQuota.vue';
 import Z2aModels from './views/Z2aModels.vue';
-import Z2aSettings from './views/Z2aSettings.vue';
 import SyncConfig from './views/SyncConfig.vue';
 import PublicModel from './views/PublicModel.vue';
+import RepoLink from './components/RepoLink.vue';
 import { fetchAccess, fetchConfig, fetchGatewayUpdate, fetchIterVersion, fetchState, fetchUpdateCheck } from './api.js';
 import { repoLinksOf } from './accessRepos.js';
 import { ensureChannelMeta } from './composables/useChannelMeta.js';
@@ -209,7 +209,7 @@ const STATIC_BUSINESSES = [
                     { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
                     { id: 'z2a-tiers', label: '模型档位', icon: 'stack', hint: '每个号池模型落在第几档规格（按能力自动算 · 只读）' },
                     { id: 'z2a-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与每模型可用号数（只读）' },
-                    { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
+                    { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '上游 / 连接参数（脱敏）、账号库路径与能力位（只读）' }
                 ]
             },
             {
@@ -240,7 +240,7 @@ const GENERIC_ACCESS_BUSINESS = {
                 { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 凭证到期 / 冷却 / 额度桶（只读）' },
                 { id: 'acc-tiers', label: '模型档位', icon: 'stack', hint: '每个池成员落在第几档规格（按能力自动算 · 只读）' },
                 { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
-                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '连接参数（脱敏）与能力位（只读）' }
+                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '上游说明、连接参数（脱敏）与能力位（只读）' }
             ]
         },
         {
@@ -268,7 +268,8 @@ const ACCESS_BUSINESS_META = {
     agent2api: { label: '接入 · Agent2API', mark: 'A2' },
     zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
     workbuddy: { label: '接入 · 日报管家', mark: 'RB' },
-    workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' }
+    workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' },
+    deveco: { label: '接入 · DevEco Code', mark: 'DE' }
 };
 
 /** 接入接口快照：成功前 / 失败后都为 null，左侧菜单回落静态三块，不能白屏 */
@@ -499,14 +500,25 @@ const VIEWS = {
     'z2a-quota': Z2aQuota,
     'z2a-tiers': AccessTiers,
     'z2a-models': Z2aModels,
-    'z2a-settings': Z2aSettings
+    'z2a-settings': AccessGenericParams
 };
 
 /**
  * 各接入共用的页面 id：props 带当前接入 id，页面只看自己那摊。
  * 它们不写进 VIEW_BUSINESS（归属随当前业务走，深链直进时落在当前子系统）。
  */
-const GENERIC_ACCESS_VIEW_IDS = new Set(['acc-home', 'acc-accounts', 'acc-tiers', 'acc-models', 'acc-params', 'acc-tasks', 'acc-rules', 'z2a-tiers']);
+const GENERIC_ACCESS_VIEW_IDS = new Set([
+    'acc-home',
+    'acc-accounts',
+    'acc-tiers',
+    'acc-models',
+    'acc-params',
+    'acc-tasks',
+    'acc-rules',
+    'z2a-tiers',
+    // z2a-settings 与 z2a-tiers 一样复用通用组件，但要固定归 Zcode2API（见 VIEW_BUSINESS）
+    'z2a-settings'
+]);
 
 const VIEW_META = {
     overview: { title: '运行监控', subtitle: '实时流量 · 成功率 · 今日趋势 · 换号链路 · 接入健康（数据来自 Router 自己的运行态与流水）' },
@@ -556,7 +568,7 @@ const VIEW_META = {
     'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 凭证到期 / 冷却 / 余额与按模型额度桶（只读）' },
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
-    'acc-params': { title: '接入参数', subtitle: '通用读数：连接参数（脱敏）与能力位（只读）' },
+    'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
     'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
@@ -564,7 +576,7 @@ const VIEW_META = {
     'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
     'z2a-tiers': { title: '模型档位 · Zcode2API', subtitle: '号池模型落在第几档规格 · 按能力自动算（5% 容差）· 只读' },
     'z2a-models': { title: '模型目录 · Zcode2API', subtitle: '它对外能接的模型与每模型可用号数（只读）' },
-    'z2a-settings': { title: '接入参数 · Zcode2API', subtitle: '网关 / 控制台地址、账号库路径、密钥掩码（只读）' }
+    'z2a-settings': { title: '接入参数', subtitle: '上游与连接参数（脱敏）、账号库路径与能力位（只读）' }
 };
 
 /**
@@ -940,8 +952,9 @@ for (const id of GENERIC_ACCESS_VIEW_IDS) {
 // acc-home 是通用页，归属随当前业务走（上面已删掉，与其它 acc-* 一致）。
 VIEW_BUSINESS.set('a2a-home', 'agent2api');
 VIEW_BUSINESS.set('z2a-home', 'zcode2api');
-// z2a-tiers 走通用组件但要固定归 Zcode2API（acc-tiers 才是随当前业务走）
+// z2a-tiers / z2a-settings 走通用组件但要固定归 Zcode2API（acc-* 才是随当前业务走）
 VIEW_BUSINESS.set('z2a-tiers', 'zcode2api');
+VIEW_BUSINESS.set('z2a-settings', 'zcode2api');
 
 /**
  * 三套菜单：
@@ -1477,18 +1490,13 @@ const maskToggleTip = computed(() => {
                     </button>
                     <!-- 左下角：仓库入口（跟当前业务走）+ 上游网关状态（按业务区分） -->
                     <div class="sidenav-foot">
-                        <a
+                        <RepoLink
                             v-for="repo in repoLinks"
                             :key="repo.url"
                             class="sidenav-foot-link"
-                            :href="repo.url"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            :title="`${repo.label}（${repo.url}）`"
-                        >
-                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-                            <span>{{ repo.label }}</span>
-                        </a>
+                            :label="repo.label"
+                            :url="repo.url"
+                        />
                         <div class="sidenav-foot-status">
                             <i class="sidenav-foot-dot" :class="statusDotClass"></i>
                             <span>{{ statusText }}</span>
