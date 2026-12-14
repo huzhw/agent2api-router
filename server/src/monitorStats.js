@@ -110,6 +110,11 @@ function tokenOf(row) {
  * @returns {{code: string, label: string}} 类型码与文案
  */
 function failKindOf(row) {
+    // 额度耗尽与风控限流分开统计：两者都可能是 429，但前者是号没额度（Router 只冷号），
+    // 后者才是渠道被限流。流水行带 failKind，有就按语义分，不再一律写成「429 限流」。
+    if (String(row?.failKind || '') === 'quota') {
+        return { code: 'quota', label: '额度耗尽' };
+    }
     const status = Number(row?.status);
     if (status === 429) {
         return { code: 'rate_limit', label: '429 限流' };

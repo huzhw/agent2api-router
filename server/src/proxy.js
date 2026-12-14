@@ -311,7 +311,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             case 'rateLimit':
                 return '429 限流';
             case 'quota':
-                return '402 额度耗尽';
+                return '额度耗尽';
             case 'auth':
                 return '401/403 凭证被拒';
             case 'permanent':

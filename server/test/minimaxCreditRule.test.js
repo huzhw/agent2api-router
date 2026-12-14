@@ -92,7 +92,7 @@ test('1008 决策：只冷却该号，不退避渠道、不加失败换号锁', 
     assert.match(decision.reason, /1008/);
 });
 
-test('1008 决策：zcode2api 接入不吃这条规则（规则按接入隔离）', () => {
+test('1008 决策：zcode2api 不吃这条专属规则，但通用额度判定仍生效', () => {
     const decision = classifyFailure({
         status: 429,
         bodyText: body1008(),
@@ -100,5 +100,6 @@ test('1008 决策：zcode2api 接入不吃这条规则（规则按接入隔离�
         provider: 'minimax-code',
         accessId: 'zcode2api'
     });
-    assert.equal(decision.kind, 'rateLimit', '别的接入按自己的口径走通用分级');
+    assert.equal(decision.kind, 'quota', '规则按接入隔离，但「额度耗尽」是按文案 / 码判的通用语义');
+    assert.doesNotMatch(decision.reason, /1008/, '专属规则的文案不该跟到别的接入');
 });

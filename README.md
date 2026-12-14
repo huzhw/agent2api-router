@@ -291,6 +291,7 @@ nssm start agent2api-router
 ### 失败分级
 
 - 429 / 401 / 未识别 403：只歇该号；401 上游凭证失效本单换渠道重试（共享凭证同时排除条目），403 上游繁忙冷却该号并换号重试；网关自身 Key 失效的 401（code / type 命中 invalid_api_key、model_api_key_required、panel_login_required，或文案就是网关那句 Unauthorized）原样回客户端 —— **不再用「没有业务码」推断网关自身**，插件把上游 401 包成只有 message 时同样按上游凭证失效重试
+- 429 额度耗尽（没积分 / 套餐额度用尽，如 Trae 的「exceeded the quota」「当前模型或套餐额度不足」、OpenAI `insufficient_quota`、MiniMax `insufficient balance`、各家「额度不足 / 积分不足」）：**不是风控限流**，只冷却该号（上游给的真实恢复时间照用，否则配置值 + 抖动），不退避渠道、不加失败换号锁，**不计入 429 升级**（渠道窗口只数真限流）；识别按错误码 / 文案（`failurePolicy.isQuotaExhausted`），对所有接入生效。402 额度耗尽同口径
 - 403 特性限制（仅支持单轮 / 不支持工具）：不冷却该号，打工具标记（带工具的请求跳过它），本单换渠道重试
 - 号 × 模型不可用（如豆包工作 doubaowork_model_restricted、Trae 的 account_model_unavailable「当前账号未提供所选模型」，这个号没权限 / 没开通这个模型）：不锁整号、不退避渠道，只排除该「账号 × 模型」组合（默认 24h，`accountModelExcludeSec`），同号其他模型照常；本单先在同渠道换号，号穷尽后选路自然换到别的渠道，错误不回客户端。**按错误码判、不限状态码**（400 / 403 / 502 都可能夹这个码）
 - 5xx / 连不上 / 返回非 JSON：整渠道退避，必然换渠道

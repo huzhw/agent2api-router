@@ -10,6 +10,9 @@
  *
  * 分类口径（与网关的 9 类错误语义对齐，但不重复它的实现）：
  * - rateLimit：429，按上游给的恢复时间冷却，取不到用配置值 + 抖动；
+ * - quota：额度耗尽（没积分 / 套餐额度用尽）。上游可能回 402，也可能包成 429 +「exceeded the
+ *   quota / 额度不足」这类文案（码 / 文案识别见 isQuotaExhausted）——只冷却该号、本单换号 /
+ *   换渠道，不计 429 升级、不退避渠道：额度是号的问题，不是风控；
  * - auth：401 上游 / 插件侧凭证失效，长冷却 + 本单换渠道重试（共享凭证顺带排除条目）；
  *   网关自身 Key 失效（code / type 命中 invalid_api_key、model_api_key_required 等网关标记）仍原样透传，不换号；
  * - permanent：403 且是「没有有效套餐 / 凭证无效 / 封禁」这类，长期隔离；
@@ -109,6 +112,68 @@ const GATEWAY_AUTH_MESSAGE = 'Unauthorized: invalid or missing API key';
  * 不用错误码兜底：810001 是插件通用码，无法保证只对应繁忙。
  */
 export const BUSY_WORDS = ['系统繁忙', '使用人数较多', '请稍后重试', '请求过于频繁'];
+
+/**
+ * 429 里属于「额度耗尽」的错误码：上游把「没积分 / 套餐额度用尽」也包成 429
+ * （Trae 的 trae_plan_limit、OpenAI 的 insufficient_quota、dumate 的 points_exceeded…）。
+ *
+ * 只认完整的额度码，不认裸 `quota`：有渠道用 code:'quota' 表示限流窗口，
+ * 认裸码会把限流误判成额度耗尽（failurePolicy.test.js 的合成用例就是这种形状）。
+ */
+export const QUOTA_CODES = new Set([
+    'insufficient_quota',
+    'quota_exceeded',
+    'quota_exhausted',
+    'insufficient_balance',
+    'insufficient_credits',
+    'plan_limit',
+    'points_exceeded'
+]);
+
+/**
+ * 429 里属于「额度耗尽」的文案关键词（小写比较）。
+ *
+ * 上游清算额度时常用 429 + rate_limit_exceeded 的壳，文案才是真信号：
+ * Trae CN 的「Your requests have exceeded the quota.」、MiniMax 的「insufficient balance (1008)」、
+ * 各家中文化「额度不足 / 积分不足 / 积分耗尽」。
+ * 真限流那句「exceeded the rate limit」不在这张表里，仍按 429 升级处理。
+ */
+export const QUOTA_WORDS = [
+    'exceeded the quota',
+    'quota exceeded',
+    'quota exhausted',
+    'insufficient quota',
+    'insufficient balance',
+    'insufficient credit',
+    'credit exhausted',
+    '额度不足',
+    '积分不足',
+    '积分余额不足',
+    '积分耗尽',
+    '余额不足'
+];
+
+/**
+ * 这条 429 是不是「额度耗尽」（没积分 / 套餐额度用尽），而不是风控限流。
+ *
+ * 额度是号自己的问题：只冷却该号、本单换号或换渠道，不能按 429 升级去锁号 + 退避整条渠道
+ * （同一家上游的多个条目共享 429 计数，一次额度 429 就能把整族歇两小时 —— 2026-12-14 实测
+ * trae-cn 回「exceeded the quota」触发升级，Trae 族被退避到 18:27）。
+ *
+ * @param {{code?: string, message?: string}} input 错误体里解析出的码与文案
+ * @returns {boolean} true = 额度耗尽
+ */
+export function isQuotaExhausted({ code = '', message = '' } = {}) {
+    const codeText = String(code || '').toLowerCase();
+    for (const item of QUOTA_CODES) {
+        // 上游码常带前缀（trae_plan_limit / dumate_quota_exhausted），按包含判
+        if (codeText.includes(item)) {
+            return true;
+        }
+    }
+    const messageText = String(message || '').toLowerCase();
+    return QUOTA_WORDS.some(word => messageText.includes(word));
+}
 
 /** route_empty 里属于「能力未声明」的文案关键词 */
 export const CAPABILITY_WORDS = ['不支持工具调用', '能力未声明', '不支持图片输入', '不支持视频输入'];
@@ -561,6 +626,23 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
 
     if (status === 429) {
         const configured = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
+        // 429 里的额度耗尽（没积分 / 套餐额度用尽）：不是风控限流，不能按升级规则锁号 + 退避渠道。
+        // 只冷却这个号（上游 reset 可信就采用，否则按配置值兜底 + 抖动），本单换号 / 换渠道重试。
+        // kind 用 quota 而不是 rateLimit：proxy 的 429 升级只认 rateLimit（proxy.js 的 noteRateLimit），
+        // 所以这里不用改 proxy，额度 429 也不会被计进「窗口内第 N 次限流」。
+        if (isQuotaExhausted({ code, message })) {
+            const quotaUpstreamSec = cooldownSeconds(configured);
+            const quotaSec = quotaUpstreamSec >= configured ? quotaUpstreamSec : fallbackCooldown(configured);
+            const quotaText = quotaSec >= 60 ? `${Math.round(quotaSec / 60)} 分钟` : `${quotaSec} 秒`;
+            return decision({
+                kind: 'quota',
+                retryable: true,
+                accountCooldownSec: quotaSec,
+                channelBackoffSec: null,
+                punishChannel: false,
+                reason: `429 额度耗尽（非风控：该号冷却 ${quotaText}，本单换号重试）`
+            });
+        }
         // 上游给的恢复时间不能全信：网关对没给时间的 429 会自己兜底 60 秒
         // （errorPolicy.timeSource=fallback），照单全收会让号 1 分钟后又撞同一堵墙。
         // 上游时间不短于配置值才采用，否则按配置值 + 抖动冷却。
