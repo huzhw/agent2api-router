@@ -17,6 +17,8 @@ import { rawChannelIdOf } from '../../shared/accessKey.js';
  * - 成功 = `ok === true` 或 `status` 在 200–299；流式中断记 `status=0` 算失败；
  * - token 取最后一次尝试的 `totalTokens`（缺失时用输入 + 输出补），重试的中间行不重复累计；
  * - 首字 / 耗时只用成功请求，失败尝试的耗时没有参考价值；
+ * - 逐渠道响应时间（`channelRates` 的 msMin / msAvg / msMax）同样只收成功请求的
+ *   `durationMs`（总耗时，含生成）；最小 / 最大用真实样本，平均按样本数取整；
  * - 「今日按小时」按请求完成时刻（`ts`）落桶；「近 60 分钟」按同一时刻落分钟桶。
  *
  * 文件超过 maxFileBytes 时返回 partial=true 且统计为空：调用方据此显示「仅按内存流水」，
@@ -260,13 +262,38 @@ export function collectMonitor({
         // 渠道 / 模型 Top：按今日请求数排
         const provider = String(row.provider ?? '');
         if (provider) {
-            const channelBucket = byChannelMap.get(provider) ?? { provider, requests: 0, ok: 0, fail: 0, tokens: 0 };
+            const channelBucket = byChannelMap.get(provider) ?? {
+                provider,
+                requests: 0,
+                ok: 0,
+                fail: 0,
+                tokens: 0,
+                /** 成功请求的总耗时（毫秒）累计：页面「响应时间」卡的最小 / 平均 / 最大 */
+                msCount: 0,
+                msSum: 0,
+                msMin: null,
+                msMax: null
+            };
             channelBucket.requests += 1;
             channelBucket.tokens += rowTokens;
             if (rowOk) {
                 channelBucket.ok += 1;
             } else {
                 channelBucket.fail += 1;
+            }
+            // 响应时间只收成功行：失败 / 中断的耗时常是「一直等到断」，混进来会把均值带歪
+            if (rowOk) {
+                const duration = Number(row.durationMs);
+                if (Number.isFinite(duration) && duration >= 0) {
+                    channelBucket.msCount += 1;
+                    channelBucket.msSum += duration;
+                    if (channelBucket.msMin === null || duration < channelBucket.msMin) {
+                        channelBucket.msMin = duration;
+                    }
+                    if (channelBucket.msMax === null || duration > channelBucket.msMax) {
+                        channelBucket.msMax = duration;
+                    }
+                }
             }
             byChannelMap.set(provider, channelBucket);
         }
@@ -454,6 +481,10 @@ export function collectMonitor({
          * 与 byChannel 的区别：byChannel 是「量最大的 10 个渠道」，只够画榜；
          * 这份是当天所有接过请求的渠道，供大屏「渠道成功率」逐条列。
          * 口径与 today 相同（按 requestId 去重、结果取最后一次尝试），ok 就是成功数。
+         *
+         * 同时带响应时间读数（`msCount / msMin / msAvg / msMax`，毫秒）：
+         * 只统计成功请求的 `durationMs`（总耗时，含生成），失败 / 中断的耗时不计；
+         * 没样本时三个值都是 null，页面写「—」，不拿 0 冒充。
          */
         channelRates: [...byChannelMap.values()]
             .sort((left, right) => right.requests - left.requests)
@@ -461,7 +492,11 @@ export function collectMonitor({
                 provider: row.provider,
                 requests: row.requests,
                 ok: row.ok,
-                fail: row.fail
+                fail: row.fail,
+                msCount: row.msCount,
+                msMin: row.msMin,
+                msMax: row.msMax,
+                msAvg: row.msCount > 0 ? Math.round(row.msSum / row.msCount) : null
             })),
         /** 今日 Top 模型（按请求数，最多 10 条） */
         byModel: [...byModelMap.values()]

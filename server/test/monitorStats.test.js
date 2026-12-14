@@ -136,6 +136,33 @@ test('渠道成功率分账：今日全部有量渠道都出，不按请求数�
     assert.equal(byProvider.get('agent2api::p1').fail, 0);
 });
 
+test('逐渠道响应时间：最小 / 平均 / 最大只收成功请求的耗时', () => {
+    const dir = makeDir();
+    const now = new Date(2026, 11, 10, 10, 30, 0).getTime();
+    writeJsonl(dir, 'requests', new Date(now), [
+        { ts: new Date(2026, 11, 10, 10, 1, 0).getTime(), requestId: 'req-a1', provider: 'agent2api::trae', status: 200, durationMs: 1000 },
+        { ts: new Date(2026, 11, 10, 10, 2, 0).getTime(), requestId: 'req-a2', provider: 'agent2api::trae', status: 200, durationMs: 3000 },
+        { ts: new Date(2026, 11, 10, 10, 3, 0).getTime(), requestId: 'req-a3', provider: 'agent2api::trae', status: 200, durationMs: 2000 },
+        // 失败行的耗时（等到断）不计进响应时间
+        { ts: new Date(2026, 11, 10, 10, 4, 0).getTime(), requestId: 'req-a4', provider: 'agent2api::trae', status: 500, durationMs: 60000 },
+        // 另一个渠道只有失败：三个读数都该是 null，不拿 0 冒充
+        { ts: new Date(2026, 11, 10, 10, 5, 0).getTime(), requestId: 'req-b1', provider: 'agent2api::raccoon', status: 429, durationMs: 800 }
+    ]);
+    const data = collectMonitor({ dataDir: dir, now });
+
+    const byProvider = new Map(data.channelRates.map(item => [item.provider, item]));
+    const trae = byProvider.get('agent2api::trae');
+    assert.equal(trae.msCount, 3);
+    assert.equal(trae.msMin, 1000);
+    assert.equal(trae.msMax, 3000);
+    assert.equal(trae.msAvg, 2000);
+    const raccoon = byProvider.get('agent2api::raccoon');
+    assert.equal(raccoon.msCount, 0);
+    assert.equal(raccoon.msMin, null);
+    assert.equal(raccoon.msAvg, null);
+    assert.equal(raccoon.msMax, null);
+});
+
 test('流水文件超过上限时标 partial，不拿不完整读数冒充今日', () => {
     const dir = makeDir();
     const now = new Date(2026, 11, 10, 10, 30, 0).getTime();

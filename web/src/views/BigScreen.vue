@@ -12,7 +12,7 @@ import {
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
-import { accountText, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
+import { accountText, accessOfProvider, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
 import { useCountUp } from '../components/ro/useRoMotion.js';
@@ -27,7 +27,9 @@ import { useCountUp } from '../components/ro/useRoMotion.js';
  * 2. KPI 带：今日请求 / 成功率 / Token / 处理中 / 排队 / 换号 / 首字 P50 / 耗时 P95；
  * 3. 主区：左列上下两块（近 60 分钟流量 / 渠道成功率，左右两列排），中间两列五块
  *    （渠道实时 / 今日 24 小时趋势 / 第三列三张等高小卡：Top 渠道 / Top 模型 / 失败构成），最右一列实时链路；
- * 4. 底区五列：实时请求流、今日签到、接入读数、实测健康、换号原因。
+ * 4. 底区五列：实时请求流、签到 + 接入（上下叠成一列，各占半高）、响应时间、实测健康、换号原因。
+ *    签到与接入用半高卡（环形缩小、三轮分账保留、接入规模单行），
+ *    响应时间占单独一整列（今日成功请求的总耗时 最小/平均/最大）。
  *
  * 取数节奏：运行态与流水 5 秒、今日统计与接入 15 秒、签到 60 秒。
  * 数据全部来自 Router 自己的运行态与流水（monitor / status / requests / switches / makeup / overview / metrics），
@@ -200,39 +202,52 @@ const uptimeText = computed(() => {
     return `${minutes} 分`;
 });
 
-/** 接入清单（接入健康与规模） */
+/**
+ * 接入清单（接入健康与规模）。
+ *
+ * 只列**启用中**的接入：停用的接入不再参与接单，摆在「接入读数」里只会让人以为它在跑。
+ * 要看停用的并重新启用，去管理台「接入登记」页（那边读同一份全量清单）。
+ */
 const accessRows = computed(() => {
     const rows = Array.isArray(overview.value?.accesses) ? overview.value.accesses : [];
-    return rows.map(row => {
-        const today = row.today ?? null;
-        let tone = 'idle';
-        if (row.enabled !== true) {
-            tone = 'off';
-        } else if (row.health?.ok === true) {
-            tone = 'ok';
-        } else {
-            tone = 'danger';
-        }
-        return {
-            id: row.id,
-            label: row.label ?? row.id,
-            tone,
-            enabled: row.enabled === true,
-            requests: today ? numOf(today.requests) : null,
-            tokens: today ? numOf(today.totalTokens) : null,
-            inflight: numOf(row.runtime?.inflight),
-            cooling: numOf(row.runtime?.cooling),
-            locked: numOf(row.runtime?.locked),
-            channels: numOf(row.scale?.channels),
-            accounts: numOf(row.scale?.accounts),
-            error: row.error ?? row.health?.detail ?? ''
-        };
-    });
+    return rows
+        .filter(row => row.enabled === true)
+        .map(row => {
+            const today = row.today ?? null;
+            // 停用的已在上面滤掉，这里只剩「探活正常 / 异常」两档
+            let tone = 'danger';
+            if (row.health?.ok === true) {
+                tone = 'ok';
+            }
+            return {
+                id: row.id,
+                label: row.label ?? row.id,
+                tone,
+                requests: today ? numOf(today.requests) : null,
+                tokens: today ? numOf(today.totalTokens) : null,
+                inflight: numOf(row.runtime?.inflight),
+                cooling: numOf(row.runtime?.cooling),
+                locked: numOf(row.runtime?.locked),
+                channels: numOf(row.scale?.channels),
+                accounts: numOf(row.scale?.accounts),
+                error: row.error ?? row.health?.detail ?? ''
+            };
+        });
 });
 
-/** 接入健康数：启用且探活正常 */
+/**
+ * 启用中的接入 id 集合：响应时间卡只列这些接入下的渠道。
+ * 停用接入当天可能还留有流水（停用前跑的），混进来会冒出同名的第二行渠道，
+ * 与「接入读数只列启用」的口径也对不上；清单还没读到时返回空集合（先不过滤）。
+ */
+const enabledAccessIds = computed(() => {
+    const rows = Array.isArray(overview.value?.accesses) ? overview.value.accesses : [];
+    return new Set(rows.filter(row => row.enabled === true).map(row => String(row.id)));
+});
+
+/** 接入健康数：启用且探活正常（accessRows 已只含启用中的接入） */
 const healthyAccessText = computed(() => {
-    const rows = accessRows.value.filter(row => row.enabled);
+    const rows = accessRows.value;
     if (rows.length === 0) {
         return '—';
     }
@@ -260,8 +275,9 @@ const persistenceWarn = computed(() => status.value?.persistence?.mode === 'memo
 /** 告警条数：接入探活异常 + 惩罚降级 + 排队积压（大屏只报「现在要处理」的） */
 const alertCount = computed(() => {
     let count = 0;
+    // accessRows 已滤掉停用接入；探活不正常的都算一条
     for (const row of accessRows.value) {
-        if (row.enabled && row.tone !== 'ok') {
+        if (row.tone !== 'ok') {
             count += 1;
         }
     }
@@ -633,6 +649,67 @@ const channelRateVisible = computed(() => channelRateRows.value.slice(0, RATE_RO
 
 /** 没露出的渠道数（卡脚提示，不假装这就是全部） */
 const channelRateHidden = computed(() => Math.max(0, channelRateRows.value.length - channelRateVisible.value.length));
+
+// ── 响应时间 ────────────────────────────────────────────────
+
+/** 卡内最多几行：底区卡片一屏放得下 9 行，多出来的折成卡脚一行 */
+const LATENCY_ROWS = 9;
+
+/**
+ * 今日各渠道成功请求的响应时间（总耗时，含生成）。
+ *
+ * 数据来自 monitor.channelRates 的 msCount / msMin / msAvg / msMax：
+ * 后端按 requestId 去重、只收成功请求的 durationMs，前端不自己再算（口径只有一份）。
+ * 没有成功样本的渠道（msCount = 0）不上榜 —— 页面写「—」，不拿 0 冒充。
+ * 停用接入下的渠道也不上榜（当天留下的旧流水会冒出同名第二行，且它已不接单）。
+ *
+ * 排序按平均耗时降序：这张卡是给「找出慢渠道」用的。
+ * 色档：平均 ≥ 60 秒红、≥ 30 秒黄（流式总耗时随输出长度涨，看均值加最大一起判）。
+ */
+const latencyRows = computed(() => {
+    const rows = Array.isArray(monitor.value?.channelRates) ? monitor.value.channelRates : [];
+    const enabled = enabledAccessIds.value;
+    const list = rows
+        .filter(row => numOf(row?.msCount) > 0)
+        // 接入清单还没读到时（集合为空）先不过滤，避免卡片空白
+        .filter(row => enabled.size === 0 || enabled.has(accessOfProvider(row?.provider)))
+        .map(row => {
+            const avg = numOf(row?.msAvg);
+            let tone = 'ok';
+            if (avg >= 60000) {
+                tone = 'danger';
+            } else if (avg >= 30000) {
+                tone = 'warn';
+            }
+            return {
+                provider: String(row?.provider ?? ''),
+                label: rankLabelOf(row?.provider),
+                samples: numOf(row?.msCount),
+                avg,
+                min: numOf(row?.msMin),
+                max: numOf(row?.msMax),
+                tone
+            };
+        });
+    // 不同渠道的简称可能撞名（同家上游的主条目与插件条目）：撞了就退回裸渠道 id，别出现两行同名
+    const labelCount = new Map();
+    for (const row of list) {
+        labelCount.set(row.label, (labelCount.get(row.label) ?? 0) + 1);
+    }
+    for (const row of list) {
+        if (labelCount.get(row.label) > 1) {
+            row.label = bareProvider(row.provider);
+        }
+    }
+    list.sort((left, right) => right.avg - left.avg);
+    return list;
+});
+
+/** 卡里显示的渠道：按平均耗时降序取前 9 个 */
+const latencyVisible = computed(() => latencyRows.value.slice(0, LATENCY_ROWS));
+
+/** 没露出的渠道数（卡脚提示，不假装这就是全部） */
+const latencyHidden = computed(() => Math.max(0, latencyRows.value.length - latencyVisible.value.length));
 
 // ── 失败构成（环形） ────────────────────────────────────────
 
@@ -1347,7 +1424,7 @@ const readFailed = computed(() => error.value !== '');
             </article>
         </section>
 
-        <!-- ══ 底区：请求流 / 签到 / 接入 / 失败构成 / 换号原因 ══ -->
+        <!-- ══ 底区：请求流 / 签到 / 接入 / 响应时间 / 实测健康 / 换号原因 ══ -->
         <section class="bs-bottom">
             <!-- 实时请求流 -->
             <article class="bs-card is-stream">
@@ -1370,65 +1447,100 @@ const readFailed = computed(() => error.value !== '');
                 </div>
             </article>
 
-            <!-- 今日签到 -->
-            <article class="bs-card">
-                <header class="bs-card-head">
-                    <h2>今日签到</h2>
-                    <span class="bs-card-meta">{{ makeupStateText }}</span>
-                </header>
-                <div class="bs-makeup">
-                    <div class="bs-ring is-makeup">
-                        <svg viewBox="0 0 80 80" aria-hidden="true">
-                            <circle class="bs-ring-track" cx="40" cy="40" :r="MAKEUP_R" />
-                            <circle
-                                class="bs-ring-value is-ok"
-                                cx="40"
-                                cy="40"
-                                :r="MAKEUP_R"
-                                :stroke-dasharray="makeupDash"
-                                transform="rotate(-90 40 40)"
-                            />
-                        </svg>
-                        <span class="bs-ring-text">
-                            <b>{{ makeupRate === null ? '—' : makeupRate }}</b>
-                            <em v-if="makeupRate !== null">%</em>
-                        </span>
-                    </div>
-                    <div class="bs-makeup-side">
-                        <div class="bs-makeup-counts">
-                            <span>已签 <b>{{ fmtInt(makeupCounts?.done) }}</b></span>
-                            <span>待签 <b>{{ fmtInt(makeupCounts?.pending) }}</b></span>
-                            <span :class="{ 'is-danger': numOf(makeupCounts?.failed) > 0 }">
-                                失败 <b>{{ fmtInt(makeupCounts?.failed) }}</b>
+            <!-- 签到 + 接入：上下叠成一列（各占半高），腾出的整列给响应时间 -->
+            <div class="bs-stack">
+                <!-- 今日签到：环形 + 计数 / 三轮分账 / 下一轮 -->
+                <article class="bs-card">
+                    <header class="bs-card-head">
+                        <h2>今日签到</h2>
+                        <span class="bs-card-meta">{{ makeupStateText }}</span>
+                    </header>
+                    <div class="bs-makeup is-half">
+                        <div class="bs-ring is-makeup">
+                            <svg viewBox="0 0 80 80" aria-hidden="true">
+                                <circle class="bs-ring-track" cx="40" cy="40" :r="MAKEUP_R" />
+                                <circle
+                                    class="bs-ring-value is-ok"
+                                    cx="40"
+                                    cy="40"
+                                    :r="MAKEUP_R"
+                                    :stroke-dasharray="makeupDash"
+                                    transform="rotate(-90 40 40)"
+                                />
+                            </svg>
+                            <span class="bs-ring-text">
+                                <b>{{ makeupRate === null ? '—' : makeupRate }}</b>
+                                <em v-if="makeupRate !== null">%</em>
                             </span>
                         </div>
-                        <div class="bs-makeup-rounds">
-                            <span v-for="round in makeupRounds" :key="round.key">
-                                {{ round.label }} <b>{{ round.done }}</b>/{{ round.total }}
-                            </span>
-                        </div>
-                        <div class="bs-makeup-next">
-                            下一轮 <b>{{ nextRun.text }}</b> <em>{{ nextRun.remain }}</em>
+                        <div class="bs-makeup-side">
+                            <div class="bs-makeup-counts">
+                                <span>已签 <b>{{ fmtInt(makeupCounts?.done) }}</b></span>
+                                <span>待签 <b>{{ fmtInt(makeupCounts?.pending) }}</b></span>
+                                <span :class="{ 'is-danger': numOf(makeupCounts?.failed) > 0 }">
+                                    失败 <b>{{ fmtInt(makeupCounts?.failed) }}</b>
+                                </span>
+                            </div>
+                            <div class="bs-makeup-rounds">
+                                <span v-for="round in makeupRounds" :key="round.key">
+                                    {{ round.label }} <b>{{ round.done }}</b>/{{ round.total }}
+                                </span>
+                            </div>
+                            <div class="bs-makeup-next">
+                                下一轮 <b>{{ nextRun.text }}</b> <em>{{ nextRun.remain }}</em>
+                            </div>
                         </div>
                     </div>
-                </div>
-            </article>
+                </article>
 
-            <!-- 接入读数 -->
+                <!-- 接入读数：只列启用中的接入，单行三段（名字 / 规模 / 读数） -->
+                <article class="bs-card">
+                    <header class="bs-card-head">
+                        <h2>接入读数</h2>
+                        <span class="bs-card-meta">仅启用</span>
+                    </header>
+                    <ul class="bs-access-list">
+                        <li v-for="row in accessRows" :key="row.id" :title="row.label">
+                            <i class="bs-dot" :class="`is-${row.tone}`"></i>
+                            <span class="bs-access-name">{{ row.label }}</span>
+                            <span class="bs-access-scale">{{ row.channels }} 渠道 · {{ row.accounts }} 号</span>
+                            <span class="bs-access-value">{{ row.requests === null ? '—' : fmtInt(row.requests) }}</span>
+                        </li>
+                        <li v-if="accessRows.length === 0" class="bs-empty">还没读到接入清单</li>
+                    </ul>
+                </article>
+            </div>
+
+            <!-- 响应时间：今日各渠道成功请求的总耗时（慢的在前） -->
             <article class="bs-card">
                 <header class="bs-card-head">
-                    <h2>接入读数</h2>
-                    <span class="bs-card-meta">各读各账</span>
+                    <h2>响应时间</h2>
+                    <span class="bs-card-meta">今日成功 · 总耗时</span>
                 </header>
-                <ul class="bs-access-list">
-                    <li v-for="row in accessRows" :key="row.id">
-                        <i class="bs-dot" :class="`is-${row.tone}`"></i>
-                        <span class="bs-access-name">{{ row.label }}</span>
-                        <span class="bs-access-scale">{{ row.channels }} 渠道 · {{ row.accounts }} 号</span>
-                        <span class="bs-access-value">{{ row.requests === null ? '—' : fmtInt(row.requests) }}</span>
-                    </li>
-                    <li v-if="accessRows.length === 0" class="bs-empty">还没读到接入清单</li>
-                </ul>
+                <div class="bs-latency">
+                    <div class="bs-latency-head">
+                        <span>渠道</span>
+                        <span class="is-num">平均</span>
+                        <span class="is-num">最小</span>
+                        <span class="is-num">最大</span>
+                    </div>
+                    <div
+                        v-for="row in latencyVisible"
+                        :key="row.provider"
+                        class="bs-latency-row"
+                        :title="`${row.label} · 样本 ${row.samples}`"
+                    >
+                        <span class="bs-latency-name">
+                            <ProviderLogo :provider="row.provider" :label="row.label" :size="11" :radius="3" />
+                            <em>{{ row.label }}</em>
+                        </span>
+                        <b class="bs-latency-avg" :class="`is-${row.tone}`">{{ fmtMs(row.avg) }}</b>
+                        <span class="bs-latency-min">{{ fmtMs(row.min) }}</span>
+                        <span class="bs-latency-max">{{ fmtMs(row.max) }}</span>
+                    </div>
+                    <div v-if="latencyVisible.length === 0" class="bs-empty">今天还没有成功请求的耗时样本</div>
+                </div>
+                <div v-if="latencyHidden > 0" class="bs-card-foot">另有 {{ latencyHidden }} 个渠道未显示</div>
             </article>
 
             <!-- 实测健康：样本够的「渠道 × 模型」里成功率最低的几条（近窗，不是今日） -->
@@ -2399,12 +2511,26 @@ const readFailed = computed(() => error.value !== '');
 }
 
 /* ── 底区 ───────────────────────────────────────────────── */
+/* 五列：第二列里签到与接入上下叠（各半高），响应时间占单独一列 */
 .bs-bottom {
     position: relative;
     z-index: 1;
     display: grid;
-    grid-template-columns: 2.1fr 1.15fr 1.05fr 1.05fr 1.05fr;
+    grid-template-columns: 2.1fr 0.88fr 1.25fr 1.02fr 1.02fr;
     gap: clamp(6px, 0.7vw, 12px);
+    min-height: 0;
+}
+
+/* 半高叠放：两卡共享一列，行高均分；卡片自己压内容，不撑破这一列 */
+.bs-stack {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(6px, 0.7vw, 12px);
+    min-width: 0;
+    min-height: 0;
+}
+
+.bs-stack > .bs-card {
     min-height: 0;
 }
 
@@ -2702,6 +2828,7 @@ const readFailed = computed(() => error.value !== '');
     color: var(--bs-danger);
 }
 
+/* 三轮分账：主轮 / 复检 / 晚场（半高卡里与计数同字号） */
 .bs-makeup-rounds {
     display: flex;
     flex-wrap: wrap;
@@ -2714,6 +2841,31 @@ const readFailed = computed(() => error.value !== '');
     color: var(--bs-text-soft);
     font-family: var(--font-mono);
     font-weight: 600;
+}
+
+/* 半高卡版签到：环形靠左压到 44–60px，右侧三行（计数 / 三轮 / 下一轮）收到最小字号 */
+.bs-makeup.is-half {
+    gap: clamp(6px, 0.7vw, 10px);
+}
+
+.bs-makeup.is-half .bs-ring {
+    width: clamp(44px, 3.2vw, 60px);
+    height: clamp(44px, 3.2vw, 60px);
+}
+
+.bs-makeup.is-half .bs-ring-text b {
+    font-size: clamp(12px, 0.95vw, 16px);
+}
+
+.bs-makeup.is-half .bs-makeup-side {
+    gap: 1px;
+}
+
+.bs-makeup.is-half .bs-makeup-counts,
+.bs-makeup.is-half .bs-makeup-rounds,
+.bs-makeup.is-half .bs-makeup-next {
+    gap: 2px 8px;
+    font-size: clamp(8px, 0.56vw, 10.5px);
 }
 
 .bs-makeup-next {
@@ -2782,6 +2934,100 @@ const readFailed = computed(() => error.value !== '');
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     text-align: right;
+}
+
+/* ── 响应时间 ───────────────────────────────────────────── */
+.bs-latency {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: clamp(2px, 0.35vh, 5px);
+    min-height: 0;
+    overflow: hidden;
+}
+
+.bs-latency-head,
+.bs-latency-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 48px 42px 42px;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 0 3px;
+}
+
+.bs-latency-head {
+    padding-bottom: 3px;
+    border-bottom: 1px solid rgba(17, 24, 39, 0.07);
+    color: var(--bs-faint);
+    font-size: clamp(8.5px, 0.58vw, 10.5px);
+}
+
+.bs-latency-head .is-num {
+    text-align: right;
+}
+
+.bs-latency-row {
+    flex: 0 0 auto;
+    padding: 2px 3px;
+    border-radius: 5px;
+    color: var(--bs-text-soft);
+    font-size: clamp(9.5px, 0.66vw, 12px);
+    transition: background-color 0.14s ease;
+}
+
+.bs-latency-row:hover {
+    background: rgba(79, 70, 229, 0.06);
+}
+
+/* 渠道名：图标 + 简称，窄列放不下就省略尾巴（完整键在悬停里） */
+.bs-latency-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.bs-latency-name em {
+    overflow: hidden;
+    color: var(--bs-text-soft);
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-latency-avg,
+.bs-latency-min,
+.bs-latency-max {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.bs-latency-avg {
+    color: var(--bs-text);
+    font-weight: 650;
+}
+
+.bs-latency-avg.is-ok {
+    color: var(--bs-ok);
+}
+
+.bs-latency-avg.is-warn {
+    color: var(--bs-warn);
+}
+
+.bs-latency-avg.is-danger {
+    color: var(--bs-danger);
+}
+
+.bs-latency-min,
+.bs-latency-max {
+    overflow: hidden;
+    color: var(--bs-muted);
+    font-size: clamp(8.5px, 0.58vw, 10.5px);
+    text-overflow: ellipsis;
 }
 
 /* ── 实测健康 ───────────────────────────────────────────── */
