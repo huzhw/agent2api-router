@@ -356,7 +356,10 @@ const businesses = computed(() => {
         return STATIC_BUSINESSES;
     }
     const list = Array.isArray(snapshot.list) ? snapshot.list : [];
-    const keys = list.length > 0 ? list.map(row => row.id) : ['agent2api', 'zcode2api'];
+    // 停用的接入不进顶部菜单：只留启用中的（重开入口在「接入登记」页，那里列全部接入和开关）。
+    // 已停用接入的深链仍可打开，只是不在菜单里占一行。
+    const enabledKeys = list.filter(row => row && row.enabled === true).map(row => row.id);
+    const keys = list.length > 0 ? enabledKeys : ['agent2api', 'zcode2api'];
     const result = [ROUTE_BUSINESS];
     for (const key of keys) {
         // 两家有具名读数（网关探活 / 控制台探活）优先用；其它接入用 list 行
