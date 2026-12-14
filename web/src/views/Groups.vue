@@ -10,7 +10,7 @@ import { providerTint } from '../providerTint.js';
 import { fetchGroupPlan, forceRefresh, cleanupExtraGroups } from '../api.js';
 import { fmtClock, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel, providerRank } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, providerRank, isFallbackProvider } from '../composables/useChannelMeta.js';
 import AccessChip from '../components/AccessChip.vue';
 
 /**
@@ -600,6 +600,7 @@ async function doClean() {
                                     <tr v-for="item in filteredStale" :key="item.account">
                                         <td>
                                             <span class="groups-name">{{ providerLabel(item.provider, { withAccess: false }) }}</span>
+                                            <span v-if="isFallbackProvider(item.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                             <AccessChip :access-id="accessIdOfRow(item)" />
                                             <span class="groups-account-sub">{{ item.provider }}</span>
                                         </td>

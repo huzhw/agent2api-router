@@ -10,7 +10,7 @@ import { ensureIcons } from '../icons.js';
 import { fetchRequests } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtDurationTitle, fmtTokenUsage, fmtTokenExact, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 
 /**
  * 请求流水页（大白话）：谁接的活 · 成没成功 · 首字多快 · 花了多少 token。
@@ -414,6 +414,7 @@ onBeforeUnmount(() => {
                                             <ProviderLogo :provider="row.request.provider" :label="providerLabel(row.request.provider)" :size="18" :radius="5" />
                                             <div class="req-ch-text">
                                                 <span class="req-ch-name" :title="providerLabel(row.request.provider)">{{ providerLabel(row.request.provider, { withAccess: false }) }}</span>
+                                                <span v-if="isFallbackProvider(row.request.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，这单是候选耗尽后由它承接的"><i class="chip-dot"></i>兜底</span>
                                                 <span class="req-ch-sub" :title="row.request.upstreamModel">
                                                     <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
                                                     <AccessChip :access-id="accessIdOfRow(row.request)" />

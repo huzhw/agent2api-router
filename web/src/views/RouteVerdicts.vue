@@ -8,7 +8,7 @@ import { fmtClock } from '../format.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
 import Icon from '../components/Icon.vue';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 
 /**
  * 权重来源页（只读）：按「渠道 × 模型」逐条列出判定，官转、官渠同表展示，类型列区分：
@@ -342,6 +342,7 @@ onBeforeUnmount(() => {
                             <td>
                                 <div class="rv-two-line">
                                     <span class="rv-name" :title="row.providerLabel">{{ row.providerLabel }}</span>
+                                    <span v-if="isFallbackProvider(row.providerId)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                     <span class="rv-id" :title="row.providerId">{{ row.providerId }}</span>
                                     <AccessChip :access-id="row.accessId" />
                                     <!-- 口径甲：同名渠道在多家接入都出现，两行都显示，并标一句共用同一份知识库 -->

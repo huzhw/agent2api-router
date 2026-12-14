@@ -7,7 +7,7 @@ import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
 import { fmtClock, fmtTokens, fmtDuration, fmtFullTime } from '../format.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 import { maskAccountName } from '../mask.js';
 import { fmtNumber } from '../usageReadings.js';
 import AccessChip from '../components/AccessChip.vue';
@@ -632,6 +632,10 @@ function specTitle(row) {
                                         </td>
                                         <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                         <td>
+                                            <!-- 兜底渠道：平时不参与选路（候选耗尽才进场），与启用/停用并列展示 -->
+                                            <span v-if="isFallbackProvider(row.provider)" class="chip status warn">
+                                                <i class="chip-dot"></i>兜底
+                                            </span>
                                             <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                                 <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
                                             </span>

@@ -8,7 +8,7 @@ import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
 import { askConfirm } from '../confirm.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta, isFallbackProvider } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { fmtClock, fmtTokens, toMillis } from '../format.js';
@@ -778,6 +778,7 @@ onMounted(() => {
                             <ProviderLogo :provider="group.id" :label="group.label" :size="22" :radius="5" />
                             <div class="pm-group-text">
                                 <span class="pm-group-name" :title="group.label">{{ group.label }}</span>
+                                <span v-if="isFallbackProvider(group.id)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                 <span class="pm-group-id" :title="group.id">{{ group.id }}</span>
                             </div>
                         </div>

@@ -6,7 +6,7 @@ import ModelName from '../components/ModelName.vue';
 import Icon from '../components/Icon.vue';
 import { fmtClock, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 import AccessChip from '../components/AccessChip.vue';
 
 /**
@@ -186,6 +186,7 @@ const stats = computed(() => {
                             <tr v-for="member in pool.members" :key="member.id">
                                 <td>
                                     <span class="pools-name" :title="providerLabel(member.provider, { withAccess: false })">{{ providerLabel(member.provider, { withAccess: false }) }}</span>
+                                    <span v-if="isFallbackProvider(member.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                     <AccessChip :access-id="accessIdOfRow(member)" />
                                     <span class="pools-sub" :title="member.provider">{{ member.provider }}</span>
                                 </td>

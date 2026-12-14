@@ -4,7 +4,7 @@ import Icon from '../components/Icon.vue';
 import { fetchAccessChannels, fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 import AccessChip from '../components/AccessChip.vue';
 import { LOCK_TYPES, lockTypeOf } from '../../../shared/lockTypes.js';
 
@@ -378,6 +378,7 @@ function remainingRatio(lock) {
                             <td class="mono locks-channel" :title="providerLabel(lock.provider, { withAccess: false }) || lock.provider">
                                 <div class="locks-channel-inner">
                                     <span class="locks-channel-text">{{ providerLabel(lock.provider, { withAccess: false }) || lock.provider }}</span>
+                                    <span v-if="isFallbackProvider(lock.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                     <AccessChip :access-id="accessIdOfRow(lock)" />
                                     <span
                                         v-if="(lock.members?.length ?? 1) > 1"

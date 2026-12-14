@@ -7,7 +7,7 @@ import { askConfirm } from '../confirm.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import ModelName from '../components/ModelName.vue';
 import AccessChip from '../components/AccessChip.vue';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, isFallbackProvider } from '../composables/useChannelMeta.js';
 import { resolveModelGroup, normalizeModelId } from '../../../shared/modelMeta.js';
 
 /**
@@ -1020,6 +1020,7 @@ onMounted(() => {
                                         <span class="cap-provider-cell">
                                             <ProviderLogo :provider="m.provider" :label="providerLabel(m.provider, { withAccess: false })" :size="16" :radius="4" />
                                             <span class="add-model-name" :title="m.provider">{{ providerLabel(m.provider, { withAccess: false }) }}</span>
+                                            <span v-if="isFallbackProvider(m.provider)" class="chip status warn" title="兜底渠道：平时不参与选路，候选耗尽才进场"><i class="chip-dot"></i>兜底</span>
                                             <AccessChip :access-id="m.accessId" />
                                         </span>
                                         <span class="account-sub">{{ m.provider }}</span>
