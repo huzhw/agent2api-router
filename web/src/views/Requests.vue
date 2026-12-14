@@ -25,6 +25,14 @@ import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, isFallb
 const REFRESH_MS = 5000;
 const PAGE_SIZE = 15;
 
+/**
+ * 锁定接入：各接入自己的「请求日志」页传 accessId，只显示这一家的请求；
+ * 路由中心的「请求流水」不传，保持全部接入 + 手动筛选。
+ */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+
 /** 输入框高度按设计令牌走 30px（naive small 默认 28px，只改本页这一处主题变量）。 */
 const searchTheme = { heightSmall: '30px' };
 
@@ -32,7 +40,7 @@ const requests = ref([]);
 const keyword = ref('');
 const filter = ref('all');
 /** 接入筛选：'all' = 不筛；其余是接入 id（agent2api / zcode2api / 以后新加的） */
-const accessFilter = ref('all');
+const accessFilter = ref(props.accessId || 'all');
 const page = ref(1);
 const updatedAt = ref(0);
 const loading = ref(false);
@@ -191,11 +199,21 @@ watch([keyword, filter, accessFilter], () => {
     page.value = 1;
 });
 
+// 锁定接入：切子系统时同一组件实例可能被复用，props.accessId 变了要把筛位同步过去
+watch(() => props.accessId, (id) => {
+    accessFilter.value = id || 'all';
+    page.value = 1;
+});
+
 /**
  * 接入筛选兜底：筛选项按当前流水里的接入生成，选了某一家之后它的记录全部滚出 200 条环，
  * 选项卡和整条筛选栏都会消失、筛位却还停在它上面 —— 自动回到「全部」。
+ * 锁定接入的页面例外：它就该停在这家（没记录时显示空表，不能自己跳回「全部」把别家混进来）。
  */
 watch(accessOptions, (options) => {
+    if (props.accessId) {
+        return;
+    }
     if (accessFilter.value === 'all') {
         return;
     }
@@ -296,8 +314,9 @@ onBeforeUnmount(() => {
                         <button class="seg-btn" :class="{ active: filter === 'fail' }" @click="filter = 'fail'">失败</button>
                     </div>
                 </div>
-                <!-- 接入筛选：两家以上接入都在跑时才出现（单接入时这一栏只是噪音） -->
-                <div v-if="accessOptions.length > 1" class="acct-field">
+                <!-- 接入筛选：两家以上接入都在跑时才出现（单接入时这一栏只是噪音）；
+                     锁定接入的页面隐藏这一栏 —— 它只看自己那摊，不提供切换 -->
+                <div v-if="!props.accessId && accessOptions.length > 1" class="acct-field">
                     <span class="acct-field-label">接入</span>
                     <div class="seg">
                         <button class="seg-btn" :class="{ active: accessFilter === 'all' }" @click="accessFilter = 'all'">
@@ -313,6 +332,11 @@ onBeforeUnmount(() => {
                             {{ option.label }} <span class="seg-count">{{ option.count }}</span>
                         </button>
                     </div>
+                </div>
+                <!-- 锁定接入的页面给出归属提示，一眼知道看的是哪家 -->
+                <div v-else-if="props.accessId" class="acct-field">
+                    <span class="acct-field-label">接入</span>
+                    <span class="chip status info"><i class="chip-dot"></i>{{ accessLabelOf(props.accessId) }}</span>
                 </div>
                 <span class="req-toolbar-note">只显示最近 200 条，完整记录保留 7 天</span>
                 <div class="acct-toolbar-actions">

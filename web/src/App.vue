@@ -170,7 +170,8 @@ const STATIC_BUSINESSES = [
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
                     { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定：为什么被跳过（只读）' },
                     { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
-                    { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' }
+                    { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
+                    { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Agent2API 自己的请求：谁接的、成没成功、首字与 token（只读）' }
                 ]
             },
             {
@@ -209,7 +210,8 @@ const STATIC_BUSINESSES = [
                     { id: 'z2a-quota', label: '额度明细', icon: 'stack', hint: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
                     { id: 'z2a-tiers', label: '模型档位', icon: 'stack', hint: '每个号池模型落在第几档规格（按能力自动算 · 只读）' },
                     { id: 'z2a-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与每模型可用号数（只读）' },
-                    { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '上游 / 连接参数（脱敏）、账号库路径与能力位（只读）' }
+                    { id: 'z2a-settings', label: '接入参数', icon: 'settings', hint: '上游 / 连接参数（脱敏）、账号库路径与能力位（只读）' },
+                    { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Zcode2API 自己的请求：谁接的、成没成功、首字与 token（只读）' }
                 ]
             },
             {
@@ -240,7 +242,8 @@ const GENERIC_ACCESS_BUSINESS = {
                 { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 凭证到期 / 冷却 / 额度桶（只读）' },
                 { id: 'acc-tiers', label: '模型档位', icon: 'stack', hint: '每个池成员落在第几档规格（按能力自动算 · 只读）' },
                 { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
-                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '上游说明、连接参数（脱敏）与能力位（只读）' }
+                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '上游说明、连接参数（脱敏）与能力位（只读）' },
+                { id: 'acc-requests', label: '请求日志', icon: 'list', hint: '这家接入自己的请求：谁接的、成没成功、首字与 token（只读）' }
             ]
         },
         {
@@ -450,6 +453,7 @@ const VIEWS = {
     locks: Locks,
     vision: Vision,
     requests: Requests,
+    'acc-requests': Requests,
     switchlog: SwitchLog,
     accounts: Accounts,
     limiters: Limiters,
@@ -515,6 +519,8 @@ const GENERIC_ACCESS_VIEW_IDS = new Set([
     'acc-params',
     'acc-tasks',
     'acc-rules',
+    // 各接入自己的请求日志（复用请求流水页，锁死当前接入）
+    'acc-requests',
     'z2a-tiers',
     // z2a-settings 与 z2a-tiers 一样复用通用组件，但要固定归 Zcode2API（见 VIEW_BUSINESS）
     'z2a-settings'
@@ -569,6 +575,7 @@ const VIEW_META = {
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
     'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },
+    'acc-requests': { title: '请求日志', subtitle: '这家接入自己的请求流水：谁接的 · 成没成功 · 首字与 token（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
     'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
@@ -972,12 +979,14 @@ const NAV_COMMON = {
     agent2api: [
         // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
         { title: '核心运行', ids: ['accounts', 'limiters', 'a2a-overview', 'models'] },
+        { title: '日志', ids: ['acc-requests'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
         { title: '任务与配额', ids: ['makeup', 'acc-tasks'] },
         { title: '失败', ids: ['acc-rules'] }
     ],
     zcode2api: [
         { title: '核心运行', ids: ['z2a-accounts', 'z2a-quota', 'z2a-tiers', 'z2a-models', 'z2a-settings'] },
+        { title: '日志', ids: ['acc-requests'] },
         { title: '任务', ids: ['acc-tasks'] },
         { title: '失败', ids: ['acc-rules'] }
     ]
@@ -986,6 +995,7 @@ const NAV_COMMON = {
 /** 没有专属菜单的接入用这份通用常用页（与 GENERIC_ACCESS_BUSINESS 的页面 id 对应） */
 const GENERIC_NAV_COMMON = [
     { title: '核心运行', ids: ['acc-accounts', 'acc-tiers', 'acc-models', 'acc-params'] },
+    { title: '日志', ids: ['acc-requests'] },
     { title: '任务', ids: ['acc-tasks'] },
     { title: '失败', ids: ['acc-rules'] }
 ];
