@@ -10,7 +10,8 @@ import { FIXED_FAILURE_SEC, CONTEXT_CAP_MIN_TOKENS, EXTERNAL_INFLIGHT_POLICY } f
 import { ENTRY_FUSE_POLICY } from '../../../../shared/failureDurations.js';
 import { fmtDateTime } from '../../format.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../../../shared/externalInflight.js';
-import { PROVIDER_FAILURE_RULES, ZCODE2API_MODEL_EXCLUDE_SEC, ZCODE2API_AUTH_LOCK_SEC } from '../../../../server/src/providerFailureRules.js';
+// 规则表已下沉 shared，前后端同一份；展示层只读结构，不再把 server 模块拉进浏览器包。
+import { PROVIDER_FAILURE_RULES } from '../../../../shared/providerFailureRules.js';
 import { accessIdOfRow, ensureChannelMeta, providerLabel, familyMembersOf } from '../../composables/useChannelMeta.js';
 import AccessChip from '../../components/AccessChip.vue';
 
@@ -299,14 +300,14 @@ const ROW_TEXT = {
     'zcode2api-model-unavailable': {
         how: 'Zcode2API 模型不可用（404，错误码或文案含 unsupported_model / model_not_allowed / model not found，不分大小写）',
         who: '该「渠道 × 模型」条目',
-        lock: () => `排除 ${fmtDuration(ZCODE2API_MODEL_EXCLUDE_SEC * 1000)}（固定值）`,
+        lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.zcode2apiModelExclude * 1000)}（固定值）`,
         impact: () => '上游不认这个模型（没上架 / 没权限），不是客户端参数错也不是号坏：不锁号、不退避渠道、不加失败换号锁，只把这个条目挡一段时间，本单换渠道重试，客户端拿到正常回答',
         rowClass: 'row-chan'
     },
     'zcode2api-key-denied': {
         how: 'Zcode2API 专用 key / 账号凭证被拒（401 / 403，无额外识别条件）',
         who: '该号',
-        lock: () => `冷却 ${fmtDuration(ZCODE2API_AUTH_LOCK_SEC * 1000)}（固定值）`,
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.zcode2apiAuthLock * 1000)}（固定值）`,
         impact: () => '专用 key 或账号凭证被拒：只冷却该号，不退避渠道（同渠道别的号照常）、不加失败换号锁；本单换渠道重试，错误不透传给客户端',
         rowClass: 'row-acct'
     }

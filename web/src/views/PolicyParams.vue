@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted } from 'vue';
-import { NInputNumber, NSelect, NSwitch } from 'naive-ui';
+import { NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
+import { ROUTING_DURATION_DEFAULTS } from '../../../shared/failureDurations.js';
 
 /**
  * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
@@ -15,9 +16,9 @@ const GROUPS = [
         hint: '一个渠道同时处理多少请求 · 换账号后锁定多久',
         fields: [
             { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '达到上限就换下一个渠道', min: 1, step: 1 },
-            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: '同渠道两次换号至少隔这么久（默认 1800 秒 = 30 分钟）；锁期内这个渠道不再换号，但照常接请求', min: 0, step: 1 },
-            { key: 'switchLockRefreshWithinSec', label: '稳定锁剩多少秒内补锁', hint: '用现有活跃号接请求时看一眼剩余锁窗，不足这么多秒就补一次锁（默认 600 秒 = 10 分钟）；0 = 不续期，锁只在激活 / 换号 / 失败时写', min: 0, step: 10 },
-            { key: 'switchLockRefreshToSec', label: '补锁补到多少秒', hint: '从本次请求时刻起算，把稳定锁补到这么久（默认 900 秒 = 15 分钟）；只补不缩，剩余锁窗更长时不动', min: 0, step: 10 },
+            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: `同渠道两次换号至少隔这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockSec / 60} 分钟）；锁期内这个渠道不再换号，但照常接请求`, min: 0, step: 1 },
+            { key: 'switchLockRefreshWithinSec', label: '稳定锁剩多少秒内补锁', hint: `用现有活跃号接请求时看一眼剩余锁窗，不足这么多秒就补一次锁（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec / 60} 分钟）；0 = 不续期，锁只在激活 / 换号 / 失败时写`, min: 0, step: 10 },
+            { key: 'switchLockRefreshToSec', label: '补锁补到多少秒', hint: `从本次请求时刻起算，把稳定锁补到这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec / 60} 分钟）；只补不缩，剩余锁窗更长时不动`, min: 0, step: 10 },
             { key: 'groupApplyDelayMs', label: '批量创建账号通道的间隔（毫秒）', hint: '批量写单账号通道时每组之间的停顿', min: 0, step: 10 }
         ]
     },
@@ -31,20 +32,20 @@ const GROUPS = [
             { key: 'slowFirstByteSec', label: '上游多久没响应算慢（秒）', hint: '超时没拿到首块 / 完整响应就中断，锁渠道 + 锁号后换渠道重试', min: 0, step: 5 },
             { key: 'slowChannelBackoffSec', label: '慢渠道暂停多少秒', hint: '被判慢的渠道锁多久，后续请求不再选它', min: 0, step: 10 },
             { key: 'slowAccountCooldownSec', label: '慢账号暂停多少秒', hint: '被判慢时当前号冷却多久，换个号再试', min: 0, step: 10 },
-            { key: 'callFailSwitchLockSec', label: '失败后锁换号多少秒', hint: '任意调用失败后给该渠道加一把独立的换号锁（默认 600 秒 = 10 分钟）；锁期内同渠道不换号，本单和后续请求都换其他渠道；账号锁照原规则独立生效', min: 0, step: 10 },
+            { key: 'callFailSwitchLockSec', label: '失败后锁换号多少秒', hint: `任意调用失败后给该渠道加一把独立的换号锁（默认 ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec / 60} 分钟）；锁期内同渠道不换号，本单和后续请求都换其他渠道；账号锁照原规则独立生效`, min: 0, step: 10 },
             { key: 'accountCooldownJitterPct', label: '暂停时长加多少百分比抖动', hint: '只对配置兜底值生效，上游给了精确恢复时间就不抖；避免多个号在同一秒一起解禁', min: 0, step: 5 },
             { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个渠道在下面窗口内累计撞满这么多次 429（不区分账号），说明这条渠道结构性不够用，锁号并把渠道一起退避；0 = 不升级', min: 0, step: 1 },
-            { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: '在这个窗口内数 429 次数；默认 1 小时', min: 60, step: 60 },
-            { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: '撞满升级就锁这么久；默认 4 小时（14400 秒）', min: 60, step: 600 },
+            { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: `在这个窗口内数 429 次数；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec / 3600} 小时`, min: 60, step: 60 },
+            { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: `撞满升级就锁这么久；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec / 3600} 小时（${ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec} 秒）`, min: 60, step: 600 },
             { key: 'rateLimitEscalateChannelBackoffSec', label: '限流升级后锁渠道多久（秒）', hint: '撞满升级时整条渠道一起退避：换同渠道其它号只是换个号撞同一堵墙；0 = 不锁渠道', min: 0, step: 600 },
             { key: 'accountCooldownMinSec', label: '最短暂停多少秒', hint: '再短的冷却也不低于这个值', min: 0, step: 1 },
             { key: 'permanentBlockSec', label: '账号永久失效后隔离多少秒', hint: '上游说「没有有效套餐 / 凭证无效 / 封禁」时隔离这么久', min: 0, step: 600 },
             { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用；撞上的那单换渠道重试', min: 0, step: 60 },
             { key: 'routeEmptyRetrySec', label: '模型条目临时排除多少秒', hint: '组内没有可用成员时只关这个渠道上的这个模型，不连带整条渠道', min: 0, step: 10 },
-            { key: 'regionBlockSec', label: '区域限制的条目排除多少秒', hint: '上游明说「这个模型在这个地区不给用」时，只关这个渠道上的这个模型并换渠道重试；不锁号（同渠道换号出口地区一样）。默认 6 小时，可改短', min: 0, step: 600 },
-            { key: 'accountModelExcludeSec', label: '号×模型不可用排除多少秒', hint: '上游说「这个号没提供 / 没权限用这个模型」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；按错误码判、不限状态码（400 / 403 / 502 都收）；默认 1 天', min: 0, step: 600 },
-            { key: 'contextCapSec', label: '上下文上限保留多少秒', hint: '上游报「参数 / 上下文不兼容」且请求较大时，记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求绕过它；默认 6 小时', min: 0, step: 600 },
-            { key: 'visionBlockSec', label: '图片能力屏蔽多少秒', hint: '带图请求撞上「图片上传失败 / 不支持图片输入」后，只屏蔽该渠道（或该条目）的图片能力，纯文本照常；默认 1 小时', min: 0, step: 600 },
+            { key: 'regionBlockSec', label: '区域限制的条目排除多少秒', hint: `上游明说「这个模型在这个地区不给用」时，只关这个渠道上的这个模型并换渠道重试；不锁号（同渠道换号出口地区一样）。默认 ${ROUTING_DURATION_DEFAULTS.regionBlockSec / 3600} 小时，可改短`, min: 0, step: 600 },
+            { key: 'accountModelExcludeSec', label: '号×模型不可用排除多少秒', hint: `上游说「这个号没提供 / 没权限用这个模型」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；按错误码判、不限状态码（400 / 403 / 502 都收）；默认 ${ROUTING_DURATION_DEFAULTS.accountModelExcludeSec / 86400} 天`, min: 0, step: 600 },
+            { key: 'contextCapSec', label: '上下文上限保留多少秒', hint: `上游报「参数 / 上下文不兼容」且请求较大时，记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求绕过它；默认 ${ROUTING_DURATION_DEFAULTS.contextCapSec / 3600} 小时`, min: 0, step: 600 },
+            { key: 'visionBlockSec', label: '图片能力屏蔽多少秒', hint: `带图请求撞上「图片上传失败 / 不支持图片输入」后，只屏蔽该渠道（或该条目）的图片能力，纯文本照常；默认 ${ROUTING_DURATION_DEFAULTS.visionBlockSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴；本单第一次重试不受这条约束，配 0 = 紧急停重试（连第一次也不放）', min: 0, step: 0.05, precision: 2 },
             { key: 'retryBudgetWindowSec', label: '重试预算统计窗口（秒）', hint: '按这个窗口统计请求数与重试数；窗口太短时忙时段容易把额度用光', min: 1, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
@@ -58,6 +59,12 @@ const GROUPS = [
             { key: 'queueMaxDepthPerChannel', label: '最多同时排多少人', hint: '排队人数超过这个数直接拒绝，不无限堆积', min: 1, step: 5 }
         ],
         extra: 'overflow'
+    },
+    {
+        title: '兜底渠道',
+        hint: '走投无路才出场的候补渠道（如只用于兜底的订阅号）',
+        fields: [],
+        extra: 'fallback'
     },
     {
         title: '估算与换大规格',
@@ -145,6 +152,7 @@ const config = useRoutingConfig({
         patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
         patch.accountPickMode = routing.accountPickMode ?? 'cursor';
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
+        patch.fallbackProviders = Array.isArray(routing.fallbackProviders) ? [...routing.fallbackProviders] : [];
         return patch;
     },
     diff(current, original) {
@@ -176,6 +184,9 @@ const config = useRoutingConfig({
             count += 1;
         }
         if (Number(current.poolDeadMemberThreshold ?? 2) !== Number(original.poolDeadMemberThreshold ?? 2)) {
+            count += 1;
+        }
+        if (JSON.stringify(current.fallbackProviders ?? []) !== JSON.stringify(original.fallbackProviders ?? [])) {
             count += 1;
         }
         return count;
@@ -239,6 +250,20 @@ const costOptions = [
     { label: '同分时选便宜的', value: 'tiebreak' },
     { label: '官方性之后直接比价格', value: 'prefer' }
 ];
+
+/** 兜底渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 fallbackProviders 数组互转。 */
+const fallbackText = computed({
+    get() {
+        const list = routing.value.fallbackProviders;
+        return Array.isArray(list) ? list.join(', ') : '';
+    },
+    set(value) {
+        routing.value.fallbackProviders = String(value ?? '')
+            .split(/[,，\s]+/)
+            .map(item => item.trim().toLowerCase())
+            .filter(Boolean);
+    }
+});
 
 /** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
 const stats = computed(() => ([
@@ -341,6 +366,23 @@ onMounted(refresh);
                                     :options="overflowOptions"
                                     :theme-overrides="controlTheme"
                                     class="pp-select"
+                                />
+                                <div class="pp-convert"></div>
+                            </div>
+                        </div>
+                        <div v-if="group.extra === 'fallback'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">兜底渠道（走投无路才用）</span>
+                                <span class="pp-key">fallbackProviders</span>
+                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，同族插件条目一起生效）；留空 = 不启用。平时不参与选路；没有可服务候选 / 排队满 / 排队超时 / 重试穷尽时才放进候选，之后完全按正常换号与重试流程走，请求流水带 fallback 标记。保存即生效</span>
+                            </div>
+                            <div class="pp-input">
+                                <n-input
+                                    v-model:value="fallbackText"
+                                    size="small"
+                                    placeholder="如：zcode（留空 = 不启用）"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-input-wide"
                                 />
                                 <div class="pp-convert"></div>
                             </div>
@@ -725,6 +767,12 @@ onMounted(refresh);
 }
 
 .pp-select {
+    flex: 0 0 240px;
+    width: 240px;
+}
+
+/* 兜底渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
+.pp-input-wide {
     flex: 0 0 240px;
     width: 240px;
 }

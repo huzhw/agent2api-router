@@ -94,10 +94,12 @@ export function useSwitchRules() {
             tierOutputCap: numOr(r.tierOutputCap, 64000),
             tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
             tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
-            escalateCount: numOr(r.rateLimitEscalateCount, 5),
+            // 升级计数与 config.js DEFAULTS.routing.rateLimitEscalateCount 同值（此前写 5，页面兜底与后端默认分叉）
+            escalateCount: numOr(r.rateLimitEscalateCount, 2),
             escalateWindow: numOr(r.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec),
             escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec),
-            tierFirst: tiers[0]?.context ?? 300000,
+            // 最低档上下文兜底与 config.js 出厂 tiers[0].context 同值（此前写 300000，换环境会露馅）
+            tierFirst: tiers[0]?.context ?? 250000,
             tierTop: tiers[tiers.length - 1]?.context ?? 1000000
         };
     });
@@ -124,8 +126,8 @@ export function useSwitchRules() {
         const stageVendor = `渠道专属失败（先按渠道识别，命中就按这里处理；没命中回「失败重试」页）：\nLobsterAI 额度码 40301（错误体 upstream_code）→ 只冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiCreditLock * 1000)}（固定值），不退避渠道，本单换渠道重试（账号无该模型权益 / 积分耗尽，签到补分后同号即恢复）；\nLobsterAI 风控码 40302（错误体 upstream_code）→ 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiAccountFreeze * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.lobsteraiChannelFreeze * 1000)}（固定值），本单换渠道重试；\nLobsterAI 拒收请求（400，无 upstream_code，文案「LobsterAI 未接受本次请求，请检查模型和请求参数」）→ 不锁号、不退避渠道、不排除条目，本单换渠道重试（只有非流式请求撞它，同渠道流式请求同等上下文照常 200）；\nLoomy 上游 4xx（400 / 413 / 422，错误码以 _upstream 结尾）→ 该号锁 ${fmtDuration(FIXED_FAILURE_SEC.loomyAccountLock * 1000)} + 整渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)}（固定值），本单换渠道重试；\nTrae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）→ 只排除该「渠道 × 模型」条目 ${fmtDuration(FIXED_FAILURE_SEC.traeModelExclude * 1000)}（固定值），同渠道其它模型照常，本单换渠道重试；\nTabbit 工具声明超预算（400 / 413 / 422，web_tools_invalid_request / 文案含「输入预算」）→ 本单换渠道（该条目本单排除，同一单不再重撞）；大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记该条目 ${fmtDuration(e.contextCap * 1000)} 上下文上限；\nCodeArts 请求体超上限（400，codearts_invalid_input / 文案「CodeArts 请求约 N MiB，超过上游 10 MiB 上限」）→ 本单换渠道（该条目本单排除，同一单不再重撞）；大请求（估算 ≥ ${CONTEXT_CAP_MIN_TOKENS / 10000} 万 token）记该条目 ${fmtDuration(e.contextCap * 1000)} 上下文上限（10 MiB 只属于 CodeArts 一家，换渠道大概率能接）；\nCodeArts 内容审核拒答（400 / 403，content_filter / codearts_content_blocked / 正文含「InferHub.ModelArts.81011」/「内容策略终止」）→ 不锁号（内容触发与号无关，同渠道换号只会再废一个号）、不退避渠道，只把该条目排除 ${fmtDuration(FIXED_FAILURE_SEC.codeartsContentRefuseExclude * 1000)}（固定值），本单换渠道重试，到期自动恢复；\nCodeArts 账号积分耗尽（400 / 403，正文含「TM.00001050」/「credits have been exhausted」）→ 只冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.codeartsCreditLock * 1000)}（固定值），不退避渠道、不罚渠道换号锁，本单换渠道重试（积分耗尽是号的问题，同渠道其它号余额正常）；\nCodeArts 上游 400 无业务码（400，正文只有「Upstream HTTP 400」）→ 不锁号、不退避渠道、不记上下文上限，本单换渠道重试（插件解析不出上游业务码时的兜底，只有非流式请求会撞）；\nqwenwork 上游拒绝访问（403，runtime_upstream_error / 文案「上游拒绝了本次访问」）→ 该号冷却 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock * 1000)}、该条目排除 ${fmtDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude * 1000)}（固定值），不退避整条渠道、不加失败换号锁，本单换渠道重试（实测多个不同账号都撞它，不是凭证失效）；
 OfficeAce AppKey 失效（401，正文含 APIG.1009 / AppKey or AppSecret is invalid）→ 只冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.officeaceAuthLock * 1000)}（固定值），不退避渠道、不加失败换号锁，本单换渠道重试（上游鉴权偶发拒绝，同号一分钟后又可 200）；
 OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked）→ 冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.officeaceMaasLock * 1000)}（固定值），本单换渠道重试（账号凭据缺 modelAppKey，需人工到 OfficeAce 客户端接入一次，同步后自动恢复）；
-Zcode2API 模型不可用（404，unsupported_model / model_not_allowed / model not found）→ 只排除该「渠道 × 模型」条目 60 秒（固定值），不锁号、不退避渠道，本单换渠道重试；
-Zcode2API 专用 key / 账号凭证被拒（401 / 403）→ 只冷却该号 10 分钟（固定值），不退避渠道、不加失败换号锁，本单换渠道重试。`;
+Zcode2API 模型不可用（404，unsupported_model / model_not_allowed / model not found）→ 只排除该「渠道 × 模型」条目 ${FIXED_FAILURE_SEC.zcode2apiModelExclude} 秒（固定值），不锁号、不退避渠道，本单换渠道重试；
+Zcode2API 专用 key / 账号凭证被拒（401 / 403）→ 只冷却该号 ${Math.round(FIXED_FAILURE_SEC.zcode2apiAuthLock / 60)} 分钟（固定值），不退避渠道、不加失败换号锁，本单换渠道重试。`;
         return { stage1, stage2, stage3, stage4, stage5, stageVendor };
     });
 
