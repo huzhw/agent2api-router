@@ -15,6 +15,7 @@ import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
 import { accountText, accessOfProvider, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
+import { resolveModelGroup } from '../../../shared/modelMeta.js';
 import { useCountUp } from '../components/ro/useRoMotion.js';
 
 /**
@@ -807,8 +808,8 @@ const streamRows = computed(() => {
  * 会话分组：同一 sessionId 的请求归一个会话，统计「请求次数 / 用过的模型 / 换号次数 / 最后活动」。
  * 没有 sessionId 的请求各自算一条匿名记录（照后端流水口径，不硬凑）。
  *
- * 模型列只放前 3 个：一个会话跨多个模型时，再多也读不出重点，剩下的折成「+N」。
- * 渠道同理只放前 2 个（卡片窄，再多把时间列挤出去），第 3 个起折成「+N」。
+ * 模型先按家族合并（变体并成一行、带次数），只放前 2 个家族，其余折成「+N」；渠道同理只放前 2 个
+ * （卡片窄，再多把时间列挤出去），第 3 个起折成「+N」。
  */
 const chainSessions = computed(() => {
     const rows = Array.isArray(requests.value) ? requests.value : [];
@@ -830,7 +831,8 @@ const chainSessions = computed(() => {
                 key,
                 sessionId,
                 requests: 0,
-                models: new Set(),
+                /** 模型 → 该会话里出现的次数（同一模型多次请求按次数累计） */
+                models: new Map(),
                 /** 渠道 → 出现次数（会话内换过渠道时按次数排，主用渠道排前面） */
                 providers: new Map(),
                 lastAt: 0,
@@ -843,7 +845,7 @@ const chainSessions = computed(() => {
         group.tokens += numOf(row.totalTokens);
         const model = String(row.upstreamModel ?? '');
         if (model) {
-            group.models.add(model);
+            group.models.set(model, (group.models.get(model) ?? 0) + 1);
         }
         const provider = String(row.provider ?? '');
         if (provider) {
@@ -863,7 +865,25 @@ const chainSessions = computed(() => {
     }
 
     const list = [...groups.values()].map(group => {
-        const models = [...group.models];
+        /**
+         * 模型按知识库家族合并：同一模型的变体（-1017 后缀这类）并成一行并带出现次数，
+         * 避免一行里摆两个几乎一样的名字。知识库认不出时退回原名，不硬猜。
+         */
+        const families = new Map();
+        for (const [model, count] of group.models) {
+            const resolved = resolveModelGroup('', model);
+            const key = resolved.key !== '' ? resolved.key : model;
+            const bucket = families.get(key) ?? {
+                key,
+                label: resolved.meta?.version ?? model,
+                count: 0,
+                members: []
+            };
+            bucket.count += count;
+            bucket.members.push(model);
+            families.set(key, bucket);
+        }
+        const modelList = [...families.values()].sort((left, right) => right.count - left.count);
         /** 渠道按出现次数倒序：会话内换过渠道时，用得多的排前面 */
         const providers = [...group.providers.entries()]
             .sort((left, right) => right[1] - left[1])
@@ -881,8 +901,14 @@ const chainSessions = computed(() => {
             title,
             full: group.sessionId || group.key,
             requests: group.requests,
-            models: models.slice(0, 3),
-            modelMore: Math.max(0, models.length - 3),
+            /** 模型家族（最多 2 个）：展示名 + 次数；悬停看并进来的原始模型名 */
+            models: modelList.slice(0, 2).map(item => ({
+                key: item.key,
+                label: item.label,
+                count: item.count,
+                title: item.members.join(' / ')
+            })),
+            modelMore: Math.max(0, modelList.length - 2),
             /** 渠道（最多 2 个）：图标查原始键，文字用简称 */
             channels: providers.slice(0, 2).map(provider => ({
                 id: provider,
@@ -897,8 +923,8 @@ const chainSessions = computed(() => {
         };
     });
     list.sort((left, right) => right.lastAt - left.lastAt);
-    // 卡内高度放得下 8 组；再多的会话滚动看不到，只留最近的
-    return list.slice(0, 8);
+    // 行变块后一张卡放得下 5 组；再多的会话滚动看不到，只留最近的
+    return list.slice(0, 5);
 });
 
 /** 链路小结：N 个会话 · M 次请求 */
@@ -1388,39 +1414,52 @@ const readFailed = computed(() => error.value !== '');
                 </article>
             </div>
 
-            <!-- 实时链路：会话 → 请求次数 → 请求的模型 -->
+            <!-- 实时链路：会话 → 请求次数 → 模型 → 渠道 -->
             <article class="bs-card is-chain">
                 <header class="bs-card-head">
-                    <h2>实时链路</h2>
+                    <h2><i class="bs-pulse bs-chain-live"></i>实时链路</h2>
                     <span class="bs-card-meta">{{ chainSummary }}</span>
                 </header>
                 <ul class="bs-chain-list">
                     <li v-for="row in chainSessions" :key="row.key" :class="`is-${row.tone}`" :title="row.full">
+                        <!-- 第一行：会话短码 / 请求次数 / 最后活动时刻 -->
                         <div class="bs-chain-top">
                             <i class="bs-dot" :class="`is-${row.tone}`"></i>
                             <span class="bs-chain-session">{{ row.title }}</span>
-                            <span class="bs-chain-count" title="这个会话最近的请求次数">{{ row.requests }} 次</span>
-                            <!-- 渠道：图标 + 简称，最多 2 个，其余折成 +N（卡片窄，再多会把时间列挤出去） -->
-                            <span
-                                v-for="channel in row.channels"
-                                :key="channel.id"
-                                class="bs-chain-chan"
-                                :title="channel.id"
-                            >
-                                <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
-                                <em>{{ channel.label }}</em>
-                            </span>
-                            <span v-if="row.channelMore > 0" class="bs-chain-chan-more">+{{ row.channelMore }}</span>
-                            <span v-if="row.switches > 0" class="bs-tag is-warn">换号 {{ row.switches }}</span>
+                            <span class="bs-chain-count">{{ row.requests }} 次请求</span>
                             <span class="bs-chain-time">{{ row.time }}</span>
                         </div>
-                        <div class="bs-chain-models">
-                            <span v-for="model in row.models" :key="model" class="bs-model-chip">{{ model }}</span>
-                            <span v-if="row.modelMore > 0" class="bs-model-more">+{{ row.modelMore }}</span>
+                        <!-- 第二行：模型（按家族合并、带次数）独占一行；渠道放第三行靠右 -->
+                        <div class="bs-chain-line">
+                            <span
+                                v-for="model in row.models"
+                                :key="model.key"
+                                class="bs-chain-model"
+                                :title="model.title"
+                            >
+                                <em>{{ model.label }}</em><b v-if="model.count > 1">×{{ model.count }}</b>
+                            </span>
+                            <span v-if="row.modelMore > 0" class="bs-chain-more">+{{ row.modelMore }}</span>
+                        </div>
+                        <div class="bs-chain-line is-chan">
+                            <span class="bs-chain-right">
+                                <span
+                                    v-for="channel in row.channels"
+                                    :key="channel.id"
+                                    class="bs-chain-chan"
+                                    :title="channel.id"
+                                >
+                                    <ProviderLogo :provider="channel.id" :label="channel.label" :size="11" :radius="3" />
+                                    <em>{{ channel.label }}</em>
+                                </span>
+                                <span v-if="row.channelMore > 0" class="bs-chain-chan-more">+{{ row.channelMore }}</span>
+                                <span v-if="row.switches > 0" class="bs-tag is-warn">换号 {{ row.switches }}</span>
+                            </span>
                         </div>
                     </li>
                     <li v-if="chainSessions.length === 0" class="bs-empty">还没有会话流水</li>
                 </ul>
+                <div class="bs-card-foot">按最近活动排序 · 只列最近 5 个会话</div>
             </article>
         </section>
 
@@ -2534,12 +2573,12 @@ const readFailed = computed(() => error.value !== '');
     min-height: 0;
 }
 
-/* ── 实时链路（会话 → 请求 → 模型） ─────────────────────── */
+/* ── 实时链路（会话 → 请求 → 模型 → 渠道） ─────────────── */
 .bs-chain-list {
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
-    gap: clamp(4px, 0.6vh, 9px);
+    gap: clamp(5px, 0.7vh, 9px);
     min-height: 0;
     margin: 0;
     padding: 0;
@@ -2547,14 +2586,47 @@ const readFailed = computed(() => error.value !== '');
     list-style: none;
 }
 
+/* 每个会话一张浅底小卡：左侧 3px 状态条（最近一次成功绿 / 失败红） */
 .bs-chain-list li {
+    position: relative;
     display: flex;
     flex: 0 0 auto;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
-    padding-bottom: clamp(3px, 0.4vh, 6px);
-    border-bottom: 1px solid rgba(17, 24, 39, 0.06);
+    padding: 6px 8px 7px 13px;
+    border-radius: 9px;
+    background: rgba(17, 24, 39, 0.028);
+    transition: background-color 0.15s ease;
+}
+
+.bs-chain-list li:hover {
+    background: rgba(79, 70, 229, 0.06);
+}
+
+.bs-chain-list li::before {
+    position: absolute;
+    top: 7px;
+    bottom: 7px;
+    left: 5px;
+    width: 3px;
+    border-radius: 99px;
+    background: var(--bs-ok);
+    content: "";
+}
+
+.bs-chain-list li.is-danger::before {
+    background: var(--bs-danger);
+}
+
+/* 空态不套小卡样式 */
+.bs-chain-list li.bs-empty {
+    padding: 6px 2px;
+    background: none;
+}
+
+.bs-chain-list li.bs-empty::before {
+    display: none;
 }
 
 .bs-chain-top {
@@ -2568,28 +2640,101 @@ const readFailed = computed(() => error.value !== '');
 .bs-chain-session {
     flex: 0 1 auto;
     overflow: hidden;
-    color: var(--bs-text-soft);
+    color: var(--bs-text);
     font-family: var(--font-mono);
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+/* 请求次数做成胶囊：一眼看出会话热度 */
 .bs-chain-count {
     flex: 0 0 auto;
-    color: var(--bs-info);
+    padding: 0 6px;
+    border-radius: 99px;
+    background: rgba(2, 132, 199, 0.10);
+    color: #0369a1;
+    font-size: clamp(8.5px, 0.58vw, 10.5px);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.bs-chain-time {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--bs-faint);
     font-family: var(--font-mono);
+    font-size: clamp(8.5px, 0.6vw, 11px);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 第二行：模型在左（主角、按家族合并），渠道靠右（出身），换号徽标跟在渠道后面 */
+.bs-chain-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+/* 渠道行：与模型行拉开一点距离 */
+.bs-chain-line.is-chan {
+    margin-top: 1px;
+}
+
+.bs-chain-model {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 14em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(2, 132, 199, 0.10);
+    font-size: clamp(8px, 0.58vw, 10.5px);
+}
+
+.bs-chain-model em {
+    overflow: hidden;
+    min-width: 0;
+    color: #0369a1;
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-chain-model b {
+    flex: 0 0 auto;
+    color: rgba(3, 105, 161, 0.65);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
 
-/* 渠道胶囊：图标 + 简称；卡片窄，名字超出就省略，不挤掉右侧时间 */
+.bs-chain-more {
+    flex: 0 0 auto;
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10px);
+}
+
+/* 渠道一组：整组靠右，窄了先省略渠道名，不挤掉模型 */
+.bs-chain-right {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+/* 渠道胶囊：图标 + 简称；卡片窄，名字超出就省略 */
 .bs-chain-chan {
     display: inline-flex;
     flex: 0 1 auto;
     align-items: center;
     gap: 3px;
     min-width: 0;
-    max-width: 7.5em;
+    max-width: 7em;
     padding: 0 4px 0 2px;
     border-radius: 4px;
     background: rgba(17, 24, 39, 0.05);
@@ -2611,39 +2756,12 @@ const readFailed = computed(() => error.value !== '');
     font-size: clamp(8px, 0.56vw, 10px);
 }
 
-.bs-chain-time {
-    flex: 0 0 auto;
-    margin-left: auto;
-    color: var(--bs-faint);
-    font-family: var(--font-mono);
-    font-size: clamp(8.5px, 0.6vw, 11px);
-    font-variant-numeric: tabular-nums;
-}
-
-.bs-chain-models {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    min-width: 0;
-}
-
-/* 模型胶囊：一个会话用过的模型，按出现顺序排 */
-.bs-model-chip {
-    max-width: 100%;
-    overflow: hidden;
-    padding: 0 5px;
-    border-radius: 4px;
-    background: rgba(2, 132, 199, 0.10);
-    color: #0369a1;
-    font-size: clamp(8px, 0.58vw, 10.5px);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.bs-model-more {
-    padding: 0 3px;
-    color: var(--bs-faint);
-    font-size: clamp(8px, 0.56vw, 10px);
+/* 卡头呼吸点：和顶带「实时」同一个动效，表示数据还在流动 */
+.bs-chain-live {
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    vertical-align: 1px;
 }
 
 /* ── 实时请求流 ─────────────────────────────────────────── */
