@@ -111,7 +111,7 @@ export const ROUTING_DURATION_DEFAULTS = {
     /** 5xx / 连不上 / 非 JSON 的渠道退避 */
     channelBackoffSec: 10,
     /** 慢请求判定：发出到首块数据超过这个秒数算慢 */
-    slowFirstByteSec: 60,
+    slowFirstByteSec: 90,
     /** 被判慢的渠道退避 */
     slowChannelBackoffSec: 120,
     /** 被判慢时当前号冷却 */
