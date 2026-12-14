@@ -3,6 +3,8 @@
  *
  * 路由中心只有 Router 自己的仓库；每家接入挂它自己的上游仓库 + Router 仓库。
  * 没登记的接入只给 Router 仓库（不猜上游地址）。
+ *
+ * 只放**代码仓库**：npm 包页 / 官网下载页不算仓库，包名写文档与接入说明，别塞这里。
  */
 
 const ROUTER_REPO = { label: 'Router 仓库', url: 'https://github.com/huzhw/agent2api-router' };
@@ -18,6 +20,11 @@ const ACCESS_REPOS = {
     ],
     workbuddy: [
         { label: 'Workbuddy2API Hub 仓库', url: 'https://github.com/niyouqianma/workbuddy2api-hub' },
+        ROUTER_REPO
+    ],
+    // 桥有开源仓库；华为的 deveco CLI 只发 npm 包、没有公开仓库，所以这里只挂桥那一份
+    deveco: [
+        { label: 'OpenCode2API 桥仓库', url: 'https://github.com/TiaraBasori/OpenCode2API' },
         ROUTER_REPO
     ]
 };

@@ -460,6 +460,44 @@ export const DEFAULTS = {
                     channels: { wb: false, codearts: true, raccoon: true },
                     models: []
                 }
+            },
+            /**
+             * DevEco Code 接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
+             * 上游是本机桥 opencode2api（11000）→ 华为 DevEco 官方无头服务（14096）。
+             * 单账号渠道：不建组、不建 key、不签到；额度走通用层按映射声明式读。
+             */
+            deveco: {
+                kind: 'deveco',
+                enabled: false,
+                params: {
+                    baseUrl: 'http://127.0.0.1:11000',
+                    /** 桥的 Bearer 密钥：只从文件读，密钥不进仓库；文件内容就是密钥本身 */
+                    apiKeyFile: path.join(DATA_DIR, 'deveco-bridge.key'),
+                    models: [],
+                    /** 桥不下发能力位，这里给兜底（华为两个模型都是 1M 上下文 / 300K 输出） */
+                    contextTokens: 1000000,
+                    outputTokens: 300000,
+                    /**
+                     * 额度口与字段映射：通用层（access/balanceSource.js）按这份声明解析，
+                     * 不在适配器里写死某家的字段名。读数按 60 秒 TTL 缓存，
+                     * 读不到就是「未查询」（页面写「—」），绝不拿 0 冒充额度用尽。
+                     */
+                    balanceUrl: 'http://127.0.0.1:14096/stats/quota',
+                    balanceMap: {
+                        remaining: 'hourly.remaining',
+                        total: 'hourly.total',
+                        used: 'hourly.used',
+                        resetsAt: 'hourly.nextResetTime',
+                        windows: [
+                            { group: 'quota', window: 'Hourly', remaining: 'hourly.remaining', total: 'hourly.total', used: 'hourly.used', resetsAt: 'hourly.nextResetTime' },
+                            { group: 'quota', window: 'Weekly', remaining: 'weekly.remaining', total: 'weekly.total', used: 'weekly.used', resetsAt: 'weekly.nextResetTime' },
+                            { group: 'quota', window: 'Monthly', remaining: 'monthly.remaining', total: 'monthly.total', used: 'monthly.used', resetsAt: 'monthly.nextResetTime' }
+                        ]
+                    },
+                    balanceUnit: 'token',
+                    balanceTtlSec: 60,
+                    balanceTimeoutMs: 12000
+                }
             }
         },
         tiers: [
