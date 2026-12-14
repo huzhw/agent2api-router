@@ -872,3 +872,54 @@ test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输
     });
     assert.ok(plain > 0, `正常参数仍按长度估算，实际：${plain}`);
 });
+
+test('兜底渠道：平时排除，includeFallback 时只出兜底', () => {
+    // zcode 配成兜底：正常选路永远不出它；走投无路重选（includeFallback=true）只出它。
+    // 按族匹配：zcode 的复合成员与裸 id 都吃这条名单。
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::zcode', 'm1', 'accz')]
+        ],
+        routing: { fallbackProviders: ['zcode'] }
+    });
+    const body = bodyOf();
+
+    const normal = scheduler.select({ pools, accounts, body });
+    assert.equal(normal?.provider, 'agent2api::raccoon', '正常选路不出兜底渠道');
+
+    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
+    assert.equal(fb?.provider, 'agent2api::zcode', '候补重选只出兜底渠道');
+});
+
+test('兜底渠道：名单为空时 includeFallback 不影响正常选路', () => {
+    // 没配兜底名单时 proxy 永远不会传 includeFallback；调度器也不能因为
+    // includeFallback=true 就把普通候选全跳过（名单为空的「只跑候补」= 没有候选）。
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')]
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), includeFallback: true });
+    assert.equal(picked?.provider, 'a', '名单为空时照常出普通候选');
+});
+
+test('兜底渠道：按族匹配，<base>-plugin 跟着 base 一起兜底', () => {
+    // 名单写 'raccoon'：raccoon-plugin 是同族成员，也一起被排除 / 一起兜底
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::raccoon-plugin', 'm1', 'acc2')],
+            [memberOf('agent2api::zcode', 'm1', 'accz')]
+        ],
+        routing: { fallbackProviders: ['raccoon'] }
+    });
+    const body = bodyOf();
+
+    const normal = scheduler.select({ pools, accounts, body });
+    assert.equal(normal?.provider, 'agent2api::zcode', '主渠道与插件条目都被排除，只剩非兜底渠道');
+
+    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
+    assert.ok(
+        fb?.provider === 'agent2api::raccoon' || fb?.provider === 'agent2api::raccoon-plugin',
+        '候补重选只出 raccoon 族成员'
+    );
+});

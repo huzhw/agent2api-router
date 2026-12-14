@@ -767,7 +767,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 本轮是否带图：选出站渠道时已经筛过视觉，失败分类还要用它区分「图片能力失败」和普通 5xx
         const needsImages = requestNeedsImages(body);
         const deadline = Date.now() + seconds(routing.queueTimeoutSec, ROUTING_DURATION_DEFAULTS.queueTimeoutSec) * 1000;
-        const maxAttempts = Math.max(1, intOr(routing.proxyAttempts, 3));
+        const maxAttemptsBase = Math.max(1, intOr(routing.proxyAttempts, 3));
+        let maxAttempts = maxAttemptsBase;
+        const fallbackProviders = Array.isArray(routing.fallbackProviders) ? routing.fallbackProviders : [];
+        const fallbackEnabled = fallbackProviders.length > 0;
         const requestId = newRequestId();
         let attempt = 0;
         let lastError = null;
@@ -778,6 +781,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let spins = 0;
         // 是否被队列唤醒过：唤醒的那一次要放行到选路，不能再被队首门挡回去（否则互等）
         let wokeOnce = false;
+        // 兜底是否已进场：走投无路的四个出口（无可服务候选 / 排队满 / 排队超时 / 重试穷尽）
+        // 把兜底渠道放进候选重选一次；之后完全按正常选路 / 换号 / 重试走，不是特殊通道。
+        let fallbackMode = false;
+        let fallbackGranted = false;
         // 本单已被网关限制器拦下的「渠道|账号」：这类 503 不锁号、不退避渠道，
         // 不记住的话下一次重试会选中同一条渠道同一个号，对着一个空号连打（实测一单 4~5 次）。
         const limiterBlockedKeys = new Set();
@@ -790,8 +797,17 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         while (true) {
             // 队列里还有人等：新来的请求先排队（不插队），轮到自己再选路。
             // 被唤醒过的请求放行一次去选路（它就是队首出来的那个），否则形成互等。
-            if (!wokeOnce && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
+            // 兜底已进场（fallbackMode）时不再排队：候选池里是候补渠道，直接试它。
+            if (!wokeOnce && !fallbackMode && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
                 if (Date.now() >= deadline) {
+                    // 排队等到超时：走投无路出口之一——放兜底渠道重选一次（配置了才有这一步）
+                    if (fallbackEnabled && !fallbackGranted) {
+                        fallbackGranted = true;
+                        fallbackMode = true;
+                        maxAttempts += 1;
+                        wokeOnce = true;
+                        continue;
+                    }
                     return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                 }
                 try {
@@ -801,7 +817,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    // 服务关闭（QUEUE_CLOSED）回 503，其余排队失败回 429
+                    // 服务关闭（QUEUE_CLOSED）回 503；其余排队失败（队列满 / 超时）先放兜底渠道重选一次
+                    if (error?.code !== 'QUEUE_CLOSED' && fallbackEnabled && !fallbackGranted) {
+                        fallbackGranted = true;
+                        fallbackMode = true;
+                        maxAttempts += 1;
+                        wokeOnce = true;
+                        continue;
+                    }
                     const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
                     return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
@@ -811,10 +834,28 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 accounts: accountsOf(),
                 body,
                 exclude: limiterBlockedKeys,
-                excludeEntries: excludedEntries
+                excludeEntries: excludedEntries,
+                includeFallback: fallbackMode
             });
             if (!picked) {
+                // 候补模式也没有可用候选（号在冷却 / 并发满 / 条目被排除）：退回正常候选继续排队。
+                // 兜底只授予一次（fallbackGranted），不会在正常 / 候补之间反复来回。
+                if (fallbackMode) {
+                    if (Date.now() >= deadline) {
+                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
+                    }
+                    fallbackMode = false;
+                    continue;
+                }
                 if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                    // 没有可服务候选：走投无路出口之一——放兜底渠道重选一次（配置了才有这一步）
+                    if (fallbackEnabled && !fallbackGranted) {
+                        fallbackGranted = true;
+                        fallbackMode = true;
+                        maxAttempts += 1;
+                        wokeOnce = true;
+                        continue;
+                    }
                     return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                 }
                 // 排队等位置（先进先出）：渠道一空出来就立刻唤醒队首，不再各自 500ms 轮询
@@ -825,7 +866,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     });
                     wokeOnce = true;
                 } catch (error) {
-                    // 服务关闭（QUEUE_CLOSED）回 503，其余排队失败回 429
+                    // 服务关闭（QUEUE_CLOSED）回 503；其余排队失败（队列满 / 超时）先放兜底渠道重选一次
+                    if (error?.code !== 'QUEUE_CLOSED' && fallbackEnabled && !fallbackGranted) {
+                        fallbackGranted = true;
+                        fallbackMode = true;
+                        maxAttempts += 1;
+                        wokeOnce = true;
+                        continue;
+                    }
                     const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
                     return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                 }
@@ -858,7 +906,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (!channelState.tryAcquire(picked.provider, intOr(routing.maxInFlightPerChannel, 2))) {
                     // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
                     // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
-                    if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                    // 兜底渠道也占不到位：不排队（候补不该插正常队列的队），直接回 429。
+                    if (fallbackMode || String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
                         return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                     }
                     try {
@@ -890,7 +939,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     channelState.refreshSwitchLock(picked.provider);
                 }
                 // 位子已占到：排队身份用完，重试时按新请求重新排队（不插队）
+                // 兜底轮保持进场态：本轮尝试（含后续换号重试）都在候补渠道里走，不再回正常候选
                 wokeOnce = false;
+                // 兜底标记：请求流水 attempt 行带 fallback=true，总览 / 流水页能看出这单是候补承接的
+                const fallbackAttempt = fallbackMode;
                 // 换号事件：拿到号就判这次是不是换了号（锁没拿到的不算，换号没发生）
                 const event = buildSwitchEvent({ picked, prev, attempt, requestId, poolModel });
                 if (event) {
@@ -899,7 +951,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 const attemptStarted = Date.now();
                 let outcome;
                 try {
-                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages });
+                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, fallback: fallbackAttempt });
                 } catch (error) {
                     // 转发里的未预期异常（适配器解析、凭据读取、序列化等）不能裸抛给 Fastify：
                     // 默认错误处理会把原始 message 回给客户端，里面可能带本机路径（如凭据文件 ENOENT）。
@@ -965,6 +1017,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             attempt += 1;
             if (attempt >= maxAttempts) {
+                // 重试穷尽：走投无路出口之一——放兜底渠道进场（配置了且还没进过才有这一步）。
+                // 进场后完全按正常换号 / 重试走，maxAttempts 也顺延一次（候补席不是免罚通道）。
+                if (fallbackEnabled && !fallbackGranted) {
+                    fallbackGranted = true;
+                    fallbackMode = true;
+                    maxAttempts += 1;
+                    wokeOnce = true;
+                    continue;
+                }
                 break;
             }
             // 重试预算：窗口内重试占比超限就停手，避免把上游压死。
@@ -1150,7 +1211,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, fallback = false }) {
         const started = Date.now();
         /** 会话标识：客户端带来的会话 / 对话 id；没有就是空串，不猜 */
         const sessionId = sessionIdOf(request, body);
@@ -1164,6 +1225,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             attempt,
             requestId,
             switchEvent,
+            // 兜底标记：这单是候补渠道承接的（平时不参与选路，走投无路才进场）
+            ...(fallback ? { fallback: true } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...extra
         }));

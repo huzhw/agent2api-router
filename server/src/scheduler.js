@@ -4,6 +4,7 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { rawChannelIdOf } from '../../shared/accessKey.js';
 import { creditExpiryOrderOf } from '../../shared/creditExpiry.js';
+import { familyKeyOf, channelFamiliesOf } from '../../shared/channelFamily.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import {
     capabilityScoreOf,
@@ -281,8 +282,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *        用于「网关限制器拦下」这类不锁号、不退避渠道的失败：渠道本身没坏，但那个号这单别再打。
      * @param {Set<string>} [options.excludeEntries] 本单已撞过且不必再撞的「渠道|模型」键（`${provider}|${model}`）。
      *        用于「渠道参数 / 上下文不兼容」这类失败：条目没坏，只是接不了这一单的载荷，换渠道继续。
+     * @param {boolean} [options.includeFallback] 是否放兜底渠道进候选（默认 false = 排除）。
+     *        兜底渠道（routing.fallbackProviders，按族匹配）平时不参与选路；proxy 只在
+     *        「走投无路」（无可服务候选 / 排队满 / 排队超时 / 重试穷尽）时置 true 重选一次。
+     *        放进来之后与普通候选同一套排序与门卫，不是特殊通道。
      */
-    function select({ pools, accounts, body, exclude = null, excludeEntries = null }) {
+    function select({ pools, accounts, body, exclude = null, excludeEntries = null, includeFallback = false }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -615,8 +620,48 @@ export function createScheduler({ config, channelState, registry, metrics = null
         });
 
         // 渠道候选：先做粘性判定（沿用原三档语义），候选条目限定当前粘性能服务的范围
+        // 兜底名单：配置里配的渠道族键（小写）；只有 includeFallback=true 的重选才放行。
+        // 按族匹配：写 'zcode' 时 zcode-plugin 等同族成员一起兜底（与调度惩罚同口径）。
+        // 判族用现场族表：与 channelState 的族归一同一份纯函数（名称亲和 + 插件包 + 显示名桥接）。
+        const fallbackFamilies = new Set(
+            (Array.isArray(routing.fallbackProviders) ? routing.fallbackProviders : []).map(item => String(item).toLowerCase())
+        );
+        let familyMap = null;
+        if (fallbackFamilies.size > 0) {
+            const allIds = [];
+            for (const pool of pools ?? []) {
+                for (const member of pool.members ?? []) {
+                    allIds.push(rawChannelIdOf(member.provider));
+                }
+            }
+            familyMap = channelFamiliesOf(allIds);
+        }
+        // 兜底族键判定：命中名单返回族键，没命中返回 null
+        const fallbackOf = (provider) => {
+            if (fallbackFamilies.size === 0) {
+                return null;
+            }
+            const channelId = rawChannelIdOf(provider);
+            const family = familyKeyOf(channelId, familyMap);
+            const key = String(family || channelId).toLowerCase();
+            if (fallbackFamilies.has(key)) {
+                return key;
+            }
+            return null;
+        };
         const scored = [];
         for (const [provider, entries] of byProvider) {
+            // 兜底渠道门（放在所有门卫最前）：非兜底重选时整条渠道跳过，不进排名也不占并发位。
+            // includeFallback=true 时反过来只跑兜底渠道——普通渠道刚才已经试完了，重选是给候补席的。
+            const family = fallbackOf(provider);
+            if (!includeFallback && family) {
+                rejectProvider(provider, 'fallbackHeld', '兜底渠道：候选没耗尽时不参与选路');
+                continue;
+            }
+            // includeFallback 是「只跑候补」模式：名单为空时不要把所有渠道都跳过
+            if (includeFallback && fallbackFamilies.size > 0 && !family) {
+                continue;
+            }
             // 裸渠道 id：入口闸、知识库（模型评分 / 官方性）、实测健康分都按它查；状态仍按复合 provider 记。
             // 知识库是公共的：zcode2api 反代的就是智谱官方客户端，渠道来源照知识库判。
             const channelId = rawChannelIdOf(provider);
