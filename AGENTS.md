@@ -49,6 +49,12 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    剩余锁窗不足 `switchLockRefreshWithinSec`（默认 600 秒）就补到 `switchLockRefreshToSec`（默认 900 秒），
    只补不缩 —— 渠道一直有活干就一直不换号（`channelState.refreshSwitchLock`，proxy 的 `score === 0` 分支）。
 5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
+   **兜底渠道**（`routing.fallbackProviders`，默认空 = 不启用）：名单里的渠道族平时不参与选路
+   （调度器直接排除，不进排名不占并发位）；「走投无路」的四个出口——没有可服务候选 / 排队满 /
+   排队超时 / 重试穷尽——把候补放进候选重选一次（`includeFallback`），之后**完全按正常选路 /
+   换号 / 重试预算走**（同样的闸与预算，maxAttempts 顺延一次），不是特殊通道；
+   兜底候选也没有时退回原错误。请求流水 attempt 行带 `fallback: true`，页面能看到兜底承接量。
+   运行参数页「兜底渠道」可配，保存即生效。
 
 ### 1.3 角色分工
 
@@ -241,7 +247,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   写操作只限建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组（带 `expected_group_id`）。
   管理密码从 `adminPasswordFile` 读、只换会话 token；key 明文只在内存缓存，重启经 `/api/keys/{id}/secret` 回填。
   `manageAccounts=false` 只观测、不参与选路。**不写它的 SQLite**。
-- **workbuddy 接入（对外显示名 Workbuddy2API）**：上游是日报管家面板给 Router 单独开的**不兜底**入口 `/wbhub-router`
+- **workbuddy 接入（显示名 日报管家）**：上游是日报管家面板给 Router 单独开的**不兜底**入口 `/wbhub-router`
   （与 DSH 用的 `/wbhub/v1` 同池、同 4 路闸、同 `channel: 'wb'` 记账；池里没号 / 4 路满 / 账号闸拒时
   如实回错、不打回 Router —— 否则会成 Router → 面板 → Router 回环）。
   **Router 不能定号**：选号、粘性锁号、透明换号全在面板（`uniPoolSticky.js`），适配器只声明一个伪账号
@@ -263,7 +269,8 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   原 `GET /api/router/workbuddy-models` 死接口已删。
 - **配置**：`routing.access` 存接入开关与连接参数；`PUT /api/router/access` 只接受 `enabled` 布尔，
   地址 / 库路径 / 密码文件路径只能改配置文件；`GET/PUT /api/router/config` 的 access 出口走
-  `publicAccessOf` 脱敏（不回密码文件路径与密钥）；`PUT /api/router/config` 忽略前端带来的 access，避免覆写真配置。
+  `publicAccessOf` 的声明式白名单脱敏（上游说明 + 允许展示的参数；密钥只回配没配，路径与明文不出后端）；
+  `PUT /api/router/config` 忽略前端带来的 access，避免覆写真配置。
 - **启动**：`refreshAccessHub()` 每 5 秒合并一次（快照失败沿用上一份成功快照），账号同步回调也触发一次；
   `syncAccesses()` 开机跑一轮、之后按 `zcode2api.syncIntervalSec`（默认 30 秒）递归调度。
 - **对外模型**：仍是单一聚合 id；hub 一个候选都没有时 `/v1/models` 返回空清单，避免客户端拿到模型后全 429。
@@ -332,8 +339,12 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   渠道族）；定时任务与失败日志在路由中心（按接入分块），每家接入另有只看自己那摊的「定时任务」「失败规则」页。
   通用接入总览组件（`AccessOverview.vue`）已删，被各家自己的接入总览取代。
 - **加接入只写适配器 + 配置**：类型 → 适配器工厂登记在 `access/registry.js`；`index.js` 按 `routing.access` 里配的接入逐个建，
-  类型没登记或建失败只记日志跳过；`contract.js` 不再枚举 kind。`normalizeAccess` 不丢未知键（其它接入只认 `kind` / `enabled` / `params`），
-  `publicAccessOf` 对其它接入只回 `enabled + kind`（params 可能有地址与密钥）。
+  类型没登记或建失败只记日志跳过；`contract.js` 不再枚举 kind。`normalizeAccess` 不丢未知键（其它接入只认 `kind` / `enabled` / `params`）。
+- **参数页只认白名单声明**（`server/src/accessPublic.js`）：每家接入声明 `upstream`（上游名称与入口说明）与
+  `fields`（允许展示的参数键，顺序即页面顺序），`publicAccessOf` 按声明下发；
+  白名单外的键一律不出，密钥类只回 `configured`（配没配），路径与明文不出后端；
+  没声明的接入仍只回 `enabled + kind`，管理台参数页会提示「还没登记上游说明」。
+  所有接入共用 `AccessGenericParams.vue` 一页（zcode2api 的 `z2a-settings` 深链也落这页，旧顶层字段保留兼容）。
 
 ### 1.10 条目级熔断与自动停用
 
@@ -533,4 +544,4 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-13
+最后修改：2026-12-14
