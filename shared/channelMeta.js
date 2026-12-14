@@ -138,6 +138,28 @@ const CHANNELS = {
             '并发受上游「账号 + 分钟」计 token 与风控约束，面板侧限 4 路，超出回 503 panel_inflight_limit'
         ]
     },
+    // WorkBuddy 换成独立接入（workbuddy）后的裸渠道 id：定性与历史网关 id 一致，按官方渠道转售第三方额度。
+    // 老 id custom-4d3e7712d39c 的条目保留：历史账本 / 别名归并读数仍会按它查。
+    wbhub: {
+        label: '额度转发',
+        desc: '腾讯 WorkBuddy 的第三方多账号网关（本机 workbuddy2api-hub）；上游是 WorkBuddy 官方接口，目录是它转售的第三方额度',
+        relay: 'official',
+        // 目录全是 DeepSeek / GLM / MiniMax 等第三方模型：WorkBuddy 自己不产这些权重，按转售算
+        upstream: 'resale',
+        issues: [
+            '上游自 2026-10-23 起收紧对非官方客户端的识别与拦截，账号可能被限流或封禁',
+            '并发受上游「账号 + 分钟」计 token 与风控约束，面板侧限 4 路，超出回 503 panel_inflight_limit'
+        ]
+    },
+    // DevEco Code：华为官方编程客户端，模型经华为官方服务（本机 14096 无头服务）分发，
+    // Router 通过本机 opencode2api 桥转 OpenAI 兼容口接入（单账号，不建组不建 key）。
+    deveco: {
+        label: '官方客户端',
+        desc: '华为 DevEco Code 官方编程客户端；内置 DeepSeek / GLM 免费模型额度，模型经华为官方服务直转，非自部署',
+        relay: 'official',
+        upstream: 'direct',
+        issues: []
+    },
     'custom-0495a81e3d68': {
         label: '官方平台',
         desc: '商汤日日新；官网当前在列 SenseNova 6.8 Flash / U1.6 Lite / U1 Pro',
