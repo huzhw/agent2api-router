@@ -37,8 +37,8 @@ const familyMembers = ref({});
 const familyKeyOf = ref({});
 /** 接口下发的接入表（原样保存 list；顺序即徽标配色位次） */
 const accessRows = ref([]);
-/** 候补渠道族键集合（routing.fallbackProviders，小写）；空集 = 没启用候补 */
-const fallbackFamilies = ref(new Set());
+/** 候选渠道族键集合（routing.candidateProviders，小写）；空集 = 没启用候选梯队 */
+const candidateFamilies = ref(new Set());
 let loading = null;
 
 /** 接口还没返回 / 读失败时的内置回落：新接入没拉到清单也能显示中文名 */
@@ -108,12 +108,17 @@ async function load() {
         fetchChannelOrder().catch(() => null),
         // 接入表读不到不阻断：接入名沿用上一次成功的那份，再没有就回落内置两家
         fetchAccess().catch(() => null),
-        // 兜底名单读不到不阻断：徽章退回空集（不显示「兜底」）
+        // 候选名单读不到不阻断：徽章退回空集（不显示「候选」）
         fetchConfig().catch(() => null)
     ]);
-    // 候补渠道族键：列表归一（小写去重）后进集合；页面用 isFallbackProvider() 判断加不加徽章
-    const fallbackList = Array.isArray(config?.routing?.fallbackProviders) ? config.routing.fallbackProviders : [];
-    fallbackFamilies.value = new Set(fallbackList.map(item => String(item).trim().toLowerCase()).filter(Boolean));
+    // 候选渠道族键：列表归一（小写去重）后进集合；页面用 isCandidateProvider() 判断加不加徽章。
+    // 旧键 fallbackProviders 只做读取兼容，保存后统一写 candidateProviders。
+    let candidateList = config?.routing?.candidateProviders;
+    if (!Array.isArray(candidateList)) {
+        candidateList = config?.routing?.fallbackProviders;
+    }
+    const candidateRows = Array.isArray(candidateList) ? candidateList : [];
+    candidateFamilies.value = new Set(candidateRows.map(item => String(item).trim().toLowerCase()).filter(Boolean));
     const nextAccessRows = Array.isArray(access?.list) ? access.list : null;
     if (nextAccessRows) {
         // 只保留有 id 的行：后面按 id 查名、按顺序取配色，脏行会把位次挤乱
@@ -223,16 +228,17 @@ export function familyMembersOf(provider) {
 }
 
 /**
- * 这条渠道是不是候补渠道（routing.fallbackProviders 名单内）。
- * 页面据此加「兜底」徽章：这类渠道平时不参与选路（调度器排除），候选耗尽才进场。
+ * 这条渠道是不是候选渠道（routing.candidateProviders 名单内）。
+ * 页面据此加「候选」徽章：这类渠道是第二梯队——正常渠道能接时它不参与，
+ * 正常渠道繁忙 / 排队 / 换号锁拿不到时才上场。
  * 与后端同一份判据（matchesProviderName）：名单写基名（如 zcode）也能覆盖只剩插件条目的情况
  * （池里只有 zcode-plugin、没有 zcode 主条目时，按判族规则它独立成族，否则名单匹配不到）。
  *
  * @param {string} provider 复合键或旧裸渠道 id
- * @returns {boolean} true = 在兜底名单里
+ * @returns {boolean} true = 在候选名单里
  */
-export function isFallbackProvider(provider) {
-    if (fallbackFamilies.value.size === 0) {
+export function isCandidateProvider(provider) {
+    if (candidateFamilies.value.size === 0) {
         return false;
     }
     const { channelId } = splitProvider(provider);
@@ -241,7 +247,7 @@ export function isFallbackProvider(provider) {
     }
     // 已载入的族表转成 Map（familyKeyOf / matchesProviderName 要 Map），让族键级比对也生效
     const families = new Map(Object.entries(familyMembers.value ?? {}));
-    return matchesProviderName(channelId, fallbackFamilies.value, families);
+    return matchesProviderName(channelId, candidateFamilies.value, families);
 }
 
 /**

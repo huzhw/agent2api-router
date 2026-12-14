@@ -134,6 +134,70 @@ test('排队公平：队列有人时新请求排到队尾，不插队直接选�
 });
 
 /**
+ * 候选梯队（第二梯队）：
+ * 正常渠道繁忙时（select 返回 null / 没号 / 换号锁拿不到）立刻用候选渠道接，
+ * 不等队列满 20、不等排队 45 秒、不等请求失败；请求流水带 candidate 标记。
+ */
+test('候选梯队：正常渠道接不住时立刻改用候选，不等排队', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return { id: 'x', usage: {} };
+        },
+        async text() {
+            return '';
+        }
+    });
+    try {
+        const calls = [];
+        const scheduler = {
+            select(options = {}) {
+                calls.push(options.candidatesOnly === true);
+                if (options.candidatesOnly === true) {
+                    return pickedOf('agent2api::zcode-plugin');
+                }
+                return null; // 正常梯队：并发满 / 没号
+            }
+        };
+        const records = [];
+        const { handlers } = await registerTestProxy({
+            scheduler,
+            records,
+            // 接入层目标：绕开网关 Key 文件（单测环境没有那份凭据）
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'agent2api',
+                    channelId: 'zcode-plugin',
+                    baseUrl: 'http://candidate.local:13001',
+                    apiKey: 'k',
+                    outboundModel: 'glm-5.3-flash-upstream',
+                    headers: {}
+                })
+            },
+            routing: { candidateProviders: ['zcode'], overflowPolicy: 'queue', queueTimeoutSec: 60 }
+        });
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            reply
+        );
+        assert.deepEqual(calls, [false, true], '先正常梯队，接不住立刻试候选（没有排队等待）');
+        assert.equal(records.length, 1, '候选承接后落一条请求流水');
+        assert.equal(records[0].provider, 'agent2api::zcode-plugin', '由候选渠道承接');
+        assert.equal(records[0].candidate, true, '请求流水带 candidate 标记');
+        assert.equal(records[0].status, 200, '候选渠道正常返回');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+/**
  * 换号锁的渠道惩罚判据（2026-12-03）：
  * applyFailureDecision 原来无条件加换号锁，客户端参数错（400/404，不重试不冷却）
  * 也会把整条渠道锁 10 分钟。纯客户端错误不该罚渠道。
@@ -442,13 +506,13 @@ function pickedOf(provider) {
 }
 
 /** 注册一个测试用 proxy：registry / channelState / accessHub / 选中的渠道都可注入 */
-async function registerTestProxy({ accessHub = null, registry = {}, channelState = fakeChannelState(), records = [], syncCounter = { calls: 0 }, provider = 'zcode2api::zcode' } = {}) {
+async function registerTestProxy({ accessHub = null, registry = {}, channelState = fakeChannelState(), records = [], syncCounter = { calls: 0 }, provider = 'zcode2api::zcode', scheduler = null, routing = {} } = {}) {
     const { registerProxy } = await import('../src/proxy.js');
     const { app, handlers } = fakeApp();
     registerProxy({
         app,
         config: {
-            routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+            routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0, ...routing },
             gateway: { baseUrl: 'http://127.0.0.1:1' }
         },
         registry: {
@@ -465,7 +529,7 @@ async function registerTestProxy({ accessHub = null, registry = {}, channelState
             },
             ...registry
         },
-        scheduler: { select: () => pickedOf(provider) },
+        scheduler: scheduler ?? { select: () => pickedOf(provider) },
         channelState: channelState.state ?? channelState,
         store: { record: entry => records.push(entry) },
         switchLog: { record() {} },

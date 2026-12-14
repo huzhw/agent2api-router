@@ -122,12 +122,18 @@ test('配置值读取：普通字符串原样返回，JSON 文本才解析', () 
     assert.equal(parseSettingValue('{bad'), null);
 });
 
-test('兜底渠道名单：大小写归一、去空白去重；缺失回落空数组（不启用）', () => {
+test('候选渠道名单：大小写归一、去空白去重；缺失回落空数组（不启用）', () => {
     const normalized = normalizeRouting({
-        fallbackProviders: [' ZCode ', 'zcode', 'ZCODE-PLUGIN', '']
+        candidateProviders: [' ZCode ', 'zcode', 'ZCODE-PLUGIN', '']
     });
-    assert.deepEqual(normalized.fallbackProviders, ['zcode', 'zcode-plugin'], '小写去重去空');
+    assert.deepEqual(normalized.candidateProviders, ['zcode', 'zcode-plugin'], '小写去重去空');
 
-    assert.deepEqual(normalizeRouting({}).fallbackProviders, [], '没配 = 空名单（不启用兜底）');
-    assert.deepEqual(normalizeRouting({ fallbackProviders: 'not-an-array' }).fallbackProviders, [], '非数组回落空');
+    assert.deepEqual(normalizeRouting({}).candidateProviders, [], '没配 = 空名单（不启用候选梯队）');
+    assert.deepEqual(normalizeRouting({ candidateProviders: 'not-an-array' }).candidateProviders, [], '非数组回落空');
+    // 旧键兼容：老库只有 fallbackProviders（旧兜底语义），读出来要并到新键
+    assert.deepEqual(
+        normalizeRouting({ fallbackProviders: ['ZCode'] }).candidateProviders,
+        ['zcode'],
+        '旧键读兼容'
+    );
 });

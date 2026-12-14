@@ -61,10 +61,10 @@ const GROUPS = [
         extra: 'overflow'
     },
     {
-        title: '候选渠道（候补）',
-        hint: '平时不进候选池、候选耗尽才出场的候补渠道（如只用于候补的订阅号）',
+        title: '候选渠道（第二梯队）',
+        hint: '正常渠道繁忙时接单的第二梯队（如专门用来吸收排队的订阅号）',
         fields: [],
-        extra: 'fallback'
+        extra: 'candidate'
     },
     {
         title: '估算与换大规格',
@@ -152,7 +152,7 @@ const config = useRoutingConfig({
         patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
         patch.accountPickMode = routing.accountPickMode ?? 'cursor';
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
-        patch.fallbackProviders = Array.isArray(routing.fallbackProviders) ? [...routing.fallbackProviders] : [];
+        patch.candidateProviders = Array.isArray(routing.candidateProviders) ? [...routing.candidateProviders] : [];
         return patch;
     },
     diff(current, original) {
@@ -186,7 +186,7 @@ const config = useRoutingConfig({
         if (Number(current.poolDeadMemberThreshold ?? 2) !== Number(original.poolDeadMemberThreshold ?? 2)) {
             count += 1;
         }
-        if (JSON.stringify(current.fallbackProviders ?? []) !== JSON.stringify(original.fallbackProviders ?? [])) {
+        if (JSON.stringify(current.candidateProviders ?? []) !== JSON.stringify(original.candidateProviders ?? [])) {
             count += 1;
         }
         return count;
@@ -251,14 +251,14 @@ const costOptions = [
     { label: '官方性之后直接比价格', value: 'prefer' }
 ];
 
-/** 候补渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 fallbackProviders 数组互转。 */
-const fallbackText = computed({
+/** 候选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 candidateProviders 数组互转。 */
+const candidateText = computed({
     get() {
-        const list = routing.value.fallbackProviders;
+        const list = routing.value.candidateProviders;
         return Array.isArray(list) ? list.join(', ') : '';
     },
     set(value) {
-        routing.value.fallbackProviders = String(value ?? '')
+        routing.value.candidateProviders = String(value ?? '')
             .split(/[,，\s]+/)
             .map(item => item.trim().toLowerCase())
             .filter(Boolean);
@@ -370,15 +370,15 @@ onMounted(refresh);
                                 <div class="pp-convert"></div>
                             </div>
                         </div>
-                        <div v-if="group.extra === 'fallback'" class="pp-row">
+                        <div v-if="group.extra === 'candidate'" class="pp-row">
                             <div class="pp-text">
-                                <span class="pp-label">候补渠道（候选耗尽才上场）</span>
-                                <span class="pp-key">fallbackProviders</span>
-                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。平时不进候选池；没有可服务候选 / 排队满 / 排队超时 / 重试穷尽时才作为正常候选放进选路，之后完全按正常换号与重试流程走，请求流水带 fallback 标记。保存即生效</span>
+                                <span class="pp-label">候选渠道（正常渠道繁忙时接第二梯队）</span>
+                                <span class="pp-key">candidateProviders</span>
+                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。正常渠道能接时它不参与；正常渠道并发满 / 要排队 / 换号锁拿不到 / 没号可换时，立刻由候选渠道接单，不等队列满、不等排队超时、不等请求失败。候选也接不住才排队或 429。保存即生效</span>
                             </div>
                             <div class="pp-input">
                                 <n-input
-                                    v-model:value="fallbackText"
+                                    v-model:value="candidateText"
                                     size="small"
                                     placeholder="如：zcode（留空 = 不启用）"
                                     :theme-overrides="controlTheme"
@@ -771,7 +771,7 @@ onMounted(refresh);
     width: 240px;
 }
 
-/* 候补渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
+/* 候选渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
 .pp-input-wide {
     flex: 0 0 240px;
     width: 240px;

@@ -101,7 +101,7 @@ export function taskFailRowOf(row) {
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'fallbackProviders'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders'];
 
 /**
  * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
@@ -318,10 +318,15 @@ export function normalizeRouting(input) {
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.access = normalizeAccess(source.access);
-    // 兜底渠道名单：渠道族键（小写去空白去重）；名单里的渠道平时不参与选路，走投无路才进候选。
-    // 先小写再去重 —— normalizeProviderList 的去重按原串比，'ZCode' 与 'zcode' 会双双存活。
-    const fallbackRaw = normalizeProviderList(source.fallbackProviders).map(item => item.toLowerCase());
-    routing.fallbackProviders = [...new Set(fallbackRaw)];
+    // 候选渠道名单（第二梯队）：渠道族键（小写去空白去重）。正常渠道能接时它们不参与；
+    // 正常渠道繁忙 / 排队 / 换号锁拿不到时立刻接单。旧键 fallbackProviders 只做读取兼容，
+    // 保存后统一写成 candidateProviders。
+    let candidateSource = source.candidateProviders;
+    if (!Array.isArray(candidateSource)) {
+        candidateSource = source.fallbackProviders;
+    }
+    const candidateRaw = normalizeProviderList(candidateSource).map(item => item.toLowerCase());
+    routing.candidateProviders = [...new Set(candidateRaw)];
 
     // 稳定锁续期：补锁目标不能小于触发阈值，否则每次请求都触发补锁、锁永远不缩
     if (routing.switchLockRefreshWithinSec > routing.switchLockRefreshToSec) {
@@ -733,6 +738,17 @@ export function createRoutingStore(config) {
         routing.contextLimits = normalizeContextLimits(routing.contextLimits);
         // 保留积分配置同理：老库没有这行 / 手工改过形状，都收回到稳定形状
         routing.gatewayReserve = normalizeGatewayReserve(routing.gatewayReserve);
+        // 候选渠道旧键迁移：老库只有 fallbackProviders（旧兜底语义），新键缺失时沿用旧名单。
+        // 语义已改成「正常渠道繁忙时接的第二梯队」，名单本身不用改；保存后旧键不再写入。
+        if (!Array.isArray(routing.candidateProviders) || routing.candidateProviders.length === 0) {
+            const legacyRow = settingRows.find(row => row.k === 'fallbackProviders');
+            if (legacyRow) {
+                const legacyValue = parseSettingValue(legacyRow.v_json);
+                if (Array.isArray(legacyValue) && legacyValue.length > 0) {
+                    routing.candidateProviders = legacyValue;
+                }
+            }
+        }
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({

@@ -199,7 +199,7 @@ test('实测健康分：数据好的渠道排在顺位前面', () => {
     assert.equal(picked?.provider, 'a');
 });
 
-test('实测健康分开关：关掉后同档并列，按渠道名兜底', () => {
+test('实测健康分开关：关掉后同档并列，按渠道名候选', () => {
     const metrics = {
         scoreOf(provider) {
             if (provider === 'a') {
@@ -213,9 +213,9 @@ test('实测健康分开关：关掉后同档并列，按渠道名兜底', () =>
         metrics,
         routing: { useObservedMetrics: false }
     });
-    // 两个渠道能力同档（都没配模型评分 → 其他组），实测健康分也关掉了，最后按渠道名兜底
+    // 两个渠道能力同档（都没配模型评分 → 其他组），实测健康分也关掉了，最后按渠道名候选
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'a', '全平后按渠道名兜底，选 a');
+    assert.equal(picked?.provider, 'a', '全平后按渠道名候选，选 a');
 });
 
 test('尝试顺序：渠道内最小模型的上下文/输出规格小的先试（capAsc 默认口径，编号从 1 起）', () => {
@@ -336,7 +336,7 @@ test('成本比价：同分时选便宜的（tiebreak）', () => {
     assert.equal(picked?.provider, 'b', 'b 更便宜，同分应选 b');
 });
 
-test('成本模式关闭：不参与比价，按渠道名兜底', () => {
+test('成本模式关闭：不参与比价，按渠道名候选', () => {
     const pricing = (provider) => {
         if (provider === 'a') {
             return { priced: true, currency: 'cny', input: 10, output: 10, priceRate: null, inPeak: false };
@@ -349,7 +349,7 @@ test('成本模式关闭：不参与比价，按渠道名兜底', () => {
         pricingOf: pricing
     });
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(picked?.provider, 'a', '成本关闭时按渠道名兜底');
+    assert.equal(picked?.provider, 'a', '成本关闭时按渠道名候选');
 });
 
 /**
@@ -415,7 +415,7 @@ test('档位需求：封顶关掉（0）+ 声明 25 万 → 真长输出该升�
     assert.equal(picked.tier?.id, 't6');
 });
 
-test('档位需求：实测被极端值顶高时，封顶兜底（不冲 t5/t6）', () => {
+test('档位需求：实测被极端值顶高时，封顶候选（不冲 t5/t6）', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
         routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
@@ -830,7 +830,7 @@ test('自定义档位表：档位两头取表自己的值，不再写死 1M / 30
     assert.equal(small?.id, 'only', '小请求落唯一档');
     const big = scheduler.tierFor(300000, 1000);
     assert.equal(big?.id, 'only', '超过升级线的请求也按表内最大档起步，不返回 null');
-    // 输出超过表内最大输出 → null（调用方兜底挑最大输出的条目），口径不变
+    // 输出超过表内最大输出 → null（调用方候选挑最大输出的条目），口径不变
     assert.equal(scheduler.tierFor(10000, 100000), null);
 });
 
@@ -873,72 +873,72 @@ test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输
     assert.ok(plain > 0, `正常参数仍按长度估算，实际：${plain}`);
 });
 
-test('兜底渠道：平时排除，includeFallback 时只出兜底', () => {
-    // zcode 配成兜底：正常选路永远不出它；走投无路重选（includeFallback=true）只出它。
+test('候选渠道：平时排除，candidatesOnly 时只出候选', () => {
+    // zcode 配成候选：正常选路永远不出它；正常渠道接不住时重选（candidatesOnly=true）只出它。
     // 按族匹配：zcode 的复合成员与裸 id 都吃这条名单。
     const { scheduler, pools, accounts } = setup({
         pools: [
             [memberOf('agent2api::raccoon', 'm1', 'acc1')],
             [memberOf('agent2api::zcode', 'm1', 'accz')]
         ],
-        routing: { fallbackProviders: ['zcode'] }
+        routing: { candidateProviders: ['zcode'] }
     });
     const body = bodyOf();
 
     const normal = scheduler.select({ pools, accounts, body });
-    assert.equal(normal?.provider, 'agent2api::raccoon', '正常选路不出兜底渠道');
+    assert.equal(normal?.provider, 'agent2api::raccoon', '正常选路不出候选渠道');
 
-    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
-    assert.equal(fb?.provider, 'agent2api::zcode', '候补重选只出兜底渠道');
+    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
+    assert.equal(fb?.provider, 'agent2api::zcode', '候选重选只出候选渠道');
 });
 
-test('兜底渠道：名单为空时 includeFallback 不影响正常选路', () => {
-    // 没配兜底名单时 proxy 永远不会传 includeFallback；调度器也不能因为
-    // includeFallback=true 就把普通候选全跳过（名单为空的「只跑候补」= 没有候选）。
+test('候选渠道：名单为空时 candidatesOnly 不影响正常选路', () => {
+    // 没配候选名单时 proxy 永远不会传 candidatesOnly；调度器也不能因为
+    // candidatesOnly=true 就把普通候选全跳过（名单为空的「只跑候选」= 没有候选）。
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')]
     });
-    const picked = scheduler.select({ pools, accounts, body: bodyOf(), includeFallback: true });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), candidatesOnly: true });
     assert.equal(picked?.provider, 'a', '名单为空时照常出普通候选');
 });
 
-test('兜底渠道：按族匹配，<base>-plugin 跟着 base 一起兜底', () => {
-    // 名单写 'raccoon'：raccoon-plugin 是同族成员，也一起被排除 / 一起兜底
+test('候选渠道：按族匹配，<base>-plugin 跟着 base 一起候选', () => {
+    // 名单写 'raccoon'：raccoon-plugin 是同族成员，也一起被排除 / 一起候选
     const { scheduler, pools, accounts } = setup({
         pools: [
             [memberOf('agent2api::raccoon', 'm1', 'acc1')],
             [memberOf('agent2api::raccoon-plugin', 'm1', 'acc2')],
             [memberOf('agent2api::zcode', 'm1', 'accz')]
         ],
-        routing: { fallbackProviders: ['raccoon'] }
+        routing: { candidateProviders: ['raccoon'] }
     });
     const body = bodyOf();
 
     const normal = scheduler.select({ pools, accounts, body });
-    assert.equal(normal?.provider, 'agent2api::zcode', '主渠道与插件条目都被排除，只剩非兜底渠道');
+    assert.equal(normal?.provider, 'agent2api::zcode', '主渠道与插件条目都被排除，只剩非候选渠道');
 
-    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
+    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
     assert.ok(
         fb?.provider === 'agent2api::raccoon' || fb?.provider === 'agent2api::raccoon-plugin',
-        '候补重选只出 raccoon 族成员'
+        '候选重选只出 raccoon 族成员'
     );
 });
 
-test('兜底渠道：名单写基名也能兜住只剩插件条目的渠道', () => {
+test('候选渠道：名单写基名也能兜住只剩插件条目的渠道', () => {
     // 实见：池里只有 zcode-plugin（没有 zcode 主条目）。按判族规则它独立成族，
-    // 名单写 'zcode' 若只比族键就匹配不到 —— 兜底等于没配。这里锁住「剥后缀比基名」。
+    // 名单写 'zcode' 若只比族键就匹配不到 —— 候选等于没配。这里锁住「剥后缀比基名」。
     const { scheduler, pools, accounts } = setup({
         pools: [
             [memberOf('agent2api::raccoon', 'm1', 'acc1')],
             [memberOf('agent2api::zcode-plugin', 'm1', 'accz')]
         ],
-        routing: { fallbackProviders: ['zcode'] }
+        routing: { candidateProviders: ['zcode'] }
     });
     const body = bodyOf();
 
     const normal = scheduler.select({ pools, accounts, body });
-    assert.equal(normal?.provider, 'agent2api::raccoon', '只剩插件条目的兜底渠道也要被正常排除');
+    assert.equal(normal?.provider, 'agent2api::raccoon', '只剩插件条目的候选渠道也要被正常排除');
 
-    const fb = scheduler.select({ pools, accounts, body, includeFallback: true });
-    assert.equal(fb?.provider, 'agent2api::zcode-plugin', '候选耗尽时它要被放进来兜底');
+    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
+    assert.equal(fb?.provider, 'agent2api::zcode-plugin', '候选耗尽时它要被放进来候选');
 });

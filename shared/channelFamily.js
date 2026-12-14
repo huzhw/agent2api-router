@@ -191,7 +191,7 @@ export function familyKeyOf(providerId, families) {
  * 第 ③ 级只在名单明确写了基名时生效，不会把无关渠道牵扯进来。
  *
  * @param {string} providerId 渠道 id（裸 id，不带接入前缀）
- * @param {Iterable<string>} names 名单（如 routing.fallbackProviders）
+ * @param {Iterable<string>} names 名单（如 routing.candidateProviders）
  * @param {Map<string, string[]>} [families] channelFamiliesOf 的返回（可选）
  * @returns {boolean} true = 命中名单
  */

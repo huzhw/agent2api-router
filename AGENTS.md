@@ -48,13 +48,13 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    换号锁（稳定锁）在激活 / 换号 / 失败时写，另在**每次沿用现有活跃号接请求**时续期：
    剩余锁窗不足 `switchLockRefreshWithinSec`（默认 600 秒）就补到 `switchLockRefreshToSec`（默认 900 秒），
    只补不缩 —— 渠道一直有活干就一直不换号（`channelState.refreshSwitchLock`，proxy 的 `score === 0` 分支）。
-5. 没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
-   **候补渠道**（`routing.fallbackProviders`，默认空 = 不启用）：名单里的渠道族平时不进候选池
-   （调度器直接排除，不进排名不占并发位）；「走投无路」的四个出口——没有可服务候选 / 排队满 /
-   排队超时 / 重试穷尽——把候补渠道放进候选重选一次（`includeFallback`），之后**完全按正常选路 /
-   换号 / 重试预算走**（同样的闸与预算，maxAttempts 顺延一次），不是特殊通道；
-   兜底候选也没有时退回原错误。请求流水 attempt 行带 `fallback: true`，页面能看到兜底承接量。
-   运行参数页「候选渠道（候补）」可配，保存即生效。
+5. 正常梯队与候选梯队都没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
+   **候选渠道（第二梯队）**（`routing.candidateProviders`，默认空 = 不启用）：名单里的渠道族正常选路时不参与
+   （调度器排除，不进排名不占并发位）；正常渠道接不住当前请求——并发满 / 要排队 / 换号锁拿不到 / 没号可换——
+   **立刻**改用候选渠道接单（`candidatesOnly`），不等队列满 20、不等排队 45 秒、不等请求失败；
+   候选与正常渠道**完全按同一套门禁 / 换号 / 重试预算走**，不是特殊通道；候选也接不住才排队或 429。
+   请求流水 attempt 行带 `candidate: true`。旧键 `fallbackProviders` 只做读取兼容，保存后统一写 `candidateProviders`。
+   运行参数页「候选渠道（第二梯队）」可配，保存即生效。
 
 ### 1.3 角色分工
 

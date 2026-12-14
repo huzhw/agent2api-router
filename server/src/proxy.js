@@ -767,10 +767,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 本轮是否带图：选出站渠道时已经筛过视觉，失败分类还要用它区分「图片能力失败」和普通 5xx
         const needsImages = requestNeedsImages(body);
         const deadline = Date.now() + seconds(routing.queueTimeoutSec, ROUTING_DURATION_DEFAULTS.queueTimeoutSec) * 1000;
-        const maxAttemptsBase = Math.max(1, intOr(routing.proxyAttempts, 3));
-        let maxAttempts = maxAttemptsBase;
-        const fallbackProviders = Array.isArray(routing.fallbackProviders) ? routing.fallbackProviders : [];
-        const fallbackEnabled = fallbackProviders.length > 0;
+        const maxAttempts = Math.max(1, intOr(routing.proxyAttempts, 3));
+        // 候选名单（第二梯队）：正常渠道繁忙时接；旧键 fallbackProviders 只做读取兼容，
+        // 保存后统一写 candidateProviders（迁移见 routingStore 的 normalizeRouting）。
+        let candidateList = routing.candidateProviders;
+        if (!Array.isArray(candidateList)) {
+            candidateList = routing.fallbackProviders;
+        }
+        const candidateEnabled = Array.isArray(candidateList) && candidateList.length > 0;
         const requestId = newRequestId();
         let attempt = 0;
         let lastError = null;
@@ -781,10 +785,6 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let spins = 0;
         // 是否被队列唤醒过：唤醒的那一次要放行到选路，不能再被队首门挡回去（否则互等）
         let wokeOnce = false;
-        // 兜底是否已进场：走投无路的四个出口（无可服务候选 / 排队满 / 排队超时 / 重试穷尽）
-        // 把兜底渠道放进候选重选一次；之后完全按正常选路 / 换号 / 重试走，不是特殊通道。
-        let fallbackMode = false;
-        let fallbackGranted = false;
         // 本单已被网关限制器拦下的「渠道|账号」：这类 503 不锁号、不退避渠道，
         // 不记住的话下一次重试会选中同一条渠道同一个号，对着一个空号连打（实测一单 4~5 次）。
         const limiterBlockedKeys = new Set();
@@ -792,109 +792,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 不排除条目的话同一条重试预算内会原样重撞（tabbit 工具预算 / 豆包小请求 / codearts 10MiB 同款）。
         const excludedEntries = new Set();
 
-        // 本次请求进统计窗口（重试预算的分母）
-        retryBudget.record(false);
-        while (true) {
-            // 队列里还有人等：新来的请求先排队（不插队），轮到自己再选路。
-            // 被唤醒过的请求放行一次去选路（它就是队首出来的那个），否则形成互等。
-            // 兜底已进场（fallbackMode）时不再排队：候选池里是候补渠道，直接试它。
-            if (!wokeOnce && !fallbackMode && waitQueue.depth() > 0 && String(routing.overflowPolicy ?? 'queue') === 'queue') {
-                if (Date.now() >= deadline) {
-                    // 排队等到超时：走投无路出口之一——放兜底渠道重选一次（配置了才有这一步）
-                    if (fallbackEnabled && !fallbackGranted) {
-                        fallbackGranted = true;
-                        fallbackMode = true;
-                        maxAttempts += 1;
-                        wokeOnce = true;
-                        continue;
-                    }
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
-                }
-                try {
-                    await waitQueue.wait({
-                        timeoutMs: Math.max(1, deadline - Date.now()),
-                        maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
-                    });
-                    wokeOnce = true;
-                } catch (error) {
-                    // 服务关闭（QUEUE_CLOSED）回 503；其余排队失败（队列满 / 超时）先放兜底渠道重选一次
-                    if (error?.code !== 'QUEUE_CLOSED' && fallbackEnabled && !fallbackGranted) {
-                        fallbackGranted = true;
-                        fallbackMode = true;
-                        maxAttempts += 1;
-                        wokeOnce = true;
-                        continue;
-                    }
-                    const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
-                    return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
-                }
-            }
-            const picked = scheduler.select({
-                pools: poolsOf(),
-                accounts: accountsOf(),
-                body,
-                exclude: limiterBlockedKeys,
-                excludeEntries: excludedEntries,
-                includeFallback: fallbackMode
-            });
-            if (!picked) {
-                // 候补模式也没有可用候选（号在冷却 / 并发满 / 条目被排除）：退回正常候选继续排队。
-                // 兜底只授予一次（fallbackGranted），不会在正常 / 候补之间反复来回。
-                if (fallbackMode) {
-                    if (Date.now() >= deadline) {
-                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
-                    }
-                    fallbackMode = false;
-                    continue;
-                }
-                if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
-                    // 没有可服务候选：走投无路出口之一——放兜底渠道重选一次（配置了才有这一步）
-                    if (fallbackEnabled && !fallbackGranted) {
-                        fallbackGranted = true;
-                        fallbackMode = true;
-                        maxAttempts += 1;
-                        wokeOnce = true;
-                        continue;
-                    }
-                    return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
-                }
-                // 排队等位置（先进先出）：渠道一空出来就立刻唤醒队首，不再各自 500ms 轮询
-                try {
-                    await waitQueue.wait({
-                        timeoutMs: Math.max(1, deadline - Date.now()),
-                        maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
-                    });
-                    wokeOnce = true;
-                } catch (error) {
-                    // 服务关闭（QUEUE_CLOSED）回 503；其余排队失败（队列满 / 超时）先放兜底渠道重选一次
-                    if (error?.code !== 'QUEUE_CLOSED' && fallbackEnabled && !fallbackGranted) {
-                        fallbackGranted = true;
-                        fallbackMode = true;
-                        maxAttempts += 1;
-                        wokeOnce = true;
-                        continue;
-                    }
-                    const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
-                    return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
-                }
-                continue;
-            }
-            // 换号必须在占用并发位之前：beginSwitch 要求渠道处理中为 0，
-            // 先 tryAcquire 会把处理中加到 1，换号永远做不成，还会原地空转打死进程。
-            //
-            // beginSwitch 成功后必须配对 completeSwitch 或 abortSwitch：switching 标记
-            // 没有到期时间，漏一次该渠道就被调度器判「换号进行中」永久拒之门外
-            // （2026-12-06 实测复现）。下面 tryAcquire 抢不到位会 continue / return，
-            // 所以用 try/finally 兜住——没走到 completeSwitch 就 abortSwitch。
+        /**
+         * 给选中的渠道换号 / 占并发位 / 续稳定锁。
+         * 只做一次，不排队：调用方根据 ok 决定试候选梯队还是排队。
+         * 换号成功后必须配对 completeSwitch 或 abortSwitch，漏一次该渠道会被永久判「换号进行中」。
+         *
+         * @param {object} picked 调度器选中的渠道
+         * @returns {{ok: boolean, reason: string}} ok=true 表示并发位已占到
+         */
+        function acquirePick(picked) {
             let switchingBegun = false;
             if (picked.score === 2) {
                 if (!channelState.beginSwitch(picked.provider)) {
-                    spins += 1;
-                    if (spins > MAX_SELECT_SPINS) {
-                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
-                    }
-                    await sleep(20);
-                    continue;
+                    return { ok: false, reason: 'switchLock' };
                 }
                 switchingBegun = true;
             }
@@ -904,10 +814,98 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     switchingBegun = false;
                 }
                 if (!channelState.tryAcquire(picked.provider, intOr(routing.maxInFlightPerChannel, 2))) {
-                    // 占不到位：回队列排到队尾（先进先出），轮到再选；到期才 429。
-                    // 不再原地自旋——那会把刚被唤醒的队首饿死在空位前
-                    // 兜底渠道也占不到位：不排队（候补不该插正常队列的队），直接回 429。
-                    if (fallbackMode || String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                    return { ok: false, reason: 'inFlight' };
+                }
+            } finally {
+                // 没走到 completeSwitch 的路径必须把 switching 标记清掉
+                if (switchingBegun) {
+                    channelState.abortSwitch(picked.provider);
+                }
+            }
+            if (picked.score === 1) {
+                channelState.activate(picked.provider, picked.accountId);
+            } else if (picked.score === 0) {
+                // 沿用现有活跃号：顺手续稳定锁，渠道一直有活干就一直不换号
+                channelState.refreshSwitchLock(picked.provider);
+            }
+            return { ok: true, reason: '' };
+        }
+
+        /**
+         * 候选梯队选一次：正常渠道此刻接不住（并发满 / 换号锁被占 / 没号）时的第二梯队。
+         * 只做「选路 + 换号 + 占位」，接不住返回 null；不排队、不加尝试次数。
+         * 候选与正常渠道走同一套门卫与换号流程，不是特殊通道。
+         *
+         * @returns {object|null} 已占到并发位的 pick（带 candidateTier=true），接不住返回 null
+         */
+        function pickCandidateTier() {
+            if (!candidateEnabled) {
+                return null;
+            }
+            const picked = scheduler.select({
+                pools: poolsOf(),
+                accounts: accountsOf(),
+                body,
+                exclude: limiterBlockedKeys,
+                excludeEntries: excludedEntries,
+                candidatesOnly: true
+            });
+            if (!picked) {
+                return null;
+            }
+            const acquired = acquirePick(picked);
+            if (!acquired.ok) {
+                return null;
+            }
+            picked.candidateTier = true;
+            return picked;
+        }
+
+        /**
+         * 选一个能立刻接的渠道：先正常梯队；正常接不住再试候选梯队。
+         * 返回 null 表示两个梯队此刻都接不了，由调用方排队或 429。
+         *
+         * @returns {{picked: object|null, reason: string}} reason 供换号锁自旋判断
+         */
+        function selectAndAcquire() {
+            const normal = scheduler.select({
+                pools: poolsOf(),
+                accounts: accountsOf(),
+                body,
+                exclude: limiterBlockedKeys,
+                excludeEntries: excludedEntries,
+                candidatesOnly: false
+            });
+            if (normal) {
+                const acquired = acquirePick(normal);
+                if (acquired.ok) {
+                    return { picked: normal, reason: '' };
+                }
+                // 正常渠道要换号但锁被占 / 抢并发位失败：先看候选梯队，再决定排队
+                const candidate = pickCandidateTier();
+                if (candidate) {
+                    return { picked: candidate, reason: '' };
+                }
+                return { picked: null, reason: acquired.reason };
+            }
+            // 正常梯队没有可服务候选（并发满 / 冷却 / 换号中 / 没号）：直接交给候选梯队
+            const candidate = pickCandidateTier();
+            if (candidate) {
+                return { picked: candidate, reason: '' };
+            }
+            return { picked: null, reason: 'noPick' };
+        }
+
+        // 本次请求进统计窗口（重试预算的分母）
+        retryBudget.record(false);
+        while (true) {
+            let picked = null;
+            // 1) 队列里还有人等：先试候选梯队（第二梯队），接不住才排队。
+            //    候选渠道就是给「正常渠道繁忙」准备的：不等队列满 20 个、也不等排队 45 秒超时。
+            if (!wokeOnce && String(routing.overflowPolicy ?? 'queue') === 'queue' && waitQueue.depth() > 0) {
+                picked = pickCandidateTier();
+                if (!picked) {
+                    if (Date.now() >= deadline) {
                         return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                     }
                     try {
@@ -917,32 +915,47 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         });
                         wokeOnce = true;
                     } catch (error) {
-                        // 与另外两处排队失败同口径：服务关闭回 503，其余（队列满 / 超时）回 429。
-                        // 原来这里硬编码 429，服务正在停止时也回「排队超时」，客户端会误以为稍后重试就行。
                         const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
                         return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
                     }
                     continue;
                 }
-            } finally {
-                // 走到 completeSwitch 就已经清掉了；这里只兜「没走到」的路径
-                if (switchingBegun) {
-                    channelState.abortSwitch(picked.provider);
+            }
+            // 2) 正常渠道优先；正常接不住（并发满 / 换号锁被占 / 没号）再交给候选梯队。
+            if (!picked) {
+                const result = selectAndAcquire();
+                picked = result.picked;
+                if (!picked) {
+                    // 换号锁被别的请求占着：短自旋等它释放，别直接排到队尾
+                    if (result.reason === 'switchLock' && spins < MAX_SELECT_SPINS) {
+                        spins += 1;
+                        await sleep(20);
+                        continue;
+                    }
+                    if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
+                        return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
+                    }
+                    // 两个梯队都接不住：排队等位置（先进先出）
+                    try {
+                        await waitQueue.wait({
+                            timeoutMs: Math.max(1, deadline - Date.now()),
+                            maxDepth: intOr(routing.queueMaxDepthPerChannel, 20)
+                        });
+                        wokeOnce = true;
+                    } catch (error) {
+                        const code = error?.code === 'QUEUE_CLOSED' ? 503 : 429;
+                        return reply.code(code).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(queueError(poolModel, error));
+                    }
+                    continue;
                 }
             }
+            // 3) 并发位已占到，转发这一单。
+            //    换号 / 激活 / 续稳定锁已经在 acquirePick 里做完，这里只负责转发与收尾。
             try {
-                if (picked.score === 1) {
-                    channelState.activate(picked.provider, picked.accountId);
-                } else if (picked.score === 0) {
-                    // 沿用现有活跃号：顺手把稳定锁续上（剩余不足 10 分钟补到 15 分钟）。
-                    // 不续的话锁只在激活 / 换号 / 失败时写，锁一到期调度器立刻就换号了。
-                    channelState.refreshSwitchLock(picked.provider);
-                }
                 // 位子已占到：排队身份用完，重试时按新请求重新排队（不插队）
-                // 兜底轮保持进场态：本轮尝试（含后续换号重试）都在候补渠道里走，不再回正常候选
                 wokeOnce = false;
-                // 兜底标记：请求流水 attempt 行带 fallback=true，总览 / 流水页能看出这单是候补承接的
-                const fallbackAttempt = fallbackMode;
+                // 候选标记：请求流水 attempt 行带 candidate=true，能看出这单由候选梯队承接
+                const candidateAttempt = picked.candidateTier === true;
                 // 换号事件：拿到号就判这次是不是换了号（锁没拿到的不算，换号没发生）
                 const event = buildSwitchEvent({ picked, prev, attempt, requestId, poolModel });
                 if (event) {
@@ -951,7 +964,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 const attemptStarted = Date.now();
                 let outcome;
                 try {
-                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, fallback: fallbackAttempt });
+                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, candidate: candidateAttempt });
                 } catch (error) {
                     // 转发里的未预期异常（适配器解析、凭据读取、序列化等）不能裸抛给 Fastify：
                     // 默认错误处理会把原始 message 回给客户端，里面可能带本机路径（如凭据文件 ENOENT）。
@@ -965,7 +978,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         status: 0,
                         error: '转发异常（详见服务日志）',
                         requestId,
-                        switchEvent: event
+                        switchEvent: event,
+                        ...(candidateAttempt ? { candidate: true } : {})
                     }));
                     if (reply.sent) {
                         // 响应已经开始写（含 SSE hijack）：不能再写也不能换渠道重试；
@@ -1017,15 +1031,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             attempt += 1;
             if (attempt >= maxAttempts) {
-                // 重试穷尽：走投无路出口之一——放兜底渠道进场（配置了且还没进过才有这一步）。
-                // 进场后完全按正常换号 / 重试走，maxAttempts 也顺延一次（候补席不是免罚通道）。
-                if (fallbackEnabled && !fallbackGranted) {
-                    fallbackGranted = true;
-                    fallbackMode = true;
-                    maxAttempts += 1;
-                    wokeOnce = true;
-                    continue;
-                }
+                // 重试穷尽：候选梯队每一次选路都已经先试过（正常接不住就交给候选），
+                // 这里不再额外放「兜底请求」——候选不是请求失败的兜底，是正常渠道繁忙时的第二梯队。
                 break;
             }
             // 重试预算：窗口内重试占比超限就停手，避免把上游压死。
@@ -1211,7 +1218,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, fallback = false }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, candidate = false }) {
         const started = Date.now();
         /** 会话标识：客户端带来的会话 / 对话 id；没有就是空串，不猜 */
         const sessionId = sessionIdOf(request, body);
@@ -1225,8 +1232,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             attempt,
             requestId,
             switchEvent,
-            // 兜底标记：这单是候补渠道承接的（平时不参与选路，走投无路才进场）
-            ...(fallback ? { fallback: true } : {}),
+            // 候选标记：这单是候选梯队（正常渠道繁忙时）承接的
+            ...(candidate ? { candidate: true } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...extra
         }));

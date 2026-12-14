@@ -2012,13 +2012,18 @@ app.get('/api/router/ranking', async () => {
     const accountPickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
     const creditExpiryFreshSec = Number(routing.creditExpiryFreshSec ?? 3600);
     const hubAccountById = new Map((accessHub.snapshot().accounts ?? []).map(account => [account.id, account]));
-    // 兜底名单：配置里的渠道族键；排名页每行带 fallback 标记，页面加「兜底」徽章——
-    // 这类渠道平时被调度器排除（候选耗尽才进场），不标出来用户会以为它一直在正常参与选路。
-    const fallbackFamilies = new Set(
-        (Array.isArray(routing.fallbackProviders) ? routing.fallbackProviders : []).map(item => String(item).toLowerCase())
+    // 候选名单：配置里的渠道族键；排名页每行带 candidate 标记，页面加「候选」徽章——
+    // 这类渠道是第二梯队：正常渠道能接时它不参与，正常渠道繁忙 / 排队 / 换号锁拿不到时才上场。
+    // 旧键 fallbackProviders 只做读取兼容，保存后统一写 candidateProviders。
+    let rankingCandidateList = routing.candidateProviders;
+    if (!Array.isArray(rankingCandidateList)) {
+        rankingCandidateList = routing.fallbackProviders;
+    }
+    const candidateFamilies = new Set(
+        (Array.isArray(rankingCandidateList) ? rankingCandidateList : []).map(item => String(item).toLowerCase())
     );
     let rankingFamilyMap = null;
-    if (fallbackFamilies.size > 0) {
+    if (candidateFamilies.size > 0) {
         const allIds = [];
         for (const pool of pools) {
             for (const member of pool.members ?? []) {
@@ -2027,13 +2032,13 @@ app.get('/api/router/ranking', async () => {
         }
         rankingFamilyMap = channelFamiliesOf(allIds);
     }
-    /** 该条目是不是兜底渠道（与调度器的兜底门同一份判据：允许名单写基名覆盖插件条目）。 */
-    const isFallbackProvider = (provider) => {
-        if (fallbackFamilies.size === 0) {
+    /** 该条目是不是候选渠道（与调度器的候选梯队门同一份判据：允许名单写基名覆盖插件条目）。 */
+    const isCandidateProvider = (provider) => {
+        if (candidateFamilies.size === 0) {
             return false;
         }
         const channelId = rawChannelIdOf(provider);
-        return matchesProviderName(channelId, fallbackFamilies, rankingFamilyMap);
+        return matchesProviderName(channelId, candidateFamilies, rankingFamilyMap);
     };
 
     /** 账号为什么不能选（空串 = 可选）；文案与账号页的门卫口径一致。 */
@@ -2182,8 +2187,8 @@ app.get('/api/router/ranking', async () => {
                 channelMinOutput: orderInfo?.minOutput ?? null,
                 poolOrder: Number.isInteger(order) ? order : null,
                 enabled: accessHub.isModelEnabled(member.provider, member.model),
-                // 兜底渠道：平时不参与选路，候选耗尽才进场；页面据此加「兜底」徽章
-                fallback: isFallbackProvider(member.provider),
+                // 候选渠道：正常渠道繁忙时接的第二梯队；页面据此加「候选」徽章
+                candidate: isCandidateProvider(member.provider),
                 accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0,
                 // 展开子表用：账号挑选顺序 + 状态 / 到期 / 可选原因（只读快照）
                 accountRows: accountRowsOf(member)

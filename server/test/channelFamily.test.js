@@ -106,7 +106,7 @@ test('名称亲和精确匹配 base：base 不存在时不被前缀渠道吞并'
 
 test('matchesProviderName：名单写基名也能覆盖只剩插件条目的渠道', () => {
     // 实见：池里只有 zcode-plugin，没有 zcode 主条目；按判族规则它独立成族，
-    // 直接比族键会让 routing.fallbackProviders=['zcode'] 匹配不到它。
+    // 直接比族键会让 routing.candidateProviders=['zcode'] 匹配不到它。
     assert.equal(matchesProviderName('zcode-plugin', ['zcode']), true, '剥 -plugin 比基名');
     assert.equal(matchesProviderName('trae-cn', ['trae']), true, '剥 -cn 比基名');
     assert.equal(matchesProviderName('ZCode-PLUGIN', ['zcode']), true, '大小写不敏感');

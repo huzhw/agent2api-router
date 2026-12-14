@@ -282,12 +282,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *        用于「网关限制器拦下」这类不锁号、不退避渠道的失败：渠道本身没坏，但那个号这单别再打。
      * @param {Set<string>} [options.excludeEntries] 本单已撞过且不必再撞的「渠道|模型」键（`${provider}|${model}`）。
      *        用于「渠道参数 / 上下文不兼容」这类失败：条目没坏，只是接不了这一单的载荷，换渠道继续。
-     * @param {boolean} [options.includeFallback] 是否放兜底渠道进候选（默认 false = 排除）。
-     *        兜底渠道（routing.fallbackProviders，按族匹配）平时不参与选路；proxy 只在
-     *        「走投无路」（无可服务候选 / 排队满 / 排队超时 / 重试穷尽）时置 true 重选一次。
-     *        放进来之后与普通候选同一套排序与门卫，不是特殊通道。
+     * @param {boolean} [options.candidatesOnly] 是否只跑候选渠道（默认 false = 只跑正常渠道）。
+     *        候选渠道（routing.candidateProviders，按族匹配）是第二梯队：正常渠道能接时它不参与；
+     *        正常渠道繁忙 / 排队 / 换号锁拿不到时，proxy 立刻用它重选一次，不是等请求失败再兜底。
+     *        候选梯队与正常候选同一套排序与门卫，不是特殊通道。
      */
-    function select({ pools, accounts, body, exclude = null, excludeEntries = null, includeFallback = false }) {
+    function select({ pools, accounts, body, exclude = null, excludeEntries = null, candidatesOnly = false }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -620,14 +620,19 @@ export function createScheduler({ config, channelState, registry, metrics = null
         });
 
         // 渠道候选：先做粘性判定（沿用原三档语义），候选条目限定当前粘性能服务的范围
-        // 兜底名单：配置里配的渠道族键（小写）；只有 includeFallback=true 的重选才放行。
-        // 按族匹配：写 'zcode' 时 zcode-plugin 等同族成员一起兜底（与调度惩罚同口径）。
+        // 候选名单：配置里配的渠道族键（小写）；candidatesOnly=true 时只跑它们。
+        // 按族匹配：写 'zcode' 时 zcode-plugin 等同族成员一起进候选梯队（与调度惩罚同口径）。
         // 判族用现场族表：与 channelState 的族归一同一份纯函数（名称亲和 + 插件包 + 显示名桥接）。
-        const fallbackFamilies = new Set(
-            (Array.isArray(routing.fallbackProviders) ? routing.fallbackProviders : []).map(item => String(item).toLowerCase())
+        // 旧配置键 fallbackProviders 只做读取兼容，保存后统一写成 candidateProviders。
+        let candidateList = routing.candidateProviders;
+        if (!Array.isArray(candidateList)) {
+            candidateList = routing.fallbackProviders;
+        }
+        const candidateFamilies = new Set(
+            (Array.isArray(candidateList) ? candidateList : []).map(item => String(item).toLowerCase())
         );
         let familyMap = null;
-        if (fallbackFamilies.size > 0) {
+        if (candidateFamilies.size > 0) {
             const allIds = [];
             for (const pool of pools ?? []) {
                 for (const member of pool.members ?? []) {
@@ -636,15 +641,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
             familyMap = channelFamiliesOf(allIds);
         }
-        // 兜底族键判定：命中名单返回族键，没命中返回 null。
+        // 候选族键判定：命中名单返回族键，没命中返回 null。
         // 用 matchesProviderName：池里可能只剩插件条目（只配到 zcode-plugin、没有 zcode 主条目），
         // 按判族规则算它独立成族，名单写 zcode 会匹配不到 —— 这个函数会剥 -plugin / -cn 比基名。
-        const fallbackOf = (provider) => {
-            if (fallbackFamilies.size === 0) {
+        const candidateOf = (provider) => {
+            if (candidateFamilies.size === 0) {
                 return null;
             }
             const channelId = rawChannelIdOf(provider);
-            if (!matchesProviderName(channelId, fallbackFamilies, familyMap)) {
+            if (!matchesProviderName(channelId, candidateFamilies, familyMap)) {
                 return null;
             }
             const family = familyKeyOf(channelId, familyMap);
@@ -652,15 +657,16 @@ export function createScheduler({ config, channelState, registry, metrics = null
         };
         const scored = [];
         for (const [provider, entries] of byProvider) {
-            // 兜底渠道门（放在所有门卫最前）：非兜底重选时整条渠道跳过，不进排名也不占并发位。
-            // includeFallback=true 时反过来只跑兜底渠道——普通渠道刚才已经试完了，重选是给候补席的。
-            const family = fallbackOf(provider);
-            if (!includeFallback && family) {
-                rejectProvider(provider, 'fallbackHeld', '兜底渠道：候选没耗尽时不参与选路');
+            // 候选梯队门（放在所有门卫最前）：
+            // - 正常选路跳过整个候选梯队，它们只在正常渠道接不住时上场；
+            // - candidatesOnly 只跑候选梯队，正常渠道刚才已经试过了。
+            const family = candidateOf(provider);
+            if (!candidatesOnly && family) {
+                rejectProvider(provider, 'candidateHeld', '候选渠道：正常渠道能接时不参与选路');
                 continue;
             }
-            // includeFallback 是「只跑候补」模式：名单为空时不要把所有渠道都跳过
-            if (includeFallback && fallbackFamilies.size > 0 && !family) {
+            // candidatesOnly 是「只跑候选」模式：名单为空时不要把所有渠道都跳过
+            if (candidatesOnly && candidateFamilies.size > 0 && !family) {
                 continue;
             }
             // 裸渠道 id：入口闸、知识库（模型评分 / 官方性）、实测健康分都按它查；状态仍按复合 provider 记。

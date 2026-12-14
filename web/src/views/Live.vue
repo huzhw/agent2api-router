@@ -7,7 +7,7 @@ import { ensureIcons } from '../icons.js';
 import { fetchStatus } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, fmtInt, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, providerRank, isFallbackProvider } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, providerRank, isCandidateProvider } from '../composables/useChannelMeta.js';
 
 /**
  * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
@@ -337,7 +337,7 @@ function coolingTitle(channel) {
                                         <div class="live-channel">
                                             <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider)" :size="20" :radius="5" />
                                             <span class="live-channel-name" :title="providerLabel(channel.provider)">{{ providerLabel(channel.provider, { withAccess: false }) }}</span>
-                                            <span v-if="isFallbackProvider(channel.provider)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
+                                            <span v-if="isCandidateProvider(channel.provider)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
                                             <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
                                             <AccessChip :access-id="accessIdOfRow(channel)" />
                                             <span

@@ -8,7 +8,7 @@ import Icon from '../components/Icon.vue';
 import { ensureIcons } from '../icons.js';
 import { askConfirm } from '../confirm.js';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
-import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta, isFallbackProvider } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, providerRank, useChannelMeta, isCandidateProvider } from '../composables/useChannelMeta.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
 import { fmtClock, fmtTokens, toMillis } from '../format.js';
@@ -778,7 +778,7 @@ onMounted(() => {
                             <ProviderLogo :provider="group.id" :label="group.label" :size="22" :radius="5" />
                             <div class="pm-group-text">
                                 <span class="pm-group-name" :title="group.label">{{ group.label }}</span>
-                                <span v-if="isFallbackProvider(group.id)" class="chip status warn" title="候补渠道：平时不进候选池，候选耗尽后才作为正常候选参与选路"><i class="chip-dot"></i>候补</span>
+                                <span v-if="isCandidateProvider(group.id)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
                                 <span class="pm-group-id" :title="group.id">{{ group.id }}</span>
                             </div>
                         </div>
