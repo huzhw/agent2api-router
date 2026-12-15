@@ -110,7 +110,11 @@ export const ROUTING_DURATION_DEFAULTS = {
     switchLockRefreshToSec: 900,
     /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道（与账号锁相互独立） */
     callFailSwitchLockSec: 600,
-    /** 429 限流兜底冷却：上游给的时间短于这个值时不采信（网关兜底常见 60 秒） */
+    /**
+     * 429 / 402 的兜底冷却（秒）：**只在上游没给恢复时间时用**。
+     * 上游带可信 reset_at（24 小时信任上限内）就按它冷却、只保 60 秒下限
+     * （网关对没给时间的 429 自己兜底 60 秒，这个下限就是给它留的）。
+     */
     accountCooldownSec: 1800,
     /** 401 / 未识别 403 的长冷却 */
     accountHardBlockSec: 3600,

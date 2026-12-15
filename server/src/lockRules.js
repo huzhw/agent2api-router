@@ -161,10 +161,11 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             trigger: '上游 429 限流；402 余额或积分耗尽',
             scope: '账号',
             action: '冷却该号并换号重试，到期自动解冻',
-            // 两个分支口径不同，文案必须分开写：429 的短上游时间多是网关自己兜底的 60 秒，
-            // 不足配置值时改按配置值冷却；402 的上游 reset_at 是真实恢复时刻，按它冷却（只保下限）。
+            // 两个分支口径不同，文案必须分开写：429 上游带可信 reset_at（24h 信任上限内）就按它冷却、
+            // 只保 60 秒下限（网关兜底恰好也是 60 秒）；没带时间按兜底值 + 抖动。402 的 reset_at
+            // 是真实配额恢复时刻，直接采信（只保下限）。
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
-                + '429 上游给的时间不短于兜底值才采用（不抖动），更短视为网关兜底（常见 60 秒）按兜底值冷却；'
+                + `429 上游给了可信恢复时间就按它冷却（保 ${asDuration(60)} 下限，不抖动），没给时间才按兜底值；`
                 + '402 上游给了恢复时间就直接采用（不抖动，只保下限）',
             params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
             source: 'failurePolicy.js · rateLimit / quota'

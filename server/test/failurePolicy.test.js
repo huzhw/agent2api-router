@@ -80,16 +80,36 @@ test('429 用上游给的精确恢复时间，不加抖动', () => {
     assert.ok(Math.abs(decision.accountCooldownSec - 600) <= 2, `冷却 ${decision.accountCooldownSec}`);
 });
 
-test('429 上游时间短于配置值（网关兜底 60 秒）时不采信，按配置值冷却', () => {
+test('429 上游给了恢复时间就采信，只保 60 秒下限', () => {
     const decision = classifyFailure({
         status: 429,
         bodyText: JSON.stringify({ error: { code: 'rate_limit', message: 'busy', retry_after_secs: 60 } }),
         routing
     });
     assert.equal(decision.kind, 'rateLimit');
-    // 配置 300 秒 ±20% → 240–360 秒，不能按上游的 60 秒放行
-    assert.ok(decision.accountCooldownSec >= 240, `冷却 ${decision.accountCooldownSec}`);
-    assert.ok(decision.accountCooldownSec <= 360, `冷却 ${decision.accountCooldownSec}`);
+    // 上游说 60 秒就按 60 秒（不再被配置的 300 秒兜底顶掉）；网关兜底也是 60 秒，正好是下限
+    assert.ok(Math.abs(decision.accountCooldownSec - 60) <= 2, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('429 上游恢复时间短于 60 秒时按 60 秒下限冷却', () => {
+    const decision = classifyFailure({
+        status: 429,
+        bodyText: JSON.stringify({ error: { code: 'rate_limit', message: 'busy', retry_after_secs: 20 } }),
+        routing
+    });
+    assert.equal(decision.kind, 'rateLimit');
+    // 20 秒太短（可能只是本分钟窗口满了），保 60 秒下限
+    assert.ok(Math.abs(decision.accountCooldownSec - 60) <= 2, `冷却 ${decision.accountCooldownSec}`);
+});
+
+test('429 上游给的长恢复时间照采信，不被兜底值截短', () => {
+    const decision = classifyFailure({
+        status: 429,
+        bodyText: JSON.stringify({ error: { code: 'rate_limit', message: 'busy', retry_after_secs: 900 } }),
+        routing
+    });
+    assert.equal(decision.kind, 'rateLimit');
+    assert.ok(Math.abs(decision.accountCooldownSec - 900) <= 2, `冷却 ${decision.accountCooldownSec}`);
 });
 
 test('429 没给恢复时间：走兜底值并在 ±20% 内抖动', () => {

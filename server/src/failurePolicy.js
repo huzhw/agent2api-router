@@ -699,11 +699,20 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
                 reason: `429 额度耗尽（非风控：该号冷却 ${quotaText}，本单换号重试）`
             });
         }
-        // 上游给的恢复时间不能全信：网关对没给时间的 429 会自己兜底 60 秒
-        // （errorPolicy.timeSource=fallback），照单全收会让号 1 分钟后又撞同一堵墙。
-        // 上游时间不短于配置值才采用，否则按配置值 + 抖动冷却。
+        // 上游给了可信恢复时间就直接采信（保 60 秒下限），没给走兜底值 + 抖动。
+        //
+        // 旧口径是「上游时间不短于配置值才采用」，本意是防网关兜底的 60 秒（errorPolicy.timeSource=fallback），
+        // 实际把上游原生给的精确时间也一起丢了：2026-12-15 七天流水统计，带 reset_at 的 429 里 90%
+        // 上游说等 60~600 秒（dumate / trae / loomy 中位 60 秒、codearts 20 秒），全被白罚成 30 分钟，
+        // 重试平白晚 25 分钟接上。
+        //
+        // 新口径：reset_at 是上游原生的恢复时刻（可信任上限 24 小时已在 upstreamRecoverAtMs 卡住），
+        // 采信它只保 60 秒下限 —— 网关兜底恰好也是 60 秒，上游真时间几乎不会短于它；
+        // 采信值短于 60 秒的（极少数）按 60 秒歇。撞了也就是再记一次 429，1 小时窗口内满 2 次
+        // 仍会走升级锁号兜底，损失可控。
         const upstreamSec = cooldownSeconds(configured);
-        const seconds = upstreamSec >= configured ? upstreamSec : fallbackCooldown(configured);
+        const gatewayFallbackSec = 60;
+        const seconds = Math.max(upstreamSec, gatewayFallbackSec);
         return decision({
             kind: 'rateLimit',
             retryable: true,

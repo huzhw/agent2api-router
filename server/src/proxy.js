@@ -59,6 +59,20 @@ const STREAM_IDLE_TIMEOUT_MS = 300 * 1000;
 const CLIENT_MODEL_MAX_LEN = 200;
 
 /**
+ * 上游错误正文进流水的最大长度（字符）。
+ *
+ * 为什么是 800：流水里的 error 是失败规则审计的原始证据，渠道专属规则的识别关键词
+ * （错误码 / 文案）可能落在正文较靠后的位置 —— 截得太短（旧值 160）时 JSON 被切在中间、
+ * 关键词丢在截断点之外，规则匹配只能靠运气（2026-12-15 实测 modelscope 的
+ * 「has no provider supported」正好卡在 160 字符边界，6 次失败只有 1 次被判对）。
+ * 800 字符足够容纳完整的 OpenAI 错误体；内存环形 200 条 × 800 字符 ≈ 160KB，无压力。
+ *
+ * 注意与「回给客户端的 502 文案」分开：客户端文案另有自己的截断（160），
+ * 两处不再逐字相同是预期行为。
+ */
+const FLOW_ERROR_MAX_LEN = 800;
+
+/**
  * 网关对「acct-* 单号组 id 找不到」回 404 model_not_found（不回落全局路由）。
  * 这不是客户端错，是 router 侧单号组缺失：按「冷却该号 + 换渠道重试」处理。
  */
@@ -1503,10 +1517,11 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
             }
             applyFailureDecision(picked, decision);
-            // 脱敏后截断：请求流水、换号流水的 failError、回给客户端的 502 文案共用这一段；
+            // 脱敏后按消费点分别截断：请求流水 / 换号流水的 failError 用长截断（FLOW_ERROR_MAX_LEN，
+            // 保住靠后的识别关键词），回给客户端的 502 文案保持短截断（客户端不需要长错误堆栈）；
             // bodyText 保留原文（透传分支下发前会再脱敏一次）
             const safeText = maskPhoneInText(text);
-            record({ status, error: safeText.slice(0, 160), failKind: decision.kind });
+            record({ status, error: safeText.slice(0, FLOW_ERROR_MAX_LEN), failKind: decision.kind });
             return {
                 handled: false,
                 error: `上游 ${status}：${safeText.slice(0, 160)}`,
@@ -1596,7 +1611,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
                 applyFailureDecision(picked, frameDecision);
                 const safeFrameMsg = maskPhoneInText(frameProbe.message);
-                record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, 160)}`, failKind: frameDecision.kind });
+                // 流水用长截断（与 HTTP 错误体同口径，保识别关键词）；日志与客户端文案保持短截断
+                record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, FLOW_ERROR_MAX_LEN)}`, failKind: frameDecision.kind });
                 logLine('proxy', `流首帧错误（换渠道重试）：${picked.provider} ${picked.model}（${safeFrameMsg.slice(0, 120)}）`
                     + `——已退避该渠道 ${frameDecision.channelBackoffSec} 秒`);
                 return { handled: false, error: `上游过载：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
