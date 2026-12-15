@@ -54,7 +54,7 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
 |---|---|---|---|
 | `agent2api` | 多渠道反代网关 | `acct-*` 单号组 | 建 / 改 / 清单号组、池成员、签到、限制器阈值 |
 | `zcode2api` | 单渠道反代（ZCode 一家） | 每号一组 + 每组一把专用 key | 建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组 |
-| `workbuddy`（显示名 日报管家） | 面板池入口（WorkBuddy 一家，选号在面板） | 不能定号：伪账号 `wbhub-pool` 代表整条渠道 | 无（零网关写操作）；模型启用名单在「模型目录」页勾选保存 |
+| `workbuddy2api`（显示名 WorkBuddy（Hub 直连）） | WorkBuddy hub 直连（`wb` / `codearts` / `raccoon` 三条出口，当前开 `wb`） | 真实账号定址：`/u/<ref>/v1`（`wb` 出口用裸 uid） | 无（零网关写操作）；模型启用名单在「模型目录」页勾选保存 |
 
 - 统一键：调度状态、流水、锁与冷却按 `接入id::渠道id` 命名；渠道排序表也按复合键收所有接入的渠道。
 - 请求流水与换号流水每行带 `accessId`（从复合键剥出；旧裸键留空，页面按 Agent2API 兜底），
@@ -91,9 +91,8 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
   管理台按 `GET /api/router/access` 的 `list` 动态生成业务块，没专属页面的接入走通用模板；
   第三类接入的 `params` 一律不出后端（只回 `enabled` + `kind`）。
 - 对外模型 id 不变（仍是一个统一代理模型），客户端不需要改配置。
-- **workbuddy 接入走面板给 Router 单独开的不兜底入口** `/wbhub-router`：与 DSH 用的 `/wbhub/v1` 同池、同 4 路闸、同记账，但池里没号 / 4 路满 / 账号闸拒时如实回错、不打回 Router（否则会成 Router → 面板 → Router 回环）。选号、粘性锁号、透明换号全在面板，Router 这边只有一个伪账号；不进 Router 账本（面板自己记账）。
-  余额是**池整体积分**（面板 `/wbhub/v1/usage`）：整体积分 ≤ 0 且读数新鲜时整条渠道不参与选路（与 Agent2API 同一判据）；
-  逐号 × 模型 24h 额度窗口与逐号积分只读展示在「账号与额度」页（选号与额度判定都在面板）。
+- **WorkBuddy 走 `workbuddy2api` 直连 hub**（18791）：账号从 hub `/v1/pool-accounts` 读，按真实账号选路（单活跃号、换号锁、冷却、零额度硬闸都归 Router），出站走 hub 定址口 `/u/<ref>/v1`（`wb` 出口用裸 uid，codearts / raccoon 带出口前缀）。模型目录与余额分别读 hub `/v1/models`、`/v1/pool-accounts` 的 `credits`（出口合计 `/v1/balance-summary`）；不进 Router 账本（`usage: false`）。
+  原面板池入口 `workbuddy` 接入（`/wbhub-router`、伪账号 `wbhub-pool`）已停用、配置保留；面板服务继续服务 DSH 的 `/wbhub/v1` 与日报功能。
 - 停用一个接入后，它的渠道立即从候选里消失；已经在处理的请求跑完为止。停用的接入也不进顶部菜单（重开走「接入登记」页），已停用的深链仍可打开。
 - zcode2api 接入默认关闭；打开后 Router 接管它的账号分组做单号隔离，管理密码只从
   `adminPasswordFile` 读、只换会话 token，key 明文只在内存缓存。**不写它的 SQLite**。
@@ -325,9 +324,9 @@ nssm start agent2api-router
 
 ### 外部并发闸
 
-渠道上游是别的号池入口时（面板的 WorkBuddy 池入口，入口并发总闸 4 路），同一份额度还有别的调用方在用（DSH 的 `wbhub-pool` 段也打这个入口），Router 只看自己的处理中请求数，不知道入口已经满了。
+渠道上游与别的调用方共用同一份号池 / 额度时（WorkBuddy 这一路：Router 直连 hub，DSH 的 `wbhub-pool` 段仍走面板 `/wbhub/v1`），Router 只看自己的处理中请求数，不知道面板入口已经满了。
 
-过渡期闸目标两条：旧的自定义提供商渠道 `custom-4d3e7712d39c`（走 Agent2API 网关）与新的 workbuddy 接入渠道 `wbhub`，上游是同一个面板入口、读同一份处理中请求数；网关侧删掉自定义提供商后，前一条一并删掉。
+当前闸目标：`workbuddy2api` 接入的 `wb` 渠道，读面板「统一网关」总览的在飞数（Router 不经过面板后只反映 DSH 的流量），DSH 忙时 Router 让路。
 
 - **预检**：后台每秒刷新入口处理中请求数，选路时同步读快照；发出去之后仍给入口其它调用方留够路数才放行，否则只跳过这一次、不写冷却（满载是「此刻忙」，冷却会把渠道长时间白摘）。
 - **读不到就放行**：没读数、读数过期、返回体缺字段一律放行，不因监控读不到把渠道停掉。

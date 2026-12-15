@@ -203,13 +203,14 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 
 ### 1.8 外部并发闸（上游是别的号池入口的渠道）
 
-渠道上游是别的号池入口时（面板的 WorkBuddy 池入口，入口并发总闸 4 路），同一份额度还有别的调用方在用
-（DSH 的 `wbhub-pool` 段也打这个入口），Router 只看自己的处理中请求数，不知道入口已经满了 —— 选路前先读入口处理中请求数再决定发不发。
+渠道上游与别的调用方共用同一份号池 / 额度时（WorkBuddy 这一路：Router 直连 hub 按真实账号选路，
+DSH 的 `wbhub-pool` 段仍走面板入口 `/wbhub/v1`），Router 只看自己的处理中请求数，不知道面板入口已经满了 ——
+选路前先读入口处理中请求数再决定发不发（DSH 忙时 Router 让路）。
 
 - **闸目标**（`shared/externalInflight.js`，前后端同一份）：渠道 id（裸）、入口处理中读数地址、给入口其它
   调用方留几路（`reserve`）、这条渠道属于哪个接入（`access`，规则表按它归属）。
-  **过渡期两条并存**：旧的自定义提供商渠道 `custom-4d3e7712d39c`（走 Agent2API 网关）与新的 workbuddy
-  接入渠道 `wbhub`，上游是同一个面板入口、读同一份处理中读数；网关侧删掉自定义提供商后，第一条一并删掉；
+  当前唯一目标：`workbuddy2api` 直连接入的 `wb` 渠道，读数地址仍是面板「统一网关」总览
+  `/api/uni/overview`（Router 不经过面板后，这份在飞数只反映 DSH 的流量）；
 - **预检**（`server/src/externalInflight.js`）：后台每秒刷新入口读数，选路时同步读快照
   （`scheduler.select` 是同步函数，选路路径里不能 await）。口径是「发出去之后仍给其它调用方留够
   `reserve` 路才放行」，否则**只跳过这一次、不写冷却** —— 满载是「此刻忙」，冷却会把渠道长时间白摘；
@@ -219,14 +220,13 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 - **被拒退避**（`providerFailureRules.js`）：入口回 `503` + `panel_inflight_limit` 时不锁号
   （满载不是号坏），整条渠道退避 30 秒，本单换渠道重试；10 分钟内连续被拒满 3 次升到 10 分钟
   （升级计数在内存，重启清零）。被拒规则的命中依赖业务码原样传到 Router；规则按闸目标的 `access` 归属，
-  新渠道 `wbhub` 那条属 `workbuddy` 接入；
+  `wb` 那条属 `workbuddy2api` 接入；
 - **运行参数**在 `config.json` 的 `externalInflight`（总开关 / 刷新间隔 / 过期阈值 / 探测超时 / 地址覆盖），
   时长与路数在 `shared/failureDurations.js` 的 `EXTERNAL_INFLIGHT_POLICY`；
 - **核对入口**：管理台「换号规则与失败 → 渠道专属失败」页有被拒规则与预检说明（含入口实时处理中数），
   `GET /api/router/external-inflight` 只读返回各目标的处理中 / 上限 / 读数时刻。
-- **余额读数**：旧的网关自定义提供商（`custom-4d3e7712d39c`）靠 `balanceScheme=sub2api` 让网关按 Sub2API 方案
-  读入口的 `GET /wbhub/v1/usage`（面板转 hub `/v1/balance-summary` 的只读缓存快照）；该提供商删除后这个口没有消费者。
-  新的 workbuddy 接入不走网关余额链路（`balance: false`）。
+- **余额读数**：`workbuddy2api` 直连 hub，逐号余额读 hub `/v1/pool-accounts` 的 `credits`、出口合计读
+  `/v1/balance-summary`（hub 网关密钥）；旧面板 `/wbhub/v1/usage` 没有消费者。
 
 ### 1.9 接入层（多反代网关）
 
@@ -249,21 +249,20 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   写操作只限建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组（带 `expected_group_id`）。
   管理密码从 `adminPasswordFile` 读、只换会话 token；key 明文只在内存缓存，重启经 `/api/keys/{id}/secret` 回填。
   `manageAccounts=false` 只观测、不参与选路。**不写它的 SQLite**。
-- **workbuddy 接入（显示名 日报管家）**：上游是日报管家面板给 Router 单独开的**不兜底**入口 `/wbhub-router`
-  （与 DSH 用的 `/wbhub/v1` 同池、同 4 路闸、同 `channel: 'wb'` 记账；池里没号 / 4 路满 / 账号闸拒时
-  如实回错、不打回 Router —— 否则会成 Router → 面板 → Router 回环）。
-  **Router 不能定号**：选号、粘性锁号、透明换号全在面板（`uniPoolSticky.js`），适配器只声明一个伪账号
-  `wbhub-pool`，单活跃号 / 换号 / 账号冷却对它都作用在整条渠道上。
-  能力位：`singleAccount: false`、`balance: true`（**池整体积分**：面板 `/wbhub/v1/usage` 转 hub 积分快照；
-  零额度硬闸复用 Agent2API 同一个 `zeroBalanceBlocked`——整体积分 ≤ 0 且读数新鲜才不选，读数过期放行）、
-  `checkin: false`（签到归云端 hub，一个账号只许一个管家）、`groups: false`、`usage: false`（面板自己记 `uni_log`）。
-  逐号 × 模型 24h 额度窗口（面板 `/api/wb-proxy/quota`）与逐号积分（`/api/checkin/credits` 的 workbuddy 行）
-  挂在伪账号 `meta.poolAccounts` / `meta.poolCredits` 上**只作展示**：Router 不定号、不逐号冷却。
-  配置 `routing.access.workbuddy.params`：`baseUrl`（缺省 `http://127.0.0.1:18787/wbhub-router`）、
-  `apiKeyFile` 或 `apiKeyEnv`（面板网关密钥，不出后端）、`models`（**模型启用名单**：名单里的启用、名单外仍列在目录里但标停用、
-  留空 = 全启用）。
-  **零网关写操作**。新增接入要先在配置里写 `routing.access.workbuddy = { kind: 'workbuddy', enabled: true, params }`
-  再重启（`PUT /api/router/access` 只能改已存在接入的开关）；**模型启用名单**在管理台「模型目录」页勾选保存，
+- **workbuddy2api 接入（显示名 WorkBuddy（Hub 直连））**：直连 hub 本体（18791），**Router 按真实账号选路**
+  （单活跃号 / 换号锁 / 冷却 / 排队都走 Router 自己的逻辑）。账号从 hub `GET /v1/pool-accounts` 取
+  （只读内存快照、网关密钥）；模型目录读 `/v1/models`；逐号余额取 `credits`、出口合计读 `/v1/balance-summary`。
+  出站走 hub 定址口 `/u/<ref>/v1/chat/completions`：**`wb` 出口（realm=cn）用裸 uid**，只有 codearts / raccoon
+  出口才带 `<realm>:` 前缀（hub 只认这两个前缀，`cn:` 会被当整串 ref 解析回 404）。
+  三条渠道按 hub 的 X-Realm 出口划分（`wb` / `codearts` / `raccoon`，`channels` 开关控制，当前只开 `wb`）。
+  能力位：`singleAccount: true`、`balance: true`、`catalog: true`、`checkin: false`、`groups: false`、`usage: false`。
+  配置 `routing.access.workbuddy2api.params`：`baseUrl`、`apiKeyFile` 或 `apiKeyEnv`（hub 网关密钥，不出后端）、
+  `channels`、`models`（**模型启用名单**：名单里的启用、名单外仍列在目录里但标停用、留空 = 全启用）。
+  **零网关写操作**。
+- **workbuddy 接入（面板池入口，已停用）**：`routing.access.workbuddy` 配置保留、`enabled: false`；
+  上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
+  新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启
+  （`PUT /api/router/access` 只能改已存在接入的开关）；**模型启用名单**在管理台「模型目录」页勾选保存，
   走 `PUT /api/router/access/models`（只收模型 id 数组，不碰地址 / 密钥类参数；agent2api / zcode2api 不走这个入口）。
 - **历史渠道别名**：`server/src/channelHistory.js` 的 `EXPLICIT_PROVIDER_ALIASES` 显式登记「渠道换了归属」的迁移
   （当前：`custom-4d3e7712d39c → workbuddy::wbhub`，WorkBuddy 从网关自定义提供商改接成独立接入）；
@@ -431,7 +430,8 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - `server/src/ledger.js`：消耗账本（每小时第 8 分同步 / 月折叠 / `ledgerBrief` 小账读数 / 汇总视图）
 - `server/src/ledgerZcode2api.js`：zcode2api 自己那本账（读它的 `usage_log` / 每 10 分钟 / 无计价 / `brief` `monthly` `requests`）
 - `server/src/access/registry.js`：接入类型 → 适配器工厂登记表（加一个独立反代只在这里加一行 + 写适配器 + 写配置）
-- `server/src/access/workbuddy/index.js`：WorkBuddy 接入适配器（上游面板不兜底入口 `/wbhub-router`；伪账号 `wbhub-pool`；面板目录 → 契约快照；出站带面板网关密钥；模型白名单可选）
+- `server/src/access/workbuddy/index.js`：WorkBuddy 面板接入适配器（已停用；上游面板 `/wbhub-router`，伪账号 `wbhub-pool`）
+- `server/src/access/workbuddy2api/index.js`：WorkBuddy 直连 hub 适配器（真实账号选路；定址口 `/u/<ref>/v1`，`wb` 用裸 uid；账号清单 `pool-accounts`）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
 - `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它；非 Agent2API 渠道以复合键入表）
 - `server/src/channelHistory.js`：历史渠道别名（已删除的历史 id 在读数时并到当前存活 id，排序 / 累计 / Top 提供商共用；`EXPLICIT_PROVIDER_ALIASES` 登记渠道换归属的显式迁移）
