@@ -15,3 +15,6 @@ Thumbs.db
 memory-ai/
 # 代码索引（codegraph 本地生成，不入库）
 .codegraph/
+
+# 项目级技能各端入口（真身=仓库根 skills/，这里只是本机 Junction，不入库）
+.zcode/skills/
