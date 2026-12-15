@@ -257,8 +257,15 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   三条渠道按 hub 的 X-Realm 出口划分（`wb` / `codearts` / `raccoon`，`channels` 开关控制，当前只开 `wb`）。
   能力位：`singleAccount: true`、`balance: true`、`catalog: true`、`checkin: false`、`groups: false`、`usage: false`。
   配置 `routing.access.workbuddy2api.params`：`baseUrl`、`apiKeyFile` 或 `apiKeyEnv`（hub 网关密钥，不出后端）、
-  `channels`、`models`（**模型启用名单**：名单里的启用、名单外仍列在目录里但标停用、留空 = 全启用）。
-  **零网关写操作**。
+  `hubSettingsFile`（hub 的 `accounts/settings.json`）、`channels`、`models`（**兜底启用名单**）。
+  **`wb` 渠道的模型启用名单跟随 hub「模型目录」的勾选**：读 `hubSettingsFile` 的 `agent_models` 与 hub 目录取交集，
+  hub 勾选改了 ≤60 秒自动跟上、Router 页不用手勾；设置文件读不到（没配 / 损坏 / 缺字段）才回落 `params.models`（空 = 全启用），
+  codearts / raccoon 仍按 `params.models`。
+  **模型条目字段与 hub `/v1/models` 对齐**：能力位按真实字段读（`supports_tool_calls` 复数、`supports_images`、
+  `supports_reasoning`，`max_input_tokens` / `max_completion_tokens` 兜底），展示字段挂在 `model.meta.hub`
+  （`credits` 消费倍率、思考档位默认值 / 可否关闭 / 是否总是推理、`temperature` / `top_p`、描述 / `vision_note`、
+  `context_windows`、`vendor`）；管理台「模型目录」页按它展示「消费倍率/优惠」「思考档位」「默认采样参数」，
+  缺值一律写「—」，不拿 0 冒充。**零网关写操作**。
 - **workbuddy 接入（面板池入口，已停用）**：`routing.access.workbuddy` 配置保留、`enabled: false`；
   上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
   新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启

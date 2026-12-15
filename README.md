@@ -92,6 +92,8 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
   第三类接入的 `params` 一律不出后端（只回 `enabled` + `kind`）。
 - 对外模型 id 不变（仍是一个统一代理模型），客户端不需要改配置。
 - **WorkBuddy 走 `workbuddy2api` 直连 hub**（18791）：账号从 hub `/v1/pool-accounts` 读，按真实账号选路（单活跃号、换号锁、冷却、零额度硬闸都归 Router），出站走 hub 定址口 `/u/<ref>/v1`（`wb` 出口用裸 uid，codearts / raccoon 带出口前缀）。模型目录与余额分别读 hub `/v1/models`、`/v1/pool-accounts` 的 `credits`（出口合计 `/v1/balance-summary`）；不进 Router 账本（`usage: false`）。
+  `wb` 渠道的模型启用名单**跟随 hub「模型目录」的勾选**（读 hub `accounts/settings.json` 的 `agent_models` 与目录取交集，≤60 秒自动跟上）；读不到设置文件才回落 Router 的 `params.models`。
+  模型条目字段与 hub `/v1/models` 对齐：能力位按真实字段读（`supports_tool_calls` 复数等），消费倍率 / 思考档位 / 默认采样参数 / 描述挂在 `meta.hub`，管理台「模型目录」页据此展示，缺值写「—」。
   原面板池入口 `workbuddy` 接入（`/wbhub-router`、伪账号 `wbhub-pool`）已停用、配置保留；面板服务继续服务 DSH 的 `/wbhub/v1` 与日报功能。
 - 停用一个接入后，它的渠道立即从候选里消失；已经在处理的请求跑完为止。停用的接入也不进顶部菜单（重开走「接入登记」页），已停用的深链仍可打开。
 - zcode2api 接入默认关闭；打开后 Router 接管它的账号分组做单号隔离，管理密码只从
