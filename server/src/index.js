@@ -20,6 +20,9 @@ import { createGatewayUpdate } from './gatewayUpdate.js';
 import { createOverviewBrief, summarizeCheckinCenter } from './overviewBrief.js';
 import { createLedger } from './ledger.js';
 import { createLedgerZcode2api } from './ledgerZcode2api.js';
+import { createGatewayDb } from './gatewayDb.js';
+import { createAihotCost, priceFallbackRules } from './aihotCost.js';
+import { buildPriceAudit } from './priceAudit.js';
 import { resolveProviderAliases, historyMembersByFamily } from './channelHistory.js';
 import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
@@ -516,6 +519,11 @@ const ledger = createLedger({ config, pool: routingStore.pool });
 const requestArchive = createRequestArchive({ config, pool: routingStore.pool, ledger });
 // zcode2api 自己一本账（读它自己的 usage_log，没计价）：与 Agent2API 那本完全分开
 const ledgerZcode2api = createLedgerZcode2api({ config, pool: routingStore.pool });
+// 价格计算诊断（只读）：账本金额来自 AIHOT 官方价表，模型名是渠道自己写的，
+// 两边对不上就记「未计价」。这页要把「哪对不上、卡在哪一步」摊开。
+// 网关库只读入口与计价器各建一份（与账本内部那份同源，不共用状态）。
+const priceAuditGateway = createGatewayDb({ config });
+const priceAuditCost = createAihotCost({ pool: routingStore.pool });
 // 等待队列：没有可用渠道时先进先出排队，渠道一空出来就唤醒队首
 const waitQueue = createWaitQueue({ tickMs: 1000 });
 waitQueue.start();
@@ -3643,6 +3651,26 @@ app.get('/api/router/aihot-models', async (request) => {
         nextAt: status.nextAt,
         totalAll: status.total
     };
+});
+
+/**
+ * 价格计算诊断（只读）：把「账本金额怎么算出来的」与「哪些模型对不上」摊开。
+ * 四块内容：
+ *   · rules        —— 三套价格口径的说明 + 别名 / 倍率兜底规则表（当前有哪些兜底）；
+ *   · stillUnpriced —— 现在按规则仍然算不出官方价的模型（真缺口：金额永远少算）；
+ *   · staleUnpriced —— 现在算得出、但历史行冻着旧规则下的未计价数（要跑回填脚本才补得回）；
+ *   · diffPrice     —— 算得出但渠道目录报价与 AIHOT 榜价不同的（渠道折扣 / 加价，不是错误）。
+ * 不写任何数据：别名与倍率规则仍是代码里的两张表，本页只读展示。
+ */
+app.get('/api/router/price-audit', async () => {
+    const audit = await buildPriceAudit({
+        pool: routingStore.pool,
+        gateway: priceAuditGateway,
+        accessHub,
+        aihot: priceAuditCost,
+        log: (message) => logLine('price-audit', message)
+    });
+    return { ...audit, rules: priceFallbackRules() };
 });
 
 /**

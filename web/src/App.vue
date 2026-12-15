@@ -20,6 +20,7 @@ import PolicyModels from './views/PolicyModels.vue';
 import ScoreReference from './views/ScoreReference.vue';
 import ModelAlias from './views/ModelAlias.vue';
 import AiLeaderboard from './views/AiLeaderboard.vue';
+import PriceAudit from './views/PriceAudit.vue';
 import Ranking from './views/Ranking.vue';
 import RouteVerdicts from './views/RouteVerdicts.vue';
 import Rules from './views/Rules.vue';
@@ -429,7 +430,8 @@ const KNOWLEDGE_TABS = [
     { id: 'score', label: '排行榜补录', icon: 'policy', group: 'setting', hint: '设置项：AIHOT 编程分 + 自定义分（按模型，与渠道无关）' },
     { id: 'tiers', label: '规格档位', icon: 'stack', group: 'setting', hint: '设置项：请求按上下文 / 输出规格档从小到大匹配；可增删、改名、调上下文与最大输出，保存写库' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对（跨接入）' },
-    { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' }
+    { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' },
+    { id: 'priceaudit', label: '价格计算', icon: 'policy', group: 'readonly', hint: '只读：账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则' }
 ];
 
 /** 二级导航段题：需要设置的排前面，只读查看的排最后。 */
@@ -471,6 +473,7 @@ const VIEWS = {
     score: ScoreReference,
     alias: ModelAlias,
     leaderboard: AiLeaderboard,
+    priceaudit: PriceAudit,
     ranking: Ranking,
     verdicts: RouteVerdicts,
     rules: Rules,
@@ -553,6 +556,7 @@ const VIEW_META = {
     ranking: { title: '调度排名', subtitle: '按模型分节的排序键明细 · 尝试顺序（1 起）=渠道内最小启用模型的规格档从小到大，同一渠道所有模型共用一个号（调度器真实选路按本单可服务条目取最小档）；行可展开账号挑选顺序' },
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示（跨接入）' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格 · 每天 12:00 同步落库 · 编程分是调度基础分的一档' },
+    priceaudit: { title: '价格计算诊断', subtitle: '账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则（只读）' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '六个说明阶段：总览 · 定需求 · 渠道候选 · 挑模型排序 · 定号换号 · 失败重试' },
     'sw-demand': { title: '定需求', subtitle: '算清上下文与输出，落到哪条规格' },

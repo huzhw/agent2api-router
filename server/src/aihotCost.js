@@ -39,7 +39,21 @@ const STRIP_SUFFIXES = ['-max', '-trial', '-legal'];
 /** 别名表：上游写法 → 榜单里的模型名（只登记人工核对过的对应关系）。 */
 const ALIASES = {
     // 面板里叫 deepseek-v4-pro，榜单上是「DeepSeek V4 Pro 0813」（Preview 是另一个模型，不混）
-    'deepseekv4pro': ['deepseekv4pro0813']
+    'deepseekv4pro': ['deepseekv4pro0813'],
+    // 渠道叫 DeepSeek-Flash / deepseek-flash（quwork、minimax-code），榜单上是「DeepSeek V4.1 Flash」：
+    // 官方 API 名就是 deepseek-flash（知识库 ds-v41f 条目），同名指回基础款，目录价也同口径 ¥1/¥4
+    'deepseekflash': ['deepseekv41flash'],
+    // trae-cn 的上下文档位变体（350K / 400K / 450K / 500K，带不带 -max 各一份）：
+    // 模型本身是 DeepSeek V4.1 Flash，只是渠道按上下文窗口分了档；
+    // 候选键剥不掉「-450K」这种档位（结尾是字母不是纯数字），只能逐档登记。
+    // 带 -max 的变体不用单列：剥离规则先去 -max，就落到下面这四个键上。
+    'deepseekv41flash350k': ['deepseekv41flash'],
+    'deepseekv41flash400k': ['deepseekv41flash'],
+    'deepseekv41flash450k': ['deepseekv41flash'],
+    'deepseekv41flash500k': ['deepseekv41flash'],
+    // loomy 的 deepseek-v4-flash-1017：知识库已归到 ds-v41f-1017 快照行（V4 系 1017 快照），
+    // 榜上那一行叫「DeepSeek V4.1 Flash 1017」，价格同口径 ¥1/¥4
+    'deepseekv4flash1017': ['deepseekv41flash1017']
 };
 
 /**
@@ -201,64 +215,91 @@ export function createAihotCost({ pool }) {
      * DeepSeek 系返回折峰后的忙时价（band='peak'），其余原价（band=''）。
      */
     async function priceOf(model) {
+        const found = await resolvePrice(model);
+        return found?.price ?? null;
+    }
+
+    /**
+     * 查价并说明「怎么命中的」：价格计算诊断页用。
+     *
+     * 命中路径（match 字段）：
+     *   exact  = 候选键直接命中价表（含价表内的「去日期后缀」第二索引）
+     *   alias  = 靠人工别名表 ALIASES 指过去的
+     *   derive = 靠倍率表 PRICE_MULTIPLIERS 推出来的（基础款 × 倍率）
+     *   none   = 榜上查无此名 → 计价器返回 null，这部分调用记「未计价」
+     *
+     * 返回 { price, match, matchedKey, matchedModel, candidates }：
+     *   price        = 命中的价（没有则 null）
+     *   matchedKey   = 命中的那个键（诊断页显示「按哪个键对上的」）
+     *   matchedModel = 价表里的模型名（alias / derive 时是基础款名）
+     *   candidates   = 本次试过的候选键（按顺序），页面里展开可看匹配过程
+     */
+    async function resolvePrice(model) {
         const keys = modelKeyCandidates(model);
         if (!keys.length) {
-            return null;
+            return { price: null, match: 'none', matchedKey: '', matchedModel: '', candidates: [] };
         }
         const map = await loadPriceMap();
-        let hit = null;
+        // ① 价表直接命中（含「去日期后缀」第二索引）
         for (const candidate of keys) {
-            hit = map.get(candidate) || cache.alias?.get(candidate) || null;
+            const hit = map.get(candidate) || cache.alias?.get(candidate) || null;
             if (hit) {
-                break;
+                return {
+                    price: { ...hit, band: '' },
+                    match: 'exact',
+                    matchedKey: candidate,
+                    matchedModel: String(hit.model || ''),
+                    candidates: keys
+                };
             }
         }
-        if (!hit) {
-            for (const candidate of keys) {
-                const targets = ALIASES[candidate] || [];
-                for (const target of targets) {
-                    const found = map.get(target);
-                    if (found) {
-                        hit = found;
-                        break;
-                    }
-                }
-                if (hit) {
-                    break;
-                }
-            }
-        }
-        if (!hit) {
-            // 倍率推导（2026-12-11）：榜单没收录、但确认是某款模型 N 倍价的变体。
-            // 基础价走同一个 priceOf（已折过峰），三档一起乘；基础款缺哪档就保持 null。
-            for (const candidate of keys) {
-                const rule = PRICE_MULTIPLIERS[candidate];
-                if (!rule) {
-                    continue;
-                }
-                const base = await priceOf(rule.base);
-                if (base) {
-                    hit = {
-                        model: base.model,
-                        vendor: base.vendor,
-                        input: base.input == null ? null : base.input * rule.factor,
-                        output: base.output == null ? null : base.output * rule.factor,
-                        cache: base.cache == null ? null : base.cache * rule.factor,
-                        priceText: base.priceText,
-                        snapshotDate: base.snapshotDate,
-                        band: base.band || '',
-                        derived: `${rule.base} × ${rule.factor}`
+        // ② 人工别名表
+        for (const candidate of keys) {
+            const targets = ALIASES[candidate] || [];
+            for (const target of targets) {
+                const found = map.get(target);
+                if (found) {
+                    return {
+                        price: { ...found, band: '' },
+                        match: 'alias',
+                        matchedKey: candidate,
+                        matchedModel: String(found.model || ''),
+                        candidates: keys
                     };
                 }
-                break;
             }
         }
-        if (!hit) {
-            return null;
+        // ③ 倍率推导
+        for (const candidate of keys) {
+            const rule = PRICE_MULTIPLIERS[candidate];
+            if (!rule) {
+                continue;
+            }
+            const base = await resolvePrice(rule.base);
+            if (base.price) {
+                const b = base.price;
+                return {
+                    price: {
+                        model: b.model,
+                        vendor: b.vendor,
+                        input: b.input == null ? null : b.input * rule.factor,
+                        output: b.output == null ? null : b.output * rule.factor,
+                        cache: b.cache == null ? null : b.cache * rule.factor,
+                        priceText: b.priceText,
+                        snapshotDate: b.snapshotDate,
+                        band: '',
+                        derived: `${rule.base} × ${rule.factor}`
+                    },
+                    match: 'derive',
+                    matchedKey: candidate,
+                    matchedModel: String(b.model || ''),
+                    candidates: keys
+                };
+            }
+            break;
         }
-        // 榜单价就是谷时价（DeepSeek 官方按峰谷两档计费），峰不峰由请求时刻决定，
-        // 折峰在 costOfRow / costOfSplit 里做，这里给的是基准价。
-        return { ...hit, band: '' };
+        // ④ 榜上查无此名
+        return { price: null, match: 'none', matchedKey: '', matchedModel: '', candidates: keys };
     }
 
     /**
@@ -389,9 +430,27 @@ export function createAihotCost({ pool }) {
 
     return {
         priceOf,
+        resolvePrice,
         costOfRow,
         costOfSplit,
         costOfRows,
         reload: () => loadPriceMap(true)
+    };
+}
+
+/**
+ * 别名表 / 倍率表的只读快照：价格计算诊断页要展示「当前有哪些兜底规则」。
+ * 页面只读不改（要改得挪进 MySQL），这里把两份表原样交出去。
+ */
+export function priceFallbackRules() {
+    return {
+        aliases: Object.entries(ALIASES).map(([from, targets]) => ({ from, targets: [...targets] })),
+        multipliers: Object.entries(PRICE_MULTIPLIERS).map(([key, rule]) => ({
+            key,
+            base: rule.base,
+            factor: rule.factor
+        })),
+        stripPrefixes: [...STRIP_PREFIXES],
+        stripSuffixes: [...STRIP_SUFFIXES]
     };
 }

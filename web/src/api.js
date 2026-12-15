@@ -411,6 +411,15 @@ export async function fetchAiLeaderboardPage({ page = 1, pageSize = 20, q = '', 
 }
 
 /**
+ * 价格计算诊断（只读）：账本金额怎么算出来的 + 哪些模型对不上账。
+ * 返回 { summary, rules, stillUnpriced, staleUnpriced, diffPrice, fallback }，
+ * 口径与账本同步同一套计价器（AIHOT 官方价表）。
+ */
+export async function fetchPriceAudit() {
+    return requestJson('/api/router/price-audit');
+}
+
+/**
  * 定时任务最近失败记录（数据库 router_task_fail 留底，新的在前）。
  * 读取失败返回空表：失败历史只是补充展示，别挡住设置页主数据。
  *
