@@ -21,6 +21,11 @@ const PAGE_SIZE = 20;
 /** 接口每次最多回 200 条（后端 limit 夹取上限），页面按这个上限取与说明 */
 const FETCH_LIMIT = 200;
 
+/** 锁定接入（各接入自己的页面传 accessId）：传了就把筛选钉死在这一家、隐藏切换 */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+
 const fails = ref([]);
 const keyword = ref('');
 const page = ref(1);
@@ -28,7 +33,7 @@ const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
 /** 接入筛选：'all' = 全部（接口参数传空串）；其余是接入 id */
-const accessFilter = ref('all');
+const accessFilter = ref(props.accessId || 'all');
 /**
  * 见过的接入 id（累加，不因筛选而缩水）：筛选后接口只回一家的行，
  * 若选项只按当前行生成，选了 zcode2api 就再没有 agent2api 可切 —— 选项会塌成一个。
@@ -143,8 +148,8 @@ onBeforeUnmount(() => {
                         class="acct-search"
                     />
                 </div>
-                <!-- 接入筛选：只出现过的接入满两家才显示（单接入时这一栏只是噪音） -->
-                <div v-if="knownAccessIds.size > 1" class="acct-field">
+                <!-- 接入筛选：只出现过的接入满两家才显示（单接入时这一栏只是噪音；锁定接入的页面不出现） -->
+                <div v-if="!accessId && knownAccessIds.size > 1" class="acct-field">
                     <span class="acct-field-label">接入</span>
                     <n-select
                         v-model:value="accessFilter"
