@@ -74,6 +74,12 @@ export const FIXED_FAILURE_SEC = {
      */
     modelscopeVisionTimeoutBlock: 600,
     /**
+     * ModelScope 模型无推理 provider（400 + 文案「has no provider supported」）：
+     * 模型仓在 ModelScope 上，但没有推理 provider 接这个模型——换号也没用、不是号坏，
+     * 只把该「渠道 × 模型」条目排除 6 小时，本单换渠道重试（与区域限制同口径），到期自动重试。
+     */
+    modelscopeNoProviderExclude: 6 * 3600,
+    /**
      * zcode2api 模型不可用（上游 404「不认识 / 不允许这个模型」）：
      * 只把这个「渠道 × 模型」条目排除 60 秒，本单换渠道重试。
      * 与 Agent2API 的 route_empty 排除同值，但两边是各自接入的固定口径，不互相引用。

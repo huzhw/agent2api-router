@@ -336,6 +336,16 @@ ROW_TEXT['modelscope-vision-timeout-400'] = {
     rowClass: ''
 };
 
+// ModelScope 模型无推理 provider：通用 400 会把「Model id ... has no provider supported」误透传成整单失败
+ROW_TEXT['modelscope-no-provider-400'] = {
+    how: 'ModelScope 返回 400 且文案含「has no provider supported」（Model id : ... has no provider supported，不分大小写）',
+    who: '该「渠道 × 模型」条目',
+    lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.modelscopeNoProviderExclude * 1000)}（固定值）`,
+    impact: () => '模型仓在 ModelScope 上、但没有推理 provider 支持这个模型——不是号坏也不是客户端参数错：'
+        + '不锁号、不退避渠道、不加失败换号锁，只把这个条目挡一段时间，本单换渠道重试，客户端拿到正常回答；到期自动重试',
+    rowClass: 'row-chan'
+};
+
 // 外部并发闸的规则也在规则表里（id = inflight-limit-<provider>），文案按闸目标动态生成
 for (const target of EXTERNAL_INFLIGHT_TARGETS) {
     ROW_TEXT[`inflight-limit-${target.provider}`] = {

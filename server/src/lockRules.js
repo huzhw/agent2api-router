@@ -52,7 +52,7 @@ import {
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
-import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MODELSCOPE_VISION_TIMEOUT_WORD } from './providerFailureRules.js';
+import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MODELSCOPE_VISION_TIMEOUT_WORD, MODELSCOPE_NO_PROVIDER_WORD } from './providerFailureRules.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 
@@ -570,6 +570,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `图片屏蔽 ${asDuration(FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · modelscope-vision-timeout-400'
+        },
+        {
+            key: 'modelscopeNoProvider',
+            access: ACCESS_AGENT2API,
+            label: 'ModelScope 模型无推理 provider',
+            trigger: `modelscope 返回 400 且文案含「${MODELSCOPE_NO_PROVIDER_WORD}」`
+                + '（模型仓在 ModelScope 上，但没有推理 provider 支持该模型）',
+            scope: '渠道 × 模型（条目）',
+            action: '不锁号、不退避渠道、不加失败换号锁；只排除该条目，同渠道其它模型照常，本单换渠道重试',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.modelscopeNoProviderExclude)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · modelscope-no-provider-400'
         },
         {
             key: 'entryFuse',

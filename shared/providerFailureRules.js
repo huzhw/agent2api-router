@@ -130,6 +130,14 @@ export const MINIMAX_CREDIT_WORD = 'insufficient balance (1008)';
 export const MODELSCOPE_VISION_TIMEOUT_WORD = 'multimodal download failure';
 
 /**
+ * ModelScope 模型无推理 provider：上游回 400「Model id : <id> , has no provider supported」。
+ * 模型仓在 ModelScope 上，但没有推理 provider 接这个模型（不是号坏、也不是客户端参数错）。
+ * 通用 400 会把这条判成 badRequest 原样透传、整单直接失败，必须先于通用判断命中：
+ * 只排除该「渠道 × 模型」条目一段时间、本单换渠道重试（同渠道其它模型照常）。
+ */
+export const MODELSCOPE_NO_PROVIDER_WORD = 'has no provider supported';
+
+/**
  * qwenwork 上游拒绝访问码：网关把上游 403 包成 `runtime_upstream_error`
  * （文案「上游拒绝了本次访问，请检查权限、策略或服务地区」）。
  * 实测同一天多个不同账号都撞它、同渠道另一个号照常 200，不是凭证失效而是上游策略性拒绝：
@@ -535,6 +543,30 @@ export const PROVIDER_FAILURE_RULES = [
             visionBlockSec: FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock,
             visionScope: 'model',
             reason: `ModelScope 多模态下载超时（该条目图片能力屏蔽 ${asMinutes(FIXED_FAILURE_SEC.modelscopeVisionTimeoutBlock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'modelscope-no-provider-400',
+        access: ACCESS_AGENT2API,
+        provider: 'modelscope',
+        label: 'ModelScope 模型无推理 provider（400）',
+        match: {
+            statuses: [400],
+            // 上游明确说这个模型没有推理 provider 接（模型仓在、API-Inference 不提供），认文案即可
+            messageIncludes: [MODELSCOPE_NO_PROVIDER_WORD],
+            ignoreCase: true
+        },
+        decision: {
+            kind: 'upstreamRefused',
+            retryable: true,
+            // 模型级不可用不是号坏也不是客户端参数错：不锁号、不退避渠道、不罚换号锁；
+            // 只排除该「渠道 × 模型」条目（同渠道其它模型照常），本单换渠道重试。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.modelscopeNoProviderExclude,
+            punishChannel: false,
+            passthrough: false,
+            reason: `ModelScope 无推理 provider 支持该模型（该条目排除 ${asMinutes(FIXED_FAILURE_SEC.modelscopeNoProviderExclude)}，本单换渠道重试）`
         }
     },
     /**

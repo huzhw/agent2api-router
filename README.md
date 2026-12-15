@@ -300,7 +300,7 @@ nssm start agent2api-router
 - 网关 503「所有启用中的账号都被限制器拦下」（组内账号全被网关限制器跳过：余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试
 - 网关限制器按模型拦下（余额快照 `limiterStates` 里带模型限定的条件组命中，如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）：选路直接跳过这个「账号 × 模型」组合，同号其他模型照常用；不设 TTL、不写 Redis，额度回升后下一轮快照自动放行。模型名按小写比较（网关写 `glm-5.3-flash`、模型目录写 `GLM-5.3-Flash`），与网关自己的匹配口径一致
 - 慢响应：锁整渠道，同时换掉当前号
-- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 12 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
+- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 12 小时、本单换渠道重试）/ ModelScope 模型无推理 provider（400，`has no provider supported`，只排除该「渠道 × 模型」条目 6 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
 - 400 / 404 未命中渠道规则、客户端断开：不重试、不冷却，原样处理
 - 流式中断：客户端已收到内容，换不了渠道；但路由会解析流内 `data:{"error":...}` 帧（网关把上游断流包成错误帧 + `[DONE]` 正常收尾），命中即按连接层失败记一次（退避该渠道），流水记 `ok:false` 而不是成功 —— 否则渠道会一直以「每次都半截」的形态吃流量。首块就是错误帧的情形在写回客户端之前就已判定并可换渠道重试（见上一条「上游过载」），不算在这里
 
@@ -408,4 +408,4 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 
 未指定。如需复用或分发，请先联系作者。
 
-最后修改：2026-12-14
+最后修改：2026-12-15
