@@ -5,9 +5,10 @@ import RoChain from '../components/ro/RoChain.vue';
 import RoCheckin from '../components/ro/RoCheckin.vue';
 import RoDiagnostics from '../components/ro/RoDiagnostics.vue';
 import { fetchLocks, fetchMakeupStatus, fetchMetrics, fetchMonitor, fetchRequests, fetchRouterOverview, fetchStatus, fetchSwitches, fetchTaskFails } from '../api.js';
-import { fetchModelDisable } from '../api.js';
+import { fetchAvailability, fetchModelDisable } from '../api.js';
 import { fmtClock, fmtInt } from '../format.js';
 import { accessLabelOf, ensureChannelMeta } from '../composables/useChannelMeta.js';
+import { describeReason } from '../../../shared/switchReasons.js';
 
 /**
  * 路由中心 · 运行监控（默认首页）——三段流水线的外壳。
@@ -44,6 +45,8 @@ const taskFails = ref([]);
 const locks = ref([]);
 const metrics = ref(null);
 const makeup = ref(null);
+/** 可用渠道读数（此刻能立刻接单的渠道数 / 有账号的渠道数，口径 = 纯文本小请求） */
+const availability = ref(null);
 const updatedAt = ref(0);
 const loading = ref(false);
 const error = ref('');
@@ -69,18 +72,23 @@ async function pullFast() {
     fastInFlight = true;
     loading.value = true;
     try {
-        const [statusData, requestData, switchData, lockData] = await Promise.all([
+        const [statusData, requestData, switchData, lockData, availabilityData] = await Promise.all([
             fetchStatus(),
             fetchRequests(100),
             fetchSwitches(100),
             // 锁读不到不拖垮整轮：卡片显示上一次读数
-            fetchLocks().catch(() => null)
+            fetchLocks().catch(() => null),
+            // 可用渠道读数：后端探测与选路同一套门卫，单次约 0.05 ms
+            fetchAvailability().catch(() => null)
         ]);
         status.value = statusData;
         requests.value = Array.isArray(requestData?.requests) ? requestData.requests : [];
         switches.value = Array.isArray(switchData?.switches) ? switchData.switches : [];
         if (lockData) {
             locks.value = Array.isArray(lockData.locks) ? lockData.locks : [];
+        }
+        if (availabilityData) {
+            availability.value = availabilityData;
         }
         error.value = '';
         updatedAt.value = Date.now();
@@ -173,6 +181,69 @@ const inflight = computed(() => {
 });
 
 const queueDepth = computed(() => Number(status.value?.queueDepth ?? monitor.value?.queueDepth ?? 0));
+
+/**
+ * 可用渠道读数：此刻有几条渠道能立刻接单（口径 = 纯文本小请求）。
+ *
+ * 数来自后端探测（`/api/router/availability`），与真实选路共用同一套门卫，
+ * 所以「掉到 0」就真意味着下一单要排队 —— 这是报警级读数，不是估算。
+ * 读不到时为 null，页面写「—」，绝不拿 0 冒充。
+ */
+const availableChannels = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return null;
+    }
+    return Number(rows.available) || 0;
+});
+
+/** 有账号的渠道总数（分母，按渠道族去重）：读不到同为 null，与分子同进退 */
+const totalChannels = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return null;
+    }
+    return Number(rows.total) || 0;
+});
+
+/** 可用渠道不足三成：状态带标黄提醒（0 条时走 is-danger 红） */
+const availabilityWarn = computed(() => {
+    const available = availableChannels.value;
+    const total = totalChannels.value;
+    if (available === null || total === null) {
+        return false;
+    }
+    return total > 0 && available / total < 0.3;
+});
+
+/** 一条渠道都不剩：下一单必排队，状态带转红 */
+const availabilityEmpty = computed(() => availableChannels.value === 0);
+
+/** 候选梯队（第二梯队）可用条数：没配候选名单时为 null，状态带不显示这一段 */
+const candidateAvailable = computed(() => {
+    const rows = availability.value?.candidates;
+    if (!rows || rows.configured !== true) {
+        return null;
+    }
+    return Number(rows.available) || 0;
+});
+
+const availabilityTip = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return '还没读到可用渠道读数';
+    }
+    const parts = [`口径：${rows.basis ?? '纯文本小请求'}（带图 / 带工具 / 大上下文会再少几条）`];
+    const channelRows = Array.isArray(rows.rejected) ? rows.rejected.slice(0, 2) : [];
+    const memberRows = Array.isArray(rows.dropped) ? rows.dropped.slice(0, 2) : [];
+    if (channelRows.length > 0) {
+        parts.push(`整条渠道：${channelRows.map(item => `${describeReason(item.reason)} ×${item.count}`).join('、')}`);
+    }
+    if (memberRows.length > 0) {
+        parts.push(`条目级：${memberRows.map(item => `${describeReason(item.reason)} ×${item.count}`).join('、')}`);
+    }
+    return parts.join('；');
+});
 
 /** 接入健康数：启用且探活正常 */
 const healthyAccesses = computed(() => accesses.value.filter(access => access.enabled === true && access.health?.ok === true).length);
@@ -371,6 +442,15 @@ onBeforeUnmount(() => {
                 <span class="ro-strip-item">接入 <b>{{ healthyAccesses }}/{{ accesses.length }}</b> 正常</span>
                 <span class="ro-strip-item">处理中 <b>{{ fmtInt(inflight) }}</b></span>
                 <span class="ro-strip-item" :class="{ 'is-warn': queueDepth > 0 }">排队 <b>{{ fmtInt(queueDepth) }}</b></span>
+                <!-- 可用渠道：此刻立刻能接单的渠道数（与选路同一套门卫，掉到 0 就是下一单要排队） -->
+                <span
+                    class="ro-strip-item"
+                    :class="{ 'is-warn': availabilityWarn, 'is-danger': availabilityEmpty }"
+                    :title="availabilityTip"
+                >
+                    可用渠道 <b>{{ availableChannels === null ? '—' : `${availableChannels}/${totalChannels ?? '—'}` }}</b>
+                    <template v-if="candidateAvailable !== null">（另候选 {{ candidateAvailable }}）</template>
+                </span>
                 <span class="ro-strip-item" :class="{ 'is-warn': persistenceWarn }">惩罚状态 <b>{{ persistenceText }}</b></span>
 
                 <button v-if="error" class="ro-strip-error" :title="error" @click="openDrawer">
@@ -586,6 +666,13 @@ onBeforeUnmount(() => {
     color: var(--ro-warn);
 }
 
+/* 可用渠道 0 条：下一单必排队，红字报警（比 warn 更急，单独一档） */
+.ro-strip-item.is-danger,
+.ro-strip-item.is-danger b {
+    color: var(--ro-danger);
+    font-weight: 700;
+}
+
 .ro-strip-sep {
     flex: 0 0 auto;
     width: 1px;
@@ -711,7 +798,11 @@ onBeforeUnmount(() => {
     gap: 12px;
     grid-column: 1 / -1;
     min-width: 0;
-    height: 204px;
+    /* 诊断带 6 张卡排 3 × 2：每排要 124px（卡头 22 + 2 行 + 内边距）才不裁内容。
+       实测 814px 视口：204px → 每卡 96px（溢出 84px）；240px → 每卡 114px（仍溢出 54px）；
+       260px → 每卡 124px，内容刚好装下，链路区还剩 344px（够 3 个会话）。
+       再高会开始压链路，改之前请先量这三块的高度。 */
+    height: 260px;
 }
 
 .ro-bottom-checkin,

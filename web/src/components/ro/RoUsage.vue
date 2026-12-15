@@ -8,13 +8,17 @@ import { rateOf } from './roFormat.js';
  * 今日用量（右侧卡）。
  *
  * 版式按「一个主角 + 两个副读数 + 一条构成」排：
- * 1. 今日请求量占满一行（大数字 + 近 60 分钟趋势），它是这张卡的主角；
- * 2. 今日 Token 与成功率并排两小格（Token 带今日 24 小时趋势）；
+ * 1. 今日请求量（大数字 + 近 60 分钟趋势，与「成功 / 失败」并排），它是这张卡的主角；
+ * 2. 今日 Token 与成功率并排两小格；
  * 3. 底下一条「失败构成」横向条，把异常细分放这里。
  *
  * 为什么没有「异常率」：异常率就是 100 − 成功率，同一件事写两遍白占一格；
  * 失败信息已经由「成功 x · 失败 y」与失败构成两块给全，不丢读数。
- * 为什么没有「首字延迟」：这张卡是「用量」卡，延迟属于性能读数，不该在这里跟用量抢位置。
+ * 为什么没有「首字延迟」：这张卡是「用量」卡，延迟属于性能读数，不该在这里跟用量抢位置
+ * （今日响应时间在诊断带「渠道成功率」卡的卡头）。
+ *
+ * 高度红线：右栏只有 344px（814px 视口），只能放这四块。加第五块（响应时间 / Top 榜）
+ * 会立刻溢出并露出滚动条 —— 实测塞响应时间多 28px、塞两张 4 行 Top 榜多 195px。
  *
  * 口径红线：today.tokens 是 tokens（不是 totalTokens）；没有数据写「—」，不写 0。
  */
@@ -70,6 +74,8 @@ const requestSpark = computed(() => {
  * 1. 只取到当前小时为止 —— 未来的小时桶恒为 0，画进去会把线拽到地板，像用量崩了；
  * 2. 从第一个有消耗的小时开始 —— 凌晨没跑批时前面一串 0 会让线贴地板起跳，
  *    看着像「用量从零暴涨」，实际只是那时候没人用。
+ *
+ * 这条曲线只在「逐小时消耗」迷你图上用；右栏高度紧时该图已撤（成完整图在大屏）。
  */
 const tokenSpark = computed(() => {
     const nowHour = new Date().getHours();
@@ -150,7 +156,7 @@ function sparkPath(values) {
             <span v-if="partial" class="ro-usage-warn" title="流水文件超过读取上限，统计只覆盖部分文件">部分统计</span>
         </header>
 
-        <!-- 主角：今日请求量占满一行 -->
+        <!-- 主角：今日请求量（迷你图与「成功 / 失败」并排，省下一整行） -->
         <article class="ro-lead">
             <div class="ro-lead-top">
                 <span class="ro-lead-label">今日请求量</span>
@@ -159,24 +165,23 @@ function sparkPath(values) {
                     <path class="ro-spark-line" :d="requestSpark.line" />
                 </svg>
             </div>
-            <strong class="ro-lead-value">{{ requestRoll.text.value }}</strong>
-            <span class="ro-lead-note">
-                成功 {{ fmtInt(todayData?.ok) }} · 失败 {{ fmtInt(todayData?.fail) }} · 近 60 分钟走势
-            </span>
+            <div class="ro-lead-body">
+                <strong class="ro-lead-value">{{ requestRoll.text.value }}</strong>
+                <span class="ro-lead-note">
+                    成功 {{ fmtInt(todayData?.ok) }}<br />失败 {{ fmtInt(todayData?.fail) }}
+                </span>
+            </div>
         </article>
 
-        <!-- 副读数：今日 Token 与成功率并排 -->
+        <!-- 副读数：今日 Token 与成功率并排（Token 不再挂迷你图 —— 右栏 344px 装不下，
+             走势看上面请求量那张就够，逐小时曲线在大屏） -->
         <div class="ro-pair">
             <article class="ro-metric">
                 <div class="ro-metric-top">
                     <span class="ro-metric-label">今日 Token</span>
                 </div>
                 <strong class="ro-metric-value">{{ tokenText }}</strong>
-                <svg v-if="tokenSpark.line" class="ro-spark is-small" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                    <path class="ro-spark-area" :d="tokenSpark.area" />
-                    <path class="ro-spark-line" :d="tokenSpark.line" />
-                </svg>
-                <span class="ro-metric-note">今日逐小时消耗</span>
+                <span class="ro-metric-note">逐小时消耗</span>
             </article>
 
             <article class="ro-metric" :class="{ 'is-warn': successRate !== null && successRate < 95 }">
@@ -184,7 +189,7 @@ function sparkPath(values) {
                     <span class="ro-metric-label">成功率</span>
                 </div>
                 <strong class="ro-metric-value">{{ successRate === null ? '—' : `${rateRoll.text.value}%` }}</strong>
-                <span class="ro-metric-note">{{ successRate === null ? '今天还没有请求' : '按今日请求最终结果' }}</span>
+                <span class="ro-metric-note">{{ successRate === null ? '今天还没有请求' : '按请求最终结果' }}</span>
             </article>
         </div>
 
@@ -198,6 +203,9 @@ function sparkPath(values) {
             <span v-if="failRest" class="ro-fails-rest">{{ failRest }}</span>
             <span v-if="failKinds.length === 0" class="ro-fails-none">今天没有失败</span>
         </div>
+
+        <!-- 响应时间（平均 / 最快 / 最慢）挪进诊断带的「渠道成功率」卡：
+             右栏 344px 装五块会多出 8~18px，滚动条就露出来了。 -->
     </section>
 </template>
 
@@ -206,14 +214,22 @@ function sparkPath(values) {
 .ro-usage {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    /* 块间距收一档（10 → 7）：右栏 344px 装五块，实测 10px 会多出 43px */
+    gap: 7px;
     min-width: 0;
     height: 100%;
-    padding: 16px 18px 14px;
+    padding: 10px 16px 9px;
     border-radius: 16px;
     background: var(--ro-panel);
     box-shadow: var(--ro-card-shadow);
-    overflow: hidden;
+    /* 内容比容器高时自己滚，不把整页撑出滚动条（版面基线：首页不出滚动条） */
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+/* 各区块都按内容高度排：任何一个 flex: 1 / margin-top: auto 都会把块拉高、行被撑散 */
+.ro-usage > * {
+    flex: 0 0 auto;
 }
 
 .ro-usage-head {
@@ -243,7 +259,7 @@ function sparkPath(values) {
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-    padding: 12px 14px 13px;
+    padding: 9px 13px 10px;
     border: 1px solid var(--ro-line);
     border-radius: 12px;
     background: var(--ro-panel);
@@ -273,11 +289,19 @@ function sparkPath(values) {
     font-variant-numeric: tabular-nums;
 }
 
+/* 大数字与「成功 / 失败」并排：右栏高度紧，不让说明独占一行 */
+.ro-lead-body {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
 .ro-lead-note {
     overflow: hidden;
     font-size: 10.5px;
+    line-height: 1.45;
     color: var(--ro-faint);
-    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -291,9 +315,9 @@ function sparkPath(values) {
 .ro-metric {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
-    padding: 9px 12px 10px;
+    padding: 7px 11px 8px;
     border: 1px solid var(--ro-line);
     border-radius: 12px;
     background: var(--ro-panel);
@@ -375,9 +399,11 @@ function sparkPath(values) {
 .ro-fails {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    margin-top: auto;
-    padding-top: 8px;
+    gap: 4px;
+    /* 不吃剩余高度（margin-top: auto 会把自己拉高，行被撑开、条形变形）：
+       卡片高度随内容走，超出时由 .ro-usage 的 overflow 兜底 */
+    flex: 0 0 auto;
+    padding-top: 6px;
     border-top: 1px solid #f1f3f8;
 }
 

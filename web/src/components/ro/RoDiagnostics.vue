@@ -9,10 +9,13 @@ import { describeReason } from '../../../../shared/switchReasons.js';
 import { fmtMs, shortProviderOf } from './roFormat.js';
 
 /**
- * 链路下方那条诊断带：渠道热力 / 惩罚与冷却 / 选路决策 / 实测表现。
+ * 链路下方那条诊断带：渠道热力 / 惩罚与冷却 / 选路决策 / 实测表现 / 渠道成功率 / 换号原因。
  *
- * 四块常驻平铺（大屏不折叠）：每块一张小表，列宽百分比、行数按块高截断，
+ * 六块常驻平铺（大屏不折叠），3 × 2 排：每块一张小表，列宽百分比、行数按块高截断，
  * 完整清单去对应专页。哪块有异常，块头带一枚红点提示。
+ *
+ * 「渠道成功率」卡头带一行今日响应时间（平均 / 最快 / 最慢）：右栏 344px 装不下它，
+ * 塞这里既不额外占卡、又与成功率同一批成功请求。
  *
  * 惩罚倒计时靠 updatedAt 做响应式依赖：外壳每 5 秒换一次这个值，
  * 剩余时间才跟着重算（照搬改造前 RouterOverview.vue 的 `void updatedAt.value` 写法）。
@@ -34,12 +37,16 @@ const props = defineProps({
 
 /**
  * 每块最多显示几行：总览页只给一瞥，完整清单去对应专页。
- * 行数收得比改造前少一档，链路段才吃得到高度（页面锁一屏）。
+ *
+ * 六块排 3 × 2、整段 260px（锁一屏，不能靠加高挤掉链路区），每卡约 124px：
+ * 扣掉内边距与卡头只剩约 67px，装 2 行列表刚好。惩罚与冷却的行带两行副标题、
+ * 实测表现的行也占两行，这两块给 1 行；完整清单都在专页。
  */
-const HEAT_ROWS = 3;
-const LOCK_ROWS = 2;
-const CANDIDATE_ROWS = 2;
-const METRIC_ROWS = 3;
+const HEAT_ROWS = 2;
+const LOCK_ROWS = 1;
+/** 选路决策卡的候选行：这块还有主行与「没进候选」两段，只剩 1 行高度给它 */
+const CANDIDATE_ROWS = 1;
+const METRIC_ROWS = 1;
 
 // ── 渠道热力 ────────────────────────────────────────────────
 
@@ -227,6 +234,21 @@ const decisionRejects = computed(() => {
     return [...map.values()].sort((left, right) => right.count - left.count).slice(0, 2);
 });
 
+/**
+ * 「没进候选」原因的悬停文案。
+ *
+ * 原来它独占一行显示，六个卡挤在 260px 两排里放不下（实测多出 21px 被裁）。
+ * 挪进主行的 title：一瞥时看到的是「选了谁、为什么换」，要细看把鼠标放上去，
+ * 完整分布仍在「换号监控」专页。
+ */
+const decisionRejectsText = computed(() => {
+    if (decisionRejects.value.length === 0) {
+        return '';
+    }
+    const detail = decisionRejects.value.map(item => `${item.text} ${item.count}`).join('；');
+    return `没进候选：${detail}`;
+});
+
 /** 选路不算异常：每次换号都会有被排除的条目（正常竞争），
  *  只有当「一个候选都没有」时才说明渠道全挂，才亮红点。 */
 const decisionAlert = computed(() => {
@@ -309,10 +331,167 @@ const worstRate = computed(() => {
 /** 实测异常：最差成功率低于 90% */
 const metricAlert = computed(() => worstRate.value !== null && worstRate.value < 90);
 
+// ── 渠道成功率（今日，按请求去重） ──────────────────────────
+
+/** 卡内最多几行（与其它卡同档：整段 204px，多一行就被裁掉） */
+const RATE_ROWS = 2;
+
+/**
+ * 今日各渠道成功率：口径与统计卡同一份（monitor.channelRates，后端按 requestId 去重）。
+ *
+ * 排序按失败数降序（这张卡是给「找出正在出问题的渠道」用的，不是给「谁流量大」用）；
+ * 没有请求的渠道不上榜。成功率色档：<90% 红、<98% 黄。
+ */
+const rateRows = computed(() => {
+    const rows = Array.isArray(props.monitor?.channelRates) ? props.monitor.channelRates : [];
+    const list = rows
+        .map(row => {
+            const requests = Number(row?.requests) || 0;
+            const ok = Number(row?.ok) || 0;
+            const fail = Number(row?.fail) || 0;
+            let rate = null;
+            if (requests > 0) {
+                rate = Math.round((ok / requests) * 1000) / 10;
+            }
+            let tone = 'ok';
+            if (rate !== null && rate < 90) {
+                tone = 'danger';
+            } else if (rate !== null && rate < 98) {
+                tone = 'warn';
+            }
+            return {
+                provider: String(row?.provider ?? ''),
+                label: shortProviderOf(row?.provider),
+                requests,
+                fail,
+                rate,
+                tone
+            };
+        })
+        .filter(row => row.requests > 0);
+    list.sort((left, right) => {
+        if (right.fail !== left.fail) {
+            return right.fail - left.fail;
+        }
+        return String(left.label).localeCompare(String(right.label), 'zh');
+    });
+    return list;
+});
+
+/** 卡里露出的行 */
+const rateShown = computed(() => rateRows.value.slice(0, RATE_ROWS));
+
+/** 成功率异常：有渠道今天成功率低于 90% */
+const rateAlert = computed(() => rateRows.value.some(row => row.tone === 'danger'));
+
+/**
+ * 今日整体响应时间：所有有样本渠道的平均 / 最快 / 最慢。
+ *
+ * 平均按样本数加权（不是各渠道均值的平均 —— 那样小样本渠道会带偏整体）；
+ * 数据来自 monitor.channelRates 的 msCount / msMin / msMax，与上面成功率同一批成功请求。
+ */
+const latencySummary = computed(() => {
+    const rows = Array.isArray(props.monitor?.channelRates) ? props.monitor.channelRates : [];
+    let samples = 0;
+    let weighted = 0;
+    let min = null;
+    let max = null;
+    for (const row of rows) {
+        const count = Number(row?.msCount) || 0;
+        if (count <= 0) {
+            continue;
+        }
+        samples += count;
+        weighted += (Number(row?.msAvg) || 0) * count;
+        const rowMin = Number(row?.msMin);
+        if (Number.isFinite(rowMin) && (min === null || rowMin < min)) {
+            min = rowMin;
+        }
+        const rowMax = Number(row?.msMax);
+        if (Number.isFinite(rowMax) && (max === null || rowMax > max)) {
+            max = rowMax;
+        }
+    }
+    if (samples === 0) {
+        return null;
+    }
+    return { avg: weighted / samples, min, max, samples };
+});
+
+/** 响应时间的悬停说明：写明样本数与口径，避免把「最慢」误读成平均值 */
+const latencyTip = computed(() => {
+    const info = latencySummary.value;
+    if (!info) {
+        return '今天还没有成功请求的耗时样本';
+    }
+    return `今日 ${fmtInt(info.samples)} 个成功请求的总耗时（加权平均 / 单条最快 / 单条最慢）`;
+});
+
+// ── 换号原因（今日） ────────────────────────────────────────
+
+/** 卡内最多几类（与其它卡同档：整段 204px，多一行就被裁掉） */
+const REASON_ROWS = 2;
+
+/**
+ * 今日换号原因分布：口径来自 monitor.switches（后端按 switch 流水统计并已翻成人话）。
+ *
+ * 这一块回答「今天为什么换了这么多次号」—— 只看「换了 54 次」不够，
+ * 41 次是渠道被退避、7 次是旧号不在服务范围，处置办法完全不同。
+ * 条宽按最多的一类归一。
+ */
+const reasonRows = computed(() => {
+    const rows = Array.isArray(props.monitor?.switches?.reasons) ? props.monitor.switches.reasons : [];
+    const sorted = [...rows]
+        .map(row => ({
+            code: String(row?.code ?? ''),
+            text: String(row?.text ?? row?.code ?? ''),
+            count: Number(row?.count) || 0
+        }))
+        .filter(row => row.count > 0)
+        .sort((left, right) => right.count - left.count);
+    const peak = sorted.length > 0 ? sorted[0].count : 0;
+    return sorted.slice(0, REASON_ROWS).map(row => ({
+        ...row,
+        width: peak > 0 ? Math.max(4, Math.round((row.count / peak) * 100)) : 0
+    }));
+});
+
+/** 今日换号总数（胶囊文案） */
+const switchTotal = computed(() => Number(props.monitor?.switches?.count) || 0);
+
+/** 其余原因折成一行小字（不假装只换了这几类） */
+const reasonRest = computed(() => {
+    const rows = Array.isArray(props.monitor?.switches?.reasons) ? props.monitor.switches.reasons : [];
+    const rest = [...rows]
+        .filter(row => (Number(row?.count) || 0) > 0)
+        .sort((left, right) => (Number(right?.count) || 0) - (Number(left?.count) || 0))
+        .slice(REASON_ROWS);
+    if (rest.length === 0) {
+        return '';
+    }
+    const total = rest.reduce((sum, row) => sum + (Number(row?.count) || 0), 0);
+    return `其余 ${rest.length} 类 · ${fmtInt(total)} 次`;
+});
+
+/** 换号异常：一个渠道全挂的退避占了绝大多数（>60%），说明上游在出问题 */
+const reasonAlert = computed(() => {
+    const rows = Array.isArray(props.monitor?.switches?.reasons) ? props.monitor.switches.reasons : [];
+    const worse = rows.find(row => String(row?.code ?? '') === 'channelSwitch');
+    if (!worse || switchTotal.value === 0) {
+        return false;
+    }
+    return (Number(worse.count) || 0) / switchTotal.value > 0.6;
+});
+
 // ── 收起态胶囊 ──────────────────────────────────────────────
 
 /** 任一块有异常：整段左侧竖条转红（块头另有单块红点） */
-const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAlert.value || metricAlert.value);
+const anyAlert = computed(() => heatAlert.value
+    || lockAlert.value
+    || decisionAlert.value
+    || metricAlert.value
+    || rateAlert.value
+    || reasonAlert.value);
 </script>
 
 <template>
@@ -383,7 +562,7 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
                     <a class="ro-diag-link" href="#route/switchlog" title="换号监控">→</a>
                 </div>
                 <template v-if="decisionHead">
-                    <div class="ro-diag-lead">
+                    <div class="ro-diag-lead" :title="decisionRejectsText">
                         <span class="ro-diag-lead-name">{{ decisionHead.channel }}</span>
                         <span class="ro-diag-lead-model" :title="decisionHead.model">{{ decisionHead.model || '—' }}</span>
                         <span class="ro-diag-lead-reason" :title="decisionHead.reason">{{ decisionHead.reason }}</span>
@@ -406,9 +585,6 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
                             <b class="ro-diag-num">{{ item.observed }}</b>
                             <span class="ro-diag-soft">{{ item.cost }}</span>
                         </div>
-                    </div>
-                    <div v-if="decisionRejects.length > 0" class="ro-diag-rejects">
-                        没进候选：<span v-for="item in decisionRejects" :key="item.code" :title="item.text">{{ item.text }} {{ item.count }}</span>
                     </div>
                 </template>
                 <div v-else class="ro-diag-empty">今天还没换过号</div>
@@ -440,6 +616,64 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
                     </li>
                 </ul>
             </div>
+
+            <!-- 渠道成功率：今日按请求去重，按失败数降序（找出正在出问题的渠道）；
+                 卡头带一行整体响应时间（平均 / 最快 / 最慢），与成功率同一批样本 -->
+            <div class="ro-diag-card">
+                <div class="ro-diag-card-head">
+                    <i v-if="rateAlert" class="ro-diag-flag"></i>
+                    <span>渠道成功率</span>
+                    <span class="ro-diag-card-note">今日 · 按请求去重</span>
+                    <a class="ro-diag-link" href="#route/requests" title="请求流水">→</a>
+                </div>
+                <div class="ro-diag-latency-line" :title="latencyTip">
+                    <template v-if="latencySummary">
+                        <span>响应</span>
+                        <b>{{ fmtMs(latencySummary.avg) }}</b>
+                        <span class="ro-diag-latency-sep">·</span>
+                        <span>最快</span>
+                        <b>{{ fmtMs(latencySummary.min) }}</b>
+                        <span class="ro-diag-latency-sep">·</span>
+                        <span>最慢</span>
+                        <b>{{ fmtMs(latencySummary.max) }}</b>
+                    </template>
+                    <span v-else>今天还没有成功请求的耗时样本</span>
+                </div>
+                <div class="ro-diag-table is-rate">
+                    <div class="ro-diag-table-head">
+                        <span>渠道</span>
+                        <span class="is-num">成功率</span>
+                        <span class="is-num">请求</span>
+                        <span class="is-num">失败</span>
+                    </div>
+                    <div v-for="row in rateShown" :key="row.provider" class="ro-diag-table-row">
+                        <span class="ro-diag-name" :title="row.provider">{{ row.label }}</span>
+                        <b class="ro-diag-num" :class="`tone-${row.tone}`">{{ row.rate === null ? '—' : `${row.rate}%` }}</b>
+                        <span class="ro-diag-soft is-num">{{ fmtInt(row.requests) }}</span>
+                        <b class="ro-diag-num" :class="{ 'is-danger': row.fail > 0 }">{{ fmtInt(row.fail) }}</b>
+                    </div>
+                    <div v-if="rateShown.length === 0" class="ro-diag-empty">今天还没有请求</div>
+                </div>
+            </div>
+
+            <!-- 换号原因：今天为什么换了这么多次（处置办法按原因分流） -->
+            <div class="ro-diag-card">
+                <div class="ro-diag-card-head">
+                    <i v-if="reasonAlert" class="ro-diag-flag"></i>
+                    <span>换号原因</span>
+                    <span class="ro-diag-card-note">今日 {{ fmtInt(switchTotal) }} 次</span>
+                    <a class="ro-diag-link" href="#route/switchlog" title="换号监控">→</a>
+                </div>
+                <ul class="ro-diag-list is-reason">
+                    <li v-for="row in reasonRows" :key="row.code" :title="row.text">
+                        <span class="ro-diag-name is-reason-text">{{ row.text }}</span>
+                        <span class="ro-diag-bar-track"><i :style="{ width: `${row.width}%` }"></i></span>
+                        <b class="ro-diag-num">{{ fmtInt(row.count) }}</b>
+                    </li>
+                    <li v-if="reasonRows.length === 0" class="ro-diag-empty">今天还没换过号</li>
+                </ul>
+                <div v-if="reasonRest" class="ro-diag-rejects">{{ reasonRest }}</div>
+            </div>
         </div>
     </section>
 </template>
@@ -452,10 +686,11 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
     height: 100%;
 }
 
-/* 四块一行均分：每块一张白卡 */
+/* 六块排成 3 × 2：每块一张白卡，两排均分整段高度 */
 .ro-diag-body {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
     gap: 12px;
     padding: 0;
     height: 100%;
@@ -464,10 +699,11 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
 .ro-diag-card {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    /* 六块挤在 240px 的两排里：块间距与内边距各收一档，给行留高度 */
+    gap: 5px;
     min-width: 0;
-    padding: 14px 16px 12px;
-    border-radius: 16px;
+    padding: 11px 14px 9px;
+    border-radius: 14px;
     background: var(--ro-panel);
     box-shadow: var(--ro-card-shadow);
     overflow: hidden;
@@ -671,6 +907,73 @@ const anyAlert = computed(() => heatAlert.value || lockAlert.value || decisionAl
 
 .ro-diag-table-row .ro-diag-mono {
     flex: none;
+}
+
+/* 渠道成功率卡：渠道 / 成功率 / 请求 / 失败（四列都要数字，不给模型留位置） */
+.ro-diag-table.is-rate .ro-diag-table-head,
+.ro-diag-table.is-rate .ro-diag-table-row {
+    grid-template-columns: minmax(0, 1fr) 52px 52px 40px;
+}
+
+/* 成功率色档：低于 90% 红、低于 98% 黄（其余跟随正文色） */
+.ro-diag-num.tone-danger {
+    color: var(--ro-danger);
+}
+
+.ro-diag-num.tone-warn {
+    color: var(--ro-warn);
+}
+
+/* 卡头下面那行整体响应时间：一行放下平均 / 最快 / 最慢 */
+.ro-diag-latency-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 3px;
+    margin-top: -2px;
+    font-size: 10px;
+    color: var(--ro-faint);
+    white-space: nowrap;
+}
+
+.ro-diag-latency-line b {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 650;
+    color: var(--ro-text-soft);
+    font-variant-numeric: tabular-nums;
+}
+
+.ro-diag-latency-sep {
+    color: var(--ro-faint);
+    opacity: 0.6;
+}
+
+/* 换号原因：原因文字 / 条 / 次数；文字长时省略，悬停看全文 */
+.ro-diag-list.is-reason li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 52px) auto;
+    align-items: center;
+    gap: 7px;
+}
+
+.ro-diag-name.is-reason-text {
+    max-width: none;
+}
+
+.ro-diag-bar-track {
+    height: 5px;
+    border-radius: 99px;
+    background: #f1f3f8;
+    overflow: hidden;
+}
+
+.ro-diag-bar-track i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--ro-warn);
+    opacity: 0.75;
 }
 
 .ro-diag-name {

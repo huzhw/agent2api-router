@@ -200,14 +200,15 @@ const stats = computed(() => {
 }
 
 /* ── 主读数区：百分比 + 小环 ────────────────────────────── */
+/* 不吃剩余高度（flex: 0）：诊断带加高后这张卡也变高，让百分比与大环居中
+   会在中间拉出一大片空白，反而显得卡是空的。靠上排，余量留给下面的进度条。 */
 .ro-checkin-body {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    flex: 1 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
-    min-height: 0;
 }
 
 .ro-checkin-lead {
