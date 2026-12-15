@@ -286,8 +286,15 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *        候选渠道（routing.candidateProviders，按族匹配）是第二梯队：正常渠道能接时它不参与；
      *        正常渠道繁忙 / 排队 / 换号锁拿不到时，proxy 立刻用它重选一次，不是等请求失败再兜底。
      *        候选梯队与正常候选同一套排序与门卫，不是特殊通道。
+     * @param {boolean} [options.probe] 是否只探测「此刻能接单的渠道有几个」（默认 false = 真实选路）。
+     *        探测模式与真实选路走**同一套门卫**，但三处必须区别对待，否则会污染运行态：
+     *        ① 游标只读不推进（真实选路用 nextCursor 真转，探测每几秒跑一次会把轮换节奏打乱）；
+     *        ② 不真正激活 / 换号（只走在内存里挑号，不写活跃号、不写锁、不写 Redis）；
+     *        ③ 一条都没选中时也返回结果（带 candidates / rejected），而不是 null —— 调用方要的是
+     *           「为什么是 0」，不是「0」。
+     *        探测结果只用于读数展示，绝不能当选路结果转发。
      */
-    function select({ pools, accounts, body, exclude = null, excludeEntries = null, candidatesOnly = false }) {
+    function select({ pools, accounts, body, exclude = null, excludeEntries = null, candidatesOnly = false, probe = false }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -314,11 +321,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
         const accountPickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
         const creditExpiryFreshSec = Number(routing.creditExpiryFreshSec ?? 3600);
 
-        // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长
+        // 决策快照采集（换号审计用）：只收关键字段；超上限只加计数，不无限长。
+        // 探测模式放宽上限：它要的是「淘汰原因完整分布」，截断会把「为什么只剩 N 条」算错。
         const traceEnabled = routing.switchTrace !== false;
-        const maxCandidates = Number(routing.switchTraceMaxCandidates ?? 20);
-        const maxRejected = Number(routing.switchTraceMaxRejected ?? 30);
-        const maxMembers = Number(routing.switchTraceMaxMembers ?? 30);
+        const maxCandidates = probe ? Number.MAX_SAFE_INTEGER : Number(routing.switchTraceMaxCandidates ?? 20);
+        const maxRejected = probe ? Number.MAX_SAFE_INTEGER : Number(routing.switchTraceMaxRejected ?? 30);
+        const maxMembers = probe ? Number.MAX_SAFE_INTEGER : Number(routing.switchTraceMaxMembers ?? 30);
         const maxBlocksPerMember = 8;
         const candidates = [];
         const rejected = [];
@@ -800,7 +808,55 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 lastServedAt: state.lastServedAt
             });
         }
+        /**
+         * 探测结果（只给 probe 用）：报「此刻能接单的渠道有哪几条」，不选号、不改运行态。
+         *
+         * `servable` 是本轮按门卫与排序全部通过的渠道（scored 已是排好序的候选）。
+         *
+         * 原因分两层汇总，两层都要给：
+         * - `rejected`：**渠道级**淘汰（退避 / 处理中满 / 外部闸 / 换号锁 / 候选梯队没上场）；
+         * - `dropped`：**成员级**淘汰（条目停用 / 熔断排除 / 没号过门卫 / 档位不够）。
+         * 只给渠道级是不够的 —— 渠道只有一个条目、全号冷却时，渠道级淘汰表是空的，
+         * 页面就会显示「0 条可用」却一个原因都说不出。反过来只给成员级也会丢掉「整条退避」这类真因。
+         *
+         * 返回形状刻意与真实 select 不同（没有 accountId / score），误拿它当选路结果转发会因缺字段直接失败。
+         */
+        function buildProbeResult(servable) {
+            /** 按原因码汇总（reason → 条数），条数多的排前面 */
+            const tally = (rows) => {
+                const counts = new Map();
+                for (const item of rows) {
+                    counts.set(item.reason, (counts.get(item.reason) ?? 0) + 1);
+                }
+                return [...counts.entries()]
+                    .map(([reason, count]) => ({ reason, count }))
+                    .sort((left, right) => right.count - left.count);
+            };
+            return {
+                probe: true,
+                /** 能接单的渠道（按调度顺序，第一条就是真实选路会中的那条） */
+                providers: servable.map(item => ({
+                    provider: item.provider,
+                    model: item.entry.model,
+                    accounts: item.entry.accounts.length
+                })),
+                /** 能接单的渠道数 = 上面数组长度（调用方别自己再数一遍，口径只留一处） */
+                available: servable.length,
+                /** 渠道级淘汰原因汇总 */
+                rejected: tally(rejected),
+                /** 成员级淘汰原因汇总（渠道还在、条目不行：没号过门卫 / 条目排除 / 档位不够） */
+                dropped: tally(droppedMembers),
+                rejectedTotal,
+                droppedTotal,
+                // 探测也带档位：页面上能看出「这轮按几档算的」，与真实选路口径一致
+                tier
+            };
+        }
         if (scored.length === 0) {
+            // 探测模式要回「为什么 0 条」，真实选路保持返回 null
+            if (probe) {
+                return buildProbeResult([]);
+            }
             return null;
         }
 
@@ -842,6 +898,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     picked: item === picked
                 });
             }
+        }
+
+        // 探测模式到这里就够了：scored 已经过完整门卫链（渠道 / 条目 / 账号 / 单号组），
+        // 它就是「此刻能接单的渠道」。再往下会写活跃号、转游标、算换号现场 —— 探测一律不做。
+        if (probe) {
+            return buildProbeResult(scored);
         }
 
         // 账号：粘性直用活跃号；否则从游标位置轮换挑下一个可用号（门卫在候选过滤时已过，此处再核一遍防竞态）

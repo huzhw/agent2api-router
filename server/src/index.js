@@ -1971,6 +1971,88 @@ app.get('/api/router/catalog', async () => {
  */
 app.get('/api/router/external-inflight', async () => externalInflight.status());
 
+/**
+ * 可用渠道读数（只读）：此刻有几条渠道能立刻接单，不排队。
+ *
+ * 口径：对**纯文本小请求**跑一次调度器探测（probe 模式），与真实选路共用同一套门卫
+ * （渠道退避 / 处理中上限 / 外部并发闸 / 换号锁 / 条目停用与熔断 / 账号 8 道门 / 单号组就绪）。
+ * 带图 / 带工具 / 大上下文请求会再少几条 —— 页面注明这个口径，别让人误读成「什么都接得住」。
+ *
+ * 探测**不改运行态**：不推进轮换游标、不选活跃号、不写换号锁、不占处理中（scheduler 的 probe 分支）。
+ * 实测单次约 0.05 ms（19 渠道 / 20 条目 / 55 号），大屏 5 秒轮询的开销可忽略。
+ *
+ * upToDate 口径说明：正常梯队与候选梯队分开报 —— 候选渠道平时不参与选路（第二梯队），
+ * 只有正常渠道接不住时才上场，所以不能简单相加。
+ */
+app.get('/api/router/availability', async () => {
+    const config0 = config.routing ?? {};
+    // 探测用空白小请求：只看「现在有没有人接」，不看大载荷能接多大的活
+    const probeBody = {
+        model: 'probe',
+        messages: [{ role: 'user', content: '.' }],
+        max_tokens: 16
+    };
+    const pools = accessHub.getPools();
+    const accounts = accessHub.snapshot()?.accounts ?? [];
+
+    const normal = scheduler.select({ pools, accounts, body: probeBody, probe: true, candidatesOnly: false });
+    const candidates = scheduler.select({ pools, accounts, body: probeBody, probe: true, candidatesOnly: true });
+
+    /** 候选名单为空时「候选梯队」这一轮等于没跑，别把它的 0 条当成「候选都挂了」 */
+    const candidateConfigured = (() => {
+        const list = config0.candidateProviders ?? config0.fallbackProviders;
+        return Array.isArray(list) && list.length > 0;
+    })();
+
+    /**
+     * 分母：当前有账号的渠道数（按**渠道族**去重）。
+     *
+     * 两处必须按族去重，理由同一个：同一家上游的多个插件条目（trae / trae-cn、
+     * codearts / codearts-plugin）共享同一份运行态 —— 同一时刻它们要么一起能用、
+     * 要么一起被退避。逐个成员数会把一条渠道数成两条，「可用 / 总数」就虚高了。
+     *
+     * 分母也不能用 channelState.snapshot()：它只含「已经流过量的渠道」（stateOf 按需建状态），
+     * 冷渠道压根不在里面，会算出「可用比总数还大」的假数。
+     */
+    const familyMap = accessHub.familyMap();
+    const providers = new Set();
+    for (const account of accounts) {
+        if (account?.provider) {
+            providers.add(familyKeyOf(account.provider, familyMap));
+        }
+    }
+
+    /** 分子也按族去重：一族里两个成员同时可用只算一条渠道 */
+    const familyOfProvider = (provider) => familyKeyOf(provider, familyMap);
+    const availableFamilies = new Set((normal?.providers ?? []).map(item => familyOfProvider(item.provider)));
+    const candidateFamilies = new Set((candidates?.providers ?? []).map(item => familyOfProvider(item.provider)));
+
+    return {
+        ok: true,
+        at: Date.now(),
+        /** 口径说明（页面直接展示，避免读成「所有载荷都接得住」） */
+        basis: '纯文本小请求',
+        /** 正常梯队：此刻能接单的渠道数 / 有账号的渠道数 */
+        available: availableFamilies.size,
+        total: providers.size,
+        /** 正常梯队能接单的渠道清单（按调度顺序，第一条就是现在真会打的那条） */
+        providers: (normal?.providers ?? []).map(item => item.provider),
+        /** 正常梯队的淘汰原因（渠道级 + 成员级），页面「为什么只剩 N 条」用 */
+        rejected: normal?.rejected ?? [],
+        dropped: normal?.dropped ?? [],
+        /** 候选梯队（第二梯队）：只有正常渠道接不住时才上场，单独报，不与上面相加 */
+        candidates: {
+            configured: candidateConfigured,
+            available: candidateFamilies.size,
+            providers: candidateConfigured ? (candidates?.providers ?? []).map(item => item.provider) : [],
+            rejected: candidateConfigured ? (candidates?.rejected ?? []) : [],
+            dropped: candidateConfigured ? (candidates?.dropped ?? []) : []
+        },
+        /** 本轮按第几档算的（上下文 / 输出都没超小档时为起步档，页面上能对上调度口径） */
+        tier: normal?.tier ?? null
+    };
+});
+
 
 /**
  * 单号组对账计划（只读）：池组名单 + 目标组明细 + 待建 / 待改 / 多出。

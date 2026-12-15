@@ -259,6 +259,16 @@ export async function fetchStatus() {
 }
 
 /**
+ * 可用渠道读数（只读）：此刻有几条渠道能立刻接单（口径 = 纯文本小请求）。
+ *
+ * 后端对调度器跑一次探测（probe 模式），与真实选路共用同一套门卫，
+ * 但不推进游标、不选活跃号、不写锁，纯读。
+ */
+export async function fetchAvailability() {
+    return requestJson('/api/router/availability');
+}
+
+/**
  * 最近的请求流水（内存环形，默认 50 条）。
  */
 export async function fetchRequests(limit = 50) {
