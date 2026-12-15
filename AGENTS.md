@@ -269,8 +269,8 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - **workbuddy 接入（面板池入口，已停用）**：`routing.access.workbuddy` 配置保留、`enabled: false`；
   上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
   新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启
-  （`PUT /api/router/access` 只能改已存在接入的开关）；**模型启用名单**在管理台「模型目录」页勾选保存，
-  走 `PUT /api/router/access/models`（只收模型 id 数组，不碰地址 / 密钥类参数；agent2api / zcode2api 不走这个入口）。
+  （`PUT /api/router/access` 只能改已存在接入的开关）；管理台「模型目录」页**只读**（启停按目录 `enabled` 展示），
+  启用名单在来源侧维护（`wb` 渠道跟 hub 勾选；其它接入走 `PUT /api/router/access/models`，只收模型 id 数组）。
 - **历史渠道别名**：`server/src/channelHistory.js` 的 `EXPLICIT_PROVIDER_ALIASES` 显式登记「渠道换了归属」的迁移
   （当前：`custom-4d3e7712d39c → workbuddy::wbhub`，WorkBuddy 从网关自定义提供商改接成独立接入）；
   读侧 `resolveProviderAliases` 只在目标存活时归并，渠道排序表按同一张表归并（不做存活性判断）。

@@ -54,7 +54,7 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
 |---|---|---|---|
 | `agent2api` | 多渠道反代网关 | `acct-*` 单号组 | 建 / 改 / 清单号组、池成员、签到、限制器阈值 |
 | `zcode2api` | 单渠道反代（ZCode 一家） | 每号一组 + 每组一把专用 key | 建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组 |
-| `workbuddy2api`（显示名 WorkBuddy（Hub 直连）） | WorkBuddy hub 直连（`wb` / `codearts` / `raccoon` 三条出口，当前开 `wb`） | 真实账号定址：`/u/<ref>/v1`（`wb` 出口用裸 uid） | 无（零网关写操作）；模型启用名单在「模型目录」页勾选保存 |
+| `workbuddy2api`（显示名 WorkBuddy（Hub 直连）） | WorkBuddy hub 直连（`wb` / `codearts` / `raccoon` 三条出口，当前开 `wb`） | 真实账号定址：`/u/<ref>/v1`（`wb` 出口用裸 uid） | 无（零网关写操作）；启用名单跟随 hub「模型目录」勾选（管理台模型目录页只读） |
 
 - 统一键：调度状态、流水、锁与冷却按 `接入id::渠道id` 命名；渠道排序表也按复合键收所有接入的渠道。
 - 请求流水与换号流水每行带 `accessId`（从复合键剥出；旧裸键留空，页面按 Agent2API 兜底），
