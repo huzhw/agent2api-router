@@ -287,13 +287,35 @@ const uptimeText = computed(() => {
  *
  * 只列**启用中**的接入：停用的接入不再参与接单，摆在「接入读数」里只会让人以为它在跑。
  * 要看停用的并重新启用，去管理台「接入登记」页（那边读同一份全量清单）。
+ * 今日调用优先取接入自己的账本（overview.accesses[].today）；没有账本的接入
+ * （如 WorkBuddy Hub 直连，Hub 的 /v1/usage 只认面板会话）回落 Router 自己的流水分账
+ * （monitor.byAccess，按 accessId 聚合，口径是经 Router 的请求）。
  */
 const accessRows = computed(() => {
     const rows = Array.isArray(overview.value?.accesses) ? overview.value.accesses : [];
+    const flowByAccess = new Map();
+    for (const item of monitor.value?.byAccess ?? []) {
+        const id = String(item?.accessId ?? '');
+        if (id !== '') {
+            flowByAccess.set(id, item);
+        }
+    }
     return rows
         .filter(row => row.enabled === true)
         .map(row => {
-            const today = row.today ?? null;
+            const ledgerToday = row.today ?? null;
+            const flowToday = flowByAccess.get(String(row.id ?? '')) ?? null;
+            let today = null;
+            if (ledgerToday) {
+                today = ledgerToday;
+            } else if (flowToday) {
+                today = {
+                    requests: flowToday.requests,
+                    ok: flowToday.ok,
+                    fail: flowToday.fail,
+                    totalTokens: flowToday.tokens
+                };
+            }
             // 停用的已在上面滤掉，这里只剩「探活正常 / 异常」两档
             let tone = 'danger';
             if (row.health?.ok === true) {
