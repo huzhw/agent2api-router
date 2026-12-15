@@ -2868,8 +2868,7 @@ const readFailed = computed(() => error.value !== '');
     position: relative;
     z-index: 1;
     display: grid;
-    /* 请求流加宽（2.1 → 2.3）：主区链路列加宽后，底区第一列同步加宽对冲 */
-    grid-template-columns: 2.3fr 0.88fr 1.25fr 1.02fr 1.02fr;
+    grid-template-columns: 2.0fr 1.12fr 1.25fr 1.02fr 1.02fr;
     gap: clamp(6px, 0.7vw, 12px);
     min-height: 0;
 }
@@ -3401,7 +3400,7 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-access-name {
     flex: 0 0 auto;
-    max-width: 42%;
+    max-width: 56%;
     overflow: hidden;
     color: var(--bs-text-soft);
     text-overflow: ellipsis;
