@@ -36,7 +36,6 @@ import { buildLockRules } from '../../../server/src/lockRules.js';
 import { PROVIDER_FAILURE_RULES } from '../../../shared/providerFailureRules.js';
 import { ROUTING_DURATION_DEFAULTS } from '../../../shared/failureDurations.js';
 import { rawChannelIdOf } from '../../../shared/accessKey.js';
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** 仓库根：scripts → router-rule-audit → skills → 根 */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -135,6 +134,12 @@ function recentDateKeys(days) {
  * 为什么必须带上 upstream_code：插件把上游业务码放在 upstream_code（raccoon 的 1000007 =
  * 积分不足、CodeArts 的 TM.00001050 = 积分耗尽），不带上就会把「已认领的额度错」
  * 和「没认领的裸 400」并成一条 —— 一次错误被算成两次统计，判定也就失真。
+ *
+ * 为什么要有正则兜底（重要）：流水的 error 字段被截断到 160 字符，截断点落在 JSON 中间时
+ * `JSON.parse` 直接失败 → 签名回退成「原文前 60 字」→ 同一渠道的不同错误（modelscope 的
+ * 「无推理 provider」与「多模态下载超时」）被并成一条 → 取最新一条的分级当结论 →
+ * 已修的老错和没修的新错混在一起，漏报。实测这个坑让 6 次 modelscope 误判没被报出来。
+ * 所以解析失败时用正则把 code / upstream_code / message 抠出来，宁可粗一点也别合并。
  */
 function errorSignature(status, errorText) {
     const text = String(errorText ?? '');
@@ -149,10 +154,32 @@ function errorSignature(status, errorText) {
             upstreamCode = String(inner?.upstream_code ?? inner?.upstreamCode ?? '');
             message = String(inner?.message ?? parsed?.error ?? '');
         } catch {
-            // 解析失败就按原文处理：不改写、不猜
+            // 截断的 JSON：正则兜底，抠出能认的字段
+            const codeMatch = /"code"\s*:\s*"([^"]*)"/.exec(text);
+            if (codeMatch) {
+                code = codeMatch[1];
+            }
+            const upstreamMatch = /"upstream_code"\s*:\s*"?(\d+)"?/.exec(text);
+            if (upstreamMatch) {
+                upstreamCode = upstreamMatch[1];
+            }
+            const messageMatch = /"message"\s*:\s*"([^"]*)/.exec(text);
+            if (messageMatch) {
+                message = messageMatch[1];
+            }
         }
     }
-    const identity = code !== '' ? code : (upstreamCode !== '' ? `upstream:${upstreamCode}` : message.slice(0, 60).replace(/\s+/g, ' ').trim());
+    // 码相同但文案不同 → 不同的错误（modelscope 的 modelscope_upstream 罩着多种错误）。
+    // 只按 code 归一会把「多模态超时」与「无推理 provider」并成一条，两者的处置完全不同。
+    // 所以签名带上文案里的关键语义片段（去掉变量：数字、路径、账号）。
+    const semantics = message
+        .replace(/\d+/g, '#')
+        .slice(0, 48)
+        .replace(/\s+/g, ' ')
+        .trim();
+    const identity = code !== ''
+        ? (semantics === '' ? code : `${code}|${semantics}`)
+        : (upstreamCode !== '' ? `upstream:${upstreamCode}|${semantics}` : semantics);
     return {
         code,
         upstreamCode,
@@ -160,6 +187,53 @@ function errorSignature(status, errorText) {
         signature: `${status}|${identity}`,
         sample: message.slice(0, 160).replace(/\s+/g, ' ').trim()
     };
+}
+
+/**
+ * 从错误正文里取上游给的恢复时间（秒）。
+ *
+ * 支持两种形态（与 failurePolicy.upstreamRecoverAtMs 同一口径）：
+ * - 绝对时间戳：reset_at / resetAt / resets_at / resetsAt（毫秒或秒）；
+ * - 相对秒数：retry_after_secs / retryAfterSecs / resets_in_seconds / retryAfter。
+ *
+ * 超出 24 小时的按「上游没给时间」处理（与 Router 的信任上限一致，避免异常值把统计带偏）。
+ *
+ * @param {string} errorText 错误正文
+ * @param {number} nowMs 该次失败的时刻
+ * @returns {number|null} 等待秒数；没给时间或不可信返回 null
+ */
+function upstreamRecoverSec(errorText, nowMs) {
+    const text = String(errorText ?? '');
+    const TRUST_MAX_SEC = 24 * 3600;
+    const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
+    for (const key of absoluteKeys) {
+        const match = new RegExp(`"${key}"\\s*:\\s*"?(\\d+)"?`).exec(text);
+        if (!match) {
+            continue;
+        }
+        const raw = Number(match[1]);
+        if (!Number.isFinite(raw) || raw <= 0) {
+            continue;
+        }
+        // 小于 10^11 的是秒级时间戳，大的是毫秒级
+        const at = raw < 1e11 ? raw * 1000 : raw;
+        const diff = Math.round((at - nowMs) / 1000);
+        if (diff > 0 && diff <= TRUST_MAX_SEC) {
+            return diff;
+        }
+    }
+    const relativeKeys = ['retry_after_secs', 'retryAfterSecs', 'resets_in_seconds', 'retryAfter'];
+    for (const key of relativeKeys) {
+        const match = new RegExp(`"${key}"\\s*:\\s*"?(\\d+)"?`).exec(text);
+        if (!match) {
+            continue;
+        }
+        const seconds = Number(match[1]);
+        if (Number.isFinite(seconds) && seconds > 0 && seconds <= TRUST_MAX_SEC) {
+            return seconds;
+        }
+    }
+    return null;
 }
 
 /** 逐行读 JSONL（大文件也不整份进内存）。 */
@@ -212,6 +286,10 @@ function scanRequests(options) {
     const buckets = new Map();
     /** failKind（流水当场判的）→ provider → 次数 */
     const kindByProvider = new Map();
+    /** provider → { count, seconds[] }：上游给的恢复时间分布（判据一的数据源） */
+    const recoverStats = new Map();
+    /** 供 JSON 报告用的恢复时间样本（每渠道只留头几条） */
+    const recoverSamples = [];
     let totalAttempts = 0;
     let failedAttempts = 0;
     let clientGone = 0;
@@ -251,6 +329,18 @@ function scanRequests(options) {
             });
             const replayKind = String(decision?.kind ?? 'unknown');
             const { code, upstreamCode, identity, signature, sample } = errorSignature(status, errorText);
+
+            // 上游给的恢复时间：429 / 402 类错误里带 reset_at 时，上游说了「等多久」。
+            // Router 现在是「上游给的时间短于兜底值就不采信」（防网关兜底的 60 秒），
+            // 于是上游真说 60 秒、Router 罚 30 分钟 —— 判据一「丢掉上游恢复时间」要靠这组数。
+            const recoverSec = upstreamRecoverSec(errorText, Number(record.ts ?? 0));
+            if (recoverSec !== null) {
+                const stat = recoverStats.get(provider) ?? { count: 0, seconds: [] };
+                stat.count += 1;
+                stat.seconds.push(recoverSec);
+                recoverStats.set(provider, stat);
+                recoverSamples.push({ provider, recoverSec, status, kind: recordedKind });
+            }
 
             const key = `${provider}\u0000${signature}`;
             const bucket = buckets.get(key) ?? {
@@ -319,6 +409,23 @@ function scanRequests(options) {
         }))
         .sort((left, right) => right.count - left.count);
 
+    // 恢复时间分布：每渠道算分位数（样本少于 3 的不算，避免误导）
+    const recover = [...recoverStats.entries()]
+        .map(([provider, stat]) => {
+            const seconds = stat.seconds.slice().sort((a, b) => a - b);
+            const pick = ratio => seconds[Math.min(seconds.length - 1, Math.floor(seconds.length * ratio))];
+            return {
+                provider,
+                count: stat.count,
+                min: seconds[0],
+                median: pick(0.5),
+                max: seconds[seconds.length - 1],
+                // 短于当前兜底值 1800 秒的比例：占比越高，「上游给了精确时间却被丢掉」越实
+                belowFallbackPct: Math.round(seconds.filter(s => s < 1800).length / seconds.length * 100)
+            };
+        })
+        .sort((left, right) => right.count - left.count);
+
     return {
         files,
         totalAttempts,
@@ -326,7 +433,8 @@ function scanRequests(options) {
         clientGone,
         streamBroken,
         rows,
-        kindByProvider
+        kindByProvider,
+        recover
     };
 }
 
@@ -522,6 +630,20 @@ function printHuman(report) {
     }
 
     line('');
+    line('## 三点五、上游给的恢复时间（429 / 402 带 reset_at，判据一的数据源）');
+    line(`  口径：上游说「等多久」；低于兜底值 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒的部分，`);
+    line('  Router 按「不采信网关兜底」的规矩丢了，实际按兜底值 + 抖动冷却。');
+    if (!report.scan.recover || report.scan.recover.length === 0) {
+        line('  窗口内没有带恢复时间的错误。');
+    } else {
+        for (const row of report.scan.recover) {
+            line(`  ${row.provider}`);
+            line(`     样本 ${row.count}  上游说等：最短 ${row.min}s / 中位 ${row.median}s / 最长 ${row.max}s`);
+            line(`     短于兜底值的比例 ${row.belowFallbackPct}%${row.belowFallbackPct >= 50 ? '  ⚠ 多数恢复时间被丢掉，按兜底值白罚' : ''}`);
+        }
+    }
+
+    line('');
     line('## 四、现行配置 vs 默认值（只列改过的项）');
     if (report.drift.length === 0) {
         line('  全部等于默认值。');
@@ -621,7 +743,8 @@ async function main() {
             // 保持 Map：报告里要按 failKind 排序统计，转成普通对象会丢顺序
             kindByProvider: Object.fromEntries(
                 [...scan.kindByProvider.entries()].map(([kind, perProvider]) => [kind, Object.fromEntries(perProvider)])
-            )
+            ),
+            recover: scan.recover
         },
         escalations,
         drift: checkConfigDrift(routing),
