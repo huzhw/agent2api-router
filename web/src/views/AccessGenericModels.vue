@@ -1,7 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { fetchAccess, fetchCatalog, saveAccessModels } from '../api.js';
-import { askConfirm } from '../confirm.js';
+import { fetchAccess, fetchCatalog } from '../api.js';
 import { fmtClock, fmtTokensCoarse } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
@@ -10,6 +9,8 @@ import { accessLabelOf } from '../composables/useChannelMeta.js';
  * 通用模型目录（给没有专属页面的接入用）。
  *
  * 这一页管什么：某一家接入的渠道 × 模型清单 —— 按渠道分组，逐条看启停、能力位、计价。
+ * **只读**：启用名单由来源侧维护（WorkBuddy 直连跟 workbuddy-hub 的模型目录勾选，
+ * 其它接入在自己的控制台维护），本页只按目录里的 `enabled` 展示，不提供勾选 / 保存。
  *
  * 数据从哪来：GET /api/router/catalog 的 `providers`（跨接入合并目录，每行带 accessId 与复合键 id），
  * 只取 accessId 与 prop 一致的那些渠道；计价口径取同一份响应的 `pricing`（目录级币种与汇率）。
@@ -31,14 +32,6 @@ const loading = ref(false);
 const error = ref('');
 const pulledAt = ref(0);
 let timer = null;
-
-/** 配置版本（保存启用名单时带它做乐观锁） */
-const revision = ref(null);
-/** 草稿：模型 id → 是否启用（未保存的勾选） */
-const draft = ref({});
-const saving = ref(false);
-const saveMessage = ref('');
-const saveError = ref('');
 
 const label = computed(() => accessLabelOf(props.accessId));
 const exists = computed(() => accessKnown.value && accessRow.value !== null);
@@ -85,117 +78,30 @@ const allModelIds = computed(() => {
     return ids;
 });
 
-/** 已保存的启用名单（小写）；空 = 全启用 */
-const savedList = computed(() => {
-    const list = accessRow.value?.models;
-    if (!Array.isArray(list)) {
-        return [];
-    }
-    return list.map(item => String(item ?? '').trim().toLowerCase()).filter(Boolean);
-});
-
-/** 基线：按已保存名单算这个模型该不该启用（没配名单 = 全启用） */
-function baselineOf(id) {
-    if (savedList.value.length === 0) {
-        return true;
-    }
-    return savedList.value.includes(String(id).toLowerCase());
+/** 模型当前是否启用：直接读目录里的 enabled（与选路同一口径，启用名单不在本页维护） */
+function enabledOf(model) {
+    return model?.enabled !== false;
 }
 
-/** 勾选状态：草稿优先，没有草稿就按基线 */
-function isChecked(id) {
-    const value = draft.value[id];
-    if (typeof value === 'boolean') {
-        return value;
-    }
-    return baselineOf(id);
-}
-
-/** 草稿与基线是否不一致（一致就不给保存） */
-const dirty = computed(() => {
-    for (const id of allModelIds.value) {
-        if (isChecked(id) !== baselineOf(id)) {
-            return true;
+/** 启用数量（跨渠道按模型 id 去重，给工具栏 / KPI 显示） */
+const enabledCount = computed(() => {
+    const ids = new Set();
+    for (const provider of providers.value) {
+        for (const model of modelsOf(provider)) {
+            const id = String(model?.id ?? '');
+            if (id && enabledOf(model)) {
+                ids.add(id);
+            }
         }
     }
-    return false;
+    return ids.size;
 });
 
-/** 勾选数量（给工具栏显示） */
-const checkedCount = computed(() => allModelIds.value.filter(id => isChecked(id)).length);
-
-/** 把草稿重置成已保存状态 */
-function resetDraft() {
-    const next = {};
-    for (const id of allModelIds.value) {
-        next[id] = baselineOf(id);
-    }
-    draft.value = next;
-}
-
-/** 放弃修改按钮：有未保存勾选时先问一句，确认才丢 */
-async function askResetDraft() {
-    const changed = allModelIds.value.filter(id => isChecked(id) !== baselineOf(id)).length;
-    const ok = await askConfirm({
-        title: '放弃未保存的勾选？',
-        text: `这次改了 ${changed} 个模型的勾选，放弃后回到已保存的名单。`,
-        okText: '放弃修改',
-        tone: 'danger'
-    });
-    if (!ok) {
-        return;
-    }
-    resetDraft();
-}
-
-/** 勾 / 取消勾一个模型（只动草稿，保存才写配置） */
-function toggle(id, checked) {
-    draft.value = { ...draft.value, [id]: checked === true };
-}
-
-/** 保存启用名单：一个都不勾 = 留空 = 全启用（整表覆盖，保存前把数量摆出来） */
-async function save() {
-    const checked = allModelIds.value.filter(id => isChecked(id));
-    const total = allModelIds.value.length;
-    const ok = await askConfirm({
-        title: '保存启用名单？',
-        text: '会整表覆盖这个接入的启用名单。',
-        points: checked.length === 0
-            ? [`一个都没勾 = 留空 = 全部 ${total} 个模型全部启用`, '保存后停用的模型会重新参与选路']
-            : [`启用 ${checked.length} 个，停用 ${total - checked.length} 个`, '保存后立即生效'],
-        okText: '保存',
-        tone: checked.length === 0 ? 'danger' : 'primary'
-    });
-    if (!ok) {
-        return;
-    }
-    saving.value = true;
-    saveMessage.value = '';
-    saveError.value = '';
-    try {
-        const models = checked;
-        const result = await saveAccessModels(props.accessId, models, revision.value);
-        if (result?.revision !== undefined) {
-            revision.value = result.revision;
-        }
-        saveMessage.value = models.length === 0
-            ? '已保存：启用名单留空 = 全部启用'
-            : `已保存：启用 ${models.length} 个模型`;
-        await pull();
-        resetDraft();
-    } catch (e) {
-        saveError.value = errorText(e);
-    } finally {
-        saving.value = false;
-    }
-}
-
-/** 列表筛选：全部 / 只看启用 / 只看停用（按当前勾选状态，和「状态」列一致）；默认只看启用 */
+/** 列表筛选：全部 / 只看启用 / 只看停用（按目录的 enabled，和「状态」列一致）；默认只看启用 */
 const statusFilter = ref('on');
 
 /**
- * 表格里显示的模型：按筛选过滤。**只影响显示** —— 已勾计数、保存、脏标记仍按全量算，
- * 不会因为筛掉几行就漏保存。
+ * 表格里显示的模型：按筛选过滤，只影响显示（计数按全量算）。
  *
  * @param {object} provider 渠道行
  * @returns {object[]} 要显示的模型
@@ -203,10 +109,10 @@ const statusFilter = ref('on');
 function visibleModelsOf(provider) {
     const models = modelsOf(provider);
     if (statusFilter.value === 'on') {
-        return models.filter(model => isChecked(model.id));
+        return models.filter(model => enabledOf(model));
     }
     if (statusFilter.value === 'off') {
-        return models.filter(model => !isChecked(model.id));
+        return models.filter(model => !enabledOf(model));
     }
     return models;
 }
@@ -398,14 +304,6 @@ async function pull() {
             accessKnown.value = true;
             accessRow.value = list.find(item => item && item.id === props.accessId) ?? null;
         }
-        // 有未保存的勾选时不动草稿，也别刷新版本号 —— 草稿是旧值、版本号却已最新的话，
-        // 保存时不会 409，会直接把别处刚改过的启用名单覆盖掉。重置草稿时两者一起对齐。
-        if (!dirty.value) {
-            if (accessPayload?.revision !== undefined) {
-                revision.value = accessPayload.revision;
-            }
-            resetDraft();
-        }
         pulledAt.value = Date.now();
     } catch (e) {
         error.value = errorText(e);
@@ -415,13 +313,9 @@ async function pull() {
 }
 
 /**
- * 接入换了（顶栏切业务 / 深链落业务）：草稿是按接入算的，必须清掉重拉，
- * 否则草稿按旧接入算过一遍、又因为「有未保存修改」不再重置，勾选数就乱了。
+ * 接入换了（顶栏切业务 / 深链落业务）：清掉提示后重拉，目录按新接入的 accessId 重新筛。
  */
 watch(() => props.accessId, () => {
-    draft.value = {};
-    saveMessage.value = '';
-    saveError.value = '';
     pull();
 });
 
@@ -440,9 +334,10 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的能力位与计价（只读）；
-            <strong>启用名单可改</strong>——勾选后点「保存启用名单」，没勾的模型仍列在目录里但标停用、不参与选路；
-            一个都不勾保存 = 全部启用。目录来自 Router 的跨接入合并视图（/api/router/catalog）。
+            {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的启停、能力位与计价（只读）。
+            <strong>启用名单在来源侧维护</strong>：WorkBuddy 直连渠道跟着 workbuddy-hub 的「模型目录」勾选走，
+            改模型 / 启用名单请去 workbuddy-hub（127.0.0.1:18791）操作；其它接入在各自控制台维护。
+            目录来自 Router 的跨接入合并视图（/api/router/catalog）。
         </p>
 
         <div v-if="error" class="ax-alert danger" role="alert">
@@ -487,34 +382,17 @@ onBeforeUnmount(() => {
                         >只看停用</button>
                     </span>
                     <span class="refresh-note">
-                        已勾 {{ checkedCount }} / {{ allModelIds.length }}
-                        <template v-if="savedList.length === 0"> · 未配名单 = 全部启用</template>
-                        · 每 60 秒自动刷新
+                        启用 {{ enabledCount }} / {{ allModelIds.length }} · 每 60 秒自动刷新
                     </span>
-                    <button v-if="dirty" class="btn small" :disabled="saving" @click="askResetDraft">放弃修改</button>
-                    <button class="btn small primary" :disabled="!dirty || saving" @click="save">
-                        {{ saving ? '保存中…' : '保存启用名单' }}
-                    </button>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
                 </div>
             </header>
 
-            <!-- 目录 KPI：只做展示汇总，勾选与保存仍按全量算 -->
+            <!-- 目录 KPI：只做展示汇总 -->
             <div v-if="exists && enabled && providers.length > 0" class="ax-kpis">
                 <span class="ax-kpi">渠道 <strong>{{ providers.length }}</strong></span>
                 <span class="ax-kpi">模型 <strong>{{ totalModels }}</strong></span>
-                <span class="ax-kpi ok">已勾选 <strong>{{ checkedCount }}</strong></span>
-                <span class="ax-kpi" :class="{ 'is-alert': dirty }">
-                    待保存 <strong>{{ dirty ? '有改动' : '无' }}</strong>
-                </span>
-            </div>
-
-            <div v-if="saveMessage" class="ax-alert ok" role="status">
-                <span class="ax-alert-text">{{ saveMessage }}</span>
-            </div>
-            <div v-if="saveError" class="ax-alert danger" role="alert">
-                <span class="ax-alert-title">保存启用名单失败</span>
-                <span class="ax-alert-text">{{ saveError }}</span>
+                <span class="ax-kpi ok">启用 <strong>{{ enabledCount }}</strong></span>
             </div>
 
             <div v-if="loading && !catalog" class="ax-empty">
@@ -557,20 +435,18 @@ onBeforeUnmount(() => {
                     </header>
                     <table class="ax-table">
                         <colgroup>
-                            <col style="width: 5%" />
-                            <col style="width: 20%" />
-                            <col style="width: 8%" />
+                            <col style="width: 24%" />
+                            <col style="width: 9%" />
                             <col style="width: 7%" />
                             <col style="width: 7%" />
-                            <col style="width: 11%" />
+                            <col style="width: 12%" />
                             <col style="width: 9%" />
                             <col style="width: 16%" />
-                            <col style="width: 9%" />
+                            <col style="width: 8%" />
                             <col style="width: 8%" />
                         </colgroup>
                         <thead>
                             <tr>
-                                <th title="勾选 = 启用；保存后才生效">启用</th>
                                 <th>模型</th>
                                 <th>状态</th>
                                 <th class="ta-right" title="该模型可接收的最大上下文 token 数">上下文</th>
@@ -586,29 +462,16 @@ onBeforeUnmount(() => {
                             <tr
                                 v-for="model in visibleModelsOf(provider)"
                                 :key="model.id"
-                                :class="{ 'ax-row-off': !isChecked(model.id) }"
+                                :class="{ 'ax-row-off': !enabledOf(model) }"
                             >
-                                <td class="ta-center">
-                                    <input
-                                        type="checkbox"
-                                        :checked="isChecked(model.id)"
-                                        :aria-label="`启用 ${model.id}`"
-                                        @change="toggle(model.id, $event.target.checked)"
-                                    />
-                                </td>
                                 <td class="ax-cell-model">
                                     <span class="ax-model-name ellipsis" :title="modelTitleOf(model)">{{ displayOr(model.name, model.id) }}</span>
                                     <span class="ax-model-id mono ellipsis" :title="model.id">{{ model.id }}</span>
                                 </td>
                                 <td>
-                                    <span class="chip" :class="isChecked(model.id) ? 'ok' : 'muted'">
-                                        {{ isChecked(model.id) ? '启用' : '停用' }}
+                                    <span class="chip" :class="enabledOf(model) ? 'ok' : 'muted'">
+                                        {{ enabledOf(model) ? '启用' : '停用' }}
                                     </span>
-                                    <span
-                                        v-if="isChecked(model.id) !== baselineOf(model.id)"
-                                        class="ax-subflag"
-                                        title="还没保存"
-                                    >待保存</span>
                                 </td>
                                 <td class="num ta-right">{{ tokenText(model.capabilities?.maxInputTokens) }}</td>
                                 <td class="num ta-right">{{ tokenText(model.capabilities?.maxOutputTokens) }}</td>
@@ -649,7 +512,7 @@ onBeforeUnmount(() => {
                                 </td>
                             </tr>
                             <tr v-if="visibleModelsOf(provider).length === 0">
-                                <td colspan="10" class="muted-text">这一组没有符合筛选条件的模型</td>
+                                <td colspan="9" class="muted-text">这一组没有符合筛选条件的模型</td>
                             </tr>
                         </tbody>
                     </table>
@@ -657,7 +520,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ax-foot">
-                <span>目录是只读快照 · 加模型在 {{ label }} 自己的控制台操作 · 启用名单在本页改</span>
+                <span>目录是只读快照 · 改模型 / 启用名单去 workbuddy-hub（127.0.0.1:18791）的「模型目录」勾选；其它接入在各自控制台维护</span>
                 <span>没有计价写「未定价」，不拿 0 冒充免费</span>
             </div>
         </section>
@@ -758,14 +621,6 @@ onBeforeUnmount(() => {
 
 .ax-table tbody tr:hover td {
     background: #f3f7ff;
-}
-
-/* 勾选框走品牌色，与主按钮同一色系 */
-.ax-table input[type="checkbox"] {
-    accent-color: var(--brand);
-    width: 14px;
-    height: 14px;
-    cursor: pointer;
 }
 
 /* 能力位胶囊：软底细边，亮态绿色 */
