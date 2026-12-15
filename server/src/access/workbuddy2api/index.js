@@ -10,7 +10,9 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  * - 日报管家 = Router → 面板 `/wbhub-router` → hub。面板持有选号、会话锁号、两道闸与 4 路总闸，
  *   整个池只暴露一个伪账号（选号在面板），是 WorkBuddy 池的**正路**。
  * - 本接入 = Router → hub 直连，**按真实账号选路**：单活跃号、换号锁、冷却、排队都走 Router 自己的
- *   逻辑；出站走 hub 的定址口 `/u/<realm>:<uid>/v1/chat/completions`，一个请求只发给选中的那个号。
+ *   逻辑；出站走 hub 的定址口 `/u/<ref>/v1/chat/completions`，一个请求只发给选中的那个号。
+ *   ref 口径：wb 出口（realm=cn）用**裸 uid**；只有 codearts / raccoon 出口才带 `<realm>:` 前缀
+ *   （hub 的定址口只认这两个前缀，`cn:` 会被当成整串 ref 解析、回 404）。
  * - 三条渠道按 hub 的 X-Realm 出口划分：wb（cn）/ codearts / raccoon。每条渠道的账号从 hub
  *   `/v1/pool-accounts` 读真实号（该口是本机补丁新增，网关密钥可读）。
  * - 🔴 wb 渠道与日报管家撞同一批 WorkBuddy 号：**两边只许开一边**（默认本接入 wb 关），
@@ -29,7 +31,7 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  */
 
 const ADAPTER_KIND = 'workbuddy2api';
-const ADAPTER_LABEL = 'Workbuddy2API 直连';
+const ADAPTER_LABEL = 'WorkBuddy（Hub 直连）';
 
 /**
  * 三条渠道定义：id / 展示名 / hub X-Realm 头值 / 默认开关。
@@ -621,7 +623,7 @@ export function createWorkbuddy2apiAdapter({
 
     /**
      * 解析出站目标：hub 定址口 + 密钥 + 真实模型 id。
-     * 出站地址是 `/u/<realm>:<uid>/v1`，proxy 会拼 `/chat/completions`——
+     * 出站地址是 `/u/<ref>/v1`，proxy 会拼 `/chat/completions`——
      * 一个请求只发给选中的那个号，不换号（换号是 Router 的事）。
      */
     function resolveTarget({ channelId, model, accountId } = {}) {
@@ -646,9 +648,12 @@ export function createWorkbuddy2apiAdapter({
             // 定址口必须有号：没有号的请求走不了这条渠道（日报管家接入才是池选号）
             return { ok: false, reason: '缺少账号 id（直连接入按真实账号定址）' };
         }
+        // hub 定址口只认 codearts / raccoon 出口前缀；wb（realm=cn）必须用裸 uid，
+        // 写成 `cn:<uid>` 会被 hub 当整串 ref 解析，回 404「pinned account ... was not found」。
+        const pinnedRef = def.realm === 'cn' ? uid : `${def.realm}:${uid}`;
         return {
             ok: true,
-            baseUrl: `${baseUrl}/u/${encodeURIComponent(`${def.realm}:${uid}`)}`,
+            baseUrl: `${baseUrl}/u/${encodeURIComponent(pinnedRef)}`,
             apiKey: currentKeyValue,
             outboundModel: model,
             /** 出口路由头：proxy 把 target.headers 原样并进出站请求 */
