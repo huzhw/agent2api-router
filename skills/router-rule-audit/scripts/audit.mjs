@@ -14,8 +14,8 @@
  * - **主判据是流水里记的 failKind** —— 那是 proxy 当场用现行规则判出来的结果，
  *   provider 传的是裸渠道 id（规则表按族键匹配），与线上行为一致；
  * - **重判（classifyFailure）只作补充**，回答「现在这条错误会怎么处置」；
- *   但要注意流水的 error 字段被截断到 160 字符、且 provider 是复合键，
- *   重判必须先剥掉接入前缀（裸渠道 id）才准 —— 不剥前缀会让规则表整片失配，
+ *   但要注意流水的 error 字段历史上截断到 160 字符（2026-12-15 起放宽到 800）、
+ *   且 provider 是复合键，重判必须先剥掉接入前缀（裸渠道 id）才准 —— 不剥前缀会让规则表整片失配，
  *   把「已覆盖」误报成「未覆盖」（这是本脚本第一版的真实 bug，已修）。
  *
  * 用法：
@@ -135,10 +135,11 @@ function recentDateKeys(days) {
  * 积分不足、CodeArts 的 TM.00001050 = 积分耗尽），不带上就会把「已认领的额度错」
  * 和「没认领的裸 400」并成一条 —— 一次错误被算成两次统计，判定也就失真。
  *
- * 为什么要有正则兜底（重要）：流水的 error 字段被截断到 160 字符，截断点落在 JSON 中间时
- * `JSON.parse` 直接失败 → 签名回退成「原文前 60 字」→ 同一渠道的不同错误（modelscope 的
- * 「无推理 provider」与「多模态下载超时」）被并成一条 → 取最新一条的分级当结论 →
- * 已修的老错和没修的新错混在一起，漏报。实测这个坑让 6 次 modelscope 误判没被报出来。
+ * 为什么要有正则兜底（重要）：2026-12-15 之前流水的 error 截断在 160 字符（之后放宽到 800），
+ * 老行的截断点落在 JSON 中间时 `JSON.parse` 直接失败 → 签名回退成「原文前 60 字」→
+ * 同一渠道的不同错误（modelscope 的「无推理 provider」与「多模态下载超时」）被并成一条 →
+ * 取最新一条的分级当结论 → 已修的老错和没修的新错混在一起，漏报。
+ * 实测这个坑让 6 次 modelscope 误判没被报出来（那批行截断在 160）。
  * 所以解析失败时用正则把 code / upstream_code / message 抠出来，宁可粗一点也别合并。
  */
 function errorSignature(status, errorText) {
@@ -330,9 +331,9 @@ function scanRequests(options) {
             const replayKind = String(decision?.kind ?? 'unknown');
             const { code, upstreamCode, identity, signature, sample } = errorSignature(status, errorText);
 
-            // 上游给的恢复时间：429 / 402 类错误里带 reset_at 时，上游说了「等多久」。
-            // Router 现在是「上游给的时间短于兜底值就不采信」（防网关兜底的 60 秒），
-            // 于是上游真说 60 秒、Router 罚 30 分钟 —— 判据一「丢掉上游恢复时间」要靠这组数。
+            // 上游给的恢复时间：429 / 402 类错误里带 reset_at / retry_after 时，上游说了「等多久」。
+            // 2026-12-15 起 429 按它冷却（保 60 秒下限），这组数用来核对冷却是否跟着上游走、
+            // 以及升级线是不是被「短冷却后快速回撞」顶起来了（判据一重点观察项）。
             const recoverSec = upstreamRecoverSec(errorText, Number(record.ts ?? 0));
             if (recoverSec !== null) {
                 const stat = recoverStats.get(provider) ?? { count: 0, seconds: [] };
@@ -420,7 +421,8 @@ function scanRequests(options) {
                 min: seconds[0],
                 median: pick(0.5),
                 max: seconds[seconds.length - 1],
-                // 短于当前兜底值 1800 秒的比例：占比越高，「上游给了精确时间却被丢掉」越实
+                // 短于旧兜底值 1800 秒的比例：2026-12-15 起这些时间都已被采信，
+                // 这个数字现在表示「单次冷却被缩短的 429 占比」—— 越高越要盯升级线次数
                 belowFallbackPct: Math.round(seconds.filter(s => s < 1800).length / seconds.length * 100)
             };
         })
@@ -631,15 +633,16 @@ function printHuman(report) {
 
     line('');
     line('## 三点五、上游给的恢复时间（429 / 402 带 reset_at，判据一的数据源）');
-    line(`  口径：上游说「等多久」；低于兜底值 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒的部分，`);
-    line('  Router 按「不采信网关兜底」的规矩丢了，实际按兜底值 + 抖动冷却。');
+    line('  口径：上游说「等多久」。2026-12-15 起 429 按它冷却（保 60 秒下限），');
+    line(`  只有没给时间才用兜底值 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒 + 抖动。`);
+    line('  下面的占比 = 单次冷却被缩短的 429 比例；越高越要盯「三、429 升级锁号」的次数变化。');
     if (!report.scan.recover || report.scan.recover.length === 0) {
         line('  窗口内没有带恢复时间的错误。');
     } else {
         for (const row of report.scan.recover) {
             line(`  ${row.provider}`);
             line(`     样本 ${row.count}  上游说等：最短 ${row.min}s / 中位 ${row.median}s / 最长 ${row.max}s`);
-            line(`     短于兜底值的比例 ${row.belowFallbackPct}%${row.belowFallbackPct >= 50 ? '  ⚠ 多数恢复时间被丢掉，按兜底值白罚' : ''}`);
+            line(`     短于兜底值的比例 ${row.belowFallbackPct}%${row.belowFallbackPct >= 50 ? '  ⚠ 多数 429 会在 1 小时内快速回撞，注意升级锁号次数' : ''}`);
         }
     }
 
