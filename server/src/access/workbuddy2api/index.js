@@ -7,16 +7,15 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  * Workbuddy2API 直连接入适配器：上游是 **workbuddy2api-hub 本体**（`http://127.0.0.1:18791`）。
  *
  * 与「日报管家」接入（`access/workbuddy/`）的分工（改动前先读两份头注释）：
- * - 日报管家 = Router → 面板 `/wbhub-router` → hub。面板持有选号、会话锁号、两道闸与 4 路总闸，
- *   整个池只暴露一个伪账号（选号在面板），是 WorkBuddy 池的**正路**。
+ * - `access/workbuddy/`：面板池入口（`/wbhub-router`，已停用），选号在面板、整个池只暴露一个伪账号。
  * - 本接入 = Router → hub 直连，**按真实账号选路**：单活跃号、换号锁、冷却、排队都走 Router 自己的
  *   逻辑；出站走 hub 的定址口 `/u/<ref>/v1/chat/completions`，一个请求只发给选中的那个号。
  *   ref 口径：wb 出口（realm=cn）用**裸 uid**；只有 codearts / raccoon 出口才带 `<realm>:` 前缀
  *   （hub 的定址口只认这两个前缀，`cn:` 会被当成整串 ref 解析、回 404）。
  * - 三条渠道按 hub 的 X-Realm 出口划分：wb（cn）/ codearts / raccoon。每条渠道的账号从 hub
  *   `/v1/pool-accounts` 读真实号（该口是本机补丁新增，网关密钥可读）。
- * - 🔴 wb 渠道与日报管家撞同一批 WorkBuddy 号：**两边只许开一边**（默认本接入 wb 关），
- *   同时开会绕过面板两道闸、直连 hub 挤同一批号，是封号风险。
+ * - 🔴 wb 渠道与日报管家接入撞同一批 WorkBuddy 号：**两边只许开一边**（同时开会绕过面板两道闸、
+ *   直连 hub 挤同一批号，是封号风险）。
  * - 用量账本：hub 记 usage.jsonl，面板会搬进自己的库 —— 本接入同样 `usage: false`
  *   （Router 没有可读的用量源），今日调用读数走 hub `/v1/usage`（与面板同源）。
  * - 签到不碰（`checkin: false`）；不需要在网关侧建组 / 建 key（`groups: false`）。
@@ -24,10 +23,11 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  * 配置（`routing.access.<接入id>.params`，不出后端）：
  * - `baseUrl`：hub 根地址，缺省 `http://127.0.0.1:18791`（不带 `/v1`）；
  * - `apiKeyFile` / `apiKeyEnv`：hub 的 api_key（accounts/settings.json 那把），文件优先；
- * - `channels`：渠道开关表 `{ wb, codearts, raccoon }`。wb 默认 false（正路在日报管家），
- *   codearts / raccoon 默认 true；
- * - `models`：**全局模型启用名单**（小写、渠道内生效）。名单外的模型仍列目录但标停用；
- *   不配 = 全启用。
+ * - `hubSettingsFile`：hub 的 `accounts/settings.json` 路径。**wb 渠道的模型启用名单跟随 hub 的
+ *   模型勾选**（读该文件的 `agent_models` 与 hub 目录取交集）；读不到时回落 `params.models`；
+ * - `channels`：渠道开关表 `{ wb, codearts, raccoon }`；
+ * - `models`：**全局模型启用名单兜底**（小写、渠道内生效）。名单外的模型仍列目录但标停用；
+ *   不配 = 全启用。wb 渠道在 `hubSettingsFile` 可读时不看它；codearts / raccoon 始终看它。
  */
 
 const ADAPTER_KIND = 'workbuddy2api';
@@ -120,17 +120,54 @@ function tiersOfConfig(config) {
 
 /**
  * hub `/v1/models` 条目 → 契约能力位。
- * hub 目录没有工具位这一栏，出口是 OpenAI 兼容口、实际支持工具调用；不声明会被调度器的
- * 「带工具请求工具硬门槛」挡掉整条渠道，按实测口径声明（目录若给真值则以它为准）。
+ * 字段名按 hub 真实返回对齐：`supports_tool_calls`（复数）、`supports_images`、`supports_reasoning`、
+ * `context_length` / `max_output_tokens`；`max_input_tokens` / `max_completion_tokens` / 嵌套
+ * `capabilities.*` 做兜底。缺工具位时按 OpenAI 兼容口默认支持（不声明会被带工具请求的硬门槛挡掉整条渠道）。
  */
 function capabilitiesOf(entry) {
-    const declaredTools = entry?.supports_tool_call;
+    const declaredTools = entry?.supports_tool_calls ?? entry?.supports_tool_call
+        ?? entry?.capabilities?.tool_calls;
+    const vision = typeof entry?.supports_images === 'boolean'
+        ? entry.supports_images
+        : (typeof entry?.supports_vision === 'boolean' ? entry.supports_vision : entry?.capabilities?.vision);
+    const reasoning = typeof entry?.supports_reasoning === 'boolean'
+        ? entry.supports_reasoning
+        : entry?.capabilities?.reasoning;
     return {
-        maxInputTokens: numberOrZero(entry?.context_length),
-        maxOutputTokens: numberOrZero(entry?.max_output_tokens),
-        supportsImages: entry?.supports_images === true,
+        maxInputTokens: numberOrZero(entry?.context_length ?? entry?.max_input_tokens),
+        maxOutputTokens: numberOrZero(entry?.max_output_tokens ?? entry?.max_completion_tokens),
+        supportsImages: vision === true,
         supportsToolCall: declaredTools === true || declaredTools == null,
-        supportsReasoning: entry?.supports_reasoning === true
+        supportsReasoning: reasoning === true
+    };
+}
+
+/**
+ * hub `/v1/models` 条目里除能力位外的展示字段（原样带进 `model.meta.hub`，页面用来对齐 hub 模型目录）：
+ * 消费倍率（`credits`）、思考档位默认值 / 可否关闭 / 是否总是推理、默认采样参数（`temperature` / `top_p`）、
+ * 描述 / 视觉备注、`context_windows`、`vendor`。缺失一律 null / 空串 / 空数组，不猜值、不拿 0 冒充。
+ *
+ * @param {object} entry hub 目录条目
+ * @returns {object} 展示字段
+ */
+function hubMetaOf(entry) {
+    const creditsText = textOf(entry?.credits);
+    const creditMatch = creditsText.match(/([0-9]+(?:\.[0-9]+)?)/);
+    const multiplier = creditMatch ? Number(creditMatch[1]) : null;
+    return {
+        description: textOf(entry?.description),
+        visionNote: textOf(entry?.vision_note),
+        credits: creditsText,
+        creditMultiplier: Number.isFinite(multiplier) ? multiplier : null,
+        reasoningDefaultEffort: textOf(entry?.reasoning_default_effort),
+        reasoningCanDisable: typeof entry?.reasoning_can_disable === 'boolean' ? entry.reasoning_can_disable : null,
+        alwaysReasoning: typeof entry?.always_reasoning === 'boolean' ? entry.always_reasoning : null,
+        temperature: numberOrNull(entry?.temperature),
+        topP: numberOrNull(entry?.top_p),
+        contextWindows: Array.isArray(entry?.context_windows)
+            ? entry.context_windows.map(value => numberOrZero(value)).filter(value => value > 0)
+            : [],
+        vendor: textOf(entry?.vendor)
     };
 }
 
@@ -179,6 +216,8 @@ export function createWorkbuddy2apiAdapter({
     const refreshing = new Map();
     let lastKeyError = '';
     let currentKeyValue = '';
+    /** 最近一次读到的 hub 模型勾选（wb 渠道启用名单真源）；读失败沿用上一份 */
+    let lastHubSelection = null;
 
     /** 本接入的连接参数（`routing.access.<接入id>.params`；没配就空对象） */
     function settingsOf() {
@@ -207,15 +246,56 @@ export function createWorkbuddy2apiAdapter({
         return settings.models.map(item => textOf(item).toLowerCase()).filter(Boolean);
     }
 
-    /** 按启用名单打启停：名单外的仍列目录但标停用（与日报管家/旧网关口径一致） */
-    function applyModelAllowlist(models, settings) {
-        const allow = enabledModelsOf(settings);
+    /**
+     * 按启用名单打启停：名单外的仍列目录但标停用（与日报管家/旧网关口径一致）。
+     * 给了 hubSelection（wb 渠道从 hub 设置文件读到的勾选）就以它为准；否则才看 params.models。
+     *
+     * @param {object[]} models 目录里的模型
+     * @param {object} settings 接入参数
+     * @param {{models: string[]}|null} [hubSelection] hub 勾选（小写模型 id）；null = 回落 params.models
+     * @returns {object[]} 带 enabled 标记的模型
+     */
+    function applyModelAllowlist(models, settings, hubSelection = null) {
+        const allow = hubSelection ? new Set(hubSelection.models) : new Set(enabledModelsOf(settings));
         return models.map(model => {
-            if (allow.length === 0) {
+            if (hubSelection === null && allow.size === 0) {
                 return { ...model, enabled: true };
             }
-            return { ...model, enabled: allow.includes(model.id.toLowerCase()) };
+            return { ...model, enabled: allow.has(model.id.toLowerCase()) };
         });
+    }
+
+    /**
+     * 读 hub 设置文件里的模型勾选（`agent_models`）：hub「模型目录」页勾的那份清单，
+     * 是所有版本视图共用的（国内版目录取交集就是页面上显示的「已选 N」）。
+     * 读不到（没配路径 / 文件损坏 / 字段缺失）沿用上一份成功读数；从没读到过返回 null = 回落 params.models。
+     *
+     * @param {object} settings 接入参数
+     * @returns {{models: string[]}|null} 勾选清单（小写模型 id）；null = 不跟随 hub 勾选
+     */
+    function readHubSelection(settings) {
+        const file = textOf(settings.hubSettingsFile);
+        if (!file) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(readFileImpl(file, 'utf8'));
+            if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.agent_models)) {
+                throw new Error('设置文件里没有 agent_models 清单');
+            }
+            const models = [...new Set(parsed.agent_models
+                .map(item => textOf(item).toLowerCase())
+                .filter(Boolean))];
+            lastHubSelection = { models };
+            return lastHubSelection;
+        } catch (error) {
+            if (lastHubSelection) {
+                logOnce('wb', `hub 模型勾选读取失败，沿用上一份：${messageOf(error)}`);
+                return lastHubSelection;
+            }
+            logOnce('wb', `hub 模型勾选读取失败，回落 params.models：${messageOf(error)}`);
+            return null;
+        }
     }
 
     /**
@@ -291,7 +371,9 @@ export function createWorkbuddy2apiAdapter({
                 capabilities: capabilitiesOf(entry),
                 reasoningLevels: Array.isArray(entry?.reasoning_efforts)
                     ? entry.reasoning_efforts.map(textOf).filter(Boolean)
-                    : []
+                    : [],
+                /** hub 的展示字段（倍率 / 思考档位 / 采样参数 / 描述等），页面按 meta.hub 读 */
+                hub: hubMetaOf(entry)
             });
         }
         return models;
@@ -378,7 +460,9 @@ export function createWorkbuddy2apiAdapter({
                 logOnce(def.id, healthDetail);
             }
             try {
-                models = applyModelAllowlist(await fetchModels(baseUrl, key, def.realm), settings);
+                /** wb 渠道跟随 hub 的模型勾选；codearts / raccoon 不走 hub 勾选（那两家有自己的目录） */
+                const hubSelection = def.realm === 'cn' ? readHubSelection(settings) : null;
+                models = applyModelAllowlist(await fetchModels(baseUrl, key, def.realm), settings, hubSelection);
             } catch (error) {
                 healthOk = false;
                 const detail = `模型目录读取失败：${messageOf(error)}`;
@@ -567,10 +651,10 @@ export function createWorkbuddy2apiAdapter({
                 name: model.name,
                 enabled: model.enabled !== false,
                 capabilities: model.capabilities,
-                /** hub 不透传计价：null = 未定价 */
+                /** hub 不透传计价：null = 未定价（hub 的消费倍率在 meta.hub.credits，页面单独展示） */
                 pricing: null,
                 reasoningLevels: model.reasoningLevels,
-                meta: { accessKind: ADAPTER_KIND, realm: def.realm }
+                meta: { accessKind: ADAPTER_KIND, realm: def.realm, hub: model.hub ?? null }
             })),
             pools: [
                 {
@@ -751,6 +835,15 @@ export function createWorkbuddy2apiAdapter({
     }
 
     function isModelEnabled(channelId, modelId) {
+        // 有快照就以快照里的 enabled 为准（wb 渠道的启停来自 hub 勾选，params.models 只是兜底）
+        const def = CHANNEL_DEFS.find(item => item.id === channelId);
+        const state = def ? perChannel.get(def.id) : null;
+        if (state && Array.isArray(state.models) && state.models.length > 0) {
+            const found = state.models.find(model => model.id.toLowerCase() === textOf(modelId).toLowerCase());
+            if (found) {
+                return found.enabled !== false;
+            }
+        }
         const allow = enabledModelsOf(settingsOf());
         if (allow.length === 0) {
             return true;

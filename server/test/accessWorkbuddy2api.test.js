@@ -26,25 +26,47 @@ function jsonResponse(status, body) {
     };
 }
 
-/** hub 的模型目录（/v1/models 的形状） */
+/** hub 的模型目录（/v1/models 的形状；字段名按 hub 真实返回：supports_tool_calls 复数、credits 等） */
 const MODEL_LIST = {
     data: [
         {
             id: 'deepseek-v4.1-flash',
             name: 'DeepSeek V4.1 Flash',
+            description: 'DeepSeek description',
             context_length: 1000000,
+            max_input_tokens: 1000000,
             max_output_tokens: 128000,
-            supports_images: false,
+            max_completion_tokens: 128000,
+            context_windows: [300000, 600000, 1000000],
+            supports_images: true,
+            supports_tool_calls: true,
             supports_reasoning: true,
-            reasoning_efforts: ['low', 'high']
+            reasoning_efforts: ['low', 'high', 'max'],
+            reasoning_default_effort: 'high',
+            reasoning_can_disable: true,
+            always_reasoning: true,
+            credits: 'x0.11',
+            vendor: 'f',
+            temperature: 1,
+            top_p: 1
         },
         {
             id: 'glm-5.3-flash',
             name: 'GLM 5.3 Flash',
+            description: 'GLM description',
+            vision_note: '上游宣告多模态但实际通道不支持读图，已修正为纯文本',
             context_length: 1000000,
             max_output_tokens: 131072,
-            supports_images: true,
-            supports_reasoning: false
+            supports_images: false,
+            supports_tool_calls: false,
+            supports_reasoning: true,
+            reasoning_efforts: ['low', 'high'],
+            reasoning_default_effort: 'high',
+            reasoning_can_disable: false,
+            always_reasoning: false,
+            credits: 'x0.08',
+            vendor: 'f',
+            temperature: 0.9
         }
     ]
 };
@@ -121,14 +143,15 @@ const POOL_ACCOUNTS = {
 const BALANCE = { balance: 1234.5, unit: 'credit', updated_at: Math.floor(Date.now() / 1000) };
 
 /**
- * 建一个适配器：假 fetch 按地址分流（账号清单 / 目录 / 余额），假密钥文件返回固定 key。
+ * 建一个适配器：假 fetch 按地址分流（账号清单 / 目录 / 余额），假文件按路径分流。
  *
  * @param {object} [options]
  * @param {object} [options.params] 接入参数
  * @param {string} [options.accessId] 接入 id
+ * @param {object|string} [options.settingsFile] hub 设置文件内容（对象则序列化；字符串原样返回）
  * @returns {{adapter: object, calls: string[]}}
  */
-function makeAdapter({ params = {}, accessId = 'workbuddy2api' } = {}) {
+function makeAdapter({ params = {}, accessId = 'workbuddy2api', settingsFile = null } = {}) {
     const calls = [];
     const config = {
         routing: {
@@ -162,7 +185,12 @@ function makeAdapter({ params = {}, accessId = 'workbuddy2api' } = {}) {
             }
             return jsonResponse(404, {});
         },
-        readFileImpl: () => 'hub-key',
+        readFileImpl: (file) => {
+            if (settingsFile !== null && String(file).includes('settings.json')) {
+                return typeof settingsFile === 'string' ? settingsFile : JSON.stringify(settingsFile);
+            }
+            return 'hub-key';
+        },
         env: {}
     });
     return { adapter, calls };
@@ -277,6 +305,36 @@ test('workbuddy2api：号 × 模型可用性按 hub 的账号模型清单判', a
     assert.equal(adapter.isAccountRoutable({ id: 'uid-b', channelId: 'wb', meta: { realm: 'cn' } }), false);
 });
 
+test('workbuddy2api：字段按 hub 真实响应对齐（supports_tool_calls / credits / 思考档位 / 采样参数）', async () => {
+    const { adapter } = makeAdapter();
+    await settle();
+    const snapshot = adapter.snapshot();
+    const deep = snapshot.models.find(model => model.id === 'deepseek-v4.1-flash');
+    const glm = snapshot.models.find(model => model.id === 'glm-5.3-flash');
+    // 能力位：工具位读复数字段 supports_tool_calls；视觉 / 推理按布尔读
+    assert.equal(deep.capabilities.supportsToolCall, true);
+    assert.equal(deep.capabilities.supportsImages, true);
+    assert.equal(glm.capabilities.supportsToolCall, false, 'hub 的 supports_tool_calls=false 不能被兜底成 true');
+    assert.equal(glm.capabilities.supportsImages, false);
+    assert.equal(glm.capabilities.supportsReasoning, true);
+    // hub 展示字段带进 meta.hub：倍率 / 思考档位 / 采样参数 / 描述 / 窗口 / 厂商
+    assert.equal(deep.meta.hub.credits, 'x0.11');
+    assert.equal(deep.meta.hub.creditMultiplier, 0.11);
+    assert.equal(deep.meta.hub.reasoningDefaultEffort, 'high');
+    assert.equal(deep.meta.hub.reasoningCanDisable, true);
+    assert.equal(deep.meta.hub.alwaysReasoning, true);
+    assert.equal(deep.meta.hub.temperature, 1);
+    assert.equal(deep.meta.hub.topP, 1);
+    assert.equal(deep.meta.hub.description, 'DeepSeek description');
+    assert.deepEqual(deep.meta.hub.contextWindows, [300000, 600000, 1000000]);
+    assert.equal(deep.meta.hub.vendor, 'f');
+    assert.deepEqual(deep.reasoningLevels, ['low', 'high', 'max']);
+    // 缺失字段如实 null / 空串，不拿 0 冒充
+    assert.equal(glm.meta.hub.credits, 'x0.08');
+    assert.equal(glm.meta.hub.topP, null);
+    assert.equal(glm.meta.hub.visionNote, '上游宣告多模态但实际通道不支持读图，已修正为纯文本');
+});
+
 test('workbuddy2api：params.models 是启用名单——名单外仍列目录但标停用', async () => {
     const { adapter } = makeAdapter({ params: { models: ['GLM-5.3-Flash'] } });
     await settle();
@@ -287,4 +345,50 @@ test('workbuddy2api：params.models 是启用名单——名单外仍列目录�
     assert.equal(adapter.isModelEnabled('wb', 'deepseek-v4.1-flash'), false);
     // 今日用量口在面板会话侧，本接入读不到：如实 null，页面写「—」
     assert.equal(await adapter.usageToday(), null);
+});
+
+test('workbuddy2api：wb 渠道启用名单跟随 hub 勾选（agent_models 与目录取交集）', async () => {
+    const { adapter } = makeAdapter({
+        params: {
+            hubSettingsFile: 'D:/fake/settings.json',
+            // 兜底名单不该盖掉 hub 勾选
+            models: ['GLM-5.3-Flash']
+        },
+        // 多带两个不在目录里的 id（国际版 / 新模型）：取交集后只该启用 deepseek
+        settingsFile: { api_key: 'hub-key', agent_models: ['DeepSeek-V4.1-Flash', 'minimax-m4', 'gpt-6-sol'] }
+    });
+    await settle();
+    const snapshot = adapter.snapshot();
+    assert.deepEqual(snapshot.models.map(model => model.enabled), [true, false]);
+    assert.deepEqual(snapshot.pools[0].members.map(member => member.model), ['deepseek-v4.1-flash']);
+    assert.equal(adapter.isModelEnabled('wb', 'deepseek-v4.1-flash'), true);
+    assert.equal(adapter.isModelEnabled('wb', 'glm-5.3-flash'), false);
+});
+
+test('workbuddy2api：hub 勾选为空 = wb 渠道全停用（与 hub 全不勾一致）', async () => {
+    const { adapter } = makeAdapter({
+        params: { hubSettingsFile: 'D:/fake/settings.json' },
+        settingsFile: { agent_models: [] }
+    });
+    await settle();
+    const snapshot = adapter.snapshot();
+    assert.deepEqual(snapshot.models.map(model => model.enabled), [false, false]);
+    assert.deepEqual(snapshot.pools[0].members, []);
+    assert.equal(adapter.isModelEnabled('wb', 'deepseek-v4.1-flash'), false);
+});
+
+test('workbuddy2api：hub 勾选读不到（文件坏 / 缺字段）回落 params.models', async () => {
+    const broken = makeAdapter({
+        params: { hubSettingsFile: 'D:/fake/settings.json', models: ['GLM-5.3-Flash'] },
+        settingsFile: 'not-json'
+    });
+    await settle();
+    assert.deepEqual(broken.adapter.snapshot().models.map(model => model.enabled), [false, true]);
+
+    const missing = makeAdapter({
+        params: { hubSettingsFile: 'D:/fake/settings.json', models: ['GLM-5.3-Flash'] },
+        settingsFile: { api_key: 'hub-key' }
+    });
+    await settle();
+    assert.deepEqual(missing.adapter.snapshot().models.map(model => model.enabled), [false, true]);
 });

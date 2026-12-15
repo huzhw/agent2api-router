@@ -79,7 +79,8 @@ const ACCESS_FIELDS = Object.freeze({
         fields: [
             { key: 'baseUrl', label: 'Hub 地址', kind: 'text' },
             { key: 'channels', label: '渠道开关', kind: 'map', hint: 'true = 启用该渠道' },
-            { key: 'models', label: '模型启用名单', kind: 'list', hint: '空 = 全部启用' },
+            { key: 'models', label: '模型启用名单兜底', kind: 'list', hint: 'wb 渠道跟随 Hub 模型勾选；读不到时用这份名单，空 = 全部启用' },
+            { key: 'hubSettingsFile', label: 'Hub 设置文件', kind: 'text', hint: '读 agent_models 勾选，作为 wb 渠道启用名单真源' },
             { key: 'apiKeyFile', label: 'Hub 密钥文件', kind: 'secret' },
             { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
         ]

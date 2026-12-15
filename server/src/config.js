@@ -465,6 +465,8 @@ export const DEFAULTS = {
                     baseUrl: 'http://127.0.0.1:18791',
                     /** 密钥文件落运行数据目录：仓库搬家后默认值仍指向本机 data/ */
                     apiKeyFile: path.join(DATA_DIR, 'workbuddy-hub.key'),
+                    /** hub 设置文件：读模型勾选（agent_models）给 wb 渠道当启用名单真源 */
+                    hubSettingsFile: 'D:\\tools\\workbuddy2api-hub\\accounts\\settings.json',
                     channels: { wb: false, codearts: true, raccoon: true },
                     models: []
                 }
