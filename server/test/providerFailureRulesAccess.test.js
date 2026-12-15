@@ -67,11 +67,11 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
     const writtenAgentRules = agentRules.filter(rule => !rule.id.startsWith('inflight-limit-'));
     const zcodeRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_ZCODE2API);
     assert.equal(writtenAgentRules.length, 17, 'Agent2API 手写规则应保持 17 条');
-    // 闸规则按闸目标归属：旧的自定义提供商渠道属 agent2api，新的池入口渠道属 workbuddy
+    // 闸规则按闸目标归属：旧的 WorkBuddy 两道入口都已撤掉，现在挂在 workbuddy2api 直连接入的 wb 渠道
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
     assert.equal(agentRules.length, 17 + agentInflightRules.length);
-    const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy');
-    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['inflight-limit-wbhub']);
+    const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
+    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['inflight-limit-wb']);
     assert.deepEqual(zcodeRules.map(rule => rule.id).sort(), ['zcode2api-key-denied', 'zcode2api-model-unavailable']);
     // zcode2api 两条必须挂在裸渠道 id 'zcode' 上，且显式写自己的接入
     for (const rule of zcodeRules) {

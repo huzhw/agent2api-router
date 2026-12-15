@@ -151,6 +151,19 @@ const CHANNELS = {
             '并发受上游「账号 + 分钟」计 token 与风控约束，面板侧限 4 路，超出回 503 panel_inflight_limit'
         ]
     },
+    // WorkBuddy 改由 Router 直连 hub 后的裸渠道 id（hub 的 wb 出口，X-Realm: cn）：
+    // 与 wbhub 同一条上游、同一批号，定性沿用「官方渠道转售第三方额度」。
+    wb: {
+        label: '额度转发',
+        desc: '腾讯 WorkBuddy 的第三方多账号网关（本机 workbuddy2api-hub）；上游是 WorkBuddy 官方接口，目录是它转售的第三方额度',
+        relay: 'official',
+        // 目录全是 DeepSeek / GLM / MiniMax 等第三方模型：WorkBuddy 自己不产这些权重，按转售算
+        upstream: 'resale',
+        issues: [
+            '上游自 2026-10-23 起收紧对非官方客户端的识别与拦截，账号可能被限流或封禁',
+            '并发受上游「账号 + 分钟」计 token 与风控约束；Router 按单活跃号 + 每渠道 2 路收口'
+        ]
+    },
     // DevEco Code：华为官方编程客户端，模型经华为官方服务（本机 14096 无头服务）分发，
     // Router 通过本机 opencode2api 桥转 OpenAI 兼容口接入（单账号，不建组不建 key）。
     deveco: {
@@ -281,6 +294,8 @@ const PROVIDER_SHORT_LABELS = {
     quwork: 'QuWork',
     qwenwork: 'QwenWork',
     astudio: 'AStudio',
+    // 直连 hub 的 WorkBuddy 渠道（hub 的 wb 出口）
+    wb: 'WorkBuddy',
     // 路由组：网关对外条目 owned_by 固定是 routing-group，不是真供应商
     'routing-group': '路由组'
 };
