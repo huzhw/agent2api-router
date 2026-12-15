@@ -339,8 +339,11 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   **失败时长不按接入拆**：`shared/failureDurations.js` 与 routing 里的可配时长全局一份，语义差异用规则表里的固定值表达。
 - **管理层按接入动态生成**：`GET /api/router/access` 除两家具名读数外回 `list`（来自 `accessHub.accessInfo()`：
   id / kind / label / enabled / capabilities / health / syncedAt / issues / error / scale）与 `revision`；
-  侧栏业务块按 `list` 生成（**只列 enabled=true 的接入**，停用的不进菜单，重开走「接入登记」页），没专属模板的接入走通用模板（账号与额度 / 模型档位 / 模型目录 / 接入参数 / 定时任务 /
-  失败规则，数据来自 `GET /api/router/access/accounts?access=` 与 `/api/router/catalog`）。
+  侧栏业务块按 `list` 生成（**只列 enabled=true 的接入**，停用的不进菜单，重开走「接入登记」页），没专属模板的接入走通用模板：
+  核心运行（账号与额度）、模型与配置（模型档位 / 模型目录 / 接入参数）、日志（请求日志 / 定时任务日志）、
+  定时任务、失败规则（数据来自 `GET /api/router/access/accounts?access=` 与 `/api/router/catalog`）。
+  调度层的实时状态 / 锁与冷却 / 换号监控 / 调度排名只在路由中心看（页面带接入筛选）；
+  `acc-tasklogs` 复用 `TaskLogs.vue`，靠 `accessId` prop 锁死当前接入（隐藏接入切换、接口按接入过滤）。
   每家接入的左栏第一项固定是账号页；「接入总览」不在左栏（页面与深链保留，页面头右上角给入口，
   那页放着接入启停开关）。模型档位页（`AccessTiers.vue`，`z2a-tiers` / `acc-tiers`）只读：
   档位按能力自动算（`groupReconciler.maxTierOf` 同口径），人工指定档位只在 Agent2API「能力档位」页可改。
