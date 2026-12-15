@@ -311,6 +311,78 @@ function capsOf(model) {
     ];
 }
 
+/**
+ * hub 展示字段：模型条目的 `meta.hub`（直连 hub 的接入才有，其它接入为 null）。
+ * 对应 hub `/v1/models` 的 credits / 思考档位 / 采样参数 / 描述等字段；缺失一律不猜、页面写「—」。
+ */
+function hubOf(model) {
+    const hub = model?.meta?.hub;
+    if (!hub || typeof hub !== 'object' || Array.isArray(hub)) {
+        return null;
+    }
+    return hub;
+}
+
+/** 消费倍率 / 优惠文案：hub 的 credits（如 x0.11、x0.00）；没有写「—」 */
+function creditTextOf(model) {
+    const text = String(hubOf(model)?.credits ?? '').trim();
+    if (text === '') {
+        return '—';
+    }
+    return text;
+}
+
+/** 思考档位列表：来自模型条目的 reasoningLevels（hub 的 reasoning_efforts） */
+function effortLevelsOf(model) {
+    return Array.isArray(model?.reasoningLevels)
+        ? model.reasoningLevels.map(level => String(level ?? '').trim()).filter(Boolean)
+        : [];
+}
+
+/** 思考档位说明：默认档 + 能否关闭思考（hub meta）；都没有返回空串 */
+function effortNoteOf(model) {
+    const hub = hubOf(model);
+    const parts = [];
+    const defaultEffort = String(hub?.reasoningDefaultEffort ?? '').trim();
+    if (defaultEffort !== '') {
+        parts.push(`默认 ${defaultEffort}`);
+    }
+    if (hub?.reasoningCanDisable === true) {
+        parts.push('可关闭思考');
+    } else if (hub?.reasoningCanDisable === false) {
+        parts.push('不可关闭思考');
+    }
+    return parts.join(' · ');
+}
+
+/** 默认采样参数文案：温度 / top_p（hub meta）；缺值写「—」 */
+function samplingTextOf(model) {
+    const hub = hubOf(model);
+    if (!hub) {
+        return '—';
+    }
+    const parts = [];
+    if (typeof hub.temperature === 'number' && Number.isFinite(hub.temperature)) {
+        parts.push(`温度 ${hub.temperature}`);
+    }
+    if (typeof hub.topP === 'number' && Number.isFinite(hub.topP)) {
+        parts.push(`top_p ${hub.topP}`);
+    }
+    if (parts.length === 0) {
+        return '—';
+    }
+    return parts.join(' · ');
+}
+
+/** 模型说明：hub 的 description（悬停模型名显示）；没有就用模型名兜底 */
+function modelTitleOf(model) {
+    const description = String(hubOf(model)?.description ?? '').trim();
+    if (description !== '') {
+        return description;
+    }
+    return displayOr(model.name, model.id);
+}
+
 /** 拉目录与接入登记：失败保留上次数据并摆出错误原文 */
 async function pull() {
     loading.value = true;
@@ -485,13 +557,16 @@ onBeforeUnmount(() => {
                     </header>
                     <table class="ax-table">
                         <colgroup>
-                            <col style="width: 6%" />
-                            <col style="width: 26%" />
+                            <col style="width: 5%" />
+                            <col style="width: 20%" />
+                            <col style="width: 8%" />
+                            <col style="width: 7%" />
+                            <col style="width: 7%" />
                             <col style="width: 11%" />
                             <col style="width: 9%" />
+                            <col style="width: 16%" />
                             <col style="width: 9%" />
-                            <col style="width: 19%" />
-                            <col style="width: 20%" />
+                            <col style="width: 8%" />
                         </colgroup>
                         <thead>
                             <tr>
@@ -501,6 +576,9 @@ onBeforeUnmount(() => {
                                 <th class="ta-right" title="该模型可接收的最大上下文 token 数">上下文</th>
                                 <th class="ta-right" title="该模型单次最多输出的 token 数">最大输出</th>
                                 <th class="ta-right" title="输入 / 输出单价，悬停看计价来源">成本</th>
+                                <th title="消费倍率 / 优惠（来自 Hub 模型目录）">消费倍率/优惠</th>
+                                <th title="可选的思考档位、默认档与能否关闭">思考档位</th>
+                                <th title="默认采样参数（温度 / top_p）">默认采样参数</th>
                                 <th>支持能力</th>
                             </tr>
                         </thead>
@@ -519,7 +597,7 @@ onBeforeUnmount(() => {
                                     />
                                 </td>
                                 <td class="ax-cell-model">
-                                    <span class="ax-model-name ellipsis" :title="displayOr(model.name, model.id)">{{ displayOr(model.name, model.id) }}</span>
+                                    <span class="ax-model-name ellipsis" :title="modelTitleOf(model)">{{ displayOr(model.name, model.id) }}</span>
                                     <span class="ax-model-id mono ellipsis" :title="model.id">{{ model.id }}</span>
                                 </td>
                                 <td>
@@ -541,6 +619,24 @@ onBeforeUnmount(() => {
                                     </template>
                                     <span v-else class="muted-text">未定价</span>
                                 </td>
+                                <td class="num">{{ creditTextOf(model) }}</td>
+                                <td>
+                                    <div
+                                        v-if="effortLevelsOf(model).length > 0 || effortNoteOf(model) !== ''"
+                                        class="ax-hub-cell"
+                                    >
+                                        <div v-if="effortLevelsOf(model).length > 0" class="ax-caps-inline">
+                                            <span
+                                                v-for="level in effortLevelsOf(model)"
+                                                :key="level"
+                                                class="ax-cap on"
+                                            >{{ level }}</span>
+                                        </div>
+                                        <span v-if="effortNoteOf(model) !== ''" class="ax-hub-note">{{ effortNoteOf(model) }}</span>
+                                    </div>
+                                    <span v-else class="muted-text">—</span>
+                                </td>
+                                <td class="num">{{ samplingTextOf(model) }}</td>
                                 <td>
                                     <div class="ax-caps-inline">
                                         <span
@@ -553,7 +649,7 @@ onBeforeUnmount(() => {
                                 </td>
                             </tr>
                             <tr v-if="visibleModelsOf(provider).length === 0">
-                                <td colspan="7" class="muted-text">这一组没有符合筛选条件的模型</td>
+                                <td colspan="10" class="muted-text">这一组没有符合筛选条件的模型</td>
                             </tr>
                         </tbody>
                     </table>
@@ -684,6 +780,21 @@ onBeforeUnmount(() => {
     border-color: #c6ead8;
     background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
     color: #047857;
+}
+
+/* Hub 模型目录字段：思考档位（档位胶囊 + 默认/可否关闭说明） */
+.ax-hub-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.ax-hub-note {
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.3;
+    white-space: normal;
 }
 
 /* 停用行：略降饱和，与启用行拉开 */
