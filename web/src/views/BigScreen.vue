@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
+    fetchAvailability,
     fetchMakeupStatus,
     fetchMetrics,
     fetchMonitor,
@@ -15,6 +16,7 @@ import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
 import { accountText, accessOfProvider, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
+import { describeReason } from '../../../shared/switchReasons.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
 import { useCountUp } from '../components/ro/useRoMotion.js';
 
@@ -50,6 +52,8 @@ import { useCountUp } from '../components/ro/useRoMotion.js';
 const status = ref(null);
 const monitor = ref(null);
 const overview = ref(null);
+/** 可用渠道读数（此刻能立刻接单的渠道数 / 有账号的渠道数，口径 = 纯文本小请求） */
+const availability = ref(null);
 const requests = ref([]);
 const switches = ref([]);
 const makeup = ref(null);
@@ -96,14 +100,19 @@ async function pullFast() {
     }
     fastInFlight = true;
     try {
-        const [statusData, requestData, switchData] = await Promise.all([
+        const [statusData, requestData, switchData, availabilityData] = await Promise.all([
             fetchStatus(),
             fetchRequests(120),
-            fetchSwitches(60)
+            fetchSwitches(60),
+            // 可用渠道读数：后端探测与选路同一套门卫，单次约 0.05 ms
+            fetchAvailability().catch(() => null)
         ]);
         status.value = statusData;
         requests.value = Array.isArray(requestData?.requests) ? requestData.requests : [];
         switches.value = Array.isArray(switchData?.switches) ? switchData.switches : [];
+        if (availabilityData) {
+            availability.value = availabilityData;
+        }
         updatedAt.value = Date.now();
         error.value = '';
     } catch (failure) {
@@ -385,6 +394,98 @@ const inflight = computed(() => {
 });
 
 const queueDepth = computed(() => numOf(status.value?.queueDepth ?? monitor.value?.queueDepth));
+
+/**
+ * 可用渠道读数：此刻有几条渠道能立刻接单（口径 = 纯文本小请求）。
+ *
+ * 数来自后端探测（`/api/router/availability`），与真实选路共用同一套门卫，
+ * 所以「掉到 0」就真的意味着下一单要排队 —— 这是报警级读数，不是估算。
+ * 读不到时 available 为 null，页面写「—」，绝不拿 0 冒充。
+ */
+const availableChannels = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return null;
+    }
+    return numOf(rows.available);
+});
+
+/** 有账号的渠道总数（分母）：读不到也为 null，与分子同进退 */
+const totalChannels = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return null;
+    }
+    return numOf(rows.total);
+});
+
+/**
+ * 可用渠道格的颜色档：
+ * - danger：0 条（下一单必排队）
+ * - warn：可用不足三成
+ * - ok：其余
+ */
+const availabilityTone = computed(() => {
+    const available = availableChannels.value;
+    const total = totalChannels.value;
+    if (available === null || total === null) {
+        return 'muted';
+    }
+    if (available <= 0) {
+        return 'danger';
+    }
+    if (total > 0 && available / total < 0.3) {
+        return 'warn';
+    }
+    return 'ok';
+});
+
+/** 候选梯队（第二梯队）可用条数：没配候选名单时为 null，页面不显示这一段 */
+const candidateAvailable = computed(() => {
+    const rows = availability.value?.candidates;
+    if (!rows || rows.configured !== true) {
+        return null;
+    }
+    return numOf(rows.available);
+});
+
+/** 悬停说明：把淘汰原因摊开，一眼看出「为什么只剩 N 条」 */
+const availabilityTip = computed(() => {
+    const rows = availability.value;
+    if (!rows || rows.ok !== true) {
+        return '还没读到可用渠道读数';
+    }
+    const parts = [`口径：${rows.basis ?? '纯文本小请求'}（带图 / 带工具 / 大上下文会再少几条）`];
+    const reasonText = reasonTextOf(rows.rejected, rows.dropped);
+    if (reasonText) {
+        parts.push(`不可用原因：${reasonText}`);
+    }
+    return parts.join('；');
+});
+
+/**
+ * 淘汰原因汇总 → 人话（复用 shared/switchReasons 的字典，不另造一套文案）。
+ *
+ * 渠道级原因与成员级原因分开列：前者是「整条渠道不行」（退避 / 满载），
+ * 后者是「渠道还在但这个条目不行」（没号过门卫 / 条目被排除）。
+ * 各取条数最多的两条，多了塞不下也没意义。
+ *
+ * @param {Array<{reason: string, count: number}>} rejected 渠道级
+ * @param {Array<{reason: string, count: number}>} dropped 成员级
+ * @returns {string} 人话说明（没有原因时回空串）
+ */
+function reasonTextOf(rejected, dropped) {
+    const parts = [];
+    const channelRows = Array.isArray(rejected) ? rejected.slice(0, 2) : [];
+    const memberRows = Array.isArray(dropped) ? dropped.slice(0, 2) : [];
+    if (channelRows.length > 0) {
+        parts.push(`整条渠道：${channelRows.map(item => `${describeReason(item.reason)} ×${item.count}`).join('、')}`);
+    }
+    if (memberRows.length > 0) {
+        parts.push(`条目级：${memberRows.map(item => `${describeReason(item.reason)} ×${item.count}`).join('、')}`);
+    }
+    return parts.join('；');
+}
 
 const switchCount = computed(() => numOf(monitor.value?.switches?.count));
 
@@ -1320,6 +1421,22 @@ const readFailed = computed(() => error.value !== '');
                 <strong class="bs-kpi-value">{{ fmtInt(queueDepth) }}</strong>
                 <span class="bs-kpi-note">没有可用渠道时进队</span>
             </article>
+            <!-- 可用渠道：此刻立刻能接单的渠道数（后端探测，与选路同一套门卫，不是估算） -->
+            <article
+                class="bs-kpi-cell"
+                :class="{ 'is-danger': availabilityTone === 'danger', 'is-warn': availabilityTone === 'warn' }"
+                :title="availabilityTip"
+            >
+                <span class="bs-kpi-label">可用渠道</span>
+                <strong class="bs-kpi-value">
+                    <template v-if="availableChannels === null">—</template>
+                    <template v-else>{{ fmtInt(availableChannels) }}<em>/ {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}</em></template>
+                </strong>
+                <span class="bs-kpi-note">
+                    <template v-if="candidateAvailable !== null">另有候选 {{ candidateAvailable }}</template>
+                    <template v-else>纯文本小请求口径</template>
+                </span>
+            </article>
             <article class="bs-kpi-cell">
                 <span class="bs-kpi-label">今日换号</span>
                 <strong class="bs-kpi-value">{{ switchRoll.text.value }}</strong>
@@ -2121,7 +2238,8 @@ const readFailed = computed(() => error.value !== '');
     z-index: 1;
     display: grid;
     flex: 0 0 auto;
-    grid-template-columns: 1.35fr repeat(8, minmax(0, 1fr));
+    /* 10 格：今日请求（宽）+ 成功率 / Token / 处理中 / 排队 / 可用渠道 / 换号 / P50 / P95 / 耗时 P95 */
+    grid-template-columns: 1.35fr repeat(9, minmax(0, 1fr));
     gap: clamp(6px, 0.7vw, 12px);
     min-width: 0;
 }
@@ -2149,6 +2267,12 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-kpi-cell.is-live {
     border-color: rgba(2, 132, 199, 0.28);
+}
+
+/* 可用渠道掉到 0：下一单必排队，报警级，边框与数字一起转红 */
+.bs-kpi-cell.is-danger {
+    border-color: rgba(185, 28, 28, 0.42);
+    background: linear-gradient(140deg, rgba(185, 28, 28, 0.08), rgba(255, 255, 255, 0.9) 62%);
 }
 
 .bs-kpi-label {
@@ -2182,6 +2306,10 @@ const readFailed = computed(() => error.value !== '');
 
 .bs-kpi-cell.is-warn .bs-kpi-value {
     color: var(--bs-warn);
+}
+
+.bs-kpi-cell.is-danger .bs-kpi-value {
+    color: var(--bs-danger);
 }
 
 .bs-kpi-note {
