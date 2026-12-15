@@ -58,8 +58,8 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         <tr class="row-acct">
                             <td>429（限流 / 额度不足）</td>
                             <td>该号</td>
-                            <td class="num">上游给的时间不短于 {{ eff.acctCd }} 秒才采用；更短或没给就 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次（不区分账号），升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
-                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 {{ fmtDuration(eff.acctCd * 1000) }} 白试一次</td>
+                            <td class="num">上游给了可信恢复时间（reset_at / retry_after，24 小时内）就按它冷却、只保 60 秒下限（网关对没给时间的 429 自己兜底 60 秒）；没给才 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次（不区分账号），升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}（配 0 = 不升级）</td>
+                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；反复撞满说明上游结构性不够用，锁久一点别每 60 秒白试一次</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
