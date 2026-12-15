@@ -56,6 +56,13 @@ const ENTRIES = {
         bench: { metric: 'DeepSWE v1.1', score: 77.0, unit: '%', source: 'https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017', checkedAt: '2026-11-30' },
         source: 'https://api-docs.deepseek.com/zh-cn/news/news261017/'
     },
+    'ds-v41f-1214': {
+        version: 'DeepSeek-V4.1-Flash-1214',
+        released: '2026-12-14',
+        precision: 'FP4+FP8 混合（开源权重）',
+        note: '1214 快照，独立条目（不并入基础版行：版本列要显示真名、用量要能单独统计）；AIHOT 榜未收录、官方未公布该快照基准分，bench 留空不借别家分（借 1017 的 77 会让它压过 1017 实际 67.3，排序失真）',
+        source: ''
+    },
 
     // ── 智谱 GLM ──
     'glm-47-flash': {
@@ -780,6 +787,7 @@ const VENDORS = {
     'ds-v4p-0813': 'DeepSeek',
     'ds-v41f': 'DeepSeek',
     'ds-v41f-1017': 'DeepSeek',
+    'ds-v41f-1214': 'DeepSeek',
     'glm-47-flash': 'GLM',
     'glm-5': 'GLM',
     'glm-50-turbo': 'GLM',
@@ -961,6 +969,7 @@ const EXACT_MAP = {
     'deepseek-v4-1-flash': 'ds-v41f',
     'deepseek-v4-1-flash-1017': 'ds-v41f-1017',
     'deepseek-v4-1-flash-261017': 'ds-v41f-1017',
+    'deepseek-v4-1-flash-1214': 'ds-v41f-1214',
     'deepseek-v4-flash-1017': 'ds-v41f-1017',
     'deepseek-v4-flash-0731': 'ds-v4f-0731',
     'deepseek-v4-flash-vision-exp': 'ds-v4f',
