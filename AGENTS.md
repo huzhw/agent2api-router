@@ -49,6 +49,8 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    剩余锁窗不足 `switchLockRefreshWithinSec`（默认 600 秒）就补到 `switchLockRefreshToSec`（默认 900 秒），
    只补不缩 —— 渠道一直有活干就一直不换号（`channelState.refreshSwitchLock`，proxy 的 `score === 0` 分支）。
 5. 正常梯队与候选梯队都没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
+   **此刻有几条渠道能接单**由 `select({ probe: true })` 只读探测算出（同一套门卫，不推进游标 / 不选活跃号 / 不写锁），
+   经 `GET /api/router/availability` 给大屏与管理台状态带展示；口径是**纯文本小请求**，带图 / 带工具 / 大上下文会再少几条。
    **候选渠道（第二梯队）**（`routing.candidateProviders`，默认空 = 不启用）：名单里的渠道族正常选路时不参与
    （调度器排除，不进排名不占并发位）；正常渠道接不住当前请求——并发满 / 要排队 / 换号锁拿不到 / 没号可换——
    **立刻**改用候选渠道接单（`candidatesOnly`），不等队列满 20、不等排队 45 秒、不等请求失败；
@@ -287,12 +289,19 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   成功 = `status='success'`，无计价不出成本，历史日行只增不减）。`/api/router/ledger*` 用 `?access=zcode2api` 分流，
   缺省仍是 Agent2API（面板转发不带参数，行为不变）。渠道排序表收所有接入的渠道：非 Agent2API 的以复合键入表。
 - **总览各看各的**：路由中心默认首页是「运行监控」，一屏三段自上而下（`web/src/views/RouterOverview.vue` 外壳 +
-  `web/src/components/ro/` 四段组件）：① 今日用量（五格统计带 + 近 60 分钟柱 + Top 渠道 / 模型 / 失败 + 按接入读数）；
+  `web/src/components/ro/` 四段组件）：① 今日用量（请求量 + 分钟走势、Token 与成功率、失败构成）；
   ② 实时链路（会话 → 请求 → 尝试 → 结果的横向流水线，四列同时可见，按 `requestId` 串起一次请求内的多次尝试）；
-  ③ 今日签到（进度 / 待签 / 下一轮）；链路下方一条次级诊断带（渠道热力 / 惩罚与冷却 / 选路决策 / 实测表现）默认收起。
-  接入健康与告警并入顶部状态带，告警点开是页内抽屉。数据来自 `GET /api/router/monitor`（今日统计、分钟桶、Top、换号原因与账号对）、
-  `GET /api/router/makeup/status`（签到）、`GET /api/router/overview-router`（接入健康与规模）；
-  列表分页、首页不出滚动条。
+  ③ 今日签到（进度 / 待签 / 下一轮）；链路下方一条诊断带常驻平铺，六块排 3 × 2：
+  渠道热力 / 惩罚与冷却 / 选路决策 / 实测表现 / 渠道成功率（卡头带今日响应时间平均·最快·最慢）/ 换号原因。
+  状态带一行读数：Router 运行时长、接入健康、处理中、排队、**可用渠道 `X / Y`（另候选 N）**、惩罚状态；
+  可用渠道来自 `GET /api/router/availability`（调度器探测，与选路同一套门卫；掉到 0 转红），
+  掉到不足三成标黄。接入健康与告警并入顶部状态带，告警点开是页内抽屉。
+  数据来自 `GET /api/router/monitor`（今日统计、分钟桶、Top、换号原因与账号对）、
+  `GET /api/router/availability`、`GET /api/router/makeup/status`（签到）、
+  `GET /api/router/overview-router`（接入健康与规模）；列表分页、首页不出滚动条。
+  **版面配比是量出来的**：诊断带 `.ro-bottom` 固定 260px（6 卡 3×2，每卡约 124px）；
+  右栏 344px 只放四块（请求量 / Token+成功率 / 失败构成），响应时间与 Top 榜不塞右栏
+  （实测塞进去会溢出 40~190px 并露出滚动条）。
   Agent2API 的签到 / 消耗 / 报表在它自己的「账与签到」页（`a2a-overview`，读 `overview-brief`）；zcode2api 的用量
   在它自己的接入总览页（`GET /api/router/access/zcode2api/brief`）。变更记录是 Agent2API 网关同步事件，挂在 Agent2API 的运行日志下。
   每家接入另有自己的「请求日志」页（`acc-requests`：复用 `Requests.vue` 并锁死当前接入，只出这家自己的流水）；
@@ -402,7 +411,9 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 
 - `server/src/index.js`：Fastify、静态托管、管理 API、队列与指标启动
 - `server/src/proxy.js`：`/v1/models`、`/v1/chat/completions`、失败决策落地
-- `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）
+- `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）；`select({ probe: true })` 是只读探测模式
+  （同一套门卫，但不推进游标、不选活跃号、不写锁，一条没中时也回原因而不回 null），供
+  `GET /api/router/availability` 与大屏「可用渠道」格用
 - `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
 - `server/src/poolMaintenance.js`：池自动维护纯逻辑（挑自动加模型的候选、清失效归类）
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清
