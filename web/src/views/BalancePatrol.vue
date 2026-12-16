@@ -12,6 +12,7 @@ import {
 } from '../api.js';
 import { fmtClock } from '../format.js';
 import { askConfirm } from '../confirm.js';
+import { ensureChannelMeta, providerRank } from '../composables/useChannelMeta.js';
 
 /**
  * 余额巡检页：Router 接管「什么时候查余额」。
@@ -21,7 +22,7 @@ import { askConfirm } from '../confirm.js';
  *   ② 一句人话摘要：告诉使用者这套节拍到底在干什么；
  *   ③ 暂停 / 网关读失败 / 校验错误横幅；
  *   ④ 节拍配置（可折叠，每项带解释）；
- *   ⑤ 渠道节拍卡片（按下次到期先后排，下一次轮到谁 / 上次查了谁 / 每号轮转周期）；
+ *   ⑤ 渠道节拍卡片（按渠道排序表排，同渠道多出口按出口序列；下一次轮到谁 / 上次查了谁 / 每号轮转周期）；
  *   ⑥ 账号最近查询（单表 + 搜索 + 筛选）。
  *
  * 区间在界面上按「分钟」输入（支持一位小数，6 秒粒度），保存时换成秒（与后端存储口径一致）。
@@ -59,12 +60,14 @@ let stopped = false;
 function emptyForm() {
     return {
         enabled: false,
-        idleMin: 25,
-        idleMax: 45,
-        activeMin: 30,
-        activeMax: 30,
-        gapMin: 5,
-        gapMax: 15,
+        /** 分组口径：egress = 按渠道族 + 出口代理（默认）；family = 只按渠道族 */
+        groupBy: 'egress',
+        idleMin: 15,
+        idleMax: 25,
+        activeMin: 60,
+        activeMax: 90,
+        gapMin: 15,
+        gapMax: 30,
         timeoutSec: 60
     };
 }
@@ -96,17 +99,18 @@ function canonicalRanges(ranges) {
 /** 从服务端配置灌表单与渠道覆盖。 */
 function applyConfig(config) {
     const conf = config ?? {};
-    const idle = Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700];
-    const active = Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [30, 30];
-    const gap = Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15];
+    const idle = Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [900, 1500];
+    const active = Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [60, 90];
+    const gap = Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [15, 30];
     form.value = {
         enabled: conf.enabled === true,
-        idleMin: secToMin(idle[0]) ?? 25,
-        idleMax: secToMin(idle[1]) ?? 45,
-        activeMin: Number.isFinite(Number(active[0])) ? Number(active[0]) : 30,
-        activeMax: Number.isFinite(Number(active[1])) ? Number(active[1]) : 30,
-        gapMin: Number.isFinite(Number(gap[0])) ? Number(gap[0]) : 5,
-        gapMax: Number.isFinite(Number(gap[1])) ? Number(gap[1]) : 15,
+        groupBy: conf.groupBy === 'family' ? 'family' : 'egress',
+        idleMin: secToMin(idle[0]) ?? 15,
+        idleMax: secToMin(idle[1]) ?? 25,
+        activeMin: Number.isFinite(Number(active[0])) ? Number(active[0]) : 60,
+        activeMax: Number.isFinite(Number(active[1])) ? Number(active[1]) : 90,
+        gapMin: Number.isFinite(Number(gap[0])) ? Number(gap[0]) : 15,
+        gapMax: Number.isFinite(Number(gap[1])) ? Number(gap[1]) : 30,
         timeoutSec: Number(conf.timeoutSec) || 60
     };
     const nextOverrides = {};
@@ -187,7 +191,7 @@ function buildPayload() {
         }
         const entry = {};
         if (coverPairOk(item.idleMin, item.idleMax)) {
-            entry.idle = [minToSec(item.idleMin, 1500), minToSec(item.idleMax, 2700)];
+            entry.idle = [minToSec(item.idleMin, 900), minToSec(item.idleMax, 1500)];
         }
         if (coverPairOk(item.activeMin, item.activeMax)) {
             entry.active = [Math.round(Number(item.activeMin)), Math.round(Number(item.activeMax))];
@@ -198,8 +202,9 @@ function buildPayload() {
     }
     return {
         enabled: f.enabled === true,
-        idleRangeSec: [minToSec(f.idleMin, 1500), minToSec(f.idleMax, 2700)],
-        activeRangeSec: [Math.round(Number(f.activeMin) || 30), Math.round(Number(f.activeMax) || 30)],
+        groupBy: f.groupBy === 'family' ? 'family' : 'egress',
+        idleRangeSec: [minToSec(f.idleMin, 900), minToSec(f.idleMax, 1500)],
+        activeRangeSec: [Math.round(Number(f.activeMin) || 60), Math.round(Number(f.activeMax) || 90)],
         gapRangeSec: [Number(f.gapMin) || 0, Number(f.gapMax) || 0],
         timeoutSec: Number(f.timeoutSec) || 60,
         providerRanges: canonicalRanges(providerRanges)
@@ -228,9 +233,10 @@ function payloadOfConfig(config) {
     }
     return {
         enabled: conf.enabled === true,
-        idleRangeSec: Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700],
-        activeRangeSec: Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [30, 30],
-        gapRangeSec: Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15],
+        groupBy: conf.groupBy === 'family' ? 'family' : 'egress',
+        idleRangeSec: Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [900, 1500],
+        activeRangeSec: Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [60, 90],
+        gapRangeSec: Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [15, 30],
         timeoutSec: Number(conf.timeoutSec) || 60,
         providerRanges: canonicalRanges(normalized)
     };
@@ -294,12 +300,13 @@ async function save() {
 
 async function runNow() {
     const total = channels.value.length;
+    const unit = egressMode.value ? '分组' : '渠道';
     const f = form.value;
     const gapAvg = (Number(f.gapMin) + Number(f.gapMax)) / 2 || 0;
     const estimateMin = Math.max(1, Math.ceil((gapAvg * total + total * 2) / 60));
     const ok = await askConfirm({
         title: '立即巡检？',
-        text: `将对 ${total} 个渠道各查 1 个号（串行 ${total} 次查询，间隔 ${f.gapMin}–${f.gapMax} 秒，预计约 ${estimateMin} 分钟）。走网关手动查余额接口，不写网关库。`,
+        text: `将对 ${total} 个${unit}各查 1 个号（串行 ${total} 次查询，间隔 ${f.gapMin}–${f.gapMax} 秒，预计约 ${estimateMin} 分钟）。走网关手动查余额接口，不写网关库。`,
         okText: '开始巡检',
         tone: 'primary'
     });
@@ -311,7 +318,7 @@ async function runNow() {
     notice.value = '';
     try {
         await runBalancePatrolNow();
-        notice.value = `已开始一轮巡检：逐渠道各查 1 个号（共 ${total} 个渠道），进度见上方`;
+        notice.value = `已开始一轮巡检：逐${unit}各查 1 个号（共 ${total} 个${unit}），进度见上方`;
         await pull({ silent: true });
     } catch (e) {
         error.value = String(e?.message ?? e);
@@ -506,6 +513,42 @@ function accountResultText(row) {
 
 const channels = computed(() => status.value?.channels ?? []);
 const accounts = computed(() => status.value?.accounts ?? []);
+/** 服务端当前分组口径：'family' 或 'egress'（按渠道族 + 出口代理，默认） */
+const egressMode = computed(() => status.value?.groupBy === 'egress');
+/** 渠道族个数（egress 模式下 pages 展示「分组 N · 渠道 M」用） */
+const familyCount = computed(() => new Set(channels.value.map(row => String(row.family || row.groupKey || ''))).size);
+/** 分组展示名：family 模式就是族名；egress 模式追加出口标签 */
+function groupLabelOf(row) {
+    if (!row) {
+        return '';
+    }
+    const family = String(row.family || row.groupKey || '');
+    if (!row.byEgress) {
+        return family;
+    }
+    const label = String(row.egress?.label || row.egress?.key || '出口');
+    return `${family} · ${label}`;
+}
+/** 分组键的展示名（手动巡检进度里的 current 是 groupKey） */
+function groupLabelByKey(key) {
+    const row = channels.value.find(item => item.groupKey === key);
+    return row ? groupLabelOf(row) : String(key || '');
+}
+/** 出口徽标的悬停说明：协议://host:port（direct / rotate 没有地址） */
+function egressTitle(row) {
+    const e = row?.egress;
+    if (!e) {
+        return '';
+    }
+    if (e.host && Number(e.port) > 0) {
+        return `${e.source || 'proxy'}://${e.host}:${e.port}`;
+    }
+    return e.error || e.label || '';
+}
+/** 覆盖键：family 模式 = 族键（= groupKey）；egress 模式 = 组键 */
+function overrideKeyOf(row) {
+    return String(row?.groupKey || row?.family || '');
+}
 const runProgress = computed(() => status.value?.runProgress ?? {
     active: false,
     total: 0,
@@ -515,35 +558,60 @@ const runProgress = computed(() => status.value?.runProgress ?? {
     startedAt: 0,
     finishedAt: 0
 });
-/** 活跃号卡：有请求待刷新的排前面，其余按上次查询从近到远 */
+/** 渠道顺位比较：认全站渠道排序表（providerRank；同顺位按名字兜底） */
+function byChannelRank(left, right) {
+    return providerRank(String(left.family || left.provider || '')) - providerRank(String(right.family || right.provider || ''))
+        || String(left.family || '').localeCompare(String(right.family || ''));
+}
+/** 同渠道多出口时的顺序：直连最前，其余按出口键（host:port）字典序 */
+function byEgress(left, right) {
+    const leftKey = String(left.egress?.key || '');
+    const rightKey = String(right.egress?.key || '');
+    if (leftKey === rightKey) {
+        return 0;
+    }
+    if (leftKey === 'direct') {
+        return -1;
+    }
+    if (rightKey === 'direct') {
+        return 1;
+    }
+    return leftKey.localeCompare(rightKey);
+}
+/** 活跃号卡：按渠道排序表排，同渠道多出口按出口键排 */
 const activeChannels = computed(() => channels.value
     .filter(row => Boolean(row.activeAccountId))
-    .sort((left, right) => (Number(right.activeTrafficPending) - Number(left.activeTrafficPending))
-        || (Number(right.activeLastAt) || 0) - (Number(left.activeLastAt) || 0)
-        || left.family.localeCompare(right.family)));
-/** 默认轮转卡：只列还有其它号的渠道，按默认轮转下次到期从近到远排 */
+    .sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
+        || String(left.groupKey).localeCompare(String(right.groupKey))));
+/** 默认轮转卡：只列还有其它号的分组，按渠道排序表排，同渠道多出口按出口键排 */
 const defaultChannels = computed(() => channels.value
     .filter(row => Number(row.defaultCount) > 0)
-    .sort((left, right) => (Number(left.nextAt) || 0) - (Number(right.nextAt) || 0)
-        || left.family.localeCompare(right.family)));
+    .sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
+        || String(left.groupKey).localeCompare(String(right.groupKey))));
 /** 默认轮转里的号数合计（页头读数用） */
 const defaultAccountTotal = computed(() => defaultChannels.value
     .reduce((total, row) => total + (Number(row.defaultCount) || 0), 0));
-const familyOptions = computed(() => {
-    const set = new Set();
-    for (const row of accounts.value) {
-        set.add(row.family || row.provider);
-    }
+/** 账号表「分组」筛选选项：family 模式 = 渠道族；egress 模式 = 族 · 出口 */
+const groupOptions = computed(() => {
+    const map = new Map();
     for (const row of channels.value) {
-        set.add(row.family);
+        map.set(String(row.groupKey), groupLabelOf(row));
     }
-    return [...set].filter(Boolean).sort((a, b) => String(a).localeCompare(String(b)));
+    for (const row of accounts.value) {
+        const key = String(row.groupKey || row.family || row.provider || '');
+        if (key && !map.has(key)) {
+            map.set(key, groupLabelOf(row));
+        }
+    }
+    return [...map.entries()]
+        .map(([key, label]) => ({ key, label }))
+        .sort((left, right) => left.label.localeCompare(right.label));
 });
-/** 账号表筛选结果：渠道分组 → 最近查询在前 */
+/** 账号表筛选结果：分组 → 最近查询在前 */
 const filteredAccounts = computed(() => {
     const keyword = searchText.value.trim().toLowerCase();
     const list = accounts.value.filter(row => {
-        if (familyFilter.value && (row.family || row.provider) !== familyFilter.value) {
+        if (familyFilter.value && String(row.groupKey || row.family || row.provider) !== familyFilter.value) {
             return false;
         }
         if (resultFilter.value === 'failed' && !(row.lastAt > 0 && row.lastOk === false)) {
@@ -559,27 +627,27 @@ const filteredAccounts = computed(() => {
             return false;
         }
         if (keyword) {
-            const haystack = `${row.name} ${row.provider} ${row.family} ${row.id}`.toLowerCase();
+            const haystack = `${row.name} ${row.provider} ${row.family} ${row.egress?.label || ''} ${row.id}`.toLowerCase();
             if (!haystack.includes(keyword)) {
                 return false;
             }
         }
         return true;
     });
-    return list.sort((left, right) => String(left.family).localeCompare(String(right.family))
-        || (Number(right.lastAt) || 0) - (Number(left.lastAt) || 0)
+    return list.sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
+        || String(left.groupKey || left.family).localeCompare(String(right.groupKey || right.family))
         || String(left.name).localeCompare(String(right.name)));
 });
-/** 两列表：按渠道整块分配（同一渠道的号不拆到两列），左右行数尽量均衡 */
+/** 两列表：按分组整块分配（同一分组的号不拆到两列），左右行数尽量均衡 */
 const accountColumns = computed(() => {
     const groups = [];
     for (const row of filteredAccounts.value) {
-        const family = String(row.family || row.provider || '');
+        const group = String(row.groupKey || row.family || row.provider || '');
         const last = groups[groups.length - 1];
-        if (last && last.family === family) {
+        if (last && last.group === group) {
             last.rows.push(row);
         } else {
-            groups.push({ family, rows: [row] });
+            groups.push({ group, rows: [row] });
         }
     }
     const buckets = [[], []];
@@ -638,15 +706,20 @@ const plainSummary = computed(() => {
     const f = form.value;
     const idleText = `${f.idleMin}–${f.idleMax} 分钟`;
     const activeText = `${f.activeMin}–${f.activeMax} 秒`;
+    const egress = f.groupBy === 'egress';
     return `「活跃号」= 渠道当前在用的那一个号，只有渠道近 5 分钟接过请求或正在处理请求时才算活跃；`
         + `同一套节拍：每个号一个「下次查询时刻」，活跃号在上次查完又有新请求时按 ${activeText} 的短档查，其它号按「默认轮转」${idleText} 轮流查（每号周期 = 间隔 × 号数）；`
-        + `渠道正在用时其它号照常到期；任意两次查询之间随机错开 ${f.gapMin}–${f.gapMax} 秒，同渠道 20 秒内只查一个号。`;
+        + `渠道正在用时其它号照常到期；任意两次查询之间随机错开 ${f.gapMin}–${f.gapMax} 秒，`
+        + (egress
+            ? '按「渠道 + 出口代理」分组：同一渠道走不同出口的号各算一组，同组 20 秒内只查一个号。'
+            : '同渠道 20 秒内只查一个号（要按出口拆组可在下方「分组方式」切到「按渠道 + 出口」）。');
 });
 
 /** 折叠态的一行参数摘要。 */
 const configSummary = computed(() => {
     const f = form.value;
-    return `活跃号 ${f.activeMin}–${f.activeMax} 秒 · 默认轮转 ${f.idleMin}–${f.idleMax} 分 · 全局间隔 ${f.gapMin}–${f.gapMax} 秒 · 查询超时 ${f.timeoutSec} 秒`;
+    const groupText = f.groupBy === 'egress' ? '按渠道 + 出口' : '按渠道';
+    return `分组 ${groupText} · 活跃号 ${f.activeMin}–${f.activeMax} 秒 · 默认轮转 ${f.idleMin}–${f.idleMax} 分 · 全局间隔 ${f.gapMin}–${f.gapMax} 秒 · 查询超时 ${f.timeoutSec} 秒`;
 });
 
 const runPercent = computed(() => {
@@ -662,16 +735,18 @@ const runFinishText = computed(() => {
     if (p.active || !p.finishedAt) {
         return '';
     }
+    const unit = egressMode.value ? '分组' : '渠道';
     const stopText = {
         disabled: '（中途被关闭，提前结束）',
         'gateway-auto-on': '（网关自动查询开着，已暂停）',
         accounts: '（读网关账号清单失败）'
     }[p.stopped] ?? '';
-    return `上次手动巡检 ${fmtAt(p.startedAt)} 开始：已查 ${p.done}/${p.total} 个渠道${stopText}`;
+    return `上次手动巡检 ${fmtAt(p.startedAt)} 开始：已查 ${p.done}/${p.total} 个${unit}${stopText}`;
 });
 
 onMounted(() => {
     ensureIcons().catch(() => {});
+    ensureChannelMeta().catch(() => {});
     void pull();
     nowTimer = setInterval(() => {
         if (!stopped) {
@@ -725,9 +800,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="bp-bar-right">
                 <span class="bp-stat">下次巡检 <b :class="{ 'bp-err': paused }">{{ nextRunText }}</b></span>
-                <span class="bp-stat">渠道 <b>{{ channels.length }}</b></span>
+                <span v-if="egressMode" class="bp-stat">分组 <b>{{ channels.length }}</b></span>
+                <span class="bp-stat">渠道 <b>{{ egressMode ? familyCount : channels.length }}</b></span>
                 <span class="bp-stat">账号 <b>{{ accounts.length }}</b></span>
-                <span class="bp-stat">有活跃号渠道 <b>{{ activeChannelCount }}</b></span>
+                <span class="bp-stat">{{ egressMode ? '有活跃号分组' : '有活跃号渠道' }} <b>{{ activeChannelCount }}</b></span>
                 <span class="refresh-note" :title="status?.lastTickAt ? `最近调度：${fmtAt(status.lastTickAt)}` : ''">{{ fmtClock(nowMs) }}</span>
                 <button v-if="dirty" class="btn small" :disabled="loading" @click="reloadFromServer">放弃改动</button>
                 <button class="btn small" :disabled="loading" @click="pull()">刷新</button>
@@ -775,7 +851,7 @@ onBeforeUnmount(() => {
         <!-- 手动巡检进度 -->
         <div v-if="runProgress.active" class="bp-run">
             <div class="bp-run-text">
-                立即巡检进行中：已查 <b>{{ runProgress.done }}</b> / {{ runProgress.total }} 个渠道{{ runProgress.current ? ` · 当前：${runProgress.current}` : '' }}
+                立即巡检进行中：已查 <b>{{ runProgress.done }}</b> / {{ runProgress.total }} 个{{ egressMode ? '分组' : '渠道' }}{{ runProgress.current ? ` · 当前：${groupLabelByKey(runProgress.current)}` : '' }}
             </div>
             <div class="bp-run-track"><div class="bp-run-fill" :style="{ width: `${runPercent}%` }"></div></div>
         </div>
@@ -794,6 +870,16 @@ onBeforeUnmount(() => {
                 <div v-for="msg in validationErrors" :key="msg">· {{ msg }}</div>
             </div>
             <div v-if="configOpen" class="bp-cfg-grid">
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">分组方式</div>
+                    <div class="bp-cfg-inputs">
+                        <select v-model="form.groupBy" class="bp-select">
+                            <option value="family">按渠道</option>
+                            <option value="egress">按渠道 + 出口代理</option>
+                        </select>
+                    </div>
+                    <div class="bp-cfg-hint">按渠道 = 同渠道所有号一组（默认）；按渠道 + 出口 = 同一渠道走不同代理出口的号各算一组，20 秒锁与轮转周期都按组算（组数变多、总查询量上升）</div>
+                </div>
                 <div class="bp-cfg-item">
                     <div class="bp-cfg-label">活跃号间隔 <span class="bp-mini-tag">短档</span></div>
                     <div class="bp-cfg-inputs">
@@ -842,27 +928,28 @@ onBeforeUnmount(() => {
         <section class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">活跃号巡检</span>
-                <span class="bp-section-sub">每个渠道当前在用的那一个号；上次查完又有新请求时按短档再查，不占默认轮转队列位置；点「单独设置」可改该渠道的活跃号间隔</span>
-                <span class="bp-section-count">{{ activeChannels.length }} 个渠道有活跃号</span>
+                <span class="bp-section-sub">每个{{ egressMode ? '分组' : '渠道' }}当前在用的那一个号；上次查完又有新请求时按短档再查，不占默认轮转队列位置；点「单独设置」可改该{{ egressMode ? '分组' : '渠道' }}的活跃号间隔</span>
+                <span class="bp-section-count">{{ activeChannels.length }} 个{{ egressMode ? '分组' : '渠道' }}有活跃号</span>
             </div>
             <div class="bp-ch-grid">
                 <div
                     v-for="row in activeChannels"
-                    :key="`active-${row.family}`"
+                    :key="`active-${row.groupKey}`"
                     class="bp-ch is-active"
                     :style="providerTint(row.family)"
                 >
                     <div class="bp-ch-line">
                         <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
-                        <span class="bp-ch-name">{{ row.family }}</span>
+                        <span class="bp-ch-name" :title="egressTitle(row)">{{ row.family }}</span>
+                        <span v-if="row.byEgress" class="bp-ch-egress-tag" :title="egressTitle(row)">{{ row.egress?.label || row.egress?.key || '出口' }}</span>
                         <span class="bp-ch-state is-on">活跃号</span>
-                        <span v-if="hasOverride(row.family, 'active')" class="bp-ch-cover-tag" title="这个渠道用了专属的活跃号间隔">已单独设置</span>
+                        <span v-if="hasOverride(overrideKeyOf(row), 'active')" class="bp-ch-cover-tag" title="这个分组用了专属的活跃号间隔">已单独设置</span>
                         <button
                             class="bp-link-btn"
-                            title="给这个渠道单独设置活跃号间隔；默认跟随上方的全局节拍"
-                            @click="toggleActiveCover(row.family)"
+                            title="给这个分组单独设置活跃号间隔；默认跟随上方的全局节拍"
+                            @click="toggleActiveCover(overrideKeyOf(row))"
                         >
-                            {{ expandedActiveFamily === row.family ? '收起' : '单独设置' }}
+                            {{ expandedActiveFamily === overrideKeyOf(row) ? '收起' : '单独设置' }}
                         </button>
                     </div>
 
@@ -897,28 +984,28 @@ onBeforeUnmount(() => {
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
                     </div>
 
-                    <!-- 活跃号间隔的渠道覆盖 -->
-                    <div v-if="expandedActiveFamily === row.family" class="bp-ch-cover">
+                    <!-- 活跃号间隔的分组覆盖 -->
+                    <div v-if="expandedActiveFamily === overrideKeyOf(row)" class="bp-ch-cover">
                         <div class="bp-cover-row">
                             <span class="bp-cover-label">活跃号间隔</span>
                             <NInputNumber
-                                :value="overrides[row.family]?.activeMin ?? null"
+                                :value="overrides[overrideKeyOf(row)]?.activeMin ?? null"
                                 :min="10" :max="3600" :show-button="false" size="tiny"
                                 :placeholder="`${form.activeMin}–${form.activeMax}`"
-                                @update:value="(v) => setOverride(row.family, 'activeMin', v)"
+                                @update:value="(v) => setOverride(overrideKeyOf(row), 'activeMin', v)"
                             />
                             <span class="bp-sep">~</span>
                             <NInputNumber
-                                :value="overrides[row.family]?.activeMax ?? null"
+                                :value="overrides[overrideKeyOf(row)]?.activeMax ?? null"
                                 :min="10" :max="3600" :show-button="false" size="tiny"
                                 :placeholder="`${form.activeMin}–${form.activeMax}`"
-                                @update:value="(v) => setOverride(row.family, 'activeMax', v)"
+                                @update:value="(v) => setOverride(overrideKeyOf(row), 'activeMax', v)"
                             />
                             <span class="bp-unit">秒</span>
                             <button
-                                v-if="hasOverride(row.family, 'active')"
+                                v-if="hasOverride(overrideKeyOf(row), 'active')"
                                 class="bp-link-btn"
-                                @click="clearOverride(row.family, 'active')"
+                                @click="clearOverride(overrideKeyOf(row), 'active')"
                             >恢复跟随全局</button>
                         </div>
                         <div class="bp-cover-hint">
@@ -936,27 +1023,28 @@ onBeforeUnmount(() => {
         <section class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">默认轮转（其它号）</span>
-                <span class="bp-section-sub">同一套节拍的长档视图：每个渠道里除活跃号以外的号按各自「下次查询时刻」轮流查；按到期从近到远排</span>
-                <span class="bp-section-count">{{ defaultChannels.length }} 个渠道 · {{ defaultAccountTotal }} 个号</span>
+                <span class="bp-section-sub">同一套节拍的长档视图：每个{{ egressMode ? '分组' : '渠道' }}里除活跃号以外的号按各自「下次查询时刻」轮流查；按渠道排序排</span>
+                <span class="bp-section-count">{{ defaultChannels.length }} 个{{ egressMode ? '分组' : '渠道' }} · {{ defaultAccountTotal }} 个号</span>
             </div>
             <div class="bp-ch-grid">
                 <div
                     v-for="row in defaultChannels"
-                    :key="`default-${row.family}`"
+                    :key="`default-${row.groupKey}`"
                     class="bp-ch"
                     :style="providerTint(row.family)"
                 >
                     <div class="bp-ch-line">
                         <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
-                        <span class="bp-ch-name">{{ row.family }}</span>
+                        <span class="bp-ch-name" :title="egressTitle(row)">{{ row.family }}</span>
+                        <span v-if="row.byEgress" class="bp-ch-egress-tag" :title="egressTitle(row)">{{ row.egress?.label || row.egress?.key || '出口' }}</span>
                         <span class="bp-ch-count">{{ row.defaultCount }} 个号</span>
-                        <span v-if="hasOverride(row.family, 'idle')" class="bp-ch-cover-tag" title="这个渠道用了专属的默认轮转间隔">已单独设置</span>
+                        <span v-if="hasOverride(overrideKeyOf(row), 'idle')" class="bp-ch-cover-tag" title="这个分组用了专属的默认轮转间隔">已单独设置</span>
                         <button
                             class="bp-link-btn"
-                            title="给这个渠道单独设置默认轮转间隔；默认跟随上方的全局节拍"
-                            @click="toggleCover(row.family)"
+                            title="给这个分组单独设置默认轮转间隔；默认跟随上方的全局节拍"
+                            @click="toggleCover(overrideKeyOf(row))"
                         >
-                            {{ expandedFamily === row.family ? '收起' : '单独设置' }}
+                            {{ expandedFamily === overrideKeyOf(row) ? '收起' : '单独设置' }}
                         </button>
                     </div>
 
@@ -985,28 +1073,28 @@ onBeforeUnmount(() => {
                         <span class="bp-ch-meta">· 每号约 {{ fmtCycle(row.cycleRangeSec) }} 轮一次</span>
                     </div>
 
-                    <!-- 默认轮转间隔的渠道覆盖（活跃号间隔在上一段卡片的「单独设置」里） -->
-                    <div v-if="expandedFamily === row.family" class="bp-ch-cover">
+                    <!-- 默认轮转间隔的覆盖（活跃号间隔在上一段卡片的「单独设置」里） -->
+                    <div v-if="expandedFamily === overrideKeyOf(row)" class="bp-ch-cover">
                         <div class="bp-cover-row">
                             <span class="bp-cover-label">默认轮转间隔</span>
                             <NInputNumber
-                                :value="overrides[row.family]?.idleMin ?? null"
+                                :value="overrides[overrideKeyOf(row)]?.idleMin ?? null"
                                 :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
                                 :placeholder="`${form.idleMin}–${form.idleMax}`"
-                                @update:value="(v) => setOverride(row.family, 'idleMin', v)"
+                                @update:value="(v) => setOverride(overrideKeyOf(row), 'idleMin', v)"
                             />
                             <span class="bp-sep">~</span>
                             <NInputNumber
-                                :value="overrides[row.family]?.idleMax ?? null"
+                                :value="overrides[overrideKeyOf(row)]?.idleMax ?? null"
                                 :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
                                 :placeholder="`${form.idleMin}–${form.idleMax}`"
-                                @update:value="(v) => setOverride(row.family, 'idleMax', v)"
+                                @update:value="(v) => setOverride(overrideKeyOf(row), 'idleMax', v)"
                             />
                             <span class="bp-unit">分</span>
                             <button
-                                v-if="hasOverride(row.family, 'idle')"
+                                v-if="hasOverride(overrideKeyOf(row), 'idle')"
                                 class="bp-link-btn"
-                                @click="clearOverride(row.family, 'idle')"
+                                @click="clearOverride(overrideKeyOf(row), 'idle')"
                             >恢复跟随全局</button>
                         </div>
                         <div class="bp-cover-hint">
@@ -1015,7 +1103,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
                 <div v-if="defaultChannels.length === 0" class="bp-empty">
-                    没有需要默认轮转的其它号（各渠道只剩活跃号）
+                    没有需要默认轮转的其它号（各{{ egressMode ? '分组' : '渠道' }}只剩活跃号）
                 </div>
             </div>
         </section>
@@ -1024,7 +1112,7 @@ onBeforeUnmount(() => {
         <section class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">账号最近查询</span>
-                <span class="bp-section-sub">每个号上次被巡检的时间与结果（按渠道分组，最近查询在前）</span>
+                <span class="bp-section-sub">每个号上次被巡检的时间与结果（按{{ egressMode ? '分组' : '渠道' }}分组，最近查询在前）</span>
                 <span class="bp-section-count">
                     {{ hasAccountFilter ? `${filteredAccounts.length} / ${accounts.length}` : accounts.length }} 个号
                 </span>
@@ -1034,11 +1122,11 @@ onBeforeUnmount(() => {
                     v-model="searchText"
                     class="bp-input"
                     type="text"
-                    placeholder="搜索账号名 / 渠道 / ID"
+                    placeholder="搜索账号名 / 渠道 / 出口 / ID"
                 />
                 <select v-model="familyFilter" class="bp-select">
-                    <option value="">全部渠道</option>
-                    <option v-for="family in familyOptions" :key="family" :value="family">{{ family }}</option>
+                    <option value="">{{ egressMode ? '全部分组' : '全部渠道' }}</option>
+                    <option v-for="opt in groupOptions" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
                 </select>
                 <select v-model="resultFilter" class="bp-select">
                     <option value="">全部结果</option>
@@ -1072,10 +1160,11 @@ onBeforeUnmount(() => {
                                     <span v-if="row.autoQueryOn" class="bp-tag is-bad">网关自动查询开着</span>
                                 </td>
                                 <td>
-                                    <span class="bp-provider">
+                                    <span class="bp-provider" :title="egressTitle(row)">
                                         <ProviderLogo :provider="row.provider" :label="row.provider" :size="14" :radius="4" />
                                         {{ row.provider }}
                                     </span>
+                                    <span v-if="egressMode" class="bp-ch-egress-tag" :title="egressTitle(row)">{{ row.egress?.label || row.egress?.key || '出口' }}</span>
                                 </td>
                                 <td>
                                     <template v-if="row.lastAt">
@@ -1532,6 +1621,21 @@ onBeforeUnmount(() => {
     color: #1d4ed8;
     background: #eff6ff;
     flex: none;
+}
+
+.bp-ch-egress-tag {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 15px;
+    color: #475569;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    flex: none;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .bp-link-btn {

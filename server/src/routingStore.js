@@ -479,8 +479,22 @@ export function normalizeBalancePatrol(input) {
         }
     }
 
+    /**
+     * 分组口径只认两个值：'egress'（默认，渠道族 + 出口代理）与 'family'（只按渠道族）。
+     * 其它（拼错 / 空 / 旧库没有这个键）一律回落到 `DEFAULTS.routing.balancePatrol.groupBy`。
+     */
+    let groupBy;
+    if (source.groupBy === 'egress' || source.groupBy === 'family') {
+        groupBy = source.groupBy;
+    } else if (D.groupBy === 'family') {
+        groupBy = 'family';
+    } else {
+        groupBy = 'egress';
+    }
+
     return {
         enabled,
+        groupBy,
         idleRangeSec: range(source.idleRangeSec, D.idleRangeSec, 30, 86400),
         activeRangeSec: range(source.activeRangeSec, D.activeRangeSec, 10, 3600),
         gapRangeSec: range(source.gapRangeSec, D.gapRangeSec, 0, 600),

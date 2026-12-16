@@ -7,6 +7,8 @@ import {
     pickRangeValue,
     autoQueryOn,
     effectiveRange,
+    egressOf,
+    groupKeyOf,
     createBalancePatrol
 } from '../src/balancePatrol.js';
 import { normalizeBalancePatrol } from '../src/routingStore.js';
@@ -493,4 +495,137 @@ test('手动巡检进度：逐渠道计数，结束后 active=false', async () =
     assert.equal(status.runProgress.total, 2);
     assert.equal(status.runProgress.done, 2);
     assert.equal(status.runProgress.finishedAt > 0, true);
+});
+
+/**
+ * 分组口径 groupBy（2026-12-16）：
+ * - 出口键取 host:port（不是 label），direct 归一、rotate / 解析失败单桶；
+ * - egress 模式= 渠道族 + 出口，同族不同出口各算一组（各自 20 秒锁与轮转周期）；
+ * - 默认 family 模式行为不变（同族不同出口仍一组）。
+ */
+test('出口键：直连 / host:port / 轮询 / 解析失败四种桶', () => {
+    assert.equal(egressOf(null).key, 'direct');
+    assert.equal(egressOf({}).key, 'direct');
+    assert.equal(egressOf({ proxy: { source: 'direct', label: '直连' } }).key, 'direct', '直连归一成一桶');
+    const pool = egressOf({ proxy: { source: 'pool', label: 'ECS2-3330', protocol: 'socks5', host: '49.234.196.207', port: 3330 } });
+    assert.equal(pool.key, '49.234.196.207:3330', '键取 host:port，不拿 label');
+    assert.equal(pool.label, 'ECS2-3330');
+    const renamed = egressOf({ proxy: { source: 'pool', label: '我改了个名', protocol: 'socks5', host: '49.234.196.207', port: 3330 } });
+    assert.equal(renamed.key, pool.key, '同一个出口改 label 不拆组');
+    assert.equal(egressOf({ proxy: { source: 'rotate', label: '轮询全部代理（3 个出口）' } }).key, 'rotate');
+    assert.equal(egressOf({ proxy: { source: 'pool', label: '解析失败', error: '连接被拒' } }).key, 'fail');
+    assert.equal(egressOf({ proxy: { source: 'pool', host: '1.1.1.1', port: 0 } }).key, 'fail', '缺端口不能拿 host 当键');
+});
+
+test('groupKey：family 模式 = 族键；egress 模式 = 族键@出口键', () => {
+    const account = { proxy: { source: 'pool', protocol: 'socks5', host: '1.2.3.4', port: 3330, label: 'P1' } };
+    assert.equal(groupKeyOf('minimax-code', account, 'family'), 'minimax-code');
+    assert.equal(groupKeyOf('minimax-code', account, 'egress'), 'minimax-code@1.2.3.4:3330');
+    assert.equal(groupKeyOf('minimax-code', {}, 'egress'), 'minimax-code@direct');
+});
+
+test('配置校验：groupBy 只认 family / egress，缺省回落默认（egress）', () => {
+    assert.equal(normalizeBalancePatrol(null).groupBy, 'egress', '默认按渠道 + 出口');
+    assert.equal(normalizeBalancePatrol({ groupBy: 'egress' }).groupBy, 'egress');
+    assert.equal(normalizeBalancePatrol({ groupBy: 'family' }).groupBy, 'family');
+    assert.equal(normalizeBalancePatrol({ groupBy: 'proxy' }).groupBy, 'egress', '拼错回落默认');
+    assert.equal(DEFAULTS.routing.balancePatrol.groupBy, 'egress', '出厂默认 = 按渠道 + 出口');
+    assert.deepEqual(DEFAULTS.routing.balancePatrol.idleRangeSec, [900, 1500], '默认轮转 15–25 分');
+    assert.deepEqual(DEFAULTS.routing.balancePatrol.activeRangeSec, [60, 90], '活跃号 60–90 秒');
+    assert.deepEqual(DEFAULTS.routing.balancePatrol.gapRangeSec, [15, 30], '全局间隔 15–30 秒');
+});
+
+test('区间覆盖：先查分组键，查不到回退渠道族键（老配置继续生效）', () => {
+    const settings = {
+        idleRangeSec: [1500, 2700],
+        activeRangeSec: [30, 30],
+        providerRanges: {
+            'minimax-code': { idle: [1800, 2400] },
+            'minimax-code@49.234.196.207:3330': { idle: [300, 600], active: [20, 20] }
+        }
+    };
+    const keys = ['minimax-code@49.234.196.207:3330', 'minimax-code'];
+    assert.deepEqual(effectiveRange(settings, keys, 'idle'), [300, 600], '分组键优先');
+    assert.deepEqual(effectiveRange(settings, keys, 'active'), [20, 20]);
+    const fallbackKeys = ['minimax-code@39.97.52.202:3330', 'minimax-code'];
+    assert.deepEqual(effectiveRange(settings, fallbackKeys, 'idle'), [1800, 2400], '没配分组键回退族键');
+});
+
+test('egress 分组：同族不同出口拆成多组，同出口归一组', async () => {
+    const poolA = { source: 'pool', protocol: 'socks5', host: '1.1.1.1', port: 3330, label: 'A' };
+    const poolB = { source: 'pool', protocol: 'socks5', host: '2.2.2.2', port: 3330, label: 'B' };
+    const { patrol } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'minimax-code', name: '号一', enabled: true, usageQuery: { enabled: false }, proxy: poolA },
+            { id: 'a2', provider: 'minimax-code', name: '号二', enabled: true, usageQuery: { enabled: false }, proxy: poolA },
+            { id: 'b1', provider: 'minimax-code', name: '号三', enabled: true, usageQuery: { enabled: false }, proxy: poolB },
+            { id: 'd1', provider: 'minimax-code', name: '号四', enabled: true, usageQuery: { enabled: false } }
+        ],
+        config: { groupBy: 'egress' }
+    });
+    const status = await patrol.status();
+    assert.equal(status.groupBy, 'egress');
+    assert.equal(status.channels.length, 3, '同族拆成 3 组（A / B / 直连）');
+    const groupA = status.channels.find(row => row.groupKey === 'minimax-code@1.1.1.1:3330');
+    assert.ok(groupA, '同出口两个号归一组');
+    assert.equal(groupA.accountCount, 2);
+    assert.equal(groupA.family, 'minimax-code');
+    assert.equal(groupA.byEgress, true);
+    assert.equal(groupA.egress.label, 'A');
+    // 同出口两个号：每号周期 = 间隔 × 组内号数（测试配置间隔 30 秒，组内 2 个默认号 → 60 秒）
+    assert.deepEqual(groupA.cycleRangeSec, [60, 60]);
+    const direct = status.channels.find(row => row.groupKey === 'minimax-code@direct');
+    assert.ok(direct);
+    assert.equal(direct.accountCount, 1);
+    // 账号行带出口标签与分组键
+    const rowA1 = status.accounts.find(row => row.id === 'a1');
+    assert.equal(rowA1.groupKey, 'minimax-code@1.1.1.1:3330');
+    assert.equal(rowA1.egress.label, 'A');
+    assert.equal(rowA1.byEgress, true);
+    const rowD1 = status.accounts.find(row => row.id === 'd1');
+    assert.equal(rowD1.egress.label, '直连');
+});
+
+test('family 模式不吃代理：同族不同出口仍是一组（显式切 family 才这样）', async () => {
+    const { patrol } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'minimax-code', name: '号一', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '1.1.1.1', port: 3330 } },
+            { id: 'b1', provider: 'minimax-code', name: '号二', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '2.2.2.2', port: 3330 } }
+        ],
+        config: { groupBy: 'family' }
+    });
+    const status = await patrol.status();
+    assert.equal(status.groupBy, 'family');
+    assert.equal(status.channels.length, 1);
+    assert.equal(status.channels[0].accountCount, 2);
+    assert.equal(status.channels[0].byEgress, false);
+});
+
+test('egress 模式：20 秒锁按组生效——不同出口可接连查，同出口仍互锁', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'minimax-code', name: '号一', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '1.1.1.1', port: 3330 } },
+            { id: 'b1', provider: 'minimax-code', name: '号二', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '2.2.2.2', port: 3330 } }
+        ],
+        config: { groupBy: 'egress' }
+    });
+    const first = await patrol.tick();
+    assert.equal(first.queried, 1);
+    const second = await patrol.tick();
+    assert.equal(second.queried, 1, '另一个出口的组没被上一组的 20 秒锁挡住');
+    assert.equal(client.calls.length, 2);
+
+    // 同出口两个号：第一拍查完，第二拍不得在 20 秒锁内换号再查
+    const blocked = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'minimax-code', name: '号一', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '1.1.1.1', port: 3330 } },
+            { id: 'a2', provider: 'minimax-code', name: '号二', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '1.1.1.1', port: 3330 } }
+        ],
+        config: { groupBy: 'egress' }
+    });
+    const firstB = await blocked.patrol.tick();
+    assert.equal(firstB.queried, 1);
+    const secondB = await blocked.patrol.tick();
+    assert.equal(secondB.queried, 0, '同出口 20 秒内不换号');
+    assert.equal(blocked.client.calls.length, 1);
 });

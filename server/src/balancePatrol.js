@@ -16,6 +16,20 @@ import { DATA_DIR } from './config.js';
  * 游标、不再有「活跃号水位」，也没有两条并行的查询线；页面上的「活跃号 / 默认
  * 轮转」两套卡片只是同一份 nextAt 按档位分组的视图。
  *
+ * ── 分组口径（groupBy）────────────────────────────────────────
+ * 巡检按「组」排节拍：20 秒组锁、轮转周期、新号错开、积压重排都以组为单位。
+ * 两档口径（`balancePatrol.groupBy`）：
+ * - `family`（默认）：组 = 渠道族。同族共享一把 20 秒锁与一份轮转周期，
+ *   与本模块改造前完全一致；
+ * - `egress`：组 = 渠道族 + 出口代理（`族键@host:port`）。上游风控认的是
+ *   「同一上游 + 同一出口 IP + 短时间多个号」，按出口拆组才把这个单位拆细：
+ *   不同出口各拿一把锁、各自轮转，代价是组数变多、总查询量上升（当前 49 个号
+ *   16 组 → 30 组）。
+ *
+ * 出口键取 `host:port` 而不是网关给的 label：label 是人在网关页起的名字，可改
+ * 可重名，host:port 才是上游真正看到的那个 IP。直连归一成一桶，轮询出口
+ * （每次换 IP，没有「当前出口」可读）单独一桶，代理解析失败也单独一桶。
+ *
  * - 到期时刻：普通号 = 自己的 `nextAt`；活跃号（渠道当前在用、且上次查它之后
  *   又有新请求）= `min(nextAt, at + 活跃号最短间隔)` —— 它从长档被重新拉回短档；
  * - 查完排下一次：本次查的是活跃号 → 现在 + 活跃号间隔（短档）；否则 → 现在 +
@@ -54,15 +68,16 @@ import { DATA_DIR } from './config.js';
 /** 调度 tick：15 秒看一次有没有到期的号；每 tick 最多发一个查询（全局串行） */
 export const TICK_MS = 15 * 1000;
 /**
- * 渠道锁：同一渠道（族）内任意两次余额查询至少间隔 20 秒。
+ * 渠道锁：同一组内任意两次余额查询至少间隔 20 秒。
  * 即使手动「立即巡检」与定时 tick 前后脚撞上、或手动连点两次，也不允许 20 秒内换另一个号再查。
+ * 组的粒度由 `balancePatrol.groupBy` 决定（egress = 渠道 + 出口，family = 渠道族）。
  */
 export const CHANNEL_QUERY_LOCK_MS = 20 * 1000;
 /**
- * 活跃号最短查询间隔（缺省 30 秒，比旧版 60 秒减半）。
+ * 活跃号最短查询间隔（缺省 60 秒）。
  * 只在配置没给 `activeRangeSec` 时兜底；页面「活跃号间隔」改的就是它。
  */
-export const ACTIVE_MIN_GAP_MS = 30 * 1000;
+export const ACTIVE_MIN_GAP_MS = 60 * 1000;
 /** 「渠道真的在用」的判定窗口：近 5 分钟内接过请求、或此刻有在途请求；只用于认定活跃号 */
 export const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
 /** 进度文件 */
@@ -78,10 +93,12 @@ const ACCOUNTS_KEEP = 500;
 const AUTO_CLOSE_RETRY_MS = 60 * 1000;
 
 /** 缺省值：与 config.js 的 DEFAULTS.routing.balancePatrol 同值，防调用方没给全 */
-const DEFAULT_IDLE_RANGE = [1500, 2700];
-const DEFAULT_ACTIVE_RANGE = [30, 30];
-const DEFAULT_GAP_RANGE = [5, 15];
+const DEFAULT_IDLE_RANGE = [900, 1500];
+const DEFAULT_ACTIVE_RANGE = [60, 90];
+const DEFAULT_GAP_RANGE = [15, 30];
 const DEFAULT_TIMEOUT_SEC = 60;
+/** 缺省分组口径：与 config.js 的 DEFAULTS.routing.balancePatrol.groupBy 同值 */
+const DEFAULT_GROUP_BY = 'egress';
 
 /**
  * 从区间里随机抽一个整数（含端点）。
@@ -119,17 +136,20 @@ export function autoQueryOn(account) {
 }
 
 /**
- * 取某渠道的生效区间：渠道覆盖优先，否则全局。
+ * 取某组的生效区间：组键覆盖优先，其次渠道族键，最后全局。
  *
  * @param {object} settings balancePatrol 配置
- * @param {string} familyKey 渠道族键
+ * @param {string|string[]} keys 候选键（按顺序查；egress 模式传 [组键, 族键]）
  * @param {'idle'|'active'} [kind] 档位：idle = 默认轮转，active = 活跃号
  * @returns {[number, number]}
  */
-export function effectiveRange(settings, familyKey, kind = 'idle') {
-    const override = settings?.providerRanges?.[String(familyKey ?? '').toLowerCase()];
-    if (Array.isArray(override?.[kind]) && override[kind].length >= 2) {
-        return override[kind];
+export function effectiveRange(settings, keys, kind = 'idle') {
+    const candidates = Array.isArray(keys) ? keys : [keys];
+    for (const key of candidates) {
+        const override = settings?.providerRanges?.[String(key ?? '').toLowerCase()];
+        if (Array.isArray(override?.[kind]) && override[kind].length >= 2) {
+            return override[kind];
+        }
     }
     if (kind === 'active') {
         return Array.isArray(settings?.activeRangeSec) && settings.activeRangeSec.length >= 2
@@ -139,6 +159,74 @@ export function effectiveRange(settings, familyKey, kind = 'idle') {
     return Array.isArray(settings?.idleRangeSec) && settings.idleRangeSec.length >= 2
         ? settings.idleRangeSec
         : DEFAULT_IDLE_RANGE;
+}
+
+/**
+ * 账号的出口（代理）读数：把网关账号清单里的 `proxy` 归一成一个可比较的键。
+ *
+ * 为什么要拿 host:port 当键而不是 label：label 是人在网关「网络代理」页起的名字，
+ * 可以随时改、也可以两条同名；host:port 才是真正决定「上游看到哪个 IP」的东西。
+ * 两个 pool 条目指向同一个 host:port 时并成一桶 —— 同出口本来就该一起算。
+ *
+ * 四种键：
+ * - `direct`：没有代理配置 / `source=direct`（本机出口，多个渠道共用一个 IP）；
+ * - `host:port`：静态出口（pool / custom / clash 都解析成真实地址）；
+ * - `rotate`：轮询出口（每次请求换 IP，没有「当前出口」可读，同渠道归一个桶）；
+ * - `fail`：代理解析失败 / 缺 host、port（网关转发时会回退直连，同渠道归一个桶）。
+ *
+ * @param {object} account 网关原始账号（含 proxy）
+ * @returns {{key:string,label:string,source:string,host:string,port:number,error:string}}
+ */
+export function egressOf(account) {
+    const proxy = account?.proxy;
+    if (!proxy || typeof proxy !== 'object') {
+        return { key: 'direct', label: '直连', source: 'direct', host: '', port: 0, error: '' };
+    }
+    const source = String(proxy.source ?? '');
+    const label = String(proxy.label ?? '').trim();
+    const error = String(proxy.error ?? '');
+    if (source === 'direct' || (!source && !label)) {
+        return { key: 'direct', label: label || '直连', source: 'direct', host: '', port: 0, error };
+    }
+    if (source === 'rotate') {
+        return { key: 'rotate', label: label || '轮询出口', source, host: '', port: 0, error };
+    }
+    const host = String(proxy.host ?? '').trim();
+    const port = Number(proxy.port) || 0;
+    if (error || !host || !port) {
+        return { key: 'fail', label: label || '代理不可用', source: source || 'unknown', host, port, error };
+    }
+    return { key: `${host}:${port}`, label: label || `${host}:${port}`, source, host, port, error };
+}
+
+/**
+ * 账号所属的分组键。
+ *
+ * - `family` 模式（默认）：就是渠道族键，与改造前完全一致；
+ * - `egress` 模式：`族键@出口键`，不同出口各算一组（各自一把 20 秒锁、各自轮转）。
+ *
+ * @param {string} family 渠道族键
+ * @param {object} account 网关原始账号
+ * @param {'family'|'egress'} mode 分组口径
+ * @returns {string}
+ */
+export function groupKeyOf(family, account, mode = DEFAULT_GROUP_BY) {
+    if (mode !== 'egress') {
+        return family;
+    }
+    return `${family}@${egressOf(account).key}`;
+}
+
+/**
+ * 生效的分组口径：只有显式写 `'family'` 才按渠道族，其余（缺键 / 空 / 拼错）一律按
+ * `DEFAULT_GROUP_BY`（当前 egress）。与 `normalizeBalancePatrol` 同一口径 —— 那边负责
+ * 写库前归一，这里负责运行期兜底（配置没经过归一 / 老库漏键时也走同一档）。
+ *
+ * @param {object} settings balancePatrol 配置
+ * @returns {'family'|'egress'}
+ */
+export function groupModeOf(settings) {
+    return settings?.groupBy === 'family' ? 'family' : DEFAULT_GROUP_BY;
 }
 
 /** 账号展示名：与网关口径一致，displayName → name → uid → id。 */
@@ -325,17 +413,29 @@ export function createBalancePatrol({
         return accounts.filter(account => account && account.id && autoQueryOn(account));
     }
 
-    /** 按渠道族分组（组内保持网关账号顺序）。 */
-    function groupFamilies(enabledList) {
-        const families = new Map();
+    /**
+     * 按「分组」分桶（组内保持网关账号顺序）。
+     *
+     * 分组口径由 `balancePatrol.groupBy` 决定：
+     * - `family`（默认）：键 = 渠道族键，与改造前完全一致；
+     * - `egress`：键 = `族键@出口键`，不同出口各算一组。
+     * 每组带自己的元数据（族键、出口读数），调度与页面都从这里取，不再各处现算。
+     *
+     * @param {object[]} enabledList 启用的网关账号
+     * @returns {Map<string, {key:string, family:string, egress:object, accounts:object[]}>}
+     */
+    function groupAccounts(enabledList) {
+        const mode = groupModeOf(settings());
+        const groups = new Map();
         for (const account of enabledList) {
             const family = familyKeyOf(String(account.provider ?? ''));
-            if (!families.has(family)) {
-                families.set(family, []);
+            const key = groupKeyOf(family, account, mode);
+            if (!groups.has(key)) {
+                groups.set(key, { key, family, egress: egressOf(account), accounts: [] });
             }
-            families.get(family).push(account);
+            groups.get(key).accounts.push(account);
         }
-        return families;
+        return groups;
     }
 
     /**
@@ -435,21 +535,27 @@ export function createBalancePatrol({
         return Number(activity?.inFlight) > 0 || (servedAt > 0 && now - servedAt <= ACTIVE_WINDOW_MS);
     }
 
-    /** 渠道锁到期时刻（同一渠道族内任意两次查询至少隔 20 秒）。 */
-    function channelLockUntil(family) {
-        const book = state.channels[family] ?? {};
+    /**
+     * 组锁到期时刻：同一组内任意两次查询至少隔 20 秒。
+     * 键是分组键（family 模式 = 族键；egress 模式 = `族@出口`），所以两种模式下都成立。
+     *
+     * @param {string} groupKey 分组键
+     */
+    function channelLockUntil(groupKey) {
+        const book = state.channels[groupKey] ?? {};
         const lockFrom = Number(book.finishedAt) || Number(book.lastAt) || 0;
         return lockFrom > 0 ? lockFrom + CHANNEL_QUERY_LOCK_MS : 0;
     }
 
     /**
      * 统一排期：给每个号算出「到期时刻」，并顺手处理两件一次性的事 ——
-     * ① 新号按渠道错开首次到期（不会一批同秒打上游）；
+     * ① 新号按组错开首次到期（不会一批同秒打上游）；
      * ② 停机太久造成的积压重排（过期超过两个轮转间隔的号超过一个时，按过期程度
-     *    重新错开），避免重启后同一渠道连环补查。
+     *    重新错开），避免重启后同一组连环补查。
      *
      * 返回按到期时刻升序的候选数组，每项：
-     * { family, account, id, at, nextAt, lane, dueAt, isActive, fresh, cycleCount, activeRange, idleRange }
+     * { groupKey, family, egress, account, id, at, nextAt, lane, dueAt, isActive, fresh,
+     *   cycleCount, activeRange, idleRange }
      *
      * @param {object[]} enabledList 启用的网关账号
      * @param {boolean} [persistChanges] 有排期变化时是否落盘（status 传 true，保证页面读数稳定）
@@ -458,22 +564,26 @@ export function createBalancePatrol({
     function buildSchedule(enabledList, persistChanges = true) {
         const current = settings();
         const now = Date.now();
-        const families = groupFamilies(enabledList);
+        const groups = groupAccounts(enabledList);
         const rows = [];
         let dirty = false;
 
-        for (const [family, list] of families) {
+        for (const [groupKey, group] of groups) {
+            const { family, egress, accounts: list } = group;
             const activity = channelActivityOf(family);
             const servedAt = Number(activity?.lastServedAt) || 0;
             const inFlight = Number(activity?.inFlight) || 0;
             const inUse = channelInUse(family, now);
+            // 活跃号是渠道级的：只有落在本组的那个号才算本组的活跃号
             const activeId = inUse ? activeAccountIdOf(family, list) : '';
-            const idleRange = effectiveRange(current, family, 'idle');
-            const activeRange = effectiveRange(current, family, 'active');
+            // 覆盖键先查分组键（egress 模式是 `族@出口`），再回退渠道族键
+            const rangeKeys = groupKey === family ? [family] : [groupKey, family];
+            const idleRange = effectiveRange(current, rangeKeys, 'idle');
+            const activeRange = effectiveRange(current, rangeKeys, 'active');
             const activeMinGapMs = (Number(activeRange[0]) || DEFAULT_ACTIVE_RANGE[0]) * 1000;
             const cycleCount = Math.max(1, list.filter(item => String(item.id) !== activeId).length);
 
-            // ① 新号：同族按网关顺序错开（第一个立即到期，其余每个隔一个轮转间隔）
+            // ① 新号：同组按网关顺序错开（第一个立即到期，其余每个隔一个轮转间隔）
             const newcomers = list.filter(item => !Number(state.accounts[String(item.id)]?.nextAt));
             newcomers.forEach((account, rank) => {
                 const id = String(account.id);
@@ -491,7 +601,7 @@ export function createBalancePatrol({
                 dirty = true;
             });
 
-            // ② 积压重排：启动首拍只要同族不止一个号过期就按间隔重新错开（停机 / 迁移后
+            // ② 积压重排：启动首拍只要同组不止一个号过期就按间隔重新错开（停机 / 迁移后
             //    不会连环补查）；运行期只在最老那个号过期超过一个轮转间隔时才重排
             const overdueRows = list
                 .filter(item => String(item.id) !== activeId)
@@ -531,7 +641,9 @@ export function createBalancePatrol({
                     ? Math.min(nextAt, at + activeMinGapMs)
                     : nextAt;
                 rows.push({
+                    groupKey,
                     family,
+                    egress,
                     account,
                     id,
                     at,
@@ -547,14 +659,14 @@ export function createBalancePatrol({
             }
         }
 
-        if (!bootRebalanced && families.size > 0) {
+        if (!bootRebalanced && groups.size > 0) {
             bootRebalanced = true;
         }
         if (dirty && persistChanges) {
             persist();
         }
         rows.sort((left, right) => (left.dueAt - right.dueAt)
-            || left.family.localeCompare(right.family)
+            || left.groupKey.localeCompare(right.groupKey)
             || left.id.localeCompare(right.id));
         return rows;
     }
@@ -563,7 +675,7 @@ export function createBalancePatrol({
      * 查一个号并记账（调用方负责互斥校验与全局 gap 等待）。
      *
      * 查完排下一次：本次是活跃号 → 短档（活跃号间隔）；否则 → 长档
-     * （轮转间隔 × 该渠道轮转号数）。`at` 记**查询开始**时刻，查询期间到达的
+     * （轮转间隔 × 该组轮转号数）。`at` 记**查询开始**时刻，查询期间到达的
      * 请求下一次仍判定成「有新流量」。
      *
      * @param {object} candidate buildSchedule 返回的候选项
@@ -571,9 +683,10 @@ export function createBalancePatrol({
      * @returns {Promise<{queried:boolean, skipped:string}>}
      */
     async function queryAccount(candidate, current) {
-        const { family, account, id, isActive, cycleCount, activeRange, idleRange } = candidate;
-        // 渠道锁：同一渠道 20 秒内只能查一个号（定时 / 手动共用）
-        if (channelLockUntil(family) > Date.now()) {
+        const { groupKey, family, account, id, isActive, cycleCount, activeRange, idleRange } = candidate;
+        // 组锁：同一组 20 秒内只能查一个号（定时 / 手动共用）；
+        // family 模式下组键就是族键，与改造前完全一致
+        if (channelLockUntil(groupKey) > Date.now()) {
             lastTickAt = Date.now();
             return { queried: false, skipped: 'channel-lock' };
         }
@@ -619,8 +732,9 @@ export function createBalancePatrol({
                 delete state.accounts[oldId];
             }
         }
-        state.channels[family] = {
-            ...(state.channels[family] ?? {}),
+        state.channels[groupKey] = {
+            ...(state.channels[groupKey] ?? {}),
+            family,
             lastAt: startedAt,
             finishedAt,
             lastOk: queryOk,
@@ -644,7 +758,8 @@ export function createBalancePatrol({
         const nextText = lane === 'active'
             ? `${Math.round(intervalSec)} 秒后下一次`
             : `${Math.round(intervalSec / 60)} 分钟后下一次`;
-        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${family}）${queryOk ? '成功' : `失败：${queryError}`}，${nextText}`);
+        // 日志带组键：egress 模式下同一个渠道会按出口拆成几行，只看渠道分不清是哪个出口
+        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${groupKey}）${queryOk ? '成功' : `失败：${queryError}`}，${nextText}`);
         return { queried: true, skipped: '' };
     }
 
@@ -690,13 +805,15 @@ export function createBalancePatrol({
             }
             clearPause();
 
-            const now = Date.now();
             const rows = buildSchedule(enabledList, true);
+            // 取排期之后的时刻：新号 nextAt = 排期时的 now，先取 now 再排期会让
+            // 刚排好的新号因几毫秒差判成「还没到期」，首拍偶尔查不到东西
+            const now = Date.now();
             if (rows.length === 0) {
                 lastTickAt = now;
                 return { queried: 0, skipped: 'idle' };
             }
-            // 到期最久的先查；同族被 20 秒渠道锁挡住的整族跳过，看下一个族
+            // 到期最久的先查；同组被 20 秒锁挡住的整组跳过，看下一个组
             let due = null;
             let firstDue = false;
             for (const row of rows) {
@@ -704,7 +821,7 @@ export function createBalancePatrol({
                     break;
                 }
                 firstDue = true;
-                if (channelLockUntil(row.family) > now) {
+                if (channelLockUntil(row.groupKey) > now) {
                     continue;
                 }
                 due = row;
@@ -774,14 +891,14 @@ export function createBalancePatrol({
                 }
                 clearPause();
                 const rows = buildSchedule(enabledList, true);
-                const byFamily = new Map();
+                const byGroup = new Map();
                 for (const row of rows) {
-                    if (!byFamily.has(row.family)) {
-                        byFamily.set(row.family, row);
+                    if (!byGroup.has(row.groupKey)) {
+                        byGroup.set(row.groupKey, row);
                     }
                 }
-                manualRun.total = byFamily.size;
-                for (const [family, candidate] of byFamily) {
+                manualRun.total = byGroup.size;
+                for (const [groupKey, candidate] of byGroup) {
                     // 中途被关掉就不再打后续渠道
                     if (!enabled()) {
                         manualRun.stopped = 'disabled';
@@ -795,8 +912,8 @@ export function createBalancePatrol({
                         manualRun.stopped = 'disabled';
                         break;
                     }
-                    manualRun.current = family;
-                    // 该渠道 nextAt 最小的号；渠道锁没释放也照走（queryAccount 会跳过）
+                    manualRun.current = groupKey;
+                    // 该组 nextAt 最小的号；组锁没释放也照走（queryAccount 会跳过）
                     await queryAccount(candidate, settings());
                     manualRun.done += 1;
                 }
@@ -868,8 +985,11 @@ export function createBalancePatrol({
     }
 
     /**
-     * 页面状态快照：配置 + 每渠道节拍 + 每号进度 + 网关自动查询现状。
+     * 页面状态快照：配置 + 每组节拍 + 每号进度 + 网关自动查询现状。
      * 读网关账号清单走 30 秒缓存，不额外打网关；新号首次排期会落一次盘（保证读数稳定）。
+     *
+     * 分组口径跟配置走：`family` 模式每组 = 一个渠道族；`egress` 模式 = 族 + 出口。
+     * 每行都带 `groupKey` / `family` / `egress`，页面按组渲染卡片与筛选。
      */
     async function status() {
         const current = settings();
@@ -877,20 +997,22 @@ export function createBalancePatrol({
         const enabledList = enabledAccounts(accounts);
         const rows = buildSchedule(enabledList, true);
         const now = Date.now();
-        const byFamily = new Map();
+        const byGroup = new Map();
         for (const row of rows) {
-            if (!byFamily.has(row.family)) {
-                byFamily.set(row.family, []);
+            if (!byGroup.has(row.groupKey)) {
+                byGroup.set(row.groupKey, []);
             }
-            byFamily.get(row.family).push(row);
+            byGroup.get(row.groupKey).push(row);
         }
 
         const channels = [];
         /** 各渠道当前活跃号 id（账号表打「活跃号」标记用） */
         const activeIds = new Set();
         let nextAt = 0;
-        for (const [family, list] of byFamily) {
-            const book = state.channels[family] ?? {};
+        for (const [groupKey, list] of byGroup) {
+            const book = state.channels[groupKey] ?? {};
+            const family = list[0].family;
+            const egress = list[0].egress;
             const activeRow = list.find(row => row.isActive) ?? null;
             const activeBook = activeRow ? state.accounts[activeRow.id] ?? null : null;
             const defaultRows = list.filter(row => !row.isActive);
@@ -901,7 +1023,13 @@ export function createBalancePatrol({
                 activeIds.add(activeRow.id);
             }
             channels.push({
+                /** 分组键：family 模式 = 族键；egress 模式 = `族键@出口键` */
+                groupKey,
                 family,
+                /** 出口读数：{ key, label, source, host, port, error }（family 模式只是该组首号的出口，仅供展示） */
+                egress,
+                /** 这一组是不是按出口拆出来的（页面据此显示出口徽标） */
+                byEgress: groupKey !== family,
                 accountCount: list.length,
                 idleRange,
                 activeRange,
@@ -926,7 +1054,7 @@ export function createBalancePatrol({
                 cycleRangeSec: defaultRows.length > 0
                     ? [idleRange[0] * defaultRows.length, idleRange[1] * defaultRows.length]
                     : [0, 0],
-                /** 渠道最近一次查询（不分档） */
+                /** 本组最近一次查询（不分档） */
                 lastAt: Number(book.lastAt) || 0,
                 lastAccountId: String(book.lastQueryAccountId ?? ''),
                 lastAccountName: String(book.lastQueryAccountName ?? ''),
@@ -941,7 +1069,7 @@ export function createBalancePatrol({
                 }
             }
         }
-        channels.sort((left, right) => left.family.localeCompare(right.family));
+        channels.sort((left, right) => left.groupKey.localeCompare(right.groupKey));
 
         const offenders = offendersOf(accounts);
         /** 其中已禁用的号（网关心跳照样查它们，页面单独提示） */
@@ -951,11 +1079,19 @@ export function createBalancePatrol({
             const id = String(account.id);
             const row = rowOfId.get(id) ?? null;
             const book = state.accounts[id] ?? null;
+            const family = row ? row.family : familyKeyOf(String(account.provider ?? ''));
+            const egress = row ? row.egress : egressOf(account);
             return {
                 id,
                 name: accountNameOf(account),
                 provider: String(account.provider ?? ''),
-                family: row ? row.family : familyKeyOf(String(account.provider ?? '')),
+                family,
+                /** 所属分组键（与 channels[].groupKey 对应） */
+                groupKey: row ? row.groupKey : groupKeyOf(family, account, groupModeOf(current)),
+                /** 这一组是不是按出口拆出来的（账号表出口标签只在这时显示） */
+                byEgress: groupModeOf(current) === 'egress',
+                /** 出口读数：账号表与筛选按它展示 */
+                egress,
                 active: activeIds.has(id),
                 autoQueryOn: autoQueryOn(account),
                 lane: String(book?.lane ?? ''),
@@ -965,10 +1101,12 @@ export function createBalancePatrol({
                 lastOk: book && book.ok !== null && book.ok !== undefined ? book.ok === true : null,
                 lastError: String(book?.error ?? '')
             };
-        }).sort((left, right) => left.family.localeCompare(right.family) || left.name.localeCompare(right.name));
+        }).sort((left, right) => left.groupKey.localeCompare(right.groupKey) || left.name.localeCompare(right.name));
 
         return {
             config: current,
+            /** 分组口径（'family' / 'egress'），页面用来切换文案与筛选 */
+            groupBy: groupModeOf(current),
             enabled: current.enabled === true,
             running,
             paused,

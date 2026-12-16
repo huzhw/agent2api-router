@@ -12,6 +12,10 @@
 - 新增 MiniMax 套餐限制失败规则，403 不再误判凭证失效（f7ab6bc）
 - 新增余额巡检，Router 接管余额查询节拍（1a9b9b1）
 
+### 修复
+
+- 重新生成更新日志，补上百度搭子 model_access_denied 修复条目（37a5cb1）
+
 ### 其他
 
 - 百度搭子 model_access_denied 不再误判凭证失效，本单换号重试（33278e1）
