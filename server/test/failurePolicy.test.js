@@ -349,6 +349,34 @@ test('403 号×模型权限受限在区域限制之前判：豆包文案不含�
     assert.equal(decision.kind, 'modelRestricted');
 });
 
+test('403 号×模型不可用：百度搭子 model_access_denied（网关包成 dumate_upstream）不再误判凭证失效', () => {
+    // 2026-12-16 实测：code 是网关包装的 dumate_upstream，原码 model_access_denied 只在 message 里；
+    // 旧实现落进通用 403 兜底（auth、不重试、原样透传），客户端只看到「API Key 验证失败」。
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"dumate_upstream","message":"百度搭子返回 403：model_access_denied. 无权访问","type":"invalid_request_error"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+    assert.equal(decision.retryable, true);
+    // 不锁整号（该号其他模型照常）、不退避渠道、不透传；只排除该「账号 × 模型」组合
+    assert.equal(decision.accountCooldownSec, null);
+    assert.equal(decision.channelBackoffSec, null);
+    assert.equal(decision.passthrough, false);
+    assert.equal(decision.modelExcludeSec, null);
+    assert.ok(decision.accountModelExcludeSec > 0, `号×模型排除 ${decision.accountModelExcludeSec}`);
+});
+
+test('号×模型不可用：code 直接是 model_access_denied 也认（不依赖网关的 message 包装）', () => {
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: '{"error":{"code":"model_access_denied","message":"无权访问"}}',
+        routing
+    });
+    assert.equal(decision.kind, 'modelRestricted');
+    assert.equal(decision.retryable, true);
+});
+
 test('route_empty 能力未声明：不重试并标记能力缺失', () => {
     const decision = classifyFailure({
         status: 503,

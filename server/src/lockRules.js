@@ -260,7 +260,7 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             access: ACCESS_WILDCARD,
             label: '号 × 模型不可用',
             trigger: `错误码 ∈ {${words(MODEL_RESTRICTED_CODES)}}（状态码不限，400 / 403 / 502 都收），`
-                + `或文案含「${MODEL_RESTRICTED_WORDS.join(' / ')}」（如豆包工作、Trae 的「当前账号未提供所选模型」）`,
+                + `或文案含「${MODEL_RESTRICTED_WORDS.join(' / ')}」（如豆包工作、Trae 的「当前账号未提供所选模型」、百度搭子的 model_access_denied）`,
             scope: '账号 × 模型',
             action: '不锁整号、不退避渠道：只让这个号在这个模型上歇着（同号其他模型、同渠道其他号照常）；'
                 + '本单先在同渠道换号，穷尽后选路自然换其他渠道，不原样回客户端',

@@ -74,7 +74,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）</td>
                         </tr>
                         <tr class="row-acct">
-                            <td>号×模型不可用（这个号没提供 / 没权限用这个模型，如豆包工作、Trae「当前账号未提供所选模型」）</td>
+                            <td>号×模型不可用（这个号没提供 / 没权限用这个模型，如豆包工作、Trae「当前账号未提供所选模型」、百度搭子 model_access_denied）</td>
                             <td>只排除该「账号 × 模型」组合</td>
                             <td class="num">{{ fmtDuration(eff.accountModelExclude * 1000) }}</td>
                             <td>按错误码判、不限状态码（400 / 403 / 502 都收）；不锁整号（该号其他模型照常）、不退避渠道；本单先在同渠道换号，号穷尽后选路自然换到别的渠道；错误不再原样回客户端</td>
