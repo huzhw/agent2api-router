@@ -113,9 +113,10 @@ export function fmtFullTime(ts) {
 }
 
 /**
- * 毫秒耗时 → 人话：850 毫秒 / 43.1 秒 / 1 分 13 秒 / 1 小时 2 分。
+ * 毫秒耗时 → 人话：850 毫秒 / 43.1 秒 / 1 分 13 秒 / 1 小时 2 分 / 23 天 21 小时。
  * 按量级自动换单位，读者不用心算毫秒；原始毫秒值由调用方放进悬停提示。
  * 秒位 / 分位为 0 时不写出来（60 秒说「1 分」比「1 分 0 秒」干净）。
+ * 满 24 小时折成「天 + 小时」：单位再往上翻只会变成长串小时数（573 小时没人读得懂）。
  * 负数 / 非数字 / 空值一律显示 —。
  */
 export function fmtDuration(ms) {
@@ -142,11 +143,20 @@ export function fmtDuration(ms) {
         return `${minutes} 分 ${seconds} 秒`;
     }
     const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    if (minutes === 0) {
-        return `${hours} 小时`;
+    if (hours < 24) {
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        if (minutes === 0) {
+            return `${hours} 小时`;
+        }
+        return `${hours} 小时 ${minutes} 分`;
     }
-    return `${hours} 小时 ${minutes} 分`;
+    // 满 24 小时折天：只留「天 + 小时」，分钟在几十天的尺度上没有意义
+    const days = Math.floor(hours / 24);
+    const restHours = hours % 24;
+    if (restHours === 0) {
+        return `${days} 天`;
+    }
+    return `${days} 天 ${restHours} 小时`;
 }
 
 /**
