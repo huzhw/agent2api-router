@@ -12,24 +12,24 @@
 
 /** 渠道专属规则的固定时长（秒） */
 export const FIXED_FAILURE_SEC = {
-    /** LobsterAI 风控码 40302：该号锁 4 小时 */
-    lobsteraiAccountFreeze: 4 * 3600,
-    /** LobsterAI 风控码 40302：整条渠道退避 2 小时 */
-    lobsteraiChannelFreeze: 2 * 3600,
-    /** LobsterAI 额度码 40301：该号冷却 30 分钟（签到 / 每日奖励补回积分前别再选它，渠道不退避） */
-    lobsteraiCreditLock: 1800,
+    /** LobsterAI 风控码 40302：该号锁 2 小时 */
+    lobsteraiAccountFreeze: 2 * 3600,
+    /** LobsterAI 风控码 40302：整条渠道退避 1 小时 */
+    lobsteraiChannelFreeze: 3600,
+    /** LobsterAI 额度码 40301：该号冷却 15 分钟（签到 / 每日奖励补回积分前别再选它，渠道不退避） */
+    lobsteraiCreditLock: 900,
     /**
      * raccoon 积分不足（400 + upstream_code 1000007）：该号冷却 30 分钟。
      * 积分耗尽是号的问题（同渠道其它号余额正常），渠道不退避；余额快照没刷到 0 之前（如显示还剩 98 积分，
      * 不够一次请求的消耗），零额度硬闸拦不住它，这 30 分钟用来补这个空窗、避免同一单连续撞同一个空号。
      */
     raccoonCreditLock: 1800,
-    /** Loomy 上游 4xx：该号锁 4 小时 */
-    loomyAccountLock: 4 * 3600,
-    /** Loomy 上游 4xx：整条渠道退避 2 小时 */
-    loomyChannelBackoff: 2 * 3600,
-    /** Trae 传输失败：该「渠道 × 模型」条目排除 2 小时 */
-    traeModelExclude: 2 * 3600,
+    /** Loomy 上游 4xx：该号锁 2 小时 */
+    loomyAccountLock: 2 * 3600,
+    /** Loomy 上游 4xx：整条渠道退避 1 小时 */
+    loomyChannelBackoff: 3600,
+    /** Trae 传输失败：该「渠道 × 模型」条目排除 1 小时 */
+    traeModelExclude: 3600,
     /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
     codeartsContentRefuseExclude: 60,
     /**
@@ -45,11 +45,11 @@ export const FIXED_FAILURE_SEC = {
      */
     officeaceAuthLock: 600,
     /**
-     * OfficeAce 未接入华为云 MaaS（MaaSNotLinked）该号冷却 12 小时。
+     * OfficeAce 未接入华为云 MaaS（MaaSNotLinked）该号冷却 6 小时。
      * 这是账号凭据缺 modelAppKey、需要人到 OfficeAce 客户端做一次「接入华为云 MaaS」，
      * Router 自己恢复不了：冷却久一点，别每小时拿同一个号撞同一堵墙；修好后下一轮同步自动恢复。
      */
-    officeaceMaasLock: 43200,
+    officeaceMaasLock: 6 * 3600,
     /** qwenwork 上游拒绝访问（403 runtime_upstream_error）：该号冷却 30 分钟 */
     qwenworkRefusedAccountLock: 1800,
     /** qwenwork 上游拒绝访问：该「渠道 × 模型」条目排除 60 秒 */
@@ -68,17 +68,17 @@ export const FIXED_FAILURE_SEC = {
     minimaxCreditLock: 1800,
     /**
      * ModelScope 上游多模态素材下载超时（400 + 文案「Temporary multimodal download failure」）：
-     * 只屏蔽该「渠道 × 模型」条目的图片能力 10 分钟。上游自己拉图超时是偶发（实测失败后
+     * 只屏蔽该「渠道 × 模型」条目的图片能力 5 分钟。上游自己拉图超时是偶发（实测失败后
      * 74 秒同渠道同模型带同样的图就 200 了），不是渠道不支持图片；短屏蔽让带图请求
      * 这段时间绕开它，纯文本照常，到期自动恢复。
      */
-    modelscopeVisionTimeoutBlock: 600,
+    modelscopeVisionTimeoutBlock: 300,
     /**
      * ModelScope 模型无推理 provider（400 + 文案「has no provider supported」）：
      * 模型仓在 ModelScope 上，但没有推理 provider 接这个模型——换号也没用、不是号坏，
-     * 只把该「渠道 × 模型」条目排除 6 小时，本单换渠道重试（与区域限制同口径），到期自动重试。
+     * 只把该「渠道 × 模型」条目排除 3 小时，本单换渠道重试（与区域限制同口径），到期自动重试。
      */
-    modelscopeNoProviderExclude: 6 * 3600,
+    modelscopeNoProviderExclude: 3 * 3600,
     /**
      * zcode2api 模型不可用（上游 404「不认识 / 不允许这个模型」）：
      * 只把这个「渠道 × 模型」条目排除 60 秒，本单换渠道重试。
@@ -100,14 +100,14 @@ export const FIXED_FAILURE_SEC = {
 /** 路由配置里各类时长的默认值（秒）；键名与 DEFAULTS.routing 一一对应 */
 export const ROUTING_DURATION_DEFAULTS = {
     /** 换号后锁的秒数：同渠道两次换号至少隔这么久 */
-    switchLockSec: 1800,
+    switchLockSec: 900,
     /**
      * 稳定锁续期：每次用现有活跃号接请求时，剩余锁窗不足这么多秒就补一次锁。
      * 0 = 不续期（退回「只在激活 / 换号 / 失败时上锁」的老口径）。
      */
-    switchLockRefreshWithinSec: 600,
+    switchLockRefreshWithinSec: 300,
     /** 稳定锁续期补到多少秒（从本次请求时刻起算） */
-    switchLockRefreshToSec: 900,
+    switchLockRefreshToSec: 600,
     /** 调用失败后给渠道加的换号锁秒数：锁期内同渠道不换号，请求只能换渠道（与账号锁相互独立） */
     callFailSwitchLockSec: 600,
     /**
@@ -117,7 +117,7 @@ export const ROUTING_DURATION_DEFAULTS = {
      */
     accountCooldownSec: 1800,
     /** 401 / 未识别 403 的长冷却 */
-    accountHardBlockSec: 3600,
+    accountHardBlockSec: 1800,
     /** 5xx / 连不上 / 非 JSON 的渠道退避 */
     channelBackoffSec: 10,
     /** 慢请求判定：发出到首块数据超过这个秒数算慢 */
@@ -131,15 +131,15 @@ export const ROUTING_DURATION_DEFAULTS = {
     /** 429 升级计数窗口 */
     rateLimitEscalateWindowSec: 3600,
     /** 429 升级后的锁号时长 */
-    rateLimitEscalateBlockSec: 14400,
+    rateLimitEscalateBlockSec: 3600,
     /** 429 升级时整条渠道一起退避（0 = 不退避渠道） */
-    rateLimitEscalateChannelBackoffSec: 7200,
+    rateLimitEscalateChannelBackoffSec: 1800,
     /** 冷却下限：再短的冷却也要歇这么久 */
     accountCooldownMinSec: 5,
     /** 永久失效账号的隔离时长 */
     permanentBlockSec: 86400,
     /** 特性限制（仅支持单轮 / 不支持工具）的有效期：命中时打标记并本单换渠道重试 */
-    featureBlockSec: 3600,
+    featureBlockSec: 1800,
     /** route_empty 时把「渠道 × 模型」条目排除多久 */
     routeEmptyRetrySec: 60,
     /** 图片能力屏蔽时长 */
@@ -155,7 +155,7 @@ export const ROUTING_DURATION_DEFAULTS = {
      * 只挡这个号在这个模型上的服务，同号其他模型、同渠道其他号照常。
      * 判据按错误码，不限状态码（400 / 403 / 502 都可能夹着这个码出来）。
      */
-    accountModelExcludeSec: 86400,
+    accountModelExcludeSec: 21600,
     /** 重试预算的统计窗口 */
     retryBudgetWindowSec: 60,
     /** 实测指标半衰期：越新样本权重越大 */
@@ -220,7 +220,7 @@ export const ENTRY_FUSE_POLICY = {
     /** 第 1 级：至少涉及这么多个不同账号（单号撞同一堵墙不算模型不可用） */
     tripAccounts: 2,
     /** 第 1 级：条目排除多久 */
-    excludeSec: 2 * 3600,
+    excludeSec: 3600,
     /** 第 2 级：这么长时间内熔断满几次 */
     disableTrips: 3,
     /** 第 2 级：熔断次数的统计窗口 */

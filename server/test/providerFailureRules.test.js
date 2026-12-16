@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDER_FAILURE_RULES, matchProviderRule } from '../src/providerFailureRules.js';
 import { classifyFailure } from '../src/failurePolicy.js';
+import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 
 /** 测试用路由参数：与默认值一致，改这里不影响线上 */
 const routing = {
@@ -50,7 +51,7 @@ test('匹配器：loomy 400 命中，401 不命中', () => {
     assert.equal(otherCode, null);
 });
 
-test('loomy 上游 4xx：锁号 4 小时 + 渠道退避 2 小时，本单换渠道重试', () => {
+test('loomy 上游 4xx：锁号 2 小时 + 渠道退避 1 小时，本单换渠道重试', () => {
     const decision = classifyFailure({
         status: 400,
         bodyText: bodyOf({ code: 'loomy_upstream', message: '上游返回 400: 请求有误，请重试' }),
@@ -60,8 +61,8 @@ test('loomy 上游 4xx：锁号 4 小时 + 渠道退避 2 小时，本单换渠�
     assert.equal(decision.kind, 'channelFreeze');
     assert.equal(decision.retryable, true);
     assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
-    assert.equal(decision.accountCooldownSec, 14400);
-    assert.equal(decision.channelBackoffSec, 7200);
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.loomyAccountLock);
+    assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.loomyChannelBackoff);
     assert.match(decision.reason, /loomy/);
 });
 
@@ -70,19 +71,19 @@ test('LobsterAI 40302：迁到规则表后行为不变（含 403 状态也优先
     for (const status of [400, 403]) {
         const decision = classifyFailure({ status, bodyText: body, routing, provider: 'lobsterai' });
         assert.equal(decision.kind, 'channelFreeze', `${status} 状态也要命中渠道规则`);
-        assert.equal(decision.accountCooldownSec, 14400);
-        assert.equal(decision.channelBackoffSec, 7200);
+        assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.lobsteraiAccountFreeze);
+        assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.lobsteraiChannelFreeze);
         assert.equal(decision.retryable, true);
     }
 });
 
-test('LobsterAI 40301 额度码：只冷却该号 30 分钟，不退避渠道，本单换渠道重试', () => {
+test('LobsterAI 40301 额度码：只冷却该号 15 分钟，不退避渠道，本单换渠道重试', () => {
     const body = bodyOf({ code: 'lobsterai_upstream', message: 'LobsterAI 未接受本次请求，请检查模型和请求参数', upstream_code: 40301 });
     const decision = classifyFailure({ status: 400, bodyText: body, routing, provider: 'lobsterai' });
     assert.equal(decision.kind, 'quota');
     assert.equal(decision.retryable, true);
     assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
-    assert.equal(decision.accountCooldownSec, 1800);
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.lobsteraiCreditLock);
     assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
     assert.match(decision.reason, /40301/);
 
@@ -374,7 +375,7 @@ test('LobsterAI 裸 400（无 upstream_code）：只换渠道，不歇号 / 不�
         provider: 'lobsterai'
     });
     assert.equal(credit.kind, 'quota');
-    assert.equal(credit.accountCooldownSec, 1800);
+    assert.equal(credit.accountCooldownSec, FIXED_FAILURE_SEC.lobsteraiCreditLock);
 
     // 别的渠道同文案不命中
     const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
@@ -412,7 +413,7 @@ test('officeace AppKey 偶发失效 APIG.1009：只冷却该号 10 分钟，本�
     assert.notEqual(other.accountCooldownSec, 600);
 });
 
-test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 12 小时，本单换渠道重试', () => {
+test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 6 小时，本单换渠道重试', () => {
     // 实测原文（2026-12-07 21:27）：账号能登录、余额 350，但凭据缺 modelAppKey
     const body = bodyOf({
         code: 'MaaSNotLinked',
@@ -429,7 +430,7 @@ test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 12 
     assert.equal(decision.kind, 'auth', '账号配置缺口，不是客户端参数错');
     assert.equal(decision.retryable, true, '换渠道能接，必须重试');
     assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
-    assert.equal(decision.accountCooldownSec, 43200, '只冷却该号 12 小时');
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.officeaceMaasLock, '只冷却该号 6 小时');
     assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
     assert.equal(decision.punishChannel, false, '不罚渠道换号锁');
     assert.match(decision.reason, /MaaS/);
@@ -441,7 +442,7 @@ test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 12 
         routing,
         provider: 'officeace'
     });
-    assert.equal(byMessage.accountCooldownSec, 43200);
+    assert.equal(byMessage.accountCooldownSec, FIXED_FAILURE_SEC.officeaceMaasLock);
 
     // 别的渠道同码不命中，仍按客户端错误透传
     const other = classifyFailure({
@@ -453,7 +454,7 @@ test('officeace 未接入华为云 MaaS（MaaSNotLinked）：只冷却该号 12 
     assert.equal(other.kind, 'badRequest');
 });
 
-test('trae 传输 502：按模型条目排除 2 小时，不动渠道 / 账号', () => {
+test('trae 传输 502：按模型条目排除 1 小时，不动渠道 / 账号', () => {
     for (const body of [
         bodyOf({ code: 'trae_transport', message: 'Trae 上游未接受本次请求', type: 'proxy_error' }),
         bodyOf({ message: 'Trae 上游未接受本次请求', type: 'proxy_error' })
@@ -461,7 +462,7 @@ test('trae 传输 502：按模型条目排除 2 小时，不动渠道 / 账号',
         const decision = classifyFailure({ status: 502, bodyText: body, routing, provider: 'trae' });
         assert.equal(decision.kind, 'serverError');
         assert.equal(decision.retryable, true);
-        assert.equal(decision.modelExcludeSec, 7200);
+        assert.equal(decision.modelExcludeSec, FIXED_FAILURE_SEC.traeModelExclude);
         assert.equal(decision.accountCooldownSec, null, '不锁号');
         assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
         assert.match(decision.reason, /Trae/);

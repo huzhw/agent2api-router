@@ -341,7 +341,7 @@ export function createChannelState(config, persistence = null) {
      */
     function noteRateLimit(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
-        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
         // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上
         const key = familyKey(provider);
         const since = now - windowSec * 1000;
@@ -387,7 +387,7 @@ export function createChannelState(config, persistence = null) {
      */
     function rateLimitStrikesSnapshot(now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
-        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? 2));
+        const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
         const since = now - windowSec * 1000;
         const list = [];
         for (const [provider, history] of rateLimitStrikes) {
@@ -663,8 +663,8 @@ export function createChannelState(config, persistence = null) {
      *
      * 口径（架构师定）：稳定锁只在激活 / 换号 / 失败三个时刻写，普通请求不碰锁，
      * 于是锁自然过期后调度器立刻允许换号 —— 一个渠道只要还在正常接请求，就不该被换号。
-     * 这里每次选中现有活跃号时看一眼剩余锁窗：不足 switchLockRefreshWithinSec（默认 10 分钟）
-     * 就补到 switchLockRefreshToSec（默认 15 分钟，从本次请求时刻起算）。
+     * 这里每次选中现有活跃号时看一眼剩余锁窗：不足 switchLockRefreshWithinSec（默认 5 分钟）
+     * 就补到 switchLockRefreshToSec（默认 10 分钟，从本次请求时刻起算）。
      *
      * 只补不缩：剩余锁窗比目标还长时不动，不会被短锁覆盖。
      * switchLockRefreshWithinSec <= 0 视为关掉续期，退回老口径。

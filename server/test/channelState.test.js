@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createChannelState } from '../src/channelState.js';
+import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 
 /** 测试用路由参数 */
 const config = { routing: { switchLockSec: 20 } };
@@ -203,27 +204,29 @@ test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
     }
 });
 
-test('换号锁兜底：switchLockSec 没配时用 DEFAULTS（1800 秒），不再是写死的 20', () => {
+test('换号锁兜底：switchLockSec 没配时用 DEFAULTS（15 分钟），不再是写死的 20', () => {
+    const def = ROUTING_DURATION_DEFAULTS.switchLockSec;
     const state = createChannelState({ routing: {} });
     const now = Date.now();
     state.activate('p', 'a1', now);
     const snapshotRow = state.snapshot(now).find(row => row.provider === 'p');
-    // 兜底 1800 秒：锁应落在 now+1800s 附近（容差 2 秒）
-    const expected = now + 1800 * 1000;
+    // 兜底时长跟着 shared 默认值走：锁应落在 now+def 附近（容差 2 秒）
+    const expected = now + def * 1000;
     assert.ok(
         Math.abs(snapshotRow.switchLockUntil - expected) <= 2000,
-        `锁兜底应为 1800s：实际 ${snapshotRow.switchLockUntil - now}ms`
+        `锁兜底应为 ${def}s：实际 ${snapshotRow.switchLockUntil - now}ms`
     );
 });
 
 test('换号锁兜底：switchLockSec 配了非数字也回 DEFAULTS，配 0 照用 0', () => {
+    const def = ROUTING_DURATION_DEFAULTS.switchLockSec;
     const bad = createChannelState({ routing: { switchLockSec: null } });
     const now = Date.now();
     bad.activate('p', 'a1', now);
     const row = bad.snapshot(now).find(item => item.provider === 'p');
     assert.ok(
-        Math.abs(row.switchLockUntil - (now + 1800 * 1000)) <= 2000,
-        'null 兜底到 DEFAULTS 1800s'
+        Math.abs(row.switchLockUntil - (now + def * 1000)) <= 2000,
+        `null 兜底到 DEFAULTS ${def}s`
     );
 
     const zero = createChannelState({ routing: { switchLockSec: 0 } });
@@ -234,31 +237,33 @@ test('换号锁兜底：switchLockSec 配了非数字也回 DEFAULTS，配 0 照
 
 /**
  * 稳定锁续期（2026-12-10）：沿用现有活跃号接请求时补锁。
- * 口径：剩余锁窗 <= switchLockRefreshWithinSec（默认 600 秒）就补到 switchLockRefreshToSec（默认 900 秒）。
+ * 口径：剩余锁窗 <= switchLockRefreshWithinSec（默认 300 秒）就补到 switchLockRefreshToSec（默认 600 秒）。
  */
 test('稳定锁续期：剩余锁窗还长时不动', () => {
     const state = createChannelState({ routing: { switchLockSec: 1800 } });
     const now = Date.now();
     state.activate('p', 'a1', now);
-    // 激活后剩余 1800 秒，远大于 10 分钟窗口：不补
+    // 激活后剩余 1800 秒，远大于默认 5 分钟窗口：不补
     assert.equal(state.refreshSwitchLock('p', now), false);
     const row = state.snapshot(now).find(item => item.provider === 'p');
     assert.ok(Math.abs(row.switchLockUntil - (now + 1800 * 1000)) <= 2000, '锁窗没被改动');
 });
 
-test('稳定锁续期：剩余不足 10 分钟就补到 15 分钟', () => {
+test('稳定锁续期：剩余进入补锁窗口就补到目标值', () => {
+    const within = ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec;
+    const to = ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec;
     const state = createChannelState({ routing: { switchLockSec: 1800 } });
     const now = Date.now();
     state.activate('p', 'a1', now);
-    // 走到激活后 12 分钟：剩余 18 分钟仍是长的，再走到 25 分钟：剩余 5 分钟
-    const later = now + 25 * 60 * 1000;
-    assert.equal(state.refreshSwitchLock('p', later), true, '剩余 5 分钟应补锁');
+    // 走到只剩 within - 30 秒：落在补锁窗口内
+    const later = now + (1800 - within + 30) * 1000;
+    assert.equal(state.refreshSwitchLock('p', later), true, `剩余 ${within - 30} 秒应补锁`);
     const row = state.snapshot(later).find(item => item.provider === 'p');
     assert.ok(
-        Math.abs(row.switchLockUntil - (later + 900 * 1000)) <= 2000,
-        `应补到 900 秒：实际 ${row.switchLockUntil - later}ms`
+        Math.abs(row.switchLockUntil - (later + to * 1000)) <= 2000,
+        `应补到 ${to} 秒：实际 ${row.switchLockUntil - later}ms`
     );
-    // 补完立刻再来一次：剩余 15 分钟 > 10 分钟，不重复补
+    // 补完立刻再来一次：剩余 to 秒 > within，不重复补
     assert.equal(state.refreshSwitchLock('p', later + 1000), false);
 });
 
@@ -281,15 +286,18 @@ test('稳定锁续期：switchLockRefreshWithinSec 配 0 等于关掉续期', ()
 });
 
 test('稳定锁续期：配 null / 空串按「没配」走默认（Number(null) 是 0，不能当关掉）', () => {
+    const within = ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec;
+    const to = ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec;
     const nulled = createChannelState({ routing: { switchLockSec: 1800, switchLockRefreshWithinSec: null, switchLockRefreshToSec: '' } });
     const now = Date.now();
     nulled.activate('p', 'a1', now);
-    const later = now + 25 * 60 * 1000; // 剩余 5 分钟，落在默认 10 分钟窗口内
-    assert.equal(nulled.refreshSwitchLock('p', later), true, 'null 应按默认 600 秒窗口续期');
+    // 剩余 within - 30 秒：落在默认补锁窗口内
+    const later = now + (1800 - within + 30) * 1000;
+    assert.equal(nulled.refreshSwitchLock('p', later), true, `null 应按默认 ${within} 秒窗口续期`);
     const row = nulled.snapshot(later).find(item => item.provider === 'p');
     assert.ok(
-        Math.abs(row.switchLockUntil - (later + 900 * 1000)) <= 2000,
-        `空串应按默认 900 秒补锁：实际 ${row.switchLockUntil - later}ms`
+        Math.abs(row.switchLockUntil - (later + to * 1000)) <= 2000,
+        `空串应按默认 ${to} 秒补锁：实际 ${row.switchLockUntil - later}ms`
     );
 });
 

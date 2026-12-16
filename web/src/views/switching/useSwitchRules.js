@@ -94,8 +94,8 @@ export function useSwitchRules() {
             tierOutputCap: numOr(r.tierOutputCap, 64000),
             tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
             tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
-            // 升级计数与 config.js DEFAULTS.routing.rateLimitEscalateCount 同值（此前写 5，页面兜底与后端默认分叉）
-            escalateCount: numOr(r.rateLimitEscalateCount, 2),
+            // 升级计数与 config.js DEFAULTS.routing.rateLimitEscalateCount 同值（当前 3；此前写 5，页面兜底与后端默认分叉）
+            escalateCount: numOr(r.rateLimitEscalateCount, 3),
             escalateWindow: numOr(r.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec),
             escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec),
             // 最低档上下文兜底与 config.js 出厂 tiers[0].context 同值（此前写 300000，换环境会露馅）

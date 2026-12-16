@@ -158,7 +158,7 @@ export const DEFAULTS = {
          * 历史日行在同步当时折算并冻结，之后改这里不重算历史；默认 7.1。
          */
         usdCny: 7.1,
-        /** 换号后锁的秒数：同渠道两次换号至少隔这么久（30 分钟） */
+        /** 换号后锁的秒数：同渠道两次换号至少隔这么久（15 分钟） */
         switchLockSec: ROUTING_DURATION_DEFAULTS.switchLockSec,
         /**
          * 稳定锁续期：用现有活跃号接请求时，剩余锁窗不足这么多秒就补一次锁（0 = 不续期）。
@@ -223,7 +223,7 @@ export const DEFAULTS = {
          * 计数按渠道族累计、不区分账号（channelState.noteRateLimit）。
          * count = 0 关掉升级，退回「只按单次冷却」的老口径。
          */
-        rateLimitEscalateCount: 2,
+        rateLimitEscalateCount: 3,
         /**
          * 候选渠道（第二梯队，按族匹配，如 'zcode' 含 zcode-plugin）：
          * 正常渠道能接时不参与选路；正常渠道繁忙（并发满 / 要排队 / 换号锁拿不到 / 没号）
@@ -234,10 +234,10 @@ export const DEFAULTS = {
         candidateProviders: [],
         /** 429 升级计数窗口（秒）：默认 1 小时 */
         rateLimitEscalateWindowSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec,
-        /** 429 升级后的锁号时长（秒）：默认 4 小时 */
+        /** 429 升级后的锁号时长（秒）：默认 1 小时 */
         rateLimitEscalateBlockSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec,
         /**
-         * 429 升级时整条渠道一起退避的时长（秒）：默认 2 小时，0 = 不退避渠道。
+         * 429 升级时整条渠道一起退避的时长（秒）：默认 30 分钟，0 = 不退避渠道。
          * 只有这一个号结构性不够用时，同渠道其它号下一轮还会撞同一堵墙，歇渠道省重试。
          */
         rateLimitEscalateChannelBackoffSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec,

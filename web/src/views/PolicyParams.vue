@@ -43,7 +43,7 @@ const GROUPS = [
             { key: 'featureBlockSec', label: '特性限制保留多少秒', hint: '上游说「只支持单轮 / 不支持工具调用」时，只挡带工具的请求，整号照常用；撞上的那单换渠道重试', min: 0, step: 60 },
             { key: 'routeEmptyRetrySec', label: '模型条目临时排除多少秒', hint: '组内没有可用成员时只关这个渠道上的这个模型，不连带整条渠道', min: 0, step: 10 },
             { key: 'regionBlockSec', label: '区域限制的条目排除多少秒', hint: `上游明说「这个模型在这个地区不给用」时，只关这个渠道上的这个模型并换渠道重试；不锁号（同渠道换号出口地区一样）。默认 ${ROUTING_DURATION_DEFAULTS.regionBlockSec / 3600} 小时，可改短`, min: 0, step: 600 },
-            { key: 'accountModelExcludeSec', label: '号×模型不可用排除多少秒', hint: `上游说「这个号没提供 / 没权限用这个模型」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；按错误码判、不限状态码（400 / 403 / 502 都收）；默认 ${ROUTING_DURATION_DEFAULTS.accountModelExcludeSec / 86400} 天`, min: 0, step: 600 },
+            { key: 'accountModelExcludeSec', label: '号×模型不可用排除多少秒', hint: `上游说「这个号没提供 / 没权限用这个模型」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；按错误码判、不限状态码（400 / 403 / 502 都收）；默认 ${ROUTING_DURATION_DEFAULTS.accountModelExcludeSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'contextCapSec', label: '上下文上限保留多少秒', hint: `上游报「参数 / 上下文不兼容」且请求较大时，记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求绕过它；默认 ${ROUTING_DURATION_DEFAULTS.contextCapSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'visionBlockSec', label: '图片能力屏蔽多少秒', hint: `带图请求撞上「图片上传失败 / 不支持图片输入」后，只屏蔽该渠道（或该条目）的图片能力，纯文本照常；默认 ${ROUTING_DURATION_DEFAULTS.visionBlockSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴；本单第一次重试不受这条约束，配 0 = 紧急停重试（连第一次也不放）', min: 0, step: 0.05, precision: 2 },

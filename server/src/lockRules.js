@@ -55,6 +55,7 @@ import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
 import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MODELSCOPE_VISION_TIMEOUT_WORD, MODELSCOPE_NO_PROVIDER_WORD } from './providerFailureRules.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
+import { DEFAULTS } from './config.js';
 
 /**
  * 秒数转人话：86400 → 「1 天（86400 秒）」。
@@ -131,7 +132,7 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const hardBlockSec = num(routing.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec);
     const permanentBlockSec = num(routing.permanentBlockSec, ROUTING_DURATION_DEFAULTS.permanentBlockSec);
     const featureBlockSec = num(routing.featureBlockSec, ROUTING_DURATION_DEFAULTS.featureBlockSec);
-    const escalateCount = num(routing.rateLimitEscalateCount, 2);
+    const escalateCount = num(routing.rateLimitEscalateCount, DEFAULTS.routing.rateLimitEscalateCount);
     const escalateWindowSec = num(routing.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec);
     const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
     const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
