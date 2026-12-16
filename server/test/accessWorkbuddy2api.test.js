@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkbuddy2apiAdapter } from '../src/access/workbuddy2api/index.js';
+import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
 
 /**
  * Workbuddy2API 直连接入适配器测试：假 fetch + 假密钥文件，不打 hub 18791。
@@ -143,15 +144,51 @@ const POOL_ACCOUNTS = {
 const BALANCE = { balance: 1234.5, unit: 'credit', updated_at: Math.floor(Date.now() / 1000) };
 
 /**
- * 建一个适配器：假 fetch 按地址分流（账号清单 / 目录 / 余额），假文件按路径分流。
+ * hub 面板口 `/accounts?realm=cn`（积分到期读数）：
+ * uid-a 有 1 笔有余额且带到期的包；uid-b 没有到期读数；uid-c 也没。
+ * `expiringSeconds` 是 hub 按 +08:00 算好的剩余秒数，Router 直接换算成绝对时刻。
+ */
+const PANEL_ACCOUNTS = {
+    accounts: [
+        {
+            uid: 'uid-a',
+            realm: 'cn',
+            expiringSeconds: 3600,
+            credits: {
+                updated_at: 1797400000,
+                earliest_expiring: { name: '测试积分包', remain: 12.5 }
+            }
+        },
+        {
+            uid: 'uid-b',
+            realm: 'cn',
+            expiringSeconds: null,
+            credits: { updated_at: 1797400000, earliest_expiring: null }
+        },
+        {
+            uid: 'uid-c',
+            realm: 'cn',
+            credits: null
+        }
+    ]
+};
+
+/**
+ * 建一个适配器：假 fetch 按地址分流（账号清单 / 目录 / 余额 / 面板登录与积分快照），假文件按路径分流。
  *
  * @param {object} [options]
  * @param {object} [options.params] 接入参数
  * @param {string} [options.accessId] 接入 id
  * @param {object|string} [options.settingsFile] hub 设置文件内容（对象则序列化；字符串原样返回）
+ * @param {string} [options.panelPassword] 面板密码（给了才模拟面板登录与 /accounts）
  * @returns {{adapter: object, calls: string[]}}
  */
-function makeAdapter({ params = {}, accessId = 'workbuddy2api', settingsFile = null } = {}) {
+function makeAdapter({
+    params = {},
+    accessId = 'workbuddy2api',
+    settingsFile = null,
+    panelPassword = ''
+} = {}) {
     const calls = [];
     const config = {
         routing: {
@@ -183,10 +220,22 @@ function makeAdapter({ params = {}, accessId = 'workbuddy2api', settingsFile = n
             if (text.endsWith('/v1/balance-summary')) {
                 return jsonResponse(200, BALANCE);
             }
+            if (text.endsWith('/panel/login')) {
+                return panelPassword
+                    ? jsonResponse(200, { ok: true, token: 'panel-token' })
+                    : jsonResponse(401, { error: 'invalid panel password' });
+            }
+            if (text.includes('/accounts?realm=cn')) {
+                return jsonResponse(200, PANEL_ACCOUNTS);
+            }
             return jsonResponse(404, {});
         },
         readFileImpl: (file) => {
-            if (settingsFile !== null && String(file).includes('settings.json')) {
+            const path = String(file);
+            if (panelPassword && path.includes('credentials-local.txt')) {
+                return `面板密码: ${panelPassword}\n`;
+            }
+            if (settingsFile !== null && path.includes('settings.json')) {
                 return typeof settingsFile === 'string' ? settingsFile : JSON.stringify(settingsFile);
             }
             return 'hub-key';
@@ -261,6 +310,46 @@ test('workbuddy2api：wb 定址用裸 uid，不拼 cn: 前缀（hub 只认 codea
     assert.equal(target.channelId, 'wb');
     // 完整 uid（UUID）会被 URL 编码，但不能再出现 cn: 前缀
     assert.ok(!target.baseUrl.includes('cn'));
+});
+
+test('workbuddy2api：积分到期走 hub 面板口（usage.credits 带绝对到期时刻）', async () => {
+    const { adapter, calls } = makeAdapter({
+        params: { hubSettingsFile: 'D:/fake/settings.json' },
+        panelPassword: 'pw-test'
+    });
+    await settle();
+    const snapshot = adapter.snapshot();
+    const accountA = snapshot.accounts.find(account => account.id === 'uid-a');
+    const accountB = snapshot.accounts.find(account => account.id === 'uid-b');
+    // 面板登录只登一次，积分快照读一次
+    assert.equal(calls.filter(url => url.endsWith('/panel/login')).length, 1);
+    assert.equal(calls.filter(url => url.includes('/accounts?realm=cn')).length, 1);
+    assert.equal(accountA.usage.credits.length, 1);
+    assert.equal(accountA.usage.credits[0].name, '测试积分包');
+    assert.equal(accountA.usage.credits[0].remain, 12.5);
+    assert.equal(accountA.usage.credits[0].unit, 'credit');
+    // 到期时刻 = 读取时刻 + hub 的 expiringSeconds（给 5 秒容差）
+    const left = accountA.usage.credits[0].expireAt - Date.now();
+    assert.ok(left > 3595 * 1000 && left <= 3600 * 1000, `剩余应约 1 小时，实际 ${left} 毫秒`);
+    // 读数时刻 = Router 拿到这份读数的时刻；hub 快照自己的更新时刻单独放 snapshotAt
+    assert.ok(accountA.usage.at > 0 && accountA.usage.at <= Date.now());
+    assert.equal(accountA.usage.snapshotAt, 1797400000 * 1000);
+    // 没有有余额到期包的号如实 null，不造一条假的到期
+    assert.equal(accountB.usage, null);
+    // 共享判据能直接算出「最快到期」，调度与页面同一份
+    const soonest = soonestCreditExpiry(accountA.usage, Date.now());
+    assert.equal(soonest.at, accountA.usage.credits[0].expireAt);
+});
+
+test('workbuddy2api：面板密码读不到只少积分到期读数，账号快照照常', async () => {
+    const { adapter, calls } = makeAdapter({ params: { hubSettingsFile: 'D:/fake/settings.json' } });
+    await settle();
+    const snapshot = adapter.snapshot();
+    assert.equal(snapshot.health.ok, true);
+    assert.equal(snapshot.accounts.length, 3);
+    assert.equal(snapshot.accounts[0].usage, null);
+    // 没密码就不该去试登录（hub 登录口限流 5 次/分钟）
+    assert.equal(calls.filter(url => url.endsWith('/panel/login')).length, 0);
 });
 
 test('workbuddy2api：codearts / raccoon 出口保留 <realm>:<uid> 前缀', async () => {

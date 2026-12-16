@@ -2950,28 +2950,43 @@ app.get('/api/router/access/accounts', async (request) => {
     const snapshot = accessHub.snapshot();
     const row = accessHub.accessInfo().find(item => item.id === accessId);
     const accounts = (snapshot.accounts ?? []).filter(item => item.accessId === accessId);
+    const now = Date.now();
     return {
         accessId,
         at: Number(snapshot.refreshedAt) || 0,
         /** 接入没登记 / 快照还没合并 / 该接入同步报错：页面按这句话提示，不白屏 */
         error: row ? (row.error ?? '') : '接入快照还没合并，或这个接入没登记',
-        accounts: accounts.map(account => ({
-            id: account.id,
-            accessId,
-            provider: account.provider,
-            channelId: account.channelId,
-            name: account.name ?? '',
-            status: account.status,
-            enabled: account.enabled === true,
-            routable: account.routable === true,
-            needsRelogin: account.needsRelogin === true,
-            expiresAt: account.expiresAt ?? 0,
-            coolingUntil: account.coolingUntil ?? 0,
-            balance: account.balance ?? null,
-            quotas: account.quotas ?? [],
-            /** 适配器附加的只读读数（如 workbuddy 的逐号额度窗口 / 逐号积分），页面按需展示 */
-            meta: account.meta ?? {}
-        }))
+        accounts: accounts.map(account => {
+            /** 积分到期：该号最快到期的一笔有余额积分包（适配器给 usage 才有，读不到就是 null） */
+            const soonest = soonestCreditExpiry(account.usage, now);
+            return {
+                id: account.id,
+                accessId,
+                provider: account.provider,
+                channelId: account.channelId,
+                name: account.name ?? '',
+                status: account.status,
+                enabled: account.enabled === true,
+                routable: account.routable === true,
+                needsRelogin: account.needsRelogin === true,
+                expiresAt: account.expiresAt ?? 0,
+                coolingUntil: account.coolingUntil ?? 0,
+                balance: account.balance ?? null,
+                quotas: account.quotas ?? [],
+                creditExpiry: soonest
+                    ? {
+                        at: soonest.at,
+                        source: soonest.source,
+                        remain: soonest.remain,
+                        unit: soonest.unit,
+                        /** 这份积分读数的上游快照时刻（适配器可能带；没有就 0，页面不写） */
+                        snapshotAt: Number(account.usage?.snapshotAt) || 0
+                    }
+                    : null,
+                /** 适配器附加的只读读数（如 workbuddy 的逐号额度窗口 / 逐号积分），页面按需展示 */
+                meta: account.meta ?? {}
+            };
+        })
     };
 });
 

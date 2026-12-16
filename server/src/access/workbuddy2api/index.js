@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { USAGE_TIERS, maxTierOf } from '../../groupReconciler.js';
 import { zeroBalanceBlocked } from '../../registry.js';
 import { normalizeBalance } from '../../../../shared/balanceView.js';
@@ -25,6 +26,9 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  * - `apiKeyFile` / `apiKeyEnv`：hub 的 api_key（accounts/settings.json 那把），文件优先；
  * - `hubSettingsFile`：hub 的 `accounts/settings.json` 路径。**wb 渠道的模型启用名单跟随 hub 的
  *   模型勾选**（读该文件的 `agent_models` 与 hub 目录取交集）；读不到时回落 `params.models`；
+ * - `panelPasswordFile`：hub 面板密码文件（内容形如 `面板密码: xxx` 的凭据单据）。给「积分到期」读数用：
+ *   hub 的面板口 `/accounts` 才带每号积分包到期，要 `X-Panel-Token`。不配就取 `hubSettingsFile`
+ *   同目录的 `credentials-local.txt`（日报管家读的同一份）；读不到只少「积分到期」一列，不影响选路。
  * - `channels`：渠道开关表 `{ wb, codearts, raccoon }`；
  * - `models`：**全局模型启用名单兜底**（小写、渠道内生效）。名单外的模型仍列目录但标停用；
  *   不配 = 全启用。wb 渠道在 `hubSettingsFile` 可读时不看它；codearts / raccoon 始终看它。
@@ -62,6 +66,10 @@ const CHANNEL_DEFS = Object.freeze([
 const DEFAULT_BASE_URL = 'http://127.0.0.1:18791';
 const SNAPSHOT_TTL_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
+/** 面板登录失败后的冷却：hub 登录口限流 5 次/分钟/IP，密码错时不能每轮都去试 */
+const PANEL_LOGIN_COOLDOWN_MS = 60 * 1000;
+/** hub 面板密码在凭据单据里的那一行（与日报管家同源同格式） */
+const PANEL_PASSWORD_PATTERN = /面板密码[:：]\s*(\S+)/;
 
 const ADAPTER_CAPABILITIES = Object.freeze({
     /** 按真实账号定向：定址口 /u/<realm>:<uid>/v1 让 Router 决定用哪个号 */
@@ -298,6 +306,159 @@ export function createWorkbuddy2apiAdapter({
         }
     }
 
+    // ── hub 面板会话（只读积分快照用）──
+    // 积分包到期读数（credits.packages / earliest_expiring / expiringSeconds）只在 hub 面板口 `/accounts` 里，
+    // 网关密钥口 `/v1/pool-accounts` 只带 remain / total。面板口要 X-Panel-Token：
+    // 用 hub 凭据单据里的「面板密码」换（与日报管家同一份文件），令牌缓存到进程，hub 重启 / 改密码靠 401 重登。
+    // 只读快照、绝不触发 hub 去上游刷积分（那是 `POST /accounts/credits`，不能拿它轮询）。
+    let panelToken = '';
+    let panelTokenBase = '';
+    let panelFailAt = 0;
+    let panelFailMessage = '';
+
+    /**
+     * 读 hub 面板密码：`panelPasswordFile` 优先，没配就取 `hubSettingsFile` 同目录的
+     * `credentials-local.txt`（日报管家读的就是这份）。密码只进内存，不进日志、不出接口。
+     */
+    function readPanelPassword(settings) {
+        const explicit = textOf(settings.panelPasswordFile);
+        const settingsFile = textOf(settings.hubSettingsFile);
+        const file = explicit || (settingsFile
+            ? path.join(path.dirname(settingsFile), 'credentials-local.txt')
+            : '');
+        if (!file) {
+            return '';
+        }
+        try {
+            const match = String(readFileImpl(file, 'utf8')).match(PANEL_PASSWORD_PATTERN);
+            return match ? match[1].trim() : '';
+        } catch (error) {
+            logOnce('credits', `hub 面板密码文件读取失败：${messageOf(error)}`);
+            return '';
+        }
+    }
+
+    /** 登录 hub 面板换会话令牌（失败进 60 秒冷却；密码绝不进日志） */
+    async function panelLogin(baseUrl, password) {
+        if (panelFailAt && Date.now() - panelFailAt < PANEL_LOGIN_COOLDOWN_MS) {
+            throw new Error(panelFailMessage);
+        }
+        let response;
+        try {
+            response = await fetchImpl(`${baseUrl}/panel/login`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password }),
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+            });
+        } catch (error) {
+            panelFailAt = Date.now();
+            panelFailMessage = `hub 面板登录请求失败：${messageOf(error)}`;
+            throw new Error(panelFailMessage);
+        }
+        const body = await response.json().catch(() => null);
+        if (!response.ok) {
+            panelFailAt = Date.now();
+            panelFailMessage = `hub 面板登录失败（http ${response.status}）`;
+            throw new Error(panelFailMessage);
+        }
+        const token = textOf(body?.token);
+        if (!token) {
+            panelFailAt = Date.now();
+            panelFailMessage = 'hub 面板登录没返回会话令牌';
+            throw new Error(panelFailMessage);
+        }
+        panelToken = token;
+        panelTokenBase = baseUrl;
+        panelFailAt = 0;
+        panelFailMessage = '';
+        return token;
+    }
+
+    /**
+     * 拉 hub 面板的积分快照（只读、不打上游）：uid → usage（契约里的余额明细）。
+     * 每号只取「最快到期的一笔有余额积分包」——页面「积分到期」列与调度「到期优先」都只用到它。
+     *
+     * @param {string} baseUrl hub 根地址
+     * @param {object} settings 接入参数
+     * @returns {Promise<Map<string, object|null>>} uid → usage
+     */
+    async function fetchCreditUsage(baseUrl, settings) {
+        const password = readPanelPassword(settings);
+        if (!password) {
+            throw new Error('hub 面板密码读不到（params.panelPasswordFile 或 hubSettingsFile 同目录的 credentials-local.txt）');
+        }
+        const token = panelToken && panelTokenBase === baseUrl ? panelToken : await panelLogin(baseUrl, password);
+        let response = await fetchImpl(`${baseUrl}/accounts?realm=cn`, {
+            headers: { 'x-panel-token': token },
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+        });
+        if (response.status === 401) {
+            // 令牌过期（hub 重启 / 改密码）：清掉重登一次，仍 401 就如实报错
+            panelToken = '';
+            const fresh = await panelLogin(baseUrl, password);
+            response = await fetchImpl(`${baseUrl}/accounts?realm=cn`, {
+                headers: { 'x-panel-token': fresh },
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+            });
+        }
+        if (!response.ok) {
+            throw new Error(`hub 积分快照读取失败（http ${response.status}）`);
+        }
+        const body = await response.json().catch(() => null);
+        const rows = Array.isArray(body?.accounts) ? body.accounts : [];
+        const readAt = Date.now();
+        const byUid = new Map();
+        for (const row of rows) {
+            const uid = textOf(row?.uid);
+            if (!uid) {
+                continue;
+            }
+            byUid.set(uid, creditUsageOf(row, readAt));
+        }
+        return byUid;
+    }
+
+    /**
+     * 一个 hub 账号行 → 契约 usage（只放最快到期的一笔）。
+     *
+     * 到期时刻用 hub 已按 +08:00 算好的剩余秒数（`expiringSeconds`），Router 不自己解析时间字符串。
+     * `usage.at` 记**读取时刻**（Router 何时拿到这份读数，与逐号余额 `balance.at = state.at` 同一口径）：
+     * 调度「到期优先」的新鲜度门槛看的是「这份读数是不是刚拿到的」，而 hub 快照自身刷新的时刻
+     * 放在 `snapshotAt`（页面悬停显示，说明数据有多旧）。到期日是上游给的绝对时刻，不随快照变旧而漂移。
+     * 没有「有余额且带到期」的包时如实返回 null —— 页面写「—」，不造一条假的到期。
+     *
+     * @param {object} row hub `/accounts` 的账号行
+     * @param {number} readAt 本次读取时刻（毫秒）
+     * @returns {object|null} usage
+     */
+    function creditUsageOf(row, readAt) {
+        const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
+        if (!credits) {
+            return null;
+        }
+        const seconds = numberOrNull(row?.expiringSeconds);
+        const earliest = credits.earliest_expiring && typeof credits.earliest_expiring === 'object'
+            ? credits.earliest_expiring
+            : null;
+        const remain = earliest ? numberOrNull(earliest.remain) : null;
+        if (seconds === null || seconds <= 0 || remain === null || remain <= 0) {
+            return null;
+        }
+        return {
+            at: readAt,
+            /** hub 那份积分快照自己的更新时刻（上游刷积分的时刻，不是 Router 的读取时刻） */
+            snapshotAt: toMillis(credits.updated_at),
+            credits: [{
+                name: textOf(earliest?.name) || '积分包',
+                remain,
+                unit: 'credit',
+                /** hub 的剩余秒数是响应时刻算的，换算成绝对毫秒（页面与调度都认这个字段） */
+                expireAt: readAt + Math.round(seconds * 1000)
+            }]
+        };
+    }
+
     /**
      * 读 hub 的 api_key：优先 `apiKeyFile`（文件内容就是密钥），其次 `apiKeyEnv`。
      * 密钥只在内存里用：不进日志、不出后端接口。
@@ -440,6 +601,7 @@ export function createWorkbuddy2apiAdapter({
                     models: previous.models ?? [],
                     accounts: previous.accounts ?? [],
                     balance: null,
+                    creditUsage: previous.creditUsage ?? new Map(),
                     error: 'hub 密钥未配置（params.apiKeyFile 或 params.apiKeyEnv）',
                     at: now
                 });
@@ -472,6 +634,20 @@ export function createWorkbuddy2apiAdapter({
                 logOnce(def.id, detail);
             }
             const balance = await fetchBalance(baseUrl, key, def.realm, def.id);
+            /**
+             * 积分包到期读数（只读 hub 面板快照，不打上游）：只有 wb 渠道（cn 主池）接。
+             * 失败沿用上一份（它的 usage.at 保持旧时刻，调度新鲜度门槛会自然把它降级）；
+             * 日志单独一个去重键，别被下面渠道恢复时的 clearLogged(def.id) 清掉造成每轮刷日志。
+             */
+            let creditUsage = previous.creditUsage instanceof Map ? previous.creditUsage : new Map();
+            if (def.realm === 'cn') {
+                try {
+                    creditUsage = await fetchCreditUsage(baseUrl, settings);
+                    clearLogged(`${def.id}-credits`);
+                } catch (error) {
+                    logOnce(`${def.id}-credits`, `积分到期读数失败（沿用上一份）：${messageOf(error)}`);
+                }
+            }
             if (healthOk) {
                 clearLogged(def.id);
             }
@@ -479,6 +655,7 @@ export function createWorkbuddy2apiAdapter({
                 models,
                 accounts,
                 balance,
+                creditUsage,
                 error: healthOk ? '' : healthDetail,
                 at: now
             });
@@ -511,7 +688,9 @@ export function createWorkbuddy2apiAdapter({
      */
     function buildChannelSnapshot(def, now) {
         const state = perChannel.get(def.id)
-            ?? { models: [], accounts: [], balance: null, error: '', at: now };
+            ?? { models: [], accounts: [], balance: null, creditUsage: new Map(), error: '', at: now };
+        /** uid → 积分到期读数（hub 面板快照）；没读到（含还没接过）就是 null */
+        const creditUsage = state.creditUsage instanceof Map ? state.creditUsage : null;
         const tiers = tiersOfConfig(config);
         // 渠道级余额构造后过形状归一（补字段，不改取值与判据）
         const balance = state.balance
@@ -606,6 +785,8 @@ export function createWorkbuddy2apiAdapter({
                 capabilities,
                 balance,
                 quotas: [],
+                /** 积分到期读数（hub 面板快照）：契约里的余额明细，调度「到期优先」与页面共用 */
+                usage: creditUsage ? (creditUsage.get(uid) ?? null) : null,
                 hasCredentials: !needsRelogin,
                 needsRelogin,
                 /** 到期时刻（毫秒）：hub 给的是 epoch 秒，0 = 没读到 */

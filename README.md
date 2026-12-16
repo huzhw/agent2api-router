@@ -92,6 +92,7 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
   第三类接入的 `params` 一律不出后端（只回 `enabled` + `kind`）。
 - 对外模型 id 不变（仍是一个统一代理模型），客户端不需要改配置。
 - **WorkBuddy 走 `workbuddy2api` 直连 hub**（18791）：账号从 hub `/v1/pool-accounts` 读，按真实账号选路（单活跃号、换号锁、冷却、零额度硬闸都归 Router），出站走 hub 定址口 `/u/<ref>/v1`（`wb` 出口用裸 uid，codearts / raccoon 带出口前缀）。模型目录与余额分别读 hub `/v1/models`、`/v1/pool-accounts` 的 `credits`（出口合计 `/v1/balance-summary`）；不进 Router 账本（`usage: false`）。
+  **积分到期**另读 hub 面板口 `GET /accounts?realm=cn`（只读快照、不打上游）：面板密码取 `panelPasswordFile`，不配就取 `hubSettingsFile` 同目录的 `credentials-local.txt`，换 `X-Panel-Token` 后每轮刷新读一次；每号取「最快到期的一笔有余额积分包」写进账号 `usage`，管理台账号页「积分到期」列与调度「到期优先」共用。面板密码读不到只少这一列，不影响选路。
   `wb` 渠道的模型启用名单**跟随 hub「模型目录」的勾选**（读 hub `accounts/settings.json` 的 `agent_models` 与目录取交集，≤60 秒自动跟上）；读不到设置文件才回落 Router 的 `params.models`。
   模型条目字段与 hub `/v1/models` 对齐：能力位按真实字段读（`supports_tool_calls` 复数等），消费倍率 / 思考档位 / 默认采样参数 / 描述挂在 `meta.hub`，管理台「模型目录」页据此展示，缺值写「—」。
   原面板池入口 `workbuddy` 接入（`/wbhub-router`、伪账号 `wbhub-pool`）已停用、配置保留；面板服务继续服务 DSH 的 `/wbhub/v1` 与日报功能。

@@ -81,6 +81,7 @@ const ACCESS_FIELDS = Object.freeze({
             { key: 'channels', label: '渠道开关', kind: 'map', hint: 'true = 启用该渠道' },
             { key: 'models', label: '模型启用名单兜底', kind: 'list', hint: 'wb 渠道跟随 Hub 模型勾选；读不到时用这份名单，空 = 全部启用' },
             { key: 'hubSettingsFile', label: 'Hub 设置文件', kind: 'text', hint: '读 agent_models 勾选，作为 wb 渠道启用名单真源' },
+            { key: 'panelPasswordFile', label: 'Hub 面板密码文件', kind: 'secret', hint: '读积分包到期（hub 面板口 /accounts）；不配取设置文件同目录的 credentials-local.txt' },
             { key: 'apiKeyFile', label: 'Hub 密钥文件', kind: 'secret' },
             { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
         ]

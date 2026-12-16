@@ -269,6 +269,43 @@ function expiryTitle(account) {
     return `凭证到期 ${fmtDateTime(at)}`;
 }
 
+/**
+ * 积分到期：该号最快到期的一笔有余额积分包（上游给的读数，接口已算好）。
+ * 没有读数写「—」（读不到就是不知道，不拿 0 冒充）；已过期的写「已过期」。
+ */
+function creditExpiryText(account) {
+    const at = toNumber(account?.creditExpiry?.at);
+    if (!at) {
+        return '—';
+    }
+    const left = at - Date.now();
+    if (left <= 0) {
+        return '已过期';
+    }
+    return fmtDuration(left);
+}
+
+/** 积分到期悬停：到期时刻 + 那一笔还剩多少 + 读数时刻 */
+function creditExpiryTitle(account) {
+    const info = account?.creditExpiry;
+    const at = toNumber(info?.at);
+    if (!at) {
+        return '没有积分到期读数';
+    }
+    const lines = [`积分到期 ${fmtDateTime(at)}`];
+    if (info?.source) {
+        lines.push(`来源：${info.source}`);
+    }
+    if (info?.remain !== null && info?.remain !== undefined) {
+        lines.push(`该笔剩 ${fmtExact(info.remain)}${info?.unit ? ` ${info.unit}` : ''}`);
+    }
+    const snapshotAt = toNumber(info?.snapshotAt);
+    if (snapshotAt) {
+        lines.push(`积分快照时刻 ${fmtDateTime(snapshotAt)}`);
+    }
+    return lines.join('\n');
+}
+
 /** 冷却：没有冷却时刻或已过写「—」 */
 function coolingText(account) {
     const until = toNumber(account?.coolingUntil);
@@ -438,9 +475,9 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 按模型额度桶。
+            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度桶。
             额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。
-            「凭证到期」是登录令牌的到期时间；按模型额度那一列里的「到期」是额度本身的到期，两者不是一回事。
+            「凭证到期」是登录令牌的到期时间；「积分到期」是最快到期的那笔有余额积分包；按模型额度那一列里的「到期」是额度本身的到期，三者不是一回事。
         </p>
 
         <div v-if="error" class="ax-alert danger" role="alert">
@@ -513,13 +550,14 @@ onBeforeUnmount(() => {
             <div v-else class="ax-scroll">
                 <table class="ax-table">
                     <colgroup>
-                        <col style="width: 18%" />
-                        <col style="width: 10%" />
+                        <col style="width: 17%" />
+                        <col style="width: 9%" />
+                        <col style="width: 8%" />
+                        <col style="width: 8%" />
                         <col style="width: 8%" />
                         <col style="width: 9%" />
                         <col style="width: 9%" />
-                        <col style="width: 10%" />
-                        <col style="width: 36%" />
+                        <col style="width: 32%" />
                     </colgroup>
                     <thead>
                         <tr>
@@ -529,6 +567,7 @@ onBeforeUnmount(() => {
                             <th>凭证到期</th>
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
+                            <th class="ta-right" title="该号最快到期的一笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
                             <th>按模型额度（剩余 / 总量）</th>
                         </tr>
                     </thead>
@@ -552,6 +591,7 @@ onBeforeUnmount(() => {
                             <td class="mono" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                             <td class="mono" :title="coolingTitle(account)">{{ coolingText(account) }}</td>
                             <td class="num ta-right" :title="balanceTitle(account.balance)">{{ balanceText(account.balance) }}</td>
+                            <td class="num ta-right" :title="creditExpiryTitle(account)">{{ creditExpiryText(account) }}</td>
                             <td class="ax-cell-quota">
                                 <span v-if="quotaRows(account).length === 0" class="muted-text">—</span>
                                 <div v-else class="ax-buckets">

@@ -257,7 +257,12 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   三条渠道按 hub 的 X-Realm 出口划分（`wb` / `codearts` / `raccoon`，`channels` 开关控制，当前只开 `wb`）。
   能力位：`singleAccount: true`、`balance: true`、`catalog: true`、`checkin: false`、`groups: false`、`usage: false`。
   配置 `routing.access.workbuddy2api.params`：`baseUrl`、`apiKeyFile` 或 `apiKeyEnv`（hub 网关密钥，不出后端）、
-  `hubSettingsFile`（hub 的 `accounts/settings.json`）、`channels`、`models`（**兜底启用名单**）。
+  `hubSettingsFile`（hub 的 `accounts/settings.json`）、`panelPasswordFile`（hub 面板密码文件，读积分包到期用；
+  不配取 `hubSettingsFile` 同目录的 `credentials-local.txt`）、`channels`、`models`（**兜底启用名单**）。
+  **积分到期**走 hub 面板口 `GET /accounts?realm=cn`（只读快照、**不打上游**；`POST /accounts/credits` 会触发
+  hub 全池刷新，禁止拿它轮询）：登录换 `X-Panel-Token`、令牌缓存 + 401 重登一次 + 登录失败 60 秒冷却；每号取
+  `expiringSeconds` 与 `earliest_expiring` 拼成契约 `usage`（`credits[].expireAt` = 读取时刻 + 剩余秒数），
+  页面「积分到期」列、调度 `expiry` 排序与调度排名页账号子表共用这一份；面板密码读不到只少这一列，不影响选路。
   **`wb` 渠道的模型启用名单跟随 hub「模型目录」的勾选**：读 `hubSettingsFile` 的 `agent_models` 与 hub 目录取交集，
   hub 勾选改了 ≤60 秒自动跟上、Router 页不用手勾；设置文件读不到（没配 / 损坏 / 缺字段）才回落 `params.models`（空 = 全启用），
   codearts / raccoon 仍按 `params.models`。
@@ -481,7 +486,7 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 - `server/src/ledgerZcode2api.js`：zcode2api 自己那本账（读它的 `usage_log` / 每 10 分钟 / 无计价 / `brief` `monthly` `requests`）
 - `server/src/access/registry.js`：接入类型 → 适配器工厂登记表（加一个独立反代只在这里加一行 + 写适配器 + 写配置）
 - `server/src/access/workbuddy/index.js`：WorkBuddy 面板接入适配器（已停用；上游面板 `/wbhub-router`，伪账号 `wbhub-pool`）
-- `server/src/access/workbuddy2api/index.js`：WorkBuddy 直连 hub 适配器（真实账号选路；定址口 `/u/<ref>/v1`，`wb` 用裸 uid；账号清单 `pool-accounts`）
+- `server/src/access/workbuddy2api/index.js`：WorkBuddy 直连 hub 适配器（真实账号选路；定址口 `/u/<ref>/v1`，`wb` 用裸 uid；账号清单 `pool-accounts`；积分到期读 hub 面板口 `/accounts`）
 - `server/src/requestArchive.js`：明细归档（每 10 分钟搬瘦字段 / 每天 04:10 折叠 / 请求日志分页与合计）
 - `server/src/channelRank.js`：渠道排序表（按账本累计调用编 `sort_no`，所有页面渠道先后只认它；非 Agent2API 渠道以复合键入表）
 - `server/src/channelHistory.js`：历史渠道别名（已删除的历史 id 在读数时并到当前存活 id，排序 / 累计 / Top 提供商共用；`EXPLICIT_PROVIDER_ALIASES` 登记渠道换归属的显式迁移）
