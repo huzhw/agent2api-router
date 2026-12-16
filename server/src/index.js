@@ -13,6 +13,7 @@ import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checki
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { buildLimiterSnapshot } from './limiterView.js';
 import { createGatewayCheckinSwitch, ENFORCE_INTERVAL_MS as GATEWAY_CHECKIN_GUARD_INTERVAL_MS } from './gatewayCheckinSwitch.js';
+import { createBalancePatrol, TICK_MS as BALANCE_PATROL_TICK_MS } from './balancePatrol.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
@@ -501,6 +502,36 @@ const gatewayReserve = createGatewayReserve({
 const aihotLeaderboard = createAihotLeaderboard({ logLine, pool: routingStore.pool });
 // 网关签到自动守卫：Router 全包签到，自动停掉网关主轮与补签轮，并每 5 分钟巡检
 const gatewayCheckinSwitch = createGatewayCheckinSwitch({ config, logLine });
+// 余额巡检：Router 接管「什么时候查余额」——按渠道排节拍、区间随机、逐号串行，
+// 取代网关自己的自动轮询（互斥校验见 balancePatrol.js 模块头）
+const patrolClient = createGatewayClient(config);
+const balancePatrol = createBalancePatrol({
+    config,
+    client: {
+        async accounts() {
+            patrolClient.setKey(readGatewayKey(config));
+            return patrolClient.accounts();
+        },
+        async accountUsage(id, timeoutMs) {
+            patrolClient.setKey(readGatewayKey(config));
+            return patrolClient.accountUsage(id, timeoutMs);
+        },
+        async setAccountsUsageQuery(ids, usageQuery) {
+            patrolClient.setKey(readGatewayKey(config));
+            return patrolClient.setAccountsUsageQuery(ids, usageQuery);
+        }
+    },
+    familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    channelActivityOf: (family) => {
+        try {
+            const state = channelState.stateOf(channelKeyOf('agent2api', family));
+            return { inFlight: state.inFlight, lastServedAt: state.lastServedAt };
+        } catch {
+            return null;
+        }
+    },
+    logLine
+});
 // 更新日志：只读解析仓库根的 CHANGELOG.md（构建时由 scripts/gen-changelog.mjs 从 git 提交记录生成）
 const iterLog = createIterLog({ logLine });
 // 上游更新检测：给各自 clone 部署的实例提示「上游有新代码」，与本地版本提示分开
@@ -652,6 +683,8 @@ scheduleConfigRecovery();
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
+// 余额巡检：按渠道排节拍逐号查余额（网关自动查询需先关闭，巡检每拍开跑前会再核对）
+balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
 gatewayReserve.start();
 aihotLeaderboard.start();
@@ -1162,6 +1195,29 @@ async function hiddenTaskRows() {
         runs: []
     }, { manual: false }));
 
+    // 余额巡检：Router 按渠道排节拍逐号查余额（取代网关自动轮询；网关自动查询没关时暂停）
+    try {
+        const patrol = await balancePatrol.status();
+        rows.push(withTaskScope({
+            label: '余额巡检',
+            desc: 'Router 按渠道节拍逐号查余额（网关自动查询必须先关掉）',
+            descDetail: '同一渠道一次只查一个号（队首轮转）、同渠道相邻查询间隔按区间随机抽、活跃/空闲两档；'
+                + '全局两次查询之间再抽随机等待；网关自动查询还开着时巡检暂停并在台账记失败',
+            source: '网关 GET /api/accounts/usage?id=',
+            kind: '数据同步',
+            intervalSec: BALANCE_PATROL_TICK_MS / 1000,
+            lastAt: patrol.lastTickAt,
+            lastMs: null,
+            lastOk: patrol.lastError ? false : null,
+            lastDetail: patrol.lastError || (patrol.paused ? patrol.pauseReason : ''),
+            nextAt: patrol.nextAt,
+            running: patrol.running === true,
+            runs: []
+        }, { manual: true }));
+    } catch (error) {
+        logLine('tasks', `读取余额巡检状态失败：${error?.message || String(error)}`);
+    }
+
     return rows;
 }
 
@@ -1281,6 +1337,19 @@ function ledgerZcode2apiTaskRow() {
 const MANUAL_TASK_RUNNERS = {
     'router::AIHOT 榜单': () => aihotLeaderboard.runNow(),
     'router::上游更新检测': () => updateCheck.runNow(),
+    'router::余额巡检': () => {
+        const result = balancePatrol.runNow();
+        if (result.started) {
+            return { ok: true, reason: 'started' };
+        }
+        if (result.reason === 'disabled') {
+            return { ok: false, reason: 'disabled', detail: '余额巡检没开（先启用并关掉网关自动查询）' };
+        }
+        if (result.reason === 'running') {
+            return { ok: false, reason: 'running' };
+        }
+        return { ok: false, reason: 'skipped' };
+    },
     'agent2api::网关版本': () => gatewayUpdate.runNow(),
     'agent2api::消耗账本同步': async () => {
         const result = await ledger.syncNow({ trigger: 'manual' });
@@ -3798,9 +3867,98 @@ app.put('/api/router/makeup/config', async (request, reply) => {
 });
 
 /**
- * 保留积分（网关层）状态：配置 + 今天各渠道的取值计划 + 账号数 / 余额范围 / 预计跳过数 +
- * 最近一轮逐号结果。只读内存与网关账号快照，不触发任何网关写。
+ * 余额巡检状态：配置 + 每渠道队列进度 + 每号最近查询结果 + 网关自动查询现状。
+ * 只读内存与网关账号快照（30 秒缓存），不触发查询、不写网关。
  */
+app.get('/api/router/balance-patrol', async () => ({
+    ...(await balancePatrol.status()),
+    db: routingStore.info(true)
+}));
+
+/**
+ * 保存余额巡检配置（整块 balancePatrol）：走 routingStore 全量重写 + 版本锁，保存即生效。
+ *
+ * 启用时硬校验互斥：网关只要还有一个启用账号的自动查询没关（`usageQuery.enabled=true`，
+ * 或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查），直接 409 拒绝并给出名单。
+ * 巡检与网关自动查询不能同时开着 —— 否则等于又变回「网关到点就查」。
+ */
+app.put('/api/router/balance-patrol', async (request, reply) => {
+    const body = request.body ?? {};
+    // 两种入参都认：{routing:{balancePatrol:{…}}} 与 {balancePatrol:{…}}
+    const patch = body.routing?.balancePatrol ?? body.balancePatrol ?? null;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：balancePatrol 必须是对象' });
+        return;
+    }
+    // 启用前硬校验：网关自动查询必须全部关掉
+    if (patch.enabled === true) {
+        const auto = await balancePatrol.gatewayAutoState();
+        if (!auto.ok) {
+            reply.code(503).send({ error: `读网关账号清单失败：${auto.error}` });
+            return;
+        }
+        if (auto.autoOn.length > 0) {
+            reply.code(409).send({
+                error: `网关自动查询还没关（${auto.autoOn.length} 个号），先关闭再启用巡检`,
+                autoOnCount: auto.autoOn.length,
+                autoOn: auto.autoOn.slice(0, 20)
+            });
+            return;
+        }
+    }
+    const merged = { ...config.routing, balancePatrol: patch };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        const patrol = saved.routing.balancePatrol;
+        logLine('config', `余额巡检配置已保存（revision ${saved.revision}）：${patrol.enabled ? '开' : '关'} · 活跃区间 ${patrol.activeRangeSec.join('–')} 秒 · 空闲区间 ${patrol.idleRangeSec.join('–')} 秒`);
+        return {
+            ok: true,
+            routing: publicRouting(),
+            source: configSource,
+            db: routingStore.info(true)
+        };
+    } catch (error) {
+        sendSaveError(reply, error);
+    }
+});
+
+/**
+ * 手动立即巡检：逐渠道各查一个号（后台串行跑，渠道之间按 gap 随机等待）。
+ */
+app.post('/api/router/balance-patrol/run', async (request, reply) => {
+    const result = balancePatrol.runNow();
+    if (!result.started) {
+        const messages = {
+            disabled: '余额巡检没开：先在页面启用（并关掉网关自动查询）',
+            running: '巡检正在跑，请等本轮结束'
+        };
+        reply.code(409).send({ error: messages[result.reason] ?? '巡检没有开始' });
+        return;
+    }
+    return { ok: true };
+});
+
+/**
+ * 网关自动查询现状（只读）：每个启用账号的 usageQuery 开关与间隔。
+ */
+app.get('/api/router/balance-patrol/gateway', async () => balancePatrol.gatewayAutoState());
+
+/**
+ * 一键关闭网关自动查询：批量 POST /api/accounts/batch 的 usageQuery 动作，写后回读核对。
+ * 只改 `usageQuery.enabled=false`，不碰凭证 / 限制器 / 其它账号设置。
+ */
+app.post('/api/router/balance-patrol/gateway/off', async (request, reply) => {
+    const result = await balancePatrol.disableGatewayAutoQuery();
+    if (!result.ok) {
+        reply.code(502).send({ error: result.error || '关闭网关自动查询未完成', remaining: result.remaining });
+        return;
+    }
+    return { ok: true, changed: result.changed };
+});
+
+
 app.get('/api/router/reserve/status', async () => ({
     ...gatewayReserve.status(),
     db: routingStore.info(true)

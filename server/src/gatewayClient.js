@@ -234,6 +234,35 @@ export function createGatewayClient(config) {
                 tokenUsage: data.tokenUsage && typeof data.tokenUsage === 'object' ? data.tokenUsage : {}
             };
         },
+        /**
+         * 单号手动查余额（GET /api/accounts/usage?id=<id>）。
+         *
+         * 走网关自己的查询核心（core::usage_query::query_all）：会写网关的 account_usage_records
+         * （last_attempt_at 与本次结果），所以手动查一次会把网关自动轮询的到期计时重置。
+         * 网关内部遇到 401 仍会自动续期一次，这一点调用方拦不住（见 balancePatrol 的注释）。
+         *
+         * 返回 results[0]：{ id, name, usage, error, code? }；没拿到结果返回 null。
+         */
+        async accountUsage(id, timeoutMs = 60 * 1000) {
+            const target = encodeURIComponent(String(id ?? ''));
+            const payload = await getJson(`/api/accounts/usage?id=${target}`, timeoutMs);
+            const data = payload?.data ?? payload ?? {};
+            const results = Array.isArray(data.results) ? data.results : [];
+            return results[0] ?? null;
+        },
+        /**
+         * 批量写账号的自动余额查询设置（POST /api/accounts/batch 的 usageQuery 动作）。
+         *
+         * 网关是整对象语义：只传要改的字段时，网关会保留该账号已存的 retries / timeoutSeconds
+         * （见 store_crud 的 usageQuery 分支）。只碰 usageQuery 字段，不碰凭证 / 限制器 / 其它配置。
+         */
+        async setAccountsUsageQuery(ids, usageQuery) {
+            return postJson('/api/accounts/batch', {
+                ids: Array.isArray(ids) ? ids : [],
+                action: 'usageQuery',
+                usageQuery: usageQuery && typeof usageQuery === 'object' ? usageQuery : { enabled: false }
+            });
+        },
         /** 拉各账号此刻的活跃连接数（GET /api/accounts/connections）。 */
         async connections() {
             const payload = await getJson('/api/accounts/connections');

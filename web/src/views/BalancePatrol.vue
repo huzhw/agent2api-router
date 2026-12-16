@@ -1,0 +1,1687 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { NInputNumber, NSwitch } from 'naive-ui';
+import ProviderLogo from '../components/ProviderLogo.vue';
+import { ensureIcons } from '../icons.js';
+import { providerTint } from '../providerTint.js';
+import {
+    fetchBalancePatrol,
+    saveBalancePatrolConfig,
+    runBalancePatrolNow,
+    disableGatewayAutoQuery
+} from '../api.js';
+import { fmtClock } from '../format.js';
+import { askConfirm } from '../confirm.js';
+
+/**
+ * 余额巡检页：Router 接管「什么时候查余额」。
+ *
+ * 版面目标（从上到下）：
+ *   ① 控制条：开关 / 运行状态 / 网关自动查询闸门 / 下次巡检 / 操作按钮；
+ *   ② 一句人话摘要：告诉使用者这套节拍到底在干什么；
+ *   ③ 暂停 / 网关读失败 / 校验错误横幅；
+ *   ④ 节拍配置（可折叠，每项带解释）；
+ *   ⑤ 渠道节拍卡片（按下次到期先后排，下一次轮到谁 / 上次查了谁 / 每号轮转周期）；
+ *   ⑥ 账号最近查询（单表 + 搜索 + 筛选）。
+ *
+ * 区间在界面上按「分钟」输入（支持一位小数，6 秒粒度），保存时换成秒（与后端存储口径一致）。
+ */
+const PULL_MS = 10000;
+const NOW_MS = 1000;
+
+const loading = ref(false);
+const saving = ref(false);
+const running = ref(false);
+const gating = ref(false);
+const error = ref('');
+const notice = ref('');
+const status = ref(null);
+const revision = ref(null);
+const nowMs = ref(Date.now());
+const form = ref(emptyForm());
+/** 渠道覆盖（分钟输入）：family → { activeMin, activeMax, idleMin, idleMax }；null = 用全局 */
+const overrides = ref({});
+/** 当前展开覆盖输入的渠道族键（一次一个） */
+const expandedFamily = ref('');
+/** 节拍配置是否展开（默认折叠，只留一行摘要） */
+const configOpen = ref(false);
+/** 账号表搜索与筛选 */
+const searchText = ref('');
+const familyFilter = ref('');
+const resultFilter = ref('');
+/** 表单是否已从服务端灌过一次：没灌之前不算“有改动”，否则首次拉取会被脏检查挡掉 */
+let formLoaded = false;
+let pullTimer = null;
+let nowTimer = null;
+let stopped = false;
+
+function emptyForm() {
+    return {
+        enabled: false,
+        activeMin: 8,
+        activeMax: 12,
+        idleMin: 25,
+        idleMax: 45,
+        gapMin: 5,
+        gapMax: 15,
+        activeWindowSec: 300,
+        timeoutSec: 60
+    };
+}
+
+/** 秒 → 分钟（保留一位小数，6 秒粒度；非正数 = 没填） */
+function secToMin(sec) {
+    const value = Number(sec);
+    if (!Number.isFinite(value) || value <= 0) {
+        return null;
+    }
+    return Math.round(value / 6) / 10;
+}
+
+/** 分钟 → 秒（缺省回落默认值） */
+function minToSec(min, fallbackSec) {
+    const value = Number(min);
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 60) : fallbackSec;
+}
+
+/** 把渠道覆盖键排序后再拼对象，脏检查与保存用同一份顺序 */
+function canonicalRanges(ranges) {
+    const out = {};
+    for (const key of Object.keys(ranges ?? {}).sort()) {
+        out[key] = ranges[key];
+    }
+    return out;
+}
+
+/** 从服务端配置灌表单与渠道覆盖。 */
+function applyConfig(config) {
+    const conf = config ?? {};
+    const active = Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [480, 720];
+    const idle = Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700];
+    const gap = Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15];
+    form.value = {
+        enabled: conf.enabled === true,
+        activeMin: secToMin(active[0]) ?? 8,
+        activeMax: secToMin(active[1]) ?? 12,
+        idleMin: secToMin(idle[0]) ?? 25,
+        idleMax: secToMin(idle[1]) ?? 45,
+        gapMin: Number.isFinite(Number(gap[0])) ? Number(gap[0]) : 5,
+        gapMax: Number.isFinite(Number(gap[1])) ? Number(gap[1]) : 15,
+        activeWindowSec: Number(conf.activeWindowSec) || 300,
+        timeoutSec: Number(conf.timeoutSec) || 60
+    };
+    const nextOverrides = {};
+    const ranges = conf.providerRanges && typeof conf.providerRanges === 'object' ? conf.providerRanges : {};
+    for (const [family, item] of Object.entries(ranges)) {
+        nextOverrides[family] = {
+            activeMin: Array.isArray(item?.active) ? secToMin(item.active[0]) : null,
+            activeMax: Array.isArray(item?.active) ? secToMin(item.active[1]) : null,
+            idleMin: Array.isArray(item?.idle) ? secToMin(item.idle[0]) : null,
+            idleMax: Array.isArray(item?.idle) ? secToMin(item.idle[1]) : null
+        };
+    }
+    overrides.value = nextOverrides;
+}
+
+/** 覆盖项是否有效（两个边界都填且下限不大于上限） */
+function coverPairOk(min, max) {
+    return Number.isFinite(Number(min)) && min !== null && min !== ''
+        && Number.isFinite(Number(max)) && max !== null && max !== ''
+        && Number(min) > 0 && Number(max) > 0
+        && Number(min) <= Number(max);
+}
+
+/** 覆盖项是否只填了一半（有一边有值、另一边空） */
+function coverPairHalf(min, max) {
+    const hasMin = min !== null && min !== undefined && min !== '';
+    const hasMax = max !== null && max !== undefined && max !== '';
+    return hasMin !== hasMax;
+}
+
+/** 前端校验：返回错误文案列表（空 = 通过） */
+const validationErrors = computed(() => {
+    const f = form.value;
+    const errs = [];
+    if (!coverPairOk(f.activeMin, f.activeMax)) {
+        errs.push('活跃区间需要两个值，且下限不大于上限（单位：分）');
+    }
+    if (!coverPairOk(f.idleMin, f.idleMax)) {
+        errs.push('空闲区间需要两个值，且下限不大于上限（单位：分）');
+    }
+    if (!(Number(f.gapMin) >= 0) || !(Number(f.gapMax) >= 0) || Number(f.gapMin) > Number(f.gapMax)) {
+        errs.push('全局间隔需要两个非负值，且下限不大于上限（单位：秒）');
+    }
+    if (!(Number(f.activeWindowSec) >= 60)) {
+        errs.push('活跃窗口不能小于 60 秒');
+    }
+    if (!(Number(f.timeoutSec) >= 10)) {
+        errs.push('查询超时不能小于 10 秒');
+    }
+    for (const [family, item] of Object.entries(overrides.value ?? {})) {
+        if (!item) {
+            continue;
+        }
+        const activeFilled = [item.activeMin, item.activeMax].some(v => v !== null && v !== undefined && v !== '');
+        const idleFilled = [item.idleMin, item.idleMax].some(v => v !== null && v !== undefined && v !== '');
+        if (!activeFilled && !idleFilled) {
+            continue;
+        }
+        if (coverPairHalf(item.activeMin, item.activeMax)) {
+            errs.push(`渠道 ${family} 的活跃区间只填了一半（要填就两个都填）`);
+        } else if (activeFilled && !coverPairOk(item.activeMin, item.activeMax)) {
+            errs.push(`渠道 ${family} 的活跃区间下限不能大于上限`);
+        }
+        if (coverPairHalf(item.idleMin, item.idleMax)) {
+            errs.push(`渠道 ${family} 的空闲区间只填了一半（要填就两个都填）`);
+        } else if (idleFilled && !coverPairOk(item.idleMin, item.idleMax)) {
+            errs.push(`渠道 ${family} 的空闲区间下限不能大于上限`);
+        }
+    }
+    return errs;
+});
+
+/** 把表单与渠道覆盖拼成提交给后端的配置对象（秒）。 */
+function buildPayload() {
+    const f = form.value;
+    const providerRanges = {};
+    for (const [family, item] of Object.entries(overrides.value ?? {})) {
+        if (!item) {
+            continue;
+        }
+        const activeOk = coverPairOk(item.activeMin, item.activeMax);
+        const idleOk = coverPairOk(item.idleMin, item.idleMax);
+        if (!activeOk && !idleOk) {
+            continue;
+        }
+        const entry = {};
+        if (activeOk) {
+            entry.active = [minToSec(item.activeMin, 480), minToSec(item.activeMax, 720)];
+        }
+        if (idleOk) {
+            entry.idle = [minToSec(item.idleMin, 1500), minToSec(item.idleMax, 2700)];
+        }
+        providerRanges[family.toLowerCase()] = entry;
+    }
+    return {
+        enabled: f.enabled === true,
+        activeRangeSec: [minToSec(f.activeMin, 480), minToSec(f.activeMax, 720)],
+        idleRangeSec: [minToSec(f.idleMin, 1500), minToSec(f.idleMax, 2700)],
+        gapRangeSec: [Number(f.gapMin) || 0, Number(f.gapMax) || 0],
+        activeWindowSec: Number(f.activeWindowSec) || 300,
+        timeoutSec: Number(f.timeoutSec) || 60,
+        providerRanges: canonicalRanges(providerRanges)
+    };
+}
+
+/** 服务端配置 → 与 buildPayload 同形状（脏检查用）。 */
+function payloadOfConfig(config) {
+    const conf = config ?? {};
+    const ranges = conf.providerRanges && typeof conf.providerRanges === 'object' ? conf.providerRanges : {};
+    const normalized = {};
+    for (const [family, entry] of Object.entries(ranges)) {
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        const item = {};
+        if (Array.isArray(entry.active)) {
+            item.active = [Number(entry.active[0]), Number(entry.active[1])];
+        }
+        if (Array.isArray(entry.idle)) {
+            item.idle = [Number(entry.idle[0]), Number(entry.idle[1])];
+        }
+        normalized[String(family).toLowerCase()] = item;
+    }
+    return {
+        enabled: conf.enabled === true,
+        activeRangeSec: Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [480, 720],
+        idleRangeSec: Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700],
+        gapRangeSec: Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15],
+        activeWindowSec: Number(conf.activeWindowSec) || 300,
+        timeoutSec: Number(conf.timeoutSec) || 60,
+        providerRanges: canonicalRanges(normalized)
+    };
+}
+
+const dirty = computed(() => {
+    if (!status.value || !formLoaded) {
+        return false;
+    }
+    try {
+        return JSON.stringify(buildPayload()) !== JSON.stringify(payloadOfConfig(status.value.config));
+    } catch {
+        return false;
+    }
+});
+
+/** 拉状态：初次装载或没改动时同步表单；改动中不覆盖用户输入。 */
+async function pull({ silent = false } = {}) {
+    if (!silent) {
+        loading.value = true;
+    }
+    try {
+        const payload = await fetchBalancePatrol();
+        status.value = payload;
+        revision.value = payload?.db?.revision ?? null;
+        if (!formLoaded || !dirty.value) {
+            applyConfig(payload?.config);
+            formLoaded = true;
+        }
+        error.value = '';
+    } catch (e) {
+        error.value = String(e?.message ?? e);
+    } finally {
+        loading.value = false;
+    }
+}
+
+function reloadFromServer() {
+    return pull();
+}
+
+async function save() {
+    if (validationErrors.value.length > 0) {
+        error.value = `配置有 ${validationErrors.value.length} 项要改：${validationErrors.value[0]}`;
+        configOpen.value = true;
+        return;
+    }
+    saving.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        await saveBalancePatrolConfig(buildPayload(), revision.value ?? undefined);
+        notice.value = '配置已保存';
+        await pull({ silent: true });
+    } catch (e) {
+        error.value = String(e?.message ?? e);
+    } finally {
+        saving.value = false;
+    }
+}
+
+async function runNow() {
+    const total = channels.value.length;
+    const f = form.value;
+    const gapAvg = (Number(f.gapMin) + Number(f.gapMax)) / 2 || 0;
+    const estimateMin = Math.max(1, Math.ceil((gapAvg * total + total * 2) / 60));
+    const ok = await askConfirm({
+        title: '立即巡检？',
+        text: `将对 ${total} 个渠道各查 1 个号（串行 ${total} 次查询，间隔 ${f.gapMin}–${f.gapMax} 秒，预计约 ${estimateMin} 分钟）。走网关手动查余额接口，不写网关库。`,
+        okText: '开始巡检',
+        tone: 'primary'
+    });
+    if (!ok) {
+        return;
+    }
+    running.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        await runBalancePatrolNow();
+        notice.value = `已开始一轮巡检：逐渠道各查 1 个号（共 ${total} 个渠道），进度见上方`;
+        await pull({ silent: true });
+    } catch (e) {
+        error.value = String(e?.message ?? e);
+    } finally {
+        running.value = false;
+    }
+}
+
+/** 一键关闭网关自动查询（写网关 usageQuery.enabled=false，写后回读核对）。 */
+async function turnOffGatewayAuto() {
+    const ok = await askConfirm({
+        title: '关闭网关的自动余额查询？',
+        text: '会把网关里所有启用账号的 usageQuery.enabled 置为 false（批量接口，写后回读核对）。只改这一个字段，不动凭证与限制器。',
+        okText: '关闭并回读核对',
+        tone: 'primary'
+    });
+    if (!ok) {
+        return;
+    }
+    gating.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        const result = await disableGatewayAutoQuery();
+        notice.value = result.changed > 0
+            ? `已关闭 ${result.changed} 个账号的网关自动查询（回读核对通过）`
+            : '网关自动查询本来就全关着';
+        await pull({ silent: true });
+    } catch (e) {
+        error.value = String(e?.message ?? e);
+    } finally {
+        gating.value = false;
+    }
+}
+
+function toggleCover(family) {
+    expandedFamily.value = expandedFamily.value === family ? '' : family;
+}
+
+function setOverride(family, field, value) {
+    overrides.value = {
+        ...(overrides.value ?? {}),
+        [family]: {
+            ...(overrides.value?.[family] ?? {}),
+            [field]: value
+        }
+    };
+}
+
+/** 清掉某渠道的全部覆盖（回到全局档位） */
+function clearOverride(family) {
+    const next = { ...(overrides.value ?? {}) };
+    delete next[family];
+    overrides.value = next;
+}
+
+function hasOverride(family) {
+    const item = overrides.value?.[family];
+    if (!item) {
+        return false;
+    }
+    return [item.activeMin, item.activeMax, item.idleMin, item.idleMax]
+        .some(v => v !== null && v !== undefined && v !== '');
+}
+
+function fmtAt(ms) {
+    if (!ms) {
+        return '—';
+    }
+    return new Date(Number(ms)).toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+/** 秒数跨度量 → 人话：45 秒 / 12 分 / 1 小时 20 分 */
+function fmtSpan(sec) {
+    const total = Math.max(0, Math.round(Number(sec) || 0));
+    if (total < 60) {
+        return `${total} 秒`;
+    }
+    const minutes = Math.round(total / 60);
+    if (minutes < 60) {
+        return `${minutes} 分`;
+    }
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest === 0 ? `${hours} 小时` : `${hours} 小时 ${rest} 分`;
+}
+
+/** 区间 [minSec, maxSec] → 分钟展示（8–12 分） */
+function fmtMinutesRange(range) {
+    if (!Array.isArray(range) || range.length < 2) {
+        return '—';
+    }
+    const left = secToMin(range[0]);
+    const right = secToMin(range[1]);
+    return left == null || right == null ? '—' : `${left}–${right} 分`;
+}
+
+/** 周期区间（秒×号数） → 人话 */
+function fmtCycle(cycleRange) {
+    if (!Array.isArray(cycleRange) || cycleRange.length < 2) {
+        return '—';
+    }
+    const left = fmtSpan(cycleRange[0]);
+    const right = fmtSpan(cycleRange[1]);
+    return left === right ? left : `${left}–${right}`;
+}
+
+/** 倒计时（相对现在）：基于 nowMs 每秒刷新 */
+function fmtIn(ms) {
+    const diff = Number(ms) - nowMs.value;
+    if (!Number.isFinite(diff)) {
+        return '—';
+    }
+    if (diff <= 0) {
+        return '已到期';
+    }
+    return fmtSpan(diff / 1000);
+}
+
+/** 距现在多久 */
+function fmtAgo(ms) {
+    const diff = nowMs.value - Number(ms);
+    if (!Number.isFinite(diff) || diff < 0) {
+        return '';
+    }
+    if (diff < 5000) {
+        return '刚刚';
+    }
+    if (diff < 60000) {
+        return `${Math.round(diff / 1000)} 秒前`;
+    }
+    if (diff < 3600000) {
+        return `${Math.round(diff / 60000)} 分钟前`;
+    }
+    if (diff < 86400000) {
+        return `${Math.round(diff / 3600000)} 小时前`;
+    }
+    return `${Math.round(diff / 86400000)} 天前`;
+}
+
+/** 账号结果文案：未查过 / 成功 / 失败原因 / — */
+function accountResultText(row) {
+    if (!row.lastAt) {
+        return '未查过';
+    }
+    if (row.lastOk === true) {
+        return '成功';
+    }
+    if (row.lastOk === false) {
+        return `失败：${row.lastError || '未知错误'}`;
+    }
+    return '—';
+}
+
+const channels = computed(() => status.value?.channels ?? []);
+const accounts = computed(() => status.value?.accounts ?? []);
+const runProgress = computed(() => status.value?.runProgress ?? {
+    active: false,
+    total: 0,
+    done: 0,
+    current: '',
+    stopped: '',
+    startedAt: 0,
+    finishedAt: 0
+});
+/** 渠道卡片按「下次到期」从近到远排（未排期的排最前，下一拍就会轮到） */
+const sortedChannels = computed(() => [...channels.value].sort((left, right) => {
+    const a = Number(left.nextAt) || 0;
+    const b = Number(right.nextAt) || 0;
+    return a - b || left.family.localeCompare(right.family);
+}));
+const familyOptions = computed(() => {
+    const set = new Set();
+    for (const row of accounts.value) {
+        set.add(row.family || row.provider);
+    }
+    for (const row of channels.value) {
+        set.add(row.family);
+    }
+    return [...set].filter(Boolean).sort((a, b) => String(a).localeCompare(String(b)));
+});
+/** 账号表筛选结果：渠道分组 → 最近查询在前 */
+const filteredAccounts = computed(() => {
+    const keyword = searchText.value.trim().toLowerCase();
+    const list = accounts.value.filter(row => {
+        if (familyFilter.value && (row.family || row.provider) !== familyFilter.value) {
+            return false;
+        }
+        if (resultFilter.value === 'failed' && !(row.lastAt > 0 && row.lastOk === false)) {
+            return false;
+        }
+        if (resultFilter.value === 'unchecked' && row.lastAt !== 0) {
+            return false;
+        }
+        if (resultFilter.value === 'autoOn' && !row.autoQueryOn) {
+            return false;
+        }
+        if (keyword) {
+            const haystack = `${row.name} ${row.provider} ${row.family} ${row.id}`.toLowerCase();
+            if (!haystack.includes(keyword)) {
+                return false;
+            }
+        }
+        return true;
+    });
+    return list.sort((left, right) => String(left.family).localeCompare(String(right.family))
+        || (Number(right.lastAt) || 0) - (Number(left.lastAt) || 0)
+        || String(left.name).localeCompare(String(right.name)));
+});
+/** 两列表：按渠道整块分配（同一渠道的号不拆到两列），左右行数尽量均衡 */
+const accountColumns = computed(() => {
+    const groups = [];
+    for (const row of filteredAccounts.value) {
+        const family = String(row.family || row.provider || '');
+        const last = groups[groups.length - 1];
+        if (last && last.family === family) {
+            last.rows.push(row);
+        } else {
+            groups.push({ family, rows: [row] });
+        }
+    }
+    const buckets = [[], []];
+    const counts = [0, 0];
+    for (const group of groups) {
+        const target = counts[0] <= counts[1] ? 0 : 1;
+        buckets[target].push(...group.rows);
+        counts[target] += group.rows.length;
+    }
+    return buckets;
+});
+const hasAccountFilter = computed(() => Boolean(searchText.value.trim() || familyFilter.value || resultFilter.value));
+function clearAccountFilters() {
+    searchText.value = '';
+    familyFilter.value = '';
+    resultFilter.value = '';
+}
+
+const gatewayWarning = computed(() => (status.value?.gatewayAutoOn ?? 0) > 0);
+const gatewayError = computed(() => (status.value?.gatewayOk === false ? String(status.value?.gatewayError || '未知错误') : ''));
+const activeChannelCount = computed(() => channels.value.filter(item => item.active).length);
+const paused = computed(() => status.value?.paused === true);
+const lastErrorText = computed(() => {
+    const current = status.value;
+    if (!current || paused.value) {
+        return '';
+    }
+    const message = String(current.lastError || '');
+    if (!message || message === gatewayError.value) {
+        return '';
+    }
+    return message;
+});
+
+const nextRunText = computed(() => {
+    if (runProgress.value.active) {
+        return `巡检中 ${runProgress.value.done}/${runProgress.value.total}`;
+    }
+    if (!status.value?.enabled) {
+        return '未启用';
+    }
+    if (paused.value) {
+        return '已暂停';
+    }
+    const nextAt = Number(status.value?.nextAt) || 0;
+    if (!nextAt) {
+        return '等待首次巡检';
+    }
+    return `${fmtClock(nextAt)}（${fmtIn(nextAt)}后）`;
+});
+
+/** 一句人话：这套节拍到底在干什么 */
+const plainSummary = computed(() => {
+    const f = form.value;
+    const activeText = `${f.activeMin}–${f.activeMax} 分钟`;
+    const idleText = `${f.idleMin}–${f.idleMax} 分钟`;
+    const windowMin = Math.round((Number(f.activeWindowSec) || 300) / 60);
+    return `每个渠道一次只查 1 个号，按「队首轮转」换号：渠道正在用或近 ${windowMin} 分钟内用过 → 同渠道隔 ${activeText} 查下一个号；`
+        + `其余 → 隔 ${idleText}。每个号被查的间隔 = 这个间隔 × 该渠道号数（号越多轮得越慢）；`
+        + `任意两次查询之间还会随机错开 ${f.gapMin}–${f.gapMax} 秒。`;
+});
+
+/** 折叠态的一行参数摘要。 */
+const configSummary = computed(() => {
+    const f = form.value;
+    return `活跃 ${f.activeMin}–${f.activeMax} 分 · 空闲 ${f.idleMin}–${f.idleMax} 分 · 全局间隔 ${f.gapMin}–${f.gapMax} 秒 · 活跃窗口 ${f.activeWindowSec} 秒 · 查询超时 ${f.timeoutSec} 秒`;
+});
+
+const runPercent = computed(() => {
+    const p = runProgress.value;
+    if (!p.total) {
+        return 0;
+    }
+    return Math.max(0, Math.min(100, Math.round((p.done / p.total) * 100)));
+});
+
+const runFinishText = computed(() => {
+    const p = runProgress.value;
+    if (p.active || !p.finishedAt) {
+        return '';
+    }
+    const stopText = {
+        disabled: '（中途被关闭，提前结束）',
+        'gateway-auto-on': '（网关自动查询开着，已暂停）',
+        accounts: '（读网关账号清单失败）'
+    }[p.stopped] ?? '';
+    return `上次手动巡检 ${fmtAt(p.startedAt)} 开始：已查 ${p.done}/${p.total} 个渠道${stopText}`;
+});
+
+onMounted(() => {
+    ensureIcons().catch(() => {});
+    void pull();
+    nowTimer = setInterval(() => {
+        if (!stopped) {
+            nowMs.value = Date.now();
+        }
+    }, NOW_MS);
+    pullTimer = setInterval(() => {
+        if (!stopped) {
+            void pull({ silent: true });
+        }
+    }, PULL_MS);
+});
+
+onBeforeUnmount(() => {
+    stopped = true;
+    if (pullTimer) {
+        clearInterval(pullTimer);
+        pullTimer = null;
+    }
+    if (nowTimer) {
+        clearInterval(nowTimer);
+        nowTimer = null;
+    }
+});
+</script>
+
+<template>
+    <div class="bp-page">
+        <!-- 控制条 -->
+        <section class="bp-bar">
+            <div class="bp-bar-left">
+                <NSwitch v-model:value="form.enabled" :disabled="saving" size="small" />
+                <span class="bp-bar-title">Router 余额巡检</span>
+                <span class="bp-state-chip" :class="paused ? 'is-danger' : (status?.enabled ? 'is-ok' : 'is-off')">
+                    <i class="chip-dot"></i>{{ paused ? '已暂停' : (status?.enabled ? '运行中' : '已关闭') }}
+                </span>
+                <span v-if="dirty" class="bp-dirty-chip">有未保存改动 · 点保存生效</span>
+                <span class="bp-bar-divider"></span>
+                <span class="bp-gate-tag" :class="gatewayWarning ? 'is-bad' : 'is-good'">
+                    <i class="chip-dot"></i>
+                    网关自动查询 {{ gatewayWarning ? `${status?.gatewayAutoOn ?? 0} 个号开着` : `已全部关闭（${accounts.length} 个号）` }}
+                </span>
+                <button
+                    v-if="gatewayWarning"
+                    class="btn small danger-text"
+                    :disabled="gating"
+                    @click="turnOffGatewayAuto"
+                >{{ gating ? '关闭中…' : '关闭网关自动查询' }}</button>
+            </div>
+            <div class="bp-bar-right">
+                <span class="bp-stat">下次巡检 <b :class="{ 'bp-err': paused }">{{ nextRunText }}</b></span>
+                <span class="bp-stat">渠道 <b>{{ channels.length }}</b></span>
+                <span class="bp-stat">账号 <b>{{ accounts.length }}</b></span>
+                <span class="bp-stat">活跃渠道 <b>{{ activeChannelCount }}</b></span>
+                <span class="refresh-note" :title="status?.lastTickAt ? `最近调度：${fmtAt(status.lastTickAt)}` : ''">{{ fmtClock(nowMs) }}</span>
+                <button v-if="dirty" class="btn small" :disabled="loading" @click="reloadFromServer">放弃改动</button>
+                <button class="btn small" :disabled="loading" @click="pull()">刷新</button>
+                <button
+                    class="btn small"
+                    :disabled="runProgress.active || running || saving || status?.enabled !== true"
+                    @click="runNow"
+                >{{ runProgress.active ? `巡检中 ${runProgress.done}/${runProgress.total}` : '立即巡检' }}</button>
+                <button
+                    class="btn small primary"
+                    :class="{ 'is-dirty': dirty }"
+                    :disabled="saving || !dirty || validationErrors.length > 0"
+                    @click="save"
+                >{{ saving ? '保存中…' : (dirty ? '保存改动' : '已保存') }}</button>
+            </div>
+        </section>
+
+        <!-- 人话摘要 -->
+        <div class="bp-summary">{{ plainSummary }}</div>
+
+        <div v-if="error" class="bp-alert danger">{{ error }}</div>
+        <div v-else-if="notice" class="bp-alert">{{ notice }}</div>
+
+        <div v-if="paused" class="bp-alert danger bp-alert-row">
+            <span>巡检已暂停：{{ status?.pauseReason }}。先关闭网关自动查询，巡检会在下一拍自动恢复。</span>
+            <button
+                v-if="gatewayWarning"
+                class="btn small danger-text"
+                :disabled="gating"
+                @click="turnOffGatewayAuto"
+            >{{ gating ? '关闭中…' : '关闭网关自动查询' }}</button>
+        </div>
+        <div v-else-if="form.enabled && gatewayWarning" class="bp-alert danger bp-alert-row">
+            <span>网关自动查询还开着 {{ status?.gatewayAutoOn ?? 0 }} 个号：必须先关掉才能启用巡检。</span>
+            <button class="btn small danger-text" :disabled="gating" @click="turnOffGatewayAuto">
+                {{ gating ? '关闭中…' : '关闭网关自动查询' }}
+            </button>
+        </div>
+        <div v-if="gatewayError" class="bp-alert danger bp-alert-row">
+            <span>读网关账号清单失败：{{ gatewayError }}（渠道与账号列表可能为空或过期）</span>
+            <button class="btn small" :disabled="loading" @click="pull()">重试读取</button>
+        </div>
+        <div v-if="lastErrorText" class="bp-alert">最近一次巡检异常：{{ lastErrorText }}</div>
+
+        <!-- 手动巡检进度 -->
+        <div v-if="runProgress.active" class="bp-run">
+            <div class="bp-run-text">
+                立即巡检进行中：已查 <b>{{ runProgress.done }}</b> / {{ runProgress.total }} 个渠道{{ runProgress.current ? ` · 当前：${runProgress.current}` : '' }}
+            </div>
+            <div class="bp-run-track"><div class="bp-run-fill" :style="{ width: `${runPercent}%` }"></div></div>
+        </div>
+        <div v-else-if="runFinishText" class="bp-run-done">{{ runFinishText }}</div>
+
+        <!-- 节拍配置：默认折叠成一行摘要，每项带人话解释 -->
+        <section class="bp-card bp-cfg-card">
+            <div class="bp-cfg-summary-row">
+                <span class="bp-section-title">节拍配置</span>
+                <span class="bp-cfg-summary">{{ configSummary }}</span>
+                <button class="bp-link-btn" @click="configOpen = !configOpen">
+                    {{ configOpen ? '收起' : '展开修改' }}
+                </button>
+            </div>
+            <div v-if="validationErrors.length" class="bp-cfg-errors">
+                <div v-for="msg in validationErrors" :key="msg">· {{ msg }}</div>
+            </div>
+            <div v-if="configOpen" class="bp-cfg-grid">
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">活跃区间 <span class="bp-mini-tag is-info">正在用</span></div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.activeMin" :min="0.5" :max="1440" :step="1" :precision="1" size="small" :show-button="false" />
+                        <span class="bp-sep">~</span>
+                        <NInputNumber v-model:value="form.activeMax" :min="0.5" :max="1440" :step="1" :precision="1" size="small" :show-button="false" />
+                        <span class="bp-unit">分</span>
+                    </div>
+                    <div class="bp-cfg-hint">渠道正在处理请求、或近「活跃窗口」内有请求时，同渠道相邻两次查询的间隔</div>
+                </div>
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">空闲区间 <span class="bp-mini-tag">其它渠道</span></div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.idleMin" :min="0.5" :max="1440" :step="1" :precision="1" size="small" :show-button="false" />
+                        <span class="bp-sep">~</span>
+                        <NInputNumber v-model:value="form.idleMax" :min="0.5" :max="1440" :step="1" :precision="1" size="small" :show-button="false" />
+                        <span class="bp-unit">分</span>
+                    </div>
+                    <div class="bp-cfg-hint">其余渠道的间隔；每号实际被查周期 = 间隔 × 该渠道号数</div>
+                </div>
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">全局间隔</div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.gapMin" :min="0" :max="600" :step="1" size="small" :show-button="false" />
+                        <span class="bp-sep">~</span>
+                        <NInputNumber v-model:value="form.gapMax" :min="0" :max="600" :step="1" size="small" :show-button="false" />
+                        <span class="bp-unit">秒</span>
+                    </div>
+                    <div class="bp-cfg-hint">任意两次查询之间至少等这么久（每次查完固定抽一次），避免跨渠道撞在同一秒</div>
+                </div>
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">活跃窗口</div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.activeWindowSec" :min="60" :max="3600" :step="30" size="small" :show-button="false" />
+                        <span class="bp-unit">秒</span>
+                    </div>
+                    <div class="bp-cfg-hint">这么久之内接过请求的渠道算「活跃」，用活跃区间</div>
+                </div>
+                <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">查询超时</div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.timeoutSec" :min="10" :max="300" :step="5" size="small" :show-button="false" />
+                        <span class="bp-unit">秒</span>
+                    </div>
+                    <div class="bp-cfg-hint">单个号查一次余额，最长等多久算失败（失败只记一笔、不重打）</div>
+                </div>
+            </div>
+            <div v-if="configOpen" class="bp-cfg-note">
+                区间按「分钟」输入（可填一位小数，6 秒粒度），保存时换成秒存储。
+            </div>
+        </section>
+
+        <!-- 渠道节拍 -->
+        <section class="bp-card">
+            <div class="bp-section-head">
+                <span class="bp-section-title">渠道节拍</span>
+                <span class="bp-section-sub">每渠道排队轮转、一次只查 1 个号；按「下次到期」从近到远排，点「单独设置」可改单个渠道的间隔</span>
+                <span class="bp-section-count">{{ channels.length }} 个渠道</span>
+            </div>
+            <div class="bp-ch-grid">
+                <div
+                    v-for="row in sortedChannels"
+                    :key="row.family"
+                    class="bp-ch"
+                    :class="{ 'is-active': row.active, 'is-open': expandedFamily === row.family }"
+                    :style="providerTint(row.family)"
+                >
+                    <div class="bp-ch-line">
+                        <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
+                        <span class="bp-ch-name">{{ row.family }}</span>
+                        <span class="bp-ch-count">{{ row.accountCount }} 个号</span>
+                        <span class="bp-ch-state" :class="row.active ? 'is-on' : 'is-idle'">
+                            {{ row.active ? '活跃' : '空闲' }}
+                        </span>
+                        <span v-if="hasOverride(row.family)" class="bp-ch-cover-tag" title="这个渠道用了专属间隔">已单独设置</span>
+                        <button
+                            class="bp-link-btn"
+                            title="给这个渠道单独设置查询间隔；默认跟随上面的全局节拍"
+                            @click="toggleCover(row.family)"
+                        >
+                            {{ expandedFamily === row.family ? '收起' : '单独设置' }}
+                        </button>
+                    </div>
+
+                    <div class="bp-ch-subline">
+                        <span class="bp-ch-next-label">下一个</span>
+                        <b class="bp-ch-next-name" :title="row.nextAccountName || ''">{{ row.nextAccountName || '—' }}</b>
+                        <span v-if="row.nextAt" class="bp-ch-meta">{{ fmtIn(row.nextAt) }}后（{{ fmtClock(row.nextAt) }}）</span>
+                        <span v-else class="bp-ch-meta">等待首次查询</span>
+                    </div>
+
+                    <div class="bp-ch-subline">
+                        <template v-if="row.lastAt">
+                            <span class="bp-ch-next-label">上次</span>
+                            <b class="bp-ch-next-name" :title="row.lastAccountName || row.lastAccountId || ''">{{ row.lastAccountName || row.lastAccountId || '—' }}</b>
+                            <span class="bp-ch-meta">{{ fmtAt(row.lastAt) }}</span>
+                            <span
+                                class="bp-ch-meta"
+                                :class="row.lastOk ? 'bp-ok' : 'bp-err'"
+                                :title="row.lastError || ''"
+                            >{{ row.lastOk ? '成功' : `失败${row.lastError ? `：${row.lastError}` : ''}` }}</span>
+                        </template>
+                        <span v-else class="bp-ch-meta bp-muted">上次：还没查过</span>
+                    </div>
+
+                    <div class="bp-ch-subline">
+                        <span class="bp-ch-meta">同渠道间隔 {{ fmtMinutesRange(row.range) }}</span>
+                        <span class="bp-ch-meta">· 每号约 {{ fmtCycle(row.cycleRangeSec) }} 轮一次</span>
+                    </div>
+                    <div class="bp-ch-subline">
+                        <span class="bp-ch-meta bp-muted">
+                            {{ row.active
+                                ? (row.inFlight > 0 ? `活跃原因：${row.inFlight} 路请求处理中` : `活跃原因：近 ${Math.round((Number(form.activeWindowSec) || 300) / 60)} 分内有请求`)
+                                : '空闲：近窗口内没有请求' }}
+                        </span>
+                    </div>
+
+                    <div v-if="expandedFamily === row.family" class="bp-ch-cover">
+                        <div class="bp-cover-row">
+                            <span class="bp-cover-label">活跃</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.activeMin ?? null"
+                                :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
+                                :placeholder="`${form.activeMin}–${form.activeMax}`"
+                                @update:value="(v) => setOverride(row.family, 'activeMin', v)"
+                            />
+                            <span class="bp-sep">~</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.activeMax ?? null"
+                                :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
+                                :placeholder="`${form.activeMin}–${form.activeMax}`"
+                                @update:value="(v) => setOverride(row.family, 'activeMax', v)"
+                            />
+                            <span class="bp-cover-label">空闲</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.idleMin ?? null"
+                                :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
+                                :placeholder="`${form.idleMin}–${form.idleMax}`"
+                                @update:value="(v) => setOverride(row.family, 'idleMin', v)"
+                            />
+                            <span class="bp-sep">~</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.idleMax ?? null"
+                                :min="0.5" :max="1440" :show-button="false" :precision="1" size="tiny"
+                                :placeholder="`${form.idleMin}–${form.idleMax}`"
+                                @update:value="(v) => setOverride(row.family, 'idleMax', v)"
+                            />
+                            <span class="bp-unit">分</span>
+                            <button
+                                v-if="hasOverride(row.family)"
+                                class="bp-link-btn"
+                                @click="clearOverride(row.family)"
+                            >恢复跟随全局</button>
+                        </div>
+                        <div class="bp-cover-hint">
+                            本渠道专属间隔：留空 = 跟随全局（占位里是当前全局值）；一组要填就两个都填，只填一半保存会被拦下
+                        </div>
+                    </div>
+                </div>
+                <div v-if="channels.length === 0" class="bp-empty">
+                    {{ gatewayError ? `读网关账号清单失败：${gatewayError}` : '暂无启用中的账号（网关账号清单为空）' }}
+                </div>
+            </div>
+        </section>
+
+        <!-- 账号最近查询 -->
+        <section class="bp-card">
+            <div class="bp-section-head">
+                <span class="bp-section-title">账号最近查询</span>
+                <span class="bp-section-sub">每个号上次被巡检的时间与结果（按渠道分组，最近查询在前）</span>
+                <span class="bp-section-count">
+                    {{ hasAccountFilter ? `${filteredAccounts.length} / ${accounts.length}` : accounts.length }} 个号
+                </span>
+            </div>
+            <div class="bp-acct-toolbar">
+                <input
+                    v-model="searchText"
+                    class="bp-input"
+                    type="text"
+                    placeholder="搜索账号名 / 渠道 / ID"
+                />
+                <select v-model="familyFilter" class="bp-select">
+                    <option value="">全部渠道</option>
+                    <option v-for="family in familyOptions" :key="family" :value="family">{{ family }}</option>
+                </select>
+                <select v-model="resultFilter" class="bp-select">
+                    <option value="">全部结果</option>
+                    <option value="failed">只看失败</option>
+                    <option value="unchecked">只看未查过</option>
+                    <option value="autoOn">网关自动查询开着</option>
+                </select>
+                <button v-if="hasAccountFilter" class="bp-link-btn bp-clear-filter" @click="clearAccountFilters">清空筛选</button>
+            </div>
+            <div v-if="filteredAccounts.length === 0" class="bp-table-empty">
+                {{ accounts.length === 0 ? '暂无账号（或网关账号清单没读到）' : '没有符合筛选条件的账号' }}
+            </div>
+            <div v-else class="bp-acct-cols">
+                <div v-for="(column, columnIndex) in accountColumns" :key="columnIndex" class="bp-table-wrap">
+                    <table class="bp-table">
+                        <thead>
+                            <tr>
+                                <th class="col-account">账号</th>
+                                <th class="col-provider">渠道</th>
+                                <th class="col-time">上次查询</th>
+                                <th class="col-result">结果</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in column" :key="row.id">
+                                <td class="bp-cell-strong">
+                                    <span class="bp-acct-name" :title="row.id">{{ row.name }}</span>
+                                    <span v-if="row.autoQueryOn" class="bp-tag is-bad">网关自动查询开着</span>
+                                </td>
+                                <td>
+                                    <span class="bp-provider">
+                                        <ProviderLogo :provider="row.provider" :label="row.provider" :size="14" :radius="4" />
+                                        {{ row.provider }}
+                                    </span>
+                                </td>
+                                <td>
+                                    <template v-if="row.lastAt">
+                                        <span>{{ fmtAt(row.lastAt) }}</span>
+                                        <span class="bp-ago">{{ fmtAgo(row.lastAt) }}</span>
+                                    </template>
+                                    <span v-else class="bp-muted">—</span>
+                                </td>
+                                <td>
+                                    <span
+                                        v-if="!row.lastAt"
+                                        class="bp-muted"
+                                    >未查过</span>
+                                    <span
+                                        v-else-if="row.lastOk === true"
+                                        class="bp-ok"
+                                    >成功</span>
+                                    <span
+                                        v-else-if="row.lastOk === false"
+                                        class="bp-err bp-result-ellipsis"
+                                        :title="row.lastError || ''"
+                                    >{{ accountResultText(row) }}</span>
+                                    <span v-else class="bp-muted">—</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </div>
+</template>
+
+<style scoped>
+.bp-page {
+    --bp-border: #e4e9f3;
+    --bp-muted: var(--text-muted, #6b7280);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* ── 控制条 ───────────────────────────────────────────── */
+.bp-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+    border: 1px solid var(--bp-border);
+    border-radius: var(--radius-sm, 10px);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    padding: 7px 12px;
+}
+
+.bp-bar-left,
+.bp-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.bp-bar-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+}
+
+.bp-bar-divider {
+    width: 1px;
+    height: 14px;
+    background: #dbe2f0;
+}
+
+.bp-state-chip,
+.bp-gate-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.bp-state-chip {
+    font-weight: 600;
+}
+
+.bp-state-chip .chip-dot,
+.bp-gate-tag .chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.bp-state-chip.is-ok {
+    color: #15803d;
+    background: #ecfdf3;
+    border-color: #bbf7d0;
+}
+
+.bp-state-chip.is-off {
+    color: #6b7280;
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+}
+
+.bp-state-chip.is-danger {
+    color: #b91c1c;
+    background: #fef2f2;
+    border-color: #fecaca;
+}
+
+.bp-gate-tag.is-good {
+    color: #15803d;
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+}
+
+.bp-gate-tag.is-bad {
+    color: #b91c1c;
+    background: #fef2f2;
+    border-color: #fecaca;
+}
+
+.bp-dirty-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    white-space: nowrap;
+}
+
+.bp-stat {
+    font-size: 12px;
+    color: var(--bp-muted);
+    white-space: nowrap;
+}
+
+.bp-stat b {
+    color: #111827;
+    font-weight: 600;
+    margin-left: 2px;
+}
+
+.btn.primary.is-dirty {
+    box-shadow: 0 0 0 2px rgba(59, 91, 219, 0.22);
+}
+
+/* ── 摘要条 ───────────────────────────────────────────── */
+.bp-summary {
+    padding: 6px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: #f5f8ff;
+    border: 1px solid #e0e8fb;
+    color: #374151;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+/* ── 提示条 ───────────────────────────────────────────── */
+.bp-alert {
+    padding: 6px 10px;
+    border: 1px solid #fde68a;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--warn-soft, #fffbeb);
+    color: #92400e;
+    font-size: 12px;
+}
+
+.bp-alert.danger {
+    border-color: #fecaca;
+    background: var(--danger-soft, #fef2f2);
+    color: var(--danger, #b91c1c);
+}
+
+.bp-alert-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+/* ── 手动巡检进度 ─────────────────────────────────────── */
+.bp-run {
+    padding: 7px 10px;
+    border: 1px solid #bfdbfe;
+    border-radius: var(--radius-sm, 8px);
+    background: #eff6ff;
+    color: #1e40af;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.bp-run-track {
+    height: 4px;
+    border-radius: 999px;
+    background: #dbeafe;
+    overflow: hidden;
+}
+
+.bp-run-fill {
+    height: 100%;
+    background: #3b82f6;
+    transition: width 0.3s ease;
+}
+
+.bp-run-done {
+    font-size: 12px;
+    color: var(--bp-muted);
+    padding: 0 2px;
+}
+
+/* ── 卡片 ─────────────────────────────────────────────── */
+.bp-card {
+    background: linear-gradient(180deg, #ffffff 0%, #fdfdff 46%, #fafbfe 100%);
+    border: 1px solid var(--bp-border);
+    border-radius: var(--radius, 12px);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 14px 28px -26px rgba(30, 41, 89, 0.26);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.bp-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.bp-section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+    white-space: nowrap;
+}
+
+.bp-section-sub {
+    font-size: 12px;
+    color: var(--bp-muted);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-section-count {
+    font-size: 12px;
+    color: var(--bp-muted);
+    white-space: nowrap;
+}
+
+/* ── 节拍配置 ─────────────────────────────────────────── */
+.bp-cfg-card {
+    gap: 6px;
+}
+
+.bp-cfg-summary-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.bp-cfg-summary {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--bp-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-cfg-errors {
+    font-size: 12px;
+    color: var(--danger, #b91c1c);
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 5px 9px;
+    line-height: 1.6;
+}
+
+.bp-cfg-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px 14px;
+}
+
+.bp-cfg-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.bp-cfg-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+    white-space: nowrap;
+}
+
+.bp-cfg-inputs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.bp-cfg-inputs :deep(.n-input-number) {
+    width: 92px;
+}
+
+.bp-cfg-hint {
+    font-size: 11px;
+    color: var(--bp-muted);
+    line-height: 1.5;
+}
+
+.bp-sep {
+    color: var(--bp-muted);
+    font-size: 12px;
+}
+
+.bp-unit {
+    font-size: 12px;
+    color: var(--bp-muted);
+}
+
+.bp-mini-tag {
+    display: inline-block;
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid #e5e7eb;
+    background: #f3f4f6;
+    color: #6b7280;
+    font-weight: 500;
+}
+
+.bp-mini-tag.is-info {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.bp-cfg-note {
+    font-size: 11px;
+    color: var(--bp-muted);
+    border-top: 1px dashed #e5e9f2;
+    padding-top: 6px;
+}
+
+/* ── 渠道网格 ─────────────────────────────────────────── */
+.bp-ch-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.bp-ch {
+    border: 1px solid var(--bp-border);
+    border-radius: 9px;
+    background: #ffffff;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.bp-ch:hover {
+    border-color: #cfd8ea;
+    box-shadow: 0 1px 5px rgba(30, 41, 89, 0.05);
+}
+
+.bp-ch.is-active {
+    background: linear-gradient(180deg, #ffffff 0%, #f5faff 100%);
+    border-color: #c7d8ff;
+}
+
+.bp-ch-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.bp-ch-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #111827;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-ch-count {
+    font-size: 11px;
+    color: var(--bp-muted);
+    flex: none;
+}
+
+.bp-ch-state {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 15px;
+    flex: none;
+}
+
+.bp-ch-state.is-on {
+    color: #15803d;
+    background: #ecfdf3;
+}
+
+.bp-ch-state.is-idle {
+    color: #6b7280;
+    background: #f3f4f6;
+}
+
+.bp-ch-cover-tag {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 15px;
+    color: #1d4ed8;
+    background: #eff6ff;
+    flex: none;
+}
+
+.bp-link-btn {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: #3b5bdb;
+    font-size: 11px;
+    padding: 0 2px;
+    cursor: pointer;
+    flex: none;
+}
+
+.bp-link-btn:hover {
+    text-decoration: underline;
+}
+
+.bp-ch-subline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: #6b7280;
+    gap: 0 6px;
+    line-height: 17px;
+}
+
+.bp-ch-next-label {
+    color: var(--bp-muted);
+    font-size: 11px;
+    flex: none;
+}
+
+.bp-ch-next-name {
+    color: #1f2937;
+    font-weight: 600;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-ch-meta {
+    white-space: nowrap;
+}
+
+.bp-ch-cover {
+    border-top: 1px dashed #e5e9f2;
+    margin-top: 3px;
+    padding-top: 5px;
+}
+
+.bp-cover-row {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-wrap: wrap;
+}
+
+.bp-cover-row :deep(.n-input-number) {
+    width: 64px;
+}
+
+.bp-cover-label {
+    font-size: 11px;
+    color: var(--bp-muted);
+}
+
+.bp-cover-hint {
+    font-size: 11px;
+    color: var(--bp-muted);
+    margin-top: 3px;
+    line-height: 1.5;
+}
+
+.bp-empty {
+    grid-column: 1 / -1;
+    text-align: center;
+    color: var(--bp-muted);
+    padding: 14px 0;
+    font-size: 12px;
+}
+
+/* ── 账号表 ───────────────────────────────────────────── */
+.bp-acct-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.bp-input,
+.bp-select {
+    height: 26px;
+    border: 1px solid #dbe2f0;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #1f2937;
+    font-size: 12px;
+    padding: 0 8px;
+    outline: none;
+}
+
+.bp-input {
+    width: 220px;
+}
+
+.bp-input:focus,
+.bp-select:focus {
+    border-color: #93b4ff;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.12);
+}
+
+.bp-clear-filter {
+    margin-left: 0;
+    font-size: 12px;
+}
+
+.bp-acct-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.bp-table-empty {
+    text-align: center;
+    color: var(--bp-muted);
+    padding: 16px 0;
+    font-size: 12px;
+    border: 1px dashed #e5e9f2;
+    border-radius: 8px;
+}
+
+.bp-table-wrap {
+    border: 1px solid #eef1f6;
+    border-radius: 8px;
+    overflow: auto;
+    max-height: 380px;
+    min-width: 0;
+}
+
+.bp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    table-layout: fixed;
+}
+
+.bp-table th,
+.bp-table td {
+    padding: 4px 8px;
+    text-align: left;
+    border-bottom: 1px solid #f1f4f9;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bp-table th {
+    background: #f8faff;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--bp-muted);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.bp-table .col-account {
+    width: 32%;
+}
+
+.bp-table .col-provider {
+    width: 24%;
+}
+
+.bp-table .col-time {
+    width: 20%;
+}
+
+.bp-table .col-result {
+    width: 24%;
+}
+
+.bp-table tbody tr:hover {
+    background: #f8faff;
+}
+
+.bp-cell-strong {
+    font-weight: 600;
+    color: #111827;
+}
+
+.bp-acct-name {
+    margin-right: 6px;
+}
+
+.bp-ago {
+    margin-left: 6px;
+    color: var(--bp-muted);
+    font-size: 11px;
+}
+
+.bp-provider {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.bp-result-ellipsis {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+}
+
+.bp-tag {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 15px;
+}
+
+.bp-tag.is-bad {
+    color: #b91c1c;
+    background: #fef2f2;
+}
+
+.bp-muted {
+    color: var(--bp-muted);
+}
+
+.bp-ok {
+    color: #15803d;
+}
+
+.bp-err {
+    color: var(--danger, #b91c1c);
+}
+
+.bp-empty-cell {
+    text-align: center;
+    color: var(--bp-muted);
+    padding: 12px 0;
+    font-size: 12px;
+}
+
+/* ── 窄屏 ─────────────────────────────────────────────── */
+@media (max-width: 1500px) {
+    .bp-ch-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1200px) {
+    .bp-cfg-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .bp-ch-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .bp-acct-cols {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+</style>

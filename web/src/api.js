@@ -546,6 +546,58 @@ export async function saveMakeupConfig(checkinMakeup, revision) {
 }
 
 /**
+ * 余额巡检状态：配置 + 每渠道队列进度 + 每号最近查询结果 + 网关自动查询现状。
+ */
+export async function fetchBalancePatrol() {
+    return requestJson('/api/router/balance-patrol');
+}
+
+/**
+ * 手动立即巡检：逐渠道各查一个号（后台串行跑）。巡检没开 / 正在跑时后端回 409。
+ */
+export async function runBalancePatrolNow() {
+    return requestJson('/api/router/balance-patrol/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
+ * 保存余额巡检配置（整块 balancePatrol）。
+ * 启用时后端会校验网关自动查询是否全部关掉，没关会回 409 并带 autoOn 名单。
+ */
+export async function saveBalancePatrolConfig(balancePatrol, revision) {
+    const body = { routing: { balancePatrol } };
+    if (revision !== undefined && revision !== null) {
+        body.revision = revision;
+    }
+    return requestJson('/api/router/balance-patrol', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}
+
+/**
+ * 网关自动查询现状（只读）：每个启用账号的 usageQuery 开关与间隔。
+ */
+export async function fetchBalancePatrolGateway() {
+    return requestJson('/api/router/balance-patrol/gateway');
+}
+
+/**
+ * 一键关闭网关自动查询：批量写 usageQuery.enabled=false，写后回读核对。
+ */
+export async function disableGatewayAutoQuery() {
+    return requestJson('/api/router/balance-patrol/gateway/off', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
  * 补签开关读数（只读）：签到条目的 retryTime，有值 = 网关补签轮开着。
  * 后端 30 秒缓存，手动刷新传 true 跳缓存。
  *

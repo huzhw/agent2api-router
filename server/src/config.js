@@ -401,6 +401,39 @@ export const DEFAULTS = {
             }
         },
         /**
+         * 余额巡检（Router 接管「什么时候查余额」）。
+         *
+         * 背景：网关自己的自动余额查询按账号 usageQuery.interval 到点就查，同一批添加的号
+         * 会在同一秒一起到期（2026-12-15 21:42:36 六个 AutoClaw 号同秒刷新后被上游判违规封禁）。
+         * 本功能关掉网关的自动查询，改由 Router 按「渠道」排节拍、区间随机、逐号串行地调
+         * 网关现成的单号查询接口（GET /api/accounts/usage?id=）。
+         *
+         * - 节拍按渠道族：同一渠道内一次只查一个号（队首轮转），同渠道内两次查询之间 =
+         *   当前档位的随机间隔；每号真实周期 = 间隔 × 该渠道号数；
+         * - 两档区间：渠道有处理中请求或近 activeWindowSec 有请求 = 活跃，用 activeRangeSec；
+         *   其余 = 空闲，用 idleRangeSec；
+         * - providerRanges 按渠道族覆盖（键 = 渠道族键，值 = {active:[min,max], idle:[min,max]}）；
+         * - gapRangeSec：全局两次查询之间的随机等待，避免不同渠道撞在同一秒；
+         * - 互斥：网关账号只要还有 usageQuery.enabled=true（或没配 usageQuery = 网关缺省
+         *   60 秒自动查），巡检就暂停并记账，不自动替你写网关。
+         * enabled 默认关，页面打开开关才跑。
+         */
+        balancePatrol: {
+            enabled: false,
+            /** 活跃档：8–12 分钟（同渠道相邻两次查询之间的随机间隔） */
+            activeRangeSec: [480, 720],
+            /** 空闲档：25–45 分钟 */
+            idleRangeSec: [1500, 2700],
+            /** 全局两次查询之间的随机等待 */
+            gapRangeSec: [5, 15],
+            /** 近多少秒内有请求算「活跃」 */
+            activeWindowSec: 300,
+            /** 单号查询超时（秒） */
+            timeoutSec: 60,
+            /** 渠道覆盖：{ 渠道族键: { active:[min,max], idle:[min,max] } } */
+            providerRanges: {}
+        },
+        /**
          * 保留积分（网关层，每日轮换）：按渠道配一个阈值区间，每天给该渠道每个号
          * 随机挑一个值写进网关的「余额低于阈值跳过」限制器，避免号被打到 0 后被网关
          * 标成「限流·已跳过」（0 分号既不能转发、余额查询也容易被判失败）。

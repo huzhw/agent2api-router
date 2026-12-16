@@ -387,6 +387,35 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   页面在「换号规则与失败 → 渠道专属失败」（名单 + 一键恢复 + 熔断口径）；
 - 阈值与时长在 `shared/failureDurations.js` 的 `ENTRY_FUSE_POLICY`（唯一真源，前后端同读）。
 
+### 1.11 余额巡检（Router 接管余额查询节奏）
+
+网关自己的自动余额查询按账号 `usageQuery.interval` 到点就查，同一批添加的号会在同一秒
+一起到期（2026-12-15 21:42:36 六个 AutoClaw 号同秒刷新后被上游判违规封禁）。余额查询改由
+Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/balancePatrol.js`）：
+
+- **节拍按渠道族**：同一渠道内一次只查一个号（队首轮转），同渠道相邻两次查询之间的间隔
+  从区间里随机抽；每号真实周期 = 间隔 × 该渠道号数（`shared/channelFamily.js` 判族）；
+- **两档区间**：渠道有处理中请求或近 `activeWindowSec` 秒内有请求 = 活跃（`activeRangeSec`，
+  默认 8–12 分钟）；其余 = 空闲（`idleRangeSec`，默认 25–45 分钟）；每渠道可在
+  `providerRanges[族键]` 覆盖 `{active:[min,max], idle:[min,max]}`；
+- **全局 gap**：任意两次查询之间随机等 `gapRangeSec`（默认 5–15 秒），避免跨渠道撞同一秒；
+  一次只发一个查询（串行），失败记一笔、该渠道按区间顺延，不重打；
+- **互斥（硬）**：巡检与网关自动查询不能同时开。保存配置 `enabled=true` 时先读网关账号清单，
+  任一启用账号 `usageQuery.enabled=true`（或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查）
+  就 409 拒绝并给名单；运行期每一拍开跑前再核一次，发现被重新打开（含新加的号）本轮暂停、
+  记台账、页面红条 —— 不自动替人写网关；
+- **关自动查询**：`POST /api/router/balance-patrol/gateway/off` → 网关
+  `POST /api/accounts/batch`（`action: usageQuery`，只改这一字段）批量置 `{enabled:false}`，
+  写后回读核对；
+- **查询接口**：`GET /api/accounts/usage?id=<id>`（网关手动查询路径，会写网关 usage 记录并重置
+  自动轮询的到期计时；撞 401 时网关内部仍自动续期一次，绕不开）；
+- **进度落盘**：`server/data/balance-patrol.json`（每渠道下次时刻 / 上次结果、每号最近结果），
+  重启续跑；读数仍走网关 usage 快照，Router 的余额闸与页面展示不变；
+- **管理**：路由中心「余额巡检」页（配置 + 渠道节拍 + 账号进度 + 关闭网关自动查询）；
+  定时任务行 `router::余额巡检`（可立即跑，失败进 `router_task_fail`）；接口
+  `GET/PUT /api/router/balance-patrol`、`POST /api/router/balance-patrol/run`、
+  `GET /api/router/balance-patrol/gateway`、`POST /api/router/balance-patrol/gateway/off`。
+
 ## 二、日报管家与 Agent2API 的关系
 
 一句话：**面板是 Agent2API 的「看板 + 配置手 + 重启按钮」，不是链路上的一跳；模型请求永远不经过 18787。**
@@ -579,4 +608,4 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-15
+最后修改：2026-12-16

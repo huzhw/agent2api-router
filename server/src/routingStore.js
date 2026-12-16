@@ -100,7 +100,7 @@ export function taskFailRowOf(row) {
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'visionDisabledProviders', 'visionEnabledProviders',
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'visionDisabledProviders', 'visionEnabledProviders',
     'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders'];
 
 /**
@@ -112,6 +112,8 @@ const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
+/** 余额巡检默认值（与 config.js 的 DEFAULTS.routing.balancePatrol 同源）。 */
+const PATROL_DEFAULTS = DEFAULTS.routing.balancePatrol;
 
 /**
  * 对外模型 id 的历史默认值集合（都不是用户亲手填的）：
@@ -311,6 +313,7 @@ export function normalizeRouting(input) {
     routing.modelCapability = normalizeModelCapability(source.modelCapability);
     routing.modelAliases = normalizeModelAliases(source.modelAliases);
     routing.checkinMakeup = normalizeCheckinMakeup(source.checkinMakeup);
+    routing.balancePatrol = normalizeBalancePatrol(source.balancePatrol);
     routing.visionDisabledProviders = normalizeProviderList(source.visionDisabledProviders);
     routing.visionEnabledProviders = normalizeProviderList(source.visionEnabledProviders);
     routing.toolDisabledProviders = normalizeProviderList(source.toolDisabledProviders);
@@ -398,6 +401,94 @@ export function normalizeCheckinMakeup(input) {
             enabled: typeof bootSource.enabled === 'boolean' ? bootSource.enabled : MAKEUP_DEFAULTS.boot.enabled,
             startTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(bootStartText) ? bootStartText : MAKEUP_DEFAULTS.boot.startTime
         }
+    };
+}
+
+/**
+ * 余额巡检配置校验：
+ * - 三组区间（活跃 / 空闲 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），夹到允许范围、写反了对调；
+ * - activeWindowSec 夹 60–3600 秒，timeoutSec 夹 10–300 秒；
+ * - providerRanges 按渠道族键收：值可只给 active 或只给 idle，非法条目直接丢弃（最多 200 条）。
+ * 非法值一律回落默认，保证调度器拿到的形状稳定。
+ */
+export function normalizeBalancePatrol(input) {
+    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    const D = PATROL_DEFAULTS;
+    const enabled = typeof source.enabled === 'boolean' ? source.enabled : D.enabled;
+
+    /**
+     * 一对秒数区间：单值收成 [v,v]；非数字 / 缺省回落默认；夹到 [low, high]，写反了对调。
+     */
+    function range(value, fallback, low, high) {
+        let a;
+        let b;
+        if (Array.isArray(value) && value.length >= 2) {
+            a = Number(value[0]);
+            b = Number(value[1]);
+        } else if (Number.isFinite(Number(value))) {
+            a = Number(value);
+            b = Number(value);
+        } else {
+            a = fallback[0];
+            b = fallback[1];
+        }
+        if (!Number.isFinite(a) || !Number.isFinite(b)) {
+            a = fallback[0];
+            b = fallback[1];
+        }
+        a = Math.min(high, Math.max(low, Math.round(a)));
+        b = Math.min(high, Math.max(low, Math.round(b)));
+        if (a > b) {
+            const swapped = a;
+            a = b;
+            b = swapped;
+        }
+        return [a, b];
+    }
+
+    const rawWindow = Number(source.activeWindowSec);
+    const activeWindowSec = Number.isFinite(rawWindow)
+        ? Math.min(3600, Math.max(60, Math.round(rawWindow)))
+        : D.activeWindowSec;
+    const rawTimeout = Number(source.timeoutSec);
+    const timeoutSec = Number.isFinite(rawTimeout)
+        ? Math.min(300, Math.max(10, Math.round(rawTimeout)))
+        : D.timeoutSec;
+
+    const providerRanges = {};
+    if (source.providerRanges && typeof source.providerRanges === 'object' && !Array.isArray(source.providerRanges)) {
+        for (const [rawKey, rawVal] of Object.entries(source.providerRanges)) {
+            const key = String(rawKey ?? '').trim().toLowerCase();
+            if (!key || key.length > 64) {
+                continue;
+            }
+            if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) {
+                continue;
+            }
+            const item = {};
+            if (rawVal.active !== undefined) {
+                item.active = range(rawVal.active, D.activeRangeSec, 30, 86400);
+            }
+            if (rawVal.idle !== undefined) {
+                item.idle = range(rawVal.idle, D.idleRangeSec, 30, 86400);
+            }
+            if (item.active || item.idle) {
+                providerRanges[key] = item;
+            }
+            if (Object.keys(providerRanges).length >= 200) {
+                break;
+            }
+        }
+    }
+
+    return {
+        enabled,
+        activeRangeSec: range(source.activeRangeSec, D.activeRangeSec, 30, 86400),
+        idleRangeSec: range(source.idleRangeSec, D.idleRangeSec, 30, 86400),
+        gapRangeSec: range(source.gapRangeSec, D.gapRangeSec, 0, 600),
+        activeWindowSec,
+        timeoutSec,
+        providerRanges
     };
 }
 
