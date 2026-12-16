@@ -8,19 +8,29 @@ import { DATA_DIR } from './config.js';
  * ── 为什么 Router 要自己排余额查询 ────────────────────────────────
  * 网关自己的自动余额查询按账号 `usageQuery.interval` 到点就查，同一批添加的号
  * 会在同一秒一起到期（2026-12-15 21:42:36 六个 AutoClaw 号同秒刷新后被上游判
- * 违规封禁）。Router 关掉网关的自动查询，改由自己按「渠道」排节拍：
+ * 违规封禁）。Router 关掉网关的自动查询，改由自己按「渠道」排节拍。
  *
- * - 节拍按渠道族（同家上游的插件条目归一族）：同一渠道内一次只查一个号（队首轮转），
- *   同渠道相邻两次查询之间的间隔从区间里随机抽；每号真实周期 = 间隔 × 该渠道号数；
- * - 两条互不相干的逻辑：
- *   ① 活跃号：每个渠道当前被选中的单活跃号（channelState.activeAccountId）。
- *      **不排定时**：只有该渠道真的接到请求（请求结束、lastServedAt 前进）才触发它本人的余额查询；
- *      没有请求就不查（空闲号不占轮转队列、也不空转）。同一号有最小防抖间隔，避免每单都打上游；
- *   ② 默认轮转：其它账号按渠道队列轮转（channelState 判族），区间用 idleRangeSec
- *      （providerRanges[族键].idle 可覆盖）；活跃号正在接单时不跑默认队列，空闲后才轮到其它号；
- * - 同一渠道（族）20 秒渠道锁：活跃号线与默认队列共用一把锁，任何两次查询至少隔 20 秒；
- * - 全局两次查询之间再抽一次 `gapRangeSec` 的随机等待，避免不同渠道撞在同一秒；
- * - 一次只发一个查询（串行），失败记一笔、该渠道按区间顺延，不重打。
+ * ── 一套逻辑：每个号一个「下次查询时刻」 ──────────────────────────
+ * 全局只有一个调度口径 —— 每个号记两个时刻：`at`（上次查询**开始**时刻）与
+ * `nextAt`（下次查询时刻）。每一拍挑**到期最久**的那一个号查掉。不再有渠道级
+ * 游标、不再有「活跃号水位」，也没有两条并行的查询线；页面上的「活跃号 / 默认
+ * 轮转」两套卡片只是同一份 nextAt 按档位分组的视图。
+ *
+ * - 到期时刻：普通号 = 自己的 `nextAt`；活跃号（渠道当前在用、且上次查它之后
+ *   又有新请求）= `min(nextAt, at + 活跃号最短间隔)` —— 它从长档被重新拉回短档；
+ * - 查完排下一次：本次查的是活跃号 → 现在 + 活跃号间隔（短档）；否则 → 现在 +
+ *   轮转间隔 × 该渠道轮转号数（长档，回到默认队列）；
+ * - 活跃号短档到期后若没有新请求：不补查，直接降回长档（`lane` 从 active 改
+ *   default），少打一次无意义的上游查询；
+ * - 新号错开：同族第一次出现的号按网关顺序，第 i 个 = 现在 + i × 轮转间隔，
+ *   一批新号不会同秒打上游；
+ * - 忙渠道不挡其它号：此刻有在途请求也照查到期号。旧版按 `inFlight` 整族跳过，
+ *   结果繁忙渠道的其它号永远轮不到、余额读数一直停在旧值；
+ * - 水位记在查询开始时（`at` = 查询开始时刻）：查询期间到达的请求不会被吞，
+ *   下一次仍判定成「有新流量」；
+ * - 同族 20 秒渠道锁：短档与长档共用，任何两次查询至少隔 20 秒；
+ * - 全局间隔：查询结束后抽一次并固定到到期，期间不重抽，避免不同渠道撞同一秒；
+ * - 一次只发一个查询（串行），失败记一笔、该号照常按间隔排下一次，不重打。
  *
  * ── 互斥（网关自动查询必须关掉）────────────────────────────────
  * 巡检开跑前校验：网关账号里只要还有启用的号 `usageQuery` 没关（`enabled=true`，
@@ -34,17 +44,24 @@ import { DATA_DIR } from './config.js';
  * 不写网关库、不改网关源码。手动查余额撞上 401 时网关内部仍会自动续期一次，
  * 这条链路绕不开（网关核心写死），但一次只查一个号、时刻错开，不再是同秒批量。
  *
- * 进度落 `server/data/balance-patrol.json`（每渠道下次时刻 / 上次结果、每号上次结果），
+ * 进度落 `server/data/balance-patrol.json`（每号 at / nextAt / lane + 渠道锁与最近结果），
  * 重启续跑。
  */
 
-/** 调度 tick：15 秒看一次有没有到期的渠道；每 tick 最多发一个查询（全局串行） */
+/** 调度 tick：15 秒看一次有没有到期的号；每 tick 最多发一个查询（全局串行） */
 export const TICK_MS = 15 * 1000;
 /**
  * 渠道锁：同一渠道（族）内任意两次余额查询至少间隔 20 秒。
  * 即使手动「立即巡检」与定时 tick 前后脚撞上、或手动连点两次，也不允许 20 秒内换另一个号再查。
  */
 export const CHANNEL_QUERY_LOCK_MS = 20 * 1000;
+/**
+ * 活跃号最短查询间隔（缺省 30 秒，比旧版 60 秒减半）。
+ * 只在配置没给 `activeRangeSec` 时兜底；页面「活跃号间隔」改的就是它。
+ */
+export const ACTIVE_MIN_GAP_MS = 30 * 1000;
+/** 「渠道真的在用」的判定窗口：近 5 分钟内接过请求、或此刻有在途请求；只用于认定活跃号 */
+export const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
 /** 进度文件 */
 const STATE_FILE = path.join(DATA_DIR, 'balance-patrol.json');
 /** 网关账号清单缓存：tick 与页面轮询共用，避免把网关打爆 */
@@ -53,12 +70,8 @@ const ACCOUNTS_CACHE_TTL_MS = 30 * 1000;
 const ACCOUNTS_KEEP = 500;
 
 /** 缺省值：与 config.js 的 DEFAULTS.routing.balancePatrol 同值，防调用方没给全 */
-/** 活跃号查询的最小防抖：它由请求触发，但同一个渠道 60 秒内最多因请求触发一次，避免每单都打上游 */
-export const ACTIVE_REFRESH_MIN_GAP_MS = 60 * 1000;
-/** 「渠道真的在用」的判定窗口：近 5 分钟内接过请求、或此刻有在途请求；只用于认定活跃，不是查询间隔 */
-export const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
-/** 默认轮转队列（非活跃号）区间 = idleRangeSec */
 const DEFAULT_IDLE_RANGE = [1500, 2700];
+const DEFAULT_ACTIVE_RANGE = [30, 30];
 const DEFAULT_GAP_RANGE = [5, 15];
 const DEFAULT_TIMEOUT_SEC = 60;
 
@@ -98,35 +111,22 @@ export function autoQueryOn(account) {
 }
 
 /**
- * 取队列里的下一个号：从 lastAccountId 的下一个开始（轮转），找不到就从第一个开始。
- * 队列顺序保持调用方传入的账号顺序（网关顺序，稳定）。
- *
- * @param {string[]} queue 账号 id 列表
- * @param {string} lastAccountId 上次查的账号 id
- * @returns {string|null}
- */
-export function nextAccountId(queue, lastAccountId) {
-    if (!Array.isArray(queue) || queue.length === 0) {
-        return null;
-    }
-    const index = queue.indexOf(lastAccountId);
-    if (index < 0) {
-        return queue[0];
-    }
-    return queue[(index + 1) % queue.length];
-}
-
-/**
- * 取某渠道默认轮转（非活跃号）的生效区间：渠道覆盖优先，否则全局 idleRangeSec。
+ * 取某渠道的生效区间：渠道覆盖优先，否则全局。
  *
  * @param {object} settings balancePatrol 配置
  * @param {string} familyKey 渠道族键
+ * @param {'idle'|'active'} [kind] 档位：idle = 默认轮转，active = 活跃号
  * @returns {[number, number]}
  */
-export function effectiveRange(settings, familyKey) {
+export function effectiveRange(settings, familyKey, kind = 'idle') {
     const override = settings?.providerRanges?.[String(familyKey ?? '').toLowerCase()];
-    if (Array.isArray(override?.idle) && override.idle.length >= 2) {
-        return override.idle;
+    if (Array.isArray(override?.[kind]) && override[kind].length >= 2) {
+        return override[kind];
+    }
+    if (kind === 'active') {
+        return Array.isArray(settings?.activeRangeSec) && settings.activeRangeSec.length >= 2
+            ? settings.activeRangeSec
+            : DEFAULT_ACTIVE_RANGE;
     }
     return Array.isArray(settings?.idleRangeSec) && settings.idleRangeSec.length >= 2
         ? settings.idleRangeSec
@@ -151,7 +151,7 @@ function sleep(ms) {
  * @param {object} options.client 网关客户端子集：accounts / accountUsage / setAccountsUsageQuery
  * @param {Function} [options.familyKeyOf] 渠道族判定（传给 shared/channelFamily.js）
  * @param {Function} [options.activeAccountOf] 渠道当前活跃号（返回 activeAccountId，没有返回空）
- * @param {Function} [options.channelActivityOf] 渠道运行态（返回 { inFlight, lastServedAt }，用于判断「有没有接到请求」）
+ * @param {Function} [options.channelActivityOf] 渠道运行态（返回 { inFlight, lastServedAt }）
  * @param {Function} [options.logLine] 日志函数 (scope, message)
  * @param {() => number} [options.random] 随机源（测试注入）
  */
@@ -167,14 +167,11 @@ export function createBalancePatrol({
     stateFile = STATE_FILE
 }) {
     /**
-     * 进度：channels[族键] = {
-     *   nextAt（默认轮转下次到期）/ lastAccountId（默认队列指针）,
-     *   activeCheckedServedAt（活跃号上次查询时渠道的 lastServedAt）、
-     *   lastQueryAccountId / lastQueryAccountName / lastLane（最近一次查询）,
-     *   lastAt / finishedAt（渠道锁）/ lastOk / lastError,
-     *   activeLastAt / activeLastOk / activeLastError（活跃号线最近结果）,
-     *   defaultLastAt / defaultLastOk / defaultLastError（默认轮转线最近结果）
-     * }；accounts[id] = { at, ok, error, name, provider }
+     * 进度：
+     * - accounts[id] = { at, ok, error, name, provider, nextAt, lane } —— 每个号唯一的
+     *   「上次查询开始时刻 / 下次查询时刻 / 上次走的档位」；at=0 表示还没查过。
+     * - channels[族键] = { lastAt, finishedAt, lastOk, lastError, lastQueryAccountId,
+     *   lastQueryAccountName, lastLane } —— 渠道锁（20 秒）与最近一次查询摘要。
      */
     let state = { channels: {}, accounts: {} };
     let running = false;
@@ -184,6 +181,8 @@ export function createBalancePatrol({
     let cachePending = null;
     /** 上次暂停原因（日志去重：同一原因只打一次） */
     let lastPauseLog = '';
+    /** 启动首拍是否已经做过「积压重排」（进程内只做一次，避免重启后连环补查） */
+    let bootRebalanced = false;
     /** 全局间隔到期时刻（毫秒）：每次查询后固定抽一次「下一次间隔」，到期前不再重抽 */
     let gapUntil = 0;
     let lastTickAt = 0;
@@ -226,18 +225,35 @@ export function createBalancePatrol({
         }
     }
 
-    /** 启动装载：渠道/账号进度原样续跑（过期的 nextAt 自然会在下一 tick 跑）。 */
+    /**
+     * 启动装载：每号的 at / nextAt 原样续跑。
+     *
+     * 旧版本进度文件里账号记录只有 `at`、没有 `nextAt`（渠道级 nextAt / 游标 /
+     * activeCheckedServedAt 一并忽略）：这里按「上次查询时刻 + 一个轮转间隔」补
+     * nextAt，没查过的留给调度第一拍按新号错开。
+     */
     function loadState() {
         try {
             if (!fs.existsSync(stateFile)) {
                 return;
             }
             const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-            if (parsed && typeof parsed === 'object') {
-                state = {
-                    channels: parsed.channels && typeof parsed.channels === 'object' ? parsed.channels : {},
-                    accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {}
-                };
+            if (!parsed || typeof parsed !== 'object') {
+                return;
+            }
+            state = {
+                channels: parsed.channels && typeof parsed.channels === 'object' ? parsed.channels : {},
+                accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {}
+            };
+            const intervalSec = pickRangeValue(effectiveRange(settings(), '', 'idle'));
+            for (const [id, book] of Object.entries(state.accounts)) {
+                if (!book || typeof book !== 'object') {
+                    delete state.accounts[id];
+                    continue;
+                }
+                if (!Number(book.nextAt) && Number(book.at) > 0) {
+                    book.nextAt = Number(book.at) + intervalSec * 1000;
+                }
             }
         } catch (error) {
             logLine('balance-patrol', `巡检进度读取失败（按空进度开始）：${error.message}`);
@@ -248,7 +264,7 @@ export function createBalancePatrol({
      * 读网关账号清单（30 秒缓存 + 并发合并）。
      * 读失败时保留上一次成功读数并记 error，不抛给调用方。
      *
-     * @param {boolean} [force] 跳过缓存
+     * @param {boolean} [force] 跳过缓存（启用校验 / 手动巡检用）
      * @returns {Promise<{accounts: object[], error: string}>}
      */
     async function readAccounts(force = false) {
@@ -339,7 +355,7 @@ export function createBalancePatrol({
 
     /**
      * 渠道此刻是否「真的在用」：有在途请求，或近 ACTIVE_WINDOW_MS 内接过请求。
-     * 只用于认定活跃号；没在用的渠道没有活跃号，全部账号走默认轮转。
+     * 只用于认定活跃号；没在用的渠道没有活跃号，全部号走默认轮转。
      *
      * @param {string} family 渠道族键
      * @param {number} [now] 当前时刻
@@ -351,59 +367,154 @@ export function createBalancePatrol({
         return Number(activity?.inFlight) > 0 || (servedAt > 0 && now - servedAt <= ACTIVE_WINDOW_MS);
     }
 
-    /**
-     * 查一个渠道的一个号并记账（调用方负责互斥校验与 gap 等待）。
-     *
-     * lane = 'active'：查该渠道当前活跃号（独立节拍，不占默认轮转队列）；
-     * lane = 'default'：默认轮转队列里的下一个号（跳过当前活跃号）。
-     *
-     * @param {string} family 渠道族键
-     * @param {object[]} list 该渠道的启用账号（网关顺序）
-     * @param {'active'|'default'} [lane] 哪条逻辑
-     */
-    async function queryFamily(family, list, lane = 'default') {
-        const current = settings();
-        // 渠道锁：同一渠道 20 秒内只能查一个号（两条线共用）；未到锁释放时刻直接把该线到期推后
+    /** 渠道锁到期时刻（同一渠道族内任意两次查询至少隔 20 秒）。 */
+    function channelLockUntil(family) {
         const book = state.channels[family] ?? {};
         const lockFrom = Number(book.finishedAt) || Number(book.lastAt) || 0;
-        const lockUntil = lockFrom > 0 ? lockFrom + CHANNEL_QUERY_LOCK_MS : 0;
+        return lockFrom > 0 ? lockFrom + CHANNEL_QUERY_LOCK_MS : 0;
+    }
+
+    /**
+     * 统一排期：给每个号算出「到期时刻」，并顺手处理两件一次性的事 ——
+     * ① 新号按渠道错开首次到期（不会一批同秒打上游）；
+     * ② 停机太久造成的积压重排（过期超过两个轮转间隔的号超过一个时，按过期程度
+     *    重新错开），避免重启后同一渠道连环补查。
+     *
+     * 返回按到期时刻升序的候选数组，每项：
+     * { family, account, id, at, nextAt, lane, dueAt, isActive, fresh, cycleCount, activeRange, idleRange }
+     *
+     * @param {object[]} enabledList 启用的网关账号
+     * @param {boolean} [persistChanges] 有排期变化时是否落盘（status 传 true，保证页面读数稳定）
+     * @returns {object[]}
+     */
+    function buildSchedule(enabledList, persistChanges = true) {
+        const current = settings();
         const now = Date.now();
-        if (lockUntil > now) {
-            // 渠道锁没释放：默认轮转把到期推后；活跃号保持「待刷新」，下一拍再试
-            if (lane === 'default') {
-                state.channels[family] = {
-                    ...book,
-                    nextAt: Math.max(Number(book.nextAt) || 0, lockUntil)
+        const families = groupFamilies(enabledList);
+        const rows = [];
+        let dirty = false;
+
+        for (const [family, list] of families) {
+            const activity = channelActivityOf(family);
+            const servedAt = Number(activity?.lastServedAt) || 0;
+            const inFlight = Number(activity?.inFlight) || 0;
+            const inUse = channelInUse(family, now);
+            const activeId = inUse ? activeAccountIdOf(family, list) : '';
+            const idleRange = effectiveRange(current, family, 'idle');
+            const activeRange = effectiveRange(current, family, 'active');
+            const activeMinGapMs = (Number(activeRange[0]) || DEFAULT_ACTIVE_RANGE[0]) * 1000;
+            const cycleCount = Math.max(1, list.filter(item => String(item.id) !== activeId).length);
+
+            // ① 新号：同族按网关顺序错开（第一个立即到期，其余每个隔一个轮转间隔）
+            const newcomers = list.filter(item => !Number(state.accounts[String(item.id)]?.nextAt));
+            newcomers.forEach((account, rank) => {
+                const id = String(account.id);
+                const previous = state.accounts[id] ?? {};
+                state.accounts[id] = {
+                    ...previous,
+                    at: Number(previous.at) || 0,
+                    ok: previous.ok === undefined ? null : previous.ok,
+                    error: String(previous.error ?? ''),
+                    name: accountNameOf(account),
+                    provider: String(account.provider ?? ''),
+                    nextAt: now + rank * (Number(idleRange[0]) || 0) * 1000,
+                    lane: String(previous.lane ?? '')
                 };
+                dirty = true;
+            });
+
+            // ② 积压重排：启动首拍只要同族不止一个号过期就按间隔重新错开（停机 / 迁移后
+            //    不会连环补查）；运行期只在最老那个号过期超过一个轮转间隔时才重排
+            const overdueRows = list
+                .filter(item => String(item.id) !== activeId)
+                .map(item => ({ id: String(item.id), nextAt: Number(state.accounts[String(item.id)]?.nextAt) || 0 }))
+                .filter(item => item.nextAt > 0 && item.nextAt <= now)
+                .sort((left, right) => left.nextAt - right.nextAt);
+            const needRebalance = overdueRows.length > 1
+                && (!bootRebalanced || now - overdueRows[0].nextAt > idleRange[1] * 1000);
+            if (needRebalance) {
+                overdueRows.forEach((item, rank) => {
+                    state.accounts[item.id].nextAt = now + rank * (Number(idleRange[0]) || 0) * 1000;
+                });
+                dirty = true;
             }
-            lastTickAt = now;
-            return { queried: false, skipped: 'channel-lock' };
+
+            // ③ 逐号算到期时刻
+            for (const account of list) {
+                const id = String(account.id);
+                const book = state.accounts[id];
+                const at = Number(book.at) || 0;
+                let nextAt = Number(book.nextAt) || 0;
+                let lane = String(book.lane ?? '');
+                const isActive = Boolean(activeId) && id === activeId;
+                // 活跃号：上次查它之后又有新请求（at 记的是查询开始时刻，查询期间到达的也算）；
+                // 有在途请求也算有新流量（release 前 lastServedAt 还没前进）
+                const fresh = isActive && (servedAt > at || inFlight > 0);
+                // 短档到期却没有新请求：不补查，直接降回长档
+                if (lane === 'active' && !fresh && nextAt <= now) {
+                    nextAt = now + pickRangeValue(idleRange, random) * cycleCount * 1000;
+                    state.accounts[id].nextAt = nextAt;
+                    state.accounts[id].lane = 'default';
+                    lane = 'default';
+                    dirty = true;
+                }
+                // 活跃号且有新流量：长档的号被拉回短档（至少隔一个活跃号最短间隔）
+                const dueAt = fresh && lane !== 'active'
+                    ? Math.min(nextAt, at + activeMinGapMs)
+                    : nextAt;
+                rows.push({
+                    family,
+                    account,
+                    id,
+                    at,
+                    nextAt,
+                    lane,
+                    dueAt,
+                    isActive,
+                    fresh,
+                    cycleCount,
+                    activeRange,
+                    idleRange
+                });
+            }
         }
-        const activeId = lane === 'active'
-            ? activeAccountIdOf(family, list)
-            : (channelInUse(family, now) ? activeAccountIdOf(family, list) : '');
-        let account = null;
-        if (lane === 'active') {
-            account = activeId ? list.find(item => String(item.id) === activeId) : null;
-            if (!account) {
-                return { queried: false, skipped: 'no-active' };
-            }
-        } else {
-            // 默认队列排除当前活跃号：活跃号由独立节拍负责，不在这里占轮转位
-            const queue = list.filter(item => String(item.id) !== activeId);
-            const queueIds = queue.map(item => String(item.id));
-            const nextId = nextAccountId(queueIds, String(book.lastAccountId ?? ''));
-            account = nextId ? queue.find(item => String(item.id) === nextId) : null;
-            if (!account) {
-                return { queried: false, skipped: 'empty' };
-            }
+
+        if (!bootRebalanced && families.size > 0) {
+            bootRebalanced = true;
+        }
+        if (dirty && persistChanges) {
+            persist();
+        }
+        rows.sort((left, right) => (left.dueAt - right.dueAt)
+            || left.family.localeCompare(right.family)
+            || left.id.localeCompare(right.id));
+        return rows;
+    }
+
+    /**
+     * 查一个号并记账（调用方负责互斥校验与全局 gap 等待）。
+     *
+     * 查完排下一次：本次是活跃号 → 短档（活跃号间隔）；否则 → 长档
+     * （轮转间隔 × 该渠道轮转号数）。`at` 记**查询开始**时刻，查询期间到达的
+     * 请求下一次仍判定成「有新流量」。
+     *
+     * @param {object} candidate buildSchedule 返回的候选项
+     * @param {object} current 当前配置
+     * @returns {Promise<{queried:boolean, skipped:string}>}
+     */
+    async function queryAccount(candidate, current) {
+        const { family, account, id, isActive, cycleCount, activeRange, idleRange } = candidate;
+        // 渠道锁：同一渠道 20 秒内只能查一个号（定时 / 手动共用）
+        if (channelLockUntil(family) > Date.now()) {
+            lastTickAt = Date.now();
+            return { queried: false, skipped: 'channel-lock' };
         }
         const timeoutMs = (Number(current.timeoutSec) || DEFAULT_TIMEOUT_SEC) * 1000;
         let queryOk = true;
         let queryError = '';
         const startedAt = Date.now();
         try {
-            const result = await client.accountUsage(String(account.id), timeoutMs);
+            const result = await client.accountUsage(id, timeoutMs);
             if (!result) {
                 queryOk = false;
                 queryError = '网关没返回查询结果';
@@ -417,11 +528,39 @@ export function createBalancePatrol({
         }
         const finishedAt = Date.now();
 
-        // 活跃号由请求触发，不排定时；默认轮转按 idleRangeSec 抽取下一次到期
-        const intervalSec = lane === 'default'
-            ? pickRangeValue(effectiveRange(current, family), random)
-            : 0;
-        const nextAt = lane === 'default' ? finishedAt + intervalSec * 1000 : 0;
+        // 排下一次：活跃号走短档，其它号走长档
+        const lane = isActive ? 'active' : 'default';
+        const intervalSec = lane === 'active'
+            ? pickRangeValue(activeRange, random)
+            : pickRangeValue(idleRange, random) * cycleCount;
+        const nextAt = finishedAt + intervalSec * 1000;
+        state.accounts[id] = {
+            at: startedAt,
+            ok: queryOk,
+            error: queryError,
+            name: accountNameOf(account),
+            provider: String(account.provider ?? ''),
+            nextAt,
+            lane
+        };
+        // 每号结果只留最近 ACCOUNTS_KEEP 条（按最近查询时刻裁掉最旧的）
+        const ids = Object.keys(state.accounts);
+        if (ids.length > ACCOUNTS_KEEP) {
+            ids.sort((left, right) => (Number(state.accounts[left]?.at) || 0) - (Number(state.accounts[right]?.at) || 0));
+            for (const oldId of ids.slice(0, ids.length - ACCOUNTS_KEEP)) {
+                delete state.accounts[oldId];
+            }
+        }
+        state.channels[family] = {
+            ...(state.channels[family] ?? {}),
+            lastAt: startedAt,
+            finishedAt,
+            lastOk: queryOk,
+            lastError: queryError,
+            lastQueryAccountId: id,
+            lastQueryAccountName: accountNameOf(account),
+            lastLane: lane
+        };
         // 全局间隔：查询结束后抽一次并固定到到期，期间不重抽
         const gapSec = pickRangeValue(
             Array.isArray(current.gapRangeSec) && current.gapRangeSec.length >= 2
@@ -430,53 +569,14 @@ export function createBalancePatrol({
             random
         );
         gapUntil = finishedAt + gapSec * 1000;
-
-        const nextBook = {
-            ...book,
-            lastQueryAccountId: String(account.id),
-            lastQueryAccountName: accountNameOf(account),
-            lastLane: lane,
-            lastAt: startedAt,
-            finishedAt,
-            lastOk: queryOk,
-            lastError: queryError
-        };
-        if (lane === 'active') {
-            // 记下这次查询时渠道的「已服务」水位：之后只有新请求才会再次触发
-            nextBook.activeCheckedServedAt = finishedAt;
-            nextBook.activeLastAt = startedAt;
-            nextBook.activeLastOk = queryOk;
-            nextBook.activeLastError = queryError;
-        } else {
-            // 只有默认轮转推进轮转指针；活跃号线查询不移动它
-            nextBook.lastAccountId = String(account.id);
-            nextBook.nextAt = nextAt;
-            nextBook.defaultLastAt = startedAt;
-            nextBook.defaultLastOk = queryOk;
-            nextBook.defaultLastError = queryError;
-        }
-        state.channels[family] = nextBook;
-        // 每号结果：只留最近 ACCOUNTS_KEEP 条（按最近查询时刻裁掉最旧的）
-        const accountsBook = state.accounts;
-        accountsBook[String(account.id)] = {
-            at: startedAt,
-            ok: queryOk,
-            error: queryError,
-            name: accountNameOf(account),
-            provider: String(account.provider ?? '')
-        };
-        const ids = Object.keys(accountsBook);
-        if (ids.length > ACCOUNTS_KEEP) {
-            ids.sort((left, right) => (Number(accountsBook[left]?.at) || 0) - (Number(accountsBook[right]?.at) || 0));
-            for (const id of ids.slice(0, ids.length - ACCOUNTS_KEEP)) {
-                delete accountsBook[id];
-            }
-        }
         persist();
         lastTickAt = Date.now();
         lastError = '';
         const laneText = lane === 'active' ? '活跃号（接单触发）' : '默认轮转';
-        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${family}）${queryOk ? '成功' : `失败：${queryError}`}${lane === 'default' ? `，${Math.round(intervalSec / 60)} 分钟后下一次` : ''}`);
+        const nextText = lane === 'active'
+            ? `${Math.round(intervalSec)} 秒后下一次`
+            : `${Math.round(intervalSec / 60)} 分钟后下一次`;
+        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${family}）${queryOk ? '成功' : `失败：${queryError}`}，${nextText}`);
         return { queried: true, skipped: '' };
     }
 
@@ -486,7 +586,7 @@ export function createBalancePatrol({
     }
 
     /**
-     * 一轮调度：取到期渠道，查队首的下一个号，更新下次时刻。
+     * 一轮调度：挑到期最久、且不在渠道锁窗内的那一个号查掉。
      * 互斥不满足（网关自动查询还开着）则本轮暂停、记账，不发任何查询。
      *
      * @returns {Promise<{queried:number, skipped:string}>}
@@ -501,8 +601,8 @@ export function createBalancePatrol({
         }
         running = true;
         try {
-            // 互斥判定必须用最新账号清单：缓存最多 30 秒，刚被重新打开的自动查询会被漏判
-            const { accounts, error } = await readAccounts(true);
+            // 账号清单走 30 秒缓存：互斥被重新打开最多晚 30 秒发现，期间不会发第二条
+            const { accounts, error } = await readAccounts(false);
             if (error) {
                 lastError = `读网关账号清单失败：${error}`;
                 return { queried: 0, skipped: 'accounts' };
@@ -517,53 +617,35 @@ export function createBalancePatrol({
             }
             clearPause();
 
-            const families = groupFamilies(enabledList);
             const now = Date.now();
-            // 活跃号由「渠道接到请求」触发（不是定时器）；有请求待刷新时本渠道不跑默认队列
-            const candidates = [];
-            for (const [family, list] of families) {
-                const book = state.channels[family] ?? {};
-                const activity = channelActivityOf(family);
-                const servedAt = Number(activity?.lastServedAt) || 0;
-                const inFlight = Number(activity?.inFlight) || 0;
-                // 只有「真的在用」的渠道才算有活跃号：近 5 分钟接过请求，或此刻有在途请求
-                const activeId = channelInUse(family, now) ? activeAccountIdOf(family, list) : '';
-                const trafficPending = Boolean(activeId) && servedAt > (Number(book.activeCheckedServedAt) || 0);
-                if (trafficPending) {
-                    const lastActiveAt = Number(book.activeLastAt) || 0;
-                    // 防抖窗内先不查（渠道正在用）；窗外的下一条查询就是活跃号本人
-                    if (now - lastActiveAt >= ACTIVE_REFRESH_MIN_GAP_MS) {
-                        candidates.push({ family, list, lane: 'active', dueAt: 0 });
-                    }
-                    continue;
-                }
-                // 有在途请求也算「正在用」，这一拍不查其它号
-                if (inFlight > 0) {
-                    continue;
-                }
-                const defaultQueue = list.filter(account => String(account.id) !== activeId);
-                if (defaultQueue.length > 0) {
-                    const defaultDueAt = Number(book.nextAt) || 0;
-                    if (defaultDueAt <= now) {
-                        candidates.push({ family, list, lane: 'default', dueAt: defaultDueAt });
-                    }
-                }
-            }
-            if (candidates.length === 0) {
+            const rows = buildSchedule(enabledList, true);
+            if (rows.length === 0) {
                 lastTickAt = now;
                 return { queried: 0, skipped: 'idle' };
             }
-            // 最早到期的先查；同渠道两条线同时到期时先查活跃号
-            candidates.sort((left, right) => (left.dueAt - right.dueAt)
-                || left.family.localeCompare(right.family)
-                || (left.lane === right.lane ? 0 : (left.lane === 'active' ? -1 : 1)));
-            const due = candidates[0];
-            // 全局 gap 没等够就先跳过，下一 tick 再看
+            // 到期最久的先查；同族被 20 秒渠道锁挡住的整族跳过，看下一个族
+            let due = null;
+            let firstDue = false;
+            for (const row of rows) {
+                if (row.dueAt > now) {
+                    break;
+                }
+                firstDue = true;
+                if (channelLockUntil(row.family) > now) {
+                    continue;
+                }
+                due = row;
+                break;
+            }
+            if (!due) {
+                lastTickAt = now;
+                return { queried: 0, skipped: firstDue ? 'channel-lock' : 'idle' };
+            }
             if (gapRemainingMs() > 0) {
                 lastTickAt = now;
                 return { queried: 0, skipped: 'gap' };
             }
-            const result = await queryFamily(due.family, due.list, due.lane);
+            const result = await queryAccount(due, settings());
             return { queried: result.queried ? 1 : 0, skipped: result.skipped };
         } finally {
             running = false;
@@ -571,7 +653,7 @@ export function createBalancePatrol({
     }
 
     /**
-     * 手动「立即巡检」：逐渠道各查一个号（串行，渠道之间按 gap 等待）。
+     * 手动「立即巡检」：逐渠道各查一个号（该渠道 nextAt 最小的），串行，渠道之间按 gap 等待。
      * 只回有没有开始；实际查询在后台跑，页面轮询状态看结果。
      *
      * @returns {{started:boolean, reason?:string}}
@@ -599,7 +681,7 @@ export function createBalancePatrol({
             }
             running = true;
             try {
-                // 互斥判定用最新账号清单（缓存最多 30 秒，可能漏掉刚被重开的自动查询）
+                // 互斥判定用最新账号清单（手动是一次性动作，值得现拉）
                 const { accounts, error } = await readAccounts(true);
                 if (error) {
                     lastError = `读网关账号清单失败：${error}`;
@@ -614,9 +696,15 @@ export function createBalancePatrol({
                     return;
                 }
                 clearPause();
-                const families = groupFamilies(enabledList);
-                manualRun.total = families.size;
-                for (const [family, list] of families) {
+                const rows = buildSchedule(enabledList, true);
+                const byFamily = new Map();
+                for (const row of rows) {
+                    if (!byFamily.has(row.family)) {
+                        byFamily.set(row.family, row);
+                    }
+                }
+                manualRun.total = byFamily.size;
+                for (const [family, candidate] of byFamily) {
                     // 中途被关掉就不再打后续渠道
                     if (!enabled()) {
                         manualRun.stopped = 'disabled';
@@ -631,9 +719,8 @@ export function createBalancePatrol({
                         break;
                     }
                     manualRun.current = family;
-                    // 手动巡检每个渠道查一个号：有活跃号就查活跃号，没有就查默认队列下一个
-                    const lane = activeAccountIdOf(family, list) ? 'active' : 'default';
-                    await queryFamily(family, list, lane);
+                    // 该渠道 nextAt 最小的号；渠道锁没释放也照走（queryAccount 会跳过）
+                    await queryAccount(candidate, settings());
                     manualRun.done += 1;
                 }
             } finally {
@@ -702,110 +789,102 @@ export function createBalancePatrol({
     }
 
     /**
-     * 页面状态快照：配置 + 每渠道进度 + 每号进度 + 网关自动查询现状。
-     * 读网关账号清单走 30 秒缓存，不额外打网关。
+     * 页面状态快照：配置 + 每渠道节拍 + 每号进度 + 网关自动查询现状。
+     * 读网关账号清单走 30 秒缓存，不额外打网关；新号首次排期会落一次盘（保证读数稳定）。
      */
     async function status() {
         const current = settings();
         const { accounts, error } = await readAccounts(false);
         const enabledList = enabledAccounts(accounts);
-        const families = groupFamilies(enabledList);
+        const rows = buildSchedule(enabledList, true);
         const now = Date.now();
+        const byFamily = new Map();
+        for (const row of rows) {
+            if (!byFamily.has(row.family)) {
+                byFamily.set(row.family, []);
+            }
+            byFamily.get(row.family).push(row);
+        }
+
         const channels = [];
         /** 各渠道当前活跃号 id（账号表打「活跃号」标记用） */
         const activeIds = new Set();
         let nextAt = 0;
-        for (const [family, list] of families) {
+        for (const [family, list] of byFamily) {
             const book = state.channels[family] ?? {};
-            const activity = channelActivityOf(family);
-            const servedAt = Number(activity?.lastServedAt) || 0;
-            const inFlight = Number(activity?.inFlight) || 0;
-            // 只有「真的在用」的渠道才算有活跃号：近 5 分钟接过请求，或此刻有在途请求
-            const activeId = channelInUse(family, now) ? activeAccountIdOf(family, list) : '';
-            if (activeId) {
-                activeIds.add(activeId);
+            const activeRow = list.find(row => row.isActive) ?? null;
+            const activeBook = activeRow ? state.accounts[activeRow.id] ?? null : null;
+            const defaultRows = list.filter(row => !row.isActive);
+            const defaultNext = defaultRows.slice().sort((left, right) => left.nextAt - right.nextAt)[0] ?? null;
+            const idleRange = list[0].idleRange;
+            const activeRange = list[0].activeRange;
+            if (activeRow) {
+                activeIds.add(activeRow.id);
             }
-            const activeAccount = activeId ? list.find(account => String(account.id) === activeId) : null;
-            // 默认轮转队列：排除当前活跃号（空闲渠道没有活跃号，全部号都参与轮转）
-            const defaultQueue = list.filter(account => String(account.id) !== activeId);
-            const defaultIds = defaultQueue.map(account => String(account.id));
-            const nextId = nextAccountId(defaultIds, String(book.lastAccountId ?? ''));
-            const nextAccount = nextId ? defaultQueue.find(account => String(account.id) === nextId) : null;
-            const defaultRange = effectiveRange(current, family);
-            // 活跃号由请求触发：看渠道「已服务」水位有没有超过上次查询时的水位
-            const activeCheckedServedAt = Number(book.activeCheckedServedAt) || 0;
-            const activeTrafficPending = Boolean(activeAccount) && servedAt > activeCheckedServedAt;
-            const activeRefreshAt = activeTrafficPending
-                ? Math.max(now, (Number(book.activeLastAt) || 0) + ACTIVE_REFRESH_MIN_GAP_MS)
-                : 0;
-            // 最近一次查询（可能是活跃号线或默认轮转线）
-            const lastId = String(book.lastQueryAccountId ?? book.lastAccountId ?? '');
-            const lastAccount = lastId ? list.find(account => String(account.id) === lastId) : null;
-            const lastAccountName = String(book.lastQueryAccountName ?? '')
-                || (lastAccount ? accountNameOf(lastAccount) : String(state.accounts[lastId]?.name ?? lastId));
-            const defaultNextAt = defaultQueue.length > 0 ? (Number(book.nextAt) || 0) : 0;
             channels.push({
                 family,
                 accountCount: list.length,
-                /** 活跃号：谁、有没有待刷新的请求、上次查询结果 */
-                activeAccountId: activeId,
-                activeAccountName: activeAccount ? accountNameOf(activeAccount) : '',
-                activeInFlight: Number(activity?.inFlight) || 0,
-                activeTrafficPending,
-                activeRefreshAt,
-                activeLastAt: Number(book.activeLastAt) || 0,
-                activeLastOk: book.activeLastOk === undefined ? null : book.activeLastOk === true,
-                activeLastError: String(book.activeLastError ?? ''),
-                /** 默认轮转队列（排除活跃号）：下一个轮到谁、下次到期、每号周期 */
-                defaultCount: defaultQueue.length,
-                nextAccountId: nextId,
-                nextAccountName: nextAccount ? accountNameOf(nextAccount) : '',
-                nextAt: defaultNextAt,
-                /** 默认轮转线自己的最近一次结果（与活跃号线分开，页面上各显示各的） */
-                defaultLastAt: Number(book.defaultLastAt) || 0,
-                defaultLastOk: book.defaultLastOk === undefined ? null : book.defaultLastOk === true,
-                defaultLastError: String(book.defaultLastError ?? ''),
-                range: defaultRange,
-                cycleRangeSec: defaultQueue.length > 0
-                    ? [defaultRange[0] * defaultQueue.length, defaultRange[1] * defaultQueue.length]
+                idleRange,
+                activeRange,
+                /** 活跃号：谁、有没有待刷新的请求、下次可查、上次结果（账号级） */
+                activeAccountId: activeRow ? activeRow.id : '',
+                activeAccountName: activeRow ? accountNameOf(activeRow.account) : '',
+                activeInFlight: activeRow ? Number(channelActivityOf(family)?.inFlight) || 0 : 0,
+                activeTrafficPending: Boolean(activeRow?.fresh),
+                activeRefreshAt: activeRow?.fresh ? activeRow.dueAt : 0,
+                activeNextAt: activeRow ? activeRow.nextAt : 0,
+                activeLastAt: activeBook ? Number(activeBook.at) || 0 : 0,
+                activeLastOk: activeBook && activeBook.ok !== null && activeBook.ok !== undefined
+                    ? activeBook.ok === true
+                    : null,
+                activeLastError: activeBook ? String(activeBook.error ?? '') : '',
+                /** 默认轮转：除活跃号外 nextAt 最小的那个号 */
+                defaultCount: defaultRows.length,
+                nextAccountId: defaultNext ? defaultNext.id : '',
+                nextAccountName: defaultNext ? accountNameOf(defaultNext.account) : '',
+                nextAt: defaultNext ? defaultNext.nextAt : 0,
+                range: idleRange,
+                cycleRangeSec: defaultRows.length > 0
+                    ? [idleRange[0] * defaultRows.length, idleRange[1] * defaultRows.length]
                     : [0, 0],
+                /** 渠道最近一次查询（不分档） */
                 lastAt: Number(book.lastAt) || 0,
-                lastAccountId: lastId,
-                lastAccountName,
+                lastAccountId: String(book.lastQueryAccountId ?? ''),
+                lastAccountName: String(book.lastQueryAccountName ?? ''),
                 lastLane: String(book.lastLane ?? ''),
-                lastOk: book.lastOk === undefined ? null : book.lastOk === true,
+                lastOk: book.lastOk === undefined || book.lastOk === null ? null : book.lastOk === true,
                 lastError: String(book.lastError ?? '')
             });
-            // 全局「下一次」：活跃号有请求待刷新就按防抖后的时刻；否则看默认轮转；在途请求表示马上会触发
-            let upcoming = null;
-            if (activeTrafficPending) {
-                upcoming = activeRefreshAt || now;
-            } else if (Number(activity?.inFlight) > 0) {
-                upcoming = now;
-            } else if (defaultQueue.length > 0) {
-                upcoming = defaultNextAt || now;
-            }
-            if (upcoming !== null && (nextAt === 0 || upcoming < nextAt)) {
-                nextAt = upcoming;
+            // 全局「下一次」：所有号里最早的生效到期时刻
+            for (const row of list) {
+                if (nextAt === 0 || row.dueAt < nextAt) {
+                    nextAt = row.dueAt;
+                }
             }
         }
-        channels.sort((a, b) => a.family.localeCompare(b.family));
+        channels.sort((left, right) => left.family.localeCompare(right.family));
 
         const offenders = offendersOf(enabledList);
+        const rowOfId = new Map(rows.map(row => [row.id, row]));
         const accountsRows = enabledList.map(account => {
-            const book = state.accounts[String(account.id)] ?? null;
+            const id = String(account.id);
+            const row = rowOfId.get(id) ?? null;
+            const book = state.accounts[id] ?? null;
             return {
-                id: String(account.id),
+                id,
                 name: accountNameOf(account),
                 provider: String(account.provider ?? ''),
-                family: familyKeyOf(String(account.provider ?? '')),
-                active: activeIds.has(String(account.id)),
+                family: row ? row.family : familyKeyOf(String(account.provider ?? '')),
+                active: activeIds.has(id),
                 autoQueryOn: autoQueryOn(account),
+                lane: String(book?.lane ?? ''),
+                nextAt: row ? row.nextAt : 0,
+                dueAt: row ? row.dueAt : 0,
                 lastAt: Number(book?.at) || 0,
-                lastOk: book?.ok === undefined ? null : book.ok === true,
+                lastOk: book && book.ok !== null && book.ok !== undefined ? book.ok === true : null,
                 lastError: String(book?.error ?? '')
             };
-        }).sort((a, b) => a.family.localeCompare(b.family) || a.name.localeCompare(b.name));
+        }).sort((left, right) => left.family.localeCompare(right.family) || left.name.localeCompare(right.name));
 
         return {
             config: current,

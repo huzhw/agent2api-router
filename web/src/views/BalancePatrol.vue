@@ -41,8 +41,9 @@ const nowMs = ref(Date.now());
 const form = ref(emptyForm());
 /** 渠道覆盖（分钟输入）：family → { idleMin, idleMax }；null = 用全局 */
 const overrides = ref({});
-/** 当前展开覆盖输入的渠道族键（一次一个） */
+/** 当前展开覆盖输入的渠道族键（活跃号卡与默认轮转卡各一个，避免同一族两处同时展开） */
 const expandedFamily = ref('');
+const expandedActiveFamily = ref('');
 /** 节拍配置是否展开（默认折叠，只留一行摘要） */
 const configOpen = ref(false);
 /** 账号表搜索与筛选 */
@@ -60,6 +61,8 @@ function emptyForm() {
         enabled: false,
         idleMin: 25,
         idleMax: 45,
+        activeMin: 30,
+        activeMax: 30,
         gapMin: 5,
         gapMax: 15,
         timeoutSec: 60
@@ -94,11 +97,14 @@ function canonicalRanges(ranges) {
 function applyConfig(config) {
     const conf = config ?? {};
     const idle = Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700];
+    const active = Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [30, 30];
     const gap = Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15];
     form.value = {
         enabled: conf.enabled === true,
         idleMin: secToMin(idle[0]) ?? 25,
         idleMax: secToMin(idle[1]) ?? 45,
+        activeMin: Number.isFinite(Number(active[0])) ? Number(active[0]) : 30,
+        activeMax: Number.isFinite(Number(active[1])) ? Number(active[1]) : 30,
         gapMin: Number.isFinite(Number(gap[0])) ? Number(gap[0]) : 5,
         gapMax: Number.isFinite(Number(gap[1])) ? Number(gap[1]) : 15,
         timeoutSec: Number(conf.timeoutSec) || 60
@@ -108,7 +114,9 @@ function applyConfig(config) {
     for (const [family, item] of Object.entries(ranges)) {
         nextOverrides[family] = {
             idleMin: Array.isArray(item?.idle) ? secToMin(item.idle[0]) : null,
-            idleMax: Array.isArray(item?.idle) ? secToMin(item.idle[1]) : null
+            idleMax: Array.isArray(item?.idle) ? secToMin(item.idle[1]) : null,
+            activeMin: Array.isArray(item?.active) ? Number(item.active[0]) : null,
+            activeMax: Array.isArray(item?.active) ? Number(item.active[1]) : null
         };
     }
     overrides.value = nextOverrides;
@@ -136,6 +144,9 @@ const validationErrors = computed(() => {
     if (!coverPairOk(f.idleMin, f.idleMax)) {
         errs.push('默认轮转间隔需要两个值，且下限不大于上限（单位：分）');
     }
+    if (!coverPairOk(f.activeMin, f.activeMax)) {
+        errs.push('活跃号间隔需要两个值，且下限不大于上限（单位：秒）');
+    }
     if (!(Number(f.gapMin) >= 0) || !(Number(f.gapMax) >= 0) || Number(f.gapMin) > Number(f.gapMax)) {
         errs.push('全局间隔需要两个非负值，且下限不大于上限（单位：秒）');
     }
@@ -147,13 +158,20 @@ const validationErrors = computed(() => {
             continue;
         }
         const idleFilled = [item.idleMin, item.idleMax].some(v => v !== null && v !== undefined && v !== '');
-        if (!idleFilled) {
-            continue;
+        if (idleFilled) {
+            if (coverPairHalf(item.idleMin, item.idleMax)) {
+                errs.push(`渠道 ${family} 的默认轮转间隔只填了一半（要填就两个都填）`);
+            } else if (!coverPairOk(item.idleMin, item.idleMax)) {
+                errs.push(`渠道 ${family} 的默认轮转间隔下限不能大于上限`);
+            }
         }
-        if (coverPairHalf(item.idleMin, item.idleMax)) {
-            errs.push(`渠道 ${family} 的默认轮转间隔只填了一半（要填就两个都填）`);
-        } else if (!coverPairOk(item.idleMin, item.idleMax)) {
-            errs.push(`渠道 ${family} 的默认轮转间隔下限不能大于上限`);
+        const activeFilled = [item.activeMin, item.activeMax].some(v => v !== null && v !== undefined && v !== '');
+        if (activeFilled) {
+            if (coverPairHalf(item.activeMin, item.activeMax)) {
+                errs.push(`渠道 ${family} 的活跃号间隔只填了一半（要填就两个都填）`);
+            } else if (!coverPairOk(item.activeMin, item.activeMax)) {
+                errs.push(`渠道 ${family} 的活跃号间隔下限不能大于上限`);
+            }
         }
     }
     return errs;
@@ -167,16 +185,21 @@ function buildPayload() {
         if (!item) {
             continue;
         }
-        if (!coverPairOk(item.idleMin, item.idleMax)) {
-            continue;
+        const entry = {};
+        if (coverPairOk(item.idleMin, item.idleMax)) {
+            entry.idle = [minToSec(item.idleMin, 1500), minToSec(item.idleMax, 2700)];
         }
-        providerRanges[family.toLowerCase()] = {
-            idle: [minToSec(item.idleMin, 1500), minToSec(item.idleMax, 2700)]
-        };
+        if (coverPairOk(item.activeMin, item.activeMax)) {
+            entry.active = [Math.round(Number(item.activeMin)), Math.round(Number(item.activeMax))];
+        }
+        if (entry.idle || entry.active) {
+            providerRanges[family.toLowerCase()] = entry;
+        }
     }
     return {
         enabled: f.enabled === true,
         idleRangeSec: [minToSec(f.idleMin, 1500), minToSec(f.idleMax, 2700)],
+        activeRangeSec: [Math.round(Number(f.activeMin) || 30), Math.round(Number(f.activeMax) || 30)],
         gapRangeSec: [Number(f.gapMin) || 0, Number(f.gapMax) || 0],
         timeoutSec: Number(f.timeoutSec) || 60,
         providerRanges: canonicalRanges(providerRanges)
@@ -193,16 +216,20 @@ function payloadOfConfig(config) {
             continue;
         }
         const item = {};
+        if (Array.isArray(entry.active)) {
+            item.active = [Number(entry.active[0]), Number(entry.active[1])];
+        }
         if (Array.isArray(entry.idle)) {
             item.idle = [Number(entry.idle[0]), Number(entry.idle[1])];
         }
-        if (item.idle) {
+        if (item.active || item.idle) {
             normalized[String(family).toLowerCase()] = item;
         }
     }
     return {
         enabled: conf.enabled === true,
         idleRangeSec: Array.isArray(conf.idleRangeSec) ? conf.idleRangeSec : [1500, 2700],
+        activeRangeSec: Array.isArray(conf.activeRangeSec) ? conf.activeRangeSec : [30, 30],
         gapRangeSec: Array.isArray(conf.gapRangeSec) ? conf.gapRangeSec : [5, 15],
         timeoutSec: Number(conf.timeoutSec) || 60,
         providerRanges: canonicalRanges(normalized)
@@ -324,6 +351,11 @@ function toggleCover(family) {
     expandedFamily.value = expandedFamily.value === family ? '' : family;
 }
 
+/** 活跃号卡的「单独设置」：与默认轮转卡各开各的 */
+function toggleActiveCover(family) {
+    expandedActiveFamily.value = expandedActiveFamily.value === family ? '' : family;
+}
+
 function setOverride(family, field, value) {
     overrides.value = {
         ...(overrides.value ?? {}),
@@ -334,20 +366,37 @@ function setOverride(family, field, value) {
     };
 }
 
-/** 清掉某渠道的全部覆盖（回到全局档位） */
-function clearOverride(family) {
+/** 清掉某渠道指定档位的覆盖（另一档保留，回到全局档位） */
+function clearOverride(family, kind) {
     const next = { ...(overrides.value ?? {}) };
-    delete next[family];
+    const item = { ...(next[family] ?? {}) };
+    if (kind === 'active') {
+        item.activeMin = null;
+        item.activeMax = null;
+    } else {
+        item.idleMin = null;
+        item.idleMax = null;
+    }
+    const stillFilled = [item.idleMin, item.idleMax, item.activeMin, item.activeMax]
+        .some(v => v !== null && v !== undefined && v !== '');
+    if (stillFilled) {
+        next[family] = item;
+    } else {
+        delete next[family];
+    }
     overrides.value = next;
 }
 
-function hasOverride(family) {
+/** 某渠道的某一档有没有单独设置（档位 = active / idle） */
+function hasOverride(family, kind = 'idle') {
     const item = overrides.value?.[family];
     if (!item) {
         return false;
     }
-    return [item.idleMin, item.idleMax]
-        .some(v => v !== null && v !== undefined && v !== '');
+    const pair = kind === 'active'
+        ? [item.activeMin, item.activeMax]
+        : [item.idleMin, item.idleMax];
+    return pair.some(v => v !== null && v !== undefined && v !== '');
 }
 
 function fmtAt(ms) {
@@ -380,6 +429,16 @@ function fmtMinutesRange(range) {
     const left = secToMin(range[0]);
     const right = secToMin(range[1]);
     return left == null || right == null ? '—' : `${left}–${right} 分`;
+}
+
+/** 秒区间 → 人话（30–30 秒 → 30 秒；10–60 秒 → 10–60 秒） */
+function fmtSecondsRange(range) {
+    if (!Array.isArray(range) || range.length < 2) {
+        return '—';
+    }
+    const left = Math.round(Number(range[0]) || 0);
+    const right = Math.round(Number(range[1]) || 0);
+    return left === right ? `${left} 秒` : `${left}–${right} 秒`;
 }
 
 /** 周期区间（秒×号数） → 人话 */
@@ -572,20 +631,20 @@ const nextRunText = computed(() => {
     return `${fmtClock(nextAt)}（${fmtUntil(nextAt)}）`;
 });
 
-/** 一句人话：两条独立逻辑到底在干什么 */
+/** 一句人话：同一套节拍，两档间隔 */
 const plainSummary = computed(() => {
     const f = form.value;
     const idleText = `${f.idleMin}–${f.idleMax} 分钟`;
-    return `「活跃号」= 渠道当前在用的那一个号，只有渠道近 5 分钟接过请求或正在处理请求时才算活跃（没请求就没有活跃号，全部号走默认轮转）；`
-        + `活跃号不排定时：渠道接到请求后才查它本人，没请求就不查，查过之后要等新请求才再触发；`
-        + `其它号按「默认轮转」${idleText} 在渠道队列里轮流查，每号周期 = 间隔 × 号数；`
-        + `渠道正在用时默认队列暂停；任意两次查询之间随机错开 ${f.gapMin}–${f.gapMax} 秒，同渠道 20 秒内只查一个号。`;
+    const activeText = `${f.activeMin}–${f.activeMax} 秒`;
+    return `「活跃号」= 渠道当前在用的那一个号，只有渠道近 5 分钟接过请求或正在处理请求时才算活跃；`
+        + `同一套节拍：每个号一个「下次查询时刻」，活跃号在上次查完又有新请求时按 ${activeText} 的短档查，其它号按「默认轮转」${idleText} 轮流查（每号周期 = 间隔 × 号数）；`
+        + `渠道正在用时其它号照常到期；任意两次查询之间随机错开 ${f.gapMin}–${f.gapMax} 秒，同渠道 20 秒内只查一个号。`;
 });
 
 /** 折叠态的一行参数摘要。 */
 const configSummary = computed(() => {
     const f = form.value;
-    return `活跃号：接单触发 · 默认轮转间隔 ${f.idleMin}–${f.idleMax} 分 · 全局间隔 ${f.gapMin}–${f.gapMax} 秒 · 查询超时 ${f.timeoutSec} 秒`;
+    return `活跃号 ${f.activeMin}–${f.activeMax} 秒 · 默认轮转 ${f.idleMin}–${f.idleMax} 分 · 全局间隔 ${f.gapMin}–${f.gapMax} 秒 · 查询超时 ${f.timeoutSec} 秒`;
 });
 
 const runPercent = computed(() => {
@@ -732,6 +791,16 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="configOpen" class="bp-cfg-grid">
                 <div class="bp-cfg-item">
+                    <div class="bp-cfg-label">活跃号间隔 <span class="bp-mini-tag">短档</span></div>
+                    <div class="bp-cfg-inputs">
+                        <NInputNumber v-model:value="form.activeMin" :min="10" :max="3600" :step="5" size="small" :show-button="false" />
+                        <span class="bp-sep">~</span>
+                        <NInputNumber v-model:value="form.activeMax" :min="10" :max="3600" :step="5" size="small" :show-button="false" />
+                        <span class="bp-unit">秒</span>
+                    </div>
+                    <div class="bp-cfg-hint">渠道当前在用的那个号，在上次查完又有新请求时按这个间隔再查（最小 10 秒）</div>
+                </div>
+                <div class="bp-cfg-item">
                     <div class="bp-cfg-label">默认轮转间隔 <span class="bp-mini-tag">其它号</span></div>
                     <div class="bp-cfg-inputs">
                         <NInputNumber v-model:value="form.idleMin" :min="0.5" :max="1440" :step="1" :precision="1" size="small" :show-button="false" />
@@ -765,11 +834,11 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
-        <!-- 活跃号巡检：独立节拍 -->
+        <!-- 活跃号巡检：同一套节拍的短档视图 -->
         <section class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">活跃号巡检</span>
-                <span class="bp-section-sub">每个渠道当前活跃号，独立节拍只查它本人，不占默认轮转队列位置；点「单独设置」可改该渠道的专属间隔</span>
+                <span class="bp-section-sub">每个渠道当前在用的那一个号；上次查完又有新请求时按短档再查，不占默认轮转队列位置；点「单独设置」可改该渠道的活跃号间隔</span>
                 <span class="bp-section-count">{{ activeChannels.length }} 个渠道有活跃号</span>
             </div>
             <div class="bp-ch-grid">
@@ -783,6 +852,14 @@ onBeforeUnmount(() => {
                         <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
                         <span class="bp-ch-name">{{ row.family }}</span>
                         <span class="bp-ch-state is-on">活跃号</span>
+                        <span v-if="hasOverride(row.family, 'active')" class="bp-ch-cover-tag" title="这个渠道用了专属的活跃号间隔">已单独设置</span>
+                        <button
+                            class="bp-link-btn"
+                            title="给这个渠道单独设置活跃号间隔；默认跟随上方的全局节拍"
+                            @click="toggleActiveCover(row.family)"
+                        >
+                            {{ expandedActiveFamily === row.family ? '收起' : '单独设置' }}
+                        </button>
                     </div>
 
                     <div class="bp-ch-subline">
@@ -798,6 +875,11 @@ onBeforeUnmount(() => {
                         <span v-else class="bp-ch-meta bp-muted">等渠道接到请求才查（空闲不查）</span>
                     </div>
 
+                    <div class="bp-ch-subline">
+                        <span class="bp-ch-meta">活跃号间隔 {{ fmtSecondsRange(row.activeRange) }}</span>
+                        <span class="bp-ch-meta">· 有请求才走这一档</span>
+                    </div>
+
                     <div v-if="row.activeLastAt" class="bp-ch-subline">
                         <span class="bp-ch-next-label">上次</span>
                         <span class="bp-ch-meta">{{ fmtAt(row.activeLastAt) }}</span>
@@ -810,6 +892,35 @@ onBeforeUnmount(() => {
                     <div v-else class="bp-ch-subline">
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
                     </div>
+
+                    <!-- 活跃号间隔的渠道覆盖 -->
+                    <div v-if="expandedActiveFamily === row.family" class="bp-ch-cover">
+                        <div class="bp-cover-row">
+                            <span class="bp-cover-label">活跃号间隔</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.activeMin ?? null"
+                                :min="10" :max="3600" :show-button="false" size="tiny"
+                                :placeholder="`${form.activeMin}–${form.activeMax}`"
+                                @update:value="(v) => setOverride(row.family, 'activeMin', v)"
+                            />
+                            <span class="bp-sep">~</span>
+                            <NInputNumber
+                                :value="overrides[row.family]?.activeMax ?? null"
+                                :min="10" :max="3600" :show-button="false" size="tiny"
+                                :placeholder="`${form.activeMin}–${form.activeMax}`"
+                                @update:value="(v) => setOverride(row.family, 'activeMax', v)"
+                            />
+                            <span class="bp-unit">秒</span>
+                            <button
+                                v-if="hasOverride(row.family, 'active')"
+                                class="bp-link-btn"
+                                @click="clearOverride(row.family, 'active')"
+                            >恢复跟随全局</button>
+                        </div>
+                        <div class="bp-cover-hint">
+                            留空 = 跟随全局（占位里是当前全局值）；要填就两个都填，只填一半保存会被拦下
+                        </div>
+                    </div>
                 </div>
                 <div v-if="activeChannels.length === 0" class="bp-empty">
                     当前没有渠道在接单（近 5 分钟无请求）；空闲渠道的号全部走下面的默认轮转
@@ -821,7 +932,7 @@ onBeforeUnmount(() => {
         <section class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">默认轮转（其它号）</span>
-                <span class="bp-section-sub">每个渠道里除活跃号以外的号按队列轮流查；按「下次到期」从近到远排</span>
+                <span class="bp-section-sub">同一套节拍的长档视图：每个渠道里除活跃号以外的号按各自「下次查询时刻」轮流查；按到期从近到远排</span>
                 <span class="bp-section-count">{{ defaultChannels.length }} 个渠道 · {{ defaultAccountTotal }} 个号</span>
             </div>
             <div class="bp-ch-grid">
@@ -835,7 +946,7 @@ onBeforeUnmount(() => {
                         <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
                         <span class="bp-ch-name">{{ row.family }}</span>
                         <span class="bp-ch-count">{{ row.defaultCount }} 个号</span>
-                        <span v-if="hasOverride(row.family)" class="bp-ch-cover-tag" title="这个渠道用了专属间隔">已单独设置</span>
+                        <span v-if="hasOverride(row.family, 'idle')" class="bp-ch-cover-tag" title="这个渠道用了专属的默认轮转间隔">已单独设置</span>
                         <button
                             class="bp-link-btn"
                             title="给这个渠道单独设置默认轮转间隔；默认跟随上方的全局节拍"
@@ -852,14 +963,14 @@ onBeforeUnmount(() => {
                         <span v-else class="bp-ch-meta">等待首次查询</span>
                     </div>
 
-                    <div v-if="row.defaultLastAt" class="bp-ch-subline">
+                    <div v-if="row.lastAt" class="bp-ch-subline">
                         <span class="bp-ch-next-label">上次</span>
-                        <span class="bp-ch-meta">{{ fmtAt(row.defaultLastAt) }}</span>
+                        <span class="bp-ch-meta">{{ fmtAt(row.lastAt) }}</span>
                         <span
                             class="bp-ch-meta"
-                            :class="row.defaultLastOk ? 'bp-ok' : 'bp-err'"
-                            :title="row.defaultLastError || ''"
-                        >{{ row.defaultLastOk ? '成功' : `失败${row.defaultLastError ? `：${row.defaultLastError}` : ''}` }}</span>
+                            :class="row.lastOk ? 'bp-ok' : 'bp-err'"
+                            :title="row.lastError || ''"
+                        >{{ row.lastOk ? '成功' : `失败${row.lastError ? `：${row.lastError}` : ''}` }}</span>
                     </div>
                     <div v-else class="bp-ch-subline">
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
@@ -870,7 +981,7 @@ onBeforeUnmount(() => {
                         <span class="bp-ch-meta">· 每号约 {{ fmtCycle(row.cycleRangeSec) }} 轮一次</span>
                     </div>
 
-                    <!-- 默认轮转间隔的渠道覆盖（活跃号由请求触发，没有间隔可配） -->
+                    <!-- 默认轮转间隔的渠道覆盖（活跃号间隔在上一段卡片的「单独设置」里） -->
                     <div v-if="expandedFamily === row.family" class="bp-ch-cover">
                         <div class="bp-cover-row">
                             <span class="bp-cover-label">默认轮转间隔</span>
@@ -889,9 +1000,9 @@ onBeforeUnmount(() => {
                             />
                             <span class="bp-unit">分</span>
                             <button
-                                v-if="hasOverride(row.family)"
+                                v-if="hasOverride(row.family, 'idle')"
                                 class="bp-link-btn"
-                                @click="clearOverride(row.family)"
+                                @click="clearOverride(row.family, 'idle')"
                             >恢复跟随全局</button>
                         </div>
                         <div class="bp-cover-hint">
@@ -945,6 +1056,7 @@ onBeforeUnmount(() => {
                                 <th class="col-account">账号</th>
                                 <th class="col-provider">渠道</th>
                                 <th class="col-time">上次查询</th>
+                                <th class="col-next">下次查询</th>
                                 <th class="col-result">结果</th>
                             </tr>
                         </thead>
@@ -965,6 +1077,12 @@ onBeforeUnmount(() => {
                                     <template v-if="row.lastAt">
                                         <span>{{ fmtAt(row.lastAt) }}</span>
                                         <span class="bp-ago">{{ fmtAgo(row.lastAt) }}</span>
+                                    </template>
+                                    <span v-else class="bp-muted">—</span>
+                                </td>
+                                <td>
+                                    <template v-if="row.dueAt">
+                                        <span>{{ fmtUntil(row.dueAt) }}</span>
                                     </template>
                                     <span v-else class="bp-muted">—</span>
                                 </td>
@@ -1581,19 +1699,23 @@ onBeforeUnmount(() => {
 }
 
 .bp-table .col-account {
-    width: 32%;
+    width: 30%;
 }
 
 .bp-table .col-provider {
-    width: 24%;
-}
-
-.bp-table .col-time {
     width: 20%;
 }
 
+.bp-table .col-time {
+    width: 17%;
+}
+
+.bp-table .col-next {
+    width: 15%;
+}
+
 .bp-table .col-result {
-    width: 24%;
+    width: 18%;
 }
 
 .bp-table tbody tr:hover {

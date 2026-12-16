@@ -6,7 +6,6 @@ import path from 'node:path';
 import {
     pickRangeValue,
     autoQueryOn,
-    nextAccountId,
     effectiveRange,
     createBalancePatrol
 } from '../src/balancePatrol.js';
@@ -14,7 +13,7 @@ import { normalizeBalancePatrol } from '../src/routingStore.js';
 import { DEFAULTS } from '../src/config.js';
 
 /**
- * 余额巡检：区间抽值、互斥判定、队首轮转、渠道节拍与配置校验。
+ * 余额巡检：区间抽值、互斥判定、统一排期（每号一个 nextAt）、渠道节拍与配置校验。
  * 背景见 balancePatrol.js 模块头 —— 网关按账号到点齐查（2026-12-15 六个 AutoClaw 号
  * 同秒刷新后被上游封禁），Router 改按渠道排节拍、区间随机、逐号串行。
  */
@@ -63,6 +62,7 @@ function patrolConfig(extra = {}) {
     return {
         enabled: true,
         idleRangeSec: [30, 30],
+        activeRangeSec: [30, 30],
         gapRangeSec: [0, 0],
         timeoutSec: 60,
         providerRanges: {},
@@ -70,7 +70,7 @@ function patrolConfig(extra = {}) {
     };
 }
 
-function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null }) {
+function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null, stateFile } = {}) {
     const client = fakeClient(accounts);
     const patrol = createBalancePatrol({
         config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig(config)) } },
@@ -80,7 +80,7 @@ function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channel
         channelActivityOf,
         logLine: () => {},
         random: deterministicRandom(),
-        stateFile: tempStateFile()
+        stateFile: stateFile ?? tempStateFile()
     });
     return { patrol, client };
 }
@@ -100,184 +100,57 @@ test('网关自动查询判定：没配 usageQuery = 网关缺省自动查（算
     assert.equal(autoQueryOn({ usageQuery: {} }), false, '有键但没开，网关 query_interval_of 返回 None');
 });
 
-test('队首轮转：从上次的下一个开始，找不到从头开始', () => {
-    assert.equal(nextAccountId(['a', 'b', 'c'], 'a'), 'b');
-    assert.equal(nextAccountId(['a', 'b', 'c'], 'c'), 'a');
-    assert.equal(nextAccountId(['a', 'b', 'c'], 'unknown'), 'a');
-    assert.equal(nextAccountId([], 'a'), null);
-});
-
-test('活跃号要有真实请求才算：空闲渠道不展示活跃号，全部号走默认轮转', async () => {
-    const { patrol, client } = makePatrol({
-        accounts: [
-            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
-            { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } }
-        ],
-        activeAccountOf: (family) => (family === 'autoclaw' ? 'a1' : ''),
-        channelActivityOf: () => ({ inFlight: 0, lastServedAt: 0 })
-    });
-    const status = await patrol.status();
-    assert.equal(status.channels[0].activeAccountId, '', '没请求的渠道不算有活跃号');
-    const result = await patrol.tick();
-    assert.equal(result.queried, 1);
-    assert.deepEqual(client.calls, ['a1'], '空闲渠道所有号按默认队列轮转');
-});
-
-test('活跃号由请求触发：渠道接到请求后查它本人', async () => {
-    const stateFile = tempStateFile();
-    const now = Date.now();
-    // 默认队列未到期；渠道刚接过请求（lastServedAt 前进）、上次活跃号查询水位更早
-    fs.writeFileSync(stateFile, JSON.stringify({
-        channels: {
-            autoclaw: {
-                nextAt: now + 600_000,
-                activeCheckedServedAt: now - 5000,
-                activeLastAt: now - 600_000,
-                finishedAt: now - 600_000
-            }
-        },
-        accounts: {}
-    }));
-    const client = fakeClient([
-        { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
-        { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } }
-    ]);
-    const patrol = createBalancePatrol({
-        config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
-        client,
-        familyKeyOf: (provider) => provider,
-        activeAccountOf: () => 'a1',
-        channelActivityOf: () => ({ inFlight: 0, lastServedAt: now }),
-        logLine: () => {},
-        random: deterministicRandom(),
-        stateFile
-    });
-    patrol.start();
-    patrol.stop();
-    const first = await patrol.tick();
-    assert.equal(first.queried, 1);
-    assert.deepEqual(client.calls, ['a1'], '有请求才查活跃号本人');
-    const status = await patrol.status();
-    assert.equal(status.channels[0].lastLane, 'active');
-    assert.equal(status.channels[0].activeTrafficPending, false, '查完这一批请求就不再重复触发');
-});
-
-test('活跃号防抖：刚查过的活跃号不会因连续请求重复查，默认队列也不插队', async () => {
-    const stateFile = tempStateFile();
-    const now = Date.now();
-    fs.writeFileSync(stateFile, JSON.stringify({
-        channels: { autoclaw: { activeLastAt: now, activeCheckedServedAt: now - 1000, nextAt: 0 } },
-        accounts: {}
-    }));
-    const client = fakeClient([
-        { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
-        { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } }
-    ]);
-    const patrol = createBalancePatrol({
-        config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
-        client,
-        familyKeyOf: (provider) => provider,
-        activeAccountOf: () => 'a1',
-        channelActivityOf: () => ({ inFlight: 1, lastServedAt: now }),
-        logLine: () => {},
-        random: deterministicRandom(),
-        stateFile
-    });
-    patrol.start();
-    patrol.stop();
-    const result = await patrol.tick();
-    assert.equal(result.queried, 0);
-    assert.deepEqual(client.calls, [], '防抖窗内不重复查，也不去查其它号');
-});
-
-test('活跃号不占默认队列：没有活跃号时默认队列照常轮转全部号', async () => {
-    const { patrol, client } = makePatrol({
-        accounts: [
-            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
-            { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } }
-        ],
-        activeAccountOf: () => ''
-    });
-    const result = await patrol.tick();
-    assert.equal(result.queried, 1);
-    assert.deepEqual(client.calls, ['a1']);
-    const status = await patrol.status();
-    assert.equal(status.channels[0].activeAccountId, '');
-    assert.equal(status.channels[0].nextAccountName, '号二');
-});
-
-test('默认轮转不查活跃号：活跃号只在活跃号线被查', async () => {
-    const stateFile = tempStateFile();
-    const now = Date.now();
-    // 渠道刚接过请求（算活跃），活跃号已查过、没有待刷新；默认队列已到期
-    fs.writeFileSync(stateFile, JSON.stringify({
-        channels: { autoclaw: { nextAt: 0, lastAccountId: 'a2', activeCheckedServedAt: now + 1000 } },
-        accounts: {}
-    }));
-    const client = fakeClient([
-        { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
-        { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } }
-    ]);
-    const patrol = createBalancePatrol({
-        config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
-        client,
-        familyKeyOf: (provider) => provider,
-        activeAccountOf: () => 'a1',
-        channelActivityOf: () => ({ inFlight: 0, lastServedAt: now }),
-        logLine: () => {},
-        random: deterministicRandom(),
-        stateFile
-    });
-    patrol.start();
-    patrol.stop();
-    const result = await patrol.tick();
-    assert.equal(result.queried, 1);
-    assert.deepEqual(client.calls, ['a2'], '默认队列只能查非活跃号');
-});
-
-test('渠道覆盖优先于全局档位', () => {
+test('档位区间：渠道覆盖优先于全局，活跃档与默认档互不串', () => {
     const settings = {
         idleRangeSec: [1500, 2700],
-        providerRanges: { autoclaw: { idle: [2400, 3600] } }
+        activeRangeSec: [30, 30],
+        providerRanges: { autoclaw: { idle: [2400, 3600], active: [45, 60] } }
     };
-    assert.deepEqual(effectiveRange(settings, 'autoclaw'), [2400, 3600]);
-    assert.deepEqual(effectiveRange(settings, 'trae'), [1500, 2700]);
+    assert.deepEqual(effectiveRange(settings, 'autoclaw', 'idle'), [2400, 3600]);
+    assert.deepEqual(effectiveRange(settings, 'autoclaw', 'active'), [45, 60]);
+    assert.deepEqual(effectiveRange(settings, 'trae', 'idle'), [1500, 2700]);
+    assert.deepEqual(effectiveRange(settings, 'trae', 'active'), [30, 30]);
 });
 
-test('配置校验：默认值同源、区间夹紧并对调、渠道覆盖丢弃非法条目', () => {
+test('配置校验：默认值同源、三组区间夹紧并对调、渠道覆盖两档都收', () => {
     const defaults = normalizeBalancePatrol(null);
     assert.deepEqual(defaults.idleRangeSec, DEFAULTS.routing.balancePatrol.idleRangeSec);
+    assert.deepEqual(defaults.activeRangeSec, DEFAULTS.routing.balancePatrol.activeRangeSec);
     assert.deepEqual(defaults.gapRangeSec, DEFAULTS.routing.balancePatrol.gapRangeSec);
     assert.equal(defaults.enabled, false);
 
-    // 写反 + 超界：夹到 30–86400 后对调；gap 夹 0–600
+    // 写反 + 超界：夹到允许范围后对调；gap 夹 0–600；active 夹 10–3600
     const fixed = normalizeBalancePatrol({
         idleRangeSec: [1, 999999],
+        activeRangeSec: [900, 1],
         gapRangeSec: [900, 1],
         timeoutSec: 9999
     });
     assert.deepEqual(fixed.idleRangeSec, [30, 86400]);
+    assert.deepEqual(fixed.activeRangeSec, [10, 900]);
     assert.deepEqual(fixed.gapRangeSec, [1, 600]);
     assert.equal(fixed.timeoutSec, 300);
 
-    // 单值收成 [v,v]；非法渠道覆盖直接丢
+    // 单值收成 [v,v]；非法渠道覆盖直接丢；只给一档也认
     const single = normalizeBalancePatrol({
         idleRangeSec: 600,
+        activeRangeSec: 45,
         providerRanges: {
             autoclaw: { idle: 900 },
-            trae: { idle: [1800, 2400] },
+            trae: { idle: [1800, 2400], active: [40, 50] },
             bad: 'x',
             '': { idle: [60, 120] }
         }
     });
     assert.deepEqual(single.idleRangeSec, [600, 600]);
+    assert.deepEqual(single.activeRangeSec, [45, 45]);
     assert.deepEqual(single.providerRanges.autoclaw, { idle: [900, 900] });
-    assert.deepEqual(single.providerRanges.trae, { idle: [1800, 2400] });
+    assert.deepEqual(single.providerRanges.trae, { idle: [1800, 2400], active: [40, 50] });
     assert.equal(single.providerRanges.bad, undefined);
     assert.equal(single.providerRanges[''], undefined);
 });
 
-test('并发闸开着时巡检暂停：不发任何查询', async () => {
+test('互斥不满足时巡检暂停：不发任何查询', async () => {
     const { patrol, client } = makePatrol({
         accounts: [
             { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: true } }
@@ -291,35 +164,37 @@ test('并发闸开着时巡检暂停：不发任何查询', async () => {
     assert.match(status.pauseReason, /网关自动查询还开着/);
 });
 
-test('按渠道排队：一次只查一个号，轮一圈后回到第一个', async () => {
+test('新号按渠道顺序错开：一批新号不会同秒全查', async () => {
     const { patrol, client } = makePatrol({
         accounts: [
             { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
             { id: 'a2', provider: 'autoclaw', name: '号二', enabled: true, usageQuery: { enabled: false } },
-            { id: 't1', provider: 'trae', name: 'Trae 号', enabled: true, usageQuery: { enabled: false } }
+            { id: 'a3', provider: 'autoclaw', name: '号三', enabled: true, usageQuery: { enabled: false } }
         ]
     });
-    // 第一拍：渠道按账号顺序，先 autoclaw 队首 a1
-    let result = await patrol.tick();
+    // 轮转间隔 30 秒 → 三个新号分别排在 +0 / +30 / +60 秒
+    const status = await patrol.status();
+    const rows = status.accounts.filter(row => row.family === 'autoclaw');
+    const nextAts = rows.map(row => Number(row.nextAt)).sort((left, right) => left - right);
+    assert.equal(nextAts.length, 3);
+    assert.equal(nextAts[1] - nextAts[0], 30_000, '相邻两个号的首次到期错开一个轮转间隔');
+    assert.equal(nextAts[2] - nextAts[1], 30_000);
+    // 只有第一个号到期，tick 只查它一个
+    const result = await patrol.tick();
     assert.equal(result.queried, 1);
     assert.deepEqual(client.calls, ['a1']);
-    // 第二拍：autoclaw 未到期，trae 到期 → 查 t1
-    result = await patrol.tick();
-    assert.equal(result.queried, 1);
-    assert.deepEqual(client.calls, ['a1', 't1']);
-    // 第三拍：两个渠道都没到期
-    result = await patrol.tick();
-    assert.equal(result.skipped, 'idle');
-    assert.deepEqual(client.calls, ['a1', 't1']);
 });
 
-test('同渠道按队列轮转（第二轮到第二个号）', async () => {
+test('忙渠道的其它号照常到期：不再被在途请求挡掉', async () => {
     const stateFile = tempStateFile();
-    const old = Date.now() - 60_000;
-    // 预置上一轮查过 a1 且已过 20 秒锁：下一次到期该轮到 a2
+    const now = Date.now();
+    // a2 已经排好到期（nextAt 已过），渠道此刻有在途请求
     fs.writeFileSync(stateFile, JSON.stringify({
-        channels: { autoclaw: { lastAccountId: 'a1', lastAt: old, finishedAt: old, nextAt: 0, lastOk: true, lastError: '' } },
-        accounts: {}
+        channels: {},
+        accounts: {
+            a1: { at: now - 600_000, ok: true, error: '', name: '号一', provider: 'autoclaw', nextAt: now + 600_000, lane: 'default' },
+            a2: { at: now - 600_000, ok: true, error: '', name: '号二', provider: 'autoclaw', nextAt: now - 1000, lane: 'default' }
+        }
     }));
     const client = fakeClient([
         { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
@@ -329,6 +204,74 @@ test('同渠道按队列轮转（第二轮到第二个号）', async () => {
         config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
         client,
         familyKeyOf: (provider) => provider,
+        activeAccountOf: () => '',
+        channelActivityOf: () => ({ inFlight: 2, lastServedAt: now }),
+        logLine: () => {},
+        random: deterministicRandom(),
+        stateFile
+    });
+    patrol.start();
+    patrol.stop();
+    const result = await patrol.tick();
+    assert.equal(result.queried, 1);
+    assert.deepEqual(client.calls, ['a2'], '忙渠道里到期的其它号照样该查');
+});
+
+test('活跃号短档：上次查完又有新请求时按活跃间隔再查', async () => {
+    const stateFile = tempStateFile();
+    const now = Date.now();
+    // 活跃号 a1 上次查于 40 秒前（短档已到期），之后渠道又接过请求（lastServedAt 更新）
+    fs.writeFileSync(stateFile, JSON.stringify({
+        channels: {},
+        accounts: {
+            a1: { at: now - 40_000, ok: true, error: '', name: '号一', provider: 'autoclaw', nextAt: now + 600_000, lane: 'default' }
+        }
+    }));
+    const client = fakeClient([
+        { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
+    ]);
+    const patrol = createBalancePatrol({
+        config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
+        client,
+        familyKeyOf: (provider) => provider,
+        activeAccountOf: () => 'a1',
+        // 模拟渠道一直在接单：读到时始终有一个在途请求
+        channelActivityOf: () => ({ inFlight: 1, lastServedAt: Date.now() }),
+        logLine: () => {},
+        random: deterministicRandom(),
+        stateFile
+    });
+    patrol.start();
+    patrol.stop();
+    const result = await patrol.tick();
+    assert.equal(result.queried, 1);
+    assert.deepEqual(client.calls, ['a1'], '有新流量时活跃号被拉回短档');
+    const status = await patrol.status();
+    assert.equal(status.channels[0].activeTrafficPending, true, '查完仍有新流量 → 还有待刷新');
+    // 短档到期 = 上次查询开始时刻 + 30 秒
+    const due = status.accounts.find(row => row.id === 'a1').dueAt;
+    assert.ok(due <= Date.now() + 30_000, '短档到期时刻不超过「上次查询 + 30 秒」');
+});
+
+test('活跃号短档到期但没有新请求：不补查，降回长档', async () => {
+    const stateFile = tempStateFile();
+    const now = Date.now();
+    // 上次查于 10 秒前（短档已到期），之后没有新请求（lastServedAt 更早）
+    fs.writeFileSync(stateFile, JSON.stringify({
+        channels: {},
+        accounts: {
+            a1: { at: now - 10_000, ok: true, error: '', name: '号一', provider: 'autoclaw', nextAt: now - 1000, lane: 'active' }
+        }
+    }));
+    const client = fakeClient([
+        { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
+    ]);
+    const patrol = createBalancePatrol({
+        config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig()) } },
+        client,
+        familyKeyOf: (provider) => provider,
+        activeAccountOf: () => 'a1',
+        channelActivityOf: () => ({ inFlight: 0, lastServedAt: now - 600_000 }),
         logLine: () => {},
         random: deterministicRandom(),
         stateFile
@@ -336,9 +279,26 @@ test('同渠道按队列轮转（第二轮到第二个号）', async () => {
     patrol.start();
     patrol.stop();
     const status = await patrol.status();
-    assert.equal(status.channels[0].nextAccountName, '号二');
-    await patrol.tick();
-    assert.deepEqual(client.calls, ['a2']);
+    assert.equal(status.channels[0].activeTrafficPending, false, '没有新请求就不该再查');
+    const row = status.accounts.find(item => item.id === 'a1');
+    assert.equal(row.lane, 'default', '降回长档');
+    assert.ok(row.nextAt > now, '下一次排在未来');
+});
+
+test('到期最久的号先查；同族被 20 秒渠道锁挡住时换下一个族', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
+            { id: 't1', provider: 'trae', name: 'Trae 号', enabled: true, usageQuery: { enabled: false } }
+        ]
+    });
+    const first = await patrol.tick();
+    assert.equal(first.queried, 1);
+    assert.deepEqual(client.calls, ['a1']);
+    // 第二拍：autoclaw 的号刚查过（长档 30 秒 × 号数），trae 的新号已到期
+    const second = await patrol.tick();
+    assert.equal(second.queried, 1);
+    assert.deepEqual(client.calls, ['a1', 't1']);
 });
 
 test('渠道锁：同一渠道 20 秒内不会再查第二个号（手动巡检撞上定时也不破）', async () => {
@@ -375,7 +335,7 @@ test('一键关闭网关自动查询：写后回读核对通过', async () => {
     assert.equal(status.gatewayAutoOn, 0);
 });
 
-test('手动巡检忽略到期时刻：逐渠道各查一个号（同一渠道仍守 20 秒锁）', async () => {
+test('手动巡检逐渠道各查一个号（同一渠道仍守 20 秒锁）', async () => {
     const { patrol, client } = makePatrol({
         accounts: [
             { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } },
@@ -391,7 +351,7 @@ test('手动巡检忽略到期时刻：逐渠道各查一个号（同一渠道�
     assert.equal(client.calls.length, 2);
 });
 
-test('进度落盘：下次时刻与每号结果写进状态文件', async () => {
+test('进度落盘：每号的 at / nextAt 写进状态文件', async () => {
     const stateFile = tempStateFile();
     const client = fakeClient([
         { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
@@ -407,7 +367,8 @@ test('进度落盘：下次时刻与每号结果写进状态文件', async () =>
     await patrol.tick();
     assert.equal(fs.existsSync(stateFile), true);
     const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(saved.channels.autoclaw.lastAccountId, 'a1');
+    assert.ok(saved.accounts.a1.at > 0, '每号记录上次查询时刻');
+    assert.ok(saved.accounts.a1.nextAt > 0, '每号记录下次查询时刻');
     assert.equal(saved.accounts.a1.ok, true);
 });
 

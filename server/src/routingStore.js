@@ -406,10 +406,11 @@ export function normalizeCheckinMakeup(input) {
 
 /**
  * 余额巡检配置校验：
- * - 两组区间（默认轮转 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），夹到允许范围、写反了对调；
+ * - 三组区间（默认轮转 / 活跃号 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），
+ *   夹到允许范围、写反了对调；
  * - timeoutSec 夹 10–300 秒；
- * - providerRanges 按渠道族键收（idle = 该渠道默认轮转间隔），
- *   值只给 idle，非法条目直接丢弃（最多 200 条）。
+ * - providerRanges 按渠道族键收（active = 该渠道活跃号间隔，idle = 默认轮转间隔），
+ *   两个档位至少给一个；非法条目直接丢弃（最多 200 条）。
  * 非法值一律回落默认，保证调度器拿到的形状稳定。
  */
 export function normalizeBalancePatrol(input) {
@@ -463,10 +464,13 @@ export function normalizeBalancePatrol(input) {
                 continue;
             }
             const item = {};
+            if (rawVal.active !== undefined) {
+                item.active = range(rawVal.active, D.activeRangeSec, 10, 3600);
+            }
             if (rawVal.idle !== undefined) {
                 item.idle = range(rawVal.idle, D.idleRangeSec, 30, 86400);
             }
-            if (item.idle) {
+            if (item.active || item.idle) {
                 providerRanges[key] = item;
             }
             if (Object.keys(providerRanges).length >= 200) {
@@ -478,6 +482,7 @@ export function normalizeBalancePatrol(input) {
     return {
         enabled,
         idleRangeSec: range(source.idleRangeSec, D.idleRangeSec, 30, 86400),
+        activeRangeSec: range(source.activeRangeSec, D.activeRangeSec, 10, 3600),
         gapRangeSec: range(source.gapRangeSec, D.gapRangeSec, 0, 600),
         timeoutSec,
         providerRanges
