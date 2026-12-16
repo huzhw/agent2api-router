@@ -417,12 +417,14 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
   短档与长档共用，手动「立即巡检」与定时 tick 撞上、或手动连点都不会在 20 秒内换另一个号再查；
   锁时刻随上次查询结束时刻落盘，重启后依然生效；
 - **互斥（硬）**：巡检与网关自动查询不能同时开。保存配置 `enabled=true` 时先读网关账号清单，
-  任一启用账号 `usageQuery.enabled=true`（或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查）
-  就 409 拒绝并给名单；运行期每一拍开跑前再核一次（账号清单 30 秒缓存），发现被重新打开
-  （含新加的号）本轮暂停、记台账、页面红条 —— 不自动替人写网关；
+  任一**账号**（**含已禁用号** —— 网关心跳不看 `enabled`）`usageQuery.enabled=true`
+  （或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查）就 409 拒绝并给名单；
+  运行期每一拍开跑前再核一次（账号清单 30 秒缓存），发现被重新打开（新号入库缺省就是开的）
+  **自动批量写 `usageQuery.enabled=false`（写后回读核对）后继续巡检**；写不掉才暂停并记台账、
+  页面红条（失败后一分钟内不重复写网关）；
 - **关自动查询**：`POST /api/router/balance-patrol/gateway/off` → 网关
-  `POST /api/accounts/batch`（`action: usageQuery`，只改这一字段）批量置 `{enabled:false}`，
-  写后回读核对；
+  `POST /api/accounts/batch`（`action: usageQuery`，只改这一字段）批量置 `{enabled:false}`
+  （覆盖全部账号，含已禁用号），写后回读核对；
 - **查询接口**：`GET /api/accounts/usage?id=<id>`（网关手动查询路径，会写网关 usage 记录并重置
   自动轮询的到期计时；撞 401 时网关内部仍自动续期一次，绕不开）；
 - **进度落盘**：`server/data/balance-patrol.json`（每号 `at` / `nextAt` / 上次档位 + 渠道锁与

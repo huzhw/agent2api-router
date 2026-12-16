@@ -324,7 +324,7 @@ async function runNow() {
 async function turnOffGatewayAuto() {
     const ok = await askConfirm({
         title: '关闭网关的自动余额查询？',
-        text: '会把网关里所有启用账号的 usageQuery.enabled 置为 false（批量接口，写后回读核对）。只改这一个字段，不动凭证与限制器。',
+        text: '会把网关里所有账号（含已禁用号）的 usageQuery.enabled 置为 false（批量接口，写后回读核对）。只改这一个字段，不动凭证与限制器。',
         okText: '关闭并回读核对',
         tone: 'primary'
     });
@@ -599,6 +599,8 @@ function clearAccountFilters() {
 }
 
 const gatewayWarning = computed(() => (status.value?.gatewayAutoOn ?? 0) > 0);
+/** 其中已禁用的号：网关心跳照样查它们，提示里要说清楚 */
+const disabledOffenders = computed(() => Number(status.value?.gatewayAutoOnDisabled ?? 0));
 const gatewayError = computed(() => (status.value?.gatewayOk === false ? String(status.value?.gatewayError || '未知错误') : ''));
 const activeChannelCount = computed(() => channels.value.filter(item => Boolean(item.activeAccountId)).length);
 const paused = computed(() => status.value?.paused === true);
@@ -710,7 +712,9 @@ onBeforeUnmount(() => {
                 <span class="bp-bar-divider"></span>
                 <span class="bp-gate-tag" :class="gatewayWarning ? 'is-bad' : 'is-good'">
                     <i class="chip-dot"></i>
-                    网关自动查询 {{ gatewayWarning ? `${status?.gatewayAutoOn ?? 0} 个号开着` : `已全部关闭（${accounts.length} 个号）` }}
+                    网关自动查询 {{ gatewayWarning
+                        ? `${status?.gatewayAutoOn ?? 0} 个号开着${disabledOffenders ? `（含 ${disabledOffenders} 个已禁用号）` : ''}`
+                        : `已全部关闭（${accounts.length} 个号）` }}
                 </span>
                 <button
                     v-if="gatewayWarning"
@@ -748,7 +752,7 @@ onBeforeUnmount(() => {
         <div v-else-if="notice" class="bp-alert">{{ notice }}</div>
 
         <div v-if="paused" class="bp-alert danger bp-alert-row">
-            <span>巡检已暂停：{{ status?.pauseReason }}。先关闭网关自动查询，巡检会在下一拍自动恢复。</span>
+            <span>巡检已暂停：{{ status?.pauseReason }}。下一拍会自动重试关闭；也可以手动关闭后再等一拍。</span>
             <button
                 v-if="gatewayWarning"
                 class="btn small danger-text"

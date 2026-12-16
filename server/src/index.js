@@ -3901,9 +3901,11 @@ app.get('/api/router/balance-patrol', async () => ({
 /**
  * 保存余额巡检配置（整块 balancePatrol）：走 routingStore 全量重写 + 版本锁，保存即生效。
  *
- * 启用时硬校验互斥：网关只要还有一个启用账号的自动查询没关（`usageQuery.enabled=true`，
- * 或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查），直接 409 拒绝并给出名单。
- * 巡检与网关自动查询不能同时开着 —— 否则等于又变回「网关到点就查」。
+ * 启用时硬校验互斥：网关只要还有一个账号的自动查询没关（`usageQuery.enabled=true`，
+ * 或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查，**含已禁用号** —— 网关心跳不看
+ * enabled），直接 409 拒绝并给出名单。巡检与网关自动查询不能同时开着 —— 否则等于
+ * 又变回「网关到点就查」。运行期发现被重新打开（新号入库缺省就是开的）由巡检自己
+ * 自动补写关闭，写不掉才暂停；这里只在「启用」这一刻要求先关干净。
  */
 app.put('/api/router/balance-patrol', async (request, reply) => {
     const body = request.body ?? {};

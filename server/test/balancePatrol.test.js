@@ -32,11 +32,13 @@ function tempStateFile() {
 }
 
 /** 假网关客户端：accounts / accountUsage / setAccountsUsageQuery 三个口。 */
-function fakeClient(accounts) {
+function fakeClient(accounts, options = {}) {
     let list = accounts.map(item => ({ ...item }));
     const calls = [];
+    let writeCount = 0;
     return {
         calls,
+        writes: () => writeCount,
         async accounts() {
             return { accounts: list, sorting: null };
         },
@@ -45,6 +47,10 @@ function fakeClient(accounts) {
             return { id, usage: { remaining: 10 }, error: null };
         },
         async setAccountsUsageQuery(ids, usageQuery) {
+            writeCount += 1;
+            if (options.failWrite) {
+                throw new Error('写网关失败');
+            }
             const set = new Set(ids);
             list = list.map(item => (set.has(item.id)
                 ? { ...item, usageQuery: { ...(item.usageQuery ?? {}), ...usageQuery } }
@@ -70,8 +76,8 @@ function patrolConfig(extra = {}) {
     };
 }
 
-function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null, stateFile } = {}) {
-    const client = fakeClient(accounts);
+function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null, stateFile, failWrite = false } = {}) {
+    const client = fakeClient(accounts, { failWrite });
     const patrol = createBalancePatrol({
         config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig(config)) } },
         client,
@@ -150,18 +156,55 @@ test('配置校验：默认值同源、三组区间夹紧并对调、渠道覆�
     assert.equal(single.providerRanges[''], undefined);
 });
 
-test('互斥不满足时巡检暂停：不发任何查询', async () => {
+test('网关自动查询开着：先自动关闭再巡检（不再整轮暂停）', async () => {
     const { patrol, client } = makePatrol({
         accounts: [
-            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: true } }
+            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: true, interval: 600 } }
         ]
     });
     const result = await patrol.tick();
-    assert.equal(result.skipped, 'gateway-auto-on');
-    assert.equal(client.calls.length, 0);
+    assert.equal(result.queried, 1, '关掉网关自动查询后照常巡检');
+    assert.equal(client.writes(), 1, '先写一次 usageQuery.enabled=false');
+    assert.equal(client.current()[0].usageQuery.enabled, false);
+    assert.deepEqual(client.calls, ['a1']);
+    const status = await patrol.status();
+    assert.equal(status.paused, false);
+    assert.equal(status.gatewayAutoOn, 0);
+});
+
+test('禁用号开着网关自动查询也会被关掉（网关心跳不看 enabled）', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            // 没配 usageQuery = 网关缺省 60 秒自动查；号本身已禁用
+            { id: 'd1', provider: 'autoclaw', name: '禁用号', enabled: false }
+        ]
+    });
+    const result = await patrol.tick();
+    assert.equal(result.queried, 0, '禁用号不参与巡检排队');
+    assert.equal(client.writes(), 1, '但它的网关自动查询必须关掉');
+    assert.equal(client.current()[0].usageQuery.enabled, false);
+    const status = await patrol.status();
+    assert.equal(status.gatewayAutoOn, 0);
+});
+
+test('自动关闭写不掉时暂停、不发查询，且一分钟内不重复写', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: true, interval: 600 } }
+        ],
+        failWrite: true
+    });
+    const first = await patrol.tick();
+    assert.equal(first.skipped, 'gateway-auto-on');
+    assert.equal(client.writes(), 1);
+    assert.deepEqual(client.calls, [], '没关掉就不查');
     const status = await patrol.status();
     assert.equal(status.paused, true);
-    assert.match(status.pauseReason, /网关自动查询还开着/);
+    assert.match(status.pauseReason, /自动关闭失败/);
+    // 一分钟内再拍：不重复写网关，仍按「开着」暂停
+    const second = await patrol.tick();
+    assert.equal(second.skipped, 'gateway-auto-on');
+    assert.equal(client.writes(), 1, '失败后一分钟内不重复写');
 });
 
 test('新号按渠道顺序错开：一批新号不会同秒全查', async () => {
@@ -416,7 +459,7 @@ test('全局间隔固定：查询后抽一次，到期前不重抽', async () =>
     assert.deepEqual(client.calls, ['a1']);
 });
 
-test('手动巡检用最新账号清单做互斥校验：刚被重开的自动查询能拦住', async () => {
+test('手动巡检用最新账号清单做互斥校验：刚被重开的自动查询会被关掉再查', async () => {
     const { patrol, client } = makePatrol({
         accounts: [
             { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
@@ -430,9 +473,9 @@ test('手动巡检用最新账号清单做互斥校验：刚被重开的自动�
     client.current()[0].usageQuery = { enabled: true };
     patrol.runNow();
     await new Promise(resolve => setTimeout(resolve, 50));
-    assert.deepEqual(client.calls, [], '互斥不满足时一条查询都不该发');
-    const statusAfter = await patrol.status();
-    assert.equal(statusAfter.paused, true);
+    assert.equal(client.writes(), 1, '手动巡检前先自动关掉仍开着的号');
+    assert.equal(client.current()[0].usageQuery.enabled, false);
+    assert.deepEqual(client.calls, ['a1'], '关掉后照常逐渠道巡检');
 });
 
 test('手动巡检进度：逐渠道计数，结束后 active=false', async () => {

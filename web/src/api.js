@@ -565,7 +565,7 @@ export async function runBalancePatrolNow() {
 
 /**
  * 保存余额巡检配置（整块 balancePatrol）。
- * 启用时后端会校验网关自动查询是否全部关掉，没关会回 409 并带 autoOn 名单。
+ * 启用时后端会校验网关自动查询是否全部关掉（含禁用号），没关会回 409 并带 autoOn 名单。
  */
 export async function saveBalancePatrolConfig(balancePatrol, revision) {
     const body = { routing: { balancePatrol } };
@@ -580,14 +580,14 @@ export async function saveBalancePatrolConfig(balancePatrol, revision) {
 }
 
 /**
- * 网关自动查询现状（只读）：每个启用账号的 usageQuery 开关与间隔。
+ * 网关自动查询现状（只读）：全部账号（含已禁用号）的 usageQuery 开关与间隔。
  */
 export async function fetchBalancePatrolGateway() {
     return requestJson('/api/router/balance-patrol/gateway');
 }
 
 /**
- * 一键关闭网关自动查询：批量写 usageQuery.enabled=false，写后回读核对。
+ * 一键关闭网关自动查询：批量写 usageQuery.enabled=false（含已禁用号），写后回读核对。
  */
 export async function disableGatewayAutoQuery() {
     return requestJson('/api/router/balance-patrol/gateway/off', {

@@ -33,10 +33,13 @@ import { DATA_DIR } from './config.js';
  * - 一次只发一个查询（串行），失败记一笔、该号照常按间隔排下一次，不重打。
  *
  * ── 互斥（网关自动查询必须关掉）────────────────────────────────
- * 巡检开跑前校验：网关账号里只要还有启用的号 `usageQuery` 没关（`enabled=true`，
- * 或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查），本轮直接暂停并记账 ——
- * 不自动替你写网关（避免和人在网关界面的操作互相打架）。启用时的硬校验在
- * index.js 的保存接口里做，这里只做运行期的二次校验。
+ * 巡检开跑前校验：网关账号里只要还有号 `usageQuery` 没关（`enabled=true`，
+ * 或整个 `usageQuery` 缺失 = 网关缺省 60 秒自动查），就先**自动补写一次**
+ * `usageQuery.enabled=false`（批量接口 + 写后回读核对），成功继续本轮。
+ * 只看启用号会漏 —— 网关心跳的到期集合本来就不看 `enabled`，禁用号开着
+ * 自动查询照样每 60 秒被查一次，所以这里**覆盖全部账号**。
+ * 写入失败（或一分钟内刚失败过）才暂停并记账，不再每拍硬写网关。
+ * 保存配置时的硬校验仍在 index.js：启用巡检前要求全部关掉，避免刚打开就写一批。
  *
  * ── 边界 ──────────────────────────────────────────────────────
  * 只调网关现成的 HTTP 接口：读账号清单（GET /api/accounts）、单号查余额
@@ -68,6 +71,11 @@ const STATE_FILE = path.join(DATA_DIR, 'balance-patrol.json');
 const ACCOUNTS_CACHE_TTL_MS = 30 * 1000;
 /** 进度文件里每号结果最多保留多少条（只留最近，防越写越大） */
 const ACCOUNTS_KEEP = 500;
+/**
+ * 自动补写失败后的重试间隔：写网关失败时不在每一拍（15 秒）反复重试，
+ * 一分钟内直接按「仍开着」暂停，避免把网关写接口打热。
+ */
+const AUTO_CLOSE_RETRY_MS = 60 * 1000;
 
 /** 缺省值：与 config.js 的 DEFAULTS.routing.balancePatrol 同值，防调用方没给全 */
 const DEFAULT_IDLE_RANGE = [1500, 2700];
@@ -181,6 +189,9 @@ export function createBalancePatrol({
     let cachePending = null;
     /** 上次暂停原因（日志去重：同一原因只打一次） */
     let lastPauseLog = '';
+    /** 上次自动关闭失败的时刻 / 原因（一分钟内不重复写网关） */
+    let lastAutoCloseFailedAt = 0;
+    let lastAutoCloseError = '';
     /** 启动首拍是否已经做过「积压重排」（进程内只做一次，避免重启后连环补查） */
     let bootRebalanced = false;
     /** 全局间隔到期时刻（毫秒）：每次查询后固定抽一次「下一次间隔」，到期前不再重抽 */
@@ -300,9 +311,18 @@ export function createBalancePatrol({
         return accounts.filter(account => account && account.id && account.enabled !== false);
     }
 
-    /** 互斥校验：仍开着网关自动查询的启用账号。 */
+    /**
+     * 互斥校验：仍开着网关自动查询的账号。
+     *
+     * **不按启用状态过滤**：网关心跳解析目标集合时本来就不看 `enabled`，禁用号
+     * 只要 `usageQuery` 开着照样按自己的间隔查；只看启用号会让 Router 报
+     * 「0 个号开着」，网关照查 —— 页面看着干净，上游却在挨打。
+     *
+     * @param {object[]} accounts 网关账号清单（全部）
+     * @returns {object[]}
+     */
     function offendersOf(accounts) {
-        return enabledAccounts(accounts).filter(account => autoQueryOn(account));
+        return accounts.filter(account => account && account.id && autoQueryOn(account));
     }
 
     /** 按渠道族分组（组内保持网关账号顺序）。 */
@@ -318,16 +338,64 @@ export function createBalancePatrol({
         return families;
     }
 
-    /** 互斥不满足：暂停并记账（同一原因日志只打一次）。 */
-    function pauseFor(offenders) {
+    /**
+     * 互斥不满足：暂停并记账（同一原因日志只打一次）。
+     *
+     * @param {object[]} offenders 仍开着的账号
+     * @param {string} [detail] 自动关闭失败的原因（有就带进暂停文案）
+     */
+    function pauseFor(offenders, detail = '') {
         paused = true;
-        pauseReason = `网关自动查询还开着（${offenders.length} 个号）`;
+        pauseReason = detail
+            ? `网关自动查询还开着（${offenders.length} 个号），自动关闭失败：${detail}`
+            : `网关自动查询还开着（${offenders.length} 个号）`;
         if (lastPauseLog !== pauseReason) {
             lastPauseLog = pauseReason;
-            logLine('balance-patrol', `巡检暂停：${pauseReason} —— 先关闭网关自动查询`);
+            logLine('balance-patrol', `巡检暂停：${pauseReason} —— 自动关闭网关自动查询`);
         }
         lastError = pauseReason;
         lastTickAt = Date.now();
+    }
+
+    /**
+     * 自动关闭仍开着的网关自动查询（新号入库缺省就是开的）。
+     *
+     * 巡检开着就意味着余额查询归 Router；网关切到点自己查会把节拍打回
+     * 「同秒批量」（2026-12-15 那次封号）。所以每拍发现 offender 先补写一次
+     * `usageQuery.enabled=false`（批量接口 + 写后回读核对），成功继续本轮；
+     * 写入失败才暂停，且失败后 {@link AUTO_CLOSE_RETRY_MS} 内不再重复写。
+     *
+     * @param {object[]} offenders 仍开着的账号（含禁用号）
+     * @returns {Promise<{ok:boolean, changed:number, remaining:object[], error:string}>}
+     */
+    async function autoCloseOffenders(offenders) {
+        const now = Date.now();
+        if (lastAutoCloseError && now - lastAutoCloseFailedAt < AUTO_CLOSE_RETRY_MS) {
+            return { ok: false, changed: 0, remaining: offenders, error: lastAutoCloseError };
+        }
+        try {
+            await client.setAccountsUsageQuery(offenders.map(account => String(account.id)), { enabled: false });
+        } catch (error) {
+            lastAutoCloseFailedAt = now;
+            lastAutoCloseError = String(error?.message ?? error);
+            return { ok: false, changed: 0, remaining: offenders, error: lastAutoCloseError };
+        }
+        // 写后回读核对：全部关掉才算成功（顺手把缓存刷成最新清单）
+        const after = await readAccounts(true);
+        if (after.error) {
+            lastAutoCloseFailedAt = now;
+            lastAutoCloseError = after.error;
+            return { ok: false, changed: 0, remaining: offenders, error: after.error };
+        }
+        const remaining = offendersOf(after.accounts);
+        if (remaining.length > 0) {
+            lastAutoCloseFailedAt = now;
+            lastAutoCloseError = `仍有 ${remaining.length} 个号开着`;
+            return { ok: false, changed: 0, remaining, error: lastAutoCloseError };
+        }
+        lastAutoCloseError = '';
+        logLine('balance-patrol', `已自动关闭 ${offenders.length} 个号的网关自动查询（新号默认开启 / 被重新打开）`);
+        return { ok: true, changed: offenders.length, remaining: [], error: '' };
     }
 
     /** 互斥满足：清掉暂停态。 */
@@ -609,11 +677,16 @@ export function createBalancePatrol({
             }
             const enabledList = enabledAccounts(accounts);
 
-            // 互斥校验：网关自动查询必须全部关掉，否则本轮不动（不替人写网关）
-            const offenders = offendersOf(enabledList);
+            // 互斥校验：网关切到点自己查就把节拍打回「同秒批量」。
+            // 先自动补写一次关掉（新号入库缺省就是开的、禁用号也会被网关照查），
+            // 写入成功继续本轮；写不掉才暂停。
+            const offenders = offendersOf(accounts);
             if (offenders.length > 0) {
-                pauseFor(offenders);
-                return { queried: 0, skipped: 'gateway-auto-on' };
+                const closed = await autoCloseOffenders(offenders);
+                if (!closed.ok) {
+                    pauseFor(closed.remaining.length > 0 ? closed.remaining : offenders, closed.error);
+                    return { queried: 0, skipped: 'gateway-auto-on' };
+                }
             }
             clearPause();
 
@@ -689,11 +762,15 @@ export function createBalancePatrol({
                     return;
                 }
                 const enabledList = enabledAccounts(accounts);
-                const offenders = offendersOf(enabledList);
+                // 互斥判定同定时巡检：先自动关掉仍开着的号（含禁用号），写不掉才停
+                const offenders = offendersOf(accounts);
                 if (offenders.length > 0) {
-                    pauseFor(offenders);
-                    manualRun.stopped = 'gateway-auto-on';
-                    return;
+                    const closed = await autoCloseOffenders(offenders);
+                    if (!closed.ok) {
+                        pauseFor(closed.remaining.length > 0 ? closed.remaining : offenders, closed.error);
+                        manualRun.stopped = 'gateway-auto-on';
+                        return;
+                    }
                 }
                 clearPause();
                 const rows = buildSchedule(enabledList, true);
@@ -735,23 +812,25 @@ export function createBalancePatrol({
 
     /**
      * 对外：读网关自动查询现状（页面与启用校验用）。
+     * 覆盖**全部账号**（含已禁用号）：网关心跳不看 enabled，禁用号开着照样会被查。
      *
      * @returns {Promise<{ok:boolean, error:string, total:number, autoOn:object[]}>}
      */
     async function gatewayAutoState() {
         const { accounts, error } = await readAccounts(true);
-        const enabledList = enabledAccounts(accounts);
-        const autoOn = enabledList.filter(account => autoQueryOn(account)).map(account => ({
+        const autoOn = offendersOf(accounts).map(account => ({
             id: String(account.id),
             name: accountNameOf(account),
             provider: String(account.provider ?? ''),
+            enabled: account.enabled !== false,
             interval: Number(account.usageQuery?.interval) || 0
         }));
-        return { ok: !error, error, total: enabledList.length, autoOn };
+        return { ok: !error, error, total: accounts.filter(account => account && account.id).length, autoOn };
     }
 
     /**
      * 一键关闭网关自动查询：批量写 usageQuery.enabled=false，写后回读核对。
+     * 覆盖**全部账号**（含已禁用号 —— 网关心跳不看 enabled）。
      * 只改 usageQuery 这一个字段（网关会保留该号已存的 retries / timeoutSeconds）。
      *
      * @returns {Promise<{ok:boolean, changed:number, remaining:object[], error:string}>}
@@ -864,7 +943,9 @@ export function createBalancePatrol({
         }
         channels.sort((left, right) => left.family.localeCompare(right.family));
 
-        const offenders = offendersOf(enabledList);
+        const offenders = offendersOf(accounts);
+        /** 其中已禁用的号（网关心跳照样查它们，页面单独提示） */
+        const disabledOffenders = offenders.filter(account => account.enabled === false).length;
         const rowOfId = new Map(rows.map(row => [row.id, row]));
         const accountsRows = enabledList.map(account => {
             const id = String(account.id);
@@ -895,6 +976,7 @@ export function createBalancePatrol({
             gatewayOk: !error,
             gatewayError: error,
             gatewayAutoOn: offenders.length,
+            gatewayAutoOnDisabled: disabledOffenders,
             lastTickAt,
             lastError,
             nextAt,
