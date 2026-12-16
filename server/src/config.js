@@ -408,11 +408,10 @@ export const DEFAULTS = {
          * 本功能关掉网关的自动查询，改由 Router 按「渠道」排节拍、区间随机、逐号串行地调
          * 网关现成的单号查询接口（GET /api/accounts/usage?id=）。
          *
-         * - 节拍按渠道族：同一渠道内一次只查一个号（队首轮转），同渠道内两次查询之间 =
-         *   当前档位的随机间隔；每号真实周期 = 间隔 × 该渠道号数；
-         * - 两档区间：渠道有处理中请求或近 activeWindowSec 有请求 = 活跃，用 activeRangeSec；
-         *   其余 = 空闲，用 idleRangeSec；
-         * - providerRanges 按渠道族覆盖（键 = 渠道族键，值 = {active:[min,max], idle:[min,max]}）；
+         * - 两条独立逻辑：① 每个渠道当前的单活跃号**由请求触发**（渠道接到请求后才查它本人，
+         *   不排定时器、不占默认轮转队列位）；② 其它号按 idleRangeSec 在渠道队列里轮转；
+         * - providerRanges 按渠道族覆盖默认轮转间隔（键 = 渠道族键，值 = {idle:[min,max]}）；
+         * - 同一渠道 20 秒渠道锁：两条线共用，任意两次查询至少隔 20 秒；
          * - gapRangeSec：全局两次查询之间的随机等待，避免不同渠道撞在同一秒；
          * - 互斥：网关账号只要还有 usageQuery.enabled=true（或没配 usageQuery = 网关缺省
          *   60 秒自动查），巡检就暂停并记账，不自动替你写网关。
@@ -420,14 +419,10 @@ export const DEFAULTS = {
          */
         balancePatrol: {
             enabled: false,
-            /** 活跃档：8–12 分钟（同渠道相邻两次查询之间的随机间隔） */
-            activeRangeSec: [480, 720],
-            /** 空闲档：25–45 分钟 */
+            /** 默认轮转间隔：25–45 分钟（非活跃号在渠道队列里轮流查的间隔） */
             idleRangeSec: [1500, 2700],
             /** 全局两次查询之间的随机等待 */
             gapRangeSec: [5, 15],
-            /** 近多少秒内有请求算「活跃」 */
-            activeWindowSec: 300,
             /** 单号查询超时（秒） */
             timeoutSec: 60,
             /** 渠道覆盖：{ 渠道族键: { active:[min,max], idle:[min,max] } } */

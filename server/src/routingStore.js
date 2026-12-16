@@ -406,9 +406,10 @@ export function normalizeCheckinMakeup(input) {
 
 /**
  * 余额巡检配置校验：
- * - 三组区间（活跃 / 空闲 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），夹到允许范围、写反了对调；
- * - activeWindowSec 夹 60–3600 秒，timeoutSec 夹 10–300 秒；
- * - providerRanges 按渠道族键收：值可只给 active 或只给 idle，非法条目直接丢弃（最多 200 条）。
+ * - 两组区间（默认轮转 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），夹到允许范围、写反了对调；
+ * - timeoutSec 夹 10–300 秒；
+ * - providerRanges 按渠道族键收（idle = 该渠道默认轮转间隔），
+ *   值只给 idle，非法条目直接丢弃（最多 200 条）。
  * 非法值一律回落默认，保证调度器拿到的形状稳定。
  */
 export function normalizeBalancePatrol(input) {
@@ -446,10 +447,6 @@ export function normalizeBalancePatrol(input) {
         return [a, b];
     }
 
-    const rawWindow = Number(source.activeWindowSec);
-    const activeWindowSec = Number.isFinite(rawWindow)
-        ? Math.min(3600, Math.max(60, Math.round(rawWindow)))
-        : D.activeWindowSec;
     const rawTimeout = Number(source.timeoutSec);
     const timeoutSec = Number.isFinite(rawTimeout)
         ? Math.min(300, Math.max(10, Math.round(rawTimeout)))
@@ -466,13 +463,10 @@ export function normalizeBalancePatrol(input) {
                 continue;
             }
             const item = {};
-            if (rawVal.active !== undefined) {
-                item.active = range(rawVal.active, D.activeRangeSec, 30, 86400);
-            }
             if (rawVal.idle !== undefined) {
                 item.idle = range(rawVal.idle, D.idleRangeSec, 30, 86400);
             }
-            if (item.active || item.idle) {
+            if (item.idle) {
                 providerRanges[key] = item;
             }
             if (Object.keys(providerRanges).length >= 200) {
@@ -483,10 +477,8 @@ export function normalizeBalancePatrol(input) {
 
     return {
         enabled,
-        activeRangeSec: range(source.activeRangeSec, D.activeRangeSec, 30, 86400),
         idleRangeSec: range(source.idleRangeSec, D.idleRangeSec, 30, 86400),
         gapRangeSec: range(source.gapRangeSec, D.gapRangeSec, 0, 600),
-        activeWindowSec,
         timeoutSec,
         providerRanges
     };

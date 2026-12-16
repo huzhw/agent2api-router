@@ -522,6 +522,14 @@ const balancePatrol = createBalancePatrol({
         }
     },
     familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    activeAccountOf: (family) => {
+        try {
+            const state = channelState.stateOf(channelKeyOf('agent2api', family));
+            return state.activeAccountId ? String(state.activeAccountId) : '';
+        } catch {
+            return '';
+        }
+    },
     channelActivityOf: (family) => {
         try {
             const state = channelState.stateOf(channelKeyOf('agent2api', family));
@@ -3912,7 +3920,7 @@ app.put('/api/router/balance-patrol', async (request, reply) => {
         Object.assign(config.routing, saved.routing);
         configSource = 'mysql';
         const patrol = saved.routing.balancePatrol;
-        logLine('config', `余额巡检配置已保存（revision ${saved.revision}）：${patrol.enabled ? '开' : '关'} · 活跃区间 ${patrol.activeRangeSec.join('–')} 秒 · 空闲区间 ${patrol.idleRangeSec.join('–')} 秒`);
+        logLine('config', `余额巡检配置已保存（revision ${saved.revision}）：${patrol.enabled ? '开' : '关'} · 默认轮转间隔 ${patrol.idleRangeSec.join('–')} 秒`);
         return {
             ok: true,
             routing: publicRouting(),
