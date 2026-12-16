@@ -313,6 +313,20 @@ const ROW_TEXT = {
     }
 };
 
+// MiniMax Code M 套餐限制（2026-12-16 加）：DeepSeek-Flash 只对 M 套餐开放，通用 403 兜底会当
+// 凭证失效（不重试、原样透传、锁号 1 小时）——客户端只看到「API Key 验证失败」，所以单列一条按条目排除。
+ROW_TEXT['minimax-code-plan-model-403'] = {
+    how: 'minimax-code 返回 403 且文案含「is not available to this MiniMax Code account」'
+        + '或「serves it with an M Plan」（model X is not available to this MiniMax Code account'
+        + ' (MiniMax 1008): MiniMax Code serves it with an M Plan (Go, Explore, Build or Scale)）',
+    who: '该「渠道 × 模型」条目',
+    lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.minimaxPlanModelExclude * 1000)}（固定值）`,
+    impact: () => '账号没买 M 套餐，上游明确不给这个号用这个模型（同号其它模型照常，实测 MiniMax-M3.1-Flash 正常）：'
+        + '不是凭证失效，不锁号、不退避渠道、不加失败换号锁、不透传；只把该条目挡一段时间，本单换渠道重试，'
+        + '客户端拿到正常回答；到期自动重试',
+    rowClass: 'row-chan'
+};
+
 // MiniMax Code 额度码 1008（2026-12-11 加）：额度类先只歇号，跨号反复撞同一条目交给条目级熔断
 ROW_TEXT['minimax-code-credit-1008'] = {
     how: 'MiniMax Code 上游业务码 1008，或文案含「insufficient balance (1008)」（usage limit reached: insufficient balance，'

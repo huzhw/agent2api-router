@@ -62,14 +62,14 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
             `规则 ${rule.id} 的 access 取值非法：${rule.access}`
         );
     }
-    // 现有 17 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
+    // 现有 18 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
     const agentRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_AGENT2API);
     const writtenAgentRules = agentRules.filter(rule => !rule.id.startsWith('inflight-limit-'));
     const zcodeRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_ZCODE2API);
-    assert.equal(writtenAgentRules.length, 17, 'Agent2API 手写规则应保持 17 条');
+    assert.equal(writtenAgentRules.length, 18, 'Agent2API 手写规则应保持 18 条');
     // 闸规则按闸目标归属：旧的 WorkBuddy 两道入口都已撤掉，现在挂在 workbuddy2api 直连接入的 wb 渠道
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
-    assert.equal(agentRules.length, 17 + agentInflightRules.length);
+    assert.equal(agentRules.length, 18 + agentInflightRules.length);
     const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
     assert.deepEqual(workbuddyRules.map(rule => rule.id), ['inflight-limit-wb']);
     assert.deepEqual(zcodeRules.map(rule => rule.id).sort(), ['zcode2api-key-denied', 'zcode2api-model-unavailable']);

@@ -67,6 +67,15 @@ export const FIXED_FAILURE_SEC = {
      */
     minimaxCreditLock: 1800,
     /**
+     * minimax-code M 套餐限制（403）：DeepSeek-Flash 这类「M 套餐专属」模型只对 M 套餐
+     * （Go / Explore / Build / Scale）开放，池里 7 个 MiniMax Code 号都是免费套餐、任何号都接不了
+     * （7 天流水 0 次成功，2026-12-15 起 14 次 403）。
+     * 处置：不锁号、不退避渠道、不加失败换号锁、不透传，只把该「渠道 × 模型」条目排除；
+     * 本单换渠道重试。按条目而不是按号：这批号整批都是免费套餐，按号排除会先让同一单连撞
+     * 好几个号（proxyAttempts 上限内），又慢又容易触发上游风控。
+     */
+    minimaxPlanModelExclude: 6 * 3600,
+    /**
      * ModelScope 上游多模态素材下载超时（400 + 文案「Temporary multimodal download failure」）：
      * 只屏蔽该「渠道 × 模型」条目的图片能力 5 分钟。上游自己拉图超时是偶发（实测失败后
      * 74 秒同渠道同模型带同样的图就 200 了），不是渠道不支持图片；短屏蔽让带图请求

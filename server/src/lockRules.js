@@ -52,7 +52,7 @@ import {
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
-import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MODELSCOPE_VISION_TIMEOUT_WORD, MODELSCOPE_NO_PROVIDER_WORD } from './providerFailureRules.js';
+import { MINIMAX_CREDIT_CODE, MINIMAX_CREDIT_WORD, MINIMAX_PLAN_MODEL_WORD, MINIMAX_PLAN_MODEL_WORD2, MODELSCOPE_VISION_TIMEOUT_WORD, MODELSCOPE_NO_PROVIDER_WORD } from './providerFailureRules.js';
 import { EXTERNAL_INFLIGHT_TARGETS, PANEL_INFLIGHT_CODE } from '../../shared/externalInflight.js';
 import { BLOCK_REASONS, REJECT_REASONS } from '../../shared/switchReasons.js';
 import { DEFAULTS } from './config.js';
@@ -547,6 +547,20 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: asDuration(callFailSwitchLockSec),
             params: ['callFailSwitchLockSec'],
             source: 'proxy.js · applyFailureDecision'
+        },
+        {
+            key: 'minimaxPlanModel',
+            access: ACCESS_AGENT2API,
+            label: 'MiniMax Code 模型需 M 套餐（403）',
+            trigger: `minimax-code 返回 403 且文案含「${MINIMAX_PLAN_MODEL_WORD}」`
+                + `或「${MINIMAX_PLAN_MODEL_WORD2}」（如 DeepSeek-Flash 只对 M 套餐 Go / Explore / Build / Scale 开放，`
+                + '池里免费套餐号用不了）',
+            scope: '渠道 × 模型（条目）',
+            action: '不锁号、不退避渠道、不加失败换号锁、不透传；只排除该「渠道 × 模型」条目，'
+                + '同渠道其它模型照常，本单换渠道重试',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.minimaxPlanModelExclude)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · minimax-code-plan-model-403'
         },
         {
             key: 'minimaxCredit',

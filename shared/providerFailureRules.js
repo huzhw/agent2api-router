@@ -120,6 +120,19 @@ export const MINIMAX_CREDIT_CODE = 1008;
 export const MINIMAX_CREDIT_WORD = 'insufficient balance (1008)';
 
 /**
+ * minimax-code M 套餐限制（403）：账号没买 M 套餐时，DeepSeek-Flash 这类套餐专属模型直接回 403，
+ * 原文「model <id> is not available to this MiniMax Code account (MiniMax 1008):
+ * MiniMax Code serves it with an M Plan (Go, Explore, Build or Scale).
+ * The account's other models are not affected.」（2026-12-15 / 12-16 实测 14 次、涉及 5 个号）。
+ *
+ * 括号里的 1008 是上游复用的业务码，语义不是余额不足（同号 MiniMax-M3.1-Flash 照常 200）。
+ * 按通用 403 兜底会判成「凭证被拒」（retryable=false + 原样透传）：客户端只看到
+ * 「API Key 验证失败」，号还被锁 1 小时 —— 2026-12-16 那批失败的直接原因。
+ */
+export const MINIMAX_PLAN_MODEL_WORD = 'is not available to this MiniMax Code account';
+export const MINIMAX_PLAN_MODEL_WORD2 = 'serves it with an M Plan';
+
+/**
  * ModelScope 上游多模态素材下载超时：400 + 文案「Temporary multimodal download failure: timeout」。
  * 上游自己在拉取请求里的图片素材时超时（实测 2026-12-13 两次，间隔 7 分钟；失败后 74 秒
  * 同渠道同模型带同样的图就 200 了），是偶发抖动不是渠道不支持图片——按「图片能力失败」
@@ -496,6 +509,32 @@ export const PROVIDER_FAILURE_RULES = [
             punishChannel: false,
             reason: `qwenwork 上游拒绝访问（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedAccountLock)}`
                 + `、该条目排除 ${asMinutes(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'minimax-code-plan-model-403',
+        access: ACCESS_AGENT2API,
+        provider: 'minimax-code',
+        label: 'MiniMax Code 模型需 M 套餐（403）',
+        match: {
+            // 只认原文文案，不锁状态码：同一含义换个形态（400 / 502）也不该漏判；
+            // 两句任选其一命中即可（OR），只有 MiniMax Code 会这么说。
+            messageIncludes: [MINIMAX_PLAN_MODEL_WORD, MINIMAX_PLAN_MODEL_WORD2],
+            ignoreCase: true
+        },
+        decision: {
+            kind: 'modelRestricted',
+            retryable: true,
+            // 不是号坏（同号其它模型照常 200）、也不是凭证失效：不锁号、不退避渠道、
+            // 不罚换号锁、不透传；只把「渠道 × 模型」条目排除，本单换渠道重试。
+            // 必须排在额度码 1008 规则之前：同一句文案里也带 (MiniMax 1008)，
+            // 先把「套餐限制」认掉，别退化成「歇号 30 分钟」。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.minimaxPlanModelExclude,
+            punishChannel: false,
+            reason: `MiniMax Code 该模型需 M 套餐（该条目排除 ${asHours(FIXED_FAILURE_SEC.minimaxPlanModelExclude)}，`
+                + '本单换渠道重试）'
         }
     },
     {
