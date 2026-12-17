@@ -33,7 +33,7 @@ function tempStateFile() {
     return path.join(dir, 'balance-patrol.json');
 }
 
-/** 假网关客户端：accounts / accountUsage / setAccountsUsageQuery 三个口。 */
+/** 假网关客户端：accounts / customProviders / accountUsage / setAccountsUsageQuery 四个口。 */
 function fakeClient(accounts, options = {}) {
     let list = accounts.map(item => ({ ...item }));
     const calls = [];
@@ -43,6 +43,12 @@ function fakeClient(accounts, options = {}) {
         writes: () => writeCount,
         async accounts() {
             return { accounts: list, sorting: null };
+        },
+        async customProviders() {
+            if (options.customProvidersError) {
+                throw new Error('读自定义渠道失败');
+            }
+            return options.customProviders ?? [];
         },
         async accountUsage(id) {
             calls.push(id);
@@ -54,9 +60,19 @@ function fakeClient(accounts, options = {}) {
                 throw new Error('写网关失败');
             }
             const set = new Set(ids);
-            list = list.map(item => (set.has(item.id)
-                ? { ...item, usageQuery: { ...(item.usageQuery ?? {}), ...usageQuery } }
-                : item));
+            // 与网关同口径：没有余额查询方案的自定义渠道会跳过 usageQuery 补丁
+            const unsupported = new Set((options.customProviders ?? [])
+                .filter(item => String(item.id ?? '').startsWith('custom-') && !String(item.balanceScheme ?? '').trim())
+                .map(item => item.id));
+            list = list.map(item => {
+                if (!set.has(item.id)) {
+                    return item;
+                }
+                if (unsupported.has(item.provider)) {
+                    return item;
+                }
+                return { ...item, usageQuery: { ...(item.usageQuery ?? {}), ...usageQuery } };
+            });
             return { ok: true };
         },
         current() {
@@ -78,8 +94,8 @@ function patrolConfig(extra = {}) {
     };
 }
 
-function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null, stateFile, failWrite = false } = {}) {
-    const client = fakeClient(accounts, { failWrite });
+function makePatrol({ accounts, config = {}, activeAccountOf = () => '', channelActivityOf = () => null, stateFile, failWrite = false, customProviders, customProvidersError = false } = {}) {
+    const client = fakeClient(accounts, { failWrite, customProviders, customProvidersError });
     const patrol = createBalancePatrol({
         config: { routing: { balancePatrol: normalizeBalancePatrol(patrolConfig(config)) } },
         client,
@@ -187,6 +203,67 @@ test('禁用号开着网关自动查询也会被关掉（网关心跳不看 enab
     assert.equal(client.current()[0].usageQuery.enabled, false);
     const status = await patrol.status();
     assert.equal(status.gatewayAutoOn, 0);
+});
+
+test('自定义渠道没有余额查询方案：网关不会自动查，不算互斥 offender，巡检照常跑', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'd1', provider: 'custom-c4c7211fe714', name: '禁用号', enabled: false, usageQuery: { enabled: true, interval: 600 } },
+            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
+        ],
+        customProviders: [{ id: 'custom-c4c7211fe714', name: 'Genpilot DCS', balanceScheme: '' }]
+    });
+    const result = await patrol.tick();
+    assert.equal(result.queried, 1, '巡检不被无余额方案的禁用号卡住');
+    assert.equal(client.writes(), 0, '不向网关写无方案渠道的 usageQuery');
+    const status = await patrol.status();
+    assert.equal(status.paused, false);
+    assert.equal(status.gatewayAutoOn, 0);
+    const auto = await patrol.gatewayAutoState();
+    assert.deepEqual(auto.autoOn, []);
+});
+
+test('自定义渠道登记了余额查询方案：仍按原口径算开着并自动关闭', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'c1', provider: 'custom-abc123', name: '有方案号', enabled: false, usageQuery: { enabled: true, interval: 600 } }
+        ],
+        customProviders: [{ id: 'custom-abc123', name: '有方案渠道', balanceScheme: 'newapi' }]
+    });
+    const result = await patrol.tick();
+    assert.equal(result.queried, 0, '禁用号不参与巡检排队');
+    assert.equal(client.writes(), 1, '有余额方案的渠道照旧自动关闭');
+    assert.equal(client.current()[0].usageQuery.enabled, false);
+    const status = await patrol.status();
+    assert.equal(status.paused, false);
+    assert.equal(status.gatewayAutoOn, 0);
+});
+
+test('自定义渠道清单读失败：保守按支持处理，仍按原口径补写关闭', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'd1', provider: 'custom-c4c7211fe714', name: '禁用号', enabled: false, usageQuery: { enabled: true, interval: 600 } }
+        ],
+        customProvidersError: true
+    });
+    const auto = await patrol.gatewayAutoState();
+    assert.equal(auto.autoOn.length, 1, '读不到清单时不放过开着自动查询的号');
+    await patrol.disableGatewayAutoQuery();
+    assert.equal(client.writes(), 1, '仍尝试批量关闭');
+});
+
+test('一键关闭网关自动查询：只有无余额查询方案的号开着时算成功', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'd1', provider: 'custom-c4c7211fe714', name: '禁用号', enabled: false, usageQuery: { enabled: true, interval: 600 } }
+        ],
+        customProviders: [{ id: 'custom-c4c7211fe714', name: 'Genpilot DCS', balanceScheme: '' }]
+    });
+    const result = await patrol.disableGatewayAutoQuery();
+    assert.equal(result.ok, true);
+    assert.equal(result.changed, 0);
+    assert.deepEqual(result.remaining, []);
+    assert.equal(client.writes(), 0);
 });
 
 test('自动关闭写不掉时暂停、不发查询，且一分钟内不重复写', async () => {

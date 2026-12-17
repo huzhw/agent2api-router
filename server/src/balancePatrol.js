@@ -136,6 +136,51 @@ export function autoQueryOn(account) {
 }
 
 /**
+ * 自定义渠道 id 判定（与网关 `is_custom_provider_id` 同一前缀口径）。
+ * 自定义渠道不在插件注册表里，有没有余额查询看渠道记录的 `balanceScheme`。
+ *
+ * @param {string} provider 渠道 id
+ * @returns {boolean}
+ */
+export function isCustomProviderId(provider) {
+    return String(provider ?? '').trim().startsWith('custom-');
+}
+
+/**
+ * 没有登记余额查询方案的自定义渠道：网关 `supports_usage` 为 false，自动查询
+ * 心跳与批量关闭都会跳过它们（账号上 `usageQuery` 开着也不会真去查，批量关闭
+ * 的补丁也会被网关跳过）。这类渠道不能算进互斥 offender，否则巡检永远被判
+ * 「网关自动查询还开着」而暂停。
+ *
+ * 没拿到渠道清单、或清单里找不到该渠道记录时不判（保守：维持原来的互斥口径）。
+ *
+ * @param {object[]} accounts 网关账号清单
+ * @param {object[]} customProviders 网关自定义渠道记录（GET /api/custom-providers）
+ * @returns {Set<string>} provider id 集合
+ */
+export function unsupportedUsageProviders(accounts, customProviders) {
+    const schemes = new Map();
+    for (const item of Array.isArray(customProviders) ? customProviders : []) {
+        const id = String(item?.id ?? '').trim();
+        if (!id) {
+            continue;
+        }
+        schemes.set(id, String(item?.balanceScheme ?? '').trim());
+    }
+    const unsupported = new Set();
+    for (const account of Array.isArray(accounts) ? accounts : []) {
+        const provider = String(account?.provider ?? '').trim();
+        if (!isCustomProviderId(provider) || !schemes.has(provider)) {
+            continue;
+        }
+        if (!schemes.get(provider)) {
+            unsupported.add(provider);
+        }
+    }
+    return unsupported;
+}
+
+/**
  * 取某组的生效区间：组键覆盖优先，其次渠道族键，最后全局。
  *
  * @param {object} settings balancePatrol 配置
@@ -244,7 +289,7 @@ function sleep(ms) {
  *
  * @param {object} options
  * @param {object} options.config 运行时配置（现读 config.routing.balancePatrol）
- * @param {object} options.client 网关客户端子集：accounts / accountUsage / setAccountsUsageQuery
+ * @param {object} options.client 网关客户端子集：accounts / customProviders / accountUsage / setAccountsUsageQuery
  * @param {Function} [options.familyKeyOf] 渠道族判定（传给 shared/channelFamily.js）
  * @param {Function} [options.activeAccountOf] 渠道当前活跃号（返回 activeAccountId，没有返回空）
  * @param {Function} [options.channelActivityOf] 渠道运行态（返回 { inFlight, lastServedAt }）
@@ -275,6 +320,8 @@ export function createBalancePatrol({
     /** 网关账号清单缓存 */
     let accountsCache = { at: 0, accounts: [], error: '' };
     let cachePending = null;
+    /** 没有余额查询方案的自定义渠道（随账号清单缓存刷新；空 = 都按支持处理） */
+    let unsupportedUsageProviderSet = new Set();
     /** 上次暂停原因（日志去重：同一原因只打一次） */
     let lastPauseLog = '';
     /** 上次自动关闭失败的时刻 / 原因（一分钟内不重复写网关） */
@@ -374,9 +421,23 @@ export function createBalancePatrol({
             cachePending = (async () => {
                 try {
                     const result = await client.accounts();
+                    const accounts = Array.isArray(result?.accounts) ? result.accounts : [];
+                    // 有自定义渠道账号时顺带读渠道记录：没登记余额查询方案的渠道
+                    // 网关不会自动查，不能算进互斥 offender（读不到就按原口径保守处理）
+                    let unsupportedProviders = new Set();
+                    if (accounts.some(account => isCustomProviderId(account?.provider))
+                        && typeof client.customProviders === 'function') {
+                        try {
+                            const customProviders = await client.customProviders();
+                            unsupportedProviders = unsupportedUsageProviders(accounts, customProviders);
+                        } catch {
+                            unsupportedProviders = new Set();
+                        }
+                    }
+                    unsupportedUsageProviderSet = unsupportedProviders;
                     accountsCache = {
                         at: Date.now(),
-                        accounts: Array.isArray(result?.accounts) ? result.accounts : [],
+                        accounts,
                         error: ''
                     };
                 } catch (error) {
@@ -406,11 +467,17 @@ export function createBalancePatrol({
      * 只要 `usageQuery` 开着照样按自己的间隔查；只看启用号会让 Router 报
      * 「0 个号开着」，网关照查 —— 页面看着干净，上游却在挨打。
      *
+     * **排除没有余额查询方案的渠道**：网关 `supports_usage` 为 false 的自定义渠道，
+     * 心跳本来就不查、批量补丁也会跳过，不算互斥 offender。
+     *
      * @param {object[]} accounts 网关账号清单（全部）
      * @returns {object[]}
      */
     function offendersOf(accounts) {
-        return accounts.filter(account => account && account.id && autoQueryOn(account));
+        return accounts.filter(account => account
+            && account.id
+            && !unsupportedUsageProviderSet.has(String(account.provider ?? '').trim())
+            && autoQueryOn(account));
     }
 
     /**
@@ -1093,7 +1160,7 @@ export function createBalancePatrol({
                 /** 出口读数：账号表与筛选按它展示 */
                 egress,
                 active: activeIds.has(id),
-                autoQueryOn: autoQueryOn(account),
+                autoQueryOn: autoQueryOn(account) && !unsupportedUsageProviderSet.has(String(account.provider ?? '').trim()),
                 lane: String(book?.lane ?? ''),
                 nextAt: row ? row.nextAt : 0,
                 dueAt: row ? row.dueAt : 0,

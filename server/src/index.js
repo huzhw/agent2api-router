@@ -513,6 +513,10 @@ const balancePatrol = createBalancePatrol({
             patrolClient.setKey(readGatewayKey(config));
             return patrolClient.accounts();
         },
+        async customProviders() {
+            patrolClient.setKey(readGatewayKey(config));
+            return patrolClient.customProviders();
+        },
         async accountUsage(id, timeoutMs) {
             patrolClient.setKey(readGatewayKey(config));
             return patrolClient.accountUsage(id, timeoutMs);
