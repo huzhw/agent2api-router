@@ -234,11 +234,11 @@ export const DEFAULTS = {
         candidateProviders: [],
         /** 429 升级计数窗口（秒）：默认 1 小时 */
         rateLimitEscalateWindowSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec,
-        /** 429 升级后的锁号时长（秒）：默认 1 小时 */
+        /** 429 升级后的锁号时长（秒）：默认 30 分钟 */
         rateLimitEscalateBlockSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec,
         /**
-         * 429 升级时整条渠道一起退避的时长（秒）：默认 30 分钟，0 = 不退避渠道。
-         * 只有这一个号结构性不够用时，同渠道其它号下一轮还会撞同一堵墙，歇渠道省重试。
+         * 429 升级时整条渠道一起退避的时长（秒）：默认 0（不退避渠道）。
+         * 429 多是上游繁忙，只锁当前号，不因某个号撞限流罚整条渠道。
          */
         rateLimitEscalateChannelBackoffSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec,
         /** 换号决策快照开关：false = 只记「换自谁 → 换到谁 + 原因」，不记候选排序 */

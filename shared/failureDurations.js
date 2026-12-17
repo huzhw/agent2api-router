@@ -140,9 +140,9 @@ export const ROUTING_DURATION_DEFAULTS = {
     /** 429 升级计数窗口 */
     rateLimitEscalateWindowSec: 3600,
     /** 429 升级后的锁号时长 */
-    rateLimitEscalateBlockSec: 3600,
+    rateLimitEscalateBlockSec: 1800,
     /** 429 升级时整条渠道一起退避（0 = 不退避渠道） */
-    rateLimitEscalateChannelBackoffSec: 1800,
+    rateLimitEscalateChannelBackoffSec: 0,
     /** 冷却下限：再短的冷却也要歇这么久 */
     accountCooldownMinSec: 5,
     /** 永久失效账号的隔离时长 */
