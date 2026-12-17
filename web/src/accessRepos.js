@@ -32,6 +32,11 @@ const ACCESS_REPOS = {
     deveco: [
         { label: 'OpenCode2API 桥仓库', url: 'https://github.com/TiaraBasori/OpenCode2API' },
         ROUTER_REPO
+    ],
+    // Phanthy Code 官方 CLI 没有公开仓库；同样只挂桥那一份
+    phanthy: [
+        { label: 'OpenCode2API 桥仓库', url: 'https://github.com/TiaraBasori/OpenCode2API' },
+        ROUTER_REPO
     ]
 };
 

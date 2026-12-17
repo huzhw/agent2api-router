@@ -1,5 +1,6 @@
 import { createAgent2apiAdapter } from './agent2api/index.js';
 import { createDevecoAdapter } from './deveco/index.js';
+import { createPhanthyAdapter } from './phanthy/index.js';
 import { createZcode2apiAdapter } from './zcode2api/index.js';
 import { createWorkbuddyAdapter } from './workbuddy/index.js';
 import { createWorkbuddy2apiAdapter } from './workbuddy2api/index.js';
@@ -19,6 +20,7 @@ import { createWorkbuddy2apiAdapter } from './workbuddy2api/index.js';
 const ACCESS_FACTORIES = Object.freeze({
     agent2api: deps => createAgent2apiAdapter(deps),
     deveco: deps => createDevecoAdapter(deps),
+    phanthy: deps => createPhanthyAdapter(deps),
     zcode2api: deps => createZcode2apiAdapter(deps),
     workbuddy: deps => createWorkbuddyAdapter(deps),
     workbuddy2api: deps => createWorkbuddy2apiAdapter(deps)

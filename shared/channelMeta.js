@@ -173,6 +173,16 @@ const CHANNELS = {
         upstream: 'direct',
         issues: []
     },
+    // Phanthy Code：Phanthy 官方编程客户端（phanthy-codeo CLI），模型经官方网关分发；
+    // Router 通过本机 opencode2api 桥转 OpenAI 兼容口接入（单账号，不建组不建 key）。
+    phanthy: {
+        label: '官方客户端',
+        desc: 'Phanthy Code 官方编程客户端（phanthy-codeo CLI，套餐积分计费）；模型目录含 DeepSeek / GLM / Kimi 及 Phana / Phano 系列',
+        relay: 'official',
+        // 渠道官方，但内置第三方模型的上游形态查不到公开依据
+        upstream: 'platform',
+        issues: []
+    },
     'custom-0495a81e3d68': {
         label: '官方平台',
         desc: '商汤日日新；官网当前在列 SenseNova 6.8 Flash / U1.6 Lite / U1 Pro',

@@ -38,6 +38,7 @@ import { createExternalInflight } from './externalInflight.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { entryFuse } from './entryFuse.js';
 import { publicAccessOf } from './access.js';
+import { phanthyCredits } from './access/phanthy/credits.js';
 import { createAccessHub } from './access/hub.js';
 import { createAccessAdapter, hasAccessFactory } from './access/registry.js';
 import {
@@ -3054,6 +3055,53 @@ app.put('/api/router/access/models', async (request, reply) => {
     } catch (error) {
         sendSaveError(reply, error);
     }
+});
+
+/**
+ * 手动余额（Phanthy 积分）：给没有余额接口的接入由人手设一个起点，之后按 usage 自动扣。
+ *
+ * - GET  /api/router/access/balance?access=phanthy   读当前手动余额
+ * - PUT  /api/router/access/balance                   { access:'phanthy', remaining, total?, unit? }
+ *   remaining 传 null 表示清空（回到未查询）。
+ *
+ * 状态存 server/data/phanthy-credits.json；适配器把余额读数换成它，remaining <= 0 时不参与选路。
+ */
+app.get('/api/router/access/balance', async () => ({
+    access: 'phanthy',
+    credit: phanthyCredits.read()
+}));
+
+app.put('/api/router/access/balance', async (request, reply) => {
+    const body = request.body ?? {};
+    const accessId = String(body.access ?? '').trim();
+    if (accessId !== 'phanthy') {
+        reply.code(400).send({ error: `目前只有 phanthy 支持手动余额：${accessId || '（空）'}` });
+        return;
+    }
+    if (body.remaining === null || body.remaining === undefined || body.remaining === '') {
+        phanthyCredits.clear();
+        logLine('access', 'phanthy 手动余额已清空');
+        refreshAccessHub();
+        return { ok: true, access: accessId, credit: null };
+    }
+    const remaining = Number(body.remaining);
+    if (!Number.isFinite(remaining) || remaining < 0) {
+        reply.code(400).send({ error: '配置格式不对：remaining 必须是非负数（或 null 清空）' });
+        return;
+    }
+    let total = null;
+    if (body.total !== undefined && body.total !== null && body.total !== '') {
+        total = Number(body.total);
+        if (!Number.isFinite(total) || total < 0) {
+            reply.code(400).send({ error: '配置格式不对：total 必须是非负数' });
+            return;
+        }
+    }
+    const unit = typeof body.unit === 'string' && body.unit.trim() ? body.unit.trim() : '积分';
+    const credit = phanthyCredits.set({ remaining, total, unit });
+    logLine('access', `phanthy 手动余额已设置：${credit.remaining}${credit.total === null ? '' : ` / ${credit.total}`} ${credit.unit}`);
+    refreshAccessHub();
+    return { ok: true, access: accessId, credit };
 });
 
 /**

@@ -251,7 +251,7 @@ const GENERIC_ACCESS_BUSINESS = {
             title: '模型与配置',
             items: [
                 { id: 'acc-tiers', label: '模型档位', icon: 'stack', hint: '每个池成员落在第几档规格（按能力自动算 · 只读）' },
-                { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（只读）' },
+                { id: 'acc-models', label: '模型目录', icon: 'models', hint: '它对外能接的模型与能力位（可勾选保存启用名单）' },
                 { id: 'acc-params', label: '接入参数', icon: 'settings', hint: '上游说明、连接参数（脱敏）与能力位（只读）' }
             ]
         },
@@ -288,7 +288,8 @@ const ACCESS_BUSINESS_META = {
     zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
     workbuddy: { label: '接入 · 日报管家', mark: 'RB' },
     workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' },
-    deveco: { label: '接入 · DevEco Code', mark: 'DE' }
+    deveco: { label: '接入 · DevEco Code', mark: 'DE' },
+    phanthy: { label: '接入 · Phanthy Code', mark: 'PH' }
 };
 
 /** 接入接口快照：成功前 / 失败后都为 null，左侧菜单回落静态三块，不能白屏 */
@@ -603,7 +604,7 @@ const VIEW_META = {
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
     'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 凭证到期 / 冷却 / 余额与按模型额度桶（只读）' },
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
-    'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（只读）' },
+    'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（可勾选保存启用名单）' },
     'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },
     'acc-requests': { title: '请求日志', subtitle: '这家接入自己的请求流水：谁接的 · 成没成功 · 首字与 token（只读）' },
     'acc-tasklogs': { title: '定时任务日志', subtitle: '这家接入的定时任务失败记录（只读）' },

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { fetchAccess, fetchCatalog } from '../api.js';
+import { NCheckbox } from 'naive-ui';
+import { fetchAccess, fetchCatalog, saveAccessModels } from '../api.js';
 import { fmtClock, fmtTokensCoarse } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
@@ -9,12 +10,13 @@ import { accessLabelOf } from '../composables/useChannelMeta.js';
  * 通用模型目录（给没有专属页面的接入用）。
  *
  * 这一页管什么：某一家接入的渠道 × 模型清单 —— 按渠道分组，逐条看启停、能力位、计价。
- * **只读**：启用名单由来源侧维护（WorkBuddy 直连跟 workbuddy-hub 的模型目录勾选，
- * 其它接入在自己的控制台维护），本页只按目录里的 `enabled` 展示，不提供勾选 / 保存。
+ * **启用名单可勾选保存**：勾选后调 PUT /api/router/access/models 写 routing.access.<id>.params.models
+ * （名单里的启用、名单外的停用；空名单 = 全启用，所以不允许保存空选）。
+ * WorkBuddy 直连的 wb 渠道名单跟着 workbuddy-hub 的模型目录勾选走，这里改了不变。
  *
  * 数据从哪来：GET /api/router/catalog 的 `providers`（跨接入合并目录，每行带 accessId 与复合键 id），
  * 只取 accessId 与 prop 一致的那些渠道；计价口径取同一份响应的 `pricing`（目录级币种与汇率）。
- * 接入本身（存在 / 停用）读 GET /api/router/access 的 list。
+ * 接入本身（存在 / 停用）与配置版本 revision 读 GET /api/router/access。
  *
  * 口径：没有计价（pricing 为空或 priced=false）写「未定价」，不拿 0 冒充免费。
  */
@@ -99,6 +101,84 @@ const enabledCount = computed(() => {
 
 /** 列表筛选：全部 / 只看启用 / 只看停用（按目录的 enabled，和「状态」列一致）；默认只看启用 */
 const statusFilter = ref('on');
+
+/* ── 启用名单编辑（勾选 → 保存到 routing.access.<id>.params.models） ── */
+
+/** 配置版本（保存名单时带回做乐观锁） */
+const revision = ref(null);
+/** 勾选中的模型 id（本地草稿，保存前不改目录） */
+const draftIds = ref([]);
+/** 草稿有没有被手动改过（改过要保存） */
+const draftDirty = ref(false);
+const saving = ref(false);
+/** 保存结果提示（成功 / 失败一句话） */
+const saveNotice = ref('');
+/** 保存结果是不是错误（决定提示样式） */
+const saveFailed = ref(false);
+
+/** 目录里当前启用的模型 id（去重，顺序按目录） */
+const enabledIds = computed(() => {
+    const ids = [];
+    for (const provider of providers.value) {
+        for (const model of modelsOf(provider)) {
+            const id = String(model?.id ?? '');
+            if (id && enabledOf(model) && !ids.includes(id)) {
+                ids.push(id);
+            }
+        }
+    }
+    return ids;
+});
+
+/** 草稿和目录同步：没手动改过就跟着目录的启用状态走 */
+function syncDraft() {
+    if (draftDirty.value) {
+        return;
+    }
+    draftIds.value = enabledIds.value.slice();
+}
+
+/** 模型是否在草稿里 */
+function isChecked(modelId) {
+    return draftIds.value.includes(modelId);
+}
+
+/** 勾选 / 取消勾选 */
+function toggleModel(modelId) {
+    if (draftIds.value.includes(modelId)) {
+        draftIds.value = draftIds.value.filter(id => id !== modelId);
+    } else {
+        draftIds.value = [...draftIds.value, modelId];
+    }
+    draftDirty.value = true;
+    saveNotice.value = '';
+}
+
+/** 保存启用名单：PUT /api/router/access/models（空名单 = 全启用，所以空选不让存） */
+async function saveDraft() {
+    if (saving.value || !draftDirty.value) {
+        return;
+    }
+    if (draftIds.value.length === 0) {
+        saveFailed.value = true;
+        saveNotice.value = '至少勾一个模型再保存（名单为空 = 全启用）';
+        return;
+    }
+    saving.value = true;
+    saveNotice.value = '';
+    try {
+        await saveAccessModels(props.accessId, draftIds.value, revision.value);
+        draftDirty.value = false;
+        saveFailed.value = false;
+        saveNotice.value = '启用名单已保存';
+        await pull();
+    } catch (e) {
+        saveFailed.value = true;
+        saveNotice.value = `保存失败：${errorText(e)}`;
+    } finally {
+        saving.value = false;
+    }
+}
 
 /**
  * 表格里显示的模型：按筛选过滤，只影响显示（计数按全量算）。
@@ -304,7 +384,11 @@ async function pull() {
             accessKnown.value = true;
             accessRow.value = list.find(item => item && item.id === props.accessId) ?? null;
         }
+        if (accessPayload && accessPayload.revision !== undefined) {
+            revision.value = accessPayload.revision;
+        }
         pulledAt.value = Date.now();
+        syncDraft();
     } catch (e) {
         error.value = errorText(e);
     } finally {
@@ -334,9 +418,9 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的启停、能力位与计价（只读）。
-            <strong>启用名单在来源侧维护</strong>：WorkBuddy 直连渠道跟着 workbuddy-hub 的「模型目录」勾选走，
-            改模型 / 启用名单请去 workbuddy-hub（127.0.0.1:18791）操作；其它接入在各自控制台维护。
+            {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的启停、能力位与计价。
+            <strong>勾选要启用的模型后点「保存名单」</strong>（写 routing.access.{{ accessId }}.params.models；空名单 = 全启用）。
+            WorkBuddy 直连的 wb 渠道仍跟着 workbuddy-hub 的「模型目录」勾选走（这里改了不变）。
             目录来自 Router 的跨接入合并视图（/api/router/catalog）。
         </p>
 
@@ -385,8 +469,15 @@ onBeforeUnmount(() => {
                         启用 {{ enabledCount }} / {{ allModelIds.length }} · 每 60 秒自动刷新
                     </span>
                     <button class="btn small" :disabled="loading" @click="pull">刷新</button>
+                    <button class="btn small primary" :disabled="saving || !draftDirty" @click="saveDraft">
+                        {{ saving ? '保存中…' : '保存名单' }}
+                    </button>
                 </div>
             </header>
+
+            <div v-if="saveNotice" class="ax-alert" :class="saveFailed ? 'danger' : 'ok'" role="status">
+                <span class="ax-alert-text">{{ saveNotice }}</span>
+            </div>
 
             <!-- 目录 KPI：只做展示汇总 -->
             <div v-if="exists && enabled && providers.length > 0" class="ax-kpis">
@@ -435,18 +526,20 @@ onBeforeUnmount(() => {
                     </header>
                     <table class="ax-table">
                         <colgroup>
-                            <col style="width: 24%" />
-                            <col style="width: 9%" />
+                            <col style="width: 3%" />
+                            <col style="width: 21%" />
+                            <col style="width: 8%" />
                             <col style="width: 7%" />
                             <col style="width: 7%" />
                             <col style="width: 12%" />
                             <col style="width: 9%" />
-                            <col style="width: 16%" />
+                            <col style="width: 15%" />
                             <col style="width: 8%" />
-                            <col style="width: 8%" />
+                            <col style="width: 10%" />
                         </colgroup>
                         <thead>
                             <tr>
+                                <th title="勾选要启用的模型，点右上角「保存名单」">选</th>
                                 <th>模型</th>
                                 <th>状态</th>
                                 <th class="ta-right" title="该模型可接收的最大上下文 token 数">上下文</th>
@@ -464,6 +557,13 @@ onBeforeUnmount(() => {
                                 :key="model.id"
                                 :class="{ 'ax-row-off': !enabledOf(model) }"
                             >
+                                <td>
+                                    <n-checkbox
+                                        :checked="isChecked(model.id)"
+                                        size="small"
+                                        @update:checked="toggleModel(model.id)"
+                                    />
+                                </td>
                                 <td class="ax-cell-model">
                                     <span class="ax-model-name ellipsis" :title="modelTitleOf(model)">{{ displayOr(model.name, model.id) }}</span>
                                     <span class="ax-model-id mono ellipsis" :title="model.id">{{ model.id }}</span>
@@ -512,7 +612,7 @@ onBeforeUnmount(() => {
                                 </td>
                             </tr>
                             <tr v-if="visibleModelsOf(provider).length === 0">
-                                <td colspan="9" class="muted-text">这一组没有符合筛选条件的模型</td>
+                                <td colspan="10" class="muted-text">这一组没有符合筛选条件的模型</td>
                             </tr>
                         </tbody>
                     </table>
@@ -520,7 +620,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ax-foot">
-                <span>目录是只读快照 · 改模型 / 启用名单去 workbuddy-hub（127.0.0.1:18791）的「模型目录」勾选；其它接入在各自控制台维护</span>
+                <span>勾选改动后点右上角「保存名单」才生效（写 routing.access.&lt;id&gt;.params.models，空名单 = 全启用）；WorkBuddy 直连的 wb 渠道以 hub 勾选为准</span>
                 <span>没有计价写「未定价」，不拿 0 冒充免费</span>
             </div>
         </section>

@@ -551,6 +551,28 @@ export const DEFAULTS = {
                     balanceTtlSec: 60,
                     balanceTimeoutMs: 12000
                 }
+            },
+            /**
+             * Phanthy Code 接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
+             * 上游是本机桥 opencode2api（11001）→ Phanthy Code 官方 CLI 无头服务（14097）。
+             * 单账号渠道：不建组、不建 key、不签到；CLI 权益随官方套餐。
+             */
+            phanthy: {
+                kind: 'phanthy',
+                enabled: false,
+                params: {
+                    baseUrl: 'http://127.0.0.1:11001',
+                    /** 桥的 Bearer 密钥：只从文件读，密钥不进仓库；文件内容就是密钥本身 */
+                    apiKeyFile: path.join(DATA_DIR, 'phanthy-bridge.key'),
+                    models: [],
+                    /** 桥不下发能力位，这里给兜底（/provider 读不到时用；上下文按 1M / 输出 300K 算） */
+                    contextTokens: 1000000,
+                    outputTokens: 300000,
+                    /** 能力位口：phanthy-codeo serve 的 /provider（每模型视觉 / 思考 / 上下文 / 输出） */
+                    providerUrl: 'http://127.0.0.1:14097/provider',
+                    /** 官方 CLI 的 OAuth 凭证文件（读 accessToken 拉模型积分单价） */
+                    credentialFile: 'C:/Users/Administrator/.phanthy-code/.credentials.json'
+                }
             }
         },
         tiers: [

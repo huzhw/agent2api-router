@@ -1289,6 +1289,32 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
+     * 成功响应的用量回执：交给接入适配器（如 Phanthy 按 usage × 积分单价扣手动余额）。
+     * 适配器没实现 noteUsage / 没有 usage 就跳过；记账失败只记日志，绝不影响响应。
+     *
+     * @param {object} picked 选中的渠道/模型/账号
+     * @param {object|null} usage 上游 usage（prompt_tokens / completion_tokens / …）
+     */
+    function noteAccessUsage(picked, usage) {
+        if (!usage || !accessHub || typeof accessHub.adapterOf !== 'function') {
+            return;
+        }
+        const accessId = accessIdOf(picked.provider);
+        if (!accessId) {
+            return;
+        }
+        const adapter = accessHub.adapterOf(accessId);
+        if (!adapter || typeof adapter.noteUsage !== 'function') {
+            return;
+        }
+        try {
+            adapter.noteUsage({ model: picked.model, usage });
+        } catch (error) {
+            logLine('proxy', `用量回执失败（${accessId}）：${error?.message || error}`);
+        }
+    }
+
+    /**
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
@@ -1562,6 +1588,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 totalTokens: usage?.total_tokens ?? null,
                 stream: false
             });
+            // 2xx 已走到这里（非 2xx 在前面失败分支返回）：成功用量回执给接入适配器
+            noteAccessUsage(picked, usage);
             reply.code(response.status).header('content-type', contentType || 'application/json').send(json);
             return { handled: true };
         }
@@ -1811,6 +1839,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             failKind: streamFailKind,
             error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
         });
+        if (!interrupted) {
+            noteAccessUsage(picked, usage);
+        }
         return { handled: true };
     }
 

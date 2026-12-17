@@ -10,12 +10,13 @@ import { createAccessAdapter, hasAccessFactory, knownAccessKinds } from '../src/
 test('登记表：已知类型已登记，未知类型不认', () => {
     assert.equal(hasAccessFactory('agent2api'), true);
     assert.equal(hasAccessFactory('deveco'), true);
+    assert.equal(hasAccessFactory('phanthy'), true);
     assert.equal(hasAccessFactory('zcode2api'), true);
     assert.equal(hasAccessFactory('workbuddy'), true);
     assert.equal(hasAccessFactory('workbuddy2api'), true);
     assert.equal(hasAccessFactory('nope'), false);
     assert.equal(hasAccessFactory(''), false);
-    assert.deepEqual(knownAccessKinds().sort(), ['agent2api', 'deveco', 'workbuddy', 'workbuddy2api', 'zcode2api']);
+    assert.deepEqual(knownAccessKinds().sort(), ['agent2api', 'deveco', 'phanthy', 'workbuddy', 'workbuddy2api', 'zcode2api']);
 });
 
 test('登记表：未知类型建适配器直接抛错（调用方记日志跳过这一家）', () => {

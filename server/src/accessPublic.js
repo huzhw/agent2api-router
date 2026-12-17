@@ -34,6 +34,10 @@ const ACCESS_UPSTREAM = Object.freeze({
     deveco: {
         name: 'OpenCode2API 桥 → 华为 DevEco',
         detail: '桥 → DevEco 官方无头服务 · 单账号渠道（桥地址与额度口见下方参数）'
+    },
+    phanthy: {
+        name: 'OpenCode2API 桥 → Phanthy Code',
+        detail: '桥 → phanthy-codeo 官方无头服务 · 单账号渠道（桥地址见下方参数）'
     }
 });
 
@@ -93,6 +97,25 @@ const ACCESS_FIELDS = Object.freeze({
             { key: 'models', label: '模型启用名单', kind: 'list', hint: '空 = 全部启用' },
             { key: 'contextTokens', label: '上下文上限（token）', kind: 'number' },
             { key: 'outputTokens', label: '输出上限（token）', kind: 'number' },
+            { key: 'balanceUrl', label: '额度口地址', kind: 'text' },
+            { key: 'balanceUnit', label: '额度单位', kind: 'text' },
+            { key: 'balanceTtlSec', label: '额度缓存（秒）', kind: 'number' },
+            { key: 'balanceTimeoutMs', label: '额度超时（毫秒）', kind: 'number' },
+            { key: 'apiKey', label: '桥密钥', kind: 'secret' },
+            { key: 'apiKeyFile', label: '桥密钥文件', kind: 'secret' },
+            { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
+        ]
+    },
+    phanthy: {
+        source: 'params',
+        fields: [
+            { key: 'baseUrl', label: '桥地址', kind: 'text' },
+            { key: 'models', label: '模型启用名单', kind: 'list', hint: '空 = 全部启用' },
+            { key: 'contextTokens', label: '上下文上限（token）', kind: 'number' },
+            { key: 'outputTokens', label: '输出上限（token）', kind: 'number' },
+            { key: 'providerUrl', label: '能力位口（/provider）', kind: 'text', hint: '读每模型视觉 / 思考 / 上下文 / 输出' },
+            { key: 'credentialFile', label: 'CLI 凭证文件（积分单价）', kind: 'secret' },
+            { key: 'creditPricingUrl', label: '积分单价口', kind: 'text' },
             { key: 'balanceUrl', label: '额度口地址', kind: 'text' },
             { key: 'balanceUnit', label: '额度单位', kind: 'text' },
             { key: 'balanceTtlSec', label: '额度缓存（秒）', kind: 'number' },
