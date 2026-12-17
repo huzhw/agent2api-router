@@ -30,6 +30,8 @@ test('model-groups 解析口径：知识库认得出就归家族行', async () =
         ['raccoon', 'sn-deepseek-v4-1-flash-1017', 'ds-v41f-1017'],
         ['raccoon', 'sn-deepseek-v4-1-flash-1214', 'ds-v41f-1214'],
         ['raccoon', 'sn-deepseek-v4.1-flash-1214', 'ds-v41f-1214'],
+        ['trae', 'deepseek-v4.1-flash-1214-max', 'ds-v41f-1214'],
+        ['trae-cn', 'deepseek-v4.1-flash-1214-max', 'ds-v41f-1214'],
         ['doubaowork', 'person-deepseek-v4-1-flash-261017', 'ds-v41f-1017'],
         ['modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'ds-v41f-1017']
     ];

@@ -970,6 +970,7 @@ const EXACT_MAP = {
     'deepseek-v4-1-flash-1017': 'ds-v41f-1017',
     'deepseek-v4-1-flash-261017': 'ds-v41f-1017',
     'deepseek-v4-1-flash-1214': 'ds-v41f-1214',
+    'deepseek-v4-1-flash-1214-max': 'ds-v41f-1214',
     'deepseek-v4-flash-1017': 'ds-v41f-1017',
     'deepseek-v4-flash-0731': 'ds-v4f-0731',
     'deepseek-v4-flash-vision-exp': 'ds-v4f',
