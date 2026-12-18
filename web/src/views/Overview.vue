@@ -472,11 +472,13 @@ const usageByProvider = computed(() => {
 /**
  * 渠道卡「今日调用」读数：与消耗小账今日段同源（网关 requests 今日聚合）。
  * 今天没有调用就是 0 次；整份用量没读到时写「—」，不拿 0 冒充。
+ * 末尾并上今日 token：同一行数据里的 totalTokens，不新增查询，文案与下面累计行
+ * 「累计 N 次 · M tok」对齐，方便同日 / 累计两行直接对照。
  */
 function callsOf(provider) {
     if (!usage.value) {
         return {
-            text: '今日 — 次',
+            text: '今日 — 次 · — tok',
             title: '今日用量这次没读到，显示「—」不是 0 次。'
         };
     }
@@ -487,8 +489,21 @@ function callsOf(provider) {
     if (Number.isFinite(cost) && cost > 0) {
         title += ` · ≈¥${fmtCny(cost)}`;
     }
+    const tokens = Number(item?.totalTokens);
+    // 0 token 一律写「—」：有调用的多半是上游没回 usage（豆包工作这类），没调用的就是今天还没量。
+    // 不写「0 tok」，免得跟「真 0」混淆。
+    if (!Number.isFinite(tokens) || tokens <= 0) {
+        const why = requests > 0
+            ? `该渠道今日 ${fmtInt(requests)} 次调用，但 token 合计为 0 —— 上游没回 usage，不是漏算。`
+            : '该渠道今天还没有调用，没有 token 读数（显示「—」不是 0）。';
+        return {
+            text: `今日 ${fmtInt(requests)} 次 · — tok`,
+            title: `${title}（网关 requests 今日聚合，与消耗小账同源）；${why}`
+        };
+    }
+    title += ` · ${fmtInt(tokens)} token`;
     return {
-        text: `今日 ${fmtInt(requests)} 次`,
+        text: `今日 ${fmtInt(requests)} 次 · ${fmtAmount(tokens)} tok`,
         title: `${title}（网关 requests 今日聚合，与消耗小账同源）`
     };
 }
