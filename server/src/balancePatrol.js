@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
+import { egressOf } from '../../shared/egress.js';
 
 /**
  * 余额巡检（Router 接管「什么时候查余额」）。
@@ -207,42 +208,9 @@ export function effectiveRange(settings, keys, kind = 'idle') {
 }
 
 /**
- * 账号的出口（代理）读数：把网关账号清单里的 `proxy` 归一成一个可比较的键。
- *
- * 为什么要拿 host:port 当键而不是 label：label 是人在网关「网络代理」页起的名字，
- * 可以随时改、也可以两条同名；host:port 才是真正决定「上游看到哪个 IP」的东西。
- * 两个 pool 条目指向同一个 host:port 时并成一桶 —— 同出口本来就该一起算。
- *
- * 四种键：
- * - `direct`：没有代理配置 / `source=direct`（本机出口，多个渠道共用一个 IP）；
- * - `host:port`：静态出口（pool / custom / clash 都解析成真实地址）；
- * - `rotate`：轮询出口（每次请求换 IP，没有「当前出口」可读，同渠道归一个桶）；
- * - `fail`：代理解析失败 / 缺 host、port（网关转发时会回退直连，同渠道归一个桶）。
- *
- * @param {object} account 网关原始账号（含 proxy）
- * @returns {{key:string,label:string,source:string,host:string,port:number,error:string}}
+ * 出口归一从 shared/egress.js 来（前后端同读），这里转出一次给既有调用方用。
  */
-export function egressOf(account) {
-    const proxy = account?.proxy;
-    if (!proxy || typeof proxy !== 'object') {
-        return { key: 'direct', label: '直连', source: 'direct', host: '', port: 0, error: '' };
-    }
-    const source = String(proxy.source ?? '');
-    const label = String(proxy.label ?? '').trim();
-    const error = String(proxy.error ?? '');
-    if (source === 'direct' || (!source && !label)) {
-        return { key: 'direct', label: label || '直连', source: 'direct', host: '', port: 0, error };
-    }
-    if (source === 'rotate') {
-        return { key: 'rotate', label: label || '轮询出口', source, host: '', port: 0, error };
-    }
-    const host = String(proxy.host ?? '').trim();
-    const port = Number(proxy.port) || 0;
-    if (error || !host || !port) {
-        return { key: 'fail', label: label || '代理不可用', source: source || 'unknown', host, port, error };
-    }
-    return { key: `${host}:${port}`, label: label || `${host}:${port}`, source, host, port, error };
-}
+export { egressOf } from '../../shared/egress.js';
 
 /**
  * 账号所属的分组键。
