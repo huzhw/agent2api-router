@@ -34,8 +34,10 @@ const GROUPS = [
             { key: 'slowAccountCooldownSec', label: '慢账号暂停多少秒', hint: '被判慢时当前号冷却多久，换个号再试', min: 0, step: 10 },
             { key: 'callFailSwitchLockSec', label: '失败后锁换号多少秒', hint: `任意调用失败后给该渠道加一把独立的换号锁（默认 ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec / 60} 分钟）；锁期内同渠道不换号，本单和后续请求都换其他渠道；账号锁照原规则独立生效`, min: 0, step: 10 },
             { key: 'accountCooldownJitterPct', label: '暂停时长加多少百分比抖动', hint: '只对配置兜底值生效，上游给了精确恢复时间就不抖；避免多个号在同一秒一起解禁', min: 0, step: 5 },
-            { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个渠道在下面窗口内累计撞满这么多次 429（不区分账号），说明这条渠道结构性不够用，锁号；渠道退避看下面那条（默认 0 不退避）；0 = 不升级。额度耗尽的 429 不算次数（那是号没积分，只冷号）', min: 0, step: 1 },
-            { key: 'rateLimitEscalateWindowSec', label: '限流计数窗口（秒）', hint: `在这个窗口内数 429 次数；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec / 3600} 小时`, min: 60, step: 60 },
+            { key: 'rateLimitEscalateCount', label: '多久内撞几次限流就锁号', hint: '同一个渠道在最近一段统计时长内累计撞满这么多次 429、且涉及下面配置的账号数，才说明这条渠道结构性不够用，锁号；渠道退避看下面那条（默认 0 不退避）；0 = 不升级。额度耗尽的 429 不算次数（那是号没积分，只冷号）', min: 0, step: 1 },
+            { key: 'rateLimitEscalateAccounts', label: '至少几个号都撞才升级', hint: '撞够次数还得涉及这么多不同账号才升级（默认 2）；只有 1 个号反复撞只是它自己被限流，按上游给的恢复时间冷却该号即可；0 = 不看账号数（退回按渠道累计的老口径）', min: 0, step: 1 },
+            { key: 'rateLimitEscalateSameAccountCount', label: '同一个号撞几次也升级', hint: '单号渠道的止损兜底：同一个号在统计时长内自己撞满这么多次也升级（默认 6）；0 = 关掉这条兜底，只按「多个号都撞」判', min: 0, step: 1 },
+            { key: 'rateLimitEscalateWindowSec', label: '限流计数统计时长（秒）', hint: `统计最近多少秒内的 429 次数（从当前时刻往前数，不是整点重置）；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec / 3600} 小时`, min: 60, step: 60 },
             { key: 'rateLimitEscalateBlockSec', label: '限流升级后锁多久（秒）', hint: `撞满升级就锁这么久；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec / 60} 分钟（${ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec} 秒）`, min: 60, step: 600 },
             { key: 'rateLimitEscalateChannelBackoffSec', label: '限流升级后锁渠道多久（秒）', hint: `撞满升级时整条渠道一起退避；默认 ${ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec}（不锁渠道）；0 = 不锁渠道`, min: 0, step: 600 },
             { key: 'accountCooldownMinSec', label: '最短暂停多少秒', hint: '再短的冷却也不低于这个值', min: 0, step: 1 },
@@ -46,8 +48,8 @@ const GROUPS = [
             { key: 'accountModelExcludeSec', label: '号×模型不可用排除多少秒', hint: `上游说「这个号没提供 / 没权限用这个模型」时，只排除「账号 × 模型」这个组合：同号其它模型、同渠道其它号照常，本单换渠道重试；按错误码判、不限状态码（400 / 403 / 502 都收）；默认 ${ROUTING_DURATION_DEFAULTS.accountModelExcludeSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'contextCapSec', label: '上下文上限保留多少秒', hint: `上游报「参数 / 上下文不兼容」且请求较大时，记下该条目实测装不下的规模（失败估算 × 0.8），这段时间内超过上限的请求绕过它；默认 ${ROUTING_DURATION_DEFAULTS.contextCapSec / 3600} 小时`, min: 0, step: 600 },
             { key: 'visionBlockSec', label: '图片能力屏蔽多少秒', hint: `带图请求撞上「图片上传失败 / 不支持图片输入」后，只屏蔽该渠道（或该条目）的图片能力，纯文本照常；默认 ${ROUTING_DURATION_DEFAULTS.visionBlockSec / 3600} 小时`, min: 0, step: 600 },
-            { key: 'retryBudgetRatio', label: '重试占比上限', hint: '统计窗口内重试数不超过总请求数的比例，挡住重试风暴；本单第一次重试不受这条约束，配 0 = 紧急停重试（连第一次也不放）', min: 0, step: 0.05, precision: 2 },
-            { key: 'retryBudgetWindowSec', label: '重试预算统计窗口（秒）', hint: '按这个窗口统计请求数与重试数；窗口太短时忙时段容易把额度用光', min: 1, step: 10 },
+            { key: 'retryBudgetRatio', label: '重试占比上限', hint: '最近一段统计时长内，重试数不超过总请求数的比例，挡住重试风暴；本单第一次重试不受这条约束，配 0 = 紧急停重试（连第一次也不放）', min: 0, step: 0.05, precision: 2 },
+            { key: 'retryBudgetWindowSec', label: '重试预算统计时长（秒）', hint: '按最近这么多秒统计请求数与重试数（从当前时刻往前数）；统计时长太短时忙时段容易把额度用光', min: 1, step: 10 },
             { key: 'proxyAttempts', label: '一次请求最多换几个渠道', hint: '失败后换渠道重试的上限', min: 1, step: 1 }
         ]
     },

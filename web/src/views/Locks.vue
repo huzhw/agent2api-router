@@ -390,12 +390,12 @@ function remainingRatio(lock) {
                             <td class="mono locks-subject" :title="subjectOf(lock)">{{ subjectOf(lock) }}</td>
                             <td
                                 class="locks-cause"
-                                :title="lock.reason + (lock.inferred ? '（推断）' : '') + (lock.type === 'rateLimitStrikes' ? ` ${lock.strikes}/${lock.threshold}` : '')"
+                                :title="lock.reason + (lock.inferred ? '（推断）' : '') + (lock.type === 'rateLimitStrikes' ? ` ${lock.strikes}/${lock.threshold} 次 · ${lock.accounts ?? 0}/${lock.accountThreshold ?? 0} 个号` : '')"
                             >
                                 <div class="locks-cause-inner">
                                     <span class="locks-cause-text">{{ lock.reason }}</span>
                                     <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
-                                    <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }}</span>
+                                    <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }} 次 · {{ lock.accounts ?? 0 }}/{{ lock.accountThreshold ?? 0 }} 号</span>
                                 </div>
                             </td>
                             <td class="locks-remain">
