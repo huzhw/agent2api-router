@@ -312,8 +312,8 @@ export function createChannelState(config, persistence = null) {
      * - `channelEgress`：锁「同渠道 + 同出口」下的全部号 —— 上游按 IP 判风控，
      *   同一出口上的兄弟号一起歇；同渠道别的出口照常接单（换个 IP 再试上游可能就放行）。
      *
-     * 出口归属由调用方注入的 `egressOfAccount` / `siblingsOf` 两个回调给出：
-     * channelState 不直接依赖账号清单结构（它只管状态），成员关系现算不缓存 ——
+     * 出口归属由调用方经 `options.egress` / `options.siblings` 传入（proxy.js 的 egressScopeFor
+     * 按账号清单现算）：channelState 不直接依赖账号清单结构（它只管状态），成员关系不缓存 ——
      * 账号改了代理配置，成员立刻跟着变。
      *
      * @param {string} reason 上锁原因（人话，管理台直接展示；空串 = 未知）
