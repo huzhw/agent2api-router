@@ -208,6 +208,26 @@ export function effectiveRange(settings, keys, kind = 'idle') {
 }
 
 /**
+ * 该分组是否「不查余额」：任一候选键写了 `skip: true` 就跳过。
+ * 键的查找顺序与 {@link effectiveRange} 一致（分组键优先，再回退渠道族键）：
+ * 分组键写 skip 只跳那个分组（出口），渠道族键写 skip 跳整族（egress 模式下所有出口分组都跳过）。
+ *
+ * @param {object} settings balancePatrol 配置
+ * @param {string|string[]} keys 候选键（按顺序查；egress 模式传 [组键, 族键]）
+ * @returns {boolean}
+ */
+export function effectiveSkip(settings, keys) {
+    const candidates = Array.isArray(keys) ? keys : [keys];
+    for (const key of candidates) {
+        const override = settings?.providerRanges?.[String(key ?? '').toLowerCase()];
+        if (override?.skip === true) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * 出口归一从 shared/egress.js 来（前后端同读），这里转出一次给既有调用方用。
  */
 export { egressOf } from '../../shared/egress.js';
@@ -615,6 +635,38 @@ export function createBalancePatrol({
             const rangeKeys = groupKey === family ? [family] : [groupKey, family];
             const idleRange = effectiveRange(current, rangeKeys, 'idle');
             const activeRange = effectiveRange(current, rangeKeys, 'active');
+
+            // 这个分组标了「不查余额」：不排期、不推进进度、不碰已有记录（恢复后既有的下次时刻继续用）
+            if (effectiveSkip(current, rangeKeys)) {
+                for (const account of list) {
+                    const id = String(account.id);
+                    const book = state.accounts[id] ?? {};
+                    const at = Number(book.at) || 0;
+                    const nextAt = Number(book.nextAt) || 0;
+                    const isActive = Boolean(activeId) && id === activeId;
+                    const fresh = isActive && (servedAt > at || inFlight > 0);
+                    rows.push({
+                        groupKey,
+                        family,
+                        egress,
+                        account,
+                        id,
+                        at,
+                        nextAt,
+                        lane: String(book.lane ?? ''),
+                        dueAt: nextAt,
+                        isActive,
+                        fresh,
+                        skipped: true,
+                        skipReason: 'config',
+                        cycleCount: Math.max(1, list.length),
+                        activeRange,
+                        idleRange
+                    });
+                }
+                continue;
+            }
+
             const activeMinGapMs = (Number(activeRange[0]) || DEFAULT_ACTIVE_RANGE[0]) * 1000;
             const cycleCount = Math.max(1, list.filter(item => String(item.id) !== activeId).length);
 
@@ -840,7 +892,8 @@ export function createBalancePatrol({
             }
             clearPause();
 
-            const rows = buildSchedule(enabledList, true);
+            // 标了「不查余额」的分组不参与定时巡检
+            const rows = buildSchedule(enabledList, true).filter(row => !row.skipped);
             // 取排期之后的时刻：新号 nextAt = 排期时的 now，先取 now 再排期会让
             // 刚排好的新号因几毫秒差判成「还没到期」，首拍偶尔查不到东西
             const now = Date.now();
@@ -925,7 +978,8 @@ export function createBalancePatrol({
                     }
                 }
                 clearPause();
-                const rows = buildSchedule(enabledList, true);
+                // 标了「不查余额」的分组不占「立即巡检」名额
+                const rows = buildSchedule(enabledList, true).filter(row => !row.skipped);
                 const byGroup = new Map();
                 for (const row of rows) {
                     if (!byGroup.has(row.groupKey)) {
@@ -1065,6 +1119,9 @@ export function createBalancePatrol({
                 egress,
                 /** 这一组是不是按出口拆出来的（页面据此显示出口徽标） */
                 byEgress: groupKey !== family,
+                /** 配置里标了「不查余额」的分组：不排期、不查询（页面放进「不查余额的分组」区） */
+                skipped: Boolean(list[0].skipped),
+                skipReason: list[0].skipped ? String(list[0].skipReason ?? 'config') : '',
                 accountCount: list.length,
                 idleRange,
                 activeRange,
@@ -1097,8 +1154,11 @@ export function createBalancePatrol({
                 lastOk: book.lastOk === undefined || book.lastOk === null ? null : book.lastOk === true,
                 lastError: String(book.lastError ?? '')
             });
-            // 全局「下一次」：所有号里最早的生效到期时刻
+            // 全局「下一次」：所有号里最早的生效到期时刻（不查余额的分组不算）
             for (const row of list) {
+                if (row.skipped) {
+                    continue;
+                }
                 if (nextAt === 0 || row.dueAt < nextAt) {
                     nextAt = row.dueAt;
                 }
@@ -1128,6 +1188,9 @@ export function createBalancePatrol({
                 /** 出口读数：账号表与筛选按它展示 */
                 egress,
                 active: activeIds.has(id),
+                /** 所属分组在配置里标了「不查余额」：不排期、不查询（历史结果保留） */
+                skipped: Boolean(row?.skipped),
+                skipReason: row?.skipped ? String(row.skipReason ?? 'config') : '',
                 autoQueryOn: autoQueryOn(account) && !unsupportedUsageProviderSet.has(String(account.provider ?? '').trim()),
                 lane: String(book?.lane ?? ''),
                 nextAt: row ? row.nextAt : 0,

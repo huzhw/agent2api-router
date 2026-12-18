@@ -117,6 +117,8 @@ function applyConfig(config) {
     const ranges = conf.providerRanges && typeof conf.providerRanges === 'object' ? conf.providerRanges : {};
     for (const [family, item] of Object.entries(ranges)) {
         nextOverrides[family] = {
+            /** 不查余额：这个分组不排期、不查询（配置存在 providerRanges[key].skip） */
+            skip: item?.skip === true,
             idleMin: Array.isArray(item?.idle) ? secToMin(item.idle[0]) : null,
             idleMax: Array.isArray(item?.idle) ? secToMin(item.idle[1]) : null,
             activeMin: Array.isArray(item?.active) ? Number(item.active[0]) : null,
@@ -190,13 +192,16 @@ function buildPayload() {
             continue;
         }
         const entry = {};
-        if (coverPairOk(item.idleMin, item.idleMax)) {
-            entry.idle = [minToSec(item.idleMin, 900), minToSec(item.idleMax, 1500)];
-        }
         if (coverPairOk(item.activeMin, item.activeMax)) {
             entry.active = [Math.round(Number(item.activeMin)), Math.round(Number(item.activeMax))];
         }
-        if (entry.idle || entry.active) {
+        if (coverPairOk(item.idleMin, item.idleMax)) {
+            entry.idle = [minToSec(item.idleMin, 900), minToSec(item.idleMax, 1500)];
+        }
+        if (item.skip === true) {
+            entry.skip = true;
+        }
+        if (entry.active || entry.idle || entry.skip) {
             providerRanges[family.toLowerCase()] = entry;
         }
     }
@@ -227,7 +232,10 @@ function payloadOfConfig(config) {
         if (Array.isArray(entry.idle)) {
             item.idle = [Number(entry.idle[0]), Number(entry.idle[1])];
         }
-        if (item.active || item.idle) {
+        if (entry.skip === true) {
+            item.skip = true;
+        }
+        if (item.active || item.idle || item.skip) {
             normalized[String(family).toLowerCase()] = item;
         }
     }
@@ -299,7 +307,12 @@ async function save() {
 }
 
 async function runNow() {
-    const total = channels.value.length;
+    // 不查余额的分组不占「立即巡检」名额（与后端 runNow 的分母一致）
+    const total = channels.value.filter(row => !isSkippedGroup(row)).length;
+    if (total === 0) {
+        error.value = '没有需要巡检的分组：全部标了「不查余额」或在恢复后还没保存';
+        return;
+    }
     const unit = egressMode.value ? '分组' : '渠道';
     const f = form.value;
     const gapAvg = (Number(f.gapMin) + Number(f.gapMax)) / 2 || 0;
@@ -384,8 +397,9 @@ function clearOverride(family, kind) {
         item.idleMin = null;
         item.idleMax = null;
     }
-    const stillFilled = [item.idleMin, item.idleMax, item.activeMin, item.activeMax]
-        .some(v => v !== null && v !== undefined && v !== '');
+    const stillFilled = item.skip === true
+        || [item.idleMin, item.idleMax, item.activeMin, item.activeMax]
+            .some(v => v !== null && v !== undefined && v !== '');
     if (stillFilled) {
         next[family] = item;
     } else {
@@ -394,11 +408,29 @@ function clearOverride(family, kind) {
     overrides.value = next;
 }
 
-/** 某渠道的某一档有没有单独设置（档位 = active / idle） */
+/** 切换某分组「不查余额」：只改 skip，保留已填的间隔；关掉且没填间隔就把覆盖项删掉 */
+function setSkipOverride(family, value) {
+    const next = { ...(overrides.value ?? {}) };
+    const item = { ...(next[family] ?? {}) };
+    item.skip = value === true;
+    const hasRange = [item.idleMin, item.idleMax, item.activeMin, item.activeMax]
+        .some(v => v !== null && v !== undefined && v !== '');
+    if (item.skip || hasRange) {
+        next[family] = item;
+    } else {
+        delete next[family];
+    }
+    overrides.value = next;
+}
+
+/** 某渠道的某一档有没有单独设置（档位 = active / idle / skip） */
 function hasOverride(family, kind = 'idle') {
     const item = overrides.value?.[family];
     if (!item) {
         return false;
+    }
+    if (kind === 'skip') {
+        return item.skip === true;
     }
     const pair = kind === 'active'
         ? [item.activeMin, item.activeMax]
@@ -549,6 +581,15 @@ function egressTitle(row) {
 function overrideKeyOf(row) {
     return String(row?.groupKey || row?.family || '');
 }
+/** 该分组在表单里是否标了「不查余额」（未保存也立即反映到视图） */
+function isSkippedGroup(row) {
+    return overrides.value?.[overrideKeyOf(row)]?.skip === true;
+}
+/** 账号行是否属于不查余额的分组（按表单视图，未保存也立即标） */
+function isAccountSkipped(row) {
+    const key = String(row?.groupKey || row?.family || row?.provider || '');
+    return overrides.value?.[key]?.skip === true;
+}
 const runProgress = computed(() => status.value?.runProgress ?? {
     active: false,
     total: 0,
@@ -578,16 +619,24 @@ function byEgress(left, right) {
     }
     return leftKey.localeCompare(rightKey);
 }
-/** 活跃号卡：按渠道排序表排，同渠道多出口按出口键排 */
+/** 活跃号卡：按渠道排序表排，同渠道多出口按出口键排；不查余额的分组不进这里 */
 const activeChannels = computed(() => channels.value
-    .filter(row => Boolean(row.activeAccountId))
+    .filter(row => Boolean(row.activeAccountId) && !isSkippedGroup(row))
     .sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
         || String(left.groupKey).localeCompare(String(right.groupKey))));
-/** 默认轮转卡：只列还有其它号的分组，按渠道排序表排，同渠道多出口按出口键排 */
+/** 默认轮转卡：只列还有其它号的分组，按渠道排序表排，同渠道多出口按出口键排；不查余额的分组不进这里 */
 const defaultChannels = computed(() => channels.value
-    .filter(row => Number(row.defaultCount) > 0)
+    .filter(row => Number(row.defaultCount) > 0 && !isSkippedGroup(row))
     .sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
         || String(left.groupKey).localeCompare(String(right.groupKey))));
+/** 不查余额的分组：配置里标了 skip 的分组（按渠道排序表排，同渠道多出口按出口键排） */
+const skippedChannels = computed(() => channels.value
+    .filter(row => isSkippedGroup(row))
+    .sort((left, right) => byChannelRank(left, right) || byEgress(left, right)
+        || String(left.groupKey).localeCompare(String(right.groupKey))));
+/** 不查余额的号数合计（页头读数用） */
+const skippedAccountTotal = computed(() => skippedChannels.value
+    .reduce((total, row) => total + (Number(row.accountCount) || 0), 0));
 /** 默认轮转里的号数合计（页头读数用） */
 const defaultAccountTotal = computed(() => defaultChannels.value
     .reduce((total, row) => total + (Number(row.defaultCount) || 0), 0));
@@ -624,6 +673,9 @@ const filteredAccounts = computed(() => {
             return false;
         }
         if (resultFilter.value === 'active' && !row.active) {
+            return false;
+        }
+        if (resultFilter.value === 'skipped' && !isAccountSkipped(row)) {
             return false;
         }
         if (keyword) {
@@ -670,7 +722,7 @@ const gatewayWarning = computed(() => (status.value?.gatewayAutoOn ?? 0) > 0);
 /** 其中已禁用的号：网关心跳照样查它们，提示里要说清楚 */
 const disabledOffenders = computed(() => Number(status.value?.gatewayAutoOnDisabled ?? 0));
 const gatewayError = computed(() => (status.value?.gatewayOk === false ? String(status.value?.gatewayError || '未知错误') : ''));
-const activeChannelCount = computed(() => channels.value.filter(item => Boolean(item.activeAccountId)).length);
+const activeChannelCount = computed(() => activeChannels.value.length);
 const paused = computed(() => status.value?.paused === true);
 const lastErrorText = computed(() => {
     const current = status.value;
@@ -694,6 +746,9 @@ const nextRunText = computed(() => {
     if (paused.value) {
         return '已暂停';
     }
+    if (channels.value.length > 0 && channels.value.every(row => isSkippedGroup(row))) {
+        return '全部不查余额';
+    }
     const nextAt = Number(status.value?.nextAt) || 0;
     if (!nextAt) {
         return '等待首次巡检';
@@ -712,7 +767,8 @@ const plainSummary = computed(() => {
         + `渠道正在用时其它号照常到期；任意两次查询之间随机错开 ${f.gapMin}–${f.gapMax} 秒，`
         + (egress
             ? '按「渠道 + 出口代理」分组：同一渠道走不同出口的号各算一组，同组 20 秒内只查一个号。'
-            : '同渠道 20 秒内只查一个号（要按出口拆组可在下方「分组方式」切到「按渠道 + 出口」）。');
+            : '同渠道 20 秒内只查一个号（要按出口拆组可在下方「分组方式」切到「按渠道 + 出口」）。')
+        + '某分组不查余额：点该分组卡的「单独设置」打开「不查余额」并保存。';
 });
 
 /** 折叠态的一行参数摘要。 */
@@ -803,6 +859,7 @@ onBeforeUnmount(() => {
                 <span v-if="egressMode" class="bp-stat">分组 <b>{{ channels.length }}</b></span>
                 <span class="bp-stat">渠道 <b>{{ egressMode ? familyCount : channels.length }}</b></span>
                 <span class="bp-stat">账号 <b>{{ accounts.length }}</b></span>
+                <span v-if="skippedChannels.length" class="bp-stat">不查余额 <b>{{ skippedChannels.length }}</b></span>
                 <span class="bp-stat">{{ egressMode ? '有活跃号分组' : '有活跃号渠道' }} <b>{{ activeChannelCount }}</b></span>
                 <span class="refresh-note" :title="status?.lastTickAt ? `最近调度：${fmtAt(status.lastTickAt)}` : ''">{{ fmtClock(nowMs) }}</span>
                 <button v-if="dirty" class="btn small" :disabled="loading" @click="reloadFromServer">放弃改动</button>
@@ -986,6 +1043,15 @@ onBeforeUnmount(() => {
 
                     <!-- 活跃号间隔的分组覆盖 -->
                     <div v-if="expandedActiveFamily === overrideKeyOf(row)" class="bp-ch-cover">
+                        <div class="bp-cover-row bp-cover-skip-row">
+                            <span class="bp-cover-label">不查余额</span>
+                            <NSwitch
+                                :value="overrides[overrideKeyOf(row)]?.skip === true"
+                                size="small"
+                                @update:value="(v) => setSkipOverride(overrideKeyOf(row), v)"
+                            />
+                            <span class="bp-cover-label">开启后这个分组不排期、不查询；保存改动后生效</span>
+                        </div>
                         <div class="bp-cover-row">
                             <span class="bp-cover-label">活跃号间隔</span>
                             <NInputNumber
@@ -1075,6 +1141,15 @@ onBeforeUnmount(() => {
 
                     <!-- 默认轮转间隔的覆盖（活跃号间隔在上一段卡片的「单独设置」里） -->
                     <div v-if="expandedFamily === overrideKeyOf(row)" class="bp-ch-cover">
+                        <div class="bp-cover-row bp-cover-skip-row">
+                            <span class="bp-cover-label">不查余额</span>
+                            <NSwitch
+                                :value="overrides[overrideKeyOf(row)]?.skip === true"
+                                size="small"
+                                @update:value="(v) => setSkipOverride(overrideKeyOf(row), v)"
+                            />
+                            <span class="bp-cover-label">开启后这个分组不排期、不查询；保存改动后生效</span>
+                        </div>
                         <div class="bp-cover-row">
                             <span class="bp-cover-label">默认轮转间隔</span>
                             <NInputNumber
@@ -1108,6 +1183,51 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
+        <!-- 不查余额的分组：配置里标了 skip 的分组不排期、不查询，恢复后重新排队 -->
+        <section v-if="skippedChannels.length > 0" class="bp-card">
+            <div class="bp-section-head">
+                <span class="bp-section-title">不查余额的分组</span>
+                <span class="bp-section-sub">配置里标了「不查余额」的分组：不排期、不查询，也不占「立即巡检」名额；点「恢复查询」并保存后重新排队</span>
+                <span class="bp-section-count">{{ skippedChannels.length }} 个{{ egressMode ? '分组' : '渠道' }} · {{ skippedAccountTotal }} 个号</span>
+            </div>
+            <div class="bp-ch-grid">
+                <div
+                    v-for="row in skippedChannels"
+                    :key="`skip-${row.groupKey}`"
+                    class="bp-ch is-skipped"
+                    :style="providerTint(row.family)"
+                >
+                    <div class="bp-ch-line">
+                        <ProviderLogo :provider="row.family" :label="row.family" :size="18" :radius="5" />
+                        <span class="bp-ch-name" :title="egressTitle(row)">{{ row.family }}</span>
+                        <span v-if="row.byEgress" class="bp-ch-egress-tag" :title="egressTitle(row)">{{ row.egress?.label || row.egress?.key || '出口' }}</span>
+                        <span class="bp-ch-count">{{ row.accountCount }} 个号</span>
+                        <span class="bp-ch-cover-tag is-skip" title="配置里标了「不查余额」">不查余额</span>
+                        <button
+                            class="bp-link-btn"
+                            title="恢复后按该分组的节拍重新排队；保存改动后生效"
+                            @click="setSkipOverride(overrideKeyOf(row), false)"
+                        >恢复查询</button>
+                    </div>
+                    <div v-if="row.lastAt" class="bp-ch-subline">
+                        <span class="bp-ch-next-label">上次</span>
+                        <span class="bp-ch-meta">{{ fmtAt(row.lastAt) }}</span>
+                        <span
+                            class="bp-ch-meta"
+                            :class="row.lastOk ? 'bp-ok' : 'bp-err'"
+                            :title="row.lastError || ''"
+                        >{{ row.lastOk ? '成功' : `失败${row.lastError ? `：${row.lastError}` : ''}` }}</span>
+                    </div>
+                    <div v-else class="bp-ch-subline">
+                        <span class="bp-ch-meta bp-muted">上次：还没查过</span>
+                    </div>
+                    <div class="bp-ch-subline">
+                        <span class="bp-ch-meta bp-muted">不排期、不查询；历史查询结果保留</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- 账号最近查询 -->
         <section class="bp-card">
             <div class="bp-section-head">
@@ -1133,6 +1253,7 @@ onBeforeUnmount(() => {
                     <option value="active">只看活跃号</option>
                     <option value="failed">只看失败</option>
                     <option value="unchecked">只看未查过</option>
+                    <option value="skipped">只看不查余额</option>
                     <option value="autoOn">网关自动查询开着</option>
                 </select>
                 <button v-if="hasAccountFilter" class="bp-link-btn bp-clear-filter" @click="clearAccountFilters">清空筛选</button>
@@ -1157,6 +1278,7 @@ onBeforeUnmount(() => {
                                 <td class="bp-cell-strong">
                                     <span class="bp-acct-name" :title="row.id">{{ row.name }}</span>
                                     <span v-if="row.active" class="bp-tag is-active">活跃号</span>
+                                    <span v-if="isAccountSkipped(row)" class="bp-tag is-skip">不查余额</span>
                                     <span v-if="row.autoQueryOn" class="bp-tag is-bad">网关自动查询开着</span>
                                 </td>
                                 <td>
@@ -1174,14 +1296,18 @@ onBeforeUnmount(() => {
                                     <span v-else class="bp-muted">—</span>
                                 </td>
                                 <td>
-                                    <template v-if="row.dueAt">
+                                    <template v-if="!isAccountSkipped(row) && row.dueAt">
                                         <span>{{ fmtUntil(row.dueAt) }}</span>
                                     </template>
                                     <span v-else class="bp-muted">—</span>
                                 </td>
                                 <td>
                                     <span
-                                        v-if="!row.lastAt"
+                                        v-if="isAccountSkipped(row)"
+                                        class="bp-muted"
+                                    >不查余额</span>
+                                    <span
+                                        v-else-if="!row.lastAt"
                                         class="bp-muted"
                                     >未查过</span>
                                     <span
@@ -1573,6 +1699,11 @@ onBeforeUnmount(() => {
     border-color: #c7d8ff;
 }
 
+.bp-ch.is-skipped {
+    background: #fbfcfe;
+    border-style: dashed;
+}
+
 .bp-ch-line {
     display: flex;
     align-items: center;
@@ -1621,6 +1752,11 @@ onBeforeUnmount(() => {
     color: #1d4ed8;
     background: #eff6ff;
     flex: none;
+}
+
+.bp-ch-cover-tag.is-skip {
+    color: #92400e;
+    background: #fffbeb;
 }
 
 .bp-ch-egress-tag {
@@ -1699,6 +1835,10 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 3px;
     flex-wrap: wrap;
+}
+
+.bp-cover-skip-row {
+    margin-bottom: 4px;
 }
 
 .bp-cover-row :deep(.n-input-number) {
@@ -1874,6 +2014,11 @@ onBeforeUnmount(() => {
 .bp-tag.is-active {
     color: #1d4ed8;
     background: #eff6ff;
+}
+
+.bp-tag.is-skip {
+    color: #92400e;
+    background: #fffbeb;
 }
 
 .bp-muted {

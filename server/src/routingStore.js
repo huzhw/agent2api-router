@@ -424,8 +424,8 @@ export function normalizeCheckinMakeup(input) {
  * - 三组区间（默认轮转 / 活跃号 / 全局 gap）都收 [min,max]（单值也认，收成 [v,v]），
  *   夹到允许范围、写反了对调；
  * - timeoutSec 夹 10–300 秒；
- * - providerRanges 按渠道族键收（active = 该渠道活跃号间隔，idle = 默认轮转间隔），
- *   两个档位至少给一个；非法条目直接丢弃（最多 200 条）。
+ * - providerRanges 按渠道族键收（active = 该渠道活跃号间隔，idle = 默认轮转间隔，
+ *   skip = true 表示这个分组不查余额），至少给一项；非法条目直接丢弃（最多 200 条）。
  * 非法值一律回落默认，保证调度器拿到的形状稳定。
  */
 export function normalizeBalancePatrol(input) {
@@ -485,7 +485,11 @@ export function normalizeBalancePatrol(input) {
             if (rawVal.idle !== undefined) {
                 item.idle = range(rawVal.idle, D.idleRangeSec, 30, 86400);
             }
-            if (item.active || item.idle) {
+            // 不查余额：这个分组不排期、不查询（分组键只跳该分组，渠道族键跳整族）
+            if (rawVal.skip === true) {
+                item.skip = true;
+            }
+            if (item.active || item.idle || item.skip) {
                 providerRanges[key] = item;
             }
             if (Object.keys(providerRanges).length >= 200) {

@@ -419,7 +419,10 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
   （`activeRangeSec`，默认 60–90 秒），查完没有新请求就降回长档、不补查；
   · **其它号**：按 `idleRangeSec`（默认 15–25 分钟）× 该组轮转号数排下一次，
   每号真实周期 = 间隔 × 轮转号数；**忙渠道（有在途请求）不挡其它号到期**，到期就查；
-  · 每组可在 `providerRanges[键]` 覆盖 `{active:[min,max], idle:[min,max]}`（键先查组键、再回退族键）；
+  · 每组可在 `providerRanges[键]` 覆盖 `{active:[min,max], idle:[min,max], skip:true}`（键先查组键、再回退族键）；
+    `skip:true` = 这个分组不查余额：不排期、不查询、不占「立即巡检」名额、不计入全局下次巡检；
+    写在组键只跳该分组（出口），写在族键跳整族（egress 模式下所有出口分组都跳过）；历史查询结果保留，
+    恢复后按原记录继续排期；状态里渠道与账号行带 `skipped` / `skipReason`；
 - **分组口径（`balancePatrol.groupBy`）**：20 秒锁 / 轮转周期 / 新号错开 / 积压重排都以「组」为单位，
   组有两档口径：
   · `egress`（默认）：组 = 渠道族 + 出口代理（组键 `族键@host:port`）。上游风控认的是
@@ -453,7 +456,9 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
   最近结果），重启续跑；读数仍走网关 usage 快照，Router 的余额闸与页面展示不变；
 - **管理**：路由中心「余额巡检」页（活跃号 / 默认轮转两套卡片 + 活跃号间隔 + 账号下次查询 +
   关闭网关自动查询 + 「分组方式」切换按渠道 / 按渠道 + 出口；卡片与账号表按全站渠道排序表
-  `providerRank` 排，同渠道多出口按出口键（直连最前））；定时任务行 `router::余额巡检`
+  `providerRank` 排，同渠道多出口按出口键（直连最前）；分组卡「单独设置」里可开「不查余额」，
+  开了的分组移进「不查余额的分组」区（可恢复查询，保存改动后生效），账号表打「不查余额」标签并可按它筛选）；
+  定时任务行 `router::余额巡检`
   （可立即跑，失败进 `router_task_fail`）；接口
   `GET/PUT /api/router/balance-patrol`、`POST /api/router/balance-patrol/run`、
   `GET /api/router/balance-patrol/gateway`、`POST /api/router/balance-patrol/gateway/off`。

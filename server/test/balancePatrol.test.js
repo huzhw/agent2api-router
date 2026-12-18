@@ -7,6 +7,7 @@ import {
     pickRangeValue,
     autoQueryOn,
     effectiveRange,
+    effectiveSkip,
     egressOf,
     groupKeyOf,
     createBalancePatrol
@@ -709,4 +710,111 @@ test('egress 模式：20 秒锁按组生效——不同出口可接连查，同�
     const secondB = await blocked.patrol.tick();
     assert.equal(secondB.queried, 0, '同出口 20 秒内不换号');
     assert.equal(blocked.client.calls.length, 1);
+});
+
+/**
+ * 不查余额（providerRanges[key].skip，2026-12-18）：
+ * - 写在分组键只跳该分组，写在渠道族键跳整族（两种分组模式都生效）；
+ * - 跳过的分组不进排期、不参与 tick / 手动巡检分母 / 全局下次巡检；历史记录保留，恢复后继续排期。
+ */
+test('不查余额：effectiveSkip 分组键只跳该分组，渠道族键跳整族', () => {
+    const settings = {
+        providerRanges: {
+            'minimax-code@1.1.1.1:3330': { skip: true },
+            trae: { skip: true }
+        }
+    };
+    assert.equal(effectiveSkip(settings, ['minimax-code@1.1.1.1:3330', 'minimax-code']), true, '分组键跳过');
+    assert.equal(effectiveSkip(settings, ['minimax-code@2.2.2.2:3330', 'minimax-code']), false, '同族另一个出口不受影响');
+    assert.equal(effectiveSkip(settings, ['trae@1.1.1.1:3330', 'trae']), true, '渠道族键跳整族');
+    assert.equal(effectiveSkip(settings, ['trae@direct', 'trae']), true);
+    assert.equal(effectiveSkip(settings, ['autoclaw@direct', 'autoclaw']), false, '没配的分组照常查');
+    assert.equal(effectiveSkip({ providerRanges: { 'trae@direct': { skip: true } } }, ['TRAE@DIRECT', 'trae']), true, '候选键大小写不敏感');
+});
+
+test('配置校验：providerRanges 保留 skip:true，只有 skip 的条目也收，skip 非 true 丢弃', () => {
+    const normalized = normalizeBalancePatrol({
+        providerRanges: {
+            'minimax-code@1.1.1.1:3330': { skip: true },
+            trae: { idle: [1800, 2400], skip: true },
+            bad: { skip: 'yes' }
+        }
+    });
+    assert.deepEqual(normalized.providerRanges['minimax-code@1.1.1.1:3330'], { skip: true });
+    assert.deepEqual(normalized.providerRanges.trae, { idle: [1800, 2400], skip: true });
+    assert.equal(normalized.providerRanges.bad, undefined, 'skip 不是布尔 true 不算');
+});
+
+test('不查余额：跳过的分组不排期、不查询，状态标记 skipped，恢复后继续排期', async () => {
+    const poolA = { source: 'pool', protocol: 'socks5', host: '1.1.1.1', port: 3330, label: 'A' };
+    const poolB = { source: 'pool', protocol: 'socks5', host: '2.2.2.2', port: 3330, label: 'B' };
+    const stateFile = tempStateFile();
+    const client = fakeClient([
+        { id: 'a1', provider: 'minimax-code', name: 'A号', enabled: true, usageQuery: { enabled: false }, proxy: poolA },
+        { id: 'b1', provider: 'minimax-code', name: 'B号', enabled: true, usageQuery: { enabled: false }, proxy: poolB }
+    ]);
+    const config = {
+        routing: {
+            balancePatrol: normalizeBalancePatrol(patrolConfig({
+                groupBy: 'egress',
+                providerRanges: { 'minimax-code@1.1.1.1:3330': { skip: true } }
+            }))
+        }
+    };
+    const patrol = createBalancePatrol({
+        config,
+        client,
+        familyKeyOf: (provider) => String(provider ?? '').split('-plugin')[0],
+        activeAccountOf: () => '',
+        channelActivityOf: () => null,
+        logLine: () => {},
+        random: deterministicRandom(),
+        stateFile
+    });
+    const status = await patrol.status();
+    const groupA = status.channels.find(row => row.groupKey === 'minimax-code@1.1.1.1:3330');
+    const groupB = status.channels.find(row => row.groupKey === 'minimax-code@2.2.2.2:3330');
+    assert.equal(groupA.skipped, true);
+    assert.equal(groupA.skipReason, 'config');
+    assert.equal(groupB.skipped, false);
+    assert.equal(status.accounts.find(row => row.id === 'a1').skipped, true);
+    assert.equal(status.accounts.find(row => row.id === 'b1').skipped, false);
+    assert.ok(status.nextAt > 0, '全局下次巡检只看未跳过的号');
+
+    // 定时巡检只查未跳过的出口
+    const result = await patrol.tick();
+    assert.equal(result.queried, 1);
+    assert.deepEqual(client.calls, ['b1']);
+
+    // 手动立即巡检也不把跳过的分组算进分母
+    patrol.runNow();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const afterRun = await patrol.status();
+    assert.equal(afterRun.runProgress.total, 1);
+    assert.equal(afterRun.runProgress.done, 1);
+    assert.equal(client.calls.includes('a1'), false, '不查余额的号一次都不打');
+
+    // 恢复：去掉 skip 后恢复排期并查询
+    config.routing.balancePatrol = normalizeBalancePatrol(patrolConfig({ groupBy: 'egress' }));
+    const restored = await patrol.status();
+    assert.equal(restored.channels.find(row => row.groupKey === 'minimax-code@1.1.1.1:3330').skipped, false);
+    assert.equal(restored.accounts.find(row => row.id === 'a1').skipped, false);
+    await patrol.tick();
+    assert.equal(client.calls.includes('a1'), true, '恢复后重新排队查询');
+});
+
+test('不查余额：渠道族键写在 egress 模式下跳整族的所有出口', async () => {
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'a1', provider: 'minimax-code', name: '号一', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '1.1.1.1', port: 3330 } },
+            { id: 'b1', provider: 'minimax-code', name: '号二', enabled: true, usageQuery: { enabled: false }, proxy: { source: 'pool', host: '2.2.2.2', port: 3330 } }
+        ],
+        config: { groupBy: 'egress', providerRanges: { 'minimax-code': { skip: true } } }
+    });
+    const status = await patrol.status();
+    assert.equal(status.channels.every(row => row.skipped === true), true);
+    assert.equal(status.nextAt, 0, '全部跳过时没有下次巡检');
+    const result = await patrol.tick();
+    assert.equal(result.queried, 0);
+    assert.equal(client.calls.length, 0);
 });

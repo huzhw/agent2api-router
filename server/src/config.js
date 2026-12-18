@@ -431,7 +431,7 @@ export const DEFAULTS = {
          * - 一套逻辑：每个号记 at（上次查询开始）与 nextAt（下次查询），每拍挑到期
          *   最久的一个号查；活跃号（渠道在用、且上次查它之后有新请求）走 activeRangeSec
          *   短档，其它号走 idleRangeSec 长档（每号周期 = 间隔 × 轮转号数）；
-         * - providerRanges 按渠道族覆盖两档间隔（键 = 渠道族键，值 = {active:[min,max], idle:[min,max]}）；
+         * - providerRanges 按渠道族覆盖两档间隔（键 = 渠道族键 / 分组键，值 = {active:[min,max], idle:[min,max], skip:true}）；
          * - 同一渠道 20 秒渠道锁：两档共用，任意两次查询至少隔 20 秒；
          * - gapRangeSec：全局两次查询之间的随机等待，避免不同渠道撞在同一秒；
          * - 互斥：网关账号只要还有 usageQuery.enabled=true（或没配 usageQuery = 网关缺省
@@ -457,9 +457,11 @@ export const DEFAULTS = {
             /** 单号查询超时（秒） */
             timeoutSec: 60,
             /**
-             * 覆盖：{ 键: { active:[min,max], idle:[min,max] } }。
+             * 覆盖：{ 键: { active:[min,max], idle:[min,max], skip:true } }。
              * 键先按分组键查（'family' 模式 = 渠道族键；'egress' 模式 = `族@出口键`），
              * 查不到再回退到渠道族键 —— 老配置（只写渠道）在两种模式下都继续生效。
+             * skip:true = 这个分组不查余额：不排期、不查询、不占「立即巡检」名额；
+             * 写在分组键只跳该分组（出口），写在渠道族键跳整族。
              */
             providerRanges: {}
         },
