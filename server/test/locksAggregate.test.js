@@ -20,7 +20,7 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     state.excludeAccountModel('doubaowork', 'acct-3', 'person-qwen4-max', 86400, '403 号×模型权限受限', now);
     state.blockVision('doubaowork', '*', 3600, '图片上传失败', now);
     state.capContext('dumate', 'deepseek-v4.1-flash', 120000, 3600, '参数不兼容', now);
-    state.noteRateLimit('dumate', now);
+    state.noteRateLimit('dumate', 'acct-dumate-1', now);
 
     // 换号锁：换号成功后 completeSwitch 才上锁（beginSwitch 只是占住切换位）
     state.beginSwitch('loomy', now);
@@ -82,23 +82,24 @@ test('锁聚合：账号冷却 / 渠道退避 / 换号锁 / 特性 / 条目 / 42
     assert.equal(locks.find(lock => lock.type === 'contextCap').tokens, 120000);
 });
 
-test('锁聚合：rateLimitStrikesSnapshot 带窗口与阈值，过期条目不出现', () => {
+test('锁聚合：rateLimitStrikesSnapshot 带统计时长与阈值，过期条目不出现', () => {
     const state = createChannelState({ routing });
     const now = Date.now();
-    // 撞两次（间隔 1 秒模拟）
-    state.noteRateLimit('catpaw', now - 1000);
-    state.noteRateLimit('catpaw', now);
+    // 两个号各撞一次（间隔 1 秒模拟）
+    state.noteRateLimit('catpaw', 'acct-1', now - 1000);
+    state.noteRateLimit('catpaw', 'acct-2', now);
     const list = state.rateLimitStrikesSnapshot(now);
     const hit = list.find(item => item.provider === 'catpaw');
-    assert.ok(hit, '窗口内的渠道应出现');
+    assert.ok(hit, '统计时长内的渠道应出现');
     assert.equal(hit.accountId, null, '计数按渠道累计，不带账号');
     assert.equal(hit.strikes, 2);
+    assert.equal(hit.accounts, 2, '两个不同号各撞一次');
     assert.equal(hit.threshold, 5);
     assert.equal(hit.windowSec, 3600);
 
-    // 窗口外（2 小时前）的记录不算
+    // 统计时长外（2 小时前）的记录不算
     const later = now + 2 * 3600 * 1000;
-    assert.equal(state.rateLimitStrikesSnapshot(later).length, 0, '窗口过期后应清零');
+    assert.equal(state.rateLimitStrikesSnapshot(later).length, 0, '过期后应清零');
 });
 
 test('锁聚合：过期冷却不出现在 snapshot（快照顺手清理）', () => {

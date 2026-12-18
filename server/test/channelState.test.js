@@ -153,54 +153,120 @@ test('上锁原因：快照带出，恢复兼容新旧两种值', () => {
 });
 
 /**
- * 429 升级锁号（2026-12-01）：窗口内反复撞限流 = 结构性不够用，升级成长时间锁，
- * 不再每 5 分钟试一次撞一整天（商汤 TPM/RPM 就是这种）。
+ * 429 升级锁号：多个号一起撞限流 = 渠道结构性不够用，升级成长时间锁；
+ * 单个号反复撞只是它自己被限流，按上游给的恢复时间冷却即可（不升级）。
  */
-test('429 升级：窗口内撞满阈值才升级，升级后计数清零', () => {
+test('429 升级：撞满次数且涉及多个号才升级，升级后计数清零', () => {
     const state = createChannelState({
-        routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 3600, rateLimitEscalateBlockSec: 21600 }
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600,
+            rateLimitEscalateBlockSec: 21600
+        }
     });
     const now = Date.now();
-    assert.deepEqual(state.noteRateLimit('p', now), { strikes: 1, escalated: false });
-    assert.deepEqual(state.noteRateLimit('p', now + 1000), { strikes: 2, escalated: false });
-    assert.deepEqual(state.noteRateLimit('p', now + 2000), { strikes: 3, escalated: true });
-    // 升级后从头数，锁到期再撞满一个窗口才会再升级
-    assert.deepEqual(state.noteRateLimit('p', now + 3000), { strikes: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false });
+    // 第二个号撞：次数够 3 了但只涉及 2 个号 → 升级
+    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 1000), { strikes: 2, accounts: 2, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 2000), { strikes: 3, accounts: 2, escalated: true });
+    // 升级后从头数，锁到期再撞满一次窗口才会再升级
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 3000), { strikes: 1, accounts: 1, escalated: false });
 });
 
-test('429 升级：窗口外的旧记录不算数', () => {
+test('429 升级：同一个号反复撞不升级（单号被限流只冷却该号）', () => {
     const state = createChannelState({
-        routing: { rateLimitEscalateCount: 3, rateLimitEscalateWindowSec: 60 }
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600
+        }
     });
     const now = Date.now();
-    state.noteRateLimit('p', now);
-    state.noteRateLimit('p', now + 1000);
-    // 第三条落在窗口外：前两条早过期，这条只算第一次
-    assert.deepEqual(state.noteRateLimit('p', now + 61000), { strikes: 1, escalated: false });
+    // 同一个号撞 5 次：次数早过 3，但只涉及 1 个号 → 一直不升级
+    for (let i = 0; i < 5; i += 1) {
+        assert.equal(state.noteRateLimit('p', 'a1', now + i * 1000).escalated, false);
+    }
+    assert.equal(state.rateLimitStrikesOf('p', now + 5000), 5, '次数照常累计（页面看得到）');
 });
 
-test('429 升级：按渠道累计，同渠道不同账号合并计数', () => {
+test('429 升级：单号兜底——同一个号自己撞满兜底次数也升级', () => {
     const state = createChannelState({
-        routing: { rateLimitEscalateCount: 2, rateLimitEscalateWindowSec: 3600 }
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 6,
+            rateLimitEscalateWindowSec: 3600
+        }
     });
     const now = Date.now();
-    // 渠道 p：第一个号撞一次，30 分钟后换号再撞一次 —— 渠道累计 2 次即升级
-    assert.deepEqual(state.noteRateLimit('p', now), { strikes: 1, escalated: false });
+    for (let i = 0; i < 5; i += 1) {
+        assert.equal(state.noteRateLimit('p', 'a1', now + i * 1000).escalated, false);
+    }
+    // 第 6 次：同一个号自己撞满兜底 → 升级
+    assert.equal(state.noteRateLimit('p', 'a1', now + 5000).escalated, true);
+});
+
+test('429 升级：账号数阈值配 0 = 不看账号数，退回按渠道累计的老口径', () => {
+    const state = createChannelState({
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 0,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600
+        }
+    });
+    const now = Date.now();
+    state.noteRateLimit('p', 'a1', now);
+    state.noteRateLimit('p', 'a1', now + 1000);
+    assert.equal(state.noteRateLimit('p', 'a1', now + 2000).escalated, true, '单号撞 3 次也升级（老口径）');
+});
+
+test('429 升级：超出统计时长的旧记录不算数', () => {
+    const state = createChannelState({
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 60
+        }
+    });
+    const now = Date.now();
+    state.noteRateLimit('p', 'a1', now);
+    state.noteRateLimit('p', 'a2', now + 1000);
+    // 第三条落在统计时长外：前两条早过期，这条只算第一次
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 61000), { strikes: 1, accounts: 1, escalated: false });
+});
+
+test('429 升级：按渠道族累计，同族不同账号合并计数', () => {
+    const state = createChannelState({
+        routing: {
+            rateLimitEscalateCount: 2,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600
+        }
+    });
+    const now = Date.now();
+    // 渠道 p：第一个号撞一次，30 分钟后换号再撞一次 —— 2 次且 2 个号 → 升级
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false });
     assert.deepEqual(
-        state.noteRateLimit('p', now + 30 * 60 * 1000),
-        { strikes: 2, escalated: true },
+        state.noteRateLimit('p', 'a2', now + 30 * 60 * 1000),
+        { strikes: 2, accounts: 2, escalated: true },
         '同渠道不同账号各撞一次也要升级'
     );
     assert.equal(state.rateLimitStrikesOf('q', now + 1), 0, '别的渠道不算');
 });
 
-test('429 升级：阈值配 0 等于关掉，永远不升级', () => {
+test('429 升级：升级次数配 0 等于关掉，永远不升级', () => {
     const state = createChannelState({
         routing: { rateLimitEscalateCount: 0, rateLimitEscalateWindowSec: 3600 }
     });
     const now = Date.now();
     for (let i = 0; i < 20; i += 1) {
-        assert.equal(state.noteRateLimit('p', now + i).escalated, false);
+        assert.equal(state.noteRateLimit('p', i % 2 === 0 ? 'a1' : 'a2', now + i).escalated, false);
     }
 });
 
@@ -418,17 +484,18 @@ test('渠道族：同族共享在飞上限与换号锁', () => {
 });
 
 test('渠道族：同族共享渠道冷却与 429 升级计数', () => {
-    // 升级阈值显式给 5（真源缺省是 2，2 次就升级会打断本用例「窗口内累计 3 次」的计数语义）
-    const state = familyState({ rateLimitEscalateCount: 5 });
+    // 升级阈值显式给 5（真源缺省是 3，3 次就升级会打断本用例「统计时长内累计 3 次」的计数语义）
+    const state = familyState({ rateLimitEscalateCount: 5, rateLimitEscalateAccounts: 2, rateLimitEscalateSameAccountCount: 0 });
     const now = Date.now();
     state.backoffChannel('trae', 300, '5xx 上游故障', now);
     assert.equal(state.isChannelCooling('trae-cn', now + 1000), true);
     assert.equal(state.isChannelCooling('autoclaw', now + 1000), false);
-    // 429 计数按族累计：raccoon 撞 2 次 + plugin 撞 1 次 = 窗口内 3 次
-    state.noteRateLimit('raccoon', now);
-    state.noteRateLimit('raccoon', now + 1000);
-    const strike = state.noteRateLimit('raccoon-plugin', now + 2000);
+    // 429 计数按族累计：raccoon 撞 2 次（a1）+ plugin 撞 1 次（a2）= 最近 1 小时内 3 次、涉及 2 个号
+    state.noteRateLimit('raccoon', 'a1', now);
+    state.noteRateLimit('raccoon', 'a1', now + 1000);
+    const strike = state.noteRateLimit('raccoon-plugin', 'a2', now + 2000);
     assert.equal(strike.strikes, 3);
+    assert.equal(strike.accounts, 2, '同族成员撞的号合并计账号数');
     assert.equal(state.rateLimitStrikesOf('raccoon-plugin', now + 2000), 3);
 });
 

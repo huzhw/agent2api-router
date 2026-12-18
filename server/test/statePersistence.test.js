@@ -91,17 +91,30 @@ test('恢复：号×模型排除从 Redis 灌回，过期丢弃', () => {
     assert.equal(state.isAccountModelExcluded('doubaowork', 'acct-2', 'person-qwen4-max', now), false);
 });
 
-test('恢复：429 升级计数只留窗口内时刻，与已有计数合并去重', () => {
+test('恢复：429 升级计数只留统计时长内记录，与已有计数合并去重', () => {
     const state = createChannelState(config);
     const now = Date.now();
     // 先在内存里撞一次（写穿钩子未接，纯内存计数）
-    state.noteRateLimit('p', now - 60000);
-    // Redis 里恢复出两条：一条窗口内新的、一条窗口外的
+    state.noteRateLimit('p', 'a1', now - 60000);
+    // Redis 里恢复出两条：一条统计时长内新的、一条早过期的
     const restored = state.restoreFromPersistence([
-        { kind: 'strike', parts: ['p'], value: [now - 30000, now - 7200000] }
+        { kind: 'strike', parts: ['p'], value: [{ at: now - 30000, accountId: 'a2' }, { at: now - 7200000, accountId: 'a1' }] }
     ], now);
     assert.equal(restored, 1);
-    assert.equal(state.rateLimitStrikesOf('p', now), 2, '窗口外时刻丢弃，窗口内与已有合并');
+    assert.equal(state.rateLimitStrikesOf('p', now), 2, '过期记录丢弃，时长内与已有合并');
+});
+
+test('恢复：旧格式 429 计数（纯时间戳数组）照常恢复，账号数按 0 算', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    // 改造前 Redis 里存的是纯毫秒时间戳数组
+    const restored = state.restoreFromPersistence([
+        { kind: 'strike', parts: ['p'], value: [now - 30000, now - 20000] }
+    ], now);
+    assert.equal(restored, 1);
+    assert.equal(state.rateLimitStrikesOf('p', now), 2, '旧格式照常恢复计数');
+    const hit = state.rateLimitStrikesSnapshot(now).find(item => item.provider === 'p');
+    assert.equal(hit.accounts, 0, '旧格式没有账号信息，不计入账号数');
 });
 
 test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都调到持久化层', () => {
@@ -120,7 +133,7 @@ test('写穿钩子：冷却 / 退避 / 升级 / 特性 / 排除五种写入都�
     const now = Date.now();
     state.cooldownAccount('p', 'a', 60, '', now);
     state.backoffChannel('p', 10, '', now);
-    state.noteRateLimit('p', now);
+    state.noteRateLimit('p', 'a', now);
     state.blockFeature('p', 'a', 'tools', 60, '', now);
     state.excludeModel('p', 'glm-53-flash', 60, '', now);
     state.excludeAccountModel('p', 'a', 'glm-53-flash', 3600, '403 号×模型权限受限', now);
