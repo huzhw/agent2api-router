@@ -303,6 +303,7 @@ nssm start agent2api-router
 
 - 429 / 401 / 未识别 403：只歇该号；401 上游凭证失效本单换渠道重试（共享凭证同时排除条目），403 上游繁忙冷却该号并换号重试；网关自身 Key 失效的 401（code / type 命中 invalid_api_key、model_api_key_required、panel_login_required，或文案就是网关那句 Unauthorized）原样回客户端 —— **不再用「没有业务码」推断网关自身**，插件把上游 401 包成只有 message 时同样按上游凭证失效重试。**429 的真限流**：上游给了可信恢复时间（`reset_at` / `retry_after_secs`，24 小时信任上限内）就按它冷却、只保 60 秒下限（网关对没给时间的 429 自己兜底 60 秒），没给时间才按 `accountCooldownSec` 兜底 + 抖动
 - 429 额度耗尽（没积分 / 套餐额度用尽，如 Trae 的「exceeded the quota」「当前模型或套餐额度不足」、OpenAI `insufficient_quota`、MiniMax `insufficient balance`、各家「额度不足 / 积分不足」）：**不是风控限流**，只冷却该号（上游给的真实恢复时间照用，否则配置值 + 抖动），不退避渠道、不加失败换号锁，**不计入 429 升级**（渠道窗口只数真限流）；识别按错误码 / 文案（`failurePolicy.isQuotaExhausted`），对所有接入生效。402 额度耗尽同口径
+- **429 升级锁号只认「多号同撞」**：同一个渠道（族）在最近 `rateLimitEscalateWindowSec`（默认 1 小时）内累计撞满 `rateLimitEscalateCount`（默认 3）次、**且涉及至少 `rateLimitEscalateAccounts`（默认 2）个不同账号**，才升级成锁号 + 整渠道退避。单个号反复撞只是它自己被限流，按上游给的恢复时间冷却该号即可（Loomy / trae 实测上游每次都说 1~2 分钟恢复，旧口径把它白罚成 30 分钟）。单号渠道另有兜底：同一个号自己撞满 `rateLimitEscalateSameAccountCount`（默认 6，0 = 关掉这条兜底）次也升级；`rateLimitEscalateCount` 配 0 = 整条规则关闭
 - 403 特性限制（仅支持单轮 / 不支持工具）：不冷却该号，打工具标记（带工具的请求跳过它），本单换渠道重试
 - 号 × 模型不可用（如豆包工作 doubaowork_model_restricted、Trae 的 account_model_unavailable「当前账号未提供所选模型」、百度搭子的 model_access_denied「无权访问」，这个号没权限 / 没开通这个模型）：不锁整号、不退避渠道，只排除该「账号 × 模型」组合（默认 6h，`accountModelExcludeSec`），同号其他模型照常；本单先在同渠道换号，号穷尽后选路自然换到别的渠道，错误不回客户端。**按错误码判、不限状态码**（400 / 403 / 502 都可能夹这个码）
 - 5xx / 连不上 / 返回非 JSON：整渠道退避，必然换渠道
@@ -419,4 +420,4 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 
 未指定。如需复用或分发，请先联系作者。
 
-最后修改：2026-12-16
+最后修改：2026-12-18
