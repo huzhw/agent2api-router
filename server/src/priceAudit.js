@@ -161,7 +161,8 @@ export async function buildPriceAudit({ pool, gateway, accessHub, aihot, log = (
                     prompt_tokens: Math.max(0, promptTokens - promptPeak),
                     completion_tokens: Math.max(0, completionTokens - completionPeak),
                     cached_tokens: Math.max(0, cachedTokens - cachePeak)
-                }
+                },
+                String(row.provider || '')
             );
             if (cost) {
                 cell.cost += num(cost.cny);

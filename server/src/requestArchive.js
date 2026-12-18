@@ -314,6 +314,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
         }
         const costs = await aihot.costOfRows(prepared.map(({ row }) => ({
             model: row.upstream_model || row.model || '',
+            // 渠道：命中缓存代理规则（如 trae 不回传缓存读数）时按代理率折算
+            provider: row.provider || '',
             // DeepSeek 按请求发生的时刻分峰谷（ts 是 epoch 毫秒）
             at_ts: Number(row.ts) || 0,
             prompt_tokens: Number(row.prompt_tokens) || 0,

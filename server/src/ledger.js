@@ -324,6 +324,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 // 算不出就记 0 金额 + 未计价条数（单列，不混进金额）。
                 const cost = await aihot.costOfRow({
                     model: String(row.upstream_model || ''),
+                    provider: String(row.provider || ''),
                     prompt_tokens: Number(row.promptTokens) || 0,
                     completion_tokens: Number(row.completionTokens) || 0,
                     cached_tokens: Number(row.cachedTokens) || 0
@@ -837,7 +838,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                             prompt_tokens: Math.max(0, promptTokens - promptPeak),
                             completion_tokens: Math.max(0, completionTokens - completionPeak),
                             cached_tokens: Math.max(0, cachedTokens - cachePeak)
-                        }
+                        },
+                        String(row.provider || '')
                     );
                     if (cost) {
                         row.costCny = cost.cny;
@@ -1142,13 +1144,14 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             // 成本单独兜底：模型分组读数失败只影响成本列（留 null），不把整段活水判成读不到
             try {
                 const modelRows = gateway.withDb((db) => db.prepare(`SELECT COALESCE(upstream_model, '') upstream_model,
+        COALESCE(provider, '') provider,
         COUNT(*) requests, SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
         SUM(cache_read_tokens) cachedTokens,
         SUM(CASE WHEN ${PEAK_COND} THEN prompt_tokens ELSE 0 END) promptPeak,
         SUM(CASE WHEN ${PEAK_COND} THEN completion_tokens ELSE 0 END) completionPeak,
         SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak
       FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
-      GROUP BY upstream_model`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
+      GROUP BY upstream_model, provider`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
                 liveAihot = 0;
                 for (const item of modelRows || []) {
                     // DeepSeek 按峰/谷两组 token 分别算（峰价、谷价）；其余模型两组按同一基准价
@@ -1165,7 +1168,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                             prompt_tokens: Math.max(0, promptTokens - promptPeak),
                             completion_tokens: Math.max(0, completionTokens - completionPeak),
                             cached_tokens: Math.max(0, cachedTokens - cachePeak)
-                        }
+                        },
+                        String(item.provider || '')
                     );
                     if (cost) {
                         liveAihot += cost.cny;

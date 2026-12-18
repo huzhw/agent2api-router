@@ -52,10 +52,11 @@ async function ensureColumnsIfTableExists(table, columns) {
     return true;
 }
 
-/** 按行算价：返回 { cost, band } 或 null（DeepSeek 用 at_ts 分峰谷） */
+/** 按行算价：返回 { cost, band } 或 null（DeepSeek 用 at_ts 分峰谷；provider 用于缓存代理） */
 async function priceRows(rows) {
     return aihot.costOfRows(rows.map((row) => ({
         model: String(row.upstream_model || row.model || ''),
+        provider: String(row.provider || ''),
         at_ts: Number(row.ts) || 0,
         prompt_tokens: Number(row.prompt_tokens) || 0,
         completion_tokens: Number(row.completion_tokens) || 0,
@@ -66,7 +67,7 @@ async function priceRows(rows) {
 /** 回填明细表（逐行按请求时刻分峰谷） */
 async function backfillDetail() {
     const [rows] = await db.pool.query(
-        `SELECT row_id, ts, model, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens
+        `SELECT row_id, ts, provider, model, upstream_model, prompt_tokens, completion_tokens, cache_read_tokens
            FROM agent2api_usage_row`
     );
     let priced = 0;
@@ -144,6 +145,7 @@ async function backfillDaily() {
             const price = await aihot.priceOf(model);
             const base = await aihot.costOfRow({
                 model,
+                provider: String(row.provider || ''),
                 at_ts: 0,   // 0 = 非峰时 → 基准价（谷价）
                 prompt_tokens: Number(row.prompt_tokens) || 0,
                 completion_tokens: Number(row.completion_tokens) || 0,

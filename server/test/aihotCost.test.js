@@ -95,3 +95,44 @@ test('aihotCost：榜单认不出的模型返回 null（记未计价，不瞎填
     const aihot = createAihotCost({ pool: fakePool() });
     assert.equal(await aihot.priceOf('totally-unknown-model-x'), null);
 });
+
+test('aihotCost：缓存代理——trae 缓存读数为 0 时按代理率折算，band 带 proxy', async () => {
+    const aihot = createAihotCost({ pool: fakePool() });
+    const row = {
+        model: 'deepseek-v4.1-flash-max',
+        provider: 'trae',
+        at_ts: 0, // 非峰时（至少不是 DeepSeek 峰时）
+        prompt_tokens: 1000000,
+        completion_tokens: 0,
+        cached_tokens: 0
+    };
+    const withProxy = await aihot.costOfRow(row);
+    assert.ok(withProxy, '应能算出价');
+    assert.ok(withProxy.band.includes('proxy'), `band 应带 proxy，实际 ${withProxy.band}`);
+    // 代理率 0.989：命中 989000 × 0.02 + 未命中 11000 × 1 = 19780 + 11000 = 30780 / 1e6 = 0.03078
+    assert.ok(Math.abs(withProxy.cny - 0.03078) < 1e-6, `应 ≈ 0.03078，实际 ${withProxy.cny}`);
+
+    // 同一行换成别的渠道：不代理，按原价 1.0（100 万 × ¥1/百万）
+    const plain = await aihot.costOfRow({ ...row, provider: 'trae-cn' });
+    assert.ok(plain && !plain.band.includes('proxy'), '非代理渠道不应带 proxy');
+    assert.ok(Math.abs(plain.cny - 1) < 1e-6, `非代理渠道应 ≈ 1，实际 ${plain.cny}`);
+
+    // trae 但缓存读数 > 0：有实测就用实测，不代理
+    const measured = await aihot.costOfRow({ ...row, cached_tokens: 900000 });
+    assert.ok(measured && !measured.band.includes('proxy'), '有实测缓存的 trae 行不应代理');
+});
+
+test('aihotCost：缓存代理——costOfSplit 同样按 provider 折算', async () => {
+    const aihot = createAihotCost({ pool: fakePool() });
+    const peak = { prompt_tokens: 1000000, completion_tokens: 0, cached_tokens: 0 };
+    const off = { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 };
+    // DeepSeek 峰时段倍率 2（fakePool 的 sys_cfg 读不到，回退官方口径 2）
+    // 代理率 0.989：命中 989000 × 0.02 + 未命中 11000 × 1 = 30780；×2 / 1e6 = 0.06156
+    const proxied = await aihot.costOfSplit('deepseek-v4.1-flash-max', peak, off, 'trae');
+    assert.ok(proxied && proxied.band.includes('proxy'), '应带 proxy 标记');
+    assert.ok(Math.abs(proxied.cny - 0.06156) < 1e-6, `应 ≈ 0.06156，实际 ${proxied.cny}`);
+
+    const plain = await aihot.costOfSplit('deepseek-v4.1-flash-max', peak, off, 'trae-cn');
+    assert.ok(plain && !plain.band.includes('proxy'), '非代理渠道不应带 proxy');
+    assert.ok(Math.abs(plain.cny - 2) < 1e-6, `非代理渠道应 ≈ 2（峰价 ×2），实际 ${plain.cny}`);
+});

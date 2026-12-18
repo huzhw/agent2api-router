@@ -79,6 +79,35 @@ const CN_HOLIDAYS_2026 = [
     '10-01', '10-02', '10-03', '10-04', '10-05', '10-06', '10-07'
 ];
 
+/**
+ * 缓存代理（2026-12-18 加，架构师定）：上游不回传缓存读数的渠道，按同类渠道的
+ * 实测缓存率折算，不再整段按输入原价计。
+ *
+ * 背景（2026-12-18 实锤）：trae（= Trae Global）的计费插件在 Global 站没有结算接口
+ * （billing host 不解析，「这个 realm 不读结算」），token_usage 的缓存计数恒为 0 ——
+ * 插件注释原话：真实缓存计数 token_usage 常报 0，要去结算接口拿。trae-cn 有接口，
+ * 实测加权缓存率 99.15%；同款模型（DeepSeek V4.1 Flash 系）在 trae-cn 98.72%、
+ * 在 trae 全部 976 行明细里 cache_read 一行非 0 都没有 —— 是「读不到」，不是「没缓存」。
+ * 整段按输入原价计曾把 trae 20.8 亿 token 算成 ¥4340（占 Agent2API 累计 55%）。
+ *
+ * 规则：provider 命中 CACHE_PROXY 且该行 cached_tokens=0 且有输入量时，
+ * 未命中输入按「输入 × (1 - 率)」折算（即按率折出命中段走缓存价）。率钉死成常数：
+ * 结算接口哪天恢复了，把对应条目删掉就回到原口径；历史金额用回填脚本重算。
+ *
+ * ⚠️ 率的出处要可复算：trae-cn 日聚合（agent2api_usage_daily, provider='trae-cn'）
+ *    SUM(cached_tokens)/SUM(prompt_tokens)，2026-12-18 实测 0.9915，clamp 到 0.989
+ *    留未命中余量。改率要连回填脚本（server/scripts/backfill-cache-proxy.mjs）一起改。
+ */
+const CACHE_PROXY = {
+    // provider → 代理缓存率（0~1）。trae-cn 实测 99.15%，clamp 0.989 留余量。
+    trae: 0.989
+};
+
+/** 代理规则只读副本（回填脚本按它决定只重算哪些渠道的历史） */
+export function cacheProxyProviders() {
+    return Object.keys(CACHE_PROXY);
+}
+
 /** 数字取值：拿不到就 0。 */
 function num(value) {
     const n = Number(value);
@@ -360,8 +389,37 @@ export function createAihotCost({ pool }) {
     }
 
     /**
+     * 缓存代理折算：provider 命中 CACHE_PROXY 且该组 token 的缓存读数为 0、有输入量时，
+     * 按代理率把输入折成「命中 / 未命中」两段（只影响金额与 band，原始 token 读数不改）。
+     * 返回 { tokens, proxy }：tokens 是折后的 token 对象，proxy=true 表示用了代理。
+     */
+    function applyCacheProxy(provider, tokens) {
+        const rate = CACHE_PROXY[String(provider || '').trim().toLowerCase()];
+        if (!(rate > 0)) {
+            return { tokens, proxy: false };
+        }
+        const prompt = num(tokens?.prompt_tokens);
+        const cached = num(tokens?.cached_tokens);
+        // 上游已经报了缓存命中（哪怕很少）就不代理：有实测就用实测
+        if (!(prompt > 0) || cached > 0) {
+            return { tokens, proxy: false };
+        }
+        const hit = Math.round(prompt * rate);
+        return { tokens: { ...tokens, cached_tokens: hit }, proxy: true };
+    }
+
+    /** 计价档位标记：peak=DeepSeek 忙时峰价；proxy=缓存代理折算；两者可叠加 */
+    function bandOf(peak, proxy) {
+        const parts = [];
+        if (peak) parts.push('peak');
+        if (proxy) parts.push('proxy');
+        return parts.join('+');
+    }
+
+    /**
      * 一行调用的官方价成本（元）。返回 { cny, band }，算不出返回 null。
      * row 需要：model / prompt_tokens / completion_tokens / cached_tokens；
+     * provider 可选（命中 CACHE_PROXY 时按代理缓存率折算）；
      * DeepSeek 系还要 at_ts（epoch 毫秒）—— 落在忙时按峰价 × 峰谷比，其余按榜单价（谷价）。
      * 一个 token 都没有 = 这行没 usage 块，算不出（不拿 0 元冒充）。
      */
@@ -372,11 +430,12 @@ export function createAihotCost({ pool }) {
         }
         const peak = nameKey(price.vendor) === 'deepseek' && isDeepSeekPeakAt(row?.at_ts);
         const ratio = peak ? (cache.ratio || 2) : 1;
-        const cny = costOfTokens(price, row, ratio);
+        const px = applyCacheProxy(row?.provider, row);
+        const cny = costOfTokens(price, px.tokens, ratio);
         if (cny === null) {
             return null;
         }
-        return { cny, band: peak ? 'peak' : '' };
+        return { cny, band: bandOf(peak, px.proxy) };
     }
 
     /**
@@ -386,9 +445,10 @@ export function createAihotCost({ pool }) {
      * @param {string} model 模型名
      * @param {object} peak 峰时段 token {prompt_tokens, completion_tokens, cached_tokens}
      * @param {object} off 非峰时段 token（同上）
+     * @param {string} [provider] 渠道（命中 CACHE_PROXY 时按代理缓存率折算）
      * @returns {Promise<{cny: number, band: string}|null>}
      */
-    async function costOfSplit(model, peak, off) {
+    async function costOfSplit(model, peak, off, provider = '') {
         const price = await priceOf(model);
         if (!price) {
             return null;
@@ -396,23 +456,27 @@ export function createAihotCost({ pool }) {
         const isDeepseek = nameKey(price.vendor) === 'deepseek';
         if (!isDeepseek) {
             // 非 DeepSeek 没有峰谷计费：峰/谷两组 token 合起来按基准价算
-            const totalAll = costOfTokens(price, {
+            const merged = {
                 prompt_tokens: num(peak?.prompt_tokens) + num(off?.prompt_tokens),
                 completion_tokens: num(peak?.completion_tokens) + num(off?.completion_tokens),
                 cached_tokens: num(peak?.cached_tokens) + num(off?.cached_tokens)
-            }, 1);
-            return totalAll === null ? null : { cny: totalAll, band: '' };
+            };
+            const px = applyCacheProxy(provider, merged);
+            const totalAll = costOfTokens(price, px.tokens, 1);
+            return totalAll === null ? null : { cny: totalAll, band: bandOf(false, px.proxy) };
         }
         const ratio = cache.ratio || 2;
-        const peakCost = costOfTokens(price, peak, ratio);
-        const offCost = costOfTokens(price, off, 1);
+        const peakPx = applyCacheProxy(provider, peak);
+        const offPx = applyCacheProxy(provider, off);
+        const peakCost = costOfTokens(price, peakPx.tokens, ratio);
+        const offCost = costOfTokens(price, offPx.tokens, 1);
         const total = peakCost === null
             ? null
             : (offCost === null ? peakCost : Math.round((peakCost + offCost) * 1e6) / 1e6);
         if (total === null) {
             return null;
         }
-        return { cny: total, band: 'peak' };
+        return { cny: total, band: bandOf(true, peakPx.proxy || offPx.proxy) };
     }
 
     /** 批量算：一次读价表，逐行算。返回值与输入等长，元素 null 表示「算不出价」。 */
@@ -451,6 +515,8 @@ export function priceFallbackRules() {
             factor: rule.factor
         })),
         stripPrefixes: [...STRIP_PREFIXES],
-        stripSuffixes: [...STRIP_SUFFIXES]
+        stripSuffixes: [...STRIP_SUFFIXES],
+        // 缓存代理（2026-12-18 加）：上游不回传缓存读数的渠道按此率折算命中段
+        cacheProxy: Object.entries(CACHE_PROXY).map(([provider, rate]) => ({ provider, rate }))
     };
 }
