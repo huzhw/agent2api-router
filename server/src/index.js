@@ -3329,7 +3329,10 @@ app.get('/api/router/locks', async () => {
                 until: item.until,
                 reason: item.reason || inferCooldownCause(item.until - now),
                 inferred: !item.reason,
-                at: item.at ?? 0
+                at: item.at ?? 0,
+                // 出口级锁（lockScope=channelEgress）：标出走的哪个出口、被同出口哪个号连带
+                egress: item.egress ?? '',
+                siblings: Array.isArray(item.siblings) ? item.siblings : []
             });
         }
         // ② 渠道退避：5xx / 连不上 / 超时 / 40302 冻结的整条渠道

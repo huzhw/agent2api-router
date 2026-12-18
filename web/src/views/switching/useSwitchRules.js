@@ -73,6 +73,8 @@ export function useSwitchRules() {
             failLock: numOr(r.callFailSwitchLockSec, ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec),
             maxInFlight: numOr(r.maxInFlightPerChannel, 2),
             acctCd: numOr(r.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec),
+            // 锁号作用域（参数页 lockScope）：account = 只锁该号；channelEgress = 429 限流时锁「渠道 + 出口」
+            lockScope: String(r.lockScope ?? 'account') === 'channelEgress' ? 'channelEgress' : 'account',
             hardCd: numOr(r.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec),
             backoff: numOr(r.channelBackoffSec, ROUTING_DURATION_DEFAULTS.channelBackoffSec),
             slowSec: numOr(r.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec),

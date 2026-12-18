@@ -57,9 +57,9 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr class="row-acct">
                             <td>429（限流 / 额度不足）</td>
-                            <td>该号</td>
+                            <td>{{ eff.lockScope === 'channelEgress' ? '该号 + 同渠道同出口' : '该号' }}</td>
                             <td class="num">上游给了可信恢复时间（reset_at / retry_after，24 小时内）就按它冷却、只保 60 秒下限（网关对没给时间的 429 自己兜底 60 秒）；没给才 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道在最近 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次且涉及至少 {{ eff.escalateAccounts }} 个不同账号，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}；同一个号自己撞满 {{ eff.escalateSameAccountCount }} 次也升级（两项配 0 = 各自关闭；升级次数配 0 = 整条规则关闭）</td>
-                            <td>只锁该号；失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；多个号一起撞说明上游结构性不够用（换号也只是换个号撞同一堵墙），才锁久一点；单个号偶发限流只按上游给的时间冷却</td>
+                            <td>{{ eff.lockScope === 'channelEgress' ? '锁「渠道 + 出口」：同一出口上的号一起歇，同渠道别的出口照常接单（上游按出口 IP 判风控，换个出口再试上游可能就放行）；' : '只锁该号；' }}失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；多个号一起撞说明上游结构性不够用（换号也只是换个号撞同一堵墙），才锁久一点；单个号偶发限流只按上游给的时间冷却</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>

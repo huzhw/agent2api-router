@@ -396,6 +396,7 @@ function remainingRatio(lock) {
                                     <span class="locks-cause-text">{{ lock.reason }}</span>
                                     <span v-if="lock.inferred" class="locks-inferred">（推断）</span>
                                     <span v-if="lock.type === 'rateLimitStrikes'" class="locks-strikes">{{ lock.strikes }}/{{ lock.threshold }} 次 · {{ lock.accounts ?? 0 }}/{{ lock.accountThreshold ?? 0 }} 号</span>
+                                    <span v-if="lock.type === 'accountCooldown' && lock.egress" class="locks-strikes" :title="'锁号作用域=渠道+出口：这个出口上的号一起歇，同渠道别的出口照常接'">出口 {{ lock.egress }}{{ (lock.siblings ?? []).length > 0 ? ` · 同出口连带 ${lock.siblings.length} 个号` : '' }}</span>
                                 </div>
                             </td>
                             <td class="locks-remain">

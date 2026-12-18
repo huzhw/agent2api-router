@@ -127,6 +127,8 @@ function ruleAppliesTo(rule, wantAccess) {
 function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const wantAccess = String(accessId || ACCESS_AGENT2API);
     const accountCooldownSec = num(routing.accountCooldownSec, ROUTING_DURATION_DEFAULTS.accountCooldownSec);
+    // 锁号作用域（参数页 lockScope）：account = 只锁该号；channelEgress = 429 限流时锁「渠道 + 出口」
+    const lockScope = String(routing.lockScope ?? 'account') === 'channelEgress' ? 'channelEgress' : 'account';
     const jitterPct = num(routing.accountCooldownJitterPct, 20);
     const minSec = num(routing.accountCooldownMinSec, ROUTING_DURATION_DEFAULTS.accountCooldownMinSec);
     const hardBlockSec = num(routing.accountHardBlockSec, ROUTING_DURATION_DEFAULTS.accountHardBlockSec);
@@ -162,15 +164,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             access: ACCESS_WILDCARD,
             label: '账号冷却（限流 / 配额）',
             trigger: '上游 429 限流；402 余额或积分耗尽',
-            scope: '账号',
-            action: '冷却该号并换号重试，到期自动解冻',
+            scope: `账号${lockScope === 'channelEgress' ? '；429 限流时锁「渠道 + 出口」（同出口的号一起歇）' : ''}`,
+            action: lockScope === 'channelEgress'
+                ? '429 限流：同渠道同出口的号一起冷却，同渠道别的出口照常接单；402 / 凭证类仍只锁该号。到期自动解冻'
+                : '冷却该号并换号重试，到期自动解冻',
             // 两个分支口径不同，文案必须分开写：429 上游带可信 reset_at（24h 信任上限内）就按它冷却、
             // 只保 60 秒下限（网关兜底恰好也是 60 秒）；没带时间按兜底值 + 抖动。402 的 reset_at
             // 是真实配额恢复时刻，直接采信（只保下限）。
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
                 + `429 上游给了可信恢复时间就按它冷却（保 ${asDuration(60)} 下限，不抖动），没给时间才按兜底值；`
-                + '402 上游给了恢复时间就直接采用（不抖动，只保下限）',
-            params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec'],
+                + '402 上游给了恢复时间就直接采用（不抖动，只保下限）；'
+                + `锁号作用域 ${lockScope === 'channelEgress' ? '渠道 + 出口（429 限流）' : '账号'}（参数页 lockScope）`,
+            params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec', 'lockScope'],
             source: 'failurePolicy.js · rateLimit / quota'
         },
         {

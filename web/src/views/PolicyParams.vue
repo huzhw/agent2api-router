@@ -153,6 +153,7 @@ const config = useRoutingConfig({
         patch.useObservedMetrics = routing.useObservedMetrics !== false;
         patch.channelPriorityMode = routing.channelPriorityMode ?? 'capAsc';
         patch.accountPickMode = routing.accountPickMode ?? 'cursor';
+        patch.lockScope = routing.lockScope ?? 'account';
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
         patch.candidateProviders = Array.isArray(routing.candidateProviders) ? [...routing.candidateProviders] : [];
         return patch;
@@ -183,6 +184,9 @@ const config = useRoutingConfig({
             count += 1;
         }
         if ((current.accountPickMode ?? 'cursor') !== (original.accountPickMode ?? 'cursor')) {
+            count += 1;
+        }
+        if ((current.lockScope ?? 'account') !== (original.lockScope ?? 'account')) {
             count += 1;
         }
         if (Number(current.poolDeadMemberThreshold ?? 2) !== Number(original.poolDeadMemberThreshold ?? 2)) {
@@ -245,6 +249,12 @@ const channelPriorityOptions = [
 const accountPickOptions = [
     { label: '到期优先（快过期的积分先用）', value: 'expiry' },
     { label: '游标轮换', value: 'cursor' }
+];
+
+/** 锁号作用域：account = 只锁被拒的那一个号；channelEgress = 锁「同渠道 + 同出口」下的全部号。 */
+const lockScopeOptions = [
+    { label: '只锁这个号（默认）', value: 'account' },
+    { label: '锁渠道 + 出口（同出口的号一起歇）', value: 'channelEgress' }
 ];
 
 const costOptions = [
@@ -445,6 +455,23 @@ onMounted(refresh);
                                     v-model:value="routing.accountPickMode"
                                     size="small"
                                     :options="accountPickOptions"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-select"
+                                />
+                                <div class="pp-convert"></div>
+                            </div>
+                        </div>
+                        <div v-if="group.extra === 'pick'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">限流锁号锁到哪一级</span>
+                                <span class="pp-key">lockScope</span>
+                                <span class="pp-hint">默认只锁被拒的那一个号；选「渠道 + 出口」时，同一个出口上的号一起歇、同渠道别的出口照常接单（上游按出口 IP 判风控，换个出口再试可能就放行）。只对 429 真限流生效：额度耗尽 / 凭证失效 / 特性限制是账号自身状态，仍只锁该号</span>
+                            </div>
+                            <div class="pp-input">
+                                <n-select
+                                    v-model:value="routing.lockScope"
+                                    size="small"
+                                    :options="lockScopeOptions"
                                     :theme-overrides="controlTheme"
                                     class="pp-select"
                                 />
