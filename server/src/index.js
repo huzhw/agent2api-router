@@ -54,6 +54,7 @@ import { createStateStore } from './stateStore.js';
 import { estimateRequestCost } from './costModel.js';
 import { createSwitchLog } from './switchLog.js';
 import { accessIdOf, channelKeyOf, isCompositeChannelKey, rawChannelIdOf, splitChannelKey } from '../../shared/accessKey.js';
+import { egressOf } from '../../shared/egress.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
 import { familyKeyOf, channelFamiliesOf, matchesProviderName } from '../../shared/channelFamily.js';
@@ -422,6 +423,28 @@ function accountNameMap() {
         names.set(account.id, account.name ?? '');
     }
     return names;
+}
+
+/**
+ * 账号 id → 出口读数 `{key, label}`（页面显示「这个号走哪个出口」）。
+ *
+ * 出口是账号自己的属性（网关里每个号配自己的代理），同一个渠道的不同号可能走不同出口 ——
+ * 锁号作用域 lockScope=channelEgress 时就是按这个键把同出口的号归一组。
+ * 每次调用现建、不缓存：账号改代理配置后下一轮轮询立刻跟着变。
+ *
+ * @returns {Map<string, {key: string, label: string}>} 账号 id → 出口
+ */
+function accountEgressMap() {
+    const out = new Map();
+    for (const account of accessHub.snapshot().accounts ?? []) {
+        const egress = egressOf(account);
+        out.set(account.id, { key: egress.key, label: egress.label });
+    }
+    for (const account of registry.state.accounts ?? []) {
+        const egress = egressOf(account);
+        out.set(account.id, { key: egress.key, label: egress.label });
+    }
+    return out;
 }
 
 // 外部并发闸：渠道上游是别的号池入口时，后台读入口并发数，选路前先看它满没满
@@ -2277,6 +2300,7 @@ app.get('/api/router/ranking', async () => {
             const account = hubAccountById.get(id);
             const soonest = soonestCreditExpiry(account.usage, now);
             const blockReason = accountBlockTextOf(account, member.provider, member.model);
+            const egress = egressOf(account);
             return {
                 id,
                 name: account.name ?? account.id,
@@ -2287,6 +2311,9 @@ app.get('/api/router/ranking', async () => {
                 credentialExpiresAt: Number(account.expiresAt) || 0,
                 limitedReason: account.limitedReason ?? account.lastError ?? '',
                 blockedSource: account.blockedSource ?? '',
+                // 这个号走哪个出口（direct / host:port）：锁号作用域=渠道+出口时按它分桶
+                egress: egress.key,
+                egressLabel: egress.label,
                 balance: account.balance
                     ? {
                         remaining: account.balance.remaining ?? null,
@@ -3268,16 +3295,33 @@ app.get('/api/router/status', async () => {
     /** 族表取一次（currentFamilyMap 有版本缓存），别每个渠道各查一遍 */
     const familyMap = currentFamilyMap();
     const membersOfFamily = (key) => familyMap.get(key) ?? [key];
+    /** 账号 id → 出口：当前活跃号与每个冷却号都带上，页面能看出「这个号走哪个出口」 */
+    const egressByAccount = accountEgressMap();
+    const egressOfAccount = (accountId) => {
+        if (!accountId) {
+            return null;
+        }
+        const egress = egressByAccount.get(accountId);
+        return egress ? { egress: egress.key, egressLabel: egress.label } : null;
+    };
 
     const channels = channelState.snapshot().map(channel => ({
         ...channel,
         /** 族成员渠道 id（单成员族 = 独立渠道）；前端把族键状态摊回成员渠道显示 */
         members: membersOfFamily(channel.provider),
         activeAccountName: accountNameOf(channel.activeAccountId),
-        cooldowns: (channel.cooldowns ?? []).map(item => ({
-            ...item,
-            accountName: accountNameOf(item.accountId)
-        }))
+        /** 活跃号走的出口（direct / host:port）；查不到给空串，页面不显示而不是显示假值 */
+        ...(egressOfAccount(channel.activeAccountId) ?? { egress: '', egressLabel: '' }),
+        cooldowns: (channel.cooldowns ?? []).map(item => {
+            const egress = egressByAccount.get(item.accountId) ?? null;
+            return {
+                ...item,
+                accountName: accountNameOf(item.accountId),
+                /** 冷却号自己的出口：锁上记的 egress 优先，没记的用账号当前出口兜底 */
+                egress: item.egress || egress?.key || '',
+                egressLabel: egress?.label || ''
+            };
+        })
     }));
 
     return {
@@ -3318,10 +3362,19 @@ app.get('/api/router/metrics', async () => ({
 app.get('/api/router/locks', async () => {
     const now = Date.now();
     const locks = [];
+    const egressByAccount = accountEgressMap();
+    const egressLabelOf = (accountId, fallbackKey = '') => {
+        const egress = accountId ? egressByAccount.get(accountId) : null;
+        if (egress) {
+            return egress.label || egress.key;
+        }
+        return fallbackKey || '';
+    };
 
     // ① 账号冷却：失败策略冷却的号（429 / 401 / 403 / 40302 / 慢超时 / 单号组缺失）
     for (const channel of channelState.snapshot(now)) {
         for (const item of channel.cooldowns ?? []) {
+            const egressKey = item.egress || (egressByAccount.get(item.accountId)?.key ?? '');
             locks.push({
                 type: 'accountCooldown',
                 provider: channel.provider,
@@ -3331,7 +3384,8 @@ app.get('/api/router/locks', async () => {
                 inferred: !item.reason,
                 at: item.at ?? 0,
                 // 出口级锁（lockScope=channelEgress）：标出走的哪个出口、被同出口哪个号连带
-                egress: item.egress ?? '',
+                egress: egressKey,
+                egressLabel: egressLabelOf(item.accountId, egressKey),
                 siblings: Array.isArray(item.siblings) ? item.siblings : []
             });
         }
