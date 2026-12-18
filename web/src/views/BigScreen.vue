@@ -679,17 +679,22 @@ const channelRowsAll = computed(() => {
             tone = 'busy';
         }
         const cooldowns = Array.isArray(channel.cooldowns) ? channel.cooldowns : [];
-        // 悬停说明：渠道键 + 当前账号 + 冷却明细（谁、什么原因、到几点）
+        // 悬停说明：渠道键 + 当前账号 + 当前出口 + 冷却明细（谁、什么原因、到几点、哪个出口）
         const cooldownTip = cooldowns
             .map(row => {
                 const until = numOf(row.until);
                 const untilText = until > 0 ? fmtClock(until) : '—';
-                return `${row.accountName ?? row.accountId ?? '账号'} · ${row.reason ?? '冷却中'} · 至 ${untilText}`;
+                const egressText = row.egressLabel || row.egress || '';
+                const extra = egressText ? ` · 出口 ${egressText}` : '';
+                return `${row.accountName ?? row.accountId ?? '账号'} · ${row.reason ?? '冷却中'}${extra} · 至 ${untilText}`;
             })
             .join('；');
         const tipParts = [String(channel.provider ?? '')];
         if (channel.activeAccountName) {
             tipParts.push(`当前 ${accountText({ accountName: channel.activeAccountName })}`);
+        }
+        if (channel.egress || channel.egressLabel) {
+            tipParts.push(`出口 ${channel.egressLabel || channel.egress}`);
         }
         if (cooldownTip) {
             tipParts.push(`冷却 ${cooldowns.length} 个：${cooldownTip}`);
@@ -702,6 +707,7 @@ const channelRowsAll = computed(() => {
             locked: channel.switchLocked === true,
             cooling: channel.channelCooling === true,
             account: accountText({ accountName: channel.activeAccountName }),
+            egress: channel.egressLabel || channel.egress || '',
             cooldownCount: cooldowns.length,
             tip: tipParts.join(' · '),
             accounts: accountCount.get(channel.provider) ?? 0
@@ -1569,6 +1575,7 @@ const readFailed = computed(() => error.value !== '');
                         <span class="bs-chan-name" :title="row.provider">{{ row.label }}</span>
                         <span v-if="isCandidateProvider(row.provider)" class="bs-candidate-tag" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）">候选</span>
                         <span class="bs-chan-account">{{ row.account }}</span>
+                        <span v-if="row.egress" class="bs-chan-egress" :title="`出口：${row.egress}`">{{ row.egress }}</span>
                         <span class="bs-chan-count">{{ fmtInt(row.inflight) }}</span>
                         <span v-if="row.locked" class="bs-tag is-warn">锁</span>
                         <span v-if="row.cooling" class="bs-tag is-danger">退避</span>
@@ -2723,6 +2730,18 @@ const readFailed = computed(() => error.value !== '');
     flex: 1 1 auto;
     overflow: hidden;
     color: var(--bs-faint);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 出口：这个渠道当前活跃号走哪个代理出口（direct / host:port） */
+.bs-chan-egress {
+    flex: 0 0 auto;
+    max-width: 9em;
+    overflow: hidden;
+    color: var(--bs-faint);
+    opacity: 0.75;
+    font-size: 0.92em;
     text-overflow: ellipsis;
     white-space: nowrap;
 }

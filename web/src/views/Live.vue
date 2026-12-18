@@ -211,10 +211,18 @@ function coolingTitle(channel) {
     return (channel.cooldowns ?? [])
         .map(item => {
             const name = item.accountName ?? '';
-            if (name) {
-                return `${maskAccountName(name)} 歇到 ${fmtFullTime(item.until)}`;
+            const who = name
+                ? maskAccountName(name)
+                : maskAccount(accountShort(item.accountId));
+            // 出口级锁：带上出口与「被谁连带」，一眼看出这条锁是锁到「渠道+出口」那一级
+            const parts = [`${who} 歇到 ${fmtFullTime(item.until)}`];
+            if (item.egress || item.egressLabel) {
+                parts.push(`出口 ${item.egressLabel || item.egress}`);
             }
-            return `${maskAccount(accountShort(item.accountId))} 歇到 ${fmtFullTime(item.until)}`;
+            if ((item.siblings ?? []).length > 0) {
+                parts.push(`同出口连带（因 ${item.siblings.map(id => maskAccount(accountShort(id))).join('、')} 被拒）`);
+            }
+            return parts.join(' · ');
         })
         .join('，');
 }
@@ -349,6 +357,9 @@ function coolingTitle(channel) {
                                     </td>
                                     <td :title="activeAccountTitle(channel)">
                                         <div class="live-acct-name">{{ activeAccountLabel(channel) }}</div>
+                                        <div v-if="channel.egress" class="live-acct-egress" :title="`出口：${channel.egressLabel || channel.egress}（${channel.egress}）`">
+                                            出口 {{ channel.egressLabel || channel.egress }}
+                                        </div>
                                     </td>
                                     <td class="num">
                                         <span v-if="channel.inFlight > 0" class="live-state is-ok">
@@ -653,6 +664,15 @@ function coolingTitle(channel) {
     white-space: nowrap;
     font-size: 12.5px;
     color: var(--text-soft);
+}
+
+/* 出口小字：这个号走哪个代理出口（锁号作用域=渠道+出口时按它分桶） */
+.live-acct-egress {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--faint);
 }
 
 /* 状态：软底胶囊 + 圆点 + 文案；文字本身带语义，颜色只做辅助 */
