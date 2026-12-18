@@ -160,12 +160,15 @@ const lockRows = computed(() => {
         }
         const channel = providerLabel(lock.provider ?? '', { withAccess: false });
         const account = lock.accountName ? maskAccountName(lock.accountName) : '';
+        const egress = lock.egressLabel || lock.egress || '';
         return {
             key: `${lock.type}-${lock.provider}-${lock.accountId ?? ''}-${lock.model ?? ''}`,
             type: def.label,
             tone: def.tone,
-            /** 渠道 / 账号：一行，账号有就带上 */
-            subject: account ? `${channel} / ${account}` : channel,
+            /** 渠道 / 账号：一行，账号有就带上；账号冷却带出口（锁号作用域=渠道+出口时看得出锁在哪） */
+            subject: account
+                ? `${channel} / ${account}${lock.type === 'accountCooldown' && egress ? ` · 出口 ${egress}` : ''}`
+                : channel,
             model: String(lock.model ?? ''),
             reason: String(lock.reason ?? ''),
             remain
@@ -511,6 +514,7 @@ const anyAlert = computed(() => heatAlert.value
                             <ProviderLogo :provider="channel.provider" :label="providerLabel(channel.provider, { withAccess: false })" :size="12" :radius="3" />
                             <span class="ro-diag-name" :title="channel.provider">{{ shortProviderOf(channel.provider) }}</span>
                             <span class="ro-diag-mono">{{ channel.activeAccountName ? maskAccountName(channel.activeAccountName) : '—' }}</span>
+                            <span v-if="channel.egress" class="ro-diag-soft" :title="`出口：${channel.egressLabel || channel.egress}`">{{ channel.egressLabel || channel.egress }}</span>
                             <b v-if="channel.inFlight > 0" class="ro-diag-num">{{ fmtInt(channel.inFlight) }}</b>
                             <span v-if="channel.channelCooling" class="ro-diag-bad">退避</span>
                             <span v-else-if="channel.switchLocked" class="ro-diag-soft">锁着</span>

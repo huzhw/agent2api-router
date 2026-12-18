@@ -664,6 +664,7 @@ function specTitle(row) {
                                                     <colgroup>
                                                         <col class="rk-acc-order" />
                                                         <col class="rk-acc-name" />
+                                                        <col class="rk-acc-egress" />
                                                         <col class="rk-acc-state" />
                                                         <col class="rk-acc-limit" />
                                                         <col class="rk-acc-expiry" />
@@ -675,6 +676,7 @@ function specTitle(row) {
                                                         <tr>
                                                             <th>顺序</th>
                                                             <th>账号</th>
+                                                            <th>出口</th>
                                                             <th>可选</th>
                                                             <th>限流</th>
                                                             <th>积分到期</th>
@@ -692,6 +694,9 @@ function specTitle(row) {
                                                             <td class="num">{{ acc.pickOrder }}</td>
                                                             <td>
                                                                 <span class="rk-acc-name-text" :title="acc.id">{{ maskAccountName(acc.name) }}</span>
+                                                            </td>
+                                                            <td>
+                                                                <span class="rk-acc-egress-text" :title="acc.egress ? `出口：${acc.egressLabel || acc.egress}（${acc.egress}）` : '没有出口读数'">{{ acc.egress ? (acc.egressLabel || acc.egress) : '—' }}</span>
                                                             </td>
                                                             <td>
                                                                 <span class="chip status" :class="acc.selectable ? 'ok' : 'warn'">
@@ -1051,31 +1056,45 @@ function specTitle(row) {
 }
 
 .rk-acc-table col.rk-acc-order {
-    width: 6%;
+    width: 5%;
 }
 
 .rk-acc-table col.rk-acc-name {
-    width: 22%;
+    width: 18%;
+}
+
+/* 出口列：这个号走哪个出口（direct / host:port），锁号作用域=渠道+出口时按它分桶 */
+.rk-acc-table col.rk-acc-egress {
+    width: 13%;
 }
 
 .rk-acc-table col.rk-acc-state {
-    width: 16%;
-}
-
-.rk-acc-table col.rk-acc-limit {
-    width: 10%;
-}
-
-.rk-acc-table col.rk-acc-expiry {
-    width: 12%;
-}
-
-.rk-acc-table col.rk-acc-balance {
     width: 14%;
 }
 
+.rk-acc-table col.rk-acc-limit {
+    width: 9%;
+}
+
+.rk-acc-table col.rk-acc-expiry {
+    width: 11%;
+}
+
+.rk-acc-table col.rk-acc-balance {
+    width: 12%;
+}
+
 .rk-acc-table col.rk-acc-active {
-    width: 8%;
+    width: 7%;
+}
+
+.rk-acc-egress-text {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .rk-acc-table th {
