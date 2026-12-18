@@ -475,21 +475,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (decision.accountCooldownSec !== null) {
             channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
         }
-        // 429 升级：渠道内反复撞限流说明这条渠道结构性不够用，别每个号挨个试一遍
+        // 429 升级：多个号一起撞限流才说明这条渠道结构性不够用，别每个号挨个试一遍；
+        // 单个号撞不停只是它自己被限流，按上游给的恢复时间冷却即可（见 channelState.noteRateLimit）
         if (decision.kind === 'rateLimit') {
-            const strike = channelState.noteRateLimit(picked.provider);
+            const strike = channelState.noteRateLimit(picked.provider, picked.accountId);
             if (strike.escalated) {
                 const blockSec = seconds(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
                 const channelSec = seconds(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
-                // 锁的是「当前这个号」，但计数是渠道级的（第 1 次可能是别的号撞的）——
+                // 锁的是「当前这个号」，但计数是渠道级的（可能是别的号先撞的）——
                 // 原因文案写明「代渠道受罚」，运维看得出这是渠道级判断落到号上
-                const reason = `429 升级锁号：该渠道窗口内第 ${strike.strikes} 次限流（代渠道受罚）`;
+                const reason = `429 升级锁号：该渠道最近窗口内第 ${strike.strikes} 次限流、涉及 ${strike.accounts} 个号（代渠道受罚）`;
                 channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
                 // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
                 if (channelSec > 0) {
                     channelState.backoffChannel(picked.provider, channelSec, reason);
                 }
-                logLine('proxy', `429 升级锁号：${picked.provider} 该渠道窗口内第 ${strike.strikes} 次限流，锁当前号（代渠道受罚）${Math.round(blockSec / 60)} 分钟`
+                logLine('proxy', `429 升级锁号：${picked.provider} 最近窗口内第 ${strike.strikes} 次限流（涉及 ${strike.accounts} 个号），锁当前号（代渠道受罚）${Math.round(blockSec / 60)} 分钟`
                     + (channelSec > 0 ? `，渠道退避 ${Math.round(channelSec / 60)} 分钟` : '，渠道不退避'));
             }
         }

@@ -63,9 +63,9 @@ export function createChannelState(config, persistence = null) {
     /** 号 × 模型排除的原因（旁注）：`provider\u0000accountId\u0000model` → { reason, at } */
     const accountModelMeta = new Map();
     /**
-     * 429 升级计数：`provider\u0000accountId` → 窗口内的撞车时刻列表。
-     * 一个号在窗口内反复 429（上游 TPM/RPM 限流，比如商汤），说明不是偶发抖动而是结构性不够用：
-     * 撞满 threshold 次就升级成「锁一段时间」，不再每 5 分钟试一次。
+     * 429 升级计数：渠道族键 → 最近 N 分钟内的撞车记录 `[{ at, accountId }]`。
+     * 两个号以上一起撞才说明渠道结构性不够用（换号只是换个号撞同一堵墙）；
+     * 单个号反复撞是它自己被限流，按上游给的恢复时间冷却即可。
      */
     const rateLimitStrikes = new Map();
 
@@ -249,7 +249,7 @@ export function createChannelState(config, persistence = null) {
         }
         // 429 升级计数与五张旁注表同样按族键重排（读侧全过 familyKey，旧键留着就是幽灵）
         const maxOf = (left, right) => Math.max(Number(left) || 0, Number(right) || 0);
-        rekeyMap(rateLimitStrikes, (value, existing) => [...new Set([...existing, ...value])].sort((l, r) => l - r), resolve);
+        rekeyMap(rateLimitStrikes, (value, existing) => mergeStrikeHistory(value, existing), resolve);
         rekeyMap(cooldownMeta, null, resolve);
         rekeyMap(featureMeta, null, resolve);
         rekeyMap(modelMeta, null, resolve);
@@ -328,34 +328,96 @@ export function createChannelState(config, persistence = null) {
     }
 
     /**
-     * 记一次 429（限流 / 额度不足），顺手判要不要升级成「长时间锁号」。
+     * 把一条计数记录归一成 `{ at, accountId }`。
+     * 兼容旧格式：改造前存的是纯时间戳（number），归一时账号记空串 —— 空账号不计入
+     * 「不同账号数」，这类记录在窗口滑过之后自然消失，不用写迁移。
+     */
+    function strikeOf(entry) {
+        if (Number.isFinite(entry)) {
+            return { at: entry, accountId: '' };
+        }
+        if (!entry || typeof entry !== 'object') {
+            return null;
+        }
+        const at = Number(entry.at);
+        if (!Number.isFinite(at)) {
+            return null;
+        }
+        return { at, accountId: typeof entry.accountId === 'string' ? entry.accountId : '' };
+    }
+
+    /**
+     * 合并两组计数记录（族键重排 / Redis 恢复用）：
+     * 按「时刻 + 账号」去重后按时刻升序，旧格式（纯时间戳）先归一。
+     */
+    function mergeStrikeHistory(left, right) {
+        const merged = new Map();
+        for (const entry of [...(left ?? []), ...(right ?? [])]) {
+            const item = strikeOf(entry);
+            if (!item) {
+                continue;
+            }
+            merged.set(`${item.at}\u0000${item.accountId}`, item);
+        }
+        return [...merged.values()].sort((l, r) => l.at - r.at);
+    }
+
+    /**
+     * 记一次 429（限流），顺手判要不要升级成「长时间锁号」。
      *
-     * 口径：同一个渠道在 rateLimitEscalateWindowSec 秒内累计撞满 rateLimitEscalateCount 次 → 升级，
-     * 不区分是渠道里哪个号撞的 —— 渠道限流时换号只是换个号撞同一堵墙。
+     * 口径：同一个渠道（族）在最近 rateLimitEscalateWindowSec 秒内累计撞满
+     * rateLimitEscalateCount 次，**且涉及至少 rateLimitEscalateAccounts 个不同账号** → 升级。
+     * 为什么要求多个号：单个号反复撞 429 只是它自己被限流，按上游给的恢复时间冷却即可，
+     * 把它升级成锁整条渠道 30 分钟属于误判（Loomy / trae 实测：上游每次都说 1~2 分钟恢复）。
+     * 多个号一起撞才是「这条渠道结构性不够用」——换号只是换个号撞同一堵墙。
+     *
+     * 兜底：同一个号在窗口内累计撞满 rateLimitEscalateSameAccountCount 次也升级
+     * （单号渠道撞不停时仍要止损；配 0 = 关掉这条兜底）。
+     *
      * 调用方拿到 escalated=true 就把当前号锁 rateLimitEscalateBlockSec 秒，并整条渠道退避。
      * 升级后计数清零，锁到期再撞满一次窗口仍然会再升级（坏渠道不会一直白试）。
      *
-     * count <= 0 表示关掉这套升级，只返回普通计数（永远 escalated=false）。
+     * count <= 0 表示关掉整套升级，只返回普通计数（永远 escalated=false）。
      *
-     * @returns {{ strikes: number, escalated: boolean }} 窗口内第几次撞、是否升级
+     * @param {string} provider 渠道 id（内部归一到族键）
+     * @param {string} accountId 撞限流的账号 id（空串 = 旧调用方 / 未知账号，不计入账号数）
+     * @param {number} now 撞车时刻（测试注入用）
+     * @returns {{ strikes: number, accounts: number, escalated: boolean }} 窗口内第几次撞、涉及几个号、是否升级
      */
-    function noteRateLimit(provider, now = Date.now()) {
+    function noteRateLimit(provider, accountId = '', now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
-        // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上
+        const accountThreshold = Math.max(0, Number(routing.rateLimitEscalateAccounts ?? DEFAULTS.routing.rateLimitEscalateAccounts));
+        const sameAccountThreshold = Math.max(0, Number(routing.rateLimitEscalateSameAccountCount ?? DEFAULTS.routing.rateLimitEscalateSameAccountCount));
+        const account = typeof accountId === 'string' ? accountId : '';
+        // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上。
+        // 本次记录无条件追加（不去重）：同一毫秒撞两次就是两次，旧口径也这么算。
         const key = familyKey(provider);
         const since = now - windowSec * 1000;
-        const history = (rateLimitStrikes.get(key) ?? []).filter(at => at > since);
-        history.push(now);
-        // 升级计数表只留「还在窗口内有人撞」的渠道，防止长期运行把 Map 撑大
+        const history = (rateLimitStrikes.get(key) ?? [])
+            .map(strikeOf)
+            .filter(item => item && item.at > since);
+        history.push({ at: now, accountId: account });
+        // 升级计数表只留「最近 N 分钟内还有人撞」的渠道，防止长期运行把 Map 撑大
         if (rateLimitStrikes.size > 500) {
             for (const [owner, list] of rateLimitStrikes) {
-                if (list.length === 0 || list[list.length - 1] <= since) {
+                const latest = list.length > 0 ? strikeOf(list[list.length - 1])?.at ?? 0 : 0;
+                if (latest <= since) {
                     rateLimitStrikes.delete(owner);
                 }
             }
         }
-        const escalate = threshold > 0 && history.length >= threshold;
+        const accounts = countStrikeAccounts(history);
+        // 两个条件各自独立判，任一命中就升级：
+        // ① 撞够次数且涉及足够多的号（渠道级问题）；② 同一个号自己撞太多次（兜底止损）。
+        // 整条规则的总开关是 rateLimitEscalateCount：配 0 = 整套关掉（兜底也不生效）。
+        const enoughHits = history.length >= threshold;
+        const enoughAccounts = accountThreshold <= 0 || accounts >= accountThreshold;
+        const escalateByChannel = enoughHits && enoughAccounts;
+        const escalateByAccount = sameAccountThreshold > 0
+            && account !== ''
+            && history.filter(item => item.accountId === account).length >= sameAccountThreshold;
+        const escalate = threshold > 0 && (escalateByChannel || escalateByAccount);
         if (escalate) {
             // 升级成锁号后从头计数：锁到期再撞满一个窗口才会再升级。
             // Redis 键同步删：只删内存的话，锁号期间重启会把旧计数灌回来，
@@ -366,32 +428,46 @@ export function createChannelState(config, persistence = null) {
         } else {
             rateLimitStrikes.set(key, history);
             // 写穿 Redis（fire-and-forget）：升级计数重启不丢，坏渠道不用重新撞满窗口
-            const windowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
-            persistence?.saveRateLimitStrikes(key, history, windowSec, now);
+            const writeWindowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
+            persistence?.saveRateLimitStrikes(key, history, writeWindowSec, now);
         }
-        return { strikes: history.length, escalated: escalate };
+        return { strikes: history.length, accounts, escalated: escalate };
     }
 
-    /** 某渠道当前窗口内的 429 次数（管理台读数用，没有记录返回 0）。 */
+    /** 一组计数记录里有多少个不同账号（空账号是旧格式记录，不计入）。 */
+    function countStrikeAccounts(history) {
+        const accounts = new Set();
+        for (const item of history) {
+            if (item.accountId) {
+                accounts.add(item.accountId);
+            }
+        }
+        return accounts.size;
+    }
+
+    /** 某渠道最近 N 分钟内的 429 次数（管理台读数用，没有记录返回 0）。 */
     function rateLimitStrikesOf(provider, now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const list = rateLimitStrikes.get(familyKey(provider)) ?? [];
         const since = now - windowSec * 1000;
-        return list.filter(at => at > since).length;
+        return list.filter(item => (strikeOf(item)?.at ?? 0) > since).length;
     }
 
     /**
-     * 429 升级计数快照（锁与冷却页展示用）：列出窗口内还在撞的渠道。
+     * 429 升级计数快照（锁与冷却页展示用）：列出最近 N 分钟内还在撞的渠道。
      * 只读不清理——清理只在 noteRateLimit 里做，读接口不碰写状态。
-     * 计数按渠道累计，accountId 固定为 null（页面只显示条数）。
+     * 计数按渠道累计，accountId 固定为 null（页面只显示条数与涉及几个号）。
      */
     function rateLimitStrikesSnapshot(now = Date.now()) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
+        const accountThreshold = Math.max(0, Number(routing.rateLimitEscalateAccounts ?? DEFAULTS.routing.rateLimitEscalateAccounts));
         const since = now - windowSec * 1000;
         const list = [];
         for (const [provider, history] of rateLimitStrikes) {
-            const hits = history.filter(at => at > since);
+            const hits = history
+                .map(strikeOf)
+                .filter(item => item && item.at > since);
             if (hits.length === 0) {
                 continue;
             }
@@ -399,9 +475,12 @@ export function createChannelState(config, persistence = null) {
                 provider,
                 accountId: null,
                 strikes: hits.length,
+                // 涉及几个不同账号：页面据此看出「还差几个号才够升级」
+                accounts: countStrikeAccounts(hits),
                 windowSec,
                 threshold,
-                lastAt: hits[hits.length - 1]
+                accountThreshold,
+                lastAt: hits[hits.length - 1].at
             });
         }
         return list;
@@ -1029,21 +1108,24 @@ export function createChannelState(config, persistence = null) {
                     restored += 1;
                 }
             } else if (kind === 'strike') {
-                // 429 升级计数（渠道级）：parts = [provider]，value = 撞车时刻列表（毫秒）。
-                // 旧格式 parts = [provider, accountId] 是按号计的，直接跳过（升级口径已改为按渠道）
+                // 429 升级计数（渠道级）：parts = [provider]，value = 撞车记录列表。
+                // 新格式 `[{ at, accountId }]`；旧格式（改造前）是纯毫秒时间戳数组，
+                // 经 strikeOf 归一成 `{ at, accountId: '' }`（空账号不计入「不同账号数」）。
+                // 更早的 parts = [provider, accountId] 是按号计的旧键，直接跳过（口径已改为按渠道）
                 const [, accountId] = parts;
                 if (!famProvider || accountId || !Array.isArray(value)) {
                     continue;
                 }
                 const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
                 const since = now - windowSec * 1000;
-                const history = value.filter(at => Number.isFinite(at) && at > since && at <= now);
+                const history = value
+                    .map(strikeOf)
+                    .filter(item => item && item.at > since && item.at <= now);
                 if (history.length === 0) {
                     continue;
                 }
                 const existing = rateLimitStrikes.get(famProvider) ?? [];
-                const merged = [...new Set([...existing, ...history])].sort((l, r) => l - r);
-                rateLimitStrikes.set(famProvider, merged);
+                rateLimitStrikes.set(famProvider, mergeStrikeHistory(existing, history));
                 restored += 1;
             } else if (kind === 'feat') {
                 // 特性限制：parts = [provider, accountId, feature]，value = until ms 或 { until, reason }

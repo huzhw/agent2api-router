@@ -395,9 +395,15 @@ export function createStatePersistence({ redis, logLine }) {
         saveChannelBackoff(provider, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
-        saveRateLimitStrikes(provider, timestamps, windowSec, now) {
-            const last = timestamps.length > 0 ? timestamps[timestamps.length - 1] : now;
-            writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider]), timestamps, (last - now) / 1000 + Math.max(1, windowSec));
+        /**
+         * 429 升级计数写穿：records 是 `[{ at, accountId }]`（见 channelState.noteRateLimit），
+         * 过期时间按「最后一条记录时刻 + 窗口」算 —— 窗口滑过之后这条键就没有意义了。
+         */
+        saveRateLimitStrikes(provider, records, windowSec, now) {
+            const list = Array.isArray(records) ? records : [];
+            const lastAt = list.length > 0 ? Number(list[list.length - 1]?.at) : NaN;
+            const last = Number.isFinite(lastAt) ? lastAt : now;
+            writeThrough(buildKey(KINDS.RATE_LIMIT_STRIKES, [provider]), list, (last - now) / 1000 + Math.max(1, windowSec));
         },
         deleteRateLimitStrikes,
         saveFeatureBlock(provider, accountId, feature, untilMs, now, reason = '') {

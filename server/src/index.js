@@ -3398,17 +3398,22 @@ app.get('/api/router/locks', async () => {
         });
     }
 
-    // ⑥ 429 升级计数：窗口内反复撞限流的号（还没升级成锁，但快了）
+    // ⑥ 429 升级计数：最近一段时间内反复撞限流的渠道（还没升级成锁，但快了）
     for (const strike of channelState.rateLimitStrikesSnapshot(now)) {
+        // 窗口时长按分钟展示（默认 1 小时 = 60 分钟）；不足 1 分钟按分钟向上取整，别显示 0 分钟
+        const windowMin = Math.max(1, Math.round(strike.windowSec / 60));
         locks.push({
             type: 'rateLimitStrikes',
             provider: strike.provider,
             accountId: strike.accountId,
             until: null,
-            reason: `该渠道窗口内第 ${strike.strikes} 次 429（满 ${strike.threshold} 次升级锁号）`,
+            reason: `该渠道最近 ${windowMin} 分钟内第 ${strike.strikes} 次 429、涉及 ${strike.accounts} 个号`
+                + `（满 ${strike.threshold} 次且 ≥${strike.accountThreshold} 个号升级锁号）`,
             inferred: false,
             strikes: strike.strikes,
+            accounts: strike.accounts,
             threshold: strike.threshold,
+            accountThreshold: strike.accountThreshold,
             lastAt: strike.lastAt,
             windowSec: strike.windowSec
         });

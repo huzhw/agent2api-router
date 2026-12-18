@@ -133,6 +133,8 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const permanentBlockSec = num(routing.permanentBlockSec, ROUTING_DURATION_DEFAULTS.permanentBlockSec);
     const featureBlockSec = num(routing.featureBlockSec, ROUTING_DURATION_DEFAULTS.featureBlockSec);
     const escalateCount = num(routing.rateLimitEscalateCount, DEFAULTS.routing.rateLimitEscalateCount);
+    const escalateAccounts = num(routing.rateLimitEscalateAccounts, DEFAULTS.routing.rateLimitEscalateAccounts);
+    const escalateSameAccountCount = num(routing.rateLimitEscalateSameAccountCount, DEFAULTS.routing.rateLimitEscalateSameAccountCount);
     const escalateWindowSec = num(routing.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec);
     const escalateBlockSec = num(routing.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec);
     const escalateChannelSec = num(routing.rateLimitEscalateChannelBackoffSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateChannelBackoffSec);
@@ -234,13 +236,15 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'rateLimitEscalate',
             access: ACCESS_WILDCARD,
             label: '429 升级锁号',
-            trigger: `同一个渠道在 ${asDuration(escalateWindowSec)} 窗口内累计撞满 ${escalateCount} 次 429（不区分账号）`,
+            trigger: `同一个渠道在最近 ${asDuration(escalateWindowSec)}内累计撞满 ${escalateCount} 次 429，`
+                + `且涉及至少 ${escalateAccounts} 个不同账号（配 0 = 不看账号数）；`
+                + `同一个账号自己撞满 ${escalateSameAccountCount} 次也升级（配 0 = 关掉这条兜底）`,
             scope: '账号 + 整条渠道',
-            action: '升级为锁号，并把整条渠道一起退避（换同渠道其它号只是换个号撞同一堵墙）',
+            action: '升级为锁号，并把整条渠道一起退避（多个号都撞才说明换号也没用；单号偶发限流只冷却该号）',
             current: `锁号 ${asDuration(escalateBlockSec)}；`
                 + (escalateChannelSec > 0 ? `渠道退避 ${asDuration(escalateChannelSec)}` : '渠道不退避（0）')
                 + '；把升级次数配置为 0 即关闭本规则',
-            params: ['rateLimitEscalateCount', 'rateLimitEscalateWindowSec', 'rateLimitEscalateBlockSec', 'rateLimitEscalateChannelBackoffSec'],
+            params: ['rateLimitEscalateCount', 'rateLimitEscalateAccounts', 'rateLimitEscalateSameAccountCount', 'rateLimitEscalateWindowSec', 'rateLimitEscalateBlockSec', 'rateLimitEscalateChannelBackoffSec'],
             source: 'channelState.js · noteRateLimit'
         },
         {

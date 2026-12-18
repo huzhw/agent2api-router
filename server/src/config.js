@@ -218,12 +218,23 @@ export const DEFAULTS = {
         /** 对外广告的最大输出（token）：客户端会照这个值抄进 max_tokens */
         publicModelMaxOutputTokens: 300000,
         /**
-         * 429 升级锁号：同一个渠道（族）在窗口内累计撞满这么多次限流，就当「结构性不够用」锁一段时间，
-         * 不再每 accountCooldownSec 秒试一次撞一整天（商汤那种 TPM/RPM 天天 429 的号）。
-         * 计数按渠道族累计、不区分账号（channelState.noteRateLimit）。
+         * 429 升级锁号：同一个渠道（族）在最近 N 分钟内累计撞满这么多次限流，
+         * 且涉及至少 rateLimitEscalateAccounts 个不同账号，就当「结构性不够用」锁一段时间。
+         * 单个号反复撞 429 只是它自己被限流，按上游给的恢复时间冷却即可（channelState.noteRateLimit）。
          * count = 0 关掉升级，退回「只按单次冷却」的老口径。
          */
         rateLimitEscalateCount: 3,
+        /**
+         * 429 升级要求的最少账号数：撞够次数还得涉及这么多不同号才升级。
+         * 1 个号撞不停只是它自己被限流（Loomy 上游每次都说 1~2 分钟恢复），不该锁整条渠道。
+         * 0 = 不看账号数（退回「按渠道累计次数」的老口径）。
+         */
+        rateLimitEscalateAccounts: 2,
+        /**
+         * 429 升级的单号兜底：同一个号在窗口内自己撞满这么多次也升级（单号渠道止损用）。
+         * 0 = 关掉这条兜底，只按「多号同撞」判。
+         */
+        rateLimitEscalateSameAccountCount: 6,
         /**
          * 候选渠道（第二梯队，按族匹配，如 'zcode' 含 zcode-plugin）：
          * 正常渠道能接时不参与选路；正常渠道繁忙（并发满 / 要排队 / 换号锁拿不到 / 没号）
