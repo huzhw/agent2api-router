@@ -592,6 +592,10 @@ test('出口键：直连 / host:port / 轮询 / 解析失败四种桶', () => {
     assert.equal(egressOf({ proxy: { source: 'rotate', label: '轮询全部代理（3 个出口）' } }).key, 'rotate');
     assert.equal(egressOf({ proxy: { source: 'pool', label: '解析失败', error: '连接被拒' } }).key, 'fail');
     assert.equal(egressOf({ proxy: { source: 'pool', host: '1.1.1.1', port: 0 } }).key, 'fail', '缺端口不能拿 host 当键');
+    // 接入层合并视图把 proxy 放在 meta 里（registry 账号是平铺的）——两种形状都要认
+    const viaMeta = egressOf({ meta: { proxy: { source: 'pool', host: '49.234.196.207', port: 3330 } } });
+    assert.equal(viaMeta.key, '49.234.196.207:3330');
+    assert.equal(egressOf({ meta: { proxy: { source: 'direct' } } }).key, 'direct');
 });
 
 test('groupKey：family 模式 = 族键；egress 模式 = 族键@出口键', () => {

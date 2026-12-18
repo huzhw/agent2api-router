@@ -28,6 +28,46 @@ test('本侧冷却：只延长不缩短', () => {
     assert.ok(state.accountCooldownUntil('p', 'a') > first);
 });
 
+test('出口级冷却：同出口的兄弟号一起锁，别的号不受影响', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    // 渠道 p 的出口 direct 上有 a1 / a2；另一个出口上的 a3 不在同一组
+    state.cooldownAccount('p', 'a1', 60, '429 限流', now, { egress: 'direct', siblings: ['a2'] });
+    assert.ok(state.accountCooldownUntil('p', 'a1') > now, '被拒的号本身要锁');
+    assert.ok(state.accountCooldownUntil('p', 'a2') > now, '同出口的兄弟号一起锁');
+    assert.equal(state.accountCooldownUntil('p', 'a3'), 0, '不在同出口的号不受影响');
+    // 快照带出口与连带旁注（锁页展示用）
+    const snap = state.snapshot(now).find(channel => channel.provider === 'p');
+    const primary = snap.cooldowns.find(item => item.accountId === 'a1');
+    const sibling = snap.cooldowns.find(item => item.accountId === 'a2');
+    assert.equal(primary.egress, 'direct');
+    assert.deepEqual(primary.siblings, []);
+    assert.equal(sibling.egress, 'direct', '兄弟号也记出口，页面能看出是连带锁');
+    assert.deepEqual(sibling.siblings, ['a1']);
+});
+
+test('出口级冷却：不传选项时退化为只锁该号（老调用方不受影响）', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    state.cooldownAccount('p', 'a1', 60, '429 限流', now);
+    assert.ok(state.accountCooldownUntil('p', 'a1') > now);
+    assert.equal(state.accountCooldownUntil('p', 'a2'), 0);
+    const snap = state.snapshot(now).find(channel => channel.provider === 'p');
+    assert.equal(snap.cooldowns.find(item => item.accountId === 'a1').egress, '');
+});
+
+test('出口级冷却：恢复三段键（渠道 + 出口 + 号）后出口旁注保留', () => {
+    const state = createChannelState(config);
+    const now = Date.now();
+    const restored = state.restoreFromPersistence([
+        { kind: 'cool', parts: ['p', 'direct', 'a1'], value: { until: now + 60000, reason: '429 限流' } }
+    ], now);
+    assert.equal(restored, 1);
+    assert.ok(state.accountCooldownUntil('p', 'a1') > now);
+    const snap = state.snapshot(now).find(channel => channel.provider === 'p');
+    assert.equal(snap.cooldowns.find(item => item.accountId === 'a1').egress, 'direct');
+});
+
 test('特性标记：只挡指定特性，不误伤别的号与别的渠道', () => {
     const state = createChannelState(config);
     const now = Date.now();
