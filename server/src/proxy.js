@@ -6,6 +6,7 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
 import { accessIdOf, rawChannelIdOf } from '../../shared/accessKey.js';
+import { egressScopeOf } from './egressScope.js';
 import { channelAccountKey } from './scheduler.js';
 import { entryFuse } from './entryFuse.js';
 import { modelDisableStore } from './modelDisableStore.js';
@@ -293,6 +294,34 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
+     * 锁的作用域：'account' = 只锁这一个号（现状）；'channelEgress' = 锁「同渠道 + 同出口」下的全部号。
+     * 只认这两个值，拼错 / 缺省一律按 'account'（保守：宁可少锁，不要误伤同渠道别的出口）。
+     */
+    function lockScope() {
+        return String(routing.lockScope ?? 'account') === 'channelEgress' ? 'channelEgress' : 'account';
+    }
+
+    /**
+     * 同渠道 + 同出口的其它账号 id（现算，不缓存）。
+     *
+     * 口径见 egressScope.js：账号的 provider 与它同族（familyKey 归一），且出口键相同。
+     * 出口是账号自己的属性，所以成员会随账号改代理配置而变 —— 每次失败落地现算一次。
+     *
+     * @param {string} provider 复合渠道键（接入id::渠道id）
+     * @param {string} accountId 本账号 id（不含在结果里）
+     * @returns {{egress: string, siblings: string[]}}
+     */
+    function egressScopeFor(provider, accountId) {
+        return egressScopeOf({
+            accounts: accountsOf(),
+            provider,
+            accountId,
+            familyKeyOf: (channel) => channelState.familyKeyOf(channel),
+            scope: lockScope()
+        });
+    }
+
+    /**
      * 该渠道除了这个条目之外，还有没有能接活的条目（条目熔断的护栏用）。
      *
      * 口径与调度器的硬门槛大致对齐：池里同渠道的其它模型、目录里启用、没被条目排除、
@@ -472,8 +501,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 '调用失败锁换号'
             );
         }
+        // 出口级锁只对「上游按 IP 判」的限流生效（429 真限流）。
+        // 额度耗尽（402）、凭证失效（401）、特性限制都是账号自身状态，跟出口无关 ——
+        // 按出口锁会误伤同出口上额度正常 / 凭证完好的兄弟号。
+        const egressScoped = decision.kind === 'rateLimit' && lockScope() === 'channelEgress';
+        const egressScope = egressScoped
+            ? egressScopeFor(picked.provider, picked.accountId)
+            : { egress: '', siblings: [] };
         if (decision.accountCooldownSec !== null) {
-            channelState.cooldownAccount(picked.provider, picked.accountId, decision.accountCooldownSec, reason);
+            channelState.cooldownAccount(
+                picked.provider,
+                picked.accountId,
+                decision.accountCooldownSec,
+                reason,
+                Date.now(),
+                egressScope
+            );
         }
         // 429 升级：多个号一起撞限流才说明这条渠道结构性不够用，别每个号挨个试一遍；
         // 单个号撞不停只是它自己被限流，按上游给的恢复时间冷却即可（见 channelState.noteRateLimit）
@@ -485,7 +528,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 锁的是「当前这个号」，但计数是渠道级的（可能是别的号先撞的）——
                 // 原因文案写明「代渠道受罚」，运维看得出这是渠道级判断落到号上
                 const reason = `429 升级锁号：该渠道最近窗口内第 ${strike.strikes} 次限流、涉及 ${strike.accounts} 个号（代渠道受罚）`;
-                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason);
+                channelState.cooldownAccount(picked.provider, picked.accountId, blockSec, reason, Date.now(), egressScope);
                 // 整条渠道一起歇：换同渠道其它号只是换个号撞同一堵墙；0 = 不退避渠道
                 if (channelSec > 0) {
                     channelState.backoffChannel(picked.provider, channelSec, reason);

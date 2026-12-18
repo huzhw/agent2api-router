@@ -190,6 +190,14 @@ const CHANNEL_PRIORITY_MODES = new Set(['capAsc', 'capDesc']);
 /** 允许的选号策略：cursor = 游标轮换（现状），expiry = 到期优先；其他值回落到 cursor。 */
 const ACCOUNT_PICK_MODES = new Set(['cursor', 'expiry']);
 
+/**
+ * 允许的锁号作用域：
+ * - account：只锁被拒的那一个号（默认）；
+ * - channelEgress：锁「同渠道 + 同出口」下的全部号。
+ * 其他值一律回落到 account（保守：宁可少锁，不要误伤同渠道别的出口）。
+ */
+const LOCK_SCOPES = new Set(['account', 'channelEgress']);
+
 /** 规格数量上限：防止页面误加出几百条。 */
 const MAX_TIERS = 20;
 
@@ -298,6 +306,13 @@ export function normalizeRouting(input) {
         routing.accountPickMode = source.accountPickMode;
     } else {
         routing.accountPickMode = 'cursor';
+    }
+
+    // 锁号作用域只允许 account / channelEgress，别的一律当 account（保守：宁可少锁）
+    if (LOCK_SCOPES.has(source.lockScope)) {
+        routing.lockScope = source.lockScope;
+    } else {
+        routing.lockScope = 'account';
     }
 
     // 到期读数新鲜度：0 = 不检查；正数夹在 60 秒 ~ 24 小时，防止页面误填成毫秒或超长

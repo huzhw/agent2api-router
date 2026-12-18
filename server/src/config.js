@@ -305,6 +305,15 @@ export const DEFAULTS = {
          * 本单换渠道重试，不原样回客户端。按错误码判，不限状态码。
          */
         accountModelExcludeSec: ROUTING_DURATION_DEFAULTS.accountModelExcludeSec,
+        /**
+         * 锁号的作用域：
+         * - `account`（默认）：只锁被拒的那一个号 —— 现状口径。
+         * - `channelEgress`：锁「同渠道 + 同出口」下的全部号。上游按 IP 判风控，
+         *   同一出口上的兄弟号一起歇；同渠道别的出口照常接单（换个 IP 再试上游可能就放行）。
+         *   只对 429 真限流生效；额度耗尽（402）、凭证失效（401）等是账号自身状态，仍只锁该号。
+         * 出口是账号的属性（网关里每个号配自己的代理），成员关系每次失败落地现算，不缓存。
+         */
+        lockScope: 'account',
         /** 重试预算：窗口内重试数不超过总请求数的这个比例（0–1） */
         retryBudgetRatio: 0.2,
         /** 重试预算的统计窗口（秒） */

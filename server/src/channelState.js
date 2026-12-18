@@ -307,23 +307,44 @@ export function createChannelState(config, persistence = null) {
     /**
      * 给账号上冷却锁。
      *
+     * 锁的作用域由 `routing.lockScope` 决定：
+     * - `account`（默认，现状口径）：只锁这一个号；
+     * - `channelEgress`：锁「同渠道 + 同出口」下的全部号 —— 上游按 IP 判风控，
+     *   同一出口上的兄弟号一起歇；同渠道别的出口照常接单（换个 IP 再试上游可能就放行）。
+     *
+     * 出口归属由调用方注入的 `egressOfAccount` / `siblingsOf` 两个回调给出：
+     * channelState 不直接依赖账号清单结构（它只管状态），成员关系现算不缓存 ——
+     * 账号改了代理配置，成员立刻跟着变。
+     *
      * @param {string} reason 上锁原因（人话，管理台直接展示；空串 = 未知）
      * @param {number} now    上锁时刻（测试注入用）
+     * @param {object} [options]
+     * @param {string} [options.egress] 本账号的出口键（lockScope=channelEgress 时用）
+     * @param {string[]} [options.siblings] 同渠道同出口的其它账号 id
      */
-    function cooldownAccount(provider, accountId, seconds, reason = '', now = Date.now()) {
+    function cooldownAccount(provider, accountId, seconds, reason = '', now = Date.now(), options = {}) {
         // 旁注表与 Redis 键都用族键：快照按 state.provider（族键）读，混写会对不上
         const key = familyKey(provider);
         const state = stateOf(key);
         const until = now + seconds * 1000;
-        const current = state.cooldowns.get(accountId) ?? 0;
-        if (until > current) {
-            state.cooldowns.set(accountId, until);
-            cooldownMeta.set(`${key}\u0000${accountId}`, {
-                reason: typeof reason === 'string' ? reason : '',
-                at: now
-            });
-            // 写穿 Redis（fire-and-forget）：重启后冷却不再归零
-            persistence?.saveAccountCooldown(key, accountId, until, now, reason);
+        // 出口作用域：锁的号 = 本号 + 同出口的兄弟号（兄弟号由调用方现算）
+        const egress = typeof options.egress === 'string' ? options.egress : '';
+        const siblings = Array.isArray(options.siblings) ? options.siblings : [];
+        const targets = new Set([accountId, ...siblings]);
+        for (const target of targets) {
+            const current = state.cooldowns.get(target) ?? 0;
+            if (until > current) {
+                state.cooldowns.set(target, until);
+                cooldownMeta.set(`${key}\u0000${target}`, {
+                    reason: typeof reason === 'string' ? reason : '',
+                    at: now,
+                    // 出口与被连带锁的兄弟号记进旁注：锁页能显示「同出口连带」
+                    egress,
+                    siblings: target === accountId ? [] : [accountId]
+                });
+                // 写穿 Redis（fire-and-forget）：重启后冷却不再归零
+                persistence?.saveAccountCooldown(key, target, until, now, reason, egress);
+            }
         }
     }
 
@@ -936,7 +957,15 @@ export function createChannelState(config, persistence = null) {
                     .filter(([, until]) => until > now)
                     .map(([accountId, until]) => {
                         const meta = cooldownMeta.get(`${state.provider}\u0000${accountId}`);
-                        return { accountId, until, reason: meta?.reason ?? '', at: meta?.at ?? 0 };
+                        return {
+                            accountId,
+                            until,
+                            reason: meta?.reason ?? '',
+                            at: meta?.at ?? 0,
+                            // 出口级锁的旁注：哪个出口、被谁连带（页面用来标「同出口连带」）
+                            egress: meta?.egress ?? '',
+                            siblings: Array.isArray(meta?.siblings) ? meta.siblings : []
+                        };
                     })
             };
         });
@@ -1081,8 +1110,21 @@ export function createChannelState(config, persistence = null) {
             }
             const famProvider = familyKey(parts?.[0]);
             if (kind === 'cool') {
-                // 账号冷却：parts = [provider, accountId]，value = until ms 或 { until, reason }
-                const [provider, accountId] = parts;
+                // 账号冷却：parts = [provider, accountId]（按号锁）
+                // 出口级锁是三段：[provider, egress, accountId] —— 恢复时连出口一起读，旁注能显示
+                // 「同出口连带」，但冷却表本身还是按号记（每号一条），出口只作展示与恢复口径。
+                const partsRow = parts;
+                let provider = '';
+                let accountId = '';
+                let egress = '';
+                if (partsRow.length >= 3) {
+                    provider = partsRow[0];
+                    egress = partsRow[1];
+                    accountId = partsRow[2];
+                } else {
+                    provider = partsRow[0];
+                    accountId = partsRow[1];
+                }
                 const until = untilOf(value);
                 if (!provider || !accountId || until <= now) {
                     continue;
@@ -1090,7 +1132,13 @@ export function createChannelState(config, persistence = null) {
                 const state = stateOf(famProvider);
                 if (until > (state.cooldowns.get(accountId) ?? 0)) {
                     state.cooldowns.set(accountId, until);
-                    cooldownMeta.set(`${famProvider}\u0000${accountId}`, { reason: reasonOf(value), at: 0 });
+                    const prev = cooldownMeta.get(`${famProvider}\u0000${accountId}`) ?? {};
+                    cooldownMeta.set(`${famProvider}\u0000${accountId}`, {
+                        reason: reasonOf(value),
+                        at: prev.at ?? 0,
+                        egress: egress || prev.egress || '',
+                        siblings: prev.siblings ?? []
+                    });
                     restored += 1;
                 }
             } else if (kind === 'chan') {
@@ -1218,6 +1266,7 @@ export function createChannelState(config, persistence = null) {
 
     return {
         stateOf,
+        familyKeyOf: familyKey,
         accountCooldownUntil,
         cooldownAccount,
         noteRateLimit,

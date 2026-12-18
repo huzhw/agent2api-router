@@ -389,8 +389,15 @@ export function createStatePersistence({ redis, logLine }) {
 
     return {
         /** 各分类写穿入口（channelState 的钩子直接调） */
-        saveAccountCooldown(provider, accountId, untilMs, now, reason = '') {
-            writeThrough(buildKey(KINDS.ACCOUNT_COOLDOWN, [provider, accountId]), lockValue(untilMs, reason), (untilMs - now) / 1000);
+        /**
+         * 账号冷却写穿：parts = [provider, accountId]（按号锁）。
+         * 出口级锁多带一段出口：parts = [provider, egress, accountId] —— 恢复端按段数区分。
+         */
+        saveAccountCooldown(provider, accountId, untilMs, now, reason = '', egress = '') {
+            const parts = egress
+                ? [provider, egress, accountId]
+                : [provider, accountId];
+            writeThrough(buildKey(KINDS.ACCOUNT_COOLDOWN, parts), lockValue(untilMs, reason), (untilMs - now) / 1000);
         },
         saveChannelBackoff(provider, untilMs, now, reason = '') {
             writeThrough(buildKey(KINDS.CHANNEL_BACKOFF, [provider]), lockValue(untilMs, reason), (untilMs - now) / 1000);

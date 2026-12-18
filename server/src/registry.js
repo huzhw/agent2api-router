@@ -831,10 +831,14 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         } else if (raw?.listLimited === true) {
             limitedReason = 'gateway';
         }
+        // 出口读数：host/port 决定「上游看到哪个 IP」，是锁作用域按出口分的依据，必须留住
+        // （label 只是人在网关页起的名字，可改可重名，不当键用）
         const proxy = raw?.proxy && typeof raw.proxy === 'object'
             ? {
                 label: typeof raw.proxy.label === 'string' ? raw.proxy.label : '',
                 source: String(raw.proxy.source ?? ''),
+                host: typeof raw.proxy.host === 'string' ? raw.proxy.host : '',
+                port: Number(raw.proxy.port) || 0,
                 error: raw.proxy.error ? String(raw.proxy.error) : ''
             }
             : null;
