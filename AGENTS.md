@@ -283,6 +283,20 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   （`credits` 消费倍率、思考档位默认值 / 可否关闭 / 是否总是推理、`temperature` / `top_p`、描述 / `vision_note`、
   `context_windows`、`vendor`）；管理台「模型目录」页按它展示「消费倍率/优惠」「思考档位」「默认采样参数」，
   缺值一律写「—」，不拿 0 冒充。**零网关写操作**。
+- **magpie 接入（只读路由层）**：上游是本机 Magpie 网关（默认 18794），按 provider 分渠道（当前 `raccoon`）。
+  账号从 `/v1/magpie/accounts?models=1` 读（拿 `pin` / `on` / `models`），出站带 `X-Magpie-Account: <pin>`
+  锁到所选账号（替代 `acct-*` 组）；模型目录 = `/v1/models` + `plugin-providers.json` 全量（启用跟随
+  `providers.json.models` 勾选）；余额 / 积分到期读 `/v1/magpie/quotas`（Credits 主窗口 + Daily pool aside）；
+  用量上限读 `providers.json` 的 `accountCaps` / `accountWindowCaps` / `accountWindowAmounts`（映射成
+  `limiterGroups` / `limiterStates`，Manager 页复用 Limiters.vue）；代理读 `providers.json` 的
+  `accountProxies` / `proxy` → `meta.proxy`（账号页展示 + `egressScope` 出口锁，实际出站由 Magpie 走代理）。
+  `providersFile` 默认 `Y:\00000-AI工具\magpie\config\providers.json`（服务账号的 `%APPDATA%` 不在管理员会话）；
+  `routing.access.magpie.params` 另有 `baseUrl` / `providers` / `models` / `pluginProvidersFile` / `apiKeyFile` / `apiKeyEnv`。
+  管理台 Magpie 的「账号与余额 / 限制器配置 / 模型清单明细」直接复用 `Accounts.vue` / `Limiters.vue` / `Models.vue`
+  （`mp-accounts` / `mp-limiters` / `mp-models`，`VIEW_PROPS` 固定 `accessId: 'magpie'`），数据走
+  `GET /api/router/access/state|models|limiters?access=magpie`（`server/src/accessView.js` 翻译接入层快照）；
+  `POST /api/router/access/refresh` 触发适配器 sync。适配器能力位 `singleAccount/catalog/balance: true`，
+  `checkin/groups/usage: false`；**不写 Magpie 配置**，不接账本 / 签到 / 余额巡检。
 - **workbuddy 接入（面板池入口，已停用）**：`routing.access.workbuddy` 配置保留、`enabled: false`；
   上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
   新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启

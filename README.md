@@ -55,6 +55,7 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
 | `agent2api` | 多渠道反代网关 | `acct-*` 单号组 | 建 / 改 / 清单号组、池成员、签到、限制器阈值 |
 | `zcode2api` | 单渠道反代（ZCode 一家） | 每号一组 + 每组一把专用 key | 建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组 |
 | `workbuddy2api`（显示名 WorkBuddy（Hub 直连）） | WorkBuddy hub 直连（`wb` / `codearts` / `raccoon` 三条出口，当前开 `wb`） | 真实账号定址：`/u/<ref>/v1`（`wb` 出口用裸 uid） | 无（零网关写操作）；启用名单跟随 hub「模型目录」勾选（管理台模型目录页只读） |
+| `magpie` | 本机 Magpie 网关（默认 18794），按 provider 分渠道（当前 `raccoon`） | 请求头 `X-Magpie-Account: <账号 pin>`（Magpie 账号 pin 定向） | 无（只读 Magpie 配置：providers.json / plugin-providers.json）；账号 / 代理 / 上限 / 模型勾选都在 Magpie 维护 |
 
 - 统一键：调度状态、流水、锁与冷却按 `接入id::渠道id` 命名；渠道排序表也按复合键收所有接入的渠道。
 - 请求流水与换号流水每行带 `accessId`（从复合键剥出；旧裸键留空，页面按 Agent2API 兜底），
@@ -96,6 +97,8 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
   `wb` 渠道的模型启用名单**跟随 hub「模型目录」的勾选**（读 hub `accounts/settings.json` 的 `agent_models` 与目录取交集，≤60 秒自动跟上）；读不到设置文件才回落 Router 的 `params.models`。
   模型条目字段与 hub `/v1/models` 对齐：能力位按真实字段读（`supports_tool_calls` 复数等），消费倍率 / 思考档位 / 默认采样参数 / 描述挂在 `meta.hub`，管理台「模型目录」页据此展示，缺值写「—」。
   原面板池入口 `workbuddy` 接入（`/wbhub-router`、伪账号 `wbhub-pool`）已停用、配置保留；面板服务继续服务 DSH 的 `/wbhub/v1` 与日报功能。
+- **Magpie 接入（只读路由层）**：渠道 = `params.providers` 里的 Magpie provider；账号从 `/v1/magpie/accounts?models=1` 读，出站带 `X-Magpie-Account: <pin>` 锁到所选账号（替代单号组）；模型目录 = `/v1/models` + `plugin-providers.json` 全量，启用跟随 `providers.json.models` 勾选；余额 / 积分到期读 `/v1/magpie/quotas`；用量上限读 `providers.json` 的 `accountCaps` / `accountWindowCaps`（映射成限制器条件组）；代理读 `providers.json` 的 `accountProxies` / `proxy`（映射 `meta.proxy`，页面展示 + 出口锁，实际出站由 Magpie 走代理）。不写 Magpie 配置，不接账本 / 签到 / 余额巡检。
+  管理台 Magpie 的「账号与余额 / 限制器配置 / 模型清单明细」直接复用 Agent2API 同款页面组件，数据由 `GET /api/router/access/state|models|limiters?access=magpie` 从接入层合并视图翻译；`POST /api/router/access/refresh` 触发适配器同步。
 - 停用一个接入后，它的渠道立即从候选里消失；已经在处理的请求跑完为止。停用的接入也不进顶部菜单（重开走「接入登记」页），已停用的深链仍可打开。
 - zcode2api 接入默认关闭；打开后 Router 接管它的账号分组做单号隔离，管理密码只从
   `adminPasswordFile` 读、只换会话 token，key 明文只在内存缓存。**不写它的 SQLite**。
@@ -313,7 +316,7 @@ nssm start agent2api-router
 - 网关 503「所有启用中的账号都被限制器拦下」（组内账号全被网关限制器跳过：余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试
 - 网关限制器按模型拦下（余额快照 `limiterStates` 里带模型限定的条件组命中，如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）：选路直接跳过这个「账号 × 模型」组合，同号其他模型照常用；不设 TTL、不写 Redis，额度回升后下一轮快照自动放行。模型名按小写比较（网关写 `glm-5.3-flash`、模型目录写 `GLM-5.3-Flash`），与网关自己的匹配口径一致
 - 慢响应：锁整渠道，同时换掉当前号
-- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 模型需 M 套餐（403，`is not available to this MiniMax Code account` / `serves it with an M Plan`，只排除该「渠道 × 模型」条目 6 小时、本单换渠道重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 6 小时、本单换渠道重试）/ ModelScope 模型无推理 provider（400，`has no provider supported`，只排除该「渠道 × 模型」条目 3 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
+- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ meoo 账号积分不足（403，code `QUOTA_EXCEEDED` / 文案「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 模型需 M 套餐（403，`is not available to this MiniMax Code account` / `serves it with an M Plan`，只排除该「渠道 × 模型」条目 6 小时、本单换渠道重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 6 小时、本单换渠道重试）/ ModelScope 模型无推理 provider（400，`has no provider supported`，只排除该「渠道 × 模型」条目 3 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
 - 400 / 404 未命中渠道规则、客户端断开：不重试、不冷却，原样处理
 - 流式中断：客户端已收到内容，换不了渠道；但路由会解析流内 `data:{"error":...}` 帧（网关把上游断流包成错误帧 + `[DONE]` 正常收尾），命中即按连接层失败记一次（退避该渠道），流水记 `ok:false` 而不是成功 —— 否则渠道会一直以「每次都半截」的形态吃流量。首块就是错误帧的情形在写回客户端之前就已判定并可换渠道重试（见上一条「上游过载」），不算在这里
 
