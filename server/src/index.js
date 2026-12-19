@@ -510,7 +510,7 @@ function currentFamilyMap() {
 const makeupClient = createGatewayClient(config);
 const checkinMakeup = createCheckinMakeup({
     config,
-    // 签到错峰按族算间隔：同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟。
+    // 签到错峰按族算间隔：同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 10–20 分钟。
     // 签到是 Agent2API 专属，族表用裸渠道 id（hub 族表是复合键）
     familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
     client: {
@@ -1182,7 +1182,7 @@ async function hiddenTaskRows() {
             label: '签到手动轮续跑',
             desc: '「立即补签」被服务重启打断后，接着跑剩余号',
             descDetail: '今天的手动轮已开始但没收到收尾（进程重启 / 异常中断）时，按网关未签名单重新排期剩余号；'
-                + '开跑前先按网关「今天已签」对账，已签的号不再打；同渠道仍守 30–60 分钟间隔，'
+                + '开跑前先按网关「今天已签」对账，已签的号不再打；同渠道仍守 10–20 分钟间隔，'
                 + '当天重试次数照旧累计。每 30 分钟检查一次，开机 1 分钟后先查一次；'
                 + `当前${resume.pendingManual ? '有' : '没有'}未收尾的手动轮`,
             source: '本服务签到进度（checkin-makeup.json）',

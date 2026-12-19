@@ -61,7 +61,7 @@ export const TICK_MS = 60 * 1000;
  * 「立即补签」被服务重启打断后，原来没有任何入口会接着跑剩余号（tick 只拉主轮 /
  * 复检轮 / 晚场轮），剩余项会永远停在「等待」。这里把它作为单独任务接上：
  * 今天手动轮已开始且未收尾就按原口径重排（先与网关已签对账、已签的不再打、
- * 同渠道仍守 30–60 分钟间隔）。
+ * 同渠道仍守 10–20 分钟间隔）。
  */
 export const MANUAL_RESUME_INTERVAL_SEC = 30 * 60;
 /** 开机后首次续跑检查的延迟：等首轮账号同步完，别在网关还没加载完时白跑一轮 */
@@ -305,7 +305,7 @@ const DAY_LIMIT_MINUTES = 23 * 60 + 30;
  *   传了就以它为同渠道间隔的起点；不传按本轮内部从零算。键按族键归一（见 options.familyKeyOf）。
  * @param {Function} [familyKeyOf] 渠道 id → 族键（shared/channelFamily.js 的 familyKeyOf）。
  *   传了就按族算「同渠道间隔」：同一家上游的插件条目（raccoon / raccoon-plugin）的号
- *   互相守 30–60 分钟间隔，不再背靠背签同一家上游；不传按真渠道 id（独立渠道行为不变）。
+ *   互相守 10–20 分钟间隔，不再背靠背签同一家上游；不传按真渠道 id（独立渠道行为不变）。
  * @returns {Array<{id:string,name:string,provider:string,at:number}>}
  */
 export function buildMakeupPlan(accounts, settings, startMs, random = Math.random, dayStartMs = null, limitMs = null, seedLastAt = null, familyKeyOf = null) {
@@ -1275,7 +1275,7 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         }
         // 排期按「每族各自记上次时刻」，同族（渠道族）号多时一轮会拉长，这是刻意的；
         // familyKeyOf 由入口注入（index.js），把真渠道 id 归成族键再算同渠道间隔 ——
-        // 同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 30–60 分钟，不再背靠背
+        // 同家上游的插件条目（raccoon / raccoon-plugin）的号互相守 10–20 分钟，不再背靠背
         const plan = buildMakeupPlan(
             remaining,
             current,
@@ -1521,7 +1521,7 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
      * 为什么不能并进 tick()：tick 管的是三个自动轮，手动轮是人的意图；把续跑塞进
      * 每分钟的 tick 会在重启后一分钟内立刻重排，太勤也容易和自动轮抢。
      * 续跑复用 run('manual')：先按网关「今天已签」对账、已签的不再打，排期带
-     * seedLastAt（各渠道今天已排时刻），同渠道 30–60 分钟间隔照旧守住。
+     * seedLastAt（各渠道今天已排时刻），同渠道 10–20 分钟间隔照旧守住。
      *
      * @returns {{resumed:boolean, reason:string}} 供任务行记账
      */

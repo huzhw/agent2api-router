@@ -99,7 +99,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
   今日应签，Router 不再去点。排除按**渠道族**匹配（`shared/checkinScope.js`：族键相同或同源基名
   相同，写 `zcode` / `zcode-plugin` 等效，写 `trae` 会带上 `trae-cn`）；被排除的渠道不进名单、
   不占进度分母，旧进度记录一并清掉。管理台「每日签到 → 签到范围」点渠道胶囊切换，保存即生效；
-- 错峰（架构师定的口径）：**同渠道 30–60 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
+- 错峰（架构师定的口径）：**同渠道 10–20 分钟、按「每渠道各自记上次时刻」排**（穿插顺序
   也守住）；跨渠道 0–10 秒背靠背；时刻取 max(重试等待, 同渠道间隔)；**三轮共用这一档间隔参数**；
 - **失败按回执分级**（`classifyCheckinFailure`）：账号资格 / 未授权 → 当天不再自动试；
   上游要求「稍后手动重试」/ 限流 → 当天不再自动打；「未见积分入账」→ 按已签收尾不重打；
@@ -202,7 +202,7 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
   出口键取 `host:port`（不取 label：label 可改可重名），`direct` 一桶、代理解析失败（`fail`）
   不参与连带（地址不可信，合并会把不同 IP 误判成同桶）。
 - **按族扩展面**（2026-12-06 二轮，架构师确认「所有页面都得用渠道族」）：
-  签到错峰「同渠道 30–60 分钟」按族算（`checkinMakeup` 注入 familyKeyOf，晚场轮 Trae 族含 trae-cn）；
+  签到错峰「同渠道 10–20 分钟」按族算（`checkinMakeup` 注入 familyKeyOf，晚场轮 Trae 族含 trae-cn）；
   保留积分配置 `providers{族键:{min,max}}` 成员渠道自动继承，页面按族分组（`gatewayReserve` 注入 familyKeyOf）；
   渠道排序表 `router_channel_order` 一行一族、成员调用数合计（registry 的 fam 归一），
   总览 / Live / 账号页按族分组展示（status 渠道行带 members）；
@@ -675,4 +675,4 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-18
+最后修改：2026-12-19

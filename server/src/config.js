@@ -389,7 +389,7 @@ export const DEFAULTS = {
         modelAliases: {},
         /**
          * 每日签到（Router 全包）：网关主轮与补签轮由 gatewayCheckinSwitch 自动停用，
-         * 由本服务全天错峰逐号签。错峰口径（架构师定的）：同渠道两个号至少隔半小时起 ——
+         * 由本服务全天错峰逐号签。错峰口径（架构师定的）：同渠道两个号至少隔 10 分钟起 ——
          * 同一上游短时间内连续多号签到是典型机器行为；跨渠道背靠背没关系（各上游互相看不见）。
          * 排期按「每渠道各自记上次时刻」算，不是只看相邻两个号。
          * 复检开始时刻不配置：每次现读网关签到条目，取最晚 timeEnd + 30 分钟自动算
@@ -401,9 +401,9 @@ export const DEFAULTS = {
             /** 跨渠道两个号之间的随机间隔（秒）；不同上游互不可见，背靠背即可 */
             gapSecMin: 0,
             gapSecMax: 10,
-            /** 同渠道两个号之间的随机间隔（秒）：30–60 分钟起 */
-            sameChannelGapMinSec: 1800,
-            sameChannelGapMaxSec: 3600,
+            /** 同渠道两个号之间的随机间隔（秒）：10–20 分钟起 */
+            sameChannelGapMinSec: 600,
+            sameChannelGapMaxSec: 1200,
             /** 每个号最多重试几次（不含第一次）；0 = 不重试 */
             maxAttempts: 2,
             /** 重试前的等待（分钟） */
@@ -418,7 +418,7 @@ export const DEFAULTS = {
             skipProviders: ["zcode-plugin"],
             /**
              * 签到主轮（沿用 boot 键兼容存量配置）：每天 startTime 起全天错峰，23:30 封顶。
-             * 进程晚起也会接上当天的剩余量；同渠道间隔沿用上面那档（30–60 分钟）。
+             * 进程晚起也会接上当天的剩余量；同渠道间隔沿用上面那档（10–20 分钟）。
              */
             boot: {
                 enabled: true,

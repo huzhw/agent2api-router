@@ -105,8 +105,8 @@ function emptyForm() {
         enabled: false,
         gapSecMin: 0,
         gapSecMax: 10,
-        sameChannelGapMinSec: 1800,
-        sameChannelGapMaxSec: 3600,
+        sameChannelGapMinSec: 600,
+        sameChannelGapMaxSec: 1200,
         maxAttempts: 2,
         retryGapMin: 10,
         /** 签到主轮：起点可配，终点固定 23:30（后端下发 endTime） */
@@ -129,7 +129,7 @@ function secToMin(seconds) {
     return Number.isFinite(value) && value > 0 ? Math.round(value / 60) : null;
 }
 
-/** 分钟 → 秒（保存前用；空值回落默认 30/60 分钟）。 */
+/** 分钟 → 秒（保存前用；空值回落默认 10/20 分钟）。 */
 function minToSec(minutes, fallbackSeconds) {
     const value = Number(minutes);
     return Number.isFinite(value) && value > 0 ? Math.round(value * 60) : fallbackSeconds;
@@ -932,7 +932,7 @@ onBeforeUnmount(() => {
                 </div>
             </div>
             <div class="mk-guard-grid">
-                <div class="mk-guard-item"><b>同渠道</b>两个号至少隔 {{ sameChannelGapMin ?? 30 }}~{{ sameChannelGapMax ?? 60 }} 分钟，按渠道各自记上次时刻</div>
+                <div class="mk-guard-item"><b>同渠道</b>两个号至少隔 {{ sameChannelGapMin ?? 10 }}~{{ sameChannelGapMax ?? 20 }} 分钟，按渠道各自记上次时刻</div>
                 <div class="mk-guard-item"><b>跨渠道</b>只隔 {{ form?.gapSecMin ?? 0 }}~{{ form?.gapSecMax ?? 10 }} 秒，不同上游互相看不见</div>
                 <div class="mk-guard-item"><b>串行</b>一次只签一个号，两轮不会同时跑</div>
                 <div class="mk-guard-item"><b>错峰</b>每轮先按渠道分组洗牌，再轮流穿插，避免同渠道连续</div>

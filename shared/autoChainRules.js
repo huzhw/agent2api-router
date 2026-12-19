@@ -329,7 +329,7 @@ export function buildAutoChainRules({ sync = {}, routing = {}, tasks = [], guard
                 {
                     name: '错峰间隔',
                     cond: '同一渠道按各自记的上次时刻排',
-                    action: `同渠道 ${Math.round(numOf(makeup.sameChannelGapMinSec, 1800) / 60)}–${Math.round(numOf(makeup.sameChannelGapMaxSec, 3600) / 60)} 分钟，跨渠道 0–10 秒，一次一个号`
+                    action: `同渠道 ${Math.round(numOf(makeup.sameChannelGapMinSec, 600) / 60)}–${Math.round(numOf(makeup.sameChannelGapMaxSec, 1200) / 60)} 分钟，跨渠道 0–10 秒，一次一个号`
                 },
                 {
                     name: '失败分级',
@@ -350,7 +350,7 @@ export function buildAutoChainRules({ sync = {}, routing = {}, tasks = [], guard
                 { label: '主轮起点', value: String(makeup?.boot?.startTime ?? '08:00') },
                 {
                     label: '同渠道间隔',
-                    value: `${Math.round(numOf(makeup.sameChannelGapMinSec, 1800) / 60)}–${Math.round(numOf(makeup.sameChannelGapMaxSec, 3600) / 60)} 分钟`
+                    value: `${Math.round(numOf(makeup.sameChannelGapMinSec, 600) / 60)}–${Math.round(numOf(makeup.sameChannelGapMaxSec, 1200) / 60)} 分钟`
                 },
                 { label: '重试次数', value: `${numOf(makeup.maxAttempts, 2)} 次` },
                 { label: '跳过渠道', value: listOf(makeup.skipProviders) }
