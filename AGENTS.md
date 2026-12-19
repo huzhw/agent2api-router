@@ -175,10 +175,11 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 `raccoon-plugin`、`trae` / `trae-cn`、`officeace` / `officeace-plugin`）。Router 把它们归成
 **一族**共享渠道级状态，避免「小浣熊活跃 + 小浣熊插件活跃」同时打同一家上游（风控要抓的模式）。
 
-- **判族规则**（`shared/channelFamily.js`，纯函数，前后端同一份）：`<base>-plugin` / `<base>-cn`
-  且 `<base>` 本身是真实存在的渠道 id → 归入 `<base>` 的族；`base` 不存在的带后缀条目独立成族；
-  `-intl` 等其他后缀不参与判族；叠后缀只剥一层。**只认名称亲和**：账号名 / 手机号 / uid 重合
-  不是同上游证据（同一批手机号注册了多家平台）；
+- **判族规则**（`shared/channelFamily.js`，纯函数，前后端同一份）：显示名桥接 / 插件包来源 /
+  `<base>-plugin` / `<base>-cn` 名称亲和（`<base>` 本身是真实存在的渠道 id）自动归族；另有
+  显式同上游登记（当前 `autoclaw-intl` → `autoclaw`，AutoClaw 国内版 / 国际版同族，2026-12-20
+  架构师确认）；`base` 不存在的带后缀条目独立成族，`-intl` 等其他后缀不参与名称亲和；叠后缀只剥一层。
+  **只认名称亲和与显式登记**：账号名 / 手机号 / uid 重合不是同上游证据（同一批手机号注册了多家平台）；
 - **自动更新**：族表在账号同步成功后重算（`index.js` 的 `refreshChannelFamilies` 钩子 →
   `channelState.setFamilyMap`），新加 `xx-plugin` 渠道下一轮同步自动归族，不用改代码；
 - **按族共享的状态**（`channelState` 收口在 `stateOf`）：单活跃号、处理中请求数与上限、渠道退避、

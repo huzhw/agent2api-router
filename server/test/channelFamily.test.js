@@ -22,9 +22,15 @@ test('主渠道不存在 → 带后缀条目独立，不误并', () => {
     assert.equal(dump(families), 'bar-cn=bar-cn | foo-plugin=foo-plugin');
 });
 
-test('-intl 等其他后缀不参与判族', () => {
+test('-intl 等其他后缀不参与名称亲和；显式登记的 AutoClaw 例外', () => {
     const families = channelFamiliesOf(['autoclaw', 'autoclaw-intl', 'qoder-intl']);
-    assert.equal(dump(families), 'autoclaw-intl=autoclaw-intl | autoclaw=autoclaw | qoder-intl=qoder-intl');
+    assert.equal(dump(families), 'autoclaw=autoclaw+autoclaw-intl | qoder-intl=qoder-intl');
+});
+
+test('显式同上游：主渠道不存在时，登记过的成员保持独立成族', () => {
+    const families = channelFamiliesOf(['autoclaw-intl']);
+    assert.equal(dump(families), 'autoclaw-intl=autoclaw-intl');
+    assert.equal(familyKeyOf('autoclaw-intl', families), 'autoclaw-intl');
 });
 
 test('叠后缀（base 自己带后缀）只认一层：foo-plugin-cn 不归 foo 也不归 foo-plugin', () => {

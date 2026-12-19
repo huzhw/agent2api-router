@@ -70,7 +70,7 @@ import { accessIdOf, channelKeyOf, isCompositeChannelKey, rawChannelIdOf, splitC
 import { egressOf } from '../../shared/egress.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
-import { familyKeyOf, channelFamiliesOf, matchesProviderName } from '../../shared/channelFamily.js';
+import { familyKeyOf, channelFamiliesOf, explicitFamilyHostOf, matchesProviderName } from '../../shared/channelFamily.js';
 import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { buildLockRules } from './lockRules.js';
@@ -2007,8 +2007,27 @@ app.get('/api/router/channels', async () => ({
 }));
 
 /**
+ * 渠道族判定依据文案：显式同上游登记的族单独标注，其余多成员族按名称亲和。
+ *
+ * @param {string[]} members 族内渠道 id
+ * @returns {string} 判定依据
+ */
+function familyBasisOf(members) {
+    if (members.length <= 1) {
+        return '独立渠道';
+    }
+    for (const id of members) {
+        const host = explicitFamilyHostOf(id);
+        if (host !== null && members.includes(host)) {
+            return '显式同上游';
+        }
+    }
+    return '名称亲和';
+}
+
+/**
  * 渠道族只读视图（设置页「渠道族」）：每族的成员渠道、账号数与判定依据。
- * 族表在账号同步后自动算（channelFamiliesOf 名称亲和判族），这里只读不改。
+ * 族表在账号同步后自动算（channelFamiliesOf 判族），这里只读不改。
  *
  * 额外挂一项「历史成员」：账本里还有记录、当前已不存在的渠道 id（主条目删了只剩插件条目），
  * 按与账本 / 报表读数同一套别名规则挂到所属族下 —— 只读展示，不参与判族与调度，
@@ -2028,8 +2047,8 @@ app.get('/api/router/families', async () => {
             key,
             members,
             accounts: members.reduce((sum, id) => sum + (accountCount.get(id) ?? 0), 0),
-            /** 判定依据：单成员族是「独立渠道」，多成员族是「名称亲和（<base><后缀>）」 */
-            basis: members.length > 1 ? '名称亲和' : '独立渠道',
+            /** 判定依据：单成员族是「独立渠道」，多成员族是「名称亲和」或「显式同上游」 */
+            basis: familyBasisOf(members),
             /** 历史成员：已删除、但账本里仍有记录的渠道 id（只读展示） */
             historyMembers: []
         });

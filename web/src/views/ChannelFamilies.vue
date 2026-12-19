@@ -162,8 +162,8 @@ function isPrimary(item, id) {
             <div class="fam-rule">
                 <div class="fam-rule-head">
                     <span class="fam-rule-text">
-                        三条判据按序并：显示名桥接（去掉「· Magpie」插件来源后缀后同名）→ 插件包来源（同一个插件包声明的渠道）
-                        → 名称亲和（<code>&lt;base&gt;-plugin</code> / <code>&lt;base&gt;-cn</code> 且 <code>&lt;base&gt;</code> 是真实渠道）
+                        四条判据按序并：显示名桥接（去掉「· Magpie」插件来源后缀后同名）→ 插件包来源（同一个插件包声明的渠道）
+                        → 显式同上游登记（人工确认的组合）→ 名称亲和（<code>&lt;base&gt;-plugin</code> / <code>&lt;base&gt;-cn</code> 且 <code>&lt;base&gt;</code> 是真实渠道）
                     </span>
                     <button class="fam-rule-toggle" @click="ruleOpen = !ruleOpen">
                         {{ ruleOpen ? '收起规则' : '展开规则' }}
@@ -172,7 +172,8 @@ function isPrimary(item, id) {
                 <div v-if="ruleOpen" class="fam-rule-detail">
                     显示名桥接：插件 id 与主渠道 id 命名可以完全不同构（实见 <code>doubao-work</code> vs <code>doubaowork</code>），
                     但网关给它们的显示名同源（豆包工作 / 豆包工作 · Magpie），去掉后缀后比对即可归族。<br />
-                    名称亲和：<code>-intl</code> 等其他后缀不参与判族；<code>&lt;base&gt;</code> 不存在的带后缀条目独立成族；叠后缀只剥一层。<br />
+                    显式同上游：命名和显示名都对不上、但确认同属一家上游的渠道按表归族（当前 <code>autoclaw-intl</code> → <code>autoclaw</code>：AutoClaw 国内版 / 国际版）。<br />
+                    名称亲和：未登记的 <code>-intl</code> 等其他后缀不参与判族；<code>&lt;base&gt;</code> 不存在的带后缀条目独立成族；叠后缀只剥一层。<br />
                     不看账号 / uid：同一批手机号注册了多家平台，重合不是同上游证据。<br />
                     本页纯展示，新加插件渠道下一轮账号同步自动出现，无需改代码。<br />
                     历史成员：已删除、但账本里仍有记录的渠道 id，只读展示，不参与判族与调度。

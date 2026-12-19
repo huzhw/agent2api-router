@@ -1,17 +1,19 @@
 /**
- * 渠道族判定（2026-12-06 架构师定口径，2026-12-07 加插件包来源）：
+ * 渠道族判定（2026-12-06 架构师定口径，2026-12-07 加插件包来源，2026-12-20 加显式同上游）：
  * 同一家上游在网关里会被拆成多个 provider 条目（主条目 + 命名亲和的插件条目），
  * Router 把它们归成「一族」共享调度状态 —— 同族同时只用一个活跃号、共享并发上限 / 渠道冷却 /
  * 换号锁 / 429 升级计数，避免「小浣熊活跃 + 小浣熊插件活跃」同时打同一家上游（风控要抓的模式）。
  *
- * 判族规则三条，按顺序并：
+ * 判族规则四条，按顺序并：
  *   ① 显示名桥接（权威，2026-12-07 加）：显示名去掉「· Magpie」插件来源后缀后相同的渠道
  *      归一族——插件 id 与主渠道 id 命名可以完全不同构（实见 doubao-work vs doubaowork），
  *      但网关给它们的 label 同源（豆包工作 / 豆包工作 · Magpie），后缀规则永远对不上时靠它。
  *   ② 插件包来源：同一个插件包（data.scripts.packages[].providers[]）声明的多个渠道
  *      归一族（minimax-code / minimax-code-global 实见）。
- *   ③ 名称亲和（兜底）：`<base>-plugin` / `<base>-cn` 且 `<base>`（显示名归一后）是真实
- *      存在的渠道 id → 归入 `<base>` 的族；其余（含 `-intl` 等其他后缀）一律独立。
+ *   ③ 显式同上游登记：命名与显示名都对不上、但架构师确认同属一家上游的渠道按表归族
+ *      （当前 autoclaw-intl → autoclaw：AutoClaw 国内版 / 国际版同一客户端，2026-12-20 确认）。
+ *   ④ 名称亲和（兜底）：`<base>-plugin` / `<base>-cn` 且 `<base>`（显示名归一后）是真实
+ *      存在的渠道 id → 归入 `<base>` 的族；其余（含未登记的 `-intl` 等其他后缀）一律独立。
  *      `-cn` 按「同一上游的国内线」处理（架构师确认 trae 与 trae-cn 同上游）。
  * 不看账号 / uid——同一批手机号注册了多家平台，重合不是同上游证据。
  *
@@ -20,6 +22,25 @@
 
 /** 参与判族的后缀（小写）：先后顺序无关，命中任一即归族。 */
 const FAMILY_SUFFIXES = ['-plugin', '-cn'];
+
+/**
+ * 显式同上游登记：渠道 id（小写）→ 主渠道 id。
+ * 给「命名和显示名都对不上、但确认同属一家上游」的渠道用；主渠道不存在时成员保持独立成族。
+ * 当前只有 AutoClaw：国内版 `autoclaw` 与国际版 `autoclaw-intl` 同一客户端（2026-12-20 架构师确认）。
+ */
+const EXPLICIT_FAMILY_HOSTS = new Map([
+    ['autoclaw-intl', 'autoclaw']
+]);
+
+/**
+ * 查渠道的显式同上游主渠道（管理台「渠道族」页展示判定依据用）。
+ *
+ * @param {string} providerId 渠道 id（裸 id）
+ * @returns {string|null} 主渠道 id；没登记返回 null
+ */
+export function explicitFamilyHostOf(providerId) {
+    return EXPLICIT_FAMILY_HOSTS.get(String(providerId ?? '').trim().toLowerCase()) ?? null;
+}
 
 /**
  * 渠道 id 的「显示名归一」：小写 + 去掉中划线与下划线。
@@ -120,7 +141,19 @@ export function channelFamiliesOf(providerIds, hints = null) {
         mergeInto(host, members);
     }
 
-    // ③ 名称亲和兜底：`<base>-plugin` / `<base>-cn` 归入 base。
+    // ③ 显式同上游登记：命名与显示名都对不上、但确认同属一家上游的渠道归族。
+    for (const id of ids) {
+        if (!families.has(id)) {
+            continue;
+        }
+        const host = explicitFamilyHostOf(id);
+        if (!host || !present.has(host)) {
+            continue;
+        }
+        mergeInto(host, [id]);
+    }
+
+    // ④ 名称亲和兜底：`<base>-plugin` / `<base>-cn` 归入 base。
     const byNorm = new Map();
     for (const id of ids) {
         const key = normalized(id);
