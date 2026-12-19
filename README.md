@@ -97,8 +97,8 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
   `wb` 渠道的模型启用名单**跟随 hub「模型目录」的勾选**（读 hub `accounts/settings.json` 的 `agent_models` 与目录取交集，≤60 秒自动跟上）；读不到设置文件才回落 Router 的 `params.models`。
   模型条目字段与 hub `/v1/models` 对齐：能力位按真实字段读（`supports_tool_calls` 复数等），消费倍率 / 思考档位 / 默认采样参数 / 描述挂在 `meta.hub`，管理台「模型目录」页据此展示，缺值写「—」。
   原面板池入口 `workbuddy` 接入（`/wbhub-router`、伪账号 `wbhub-pool`）已停用、配置保留；面板服务继续服务 DSH 的 `/wbhub/v1` 与日报功能。
-- **Magpie 接入（只读路由层）**：渠道 = `params.providers` 里的 Magpie provider；账号从 `/v1/magpie/accounts?models=1` 读，出站带 `X-Magpie-Account: <pin>` 锁到所选账号（替代单号组）；模型目录 = `/v1/models` + `plugin-providers.json` 全量，启用跟随 `providers.json.models` 勾选；余额 / 积分到期读 `/v1/magpie/quotas`；用量上限读 `providers.json` 的 `accountCaps` / `accountWindowCaps`（映射成限制器条件组）；代理读 `providers.json` 的 `accountProxies` / `proxy`（映射 `meta.proxy`，页面展示 + 出口锁，实际出站由 Magpie 走代理）。不写 Magpie 配置，不接账本 / 签到 / 余额巡检。
-  管理台 Magpie 的「账号与余额 / 限制器配置 / 模型清单明细」直接复用 Agent2API 同款页面组件，数据由 `GET /api/router/access/state|models|limiters?access=magpie` 从接入层合并视图翻译；`POST /api/router/access/refresh` 触发适配器同步。
+- **Magpie 接入（只读路由层）**：渠道 = `params.providers` 里的 Magpie provider；账号从 `/v1/magpie/accounts?models=1` 读，出站带 `X-Magpie-Account: <pin>` 锁到所选账号（替代单号组）；模型目录 = `/v1/models` + `plugin-providers.json` 全量，启用跟随 `providers.json.models` 勾选；余额 / 积分到期读 `/v1/magpie/quotas`；用量上限读 `providers.json` 的 `accountCaps` / `accountWindowCaps`（映射成限制器条件组）；代理读 `providers.json` 的 `accountProxies` / `proxy`（映射 `meta.proxy`，页面展示 + 出口锁，实际出站由 Magpie 走代理）。不写 Magpie 配置，不接管签到 / 余额巡检调度。
+  管理台 Magpie 的「核心运行 / 日志 / 任务与配额」三组（账号与余额 / 限制器配置 / 账与签到 / 模型清单明细 / 请求日志 / 每日签到 / 每日签到日志 / 余额巡检 / 定时任务 / 自动链路）全部直接复用 Agent2API 同款页面组件：账号与余额 / 限制器 / 模型数据走 `GET /api/router/access/state|models|limiters?access=magpie`；账与签到 / 每日签到 / 每日签到日志走 `GET /api/router/access/brief?access=magpie`（接入层快照 + `plugin-checkin.json` + `/v1/magpie/usage`）；余额巡检只读 `GET /api/router/access/overview?access=magpie` 的额度快照；自动链路走 `GET /api/router/auto-rules?access=magpie`；`POST /api/router/access/refresh` 触发适配器同步。
 - 停用一个接入后，它的渠道立即从候选里消失；已经在处理的请求跑完为止。停用的接入也不进顶部菜单（重开走「接入登记」页），已停用的深链仍可打开。
 - zcode2api 接入默认关闭；打开后 Router 接管它的账号分组做单号隔离，管理密码只从
   `adminPasswordFile` 读、只换会话 token，key 明文只在内存缓存。**不写它的 SQLite**。

@@ -292,11 +292,16 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   `accountProxies` / `proxy` → `meta.proxy`（账号页展示 + `egressScope` 出口锁，实际出站由 Magpie 走代理）。
   `providersFile` 默认 `Y:\00000-AI工具\magpie\config\providers.json`（服务账号的 `%APPDATA%` 不在管理员会话）；
   `routing.access.magpie.params` 另有 `baseUrl` / `providers` / `models` / `pluginProvidersFile` / `apiKeyFile` / `apiKeyEnv`。
-  管理台 Magpie 的「账号与余额 / 限制器配置 / 模型清单明细」直接复用 `Accounts.vue` / `Limiters.vue` / `Models.vue`
-  （`mp-accounts` / `mp-limiters` / `mp-models`，`VIEW_PROPS` 固定 `accessId: 'magpie'`），数据走
-  `GET /api/router/access/state|models|limiters?access=magpie`（`server/src/accessView.js` 翻译接入层快照）；
-  `POST /api/router/access/refresh` 触发适配器 sync。适配器能力位 `singleAccount/catalog/balance: true`，
-  `checkin/groups/usage: false`；**不写 Magpie 配置**，不接账本 / 签到 / 余额巡检。
+  管理台 Magpie 的「核心运行 / 日志 / 任务与配额」三组全部直接复用 Agent2API 同款页面组件
+  （`mp-accounts` / `mp-limiters` / `mp-overview` / `mp-models` / `acc-requests` / `mp-makeup` /
+  `mp-makeuplogs` / `mp-balancepatrol` / `acc-tasks` / `mp-auto`，`VIEW_PROPS` 固定 `accessId: 'magpie'`）：
+  账号与余额 / 限制器 / 模型数据走 `GET /api/router/access/state|models|limiters?access=magpie`
+  （`server/src/accessView.js` 翻译接入层快照）；账与签到 / 每日签到 / 每日签到日志走
+  `GET /api/router/access/brief?access=magpie`（`server/src/accessPages.js` 把接入层快照、`plugin-checkin.json`、
+  `/v1/magpie/usage` 翻译成 Agent2API 同形）；余额巡检只读 `GET /api/router/access/overview?access=magpie`
+  的额度快照；自动链路读 `GET /api/router/auto-rules?access=magpie`；`POST /api/router/access/refresh` 触发适配器 sync。
+  适配器能力位 `singleAccount/catalog/balance: true`，`checkin/groups/usage: false`；
+  **不写 Magpie 配置**，不接管签到 / 余额巡检调度（页面只读展示 Magpie 插件自己的签到结果与额度快照）。
 - **workbuddy 接入（面板池入口，已停用）**：`routing.access.workbuddy` 配置保留、`enabled: false`；
   上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
   新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启
