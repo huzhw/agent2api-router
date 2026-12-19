@@ -521,7 +521,7 @@ export function createMagpieAdapter({
     }
 
     /** 带可选 Bearer 的 GET JSON；连接抖动重试一次 */
-    async function fetchJson(baseUrl, key, pathname, tries = 2) {
+    async function fetchJson(baseUrl, key, pathname, tries = 2, timeoutMs = FETCH_TIMEOUT_MS) {
         let lastError = null;
         for (let attempt = 0; attempt < tries; attempt += 1) {
             try {
@@ -531,7 +531,7 @@ export function createMagpieAdapter({
                 }
                 const response = await fetchImpl(`${baseUrl}${pathname}`, {
                     headers,
-                    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+                    signal: AbortSignal.timeout(timeoutMs)
                 });
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}`);
@@ -1099,6 +1099,25 @@ export function createMagpieAdapter({
         return { ...rule.decision };
     }
 
+    /**
+     * 读 Magpie 用量汇总（只读，给管理台「账与签到」页同款总览用）。
+     * period：today / 7d / 30d / all；读不到返回 null，不抛（页面写「—」）。
+     *
+     * @param {string} [period='today'] 统计周期
+     * @returns {Promise<object|null>} /v1/magpie/usage 的返回体
+     */
+    async function usageSummary(period = 'today') {
+        const settings = settingsOf();
+        const baseUrl = baseUrlOf(settings);
+        const key = readKey(settings);
+        try {
+            const body = await fetchJson(baseUrl, key, `/v1/magpie/usage?period=${encodeURIComponent(String(period || 'today'))}`, 1, 4000);
+            return body && typeof body === 'object' ? body : null;
+        } catch {
+            return null;
+        }
+    }
+
     /** 周期同步：刷新一轮 Magpie 快照 */
     async function sync() {
         await refresh();
@@ -1121,6 +1140,7 @@ export function createMagpieAdapter({
         entryPricing,
         catalogPricing,
         classifyError,
+        usageSummary,
         sync
     };
 }

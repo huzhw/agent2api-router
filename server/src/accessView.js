@@ -65,7 +65,7 @@ function aggregateBalance(accounts) {
         skipped.set(accountUnit, (skipped.get(accountUnit) || 0) + 1);
     }
     return {
-        mode: 'sum',
+        mode: 'additive',
         unlimited,
         unit,
         sum: same.reduce((total, account) => total + Number(account.balance.remaining), 0),

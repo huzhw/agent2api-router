@@ -13,6 +13,18 @@ import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checki
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { buildLimiterSnapshot } from './limiterView.js';
 import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView } from './accessView.js';
+import {
+    beijingDayKey,
+    readPluginCheckin,
+    summarizePluginCheckin,
+    buildPluginCheckinCenter,
+    summarizeMagpieUsage,
+    buildMagpieReport,
+    buildMagpieCacheRates,
+    buildMagpieLedgerData,
+    buildPluginMakeupStatus,
+    buildMagpieAutoRules
+} from './accessPages.js';
 import { createGatewayCheckinSwitch, ENFORCE_INTERVAL_MS as GATEWAY_CHECKIN_GUARD_INTERVAL_MS } from './gatewayCheckinSwitch.js';
 import { createBalancePatrol, TICK_MS as BALANCE_PATROL_TICK_MS } from './balancePatrol.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
@@ -1086,11 +1098,23 @@ async function hiddenTaskRows() {
         // 这一行原来也带按钮，点下去必然 400「没有这个任务」（MANUAL_TASK_RUNNERS 只认 sync）
         const adapter = accessHub.adapterOf(row.id);
         const canSyncManually = Boolean(adapter) && typeof adapter.sync === 'function';
+        // 同步说明按接入类型区分：Magpie 是只读快照同步（不建组、不写 key），别套 zcode2api 的文案
+        const kind = String(row.kind ?? '');
+        let desc = `${row.label} 的周期同步（单号组 / 专用 key / 账号归组）`;
+        let descDetail = '由接入周期同步统一触发：建 a2a-acct-* 组与专用 key、把账号移到该组（带乐观锁）、回填 key 明文；'
+            + '全部幂等，失败只记日志不抛';
+        if (kind === 'magpie') {
+            desc = `${row.label} 的周期同步（账号 / 模型 / 额度快照）`;
+            descDetail = '每 30 秒调用适配器 sync：只读 /v1/magpie/accounts?models=1、/v1/models、/v1/magpie/quotas；'
+                + '只更新 Router 自己的接入快照，不写 Magpie 配置、不调 Magpie 写接口';
+        } else if (kind !== 'agent2api' && kind !== 'zcode2api') {
+            desc = `${row.label} 的周期同步（只读接入快照）`;
+            descDetail = '由接入周期同步统一触发：只更新 Router 自己的接入快照；各接入的同步细节见对应适配器';
+        }
         rows.push(withTaskScope({
             label: '接入同步',
-            desc: `${row.label} 的周期同步（单号组 / 专用 key / 账号归组）`,
-            descDetail: '由接入周期同步统一触发：建 a2a-acct-* 组与专用 key、把账号移到该组（带乐观锁）、回填 key 明文；'
-                + '全部幂等，失败只记日志不抛',
+            desc,
+            descDetail,
             source: `${row.label} 管理接口`,
             kind: '自动维护',
             intervalSec: accessJobs.sync.intervalSec,
@@ -3111,37 +3135,15 @@ app.get('/api/router/access/overview', async (request) => {
             });
         }
     }
-    let checkin = [];
     const providerIds = new Set((state.channels ?? []).map(channel => channel.channelId));
     const params = config.routing?.access?.[accessId]?.params ?? {};
-    const providersFile = String(params.providersFile ?? '').trim();
-    if (providersFile) {
-        try {
-            const checkinFile = path.join(path.dirname(providersFile), 'plugin-checkin.json');
-            const parsed = JSON.parse(fs.readFileSync(checkinFile, 'utf8'));
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                for (const [key, value] of Object.entries(parsed)) {
-                    if (!value || typeof value !== 'object') {
-                        continue;
-                    }
-                    const provider = String(key).split('|')[0] || '';
-                    if (providerIds.size > 0 && !providerIds.has(provider)) {
-                        continue;
-                    }
-                    checkin.push({
-                        provider,
-                        providerName: channelLabels.get(provider) || provider,
-                        day: String(value.day ?? ''),
-                        at: String(value.at ?? ''),
-                        outcome: String(value.outcome ?? ''),
-                        msg: String(value.msg ?? '')
-                    });
-                }
-            }
-        } catch {
-            checkin = [];
-        }
-    }
+    const checkin = readPluginCheckin({
+        providersFile: String(params.providersFile ?? '').trim(),
+        providerIds
+    }).map(row => ({
+        ...row,
+        providerName: channelLabels.get(row.provider) || row.provider
+    }));
     return {
         accessId,
         at: Number(snapshot.refreshedAt) || 0,
@@ -3158,6 +3160,78 @@ app.get('/api/router/access/overview', async (request) => {
         accounts,
         checkin
     };
+});
+
+/**
+ * 接入的「账与签到 / 每日签到 / 每日签到日志」同款页面读数（只读）：
+ * - state：与 /api/router/access/state 同形（账号健康 / 渠道概况）；
+ * - brief：与 /api/router/overview-brief 同形（checkin / usage / ledger / report / cacheRates）；
+ * - center / makeup：签到中心与每日签到状态（Magpie 只有 provider 级插件签到记录）。
+ *
+ * 数据源：接入层快照 + plugin-checkin.json + /v1/magpie/usage（只读汇总，不写任何配置）。
+ * 15 秒缓存：页面 30 秒轮询不重复拉用量。
+ */
+const ACCESS_BRIEF_TTL_MS = 15000;
+const accessBriefCache = new Map();
+app.get('/api/router/access/brief', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim() || 'magpie';
+    const cached = accessBriefCache.get(accessId);
+    if (cached && Date.now() - cached.at < ACCESS_BRIEF_TTL_MS) {
+        return cached.data;
+    }
+    const snapshot = accessHub.snapshot();
+    const state = buildAccessStateView(snapshot, accessId, {
+        rankOf: provider => channelRank.rankOf(provider)
+    });
+    const params = config.routing?.access?.[accessId]?.params ?? {};
+    const providerIds = new Set((state.channels ?? []).map(channel => channel.channelId));
+    const channelLabels = new Map((state.channels ?? []).map(channel => [channel.channelId, channel.label]));
+    const rows = readPluginCheckin({
+        providersFile: String(params.providersFile ?? '').trim(),
+        providerIds
+    });
+    const adapter = accessHub.adapterOf(accessId);
+    let usageToday = null;
+    let usageAll = null;
+    let usageWeek = null;
+    if (adapter && typeof adapter.usageSummary === 'function') {
+        const [todayResult, allResult, weekResult] = await Promise.allSettled([
+            adapter.usageSummary('today'),
+            adapter.usageSummary('all'),
+            adapter.usageSummary('7d')
+        ]);
+        usageToday = todayResult.status === 'fulfilled' ? todayResult.value : null;
+        usageAll = allResult.status === 'fulfilled' ? allResult.value : null;
+        usageWeek = weekResult.status === 'fulfilled' ? weekResult.value : null;
+    }
+    const now = Date.now();
+    const today = beijingDayKey(now);
+    const rate = Number(config.routing?.usdCny) > 0 ? Number(config.routing.usdCny) : null;
+    const ledgerData = buildMagpieLedgerData({ usageToday, usageAll, rate });
+    const data = {
+        accessId,
+        at: now,
+        readOnly: true,
+        state,
+        brief: {
+            checkin: summarizePluginCheckin(rows, today),
+            usage: summarizeMagpieUsage(usageToday, rate),
+            ledger: {
+                ok: Boolean(ledgerData),
+                stale: false,
+                at: 0,
+                data: ledgerData,
+                error: ledgerData ? '' : 'Magpie 用量读数没读到'
+            },
+            report: buildMagpieReport(usageAll, rate),
+            cacheRates: buildMagpieCacheRates(usageWeek)
+        },
+        center: buildPluginCheckinCenter(rows, today),
+        makeup: buildPluginMakeupStatus({ accessId, rows, channelLabels, now }),
+        live: null
+    };
+    accessBriefCache.set(accessId, { at: now, data });
+    return data;
 });
 
 /** 让某家接入立刻同步一轮（页面「同步」按钮用）：适配器 sync + 重算合并视图 */
@@ -3880,13 +3954,23 @@ app.get('/api/router/locks/rules', async (request) => buildLockRules(config.rout
  * 触发时机 / 判定规则 / 写哪个网关接口 / 当前生效参数，外加任务台账里的最近一次运行。
  * 规则文案与阈值口径在 shared/autoChainRules.js（与前端同一份），这里只补实时配置与台账。
  */
-app.get('/api/router/auto-rules', async () => buildAutoChainRules({
-    sync: config.sync,
-    routing: config.routing,
-    // 台账要带隐藏作业行（签到守卫 / 每日签到 / 保留积分在这里），走 15 秒缓存别把网关打爆
-    tasks: [...registry.state.tasks, ...(await hiddenTaskRowsCached())],
-    guardIntervalSec: GATEWAY_CHECKIN_GUARD_INTERVAL_MS / 1000
-}));
+app.get('/api/router/auto-rules', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim();
+    const tasks = [...registry.state.tasks, ...(await hiddenTaskRowsCached())];
+    if (accessId && accessId !== 'agent2api') {
+        if (accessId === 'magpie') {
+            return buildMagpieAutoRules({ routing: config.routing, tasks });
+        }
+        return { at: Date.now(), accessId, note: `接入 ${accessId} 还没有自动链路规则目录`, cards: [] };
+    }
+    return buildAutoChainRules({
+        sync: config.sync,
+        routing: config.routing,
+        // 台账要带隐藏作业行（签到守卫 / 每日签到 / 保留积分在这里），走 15 秒缓存别把网关打爆
+        tasks,
+        guardIntervalSec: GATEWAY_CHECKIN_GUARD_INTERVAL_MS / 1000
+    });
+});
 
 /**
  * Router 自动停用名单（只读）：条目级熔断升级到第 2 级后写进来的「渠道 × 模型」。
