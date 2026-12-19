@@ -248,6 +248,45 @@ function routableText(account) {
     return '不参与';
 }
 
+/**
+ * 代理文案：适配器把账号出口挂在 meta.proxy（source / label / host / port / error）。
+ * 没有这份读数写「—」（不猜直连）；有读数时展示直连或 host:port。
+ */
+function proxyText(account) {
+    const proxy = account?.meta?.proxy;
+    if (!proxy || typeof proxy !== 'object') {
+        return '—';
+    }
+    if (proxy.error) {
+        return '代理不可用';
+    }
+    if (proxy.label) {
+        return String(proxy.label);
+    }
+    if (proxy.source === 'direct') {
+        return '直连';
+    }
+    if (proxy.host && proxy.port) {
+        return `${proxy.host}:${proxy.port}`;
+    }
+    return '—';
+}
+
+/** 代理悬停：口径 + 原因（有错误时写错误） */
+function proxyTitle(account) {
+    const proxy = account?.meta?.proxy;
+    if (!proxy || typeof proxy !== 'object') {
+        return '没有代理读数';
+    }
+    if (proxy.error) {
+        return `代理不可用：${proxy.error}`;
+    }
+    if (proxy.source === 'direct') {
+        return '直连（该号没有配置代理）';
+    }
+    return `当前：${proxy.label || `${proxy.host}:${proxy.port}`}（来源 ${proxy.source || 'custom'}）`;
+}
+
 /** 凭证到期：没有到期时间写「—」；已过期 / 剩余时长分档说人话 */
 function expiryText(account) {
     const at = toNumber(account?.expiresAt);
@@ -550,20 +589,22 @@ onBeforeUnmount(() => {
             <div v-else class="ax-scroll">
                 <table class="ax-table">
                     <colgroup>
-                        <col style="width: 17%" />
-                        <col style="width: 9%" />
+                        <col style="width: 15%" />
+                        <col style="width: 7%" />
+                        <col style="width: 7%" />
+                        <col style="width: 7%" />
+                        <col style="width: 7%" />
+                        <col style="width: 7%" />
                         <col style="width: 8%" />
-                        <col style="width: 8%" />
-                        <col style="width: 8%" />
                         <col style="width: 9%" />
-                        <col style="width: 9%" />
-                        <col style="width: 32%" />
+                        <col style="width: 33%" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>账号</th>
                             <th>状态</th>
                             <th>可路由</th>
+                            <th title="账号出口代理（适配器从上游配置只读映射）">代理</th>
                             <th>凭证到期</th>
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
@@ -587,6 +628,9 @@ onBeforeUnmount(() => {
                             </td>
                             <td>
                                 <span class="chip" :class="account.routable === true ? 'ok' : 'muted'">{{ routableText(account) }}</span>
+                            </td>
+                            <td :title="proxyTitle(account)">
+                                <span class="ellipsis">{{ proxyText(account) }}</span>
                             </td>
                             <td class="mono" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                             <td class="mono" :title="coolingTitle(account)">{{ coolingText(account) }}</td>

@@ -4,7 +4,7 @@ import { NInput, NSelect } from 'naive-ui';
 import ChannelRail from '../components/ChannelRail.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import Icon from '../components/Icon.vue';
-import { fetchLimiters, forceRefresh } from '../api.js';
+import { fetchLimiters, forceRefresh, fetchAccessLimiters, refreshAccess } from '../api.js';
 import { fmtClock } from '../format.js';
 import { fmtNumber, isCreditUnit, usageUnitLabel } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -26,6 +26,49 @@ import { providerTint } from '../providerTint.js';
  */
 const REFRESH_MS = 5 * 60 * 1000;
 
+/** 接入 id：留空 = Agent2API 专属页；传了 = 新接入复用同一套页面内容 */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+
+function currentAccessLabel() {
+    if (props.accessId === 'magpie') {
+        return 'Magpie';
+    }
+    if (props.accessId) {
+        return props.accessId;
+    }
+    return 'Agent2API 网关';
+}
+
+function readonlyTitle() {
+    if (props.accessId) {
+        return `只读页：不写任何配置，改用量上限请到 ${currentAccessLabel()}`;
+    }
+    return '只读页：不写任何网关配置，改限制器请到 Agent2API 网关的账号设置';
+}
+
+function syncButtonTitle() {
+    if (props.accessId) {
+        return `立即让接入层同步一次 ${currentAccessLabel()} 账号与额度快照，再重读页面`;
+    }
+    return '立即回网关重拉账号与余额快照，再重读页面';
+}
+
+function limitersSubtitle() {
+    if (props.accessId) {
+        return 'Magpie providers.json 里的账号用量上限（accountCaps / accountWindowCaps / accountWindowAmounts）+ 此刻额度读数（跳过 = 到上限后自动恢复）。';
+    }
+    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。';
+}
+
+function readonlyFooter() {
+    if (props.accessId) {
+        return `只读页 · 不写任何配置 · 改用量上限请到 ${currentAccessLabel()}`;
+    }
+    return '只读页 · 不写任何网关配置 · 改限制器请到 Agent2API 网关';
+}
+
 const snapshot = ref(null);
 const loading = ref(false);
 const error = ref('');
@@ -45,9 +88,18 @@ async function load(force = false) {
     loading.value = true;
     try {
         if (force) {
-            await forceRefresh();
+            if (props.accessId) {
+                await refreshAccess(props.accessId);
+            } else {
+                await forceRefresh();
+            }
         }
-        const data = await fetchLimiters();
+        let data;
+        if (props.accessId) {
+            data = await fetchAccessLimiters(props.accessId);
+        } else {
+            data = await fetchLimiters();
+        }
         if (seq !== requestSeq) {
             return;
         }
@@ -331,17 +383,16 @@ function balanceText(row) {
                     <div class="lim-title-line">
                         <span class="lim-title">限制器配置</span>
                         <span class="lim-total">共 {{ summary.accounts }} 个账号 · {{ summary.channels }} 个渠道</span>
-                        <span class="lim-ro" title="只读页：不写任何网关配置，改限制器请到 Agent2API 网关的账号设置">只读</span>
+                        <span class="lim-ro" :title="readonlyTitle()">只读</span>
                     </div>
                     <p class="lim-sub">
-                        网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。
-                        没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。
+                        {{ limitersSubtitle() }}
                     </p>
                 </div>
                 <div class="lim-head-actions">
                     <span class="refresh-note">条件组更新于 {{ fmtClock(snapshot?.accountsAt) }} · 余额读数更新于 {{ fmtClock(snapshot?.usageAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读 Router 本地快照，不访问网关" @click="load(false)">刷新</button>
-                    <button class="btn small" :disabled="loading" title="立即回网关重拉账号与余额快照，再重读页面" @click="load(true)">同步</button>
+                    <button class="btn small" :disabled="loading" :title="syncButtonTitle()" @click="load(true)">同步</button>
                 </div>
             </header>
 
@@ -516,7 +567,7 @@ function balanceText(row) {
                 <span class="footer-note">
                     共 {{ summary.accounts }} 个账号 · {{ summary.withGroups }} 个带条件组 · 此刻命中 {{ summary.hit }} 个（整号 {{ summary.accountHit }} 个）
                 </span>
-                <span class="footer-note">只读页 · 不写任何网关配置 · 改限制器请到 Agent2API 网关</span>
+                <span class="footer-note">{{ readonlyFooter() }}</span>
             </div>
         </section>
     </div>

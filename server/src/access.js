@@ -57,7 +57,7 @@ function urlOr(value, fallback) {
 /**
  * 归一化整块 access 配置。
  *
- * 两家已知接入（agent2api / zcode2api）按各自的字段补默认值；
+ * 三家已知接入（agent2api / zcode2api / magpie）按各自的字段补默认值；
  * 其它接入（以后新加的独立反代）只认三样：kind（缺省 = 接入 id）、enabled、params（原样留给适配器）。
  * 未知键不再丢弃 —— 丢了这个接入就等于没配。
  *
@@ -72,6 +72,10 @@ export function normalizeAccess(input) {
     const zcode2api = source.zcode2api && typeof source.zcode2api === 'object' && !Array.isArray(source.zcode2api)
         ? source.zcode2api
         : {};
+    const magpie = source.magpie && typeof source.magpie === 'object' && !Array.isArray(source.magpie)
+        ? source.magpie
+        : {};
+    const magpieDefaults = DEFAULTS.routing.access.magpie;
     const result = {
         agent2api: {
             enabled: boolOr(agent2api.enabled, true)
@@ -89,10 +93,20 @@ export function normalizeAccess(input) {
             manageAccounts: boolOr(zcode2api.manageAccounts, ZCODE2API_DEFAULTS.manageAccounts),
             accountFamilies: stringList(zcode2api.accountFamilies),
             syncIntervalSec: secondsOr(zcode2api.syncIntervalSec, ZCODE2API_DEFAULTS.syncIntervalSec)
+        },
+        magpie: {
+            kind: 'magpie',
+            enabled: boolOr(magpie.enabled, magpieDefaults.enabled),
+            params: {
+                ...magpieDefaults.params,
+                ...(magpie.params && typeof magpie.params === 'object' && !Array.isArray(magpie.params)
+                    ? magpie.params
+                    : {})
+            }
         }
     };
     for (const [key, value] of Object.entries(source)) {
-        if (key === 'agent2api' || key === 'zcode2api') {
+        if (key === 'agent2api' || key === 'zcode2api' || key === 'magpie') {
             continue;
         }
         if (!isValidAccessId(key) || !value || typeof value !== 'object' || Array.isArray(value)) {

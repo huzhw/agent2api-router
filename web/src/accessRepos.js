@@ -28,6 +28,11 @@ const ACCESS_REPOS = {
         { label: 'Workbuddy2API Hub 仓库', url: 'https://github.com/niyouqianma/workbuddy2api-hub' },
         ROUTER_REPO
     ],
+    // Magpie 网关（插件生态的原生宿主）
+    magpie: [
+        { label: 'Magpie 仓库', url: 'https://github.com/yetone/magpie' },
+        ROUTER_REPO
+    ],
     // 桥有开源仓库；华为的 deveco CLI 只发 npm 包、没有公开仓库，所以这里只挂桥那一份
     deveco: [
         { label: 'OpenCode2API 桥仓库', url: 'https://github.com/TiaraBasori/OpenCode2API' },

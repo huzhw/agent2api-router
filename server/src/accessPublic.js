@@ -31,6 +31,10 @@ const ACCESS_UPSTREAM = Object.freeze({
         name: 'Workbuddy2API Hub',
         detail: '按 X-Realm 分 wb / codearts / raccoon 三条渠道（地址见下方参数）'
     },
+    magpie: {
+        name: 'Magpie 网关',
+        detail: '本机 Magpie（默认 18794）· 插件账号按 provider 分渠道 · 只读账号 / 额度 / 上限 / 代理后按真实账号选路'
+    },
     deveco: {
         name: 'OpenCode2API 桥 → 华为 DevEco',
         detail: '桥 → DevEco 官方无头服务 · 单账号渠道（桥地址与额度口见下方参数）'
@@ -87,6 +91,18 @@ const ACCESS_FIELDS = Object.freeze({
             { key: 'hubSettingsFile', label: 'Hub 设置文件', kind: 'text', hint: '读 agent_models 勾选，作为 wb 渠道启用名单真源' },
             { key: 'panelPasswordFile', label: 'Hub 面板密码文件', kind: 'secret', hint: '读积分包到期（hub 面板口 /accounts）；不配取设置文件同目录的 credentials-local.txt' },
             { key: 'apiKeyFile', label: 'Hub 密钥文件', kind: 'secret' },
+            { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
+        ]
+    },
+    magpie: {
+        source: 'params',
+        fields: [
+            { key: 'baseUrl', label: 'Magpie 网关地址', kind: 'text' },
+            { key: 'providers', label: '启用渠道（Magpie provider）', kind: 'list', hint: '空 = accounts / models 里出现的全部 provider' },
+            { key: 'models', label: '模型启用名单', kind: 'list', hint: '空 = 跟随 Magpie 的模型勾选；填了只收窄' },
+            { key: 'providersFile', label: 'Magpie providers.json', kind: 'text', hint: '只读：账号用量上限、代理、模型勾选' },
+            { key: 'pluginProvidersFile', label: 'Magpie plugin-providers.json', kind: 'text', hint: '只读：全量模型目录；空取 providers.json 同目录' },
+            { key: 'apiKeyFile', label: 'Magpie 密钥文件', kind: 'secret' },
             { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
         ]
     },

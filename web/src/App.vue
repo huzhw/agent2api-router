@@ -52,6 +52,14 @@ import Z2aHome from './views/Z2aHome.vue';
 import Z2aAccounts from './views/Z2aAccounts.vue';
 import Z2aQuota from './views/Z2aQuota.vue';
 import Z2aModels from './views/Z2aModels.vue';
+import MagpieOverview from './views/magpie/MagpieOverview.vue';
+import MagpieCheckin from './views/magpie/MagpieCheckin.vue';
+import MagpieBalancePatrol from './views/magpie/MagpieBalancePatrol.vue';
+import MagpieAutoChain from './views/magpie/MagpieAutoChain.vue';
+import MagpieChannels from './views/magpie/MagpieChannels.vue';
+import MagpiePools from './views/magpie/MagpiePools.vue';
+import MagpieFamilies from './views/magpie/MagpieFamilies.vue';
+import MagpieChanges from './views/magpie/MagpieChanges.vue';
 import SyncConfig from './views/SyncConfig.vue';
 import PublicModel from './views/PublicModel.vue';
 import RepoLink from './components/RepoLink.vue';
@@ -276,16 +284,63 @@ const GENERIC_ACCESS_BUSINESS = {
 /** 固定路由组：Router 本体，菜单分组不随接入接口变化 */
 const ROUTE_BUSINESS = STATIC_BUSINESSES[0];
 
+/** Magpie 接入的专属菜单：路由相关的页面与 Agent2API 同款（账号与余额 / 限制器配置 / 模型清单明细） */
+const MAGPIE_BUSINESS = {
+    key: 'magpie',
+    label: '接入 · Magpie',
+    mark: 'MP',
+    hint: 'Magpie 网关（18794）：账号 / 额度 / 模型按真实账号选路',
+    groups: [
+        {
+            title: '概览',
+            items: [
+                { id: 'mp-accounts', label: '账号与余额', icon: 'channels', hint: 'Magpie 账号的余额 / 代理 / 状态 / 用量上限 / 积分到期（只读）' },
+                { id: 'mp-limiters', label: '限制器配置', icon: 'policy', hint: 'Magpie 账号用量上限（accountCaps / accountWindowCaps）与此刻判定（只读）' },
+                { id: 'mp-overview', label: '账与签到', icon: 'stack', hint: 'Magpie 账号健康 / 额度窗口 / 今日签到（只读）' },
+                { id: 'mp-models', label: '模型清单明细', icon: 'models', hint: 'Magpie 各渠道模型、启停、能力位与计价（只读）' },
+                { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Magpie 自己的请求：谁接的、成没成功、首字与 token（只读）' }
+            ]
+        },
+        {
+            title: '模型与能力',
+            items: [
+                { id: 'mp-mapping', label: '能力档位', icon: 'policy', hint: 'Magpie 模型落在第几档规格（按能力自动算 · 只读）' },
+                { id: 'mp-channels', label: '模型网关通道', icon: 'groups', hint: 'Magpie 账号 pin / 出站模型前缀（只读）' },
+                { id: 'mp-pools', label: '模型池成员', icon: 'stack', hint: 'Router 为 Magpie 造的池成员（模型 × 账号，只读）' },
+                { id: 'mp-families', label: '渠道族', icon: 'groups', hint: 'Magpie provider 独立成族（只读）' }
+            ]
+        },
+        {
+            title: '运营',
+            items: [
+                { id: 'mp-makeup', label: '每日签到', icon: 'calendar', hint: 'Magpie 插件自动签到结果（只读）' },
+                { id: 'mp-makeuplogs', label: '每日签到日志', icon: 'list', hint: 'Magpie 插件签到逐渠道记录（只读）' },
+                { id: 'mp-balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Magpie 额度窗口与读取时刻（只读）' },
+                { id: 'mp-auto', label: '自动链路', icon: 'flow', hint: 'Router 对 Magpie 自动做了什么（零写接入）' },
+                ACCESS_TASK_ITEM,
+                { id: 'mp-changes', label: '变更记录', icon: 'list', hint: '最近接入快照与同步状态（只读）' },
+                { id: 'acc-params', label: '接入参数', icon: 'settings', hint: 'Magpie 网关地址 / provider / 只读配置文件等参数（脱敏）' }
+            ]
+        },
+        {
+            title: '失败',
+            items: [ACCESS_RULE_ITEM]
+        }
+    ]
+};
+
 /** 接入业务的静态模板：接口成功时按 key 取模板生成，失败时整份回落到 STATIC_BUSINESSES */
 const ACCESS_TEMPLATES = {
     agent2api: STATIC_BUSINESSES[1],
-    zcode2api: STATIC_BUSINESSES[2]
+    zcode2api: STATIC_BUSINESSES[2],
+    magpie: MAGPIE_BUSINESS
 };
 
 /** 接入 id → 固定中文名与图标标记（label 不跟接口文案跑） */
 const ACCESS_BUSINESS_META = {
     agent2api: { label: '接入 · Agent2API', mark: 'A2' },
     zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
+    magpie: { label: '接入 · Magpie', mark: 'MP' },
     workbuddy: { label: '接入 · 日报管家', mark: 'RB' },
     workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' },
     deveco: { label: '接入 · DevEco Code', mark: 'DE' },
@@ -525,6 +580,20 @@ const VIEWS = {
     'acc-tasks': Tasks,
     'acc-rules': SwitchVendorFail,
     'acc-tasklogs': TaskLogs,
+    // Magpie 专属页：直接复用 Agent2API 同款组件，页面内容与列信息保持一致
+    'mp-accounts': Accounts,
+    'mp-limiters': Limiters,
+    'mp-models': Models,
+    'mp-mapping': AccessTiers,
+    'mp-overview': MagpieOverview,
+    'mp-makeup': MagpieCheckin,
+    'mp-makeuplogs': MagpieCheckin,
+    'mp-balancepatrol': MagpieBalancePatrol,
+    'mp-auto': MagpieAutoChain,
+    'mp-channels': MagpieChannels,
+    'mp-pools': MagpiePools,
+    'mp-families': MagpieFamilies,
+    'mp-changes': MagpieChanges,
     'z2a-home': Z2aHome,
     'z2a-accounts': Z2aAccounts,
     'z2a-quota': Z2aQuota,
@@ -610,6 +679,19 @@ const VIEW_META = {
     'acc-tasklogs': { title: '定时任务日志', subtitle: '这家接入的定时任务失败记录（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
     'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
+    'mp-accounts': { title: '账号与余额', subtitle: 'Magpie 账号与余额：按提供商分组，状态 / 限流 / 代理 / 余额 / 积分到期（只读快照）' },
+    'mp-limiters': { title: '限制器配置', subtitle: 'Magpie providers.json 的用量上限（accountCaps / accountWindowCaps）+ 此刻判定（只读）' },
+    'mp-models': { title: '模型清单明细', subtitle: 'Magpie 渠道 × 模型清单：启用 / 停用、能力位、思考档位与计价（只读）' },
+    'mp-overview': { title: '账与签到', subtitle: 'Magpie 账号健康 · 额度窗口 · 今日签到（Magpie 插件签到结果，只读）' },
+    'mp-mapping': { title: '能力档位', subtitle: 'Magpie 模型落在第几档规格 · 按模型能力自动算（只读）' },
+    'mp-channels': { title: '模型网关通道', subtitle: 'Magpie 账号 pin 与出站模型前缀（X-Magpie-Account 单号定向，只读）' },
+    'mp-pools': { title: '模型池成员', subtitle: 'Router 为 Magpie 造的模型池成员与可路由账号（只读）' },
+    'mp-families': { title: '渠道族', subtitle: 'Magpie provider 独立成族（只读）' },
+    'mp-makeup': { title: '每日签到', subtitle: 'Magpie 插件自动签到结果（plugin-checkin.json，只读）' },
+    'mp-makeuplogs': { title: '每日签到日志', subtitle: 'Magpie 插件签到逐渠道记录（只读）' },
+    'mp-balancepatrol': { title: '余额巡检', subtitle: 'Magpie 额度窗口与读取时刻（只读快照，不驱动 Magpie 查询）' },
+    'mp-auto': { title: '自动链路', subtitle: 'Router 对 Magpie 自动做了什么（只读同步 + 单号定向，零写接入）' },
+    'mp-changes': { title: '变更记录', subtitle: 'Magpie 接入最近快照与同步状态（只读）' },
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
     'z2a-accounts': { title: '账号池 · Zcode2API', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
     'z2a-quota': { title: '额度明细 · Zcode2API', subtitle: '按模型汇总剩余 / 已用 / 总量与额度到期（只读）' },
@@ -695,7 +777,21 @@ const VIEW_PROPS = {
     'sw-channel': { stage: 'sw-channel' },
     'sw-sort': { stage: 'sw-sort' },
     'sw-account': { stage: 'sw-account' },
-    'sw-fail': { stage: 'sw-fail' }
+    'sw-fail': { stage: 'sw-fail' },
+    // Magpie 专属页固定看 magpie 接入（不随当前业务切换）
+    'mp-accounts': { accessId: 'magpie' },
+    'mp-limiters': { accessId: 'magpie' },
+    'mp-models': { accessId: 'magpie' },
+    'mp-mapping': { accessId: 'magpie' },
+    'mp-overview': { accessId: 'magpie' },
+    'mp-makeup': { accessId: 'magpie' },
+    'mp-makeuplogs': { accessId: 'magpie', logs: true },
+    'mp-balancepatrol': { accessId: 'magpie' },
+    'mp-auto': { accessId: 'magpie' },
+    'mp-channels': { accessId: 'magpie' },
+    'mp-pools': { accessId: 'magpie' },
+    'mp-families': { accessId: 'magpie' },
+    'mp-changes': { accessId: 'magpie' }
 };
 
 /**
@@ -994,6 +1090,10 @@ VIEW_BUSINESS.set('z2a-home', 'zcode2api');
 // z2a-tiers / z2a-settings 走通用组件但要固定归 Zcode2API（acc-* 才是随当前业务走）
 VIEW_BUSINESS.set('z2a-tiers', 'zcode2api');
 VIEW_BUSINESS.set('z2a-settings', 'zcode2api');
+// Magpie 专属页固定归 Magpie 子系统（深链直进也落对）
+for (const id of ['mp-accounts', 'mp-limiters', 'mp-models', 'mp-mapping', 'mp-overview', 'mp-makeup', 'mp-makeuplogs', 'mp-balancepatrol', 'mp-auto', 'mp-channels', 'mp-pools', 'mp-families', 'mp-changes']) {
+    VIEW_BUSINESS.set(id, 'magpie');
+}
 
 /**
  * 三套菜单：
@@ -1020,6 +1120,12 @@ const NAV_COMMON = {
         { title: '核心运行', ids: ['z2a-accounts', 'z2a-quota', 'z2a-tiers', 'z2a-models', 'z2a-settings'] },
         { title: '日志', ids: ['acc-requests'] },
         { title: '任务', ids: ['acc-tasks'] },
+        { title: '失败', ids: ['acc-rules'] }
+    ],
+    magpie: [
+        { title: '核心运行', ids: ['mp-accounts', 'mp-limiters', 'mp-overview', 'mp-models'] },
+        { title: '日志', ids: ['acc-requests'] },
+        { title: '任务与配额', ids: ['mp-makeup', 'mp-balancepatrol', 'acc-tasks', 'mp-auto'] },
         { title: '失败', ids: ['acc-rules'] }
     ]
 };
@@ -1081,7 +1187,17 @@ const NAV_SUBMENUS = {
         },
         { key: 'logs', label: '运行日志', icon: 'list', ids: ['makeuplogs', 'changes'] }
     ],
-    zcode2api: []
+    zcode2api: [],
+    magpie: [
+        {
+            key: 'models',
+            label: '模型与能力',
+            icon: 'models',
+            ids: ['mp-mapping', 'mp-channels', 'mp-pools', 'mp-families'],
+            groups: [{ title: '模型配置', ids: ['mp-mapping', 'mp-channels', 'mp-pools', 'mp-families'] }]
+        },
+        { key: 'logs', label: '运行日志', icon: 'list', ids: ['mp-makeuplogs', 'mp-changes'] }
+    ]
 };
 
 const activeBusinessKey = ref(VIEW_BUSINESS.get(activeView.value) ?? 'route');
@@ -1109,6 +1225,7 @@ const activeBusiness = computed(() => businesses.value.find(item => item.key ===
 const ACCESS_OVERVIEW_VIEWS = {
     agent2api: 'a2a-home',
     zcode2api: 'z2a-home',
+    magpie: 'acc-home',
     workbuddy: 'acc-home'
 };
 

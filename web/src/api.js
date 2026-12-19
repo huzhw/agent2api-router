@@ -230,6 +230,55 @@ export async function fetchAccessAccounts(accessId) {
 }
 
 /**
+ * 某家接入的「账号与余额」页状态（形状对齐 /api/router/state，给 Accounts.vue 复用）。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessState(accessId) {
+    return requestJson(`/api/router/access/state?access=${encodeURIComponent(String(accessId ?? ''))}`);
+}
+
+/**
+ * 某家接入的「模型清单明细」页目录（形状对齐 /api/router/models，给 Models.vue 复用）。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessModels(accessId) {
+    return requestJson(`/api/router/access/models?access=${encodeURIComponent(String(accessId ?? ''))}`);
+}
+
+/**
+ * 某家接入的「限制器配置」页快照（形状对齐 /api/router/limiters，给 Limiters.vue 复用）。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessLimiters(accessId) {
+    return requestJson(`/api/router/access/limiters?access=${encodeURIComponent(String(accessId ?? ''))}`);
+}
+
+/**
+ * 某家接入的「账与签到」页读数（账号健康 / 额度 + 插件签到结果，只读）。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessOverview(accessId) {
+    return requestJson(`/api/router/access/overview?access=${encodeURIComponent(String(accessId ?? ''))}`);
+}
+
+/**
+ * 让某家接入立刻同步一轮（页面「同步」按钮用）。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function refreshAccess(accessId) {
+    return requestJson('/api/router/access/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access: String(accessId ?? '') })
+    });
+}
+
+/**
  * 模型清单（按渠道分组的模型清单，含启停状态）。
  */
 export async function fetchModels() {

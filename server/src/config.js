@@ -20,6 +20,12 @@ export const ROOT_DIR = path.resolve(__dirname, '..');
 /** 运行数据目录：日志等（gitignore） */
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
 
+/**
+ * Magpie 配置目录：此机 Magpie 的配置目录在 Y 盘（%APPDATA% 下没有 providers.json，
+ * Router 服务账号的 %APPDATA% 也不在管理员会话里）；可用 MAGPIE_CONFIG_DIR 覆盖。
+ */
+const MAGPIE_CONFIG_DIR = process.env.MAGPIE_CONFIG_DIR || 'Y:\\00000-AI工具\\magpie\\config';
+
 const CONFIG_FILE = path.join(ROOT_DIR, 'config.json');
 
 export const DEFAULTS = {
@@ -534,6 +540,26 @@ export const DEFAULTS = {
                     hubSettingsFile: 'D:\\tools\\workbuddy2api-hub\\accounts\\settings.json',
                     channels: { wb: false, codearts: true, raccoon: true },
                     models: []
+                }
+            },
+            /**
+             * Magpie 接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
+             * 本机 Magpie 网关默认 18794，按 provider 分渠道、按账号 pin 定向（只做路由层）。
+             * - providers 空 = 不限制（accounts / models 里出现的全部 provider）；
+             * - providersFile 只读：账号用量上限、代理、模型勾选；
+             * - models 是 Router 侧模型启用名单（空 = 跟随 Magpie 勾选）。
+             */
+            magpie: {
+                kind: 'magpie',
+                enabled: false,
+                params: {
+                    baseUrl: 'http://127.0.0.1:18794',
+                    providers: ['raccoon'],
+                    models: [],
+                    providersFile: MAGPIE_CONFIG_DIR ? path.join(MAGPIE_CONFIG_DIR, 'providers.json') : '',
+                    pluginProvidersFile: MAGPIE_CONFIG_DIR ? path.join(MAGPIE_CONFIG_DIR, 'plugin-providers.json') : '',
+                    apiKeyFile: path.join(DATA_DIR, 'magpie.key'),
+                    apiKeyEnv: 'MAGPIE_API_KEY'
                 }
             },
             /**

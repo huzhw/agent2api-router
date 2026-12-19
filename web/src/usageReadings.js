@@ -400,6 +400,21 @@ export function usageDetailLines(usage) {
         seen.add(name);
         lines.push({ name, view, tone: 'muted' });
     }
+    // 逐窗口额度（Magpie 的 Credits / Daily pool 等）：余额格已经按窗口画，
+    // 详情弹层与悬停说明也必须能逐条列出，不能只剩「没有可读的积分明细」。
+    const seenWindow = new Set(lines.map(line => line.name));
+    for (const row of usageWindows(usage)) {
+        const name = row.label || row.window || '额度';
+        if (!name || seenWindow.has(name)) {
+            continue;
+        }
+        seenWindow.add(name);
+        lines.push({
+            name,
+            view: row.view || '—',
+            tone: row.tone || 'muted'
+        });
+    }
     const subscription = usage.subscription;
     if (subscription && typeof subscription.planName === 'string' && subscription.planName.trim()) {
         lines.push({ name: '套餐', view: subscription.planName.trim(), tone: 'muted' });

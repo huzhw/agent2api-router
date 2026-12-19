@@ -7,7 +7,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh } from '../api.js';
+import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { soonestCreditExpiry } from '../../../shared/creditExpiry.js';
@@ -25,6 +25,41 @@ import { maskAccount, maskAccountName } from '../mask.js';
  * 时间 / 金额 / 到期归一走公共帮手（format.js），本页不再各抄一份。
  */
 const REFRESH_MS = 15000;
+
+/**
+ * 接入 id：留空 = Agent2API 专属页（老行为，读 /api/router/state）；
+ * 传了 = 某家新接入复用同一套页面内容（数据走 /api/router/access/state）。
+ */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+
+/** 当前页展示的接入名（只用于页面文案，不参与选路） */
+function currentAccessLabel() {
+    if (props.accessId === 'magpie') {
+        return 'Magpie';
+    }
+    if (props.accessId) {
+        return props.accessId;
+    }
+    return 'Agent2API 网关';
+}
+
+/** 只读提示：写入口在各自上游控制台 */
+function readonlyTitle() {
+    if (props.accessId) {
+        return `只读快照：启停、代理、添加账号等写操作请到 ${currentAccessLabel()} 操作`;
+    }
+    return '只读快照：启停、代理、添加账号、查询余额等写操作请到 Agent2API 网关操作';
+}
+
+/** 同步按钮提示：Agent2API 是回网关重拉，其它接入是让适配器 sync 一轮 */
+function syncTitle() {
+    if (props.accessId) {
+        return `立即让接入层同步一次 ${currentAccessLabel()} 账号 / 额度，再重读页面`;
+    }
+    return '立即回 Agent2API 网关重拉账号 / 余额 / 连接数，再重读页面';
+}
 
 const state = ref(emptyState());
 const keyword = ref('');
@@ -56,9 +91,18 @@ async function load(force = false) {
     loading.value = true;
     try {
         if (force) {
-            await forceRefresh();
+            if (props.accessId) {
+                await refreshAccess(props.accessId);
+            } else {
+                await forceRefresh();
+            }
         }
-        const data = await fetchState();
+        let data;
+        if (props.accessId) {
+            data = await fetchAccessState(props.accessId);
+        } else {
+            data = await fetchState();
+        }
         // 已经有更新的一轮在跑 / 已跑完 → 丢弃本轮结果
         if (seq !== requestSeq) {
             return;
@@ -67,6 +111,8 @@ async function load(force = false) {
         updatedAt.value = Date.now();
         if (data.gateway.ok) {
             errorText.value = '';
+        } else if (props.accessId) {
+            errorText.value = `接入读数失败：${data.gateway.lastError || '未知错误'}`;
         } else {
             errorText.value = `网关不可达：${data.gateway.lastError || '未知错误'}`;
         }
@@ -90,10 +136,21 @@ async function load(force = false) {
  */
 async function loadModelCatalog() {
     try {
-        const payload = await fetchModels();
         const map = new Map();
-        for (const provider of payload.catalog?.providers ?? []) {
-            map.set(provider.id, Array.isArray(provider.models) ? provider.models : []);
+        if (props.accessId) {
+            // 新接入：跨接入目录里取本接入的渠道 → 模型（provider.id 是复合键，与账号 provider 对齐）
+            const payload = await fetchCatalog();
+            for (const provider of payload.providers ?? []) {
+                if (provider.accessId !== props.accessId) {
+                    continue;
+                }
+                map.set(provider.id, Array.isArray(provider.models) ? provider.models : []);
+            }
+        } else {
+            const payload = await fetchModels();
+            for (const provider of payload.catalog?.providers ?? []) {
+                map.set(provider.id, Array.isArray(provider.models) ? provider.models : []);
+            }
         }
         providerModels.value = map;
     } catch {
@@ -213,6 +270,12 @@ const familyMap = ref({});
 const familyMembers = ref({});
 
 async function loadFamilies() {
+    if (props.accessId) {
+        // 新接入的渠道族由接入层复合键隔离，这里不需要 Agent2API 的族表
+        familyMap.value = {};
+        familyMembers.value = {};
+        return;
+    }
     try {
         const payload = await fetchFamilies();
         const map = {};
@@ -367,6 +430,14 @@ function statusMeta(account) {
  * 模型级受限（limiterBlockedModels 非空）只在号本身正常时显示 —— 那时号还能跑别的模型。
  */
 function limitMeta(account) {
+    if (account.limitedReason === 'magpieCap') {
+        const detail = account?.meta?.capsDetail || '账号窗口用量达到 Magpie providers.json 配的用量上限';
+        return {
+            text: '用量上限·已跳过',
+            cls: 'warn',
+            title: `Magpie 用量上限命中：${detail}（Magpie 转发时会跳过该账号；Router 同步跳过它，不再对着超限号重试）`
+        };
+    }
     if (account.limitedReason === 'balance' && account.blockedSource === 'zero') {
         const unit = usageUnitLabel(String(account.balance?.unit ?? '')).trim();
         return {
@@ -733,7 +804,7 @@ function detailRows(account) {
         { label: '凭证到期', value: account.expiresAt ? `${expiryText(account)}（${fmtFullTime(account.expiresAt)}）` : '—' },
         { label: '续期方式', value: renewalMeta(account)?.detail ?? '—' },
         { label: '暂停至', value: account.coolingUntil ? fmtFullTime(account.coolingUntil) : '—' },
-        { label: '今日已签', value: account.checkedInToday ? `已签（${fmtFullTime(account.checkedInAt)}）` : '未签' },
+        { label: '今日已签', value: account.checkedInToday ? `已签（${fmtFullTime(account.checkedInAt)}）` : (props.accessId ? '—' : '未签') },
         { label: '连续签到', value: account.streakDays > 0 ? `${account.streakDays} 天` : '—' },
         { label: '加入时间', value: fmtFullTime(account.addedAt) },
         { label: '更新时间', value: fmtFullTime(account.updatedAt) }
@@ -799,11 +870,11 @@ function detailRows(account) {
                 <button class="btn small" :disabled="filteredGroups.length === 0" @click="toggleAllGroups">
                     {{ allCollapsed ? '展开全部' : '折叠全部' }}
                 </button>
-                <span class="ro-chip" title="只读快照：启停、代理、添加账号、查询余额等写操作请到 Agent2API 网关操作">只读快照</span>
+                <span class="ro-chip" :title="readonlyTitle()">只读快照</span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
-                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 余额 / 连接数，再重读页面" @click="load(true)">同步</button>
+                    <button class="btn small" :disabled="loading" :title="syncTitle()" @click="load(true)">同步</button>
                 </div>
             </div>
 

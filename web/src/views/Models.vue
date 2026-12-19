@@ -5,7 +5,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { providerTint } from '../providerTint.js';
 import { ensureIcons } from '../icons.js';
-import { fetchModels, forceRefresh, fetchConfig } from '../api.js';
+import { fetchModels, forceRefresh, fetchConfig, fetchAccessModels, refreshAccess } from '../api.js';
 import { fmtTokensCoarse, fmtClock } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { verdictOf } from '../precisionVerdict.js';
@@ -23,6 +23,38 @@ import { CHANNEL_TOP_LEVELS, levelOrderOf, topLevelOf } from '../../../shared/re
  * token 用粗显示（fmtTokensCoarse），目录是浏览清单，整数更好扫读。
  */
 const REFRESH_MS = 3 * 60 * 60 * 1000;
+
+/** 接入 id：留空 = Agent2API 专属页；传了 = 新接入复用同一套页面内容 */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+
+/** 当前页展示的接入名（只用于页面文案） */
+function currentAccessLabel() {
+    if (props.accessId === 'magpie') {
+        return 'Magpie';
+    }
+    if (props.accessId) {
+        return props.accessId;
+    }
+    return 'Agent2API 网关';
+}
+
+/** 同步按钮提示 */
+function syncButtonTitle() {
+    if (props.accessId) {
+        return `立即让接入层同步一次 ${currentAccessLabel()} 模型目录，再重读页面`;
+    }
+    return '立即回 Agent2API 网关重拉模型清单，再重读页面';
+}
+
+/** 页脚只读说明 */
+function readonlyFooterNote() {
+    if (props.accessId) {
+        return `只读快照 · 模型勾选请到 ${currentAccessLabel()} 里操作`;
+    }
+    return '只读快照 · 启停请到 Agent2API 网关操作';
+}
 
 const catalog = ref({
     providers: [],
@@ -61,7 +93,12 @@ async function pullAliases() {
  * 目录形状缺失时保留上一份 / 初始值，别把模板里的 counts 打成 undefined。
  */
 async function pullFromRouter() {
-    const payload = await fetchModels();
+    let payload;
+    if (props.accessId) {
+        payload = await fetchAccessModels(props.accessId);
+    } else {
+        payload = await fetchModels();
+    }
     const next = payload?.catalog;
     if (next && Array.isArray(next.providers)) {
         catalog.value = {
@@ -95,7 +132,11 @@ async function refreshLocal() {
 async function syncNow() {
     loading.value = true;
     try {
-        await forceRefresh();
+        if (props.accessId) {
+            await refreshAccess(props.accessId);
+        } else {
+            await forceRefresh();
+        }
         await pullFromRouter();
     } catch {
         // 失败保留上次数据
@@ -379,7 +420,7 @@ const filterLabel = computed(() => {
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 3 小时自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                     <button class="btn small" :disabled="loading" title="重读 router 本地目录，不访问网关" @click="refreshLocal">刷新</button>
-                    <button class="btn small" :disabled="loading" title="立即回 Agent2API 网关重拉模型清单，再重读页面" @click="syncNow">同步</button>
+                    <button class="btn small" :disabled="loading" :title="syncButtonTitle()" @click="syncNow">同步</button>
                     <button class="btn small" title="查看渠道指定的最高思考档，其余渠道按网关全局表取最高" @click="rulesOpen = true">档位规则</button>
                 </div>
             </div>
@@ -510,7 +551,7 @@ const filterLabel = computed(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">显示 {{ shownTotal }} 个模型 · 全量 {{ catalog.counts.total }} · {{ filteredProviders.length }} 个渠道</span>
-                <span class="footer-note">只读快照 · 启停请到 Agent2API 网关操作</span>
+                <span class="footer-note">{{ readonlyFooterNote() }}</span>
                 <span class="footer-note">渠道情报公开资料核实 {{ VERIFIED_AT }}（非实测）</span>
             </div>
         </section>

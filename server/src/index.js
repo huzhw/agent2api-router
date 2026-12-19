@@ -12,6 +12,7 @@ import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { buildLimiterSnapshot } from './limiterView.js';
+import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView } from './accessView.js';
 import { createGatewayCheckinSwitch, ENFORCE_INTERVAL_MS as GATEWAY_CHECKIN_GUARD_INTERVAL_MS } from './gatewayCheckinSwitch.js';
 import { createBalancePatrol, TICK_MS as BALANCE_PATROL_TICK_MS } from './balancePatrol.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
@@ -3044,6 +3045,143 @@ app.get('/api/router/access/accounts', async (request) => {
             };
         })
     };
+});
+
+/**
+ * 接入的「账号与余额 / 模型清单明细 / 限制器配置」页数据（形状对齐 Agent2API 同款页面）：
+ * 让新接入复用 Accounts.vue / Models.vue / Limiters.vue，页面内容与 Agent2API 页保持一致。
+ */
+app.get('/api/router/access/state', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim() || 'agent2api';
+    return buildAccessStateView(accessHub.snapshot(), accessId, {
+        rankOf: provider => channelRank.rankOf(provider)
+    });
+});
+
+app.get('/api/router/access/models', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim();
+    const adapter = accessId ? accessHub.adapterOf(accessId) : null;
+    const pricing = adapter && typeof adapter.catalogPricing === 'function' ? adapter.catalogPricing() : null;
+    return buildAccessCatalogView(accessHub.snapshot(), accessId, {
+        pricing,
+        reasoningLevels: registry.state.modelCatalog?.reasoningLevels ?? []
+    });
+});
+
+app.get('/api/router/access/limiters', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim();
+    return buildAccessLimitersView(accessHub.snapshot(), accessId, {
+        rankOf: provider => channelRank.rankOf(provider)
+    });
+});
+
+/**
+ * 接入的「账与签到」页读数：账号健康 / 额度窗口 + Magpie 插件签到结果（只读）。
+ * 签到结果直接读 Magpie 配置目录下 plugin-checkin.json（与 providers.json 同目录）；
+ * 读不到就空表，不影响账号读数。
+ */
+app.get('/api/router/access/overview', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim() || 'magpie';
+    const snapshot = accessHub.snapshot();
+    const state = buildAccessStateView(snapshot, accessId, {
+        rankOf: provider => channelRank.rankOf(provider)
+    });
+    const row = accessHub.accessInfo().find(item => item.id === accessId) ?? null;
+    const channelLabels = new Map((state.channels ?? []).map(channel => [channel.channelId, channel.label]));
+    const accounts = [];
+    for (const channel of state.channels ?? []) {
+        for (const account of channel.accounts ?? []) {
+            accounts.push({
+                id: account.id,
+                name: account.name,
+                channelId: channel.channelId,
+                providerLabel: channel.label,
+                status: account.status,
+                enabled: account.enabled,
+                routable: account.routable,
+                limited: account.limited,
+                limitedReason: account.limitedReason,
+                balance: account.balance,
+                usage: account.usage,
+                proxy: account.proxy,
+                plan: account.meta?.plan || '',
+                alias: account.meta?.alias || account.name,
+                capsHit: account.meta?.capsHit === true,
+                capsDetail: account.meta?.capsDetail || ''
+            });
+        }
+    }
+    let checkin = [];
+    const providerIds = new Set((state.channels ?? []).map(channel => channel.channelId));
+    const params = config.routing?.access?.[accessId]?.params ?? {};
+    const providersFile = String(params.providersFile ?? '').trim();
+    if (providersFile) {
+        try {
+            const checkinFile = path.join(path.dirname(providersFile), 'plugin-checkin.json');
+            const parsed = JSON.parse(fs.readFileSync(checkinFile, 'utf8'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                for (const [key, value] of Object.entries(parsed)) {
+                    if (!value || typeof value !== 'object') {
+                        continue;
+                    }
+                    const provider = String(key).split('|')[0] || '';
+                    if (providerIds.size > 0 && !providerIds.has(provider)) {
+                        continue;
+                    }
+                    checkin.push({
+                        provider,
+                        providerName: channelLabels.get(provider) || provider,
+                        day: String(value.day ?? ''),
+                        at: String(value.at ?? ''),
+                        outcome: String(value.outcome ?? ''),
+                        msg: String(value.msg ?? '')
+                    });
+                }
+            }
+        } catch {
+            checkin = [];
+        }
+    }
+    return {
+        accessId,
+        at: Number(snapshot.refreshedAt) || 0,
+        access: row ? {
+            id: row.id,
+            label: row.label,
+            enabled: row.enabled,
+            health: row.health,
+            error: row.error,
+            scale: row.scale,
+            capabilities: row.capabilities
+        } : null,
+        summary: state.summary,
+        accounts,
+        checkin
+    };
+});
+
+/** 让某家接入立刻同步一轮（页面「同步」按钮用）：适配器 sync + 重算合并视图 */
+app.post('/api/router/access/refresh', async (request, reply) => {
+    const accessId = String(request.body?.access ?? request.query?.access ?? '').trim();
+    if (!accessId) {
+        reply.code(400).send({ error: '缺少 access' });
+        return;
+    }
+    const adapter = accessHub.adapterOf(accessId);
+    if (!adapter) {
+        reply.code(404).send({ error: `没有这个接入：${accessId}` });
+        return;
+    }
+    try {
+        if (typeof adapter.sync === 'function') {
+            await adapter.sync();
+        }
+        refreshAccessHub();
+        return { ok: true, accessId };
+    } catch (error) {
+        reply.code(502).send({ error: `接入同步失败：${error?.message || String(error)}` });
+        return;
+    }
 });
 
 /**
