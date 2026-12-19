@@ -109,6 +109,14 @@ export const RACCOON_CREDIT_CODE = 1000007;
 export const RACCOON_CREDIT_WORD = '积分余额不足';
 
 /**
+ * meoo 积分不足码：账号可用积分不够时，上游回 403
+ * `{error:{code:"QUOTA_EXCEEDED",message:"积分余额不足，请充值后继续使用",type:"invalid_request_error"}}`。
+ * 额度是号自己的问题，与凭证 / 请求内容无关：按额度类只冷却该号、本单换号重试。
+ */
+export const MEOO_CREDIT_CODE = 'QUOTA_EXCEEDED';
+export const MEOO_CREDIT_WORD = '积分余额不足';
+
+/**
  * minimax-code 上游 1008：账号对当前模型的可用额度不足。
  * 回执原文「usage limit reached: insufficient balance (1008)」，type=rate_limit_exceeded，
  * reset_at 是尝试后 10 分钟（连撞翻倍 20 / 40 分钟）。实测 2026-12-07 起 MiniMax-M4 在
@@ -189,6 +197,9 @@ export const ACCESS_AGENT2API = 'agent2api';
 
 /** 规则归属：zcode2api 接入（单渠道反代 ZCode，渠道 id 固定 zcode） */
 export const ACCESS_ZCODE2API = 'zcode2api';
+
+/** 规则归属：magpie 接入（本机 Magpie 网关，按 provider 分渠道） */
+export const ACCESS_MAGPIE = 'magpie';
 
 /**
  * zcode2api 模型不可用的条目排除时长：真源在 shared/failureDurations.js 的
@@ -272,6 +283,70 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `raccoon 账号积分不足 1000007（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.raccoonCreditLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'magpie-raccoon-credit-400',
+        access: ACCESS_MAGPIE,
+        provider: 'raccoon',
+        label: 'Magpie raccoon 账号积分不足（400 + 1000007）',
+        match: {
+            statuses: [400],
+            // 与 Agent2API 下的 raccoon 规则同口径：上游业务码优先，插件没透出时认原文文案
+            upstreamCodes: [RACCOON_CREDIT_CODE],
+            messageIncludes: [RACCOON_CREDIT_WORD]
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 积分不足是号的问题：只冷却该号，渠道不退避、不罚渠道换号锁
+            accountCooldownSec: FIXED_FAILURE_SEC.raccoonCreditLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `Magpie raccoon 账号积分不足 1000007（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.raccoonCreditLock)}，本单换渠道重试）`
+        }
+    },
+    {
+        id: 'magpie-usage-cap-429',
+        access: ACCESS_MAGPIE,
+        provider: 'raccoon',
+        label: 'Magpie 用量上限（429 usage cap reached）',
+        match: {
+            statuses: [429],
+            // Magpie 自己的用量上限回执固定是 "usage cap reached: ... past its X% cap"
+            messageIncludes: ['usage cap reached']
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 用满上限是号自己的额度问题，不是上游风控限流：只冷却该号，不计 429 升级、不退避渠道
+            accountCooldownSec: FIXED_FAILURE_SEC.magpieUsageCapLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `Magpie 用量上限 429（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.magpieUsageCapLock)}，本单换号/换渠道重试）`
+        }
+    },
+    {
+        id: 'meoo-credit-403',
+        access: ACCESS_AGENT2API,
+        provider: 'meoo',
+        label: 'meoo 账号积分不足（403 + QUOTA_EXCEEDED）',
+        match: {
+            statuses: [403],
+            // 上游把额度耗尽包成 403：业务码是首选识别，插件没透出时认原文文案，两者 OR。
+            // 只认这一组固定信号，meoo 的其它 403（凭证 / 权限）仍按通用分支处理
+            codes: [MEOO_CREDIT_CODE],
+            messageIncludes: [MEOO_CREDIT_WORD]
+        },
+        decision: {
+            kind: 'quota',
+            retryable: true,
+            // 额度是号自己的问题：只冷却该号，渠道不退避；不罚渠道换号锁，
+            // 本单立刻换到同渠道或别的渠道还有余额的号
+            accountCooldownSec: FIXED_FAILURE_SEC.meooCreditLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `meoo 账号积分不足 ${MEOO_CREDIT_CODE}（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.meooCreditLock)}，本单换号重试）`
         }
     },
     {

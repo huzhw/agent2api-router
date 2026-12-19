@@ -48,7 +48,8 @@ import {
     ZCODE2API_AUTH_LOCK_SEC,
     ACCESS_WILDCARD,
     ACCESS_AGENT2API,
-    ACCESS_ZCODE2API
+    ACCESS_ZCODE2API,
+    ACCESS_MAGPIE
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
@@ -493,6 +494,29 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(ZCODE2API_AUTH_LOCK_SEC)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · zcode2api-key-denied'
+        },
+        {
+            key: 'magpieRaccoonCredit',
+            access: ACCESS_MAGPIE,
+            label: 'Magpie raccoon 账号积分不足（400 + 1000007）',
+            trigger: `Magpie 转发 raccoon 的请求返回 400，上游业务码 ${RACCOON_CREDIT_CODE}`
+                + `或文案含「${RACCOON_CREDIT_WORD}」`,
+            scope: '账号',
+            action: '只冷却该号，本单换号 / 换渠道重试；不退避渠道、不罚渠道换号锁',
+            current: `${asDuration(FIXED_FAILURE_SEC.raccoonCreditLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · magpie-raccoon-credit-400'
+        },
+        {
+            key: 'magpieUsageCap',
+            access: ACCESS_MAGPIE,
+            label: 'Magpie 用量上限（429 usage cap reached）',
+            trigger: 'Magpie 返回 429，文案含 usage cap reached（账号窗口用量达到 providers.json 配的上限）',
+            scope: '账号',
+            action: '只冷却该号，本单换号 / 换渠道重试；不计 429 升级、不退避渠道（适配器通常已按 accountCaps 提前判成不可路由）',
+            current: `${asDuration(FIXED_FAILURE_SEC.magpieUsageCapLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · magpie-usage-cap-429'
         },
         {
             key: 'externalInflight',

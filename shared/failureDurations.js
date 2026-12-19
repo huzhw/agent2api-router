@@ -24,6 +24,19 @@ export const FIXED_FAILURE_SEC = {
      * 不够一次请求的消耗），零额度硬闸拦不住它，这 30 分钟用来补这个空窗、避免同一单连续撞同一个空号。
      */
     raccoonCreditLock: 1800,
+    /**
+     * Magpie 用量上限（429 usage cap reached）：该号冷却 30 分钟。
+     * 上限由 Magpie 按账号窗口设（如 Credits 93% / Daily pool 90%），到上限 Magpie 直接回 429；
+     * 适配器通常已按 providers.json 的 accountCaps 提前判成不可路由，这条兜底用于读数没刷新 /
+     * 上限刚被改到的空窗，避免按普通 429 升级成锁号 + 退避整条渠道。
+     */
+    magpieUsageCapLock: 1800,
+    /**
+     * meoo 积分不足（403 + code QUOTA_EXCEEDED / 文案「积分余额不足」）：该号冷却 30 分钟。
+     * 额度是号自己的问题，渠道不退避；零额度硬闸要等余额快照刷到 ≤0 才拦，
+     * 这 30 分钟补「读数还没刷到」的空窗，避免同一单连续重撞同一个空号。
+     */
+    meooCreditLock: 1800,
     /** Loomy 上游 4xx：该号锁 2 小时 */
     loomyAccountLock: 2 * 3600,
     /** Loomy 上游 4xx：整条渠道退避 1 小时 */

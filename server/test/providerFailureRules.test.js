@@ -25,12 +25,12 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 一条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 一条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
-    // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'tabbit', 'trae', 'wb', 'zcode', 'zcode']);
+    // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'wb', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -148,6 +148,51 @@ test('raccoon 积分不足 1000007：只冷却该号 30 分钟，本单换号重
         provider: 'raccoon-plugin'
     });
     assert.equal(plain.kind, 'badRequest');
+    assert.equal(plain.retryable, false);
+});
+
+test('meoo 积分不足 403：只冷却该号 30 分钟，本单换号重试', () => {
+    const body = bodyOf({
+        code: 'QUOTA_EXCEEDED',
+        message: '积分余额不足，请充值后继续使用',
+        type: 'invalid_request_error'
+    });
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: body,
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(decision.kind, 'quota', '积分耗尽是额度问题，不是凭证失效');
+    assert.equal(decision.retryable, true, '必须换号 / 换渠道重试，不能把 403 回给客户端');
+    assert.equal(decision.passthrough, false);
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.meooCreditLock, '只冷却该号 30 分钟');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁：本单立刻换到有余额的号');
+    assert.match(decision.reason, /QUOTA_EXCEEDED/);
+
+    // 插件没透出错误码时靠文案兜底
+    const byMessage = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ message: '积分余额不足，请充值后继续使用' }),
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(byMessage.kind, 'quota');
+
+    // 别的渠道带同码 / 同文案不命中，仍按通用 403 兜底（auth、不重试）
+    const other = classifyFailure({ status: 403, bodyText: body, routing, provider: 'autoclaw' });
+    assert.equal(other.kind, 'auth');
+    assert.equal(other.retryable, false);
+
+    // 同渠道其它 403（既无业务码也无这句文案）仍按通用 403 兜底
+    const plain = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ code: 'meoo_upstream', message: 'bad credential' }),
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(plain.kind, 'auth');
     assert.equal(plain.retryable, false);
 });
 
