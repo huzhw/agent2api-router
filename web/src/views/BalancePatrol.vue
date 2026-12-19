@@ -8,11 +8,99 @@ import {
     fetchBalancePatrol,
     saveBalancePatrolConfig,
     runBalancePatrolNow,
-    disableGatewayAutoQuery
+    disableGatewayAutoQuery,
+    fetchAccessOverview,
+    refreshAccess
 } from '../api.js';
 import { fmtClock } from '../format.js';
 import { askConfirm } from '../confirm.js';
 import { ensureChannelMeta, providerRank } from '../composables/useChannelMeta.js';
+import { fmtNumber, usageUnitLabel, usageWindowView } from '../usageReadings.js';
+
+/**
+ * 接入 id：留空 = Agent2API 专属页；传了 = 某家接入复用同款版式，只读展示额度快照。
+ */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+const isAccess = computed(() => Boolean(props.accessId));
+const accessLabel = computed(() => (props.accessId === 'magpie' ? 'Magpie' : (props.accessId || '接入')));
+const accessData = ref(null);
+const accessError = ref('');
+const accessLoading = ref(false);
+const accessUpdatedAt = ref(0);
+const accessAccounts = computed(() => (Array.isArray(accessData.value?.accounts) ? accessData.value.accounts : []));
+const accessSummary = computed(() => accessData.value?.summary ?? { accounts: 0, routable: 0, limited: 0, channels: 0 });
+
+/** 接入模式刷新：只读接入层快照 + plugin-checkin/quotas 读数 */
+async function pullAccess(force = false) {
+    accessLoading.value = true;
+    accessError.value = '';
+    try {
+        if (force) {
+            await refreshAccess(props.accessId);
+        }
+        accessData.value = await fetchAccessOverview(props.accessId);
+        accessUpdatedAt.value = Date.now();
+    } catch (e) {
+        accessError.value = e?.message || String(e);
+    } finally {
+        accessLoading.value = false;
+    }
+}
+
+function accessBalanceText(account) {
+    const balance = account?.balance;
+    if (!balance) {
+        return '—';
+    }
+    if (balance.unlimited === true) {
+        return '不限';
+    }
+    if (balance.remaining === null || balance.remaining === undefined) {
+        return '—';
+    }
+    const unit = usageUnitLabel(balance.unit || '');
+    return `${fmtNumber(balance.remaining)}${unit ? ` ${unit}` : ''}`;
+}
+
+function accessWindows(account) {
+    const windows = Array.isArray(account?.usage?.windows) ? account.usage.windows : [];
+    return windows.map((window, index) => {
+        const limit = Number(window.limit);
+        const remaining = Number(window.remaining);
+        const usedPercent = Number.isFinite(limit) && limit > 0 && Number.isFinite(remaining)
+            ? Math.round(((limit - remaining) / limit) * 10000) / 100
+            : null;
+        return {
+            key: `${window.window || window.label || '额度'}-${index}`,
+            name: window.window || window.label || '额度',
+            view: usageWindowView(window),
+            usedPercent,
+            aside: window.aside === true
+        };
+    });
+}
+
+function accessStatusText(account) {
+    if (account.limited) {
+        return '达上限 · 已跳过';
+    }
+    if (account.routable) {
+        return '读数正常';
+    }
+    return '不可路由';
+}
+
+function accessStatusCls(account) {
+    if (account.limited) {
+        return 'warn';
+    }
+    if (account.routable) {
+        return 'ok';
+    }
+    return 'muted';
+}
 
 /**
  * 余额巡检页：Router 接管「什么时候查余额」。
@@ -803,6 +891,20 @@ const runFinishText = computed(() => {
 onMounted(() => {
     ensureIcons().catch(() => {});
     ensureChannelMeta().catch(() => {});
+    if (isAccess.value) {
+        void pullAccess();
+        pullTimer = setInterval(() => {
+            if (!stopped) {
+                void pullAccess();
+            }
+        }, PULL_MS);
+        nowTimer = setInterval(() => {
+            if (!stopped) {
+                nowMs.value = Date.now();
+            }
+        }, NOW_MS);
+        return;
+    }
     void pull();
     nowTimer = setInterval(() => {
         if (!stopped) {
@@ -830,7 +932,90 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="bp-page">
+    <div v-if="isAccess" class="bp-page">
+        <!-- 接入只读模式：版式与 Agent2API 余额巡检一致，数据来自接入层额度快照 -->
+        <section class="bp-bar">
+            <div class="bp-bar-left">
+                <span class="bp-bar-title">余额巡检 · {{ accessLabel }}</span>
+                <span class="bp-state-chip is-off"><i class="chip-dot"></i>只读</span>
+                <span class="bp-bar-divider"></span>
+                <span class="bp-gate-tag is-good"><i class="chip-dot"></i>额度由 Magpie 自己刷新</span>
+            </div>
+            <div class="bp-bar-right">
+                <span class="bp-stat">账号 <b>{{ accessSummary.accounts }}</b></span>
+                <span class="bp-stat">可路由 <b>{{ accessSummary.routable }}</b></span>
+                <span class="bp-stat">受限 <b>{{ accessSummary.limited }}</b></span>
+                <span class="bp-stat">渠道 <b>{{ accessSummary.channels }}</b></span>
+                <span class="refresh-note">更新于 {{ fmtClock(accessUpdatedAt) }}</span>
+                <button class="btn small" :disabled="accessLoading" @click="pullAccess(false)">刷新</button>
+                <button class="btn small" :disabled="accessLoading" title="立即让接入层同步一次账号 / 额度快照，再重读页面" @click="pullAccess(true)">同步</button>
+            </div>
+        </section>
+
+        <div class="bp-summary">
+            Magpie 额度查询节拍由 Magpie 自己排（/v1/magpie/quotas）；Router 只读快照，不驱动 Magpie 查询、不改上限配置。
+        </div>
+
+        <div v-if="accessError" class="bp-alert danger">{{ accessError }}</div>
+
+        <section class="bp-card">
+            <div class="bp-section-head">
+                <span class="bp-section-title">账号额度读数</span>
+                <span class="bp-section-sub">逐个账号展示余额 / 额度窗口 / 读取时刻（只读快照）</span>
+                <span class="bp-section-count">{{ accessAccounts.length }} 个账号</span>
+            </div>
+            <div class="bp-table-wrap">
+                <table class="bp-table">
+                    <colgroup>
+                        <col style="width: 22%" />
+                        <col style="width: 12%" />
+                        <col style="width: 16%" />
+                        <col style="width: 14%" />
+                        <col style="width: 26%" />
+                        <col style="width: 10%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>账号</th>
+                            <th>渠道</th>
+                            <th>状态</th>
+                            <th>余额</th>
+                            <th>额度窗口</th>
+                            <th>读取时刻</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="account in accessAccounts" :key="account.id">
+                            <td>
+                                <span class="bp-acct-name" :title="account.alias || account.name">{{ account.alias || account.name }}</span>
+                                <span class="bp-muted"> · {{ account.id.slice(-8) }}</span>
+                            </td>
+                            <td>{{ account.providerLabel }}</td>
+                            <td>
+                                <span class="bp-chip" :class="accessStatusCls(account)">{{ accessStatusText(account) }}</span>
+                                <div v-if="account.capsDetail" class="bp-muted">{{ account.capsDetail }}</div>
+                            </td>
+                            <td>{{ accessBalanceText(account) }}</td>
+                            <td>
+                                <div v-for="line in accessWindows(account)" :key="line.key">
+                                    <span class="bp-muted">{{ line.name }}：</span>{{ line.view }}
+                                    <span v-if="line.usedPercent !== null" class="bp-muted"> · 已用 {{ line.usedPercent }}%</span>
+                                    <span v-if="line.aside" class="bp-muted"> · 明细</span>
+                                </div>
+                                <span v-if="accessWindows(account).length === 0" class="bp-muted">—</span>
+                            </td>
+                            <td>{{ fmtClock(Number(account.usage?.at) || 0) }}</td>
+                        </tr>
+                        <tr v-if="accessAccounts.length === 0">
+                            <td colspan="6" class="bp-table-empty">还没有账号额度读数</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <div v-else class="bp-page">
         <!-- 控制条 -->
         <section class="bp-bar">
             <div class="bp-bar-left">

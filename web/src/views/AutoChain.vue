@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAutoChainRules } from '../api.js';
 import { fmtClock } from '../format.js';
 import Icon from '../components/Icon.vue';
@@ -10,7 +10,19 @@ import Icon from '../components/Icon.vue';
  * 每张卡 = 一个任务：触发时机 / 判定规则 / 处置动作 / 写的网关接口 / 当前生效参数 / 最近一次运行。
  * 数据来自 GET /api/router/auto-rules：规则文案在 shared/autoChainRules.js（前后端同一份），
  * 后端补当前配置值与任务台账（与「定时任务」页同源），本页只渲染、不发任何写请求。
+ *
+ * 传了 accessId（如 magpie）= 看这家接入的自动链路，版式与 Agent2API 完全一致。
  */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+const isAccess = computed(() => Boolean(props.accessId));
+const accessLabel = computed(() => {
+    if (props.accessId === 'magpie') {
+        return 'Magpie';
+    }
+    return props.accessId || 'Agent2API 网关';
+});
 const REFRESH_MS = 30000;
 
 const cards = ref([]);
@@ -26,7 +38,7 @@ async function pull() {
     const seq = ++requestSeq;
     loading.value = true;
     try {
-        const payload = await fetchAutoChainRules();
+        const payload = await fetchAutoChainRules(props.accessId);
         if (seq !== requestSeq) {
             return;
         }
@@ -111,7 +123,7 @@ function lastClass(card) {
                         <span class="ac-ro" title="只读说明页：规则与阈值以代码为准，本页不发任何写请求">只读</span>
                         <span class="ac-count">{{ cards.length }} 个自动任务</span>
                     </div>
-                    <p class="ac-sub">Router 会自己写 Agent2API 网关的几件事 · 每张卡写清触发时机、判定规则、处置动作与当前参数</p>
+                    <p class="ac-sub">{{ isAccess ? `Router 对 ${accessLabel} 自动做的事 · 只读同步与单号定向，零写接入` : 'Router 会自己写 Agent2API 网关的几件事 · 每张卡写清触发时机、判定规则、处置动作与当前参数' }}</p>
                 </div>
                 <div class="ac-head-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ updatedAt ? fmtClock(updatedAt) : '—' }}</span>

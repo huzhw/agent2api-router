@@ -7,7 +7,7 @@ import LedgerCard from '../components/LedgerCard.vue';
 import ReportListCard from '../components/ReportListCard.vue';
 import CacheRateCard from '../components/CacheRateCard.vue';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh } from '../api.js';
+import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh, fetchAccessBrief, refreshAccess } from '../api.js';
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -18,7 +18,14 @@ import { providerLabel, ensureChannelMeta, isCandidateProvider } from '../compos
  * 第二排四卡 = Top 提供商 / Top 账号 / 模型用量（各前 4 名）+ 缓存命中率（四窗），渠道卡铺满剩余高度。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
+ *
+ * 传了 accessId（如 magpie）= 某家接入复用同款版式，数据来自 /api/router/access/brief。
  */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+const isAccess = computed(() => Boolean(props.accessId));
+const accessLabel = computed(() => (props.accessId === 'magpie' ? 'Magpie' : (props.accessId || 'Agent2API 网关')));
 const REFRESH_MS = 30000;
 
 /**
@@ -75,10 +82,37 @@ async function load(force = false) {
             // 失败不中止整次刷新 —— 后面五个数据接口照常拉，错误只在按钮旁提示，
             // 原来的写法（await 无 catch）抛错会把整次刷新中止、界面无任何反馈。
             try {
-                await forceRefresh();
+                if (isAccess.value) {
+                    await refreshAccess(props.accessId);
+                } else {
+                    await forceRefresh();
+                }
             } catch (e) {
-                syncError = `网关同步失败：${e.message || String(e)}`;
+                syncError = `${isAccess.value ? '接入同步' : '网关同步'}失败：${e.message || String(e)}`;
             }
+        }
+        if (isAccess.value) {
+            // 某家接入复用同款总览：一次取回 state / brief / center / makeup / live
+            const data = await fetchAccessBrief(props.accessId);
+            if (seq !== requestSeq) {
+                return;
+            }
+            state.value = data.state ?? emptyState();
+            brief.value = data.brief ?? null;
+            center.value = data.center ?? null;
+            makeup.value = data.makeup ?? null;
+            live.value = data.live ?? null;
+            briefError.value = '';
+            centerError.value = '';
+            updatedAt.value = Date.now();
+            if (syncError) {
+                errorText.value = syncError;
+            } else if (data.state?.gateway?.ok) {
+                errorText.value = '';
+            } else {
+                errorText.value = `${accessLabel.value} 不可达：${data.state?.gateway?.lastError || '未知错误'}`;
+            }
+            return;
         }
         // 状态、今日读数、签到进度、补签状态、实时使用各拉各的：一个失败不拖垮另一个
         const [stateResult, briefResult, centerResult, makeupResult, liveResult] = await Promise.allSettled([
@@ -243,10 +277,16 @@ const usage = computed(() => brief.value?.usage ?? null);
 const providerLabels = computed(() => {
     const map = new Map();
     for (const channel of state.value.channels) {
-        const label = channel.label || channel.id;
+        const label = channel.label || channel.channelId || channel.id;
         map.set(channel.id, label);
+        // 接入层状态行带裸 channelId（provider 读数按裸 id 索引）
+        if (channel.channelId) {
+            map.set(channel.channelId, label);
+        }
         // status / locks 下发的行键是复合键，这里同步登记一份，实时块才不会显示原始键
-        map.set(`agent2api::${channel.id}`, label);
+        if (!channel.accessId || channel.accessId === 'agent2api') {
+            map.set(`agent2api::${channel.id}`, label);
+        }
     }
     return map;
 });
@@ -628,6 +668,12 @@ const claimTip = computed(() => {
  * 主轮 / 复检时刻都以后端下发为准；读不到写「—」，自动签到关着写「已关」。
  */
 const checkinSchedule = computed(() => {
+    if (isAccess.value) {
+        return {
+            text: `${accessLabel.value} 插件签到（只读）`,
+            tip: '签到由 Magpie 插件自己执行（plugin-checkin.json）；Router 只读展示，不排程、不补签、不改 Magpie 配置。'
+        };
+    }
     const config = makeup.value?.config ?? null;
     if (!config) {
         return {
@@ -667,6 +713,12 @@ const checkinSplit = computed(() => {
     const data = checkin.value;
     if (!data) {
         return { text: '', tip: '' };
+    }
+    if (isAccess.value) {
+        return {
+            text: `插件签到 ${Number(data.today.ok) || 0}`,
+            tip: '签到由 Magpie 插件按 provider 执行（plugin-checkin.json）；这里按 provider 计条数，不按账号数放大。'
+        };
     }
     const totalOk = Number(data.today.ok) || 0;
     const gatewayAuto = Number(data.today.gatewayAuto) || 0;
@@ -861,13 +913,15 @@ function busyOf(provider) {
 const channelCards = computed(() => state.value.channels.map(channel => {
     const balance = channel.balance;
     const view = balanceAggregateView(balance);
+    // 用量 / 签到中心按裸渠道 id 索引；接入层状态行带 channelId，Agent2API 状态行没有
+    const providerKey = channel.channelId || channel.id;
     if (balance && balance.mode === 'additive') {
         return {
             ...channel,
-            calls: callsOf(channel.id),
-            total: totalCallsOf(channel.id),
-            totalTokens: totalTokensOf(channel.id),
-            checkin: checkinOf(channel.id),
+            calls: callsOf(providerKey),
+            total: totalCallsOf(providerKey),
+            totalTokens: totalTokensOf(providerKey),
+            checkin: checkinOf(providerKey),
             refresh: refreshOf(channel),
             busy: busyOf(channel.id),
             balanceTotal: {
@@ -883,10 +937,10 @@ const channelCards = computed(() => state.value.channels.map(channel => {
         const hasAverage = typeof average === 'number' && Number.isFinite(average);
         return {
             ...channel,
-            calls: callsOf(channel.id),
-            total: totalCallsOf(channel.id),
-            totalTokens: totalTokensOf(channel.id),
-            checkin: checkinOf(channel.id),
+            calls: callsOf(providerKey),
+            total: totalCallsOf(providerKey),
+            totalTokens: totalTokensOf(providerKey),
+            checkin: checkinOf(providerKey),
             refresh: refreshOf(channel),
             busy: busyOf(channel.id),
             balanceTotal: {
@@ -900,10 +954,10 @@ const channelCards = computed(() => state.value.channels.map(channel => {
     }
     return {
         ...channel,
-        calls: callsOf(channel.id),
-        total: totalCallsOf(channel.id),
-        totalTokens: totalTokensOf(channel.id),
-        checkin: checkinOf(channel.id),
+        calls: callsOf(providerKey),
+        total: totalCallsOf(providerKey),
+        totalTokens: totalTokensOf(providerKey),
+        checkin: checkinOf(providerKey),
         // 续期标记与余额读数无关：没有余额读数的渠道同样可能有「到期要人工重登」的号
         refresh: refreshOf(channel),
         busy: busyOf(channel.id),
@@ -1053,11 +1107,11 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     <div class="account-page overview-fit">
         <section class="acct-panel">
             <div class="acct-toolbar ov-toolbar">
-                <span class="acct-toolbar-note">账号健康度、今日签到与消耗、渠道分布</span>
+                <span class="acct-toolbar-note">{{ isAccess ? `${accessLabel} 账号健康度、今日签到与消耗、渠道分布（只读）` : '账号健康度、今日签到与消耗、渠道分布' }}</span>
                 <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
                 <div class="acct-toolbar-actions">
                     <button class="btn small" :disabled="loading" title="重读 router 本地快照，不访问网关" @click="load(false)">刷新</button>
-                    <button class="btn small primary" :disabled="loading" title="立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面" @click="load(true)">同步</button>
+                    <button class="btn small primary" :disabled="loading" :title="isAccess ? `立即让接入层同步一次 ${accessLabel} 账号 / 模型 / 额度，再重读页面` : '立即回 Agent2API 网关重拉账号 / 模型 / 渠道，再重读页面'" @click="load(true)">同步</button>
                 </div>
             </div>
             <div v-if="errorText" class="banner error acct-banner">{{ errorText }}</div>
@@ -1295,12 +1349,12 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                     >
                         <!-- 第一层：渠道名（处理中数贴在同一行） -->
                         <div class="channel-head">
-                            <ProviderLogo :provider="channel.id" :label="channel.label" :size="24" :radius="6" />
+                            <ProviderLogo :provider="channel.channelId || channel.id" :label="channel.label" :size="24" :radius="6" />
                             <div
                                 class="channel-name"
-                                :title="`${channel.id} · ${channel.counts.total} 个账号`"
+                                :title="`${channel.channelId || channel.id} · ${channel.counts.total} 个账号`"
                             >{{ channel.label }}</div>
-                            <span v-if="isCandidateProvider(channel.id)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
+                            <span v-if="isCandidateProvider(channel.channelId || channel.id)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
                             <span v-if="channel.busy.on" class="channel-busy" :title="channel.busy.title">进行中 {{ channel.busy.count }}</span>
                             <AccessChip :access-id="accessIdOfRow({ provider: channel.id })" />
                         </div>

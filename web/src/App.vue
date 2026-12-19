@@ -52,10 +52,6 @@ import Z2aHome from './views/Z2aHome.vue';
 import Z2aAccounts from './views/Z2aAccounts.vue';
 import Z2aQuota from './views/Z2aQuota.vue';
 import Z2aModels from './views/Z2aModels.vue';
-import MagpieOverview from './views/magpie/MagpieOverview.vue';
-import MagpieCheckin from './views/magpie/MagpieCheckin.vue';
-import MagpieBalancePatrol from './views/magpie/MagpieBalancePatrol.vue';
-import MagpieAutoChain from './views/magpie/MagpieAutoChain.vue';
 import MagpieChannels from './views/magpie/MagpieChannels.vue';
 import MagpiePools from './views/magpie/MagpiePools.vue';
 import MagpieFamilies from './views/magpie/MagpieFamilies.vue';
@@ -296,7 +292,7 @@ const MAGPIE_BUSINESS = {
             items: [
                 { id: 'mp-accounts', label: '账号与余额', icon: 'channels', hint: 'Magpie 账号的余额 / 代理 / 状态 / 用量上限 / 积分到期（只读）' },
                 { id: 'mp-limiters', label: '限制器配置', icon: 'policy', hint: 'Magpie 账号用量上限（accountCaps / accountWindowCaps）与此刻判定（只读）' },
-                { id: 'mp-overview', label: '账与签到', icon: 'stack', hint: 'Magpie 账号健康 / 额度窗口 / 今日签到（只读）' },
+                { id: 'mp-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（只读）' },
                 { id: 'mp-models', label: '模型清单明细', icon: 'models', hint: 'Magpie 各渠道模型、启停、能力位与计价（只读）' },
                 { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Magpie 自己的请求：谁接的、成没成功、首字与 token（只读）' }
             ]
@@ -580,16 +576,16 @@ const VIEWS = {
     'acc-tasks': Tasks,
     'acc-rules': SwitchVendorFail,
     'acc-tasklogs': TaskLogs,
-    // Magpie 专属页：直接复用 Agent2API 同款组件，页面内容与列信息保持一致
+    // Magpie 专属页：核心运行 / 日志 / 任务与配额三组全部直接复用 Agent2API 同款组件
     'mp-accounts': Accounts,
     'mp-limiters': Limiters,
     'mp-models': Models,
     'mp-mapping': AccessTiers,
-    'mp-overview': MagpieOverview,
-    'mp-makeup': MagpieCheckin,
-    'mp-makeuplogs': MagpieCheckin,
-    'mp-balancepatrol': MagpieBalancePatrol,
-    'mp-auto': MagpieAutoChain,
+    'mp-overview': Overview,
+    'mp-makeup': Makeup,
+    'mp-makeuplogs': MakeupLogs,
+    'mp-balancepatrol': BalancePatrol,
+    'mp-auto': AutoChain,
     'mp-channels': MagpieChannels,
     'mp-pools': MagpiePools,
     'mp-families': MagpieFamilies,
@@ -682,7 +678,7 @@ const VIEW_META = {
     'mp-accounts': { title: '账号与余额', subtitle: 'Magpie 账号与余额：按提供商分组，状态 / 限流 / 代理 / 余额 / 积分到期（只读快照）' },
     'mp-limiters': { title: '限制器配置', subtitle: 'Magpie providers.json 的用量上限（accountCaps / accountWindowCaps）+ 此刻判定（只读）' },
     'mp-models': { title: '模型清单明细', subtitle: 'Magpie 渠道 × 模型清单：启用 / 停用、能力位、思考档位与计价（只读）' },
-    'mp-overview': { title: '账与签到', subtitle: 'Magpie 账号健康 · 额度窗口 · 今日签到（Magpie 插件签到结果，只读）' },
+    'mp-overview': { title: '账与签到', subtitle: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（Magpie 插件签到结果，只读）' },
     'mp-mapping': { title: '能力档位', subtitle: 'Magpie 模型落在第几档规格 · 按模型能力自动算（只读）' },
     'mp-channels': { title: '模型网关通道', subtitle: 'Magpie 账号 pin 与出站模型前缀（X-Magpie-Account 单号定向，只读）' },
     'mp-pools': { title: '模型池成员', subtitle: 'Router 为 Magpie 造的模型池成员与可路由账号（只读）' },
@@ -785,7 +781,7 @@ const VIEW_PROPS = {
     'mp-mapping': { accessId: 'magpie' },
     'mp-overview': { accessId: 'magpie' },
     'mp-makeup': { accessId: 'magpie' },
-    'mp-makeuplogs': { accessId: 'magpie', logs: true },
+    'mp-makeuplogs': { accessId: 'magpie' },
     'mp-balancepatrol': { accessId: 'magpie' },
     'mp-auto': { accessId: 'magpie' },
     'mp-channels': { accessId: 'magpie' },

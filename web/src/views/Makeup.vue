@@ -6,7 +6,8 @@ import {
     fetchMakeupStatus,
     runMakeupNow,
     saveMakeupConfig,
-    fetchGatewayCheckinSwitch
+    fetchGatewayCheckinSwitch,
+    fetchAccessOverview
 } from '../api.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 import { askConfirm } from '../confirm.js';
@@ -31,6 +32,55 @@ import { providerBaseKey } from '../../../shared/checkinScope.js';
 const REFRESH_MS = 10000;
 /** 主轮排期封顶时刻（后端 checkinMakeup 的 DAY_LIMIT_MINUTES 同值） */
 const BOOT_END_TIME = '23:30';
+
+/**
+ * 接入 id：留空 = Agent2API 专属页（Router 自己签到）；
+ * 传了 = 某家接入复用同一套版式，只读展示该接入的插件签到结果。
+ */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+const isAccess = computed(() => Boolean(props.accessId));
+const accessLabel = computed(() => (props.accessId === 'magpie' ? 'Magpie' : (props.accessId || '接入')));
+/** 接入只读读数：/api/router/access/overview 的返回体 */
+const accessData = ref(null);
+const accessError = ref('');
+
+/** 接入模式的行：plugin-checkin.json 的 provider 级记录 */
+const accessRows = computed(() => (Array.isArray(accessData.value?.checkin) ? accessData.value.checkin : []));
+const accessCounts = computed(() => {
+    const rows = accessRows.value;
+    const done = rows.filter(row => row.outcome === 'done').length;
+    const failed = rows.filter(row => row.outcome === 'failed').length;
+    return { total: rows.length, done, failed, skipped: rows.length - done - failed };
+});
+
+function accessOutcome(row) {
+    if (row?.outcome === 'done') {
+        return { text: '已签', cls: 'is-on' };
+    }
+    if (row?.outcome === 'failed') {
+        return { text: '失败', cls: 'is-off' };
+    }
+    if (row?.outcome === 'ineligible') {
+        return { text: '不参与', cls: 'is-off' };
+    }
+    return { text: row?.outcome || '未知', cls: 'is-off' };
+}
+
+/** 接入模式刷新：只读接入层快照 + plugin-checkin.json */
+async function pullAccess() {
+    loading.value = true;
+    accessError.value = '';
+    try {
+        accessData.value = await fetchAccessOverview(props.accessId);
+        nowMs.value = Date.now();
+    } catch (e) {
+        accessError.value = e?.message || String(e);
+    } finally {
+        loading.value = false;
+    }
+}
 
 const loading = ref(false);
 const saving = ref(false);
@@ -547,6 +597,11 @@ const gatewayChip = computed(() => {
 });
 
 onMounted(() => {
+    if (isAccess.value) {
+        pullAccess();
+        timer = setInterval(() => pullAccess(), REFRESH_MS);
+        return;
+    }
     pull();
     timer = setInterval(() => pull(), REFRESH_MS);
 });
@@ -559,7 +614,64 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="makeup-page">
+    <div v-if="isAccess" class="makeup-page">
+        <!-- 接入只读模式：版式与 Agent2API 每日签到一致，数据来自插件签到结果 -->
+        <div class="mk-toolbar">
+            <span class="mk-toolbar-note">{{ accessLabel }} 插件签到结果（只读）· 签到由 Magpie 插件自己执行，Router 不排程、不补签</span>
+            <div class="mk-toolbar-actions">
+                <span class="refresh-note">每 10 秒刷新 · {{ fmtClock(nowMs) }}</span>
+                <button class="btn small" :disabled="loading" @click="pullAccess">刷新</button>
+            </div>
+        </div>
+
+        <div v-if="accessError" class="mk-alert danger">{{ accessError }}</div>
+
+        <section class="mk-card mk-console">
+            <div class="mk-switch">
+                <span class="mk-state is-off">只读</span>
+                <div>
+                    <div class="mk-switch-label">{{ accessLabel }} 插件自动签到</div>
+                    <div class="mk-switch-sub">签到结果读自 plugin-checkin.json；Router 只读展示，不驱动 Magpie 查询</div>
+                </div>
+            </div>
+            <div class="mk-today">
+                <span class="chip status info"><i class="chip-dot"></i>渠道 {{ accessCounts.total }}</span>
+                <span class="chip status ok"><i class="chip-dot"></i>签上 {{ accessCounts.done }}</span>
+                <span v-if="accessCounts.failed" class="chip status danger"><i class="chip-dot"></i>失败 {{ accessCounts.failed }}</span>
+                <span v-if="accessCounts.skipped" class="chip status warn"><i class="chip-dot"></i>不参与 {{ accessCounts.skipped }}</span>
+            </div>
+        </section>
+
+        <div class="mk-grid">
+            <section class="mk-card mk-main">
+                <div class="mk-card-head">
+                    <div>
+                        <div class="mk-card-title">渠道签到结果</div>
+                        <div class="mk-card-sub">按 provider 记录；ineligible = 该渠道没有可领福利</div>
+                    </div>
+                    <span class="mk-state is-off">{{ accessRows.length }} 条</span>
+                </div>
+                <div class="mk-params">
+                    <div v-for="row in accessRows" :key="row.provider" class="mk-row">
+                        <div class="mk-row-text">
+                            <div class="mk-row-label">{{ row.providerName || row.provider }}</div>
+                            <div class="mk-row-desc">{{ row.msg || '—' }}</div>
+                        </div>
+                        <div class="mk-row-control">
+                            <span class="mk-state" :class="accessOutcome(row).cls">{{ accessOutcome(row).text }}</span>
+                            <span class="refresh-note">{{ row.at ? fmtClock(Date.parse(row.at)) : '—' }}</span>
+                        </div>
+                    </div>
+                    <div v-if="accessRows.length === 0" class="mk-empty-line">没有读到 plugin-checkin.json</div>
+                </div>
+                <div class="mk-card-foot">
+                    <span>Magpie 插件负责签到；Router 只读展示，不写 Magpie 配置。</span>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <div v-else class="makeup-page">
         <!-- 顶部工具条：刷新与手动签到 -->
         <div class="mk-toolbar">
             <span class="mk-toolbar-note">签到由 Router 自己执行；网关的定时签到已停用</span>

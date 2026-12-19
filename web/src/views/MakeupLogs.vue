@@ -4,7 +4,7 @@ import { NInput } from 'naive-ui';
 import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import SimplePager from '../components/SimplePager.vue';
-import { fetchMakeupStatus } from '../api.js';
+import { fetchMakeupStatus, fetchAccessOverview } from '../api.js';
 import { fmtClock, fmtFullTime } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { providerBaseKey } from '../../../shared/checkinScope.js';
@@ -20,6 +20,58 @@ import { providerBaseKey } from '../../../shared/checkinScope.js';
 const REFRESH_MS = 10000;
 /** 每页行数：12 行约 480px，加上工具栏与分区头正好一屏装下，分页条不会被顶出视口 */
 const PAGE_SIZE = 15;
+
+/** 接入 id：留空 = Agent2API 专属页；传了 = 某家接入复用同款版式，只读展示插件签到记录 */
+const props = defineProps({
+    accessId: { type: String, default: '' }
+});
+const isAccess = computed(() => Boolean(props.accessId));
+const accessLabel = computed(() => (props.accessId === 'magpie' ? 'Magpie' : (props.accessId || '接入')));
+
+/** 接入读数 → 与后端 makeup/status 同形（只保留 today.items） */
+function buildAccessStatus(payload) {
+    const rows = Array.isArray(payload?.checkin) ? payload.checkin : [];
+    let todayKey = '';
+    try {
+        todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    } catch {
+        todayKey = new Date().toISOString().slice(0, 10);
+    }
+    const items = rows.map(row => {
+        let state = 'skipped';
+        if (row.outcome === 'done') {
+            state = 'done';
+        } else if (row.outcome === 'failed') {
+            state = 'failed';
+        }
+        return {
+            id: row.provider,
+            name: row.providerName || row.provider,
+            providerName: row.providerName || row.provider,
+            provider: row.provider,
+            at: Date.parse(row.at) || 0,
+            status: state,
+            round: 'plugin',
+            attempts: 1,
+            retryPolicy: '',
+            message: row.msg || ''
+        };
+    });
+    const done = items.filter(item => item.status === 'done').length;
+    const failed = items.filter(item => item.status === 'failed').length;
+    const skipped = items.filter(item => item.status === 'skipped').length;
+    return {
+        accessId: props.accessId,
+        readOnly: true,
+        lastError: '',
+        today: {
+            date: todayKey,
+            trigger: 'plugin',
+            counts: { total: items.length, done, failed, waiting: 0, pending: skipped },
+            items
+        }
+    };
+}
 
 const status = ref(null);
 const keyword = ref('');
@@ -76,6 +128,9 @@ function rowMeta(item) {
     if (item.status === 'done') {
         return { cls: 'ok', label: '已签' };
     }
+    if (item.status === 'skipped') {
+        return { cls: 'muted', label: '不参与' };
+    }
     if (item.status === 'failed') {
         if (item.retryPolicy === 'manualOnly') {
             if (isTraeFamily(item.provider)) {
@@ -112,6 +167,9 @@ function triggerText(trigger) {
     if (trigger === 'manual') {
         return '手动';
     }
+    if (trigger === 'plugin') {
+        return '插件';
+    }
     return trigger || '—';
 }
 
@@ -133,7 +191,11 @@ async function pull() {
     loading.value = true;
     error.value = '';
     try {
-        status.value = await fetchMakeupStatus();
+        if (isAccess.value) {
+            status.value = buildAccessStatus(await fetchAccessOverview(props.accessId));
+        } else {
+            status.value = await fetchMakeupStatus();
+        }
         updatedAt.value = Date.now();
         clampPage();
     } catch (e) {
@@ -175,7 +237,7 @@ watch(keyword, () => {
                     />
                 </div>
                 <span class="ml-toolbar-note">
-                    今天 Router 签到的逐号明细 · 最新在前 · 开关与参数去「每日签到」页改
+                    {{ isAccess ? `${accessLabel} 插件签到逐渠道记录（只读）· 最新在前` : '今天 Router 签到的逐号明细 · 最新在前 · 开关与参数去「每日签到」页改' }}
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 10 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -188,7 +250,7 @@ watch(keyword, () => {
             <section class="ml-section">
                 <div class="ml-head">
                     <div class="ml-head-left">
-                        <span class="ml-title">今天的签到明细</span>
+                        <span class="ml-title">{{ isAccess ? `${accessLabel} 插件签到记录` : '今天的签到明细' }}</span>
                         <span class="ml-sub">
                             <template v-if="today && today.date">
                                 {{ today.date }}
@@ -203,7 +265,7 @@ watch(keyword, () => {
                     <div class="ml-counts">
                         <span class="chip status info"><i class="chip-dot"></i>共 {{ counts.total }}</span>
                         <span class="chip status ok"><i class="chip-dot"></i>已签 {{ counts.done }}</span>
-                        <span class="chip status warn"><i class="chip-dot"></i>待补 {{ counts.pending }}</span>
+                        <span class="chip status warn"><i class="chip-dot"></i>{{ isAccess ? '不参与' : '待补' }} {{ counts.pending }}</span>
                         <span class="chip status danger"><i class="chip-dot"></i>失败 {{ counts.failed }}</span>
                     </div>
                 </div>
@@ -272,7 +334,7 @@ watch(keyword, () => {
                                 </td>
                                 <td>
                                     <span class="ml-ellipsis" :title="item.name || item.id">
-                                        {{ item.name ? maskAccountName(item.name) : maskAccount(item.id) }}
+                                        {{ isAccess ? (item.providerName || item.provider || '—') : (item.name ? maskAccountName(item.name) : maskAccount(item.id)) }}
                                     </span>
                                 </td>
                                 <td>

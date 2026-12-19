@@ -266,6 +266,16 @@ export async function fetchAccessOverview(accessId) {
 }
 
 /**
+ * 某家接入的同款「账与签到 / 每日签到 / 每日签到日志」页读数（只读）：
+ * 形状对齐 /api/router/overview-brief + /api/router/makeup/status。
+ *
+ * @param {string} accessId 接入 id
+ */
+export async function fetchAccessBrief(accessId) {
+    return requestJson(`/api/router/access/brief?access=${encodeURIComponent(String(accessId ?? ''))}`);
+}
+
+/**
  * 让某家接入立刻同步一轮（页面「同步」按钮用）。
  *
  * @param {string} accessId 接入 id
@@ -524,8 +534,9 @@ export async function fetchLockRules(accessId = '') {
  * Agent2API 自动链路规则目录（只读）：Router 会自动写网关的几个后台任务，
  * 规则口径与当前生效参数由后端下发（规则文案在 shared/autoChainRules.js，前后端同一份）。
  */
-export async function fetchAutoChainRules() {
-    return requestJson('/api/router/auto-rules');
+export async function fetchAutoChainRules(accessId = '') {
+    const suffix = accessId ? `?access=${encodeURIComponent(String(accessId))}` : '';
+    return requestJson(`/api/router/auto-rules${suffix}`);
 }
 
 /**
