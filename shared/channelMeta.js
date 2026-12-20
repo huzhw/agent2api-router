@@ -14,6 +14,7 @@
  * 渠道 × 模型的具体问题（如某渠道在售已下线型号）归入该渠道的 issues，挂在悬停明细里。
  * 数据截至 2026-11-30，来自当轮公开资料调研（官网 / 官方文档 / GitHub 逆向项目实录）。
  */
+import { explicitFamilyHostOf } from './channelFamily.js';
 
 // 渠道情报核实时间：这批调研数据的核实完成日期（整批统一，之后重新调研时同步更新）
 export const VERIFIED_AT = '2026-11-30';
@@ -249,6 +250,8 @@ const CHANNELS = {
  * `<base>-plugin` / `<base>-cn` 知识库里没有独立条目时回落主渠道条目 —— 同一家上游的
  * 定性（官方 / 黑箱）、转发形态、存疑模型清单与主渠道完全一致，插件条目不用逐个维护；
  * 主渠道不在知识库里（如 foo-plugin 没有 foo 条目）照旧返回 null，不误挂。
+ * 显式同上游继承（2026-12-20 起）：channelFamily.js 显式登记表里的成员（autoclaw-intl → autoclaw）
+ * 命名后缀对不上，同样在直接查不到时回落主渠道条目；主渠道没条目照旧返回 null。
  */
 export function lookupChannelMeta(providerId) {
     const key = String(providerId ?? '').trim();
@@ -271,6 +274,11 @@ export function lookupChannelMeta(providerId) {
         if (base) {
             return base;
         }
+    }
+    // 显式同上游登记：命名后缀对不上的成员（autoclaw-intl）回落主渠道条目，主渠道没条目不猜
+    const host = explicitFamilyHostOf(key);
+    if (host) {
+        return Object.prototype.hasOwnProperty.call(CHANNELS, host) ? CHANNELS[host] : null;
     }
     return null;
 }

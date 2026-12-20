@@ -10,16 +10,18 @@
  *   - platform ：渠道官方但上游形态查不到依据（官渠·未证）
  *   - unknown  ：无依据（渠道未收录 / 官方渠道挂第三方权重）
  *
- * 查询顺序：精确条目 → 最长前缀条目 → 渠道默认（channelMeta.upstream）→ 无法确认。
+ * 查询顺序：精确条目 → 最长前缀条目 → 同族主渠道例外（-plugin / -cn / 显式同上游）
+ *           → 渠道默认（channelMeta.upstream）→ 无法确认。
  * 例外条目只写与渠道默认不同的；键 = 归一化 provider|model，末尾 * 表示前缀通配。
  */
 import { lookupChannelMeta, isSuspectModel } from './channelMeta.js';
+import { explicitFamilyHostOf } from './channelFamily.js';
 import { normalizeModelId } from './modelMeta.js';
 
 // 逐模型例外：核对清楚一条补一条；没配的走渠道默认
 const ROUTES = {
-    // 键写**主渠道 id**：同族插件条目（<base>-plugin / <base>-cn）自动继承同一条例外
-    //（lookupRouteVerdict 里的族回退），不用给插件条目各写一条。
+    // 键写**主渠道 id**：同族插件条目（<base>-plugin / <base>-cn）与显式同上游成员
+    // （autoclaw-intl）自动继承同一条例外（lookupRouteVerdict 里的族回退），不用给成员各写一条。
     // 示例：'trae|glm-5-3': 'direct'（trae-cn / trae-plugin 的同名模型同样生效）
 };
 
@@ -36,6 +38,27 @@ for (const [key, verdict] of Object.entries(ROUTES)) {
 PREFIX.sort((left, right) => right[0].length - left[0].length);
 
 /**
+ * 查某渠道 id 的逐模型例外：精确条目优先，其次最长前缀；没命中返回 null。
+ *
+ * @param {string} provider 归一化渠道 id（小写、裸 id）
+ * @param {string} model 归一化模型 id
+ * @returns {{verdict: string, source: string, reason: string}|null}
+ */
+function routeExceptionOf(provider, model) {
+    const key = `${provider}|${model}`;
+    const exact = EXACT.get(key);
+    if (exact) {
+        return { verdict: exact, source: 'exact', reason: '' };
+    }
+    for (const [prefix, verdict] of PREFIX) {
+        if (key.startsWith(prefix)) {
+            return { verdict, source: 'prefix', reason: '' };
+        }
+    }
+    return null;
+}
+
+/**
  * 查 (provider, model) 的判定：
  * 返回 { verdict, source, reason }，source = exact / prefix / channel。
  * 渠道未收录时 verdict = unknown，reason 说明「渠道未收录」，调用方据此写依据。
@@ -47,34 +70,27 @@ export function lookupRouteVerdict(providerId, modelId) {
     }
     const provider = String(providerId ?? '').trim().toLowerCase();
     const model = normalizeModelId(modelId);
-    const key = `${provider}|${model}`;
-    const exact = EXACT.get(key);
+    const exact = routeExceptionOf(provider, model);
     if (exact) {
-        return { verdict: exact, source: 'exact', reason: '' };
+        return exact;
     }
-    for (const [prefix, verdict] of PREFIX) {
-        if (key.startsWith(prefix)) {
-            return { verdict, source: 'prefix', reason: '' };
-        }
-    }
-    // 渠道族回退（与 channelMeta 族继承同一对后缀）：ROUTES 里按主渠道 id 写的
-    // 「渠道 × 模型」例外，对同族插件条目（trae-cn / raccoon-plugin）同样生效；
-    // 没有例外条目时继续走上面已继承的渠道默认
-    for (const suffix of ['-plugin', '-cn']) {
-        if (!provider.endsWith(suffix)) {
-            continue;
-        }
-        const baseKey = `${provider.slice(0, -suffix.length)}|${model}`;
-        const baseExact = EXACT.get(baseKey);
-        if (baseExact) {
-            return { verdict: baseExact, source: 'exact', reason: '' };
-        }
-        for (const [prefix, verdict] of PREFIX) {
-            if (baseKey.startsWith(prefix)) {
-                return { verdict, source: 'prefix', reason: '' };
+    // 渠道族回退（与 channelMeta 族继承同一套成员关系）：ROUTES 里按主渠道 id 写的
+    // 「渠道 × 模型」例外，对同族插件条目（trae-cn / raccoon-plugin）与显式同上游成员
+    // （autoclaw-intl）同样生效；没有例外条目时继续走上面已继承的渠道默认
+    let host = explicitFamilyHostOf(provider);
+    if (!host) {
+        for (const suffix of ['-plugin', '-cn']) {
+            if (provider.endsWith(suffix)) {
+                host = provider.slice(0, -suffix.length);
+                break;
             }
         }
-        break;
+    }
+    if (host) {
+        const inherited = routeExceptionOf(host, model);
+        if (inherited) {
+            return inherited;
+        }
     }
     // 渠道默认：官方渠道上的第三方权重按转售处理，其余看 upstream 定性
     if (isSuspectModel(channel, modelId)) {

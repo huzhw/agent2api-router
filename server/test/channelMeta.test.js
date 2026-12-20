@@ -29,6 +29,22 @@ test('渠道族继承：主渠道自有条目优先，不吃后缀回落', () =>
     assert.equal(lookupChannelMeta('kuku')?.label, '黑箱');
 });
 
+test('渠道族继承：显式同上游成员回落主渠道条目（autoclaw-intl → autoclaw）', () => {
+    const meta = lookupChannelMeta('autoclaw-intl');
+    assert.equal(meta, lookupChannelMeta('autoclaw'));
+    assert.equal(meta?.relay, 'official');
+    assert.equal(meta?.upstream, 'direct');
+    // 权重来源跟着主渠道条目走：GLM 启用模型按官转判定，不再是「渠道未收录」
+    const verdict = lookupRouteVerdict('autoclaw-intl', 'glm-5.3-flash');
+    assert.equal(verdict.verdict, 'direct');
+    assert.equal(verdict.source, 'channel');
+    assert.notEqual(verdict.reason, '渠道未收录');
+});
+
+test('渠道族继承：未登记的 -intl 后缀不归族、不回落知识库', () => {
+    assert.equal(lookupChannelMeta('qoder-intl'), null);
+});
+
 test('权重来源：zcode-plugin 的 GLM 模型按官转判定，官方性不扣分', () => {
     const verdict = lookupRouteVerdict('zcode-plugin', 'glm-5.4');
     assert.equal(verdict.verdict, 'direct');
