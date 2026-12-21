@@ -239,7 +239,7 @@ const modelRows = computed(() => {
 同渠道失败不换号，换渠道重试（除纯客户端错误 400 / 404 / 413 / 422 外，失败后 → 该渠道另加换号锁 ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec} 秒，锁期内同渠道不换号；429 → 号冷却 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 ${ROUTING_DURATION_DEFAULTS.channelBackoffSec} 秒）。
 上游慢（超过 ${ROUTING_DURATION_DEFAULTS.slowFirstByteSec} 秒没首块 / 完整响应）→ 渠道退避 ${ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec} 秒 + 号冷却 ${ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec} 秒，换渠道重试；已开始输出的流不中断。
 400 / 404 / 413 / 422（没命中渠道专属规则的）→ 不冷却账号、不退避渠道、不加失败换号锁，上游状态码原样回客户端；唯一例外是 Agent2API 的 404 model_not_found（单号组在网关侧缺失）：按「单号组缺失」冷却该号 ${FIXED_FAILURE_SEC.noGroupCooldown} 秒 + 加换号锁并重拉对账。
-每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道×模型挂了多少号（未过检查项筛选）。`">
+每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道有多少号、展开看哪些号挂在本模型成员清单里（未挂到本模型的号调度不会选，未过检查项筛选）。`">
                             <td>
                                 <div class="rules-rule-name">
                                     <span class="rules-step-no">2</span>

@@ -1,7 +1,7 @@
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createBalanceReader } from './balanceReader.js';
-import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
+import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, missingPoolAccounts, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, isDeadCatalogState, memberCatalogState, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
 import { GROUP_SNAPSHOT_STALE_SEC } from '../../shared/failureDurations.js';
 import { toEpochMs as sharedToEpochMs } from '../../shared/timeUnits.js';
@@ -2078,18 +2078,20 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     deadSweepBusy = false;
                 })();
             }
-            // 账号缺口自动补挂：把成员账号清单补齐为当前合格全集（架构师拍板的红线放宽项：只改成员的
-            // 账号清单，池组 strategy / sticky 等其他字段一律不动）。缺口连续两轮相同才动手——账号状态
-            // 横跳（修好又掉）时不跟抖；补齐后缺口消失，天然收敛不再写。写网关走异步任务，本函数只读。
-            const rebindAvail = qualifiedAccountCountByProvider();
+            // 账号缺口自动补挂：把成员账号清单里缺的合格号补挂进去（架构师拍板的红线放宽项：只改成员的
+            // 账号清单，池组 strategy / sticky 等其他字段一律不动）。缺口按账号 id 判差集、连续两轮相同
+            // 才动手——账号状态横跳（修好又掉）时不跟抖；补齐后缺口消失，天然收敛不再写。写网关走异步
+            // 任务，本函数只读。
+            const rebindQualified = qualifiedAccountIdsByProvider();
             const rebindCounts = state.rebindCounts ?? {};
             const rebindNow = [];
             for (const pool of pools) {
                 for (const member of pool.members ?? []) {
                     const provider = String(member.provider ?? '');
-                    const avail = rebindAvail.get(provider) ?? 0;
+                    const qualified = rebindQualified.get(provider) ?? new Set();
+                    const missing = missingPoolAccounts(qualified, member.accounts);
                     const key = `${pool.id}|${provider}|${member.model}`;
-                    if (avail > (member.accounts ?? []).length) {
+                    if (missing.length > 0) {
                         rebindCounts[key] = (rebindCounts[key] ?? 0) + 1;
                         if (rebindCounts[key] >= 2 && !rebindBusy) {
                             rebindNow.push({ poolId: pool.id, provider, model: member.model });
@@ -2108,7 +2110,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                         try {
                             const result = await rebindPoolMemberAccounts(item);
                             if (result.changed) {
-                                pushChange(`账号缺口自动补挂：${item.provider}/${item.model}（补 ${result.added} 个合格账号）`);
+                                pushChange(`账号缺口自动补挂：${item.provider}/${item.model}（补 ${result.added} 个合格账号，新建单号组 ${result.groupsCreated} 个）`);
                             }
                         } catch (error) {
                             hadFailure = true;
@@ -2290,14 +2292,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 池成员账号挂少扫描：账号清单在「加模型那一刻」按渠道合格账号冻结，之后账号
-     * 修好了不会自动补挂。把「挂号数 < 渠道合格账号数」的成员列出来，总览提示去
-     * 模型档位移出重加补挂。合格口径与 add 收号一致（启用 / 有凭证 / 不要重登 /
-     * 没过期），临时限流不算缺口（限流的号也在清单里），不会误报。
-     * 在池组同步时机调用（手上正拿着完整 members 与账号表），结果缓存进 state。
+     * 渠道 → 持久合格账号 id 集（启用 / 有凭证 / 不要重登 / 没过期）；账号缺口与补挂共用同一口径。
      */
-    /** 渠道 → 持久合格账号数（启用 / 有凭证 / 不要重登 / 没过期）；账号缺口与补挂共用同一口径。 */
-    function qualifiedAccountCountByProvider() {
+    function qualifiedAccountIdsByProvider() {
         const map = new Map();
         for (const account of state.accounts ?? []) {
             const routable = account.enabled !== false
@@ -2307,26 +2304,41 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             if (!routable) {
                 continue;
             }
+            const id = String(account.id ?? '');
+            if (!id) {
+                continue;
+            }
             const key = String(account.provider ?? '');
-            map.set(key, (map.get(key) ?? 0) + 1);
+            if (!map.has(key)) {
+                map.set(key, new Set());
+            }
+            map.get(key).add(id);
         }
         return map;
     }
 
+    /**
+     * 池成员账号缺口扫描：按账号 id 做差集 —— 渠道里合格（启用 / 有凭证 / 不要重登 /
+     * 没过期）但不在该成员账号清单里的号就算缺口，总览据此提示 / 告警。
+     * 不能只比数量：成员清单里可能挂着已停用的老号，数量不小于合格数时按数量比会漏掉
+     * 「新加 / 修好的合格号没挂进去」（临时限流的号也算合格号，不会误报）。在池组同步时机
+     * 调用（手上正拿着完整 members 与账号表），结果缓存进 state。
+     */
     function scanPoolAccountWarnings(pools) {
-        const availByProvider = qualifiedAccountCountByProvider();
+        const qualifiedByProvider = qualifiedAccountIdsByProvider();
         const warnings = [];
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
                 const provider = String(member.provider ?? '');
-                const avail = availByProvider.get(provider) ?? 0;
-                const memberAccounts = new Set(member.accounts ?? []);
-                if (avail > memberAccounts.size) {
+                const qualified = qualifiedByProvider.get(provider) ?? new Set();
+                const missing = missingPoolAccounts(qualified, member.accounts);
+                if (missing.length > 0) {
                     warnings.push({
                         provider,
                         model: String(member.model ?? ''),
-                        member: memberAccounts.size,
-                        avail
+                        member: Array.isArray(member.accounts) ? member.accounts.length : 0,
+                        avail: qualified.size,
+                        missing
                     });
                 }
                 if (warnings.length >= 200) {
@@ -2679,9 +2691,12 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 池成员补挂账号：把成员的账号清单补齐为该渠道当前的合格全集（一次写网关，无服务窗口）。
-     * 合格口径与「加模型」收号一致（启用 / 有凭证 / 不要重登 / 没过期）。红线放宽项：只改成员的
+     * 池成员补挂账号：把该渠道当前合格、但不在成员账号清单里的号追加上去（一次写网关，无服务窗口）。
+     * 合格口径与「加模型」收号一致（启用 / 有凭证 / 不要重登 / 没过期）。只追加不删老号：已挂的号
+     * （含现在停用的）留在清单里，重启用后直接可用，停用号由调度门卫挡。红线放宽项：只改成员的
      * 账号清单，池组的 strategy / sticky 等其他字段一律不动（2026-12-01 架构师确认）。
+     * 补挂完顺手把新号缺的单号组按对账计划建出来 —— 调度第 9 道门要求单号组在网关侧就绪，
+     * 不建的话新号会被挡在「未就绪」。
      */
     async function rebindPoolMemberAccounts({ poolId, provider, model } = {}) {
         client.setKey(readGatewayKey(config));
@@ -2698,19 +2713,15 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (!member) {
             throw new Error('池里没有这个模型');
         }
-        const accounts = state.accounts
-            .filter(account => account.provider === provider
-                && account.enabled !== false
-                && account.hasCredentials !== false
-                && account.needsRelogin !== true
-                && !(account.expiresAt > 0 && account.expiresAt <= Date.now()))
-            .map(account => account.id);
-        const current = new Set(member.accounts ?? []);
-        const missing = accounts.filter(id => !current.has(id));
+        const qualified = qualifiedAccountIdsByProvider().get(provider) ?? new Set();
+        const currentIds = Array.isArray(member.accounts)
+            ? member.accounts.filter(id => typeof id === 'string' && id)
+            : [];
+        const missing = missingPoolAccounts(qualified, currentIds);
         if (missing.length === 0) {
-            return { ok: true, changed: false, added: 0 };
+            return { ok: true, changed: false, added: 0, groupsCreated: 0 };
         }
-        member.accounts = accounts;
+        member.accounts = [...currentIds, ...missing];
         let revision = String(target.revision ?? '');
         try {
             await client.putGroup({ id: group.id, group, revision });
@@ -2722,9 +2733,32 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             }
             await client.putGroup({ id: group.id, group, revision: String(freshTarget.revision ?? '') });
         }
-        logLine('groups', `池成员补挂账号：${provider}/${model}（补 ${missing.length} 个，池 ${group.id}）`);
         await syncRoutingGroups();
-        return { ok: true, changed: true, added: missing.length };
+        // 新挂的号要有单号组才能过调度第 9 道门：只建这个成员名下缺的那几个，别的待建不动
+        const plan = getGroupPlan();
+        const missingSet = new Set(missing);
+        const pickItem = (items) => (items ?? []).filter(item => item.provider === provider
+            && item.model === model
+            && missingSet.has(item.account));
+        const needGroups = {
+            toCreate: pickItem(plan.toCreate),
+            toUpdate: pickItem(plan.toUpdate)
+        };
+        let groupsCreated = 0;
+        if (needGroups.toCreate.length > 0 || needGroups.toUpdate.length > 0) {
+            const applied = await applyGroupPlan({
+                plan: needGroups,
+                client,
+                delayMs: config.routing?.groupApplyDelayMs ?? 60
+            });
+            groupsCreated = applied.created;
+            if (applied.failed.length > 0) {
+                logLine('groups', `池成员补挂单号组失败 ${provider}/${model}：${applied.failed.map(item => item.id).join('、')}`);
+            }
+            await syncRoutingGroups();
+        }
+        logLine('groups', `池成员补挂账号：${provider}/${model}（补 ${missing.length} 个，单号组新建 ${groupsCreated} 个，池 ${group.id}）`);
+        return { ok: true, changed: true, added: missing.length, groupsCreated };
     }
 
     /**

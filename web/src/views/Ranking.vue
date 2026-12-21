@@ -577,7 +577,7 @@ function specTitle(row) {
                                     <th title="规格档（能力档位页最高可服务规格，人工指定优先）／ 上下文 ／ 最大输出">规格</th>
                                     <th title="尝试顺序（1 起，渠道级 · 家底口径）：按渠道内最小启用模型的规格档从小到大编号，同一渠道所有模型共用一个号；小规格先试、大规格留兜底，同顺位再比模型评分、实测健康分、来源类型；低档有实测且差距到阈值时高档越档先试。调度器真实选路按「本单可服务条目」取最小档，大请求会排除小档条目、顺位可能变">尝试顺序<span class="rk-th-sub">渠道级</span></th>
                                     <th title="该「渠道 × 模型」在模型目录里是启用还是停用">启用状态</th>
-                                    <th title="该渠道×模型下挂的可用账号数（未过检查项筛选）">可选账号</th>
+                                    <th title="该渠道的账号数；展开后列出渠道全部账号，并标出哪些挂在本模型成员清单里（未挂到本模型的号调度不会选）">可选账号</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -645,7 +645,7 @@ function specTitle(row) {
                                                 v-if="row.accountRows && row.accountRows.length"
                                                 class="rk-acc-toggle"
                                                 :class="{ open: expanded.has(rowKey(row)) }"
-                                                :title="`展开账号挑选顺序（${pickModeText}）`"
+                                                :title="`展开账号挑选顺序（${pickModeText}）：渠道共 ${row.accountCount} 个号，本模型已挂 ${row.accountAttachedCount} 个`"
                                                 @click="toggleRow(rowKey(row))"
                                             >
                                                 {{ row.accountCount }}<span class="rk-acc-caret">{{ expanded.has(rowKey(row)) ? '▾' : '▸' }}</span>
@@ -658,7 +658,7 @@ function specTitle(row) {
                                             <div class="rk-acc-detail">
                                                 <div class="rk-acc-detail-head">
                                                     <span class="rk-acc-detail-title">账号挑选顺序 · {{ pickModeText }}</span>
-                                                    <span class="rk-acc-detail-hint">只读快照 · 与调度器同一套门卫；点「可选账号」收起</span>
+                                                    <span class="rk-acc-detail-hint">渠道共 {{ row.accountCount }} 个号，本模型已挂 {{ row.accountAttachedCount }} 个；标「未挂到本模型」的号调度不会选 · 只读快照 · 与调度器同一套门卫</span>
                                                 </div>
                                                 <table class="plan-table rk-acc-table">
                                                     <colgroup>
@@ -691,7 +691,7 @@ function specTitle(row) {
                                                             :key="acc.id"
                                                             :class="{ 'rk-acc-active': acc.active, 'rk-acc-blocked': !acc.selectable }"
                                                         >
-                                                            <td class="num">{{ acc.pickOrder }}</td>
+                                                            <td class="num">{{ acc.pickOrder ?? '—' }}</td>
                                                             <td>
                                                                 <span class="rk-acc-name-text" :title="acc.id">{{ maskAccountName(acc.name) }}</span>
                                                             </td>

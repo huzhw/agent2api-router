@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountSuffix, acctGroupIdOf } from '../src/groupReconciler.js';
+import { accountSuffix, acctGroupIdOf, missingPoolAccounts } from '../src/groupReconciler.js';
 
 /**
  * 账号后缀回归（2026-12-01）：
@@ -24,4 +24,20 @@ test('自定义渠道：-acct- 后的 hash 前 8 位，两个号不再撞同一�
 test('没有固定标记：取最后一段的前 8 位，空 id 回落 unknown', () => {
     assert.equal(accountSuffix('some-accountish-id-1234567890'), '12345678');
     assert.equal(accountSuffix(''), 'unknown');
+});
+
+/**
+ * 池成员账号缺口按 id 差集判（2026-12-21）：
+ * 成员清单里挂着已停用的老号时，清单长度可能不小于合格号数，按数量比会漏掉
+ * 「新加 / 修好的合格号没挂进去」。
+ */
+test('账号缺口：合格号里有不在成员清单里的就算缺口（按 id 差集，不按数量）', () => {
+    // 清单 3 个老号（2 个已停用）+ 合格号 2 个（1 个在清单、1 个新号没挂）
+    const missing = missingPoolAccounts(['acct-li', 'acct-hu-fu'], ['acct-zhang', 'acct-cong', 'acct-li']);
+    assert.deepEqual(missing, ['acct-hu-fu']);
+});
+
+test('账号缺口：合格号都在清单里就返回空（哪怕清单里还有别的老号）', () => {
+    assert.deepEqual(missingPoolAccounts(['acct-li', 'acct-hu-fu'], ['acct-zhang', 'acct-li', 'acct-hu-fu']), []);
+    assert.deepEqual(missingPoolAccounts([], ['acct-zhang']), []);
 });

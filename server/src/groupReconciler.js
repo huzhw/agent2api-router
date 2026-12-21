@@ -67,6 +67,21 @@ export function isPoolGroup(entry) {
 }
 
 /**
+ * 池成员账号缺口：合格账号 id 里不在成员清单里的那些（按账号 id 做差集）。
+ * 不能按数量比：成员清单里可能还挂着已停用的老号，清单长度不小于合格数时
+ * 「新加 / 修好的合格号没挂进去」会被数量比较盖住（2026-12-21 实踩：6 个号的渠道
+ * 成员清单只挂了 3 个老号，合格号 2 个 ≤ 3，缺口永远扫不出来）。
+ *
+ * @param {Iterable<string>} qualifiedIds 渠道当前的合格账号 id（启用 / 有凭证 / 不要重登 / 没过期）
+ * @param {string[]} memberAccounts 池成员账号清单里已挂的账号 id
+ * @returns {string[]} 缺的账号 id（按 qualifiedIds 的顺序）
+ */
+export function missingPoolAccounts(qualifiedIds, memberAccounts) {
+    const current = new Set(memberAccounts ?? []);
+    return [...(qualifiedIds ?? [])].filter(id => !current.has(id));
+}
+
+/**
  * 归一化池组：只保留路由需要的字段，账号数按成员展开计数。
  */
 export function normalizePool(entry) {

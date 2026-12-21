@@ -2348,32 +2348,54 @@ app.get('/api/router/ranking', async () => {
         return '';
     }
 
-    /** 一个条目下挂的账号摘要：按当前选号策略排序，带可选 / 不可选原因。 */
+    /** 一个条目下挂的账号摘要：本模型已挂的号按选号策略排前，渠道里其余号排后并标「未挂到本模型」。 */
     function accountRowsOf(member) {
-        const ids = Array.isArray(member.accounts) ? member.accounts : [];
-        const accounts = ids.map(id => hubAccountById.get(id)).filter(Boolean);
-        if (accounts.length === 0) {
-            return [];
+        const attachedIds = Array.isArray(member.accounts) ? member.accounts : [];
+        const attachedSet = new Set(attachedIds);
+        // 渠道全部账号（含没挂进本模型成员清单的号）：展开表要列全，未挂的标出来（调度不会选）
+        const channelIds = [];
+        for (const account of hubAccountById.values()) {
+            if (account.provider === member.provider) {
+                channelIds.push(account.id);
+            }
         }
         const stateKey = isCompositeChannelKey(member.provider) ? member.provider : channelKeyOf('agent2api', member.provider);
         const state = channelState.stateOf(stateKey);
-        const cursorStart = channelState.peekCursor(stateKey) % accounts.length;
-        const orderedIds = orderAccountsForPick(accounts.map(account => account.id), hubAccountById, {
+        const attachedAccounts = attachedIds.map(id => hubAccountById.get(id)).filter(Boolean);
+        const cursorStart = attachedAccounts.length > 0 ? channelState.peekCursor(stateKey) % attachedAccounts.length : 0;
+        const orderedAttached = orderAccountsForPick(attachedAccounts.map(account => account.id), hubAccountById, {
             mode: accountPickMode,
             freshSec: creditExpiryFreshSec,
             cursorStart,
             now
         });
+        // 没挂进本模型成员清单的号不在挑选序列里，按同一选号策略排在已挂号之后
+        const unattachedIds = channelIds.filter(id => !attachedSet.has(id));
+        const orderedUnattached = orderAccountsForPick(unattachedIds, hubAccountById, {
+            mode: accountPickMode,
+            freshSec: creditExpiryFreshSec,
+            cursorStart: 0,
+            now
+        });
+        const orderedIds = [...orderedAttached, ...orderedUnattached];
+        if (orderedIds.length === 0) {
+            return [];
+        }
         return orderedIds.slice(0, 60).map((id, index) => {
             const account = hubAccountById.get(id);
+            const attached = attachedSet.has(id);
             const soonest = soonestCreditExpiry(account.usage, now);
-            const blockReason = accountBlockTextOf(account, member.provider, member.model);
+            const blockReason = attached
+                ? accountBlockTextOf(account, member.provider, member.model)
+                : '未挂到本模型';
             const egress = egressOf(account);
             return {
                 id,
                 name: account.name ?? account.id,
-                pickOrder: index + 1,
-                active: id === state.activeAccountId,
+                // 未挂到本模型的号不在挑选序列里，顺序留空（页面显示 —）
+                pickOrder: attached ? index + 1 : null,
+                attached,
+                active: attached && id === state.activeAccountId,
                 enabled: account.enabled !== false,
                 needsRelogin: account.needsRelogin === true,
                 credentialExpiresAt: Number(account.expiresAt) || 0,
@@ -2391,7 +2413,7 @@ app.get('/api/router/ranking', async () => {
                     : null,
                 creditExpiryAt: soonest ? soonest.at : null,
                 creditExpirySource: soonest ? soonest.source : '',
-                selectable: blockReason === '',
+                selectable: attached && blockReason === '',
                 blockReason
             };
         });
@@ -2412,6 +2434,12 @@ app.get('/api/router/ranking', async () => {
             }
         }
     });
+    // 渠道账号总数：排名页「账号」列与展开表头用（渠道全部账号，不只本模型成员清单里挂的号）
+    const channelAccountCountByProvider = new Map();
+    for (const account of hubAccountById.values()) {
+        const key = String(account.provider ?? '');
+        channelAccountCountByProvider.set(key, (channelAccountCountByProvider.get(key) ?? 0) + 1);
+    }
     const rows = [];
     const memberByKey = new Map();
     for (const pool of pools) {
@@ -2457,8 +2485,11 @@ app.get('/api/router/ranking', async () => {
                 enabled: accessHub.isModelEnabled(member.provider, member.model),
                 // 候选渠道：正常渠道繁忙时接的第二梯队；页面据此加「候选」徽章
                 candidate: isCandidateProvider(member.provider),
-                accountCount: Array.isArray(member.accounts) ? member.accounts.length : 0,
-                // 展开子表用：账号挑选顺序 + 状态 / 到期 / 可选原因（只读快照）
+                // 渠道账号总数（展开表列渠道全部账号）；accountAttachedCount = 挂在本模型成员清单里的号数
+                accountCount: channelAccountCountByProvider.get(member.provider) ?? 0,
+                accountAttachedCount: (Array.isArray(member.accounts) ? member.accounts : [])
+                    .filter(id => hubAccountById.has(id)).length,
+                // 展开子表用：已挂号按选号策略排前 + 渠道里未挂的号排后（只读快照）
                 accountRows: accountRowsOf(member)
             });
         }
