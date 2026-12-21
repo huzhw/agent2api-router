@@ -818,3 +818,41 @@ test('不查余额：渠道族键写在 egress 模式下跳整族的所有出口
     assert.equal(result.queried, 0);
     assert.equal(client.calls.length, 0);
 });
+
+/**
+ * 没有余额查询方案的自定义渠道：
+ * 网关查余额必回「该提供商没有登记余额查询方案」，巡检不要反复去打；
+ * 整组账号所属渠道都无方案时自动不排期、不查询，状态标 skipped / skipReason='unsupported'。
+ * 补登记查询方案后（自定义渠道清单刷新）自动恢复。
+ */
+test('没登记余额查询方案的自定义渠道：不排期、不查询，状态标 unsupported，补方案后恢复', async () => {
+    const customProviders = [{ id: 'custom-c4c7211fe714', name: 'Genpilot DCS', balanceScheme: '' }];
+    const { patrol, client } = makePatrol({
+        accounts: [
+            { id: 'g1', provider: 'custom-c4c7211fe714', name: '无方案号', enabled: true, usageQuery: { enabled: false } },
+            { id: 'a1', provider: 'autoclaw', name: '号一', enabled: true, usageQuery: { enabled: false } }
+        ],
+        customProviders
+    });
+    const status = await patrol.status();
+    const group = status.channels.find(row => row.family === 'custom-c4c7211fe714');
+    assert.equal(group.skipped, true);
+    assert.equal(group.skipReason, 'unsupported');
+    const account = status.accounts.find(row => row.id === 'g1');
+    assert.equal(account.skipped, true);
+    assert.equal(account.skipReason, 'unsupported');
+    assert.equal(status.accounts.find(row => row.id === 'a1').skipped, false);
+
+    const result = await patrol.tick();
+    assert.equal(result.queried, 1);
+    assert.deepEqual(client.calls, ['a1'], '无余额查询方案的号一次都不打');
+
+    // 恢复：自定义渠道补登记余额查询方案 → 强制刷新清单后恢复排期
+    customProviders[0].balanceScheme = 'newapi';
+    await patrol.gatewayAutoState();
+    const restored = await patrol.status();
+    assert.equal(restored.channels.find(row => row.family === 'custom-c4c7211fe714').skipped, false);
+    assert.equal(restored.accounts.find(row => row.id === 'g1').skipped, false);
+    await patrol.tick();
+    assert.equal(client.calls.includes('g1'), true, '补方案后重新排队查询');
+});

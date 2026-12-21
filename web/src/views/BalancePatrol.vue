@@ -669,14 +669,24 @@ function egressTitle(row) {
 function overrideKeyOf(row) {
     return String(row?.groupKey || row?.family || '');
 }
-/** 该分组在表单里是否标了「不查余额」（未保存也立即反映到视图） */
+/** 该分组在表单里是否标了「不查余额」（未保存也立即反映到视图；无余额查询方案由服务端直接标记） */
 function isSkippedGroup(row) {
+    if (row?.skipReason === 'unsupported') {
+        return true;
+    }
     return overrides.value?.[overrideKeyOf(row)]?.skip === true;
 }
-/** 账号行是否属于不查余额的分组（按表单视图，未保存也立即标） */
+/** 账号行是否属于不查余额的分组（按表单视图，未保存也立即标；无余额查询方案按服务端标记） */
 function isAccountSkipped(row) {
+    if (row?.skipReason === 'unsupported') {
+        return true;
+    }
     const key = String(row?.groupKey || row?.family || row?.provider || '');
     return overrides.value?.[key]?.skip === true;
+}
+/** 跳过文案：配置标的不查余额 / 上游没登记余额查询方案 */
+function skipTagText(row) {
+    return row?.skipReason === 'unsupported' ? '无余额查询方案' : '不查余额';
 }
 const runProgress = computed(() => status.value?.runProgress ?? {
     active: false,
@@ -1368,11 +1378,11 @@ onBeforeUnmount(() => {
             </div>
         </section>
 
-        <!-- 不查余额的分组：配置里标了 skip 的分组不排期、不查询，恢复后重新排队 -->
+        <!-- 不查余额的分组：配置里标了 skip 或没有余额查询方案的分组不排期、不查询 -->
         <section v-if="skippedChannels.length > 0" class="bp-card">
             <div class="bp-section-head">
                 <span class="bp-section-title">不查余额的分组</span>
-                <span class="bp-section-sub">配置里标了「不查余额」的分组：不排期、不查询，也不占「立即巡检」名额；点「恢复查询」并保存后重新排队</span>
+                <span class="bp-section-sub">配置里标了「不查余额」，或上游没有登记余额查询方案的分组：不排期、不查询，也不占「立即巡检」名额；配置跳过的点「恢复查询」并保存后重新排队</span>
                 <span class="bp-section-count">{{ skippedChannels.length }} 个{{ egressMode ? '分组' : '渠道' }} · {{ skippedAccountTotal }} 个号</span>
             </div>
             <div class="bp-ch-grid">
@@ -1387,8 +1397,12 @@ onBeforeUnmount(() => {
                         <span class="bp-ch-name" :title="egressTitle(row)">{{ row.family }}</span>
                         <span v-if="row.byEgress" class="bp-ch-egress-tag" :title="egressTitle(row)">{{ row.egress?.label || row.egress?.key || '出口' }}</span>
                         <span class="bp-ch-count">{{ row.accountCount }} 个号</span>
-                        <span class="bp-ch-cover-tag is-skip" title="配置里标了「不查余额」">不查余额</span>
+                        <span
+                            class="bp-ch-cover-tag is-skip"
+                            :title="row.skipReason === 'unsupported' ? '该渠道没有登记余额查询方案，查了必失败，巡检自动跳过' : '配置里标了「不查余额」'"
+                        >{{ skipTagText(row) }}</span>
                         <button
+                            v-if="row.skipReason !== 'unsupported'"
                             class="bp-link-btn"
                             title="恢复后按该分组的节拍重新排队；保存改动后生效"
                             @click="setSkipOverride(overrideKeyOf(row), false)"
@@ -1407,7 +1421,7 @@ onBeforeUnmount(() => {
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
                     </div>
                     <div class="bp-ch-subline">
-                        <span class="bp-ch-meta bp-muted">不排期、不查询；历史查询结果保留</span>
+                        <span class="bp-ch-meta bp-muted">{{ row.skipReason === 'unsupported' ? '上游没有登记余额查询方案，不排期、不查询' : '不排期、不查询；历史查询结果保留' }}</span>
                     </div>
                 </div>
             </div>
@@ -1463,7 +1477,7 @@ onBeforeUnmount(() => {
                                 <td class="bp-cell-strong">
                                     <span class="bp-acct-name" :title="row.id">{{ row.name }}</span>
                                     <span v-if="row.active" class="bp-tag is-active">活跃号</span>
-                                    <span v-if="isAccountSkipped(row)" class="bp-tag is-skip">不查余额</span>
+                                    <span v-if="isAccountSkipped(row)" class="bp-tag is-skip">{{ skipTagText(row) }}</span>
                                     <span v-if="row.autoQueryOn" class="bp-tag is-bad">网关自动查询开着</span>
                                 </td>
                                 <td>
@@ -1490,7 +1504,7 @@ onBeforeUnmount(() => {
                                     <span
                                         v-if="isAccountSkipped(row)"
                                         class="bp-muted"
-                                    >不查余额</span>
+                                    >{{ skipTagText(row) }}</span>
                                     <span
                                         v-else-if="!row.lastAt"
                                         class="bp-muted"

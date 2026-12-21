@@ -308,7 +308,7 @@ export function createBalancePatrol({
     /** 网关账号清单缓存 */
     let accountsCache = { at: 0, accounts: [], error: '' };
     let cachePending = null;
-    /** 没有余额查询方案的自定义渠道（随账号清单缓存刷新；空 = 都按支持处理） */
+    /** 没有余额查询方案的自定义渠道（随账号清单缓存刷新；巡检排期直接跳过；空 = 都按支持处理） */
     let unsupportedUsageProviderSet = new Set();
     /** 上次暂停原因（日志去重：同一原因只打一次） */
     let lastPauseLog = '';
@@ -636,8 +636,12 @@ export function createBalancePatrol({
             const idleRange = effectiveRange(current, rangeKeys, 'idle');
             const activeRange = effectiveRange(current, rangeKeys, 'active');
 
-            // 这个分组标了「不查余额」：不排期、不推进进度、不碰已有记录（恢复后既有的下次时刻继续用）
-            if (effectiveSkip(current, rangeKeys)) {
+            // 这个分组标了「不查余额」，或者整组都是没有余额查询方案的自定义渠道
+            // （网关查余额必失败）：不排期、不推进进度、不碰已有记录（恢复后既有的下次时刻继续用）
+            const skippedByConfig = effectiveSkip(current, rangeKeys);
+            const skippedByUnsupported = !skippedByConfig && list.length > 0
+                && list.every(account => unsupportedUsageProviderSet.has(String(account.provider ?? '').trim()));
+            if (skippedByConfig || skippedByUnsupported) {
                 for (const account of list) {
                     const id = String(account.id);
                     const book = state.accounts[id] ?? {};
@@ -658,7 +662,7 @@ export function createBalancePatrol({
                         isActive,
                         fresh,
                         skipped: true,
-                        skipReason: 'config',
+                        skipReason: skippedByConfig ? 'config' : 'unsupported',
                         cycleCount: Math.max(1, list.length),
                         activeRange,
                         idleRange
