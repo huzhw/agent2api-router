@@ -267,9 +267,11 @@ const ROW_TEXT = {
     },
     'codearts-bare-400': {
         how: 'CodeArts 上游 400 无业务码（400，正文只有「Upstream HTTP 400」）',
-        who: '不歇谁（本单换渠道）',
-        lock: () => '不冷却 / 不退避 / 不记上下文上限',
-        impact: () => '插件解析不出上游业务码时只回这一句；实测这批全是非流式请求（同渠道流式请求 1800+ 条全部 200），是渠道对请求形态的拒收、不是客户端参数错；本单换渠道重试，客户端拿到正常回答',
+        who: '不歇号，只打「拒收非流式」标记',
+        lock: () => `标记 ${fmtDuration(FIXED_FAILURE_SEC.codeartsNonstreamFeature * 1000)}（固定值）`,
+        impact: () => '插件解析不出上游业务码时只回这一句；实测这批全是非流式请求（同渠道流式请求 1800+ 条全部 200），是渠道对请求形态的拒收、不是客户端参数错；'
+            + '不锁号、不退避渠道、不加失败换号锁，给该号打 nonstream 标记：标记期内非流式请求直接跳过这个号（不再每单重撞），流式照常用；'
+            + '本单换渠道重试，客户端拿到正常回答；到期自动解除',
         rowClass: ''
     },
     'officeace-auth-invalid': {
@@ -407,6 +409,9 @@ function fallbackRow(rule) {
     }
     if (decision.accountModelExcludeSec) {
         parts.push(`号×模型排除 ${fmtDuration(decision.accountModelExcludeSec * 1000)}`);
+    }
+    if (decision.featureBlock) {
+        parts.push(`特性标记 ${decision.featureBlock} ${fmtDuration((decision.featureBlockSec ?? 0) * 1000)}`);
     }
     // 歇谁 / 行色按「罚不罚渠道」分两种业务含义，逐支写，不拼三元。
     // 行色要与 SwitchFail 页的图例同义：红 = 只歇该号，橙 = 歇整条渠道（含只排除条目）。

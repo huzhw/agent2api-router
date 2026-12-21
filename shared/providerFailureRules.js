@@ -496,13 +496,19 @@ export const PROVIDER_FAILURE_RULES = [
         decision: {
             kind: 'channelIncompatible',
             retryable: true,
+            // 给该「渠道 × 账号」打 nonstream 特征标记（复用特性限制机制）：
+            // 实测 2026-12-21 全天 42 次失败全部非流式、130 次成功全部流式 —— 渠道只拒
+            // 非流式请求形态。打标记后调度器跳过「非流式请求上的这个号」，流式照常，
+            // 跨请求不再每单重撞一遍（原来只有本单排除，下一个新请求又从这条目撞起）。
+            featureBlock: 'nonstream',
+            featureBlockSec: FIXED_FAILURE_SEC.codeartsNonstreamFeature,
             // 不记上下文上限：实测只有非流式请求撞它，同条目流式请求在 50 万 token 级别照常 200，
             // 记上限会把正常的流式大请求也挡掉
             accountCooldownSec: null,
             channelBackoffSec: null,
             // 不罚渠道换号锁：这是「这一单的请求形态」被拒，不是渠道或账号坏了
             punishChannel: false,
-            reason: 'codearts 上游 400 无业务码（渠道拒收，换渠道）'
+            reason: `codearts 上游 400 无业务码（渠道拒收非流式，该号 nonstream 标记 ${asMinutes(FIXED_FAILURE_SEC.codeartsNonstreamFeature)}，换渠道）`
         }
     },
     {

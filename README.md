@@ -308,7 +308,7 @@ nssm start agent2api-router
 - 429 额度耗尽（没积分 / 套餐额度用尽，如 Trae 的「exceeded the quota」「当前模型或套餐额度不足」、OpenAI `insufficient_quota`、MiniMax `insufficient balance`、各家「额度不足 / 积分不足」）：**不是风控限流**，只冷却该号（上游给的真实恢复时间照用，否则配置值 + 抖动），不退避渠道、不加失败换号锁，**不计入 429 升级**（渠道窗口只数真限流）；识别按错误码 / 文案（`failurePolicy.isQuotaExhausted`），对所有接入生效。402 额度耗尽同口径
 - **锁号作用域**（`routing.lockScope`，参数页可改）：默认 `account` = 只锁被拒的那一个号；改成 `channelEgress` 后，**429 真限流**会锁「同渠道 + 同出口」下的全部号 —— 上游风控认的是「同一家上游 + 同一出口 IP + 短时间多个号」，同一出口上的兄弟号一起歇，而同渠道别的出口照常接单（换个 IP 再试上游可能就放行）。额度耗尽 / 凭证失效 / 特性限制是账号自身状态，仍只锁该号。出口是账号自己的属性（网关里每个号配自己的代理），同组成员每次失败落地现算，账号改代理配置立刻跟着变
 - **429 升级锁号只认「多号同撞」**：同一个渠道（族）在最近 `rateLimitEscalateWindowSec`（默认 1 小时）内累计撞满 `rateLimitEscalateCount`（默认 3）次、**且涉及至少 `rateLimitEscalateAccounts`（默认 2）个不同账号**，才升级成锁号 + 整渠道退避。单个号反复撞只是它自己被限流，按上游给的恢复时间冷却该号即可（Loomy / trae 实测上游每次都说 1~2 分钟恢复，旧口径把它白罚成 30 分钟）。单号渠道另有兜底：同一个号自己撞满 `rateLimitEscalateSameAccountCount`（默认 6，0 = 关掉这条兜底）次也升级；`rateLimitEscalateCount` 配 0 = 整条规则关闭
-- 403 特性限制（仅支持单轮 / 不支持工具）：不冷却该号，打工具标记（带工具的请求跳过它），本单换渠道重试
+- 403 特性限制（仅支持单轮 / 不支持工具）：不冷却该号，打工具标记（带工具的请求跳过它），本单换渠道重试。同一套特性标记还有 `nonstream`（CodeArts 裸 400 打上，「拒收非流式请求」）：只跳过非流式请求（`stream` 非 `true` 的请求），流式请求照常用这个号
 - 号 × 模型不可用（如豆包工作 doubaowork_model_restricted、Trae 的 account_model_unavailable「当前账号未提供所选模型」、百度搭子的 model_access_denied「无权访问」，这个号没权限 / 没开通这个模型）：不锁整号、不退避渠道，只排除该「账号 × 模型」组合（默认 6h，`accountModelExcludeSec`），同号其他模型照常；本单先在同渠道换号，号穷尽后选路自然换到别的渠道，错误不回客户端。**按错误码判、不限状态码**（400 / 403 / 502 都可能夹这个码）
 - 5xx / 连不上 / 返回非 JSON：整渠道退避，必然换渠道
 - 上游过载（流式首帧就是 `data:{"error":...}` 错误帧，文案含 `currently overloaded` / `service is overloaded` 等，如 DevEco 内置模型服务）：首块到达时客户端还没收到任何字节，Router 在写响应前就把它判成失败 —— 整条渠道短退避（`channelBackoffSec`）、不锁号、不计条目熔断，本单换渠道重试。已经开流的错误帧见下面「流式中断」；同块带正文、半行 JSON 不按这条判
@@ -316,7 +316,7 @@ nssm start agent2api-router
 - 网关 503「所有启用中的账号都被限制器拦下」（组内账号全被网关限制器跳过：余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试
 - 网关限制器按模型拦下（余额快照 `limiterStates` 里带模型限定的条件组命中，如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）：选路直接跳过这个「账号 × 模型」组合，同号其他模型照常用；不设 TTL、不写 Redis，额度回升后下一轮快照自动放行。模型名按小写比较（网关写 `glm-5.3-flash`、模型目录写 `GLM-5.3-Flash`），与网关自己的匹配口径一致
 - 慢响应：锁整渠道，同时换掉当前号
-- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，只换渠道、不歇任何状态）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ meoo 账号积分不足（403，code `QUOTA_EXCEEDED` / 文案「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 模型需 M 套餐（403，`is not available to this MiniMax Code account` / `serves it with an M Plan`，只排除该「渠道 × 模型」条目 6 小时、本单换渠道重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 6 小时、本单换渠道重试）/ ModelScope 模型无推理 provider（400，`has no provider supported`，只排除该「渠道 × 模型」条目 3 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
+- LobsterAI 40301（额度）/ 40302（风控）/ 400 无业务码拒收（`LobsterAI 未接受本次请求`，只换渠道、不歇任何状态）/ Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体超 10 MiB 上限（`codearts_invalid_input`，换渠道 + 大请求记上下文上限）/ CodeArts 内容审核拒答 / CodeArts 账号积分耗尽（`TM.00001050`，只冷却该号 30 分钟、本单换渠道重试）/ CodeArts 上游 400 无业务码（`Upstream HTTP 400`，**渠道拒收非流式请求形态**：给该号打 `nonstream` 特征标记 30 分钟，标记期内非流式请求跳过该号、流式照常，不再每个新请求重撞一遍）/ raccoon 账号积分不足（`upstream_code 1000007` / 「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ meoo 账号积分不足（403，code `QUOTA_EXCEEDED` / 文案「积分余额不足」，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 额度码 1008（`usage limit reached: insufficient balance (1008)`，只冷却该号 30 分钟、本单换号重试）/ MiniMax Code 模型需 M 套餐（403，`is not available to this MiniMax Code account` / `serves it with an M Plan`，只排除该「渠道 × 模型」条目 6 小时、本单换渠道重试）/ OfficeAce AppKey 偶发失效（`APIG.1009`，只冷却该号 10 分钟、本单换渠道重试）/ OfficeAce 未接入华为云 MaaS（`MaaSNotLinked`，只冷却该号 6 小时、本单换渠道重试）/ ModelScope 模型无推理 provider（400，`has no provider supported`，只排除该「渠道 × 模型」条目 3 小时、本单换渠道重试）：渠道专属规则，见「渠道专属失败」页
 - 400 / 404 未命中渠道规则、客户端断开：不重试、不冷却，原样处理
 - 流式中断：客户端已收到内容，换不了渠道；但路由会解析流内 `data:{"error":...}` 帧（网关把上游断流包成错误帧 + `[DONE]` 正常收尾），命中即按连接层失败记一次（退避该渠道），流水记 `ok:false` 而不是成功 —— 否则渠道会一直以「每次都半截」的形态吃流量。首块就是错误帧的情形在写回客户端之前就已判定并可换渠道重试（见上一条「上游过载」），不算在这里
 
@@ -424,4 +424,4 @@ shared/   前后端共用模型元数据 / 渠道元数据 / 失败时长
 
 未指定。如需复用或分发，请先联系作者。
 
-最后修改：2026-12-19
+最后修改：2026-12-21

@@ -763,6 +763,17 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             source: 'scheduler.js · isFeatureBlocked'
         },
         {
+            key: 'nonstreamBlocked',
+            access: ACCESS_WILDCARD,
+            label: BLOCK_REASONS.nonstreamBlocked,
+            trigger: `该号被标记「拒收非流式请求」（见惩罚型锁 · 特性限制）`,
+            scope: '账号',
+            action: '只跳过非流式请求，流式请求照常用',
+            current: '有效期内生效',
+            params: ['featureBlockSec'],
+            source: 'scheduler.js · isFeatureBlocked'
+        },
+        {
             key: 'accountModelExcluded',
             access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.accountModelExcluded,

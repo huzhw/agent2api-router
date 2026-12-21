@@ -376,6 +376,9 @@ test('codearts 裸 400（Upstream HTTP 400）：只换渠道，不歇号 / 不�
     assert.equal(decision.contextCapTokens, null, '不记上下文上限（流式大请求照常走这条渠道）');
     assert.equal(decision.punishChannel, false, '不加失败换号锁：别连带挡住同渠道流式请求的正常换号');
     assert.match(decision.reason, /codearts/);
+    // 跨请求记忆：给该号打 nonstream 特征标记，标记期内非流式请求跳过这个号（流式照常）
+    assert.equal(decision.featureBlock, 'nonstream', '打 nonstream 特性标记，跨请求不再每单重撞');
+    assert.equal(decision.featureBlockSec, FIXED_FAILURE_SEC.codeartsNonstreamFeature, '标记时长用固定常量');
 
     // 主渠道 id 同样命中（规则按渠道族匹配）
     const main = classifyFailure({ status: 400, bodyText: body, routing, provider: 'codearts' });

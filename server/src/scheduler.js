@@ -365,6 +365,11 @@ export function createScheduler({ config, channelState, registry, metrics = null
             needsTools = true;
         }
 
+        // 本轮请求是不是非流式：客户端没写 stream 或显式 stream:false 都算（流式 = stream:true）。
+        // 账号被上游判过「拒收非流式请求」（codearts 裸 400 打的 nonstream 标记）时只挡这类请求，
+        // 流式请求照常用它 —— 同号同条目流式在 50 万 token 级别照常 200，不能因非流式失败连坐。
+        const isNonStream = body?.stream !== true;
+
         // 本轮请求带不带图片：视觉硬门槛只作用于带图请求，纯文本请求照常用无视觉渠道。
         const needsImages = requestNeedsImages(body);
         // 人工视觉名单（provider id）：有视觉名单覆盖目录的 false，无视觉名单整条渠道不接带图请求
@@ -553,6 +558,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     // 带工具的请求跳过被判过「不支持工具调用」的号（403 特性限制打上的标记）
                     if (needsTools && channelState.isFeatureBlocked(member.provider, accountId, 'tools', now)) {
                         blockedAccounts.push({ accountId, reason: 'featureBlocked' });
+                        continue;
+                    }
+                    // 非流式请求跳过被判过「拒收非流式请求」的号（codearts 裸 400 打的 nonstream 标记）：
+                    // 只挡非流式这一种请求形态，流式请求（stream:true）照常用这个号
+                    if (isNonStream && channelState.isFeatureBlocked(member.provider, accountId, 'nonstream', now)) {
+                        blockedAccounts.push({ accountId, reason: 'nonstreamBlocked' });
                         continue;
                     }
                     // 这个号在这个模型上被判过「没权限」（如豆包工作 doubaowork_model_restricted）：
