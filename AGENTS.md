@@ -536,7 +536,7 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 - `server/src/checkinMakeup.js`：每日签到三轮（主轮全天错峰 / 复检捡漏 / 晚场补 Trae：名单 / 排除渠道过滤 / 错峰排期 / 单号签到 / 重试 / 当天进度）
 - `server/src/gatewayReserve.js`：保留积分（配置校验 / 每日取值 / 限制器整组合并 / 逐号轮换与回读 / 当天进度）
 - `server/src/iterLog.js`：更新日志（只读解析仓库根 `CHANGELOG.md`：版本段 / 小节 / 条目 / 格式问题带行号；按文件修改时间自动重载）
-- `scripts/gen-changelog.mjs`：更新日志生成器（`git log` 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、全量重写 `CHANGELOG.md`、幂等；归类先认提交前缀再按关键词表兜底；`web` 的 `npm run build` 先跑一次）
+- `scripts/gen-changelog.mjs`：更新日志生成器（`git log` 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、全量重写 `CHANGELOG.md`、幂等；只改了 `CHANGELOG.md` 的记账提交不收录；归类先认提交前缀再按关键词表兜底；`web` 的 `npm run build` 先跑一次）
 - `server/src/updateCheck.js`：上游更新检测（`git ls-remote` + `merge-base`，给其他部署实例提示拉代码）
 - `server/src/gatewayUpdate.js`：网关版本检测（只读网关 `/api/update/status`，有新版本时顶栏提示）
 - `server/src/externalInflight.js`：外部并发闸（后台刷新上游入口处理中读数 / 选路同步预检 / 被拒升级计数，见 1.8）
@@ -572,7 +572,7 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 | 实测指标快照 | `server/data/metrics-snapshot.json` | channelMetrics | 每轮增量后落一份（条目含输出窗口 + 增量游标 `lastRowId`）；启动先恢复、之后按游标续读（不回看同一批行，样本不重复计）；只带 24 小时内的条目，坏快照 / 缺游标 / 没游标时回落原来的 1 小时回看 |
 | 补签进度 | `server/data/checkin-makeup.json` | checkinMakeup | 当天两轮的名单与逐号结果（`rounds` 分账）；跨天重置；重启按网关名单续跑 |
 | 保留积分进度 | `server/data/gateway-reserve.json` | gatewayReserve | 当天逐号结果 + 上一次的取值（用于「每天不同」校正）；跨天覆盖；重启不丢当天结果 |
-| 更新日志 | 仓库根 `CHANGELOG.md`（入 git） | `scripts/gen-changelog.mjs`（构建时生成） | 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、每条提交一行；版本号按时间正序编，主版本由脚本分界常量决定；Router 只读解析，不写库 |
+| 更新日志 | 仓库根 `CHANGELOG.md`（入 git） | `scripts/gen-changelog.mjs`（构建时生成） | 按日期分组成版本段、段内分「新功能 / 修复 / 其他」小节、每条提交一行；只改了 `CHANGELOG.md` 的记账提交不收录；版本号按时间正序编，主版本由脚本分界常量决定；Router 只读解析，不写库 |
 | 消耗账本 | MySQL `agent2api_usage_daily`（period=day / month 两层）+ `agent2api_state` 的 `ledger_last_sync` | ledger | 每小时第 8 分读网关 `requests` 日聚合折叠；历史日行只增不减（网关清库不缩小账本）；两个月前日行压成月行；`cost_cny` 按同步当时 `routing.usdCny` 折算冻结 |
 | 明细归档 | MySQL `agent2api_usage_row`（瘦字段，留 3 天）+ `agent2api_state` 的 `archive_watermark` / `archive_last_sync` | requestArchive | 每 10 分钟按 `row_id` 水位增量搬运 + 回扫最近 30 分钟；每天 04:10 折进日汇总后删明细；请求日志页从这里出 |
 | zcode2api 消耗账本 | MySQL `zcode2api_usage_daily`（period=day / month 两层）+ `agent2api_state` 的 `ledger_zcode2api_last_sync` | ledgerZcode2api | 每 10 分钟读 zcode2api 自己的 `usage_log` 折叠；成功 = `status='success'`；无计价不出成本；历史日行只增不减 |

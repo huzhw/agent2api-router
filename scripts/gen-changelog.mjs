@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
  * - 唯一输入是 `git log`，不读任何本机状态（不依赖基线文件、不依赖数据库），所以谁 clone 下来
  *   跑一次都是同一份内容 —— 幂等，重跑不会叠出重复条目；
  * - 内容完全由提交记录决定：改过提交标题（rebase / amend）后重跑，整份跟着变，不会留旧条目；
+ * - **记账提交不收录**：只改了 `CHANGELOG.md` 自己的提交（标题多为「刷新更新日志」这类）不进日志，
+ *   否则日志里全是「把日志刷新了一遍」，还会因标题重名叠出重复条目；
  * - 每个日期段一个版本号，编号按时间正序（老的号小）；主版本按 MAJOR_EPOCHS 分界；
  * - 段内按小节拆开：先认 Conventional Commits 前缀，没前缀按标题关键词归类（修复优先）；
  * - 内容没变就不写文件，避免每次构建都把工作区弄脏；
@@ -62,12 +64,13 @@ const FEATURE_KEYWORDS = ['新增', '添加', '补充', '实现', '支持', '引
 /** 带前缀的提交标题：`feat(api)!: 标题` / `fix：标题` */
 const PREFIX_PATTERN = /^(feat|fix|docs|refactor|perf|chore|test|build|ci|style)(\([^)]*\))?!?\s*[:：]\s*(.+)$/i;
 
-/** 文件头：说明这份文件是自动生成的、怎么重新生成、怎么归类 */
+/** 文件头：说明这份文件是自动生成的、怎么重新生成、怎么归类、不收录什么 */
 const HEADER_LINES = [
     '# 更新日志',
     '',
     '> 本文件由 `scripts/gen-changelog.mjs` 从 git 提交记录自动生成，请勿手改。',
     '> 重新生成：`cd web && npm run build`（构建前自动跑一次），或 `node scripts/gen-changelog.mjs`。',
+    '> 只改了 `CHANGELOG.md` 自己的记账提交（刷新更新日志这类）不收录。',
     '> 段内按「新功能 / 修复 / 其他」分小节：先认提交标题前缀（`feat:` / `fix:` / `docs:` …），',
     '> 没前缀按标题关键词归类（修复优先）；关键词表在 `scripts/gen-changelog.mjs` 顶部。',
     ''
@@ -102,14 +105,17 @@ export function classifyCommit(subject) {
 }
 
 /**
- * 读提交记录。
+ * 读提交记录：每条带改动文件清单（`--name-only` 跟在记录后面逐行列出），
+ * 只改了 `CHANGELOG.md` 自己的记账提交直接剔掉。
  *
- * @returns {{date: string, hash: string, subject: string}[]} 按时间新→旧
+ * @returns {{date: string, hash: string, subject: string, files: string[]}[]} 按时间新→旧
  */
-function readCommits() {
+export function readCommits() {
     const raw = execFileSync('git', [
         'log',
         '--no-merges',
+        '--no-renames',
+        '--name-only',
         '--date=format:%Y-%m-%d',
         `--pretty=format:${RECORD_SEP}%cd${FIELD_SEP}%h${FIELD_SEP}%s`
     ], {
@@ -123,14 +129,30 @@ function readCommits() {
         if (!record.trim()) {
             continue;
         }
-        const [date, hash, subject] = record.split(FIELD_SEP);
+        const [firstLine, ...rest] = record.split('\n');
+        const [date, hash, subject] = firstLine.split(FIELD_SEP);
         const title = String(subject ?? '').trim();
         if (!date || !hash || !title) {
             continue;
         }
-        commits.push({ date: date.trim(), hash: hash.trim(), subject: title });
+        const files = rest.map(line => line.trim()).filter(Boolean);
+        commits.push({ date: date.trim(), hash: hash.trim(), subject: title, files });
     }
-    return commits;
+    return commits.filter(commit => !isBookkeepingCommit(commit.files));
+}
+
+/**
+ * 是不是「更新日志记账提交」：改动文件只有 `CHANGELOG.md` 一个（前后端生成脚本刷新的日志）。
+ * 这种提交不算产品变更，不收进更新日志；同时改了别的文件的（文档同步带刷新日志）照常收录。
+ *
+ * @param {string[]} files 该提交改动的文件清单
+ * @returns {boolean} true = 只改了 CHANGELOG.md，应剔除
+ */
+export function isBookkeepingCommit(files) {
+    if (!Array.isArray(files) || files.length === 0) {
+        return false;
+    }
+    return files.length === 1 && files[0] === 'CHANGELOG.md';
 }
 
 /**

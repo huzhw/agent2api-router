@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseChangelog } from '../src/iterLog.js';
-import { classifyCommit, numberSections } from '../../scripts/gen-changelog.mjs';
+import { classifyCommit, isBookkeepingCommit, numberSections } from '../../scripts/gen-changelog.mjs';
 
 /**
  * 更新日志纯函数：CHANGELOG.md 解析（含小节）、提交归类、日期段版本编号。
@@ -94,6 +94,17 @@ test('classifyCommit：没前缀按关键词归类，修复优先', () => {
 test('classifyCommit：两类词都没有归「其他」', () => {
     assert.deepEqual(classifyCommit('调整渠道与账号排序'), { group: '其他', text: '调整渠道与账号排序' });
     assert.deepEqual(classifyCommit(''), { group: '其他', text: '' });
+});
+
+test('isBookkeepingCommit：只改了 CHANGELOG.md 的记账提交剔除，同步了别的文件照收', () => {
+    // 只动了 CHANGELOG.md —— 刷新日志的记账提交，不进更新日志
+    assert.equal(isBookkeepingCommit(['CHANGELOG.md']), true);
+    // 同时改了别的文件 —— 是真实变更（文档同步带刷新日志），照常收录
+    assert.equal(isBookkeepingCommit(['AGENTS.md', 'CHANGELOG.md', 'README.md']), false);
+    assert.equal(isBookkeepingCommit(['server/src/index.js']), false);
+    // 异常输入不误判成记账提交
+    assert.equal(isBookkeepingCommit([]), false);
+    assert.equal(isBookkeepingCommit(null), false);
 });
 
 test('numberSections：按时间正序编号，主版本按分界切换', () => {
