@@ -171,10 +171,14 @@ const ruleCoverage = computed(() => {
     return byProvider;
 });
 
-/** 规则覆盖渠道的人话：主渠道显示名 + 族成员 id（有成员才列；成员读实际族表） */
-function coverageOf(provider) {
+/**
+ * 规则覆盖渠道的人话：主渠道显示名 + 族成员 id（有成员才列；成员读实际族表）。
+ * 非 Agent2API 接入的规则按「接入id::渠道id」复合键查标签表，裸渠道 id 在标签表里查不到。
+ */
+function coverageOf(provider, accessId = '') {
     const ids = ruleCoverage.value.get(provider) ?? [provider];
-    const head = providerLabel(provider) || provider;
+    const key = accessId && accessId !== 'agent2api' ? `${accessId}::${provider}` : provider;
+    const head = providerLabel(key, { withAccess: false }) || provider;
     if (ids.length <= 1) {
         return head;
     }
@@ -365,11 +369,11 @@ ROW_TEXT['modelscope-no-provider-400'] = {
 // WorkBuddy 模型级限流（2026-12-22 加）：6004 只限「一个号 × 一个模型」，
 // 按通用 429 会把整号（+ 出口连带）锁到 reset_at（实测近 22 小时）
 ROW_TEXT['workbuddy2api-model-rate-limit'] = {
-    how: 'WorkBuddy（workbuddy2api.wb）返回 429，文案含「超出频率限制」/「切换其他模型」/ "code":6004'
-        + '，或 hub 的模型冷却提示（rate limit reached for this model / cooling the upstream / waiting for the upstream）',
+    how: 'WorkBuddy2API Hub 的 WorkBuddy 账号池渠道返回 429，文案含「超出频率限制」/「切换其他模型」/ "code":6004'
+        + '，或 Hub 的模型冷却提示（rate limit reached for this model / cooling the upstream / waiting for the upstream）',
     who: '该「号 × 模型」组合',
     lock: () => '按上游 reset_at 排除该号 × 该模型（24 小时信任上限，保 60 秒下限）；没给恢复时刻按通用 429 兜底冷却',
-    impact: () => '上游 6004 是「一个号的一个模型」额度用满 / 限流（同号其它模型照常，与日报管家「限 · dp · 12-23 12:04」同口径）：'
+    impact: () => '上游 6004 是「一个号的一个模型」额度用满 / 限流（同号其它模型照常，与日报管家的模型级限流展示同口径）：'
         + '不锁整号、不走出口连带、不退避渠道、不加失败换号锁、不计 429 升级；只排除该号在该模型上的服务，'
         + '本单换号 / 换渠道重试，其它号和其它模型继续接单',
     rowClass: 'row-acct'
@@ -444,7 +448,7 @@ function fallbackRow(rule) {
         accessId: accessOfRule(rule),
         provider: rule.provider,
         how: rule.label,
-        coverage: coverageOf(rule.provider),
+        coverage: coverageOf(rule.provider, accessOfRule(rule)),
         who,
         lock: () => (parts.length > 0 ? parts.join(' / ') : '—'),
         impact: () => (decision.reason ? String(decision.reason) : '—'),
@@ -464,7 +468,7 @@ const ruleGroups = computed(() => {
                 accessId: access,
                 provider: rule.provider,
                 how: text.how,
-                coverage: coverageOf(rule.provider),
+                coverage: coverageOf(rule.provider, access),
                 who: text.who,
                 lock: text.lock,
                 impact: text.impact,
@@ -558,7 +562,7 @@ function goFailure() {
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title">渠道专属失败：按渠道识别，单独定锁</div>
-                        <div class="plan-sw-sub">渠道按名识别（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API），加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
+                        <div class="plan-sw-sub">渠道按名识别（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API / WorkBuddy2API Hub），加入口并发已满 · 按接入分组：专属规则只对该接入生效，通用规则所有接入共用 · 其余失败沿用「失败重试」页的通用分级</div>
                     </div>
                 </div>
                 <div class="plan-sw-legend">
@@ -619,7 +623,7 @@ function goFailure() {
                 <div class="plan-sw-cap">发之前先看：外部并发闸</div>
                 <div class="plan-notice info">
                     <div v-for="target in EXTERNAL_INFLIGHT_TARGETS" :key="target.provider">
-                        {{ providerLabel(target.provider) || target.label }} 的上游入口当前 <b>{{ gateReading(target) }}</b>。
+                        {{ providerLabel(`${target.access}::${target.provider}`, { withAccess: false }) || target.label }} 的上游入口当前 <b>{{ gateReading(target) }}</b>。
                         入口进行中不超过 <b>{{ gateThreshold(target) }}</b> 才发（发出去之后仍给入口的其它调用方留 {{ target.reserve }} 路）；
                         超过就只跳过这一次、不写冷却，下一个请求重新看。
                     </div>

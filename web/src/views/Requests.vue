@@ -467,7 +467,7 @@ onBeforeUnmount(() => {
                                     <td class="num req-tokens" :title="tokenTitle(row.request)">
                                         <span class="req-tokens-main">{{ fmtTokenUsage(row.request.totalTokens) }}</span>
                                         <span class="req-tokens-sub">
-                                            入 {{ fmtTokenUsage(row.request.promptTokens) }} · 出 {{ fmtTokenUsage(row.request.completionTokens) }}
+                                            输入 {{ fmtTokenUsage(row.request.promptTokens) }} · 输出 {{ fmtTokenUsage(row.request.completionTokens) }}
                                         </span>
                                     </td>
                                     <td class="req-memo" :title="row.request.error || ''">

@@ -160,7 +160,7 @@ onBeforeUnmount(() => {
                 </div>
                 <span class="tl-toolbar-note">
                     <span class="ro-chip"><Icon name="eye" />只读</span>
-                    失败写数据库 router_task_fail 表 · 同一错误连着失败只记一条 · 新的在前 · 只显示最近 200 条
+                    失败写数据库的失败台账表（router_task_fail） · 同一错误连着失败只记一条 · 新的在前 · 只显示最近 200 条
                 </span>
                 <div class="acct-toolbar-actions">
                     <span class="refresh-note">每 30 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -233,7 +233,7 @@ onBeforeUnmount(() => {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 30 秒自动刷新</span>
-                <span class="footer-note">失败原话在数据库 router_task_fail 表</span>
+                <span class="footer-note">失败原话在数据库的失败台账表（router_task_fail）</span>
             </div>
         </section>
     </div>
