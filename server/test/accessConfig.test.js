@@ -96,7 +96,7 @@ test('对外视图：已登记接入带上游说明与白名单参数，密钥�
         }
     });
     const hub = publicAccess.workbuddy2api;
-    assert.equal(hub.upstream.name, 'Workbuddy2API Hub');
+    assert.equal(hub.upstream.name, 'WorkBuddy2API Hub');
     assert.equal(hub.upstream.detail.includes('三条渠道'), true);
     assert.equal(hub.params.find(row => row.key === 'baseUrl').value, 'http://127.0.0.1:18791');
     assert.deepEqual(hub.params.find(row => row.key === 'channels').value, { wb: false, codearts: true });

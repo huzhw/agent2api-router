@@ -36,7 +36,7 @@ test('纯判定：读数不完整一律放行，不拿缺数当满载', () => {
 });
 
 test('闸目标：只有登记的渠道受闸', () => {
-    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy 池（hub 直连）');
+    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）');
     assert.equal(targetOf('trae'), null);
     assert.equal(targetOf(''), null);
 });

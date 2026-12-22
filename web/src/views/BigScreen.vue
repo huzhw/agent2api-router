@@ -713,7 +713,7 @@ function labelOf(provider) {
 
 /**
  * 榜单一类窄列的渠道标签：有登记简称用简称，没登记直接用裸 id。
- * 不用全称 —— 「Workbuddy2API 池入口（选号在面板）」这种一列放不下，截断后反而不认识。
+ * 不用全称 —— 「WorkBuddy 账号池（WorkBuddy2API Hub 直连）」这种一列放不下，截断后反而不认识。
  */
 function rankLabelOf(provider) {
     const bare = bareProvider(provider);

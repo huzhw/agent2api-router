@@ -5,7 +5,7 @@ import { zeroBalanceBlocked } from '../../registry.js';
 import { normalizeBalance } from '../../../../shared/balanceView.js';
 
 /**
- * Workbuddy2API 直连接入适配器：上游是 **workbuddy2api-hub 本体**（`http://127.0.0.1:18791`）。
+ * WorkBuddy2API Hub 直连接入适配器：上游是 **workbuddy2api-hub 本体**（`http://127.0.0.1:18791`）。
  *
  * 与「日报管家」接入（`access/workbuddy/`）的分工（改动前先读两份头注释）：
  * - `access/workbuddy/`：面板池入口（`/wbhub-router`，已停用），选号在面板、整个池只暴露一个伪账号。
@@ -35,7 +35,7 @@ import { normalizeBalance } from '../../../../shared/balanceView.js';
  */
 
 const ADAPTER_KIND = 'workbuddy2api';
-const ADAPTER_LABEL = 'WorkBuddy（Hub 直连）';
+const ADAPTER_LABEL = 'WorkBuddy2API Hub（直连）';
 
 /**
  * 三条渠道定义：id / 展示名 / hub X-Realm 头值 / 默认开关。
@@ -44,7 +44,7 @@ const ADAPTER_LABEL = 'WorkBuddy（Hub 直连）';
 const CHANNEL_DEFS = Object.freeze([
     {
         id: 'wb',
-        label: 'WorkBuddy 池（hub 直连）',
+        label: 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）',
         realm: 'cn',
         /** 默认关：正路在日报管家接入，同时开会抢同一批 9 个号（见头注释红线） */
         defaultEnabled: false
@@ -180,7 +180,7 @@ function hubMetaOf(entry) {
 }
 
 /**
- * 创建 Workbuddy2API 直连接入适配器。
+ * 创建 WorkBuddy2API Hub 直连接入适配器。
  *
  * @param {object} options
  * @param {object} options.config 运行配置（读 `routing.access.<接入id>.params`）
@@ -380,7 +380,7 @@ export function createWorkbuddy2apiAdapter({
      *
      * 积分到期：每号只取「最快到期的一笔有余额积分包」——页面「积分到期」列与调度「到期优先」用。
      * 模型级限流：hub 的 `modelCooldowns`（429 临时限流 / 6004 额度用满，只限该号该模型）与
-     * `disabledModels`（hub 看板人工禁用）—— 日报管家「限 · dp · 12-23 12:04」读的就是这一份，
+     * `disabledModels`（hub 看板人工禁用）—— 日报管家的模型级限流展示读的就是这一份，
      * Router 拿它提前绕开被限流的「号 × 模型」，并在账号页展示。
      *
      * @param {string} baseUrl hub 根地址

@@ -46,7 +46,7 @@ const ACCESS_FALLBACK_LABELS = {
     agent2api: 'Agent2API',
     zcode2api: 'Zcode2API',
     workbuddy: '日报管家',
-    workbuddy2api: 'Workbuddy2API',
+    workbuddy2api: 'WorkBuddy2API Hub',
     deveco: 'DevEco Code',
     phanthy: 'Phanthy Code'
 };
@@ -58,7 +58,7 @@ const ACCESS_FALLBACK_LABELS = {
 const ACCESS_DISPLAY_NAMES = {
     zcode2api: 'Zcode2API',
     workbuddy: '日报管家',
-    workbuddy2api: 'Workbuddy2API',
+    workbuddy2api: 'WorkBuddy2API Hub',
     deveco: 'DevEco Code',
     phanthy: 'Phanthy Code'
 };

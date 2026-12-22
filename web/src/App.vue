@@ -338,7 +338,7 @@ const ACCESS_BUSINESS_META = {
     zcode2api: { label: '接入 · Zcode2API', mark: 'Z2' },
     magpie: { label: '接入 · Magpie', mark: 'MP' },
     workbuddy: { label: '接入 · 日报管家', mark: 'RB' },
-    workbuddy2api: { label: '接入 · Workbuddy2API', mark: 'W2' },
+    workbuddy2api: { label: '接入 · WorkBuddy2API Hub', mark: 'W2' },
     deveco: { label: '接入 · DevEco Code', mark: 'DE' },
     phanthy: { label: '接入 · Phanthy Code', mark: 'PH' }
 };

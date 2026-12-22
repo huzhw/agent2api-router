@@ -55,7 +55,7 @@ Router 不再只接一个网关：每个上游是一个「接入」，由适配�
 |---|---|---|---|
 | `agent2api` | 多渠道反代网关 | `acct-*` 单号组 | 建 / 改 / 清单号组、池成员、签到、限制器阈值 |
 | `zcode2api` | 单渠道反代（ZCode 一家） | 每号一组 + 每组一把专用 key | 建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组 |
-| `workbuddy2api`（显示名 WorkBuddy（Hub 直连）） | WorkBuddy hub 直连（`wb` / `codearts` / `raccoon` 三条出口，当前开 `wb`） | 真实账号定址：`/u/<ref>/v1`（`wb` 出口用裸 uid） | 无（零网关写操作）；启用名单跟随 hub「模型目录」勾选（管理台模型目录页只读） |
+| `workbuddy2api`（显示名 WorkBuddy2API Hub） | WorkBuddy2API Hub 直连（WorkBuddy 账号池 / CodeArts（华为云）/ 小浣熊（商汤）三条出口，当前开 WorkBuddy 账号池） | 真实账号定址：`/u/<ref>/v1`（WorkBuddy 账号池出口用裸 uid） | 无（零网关写操作）；启用名单跟随 Hub「模型目录」勾选（管理台模型目录页只读） |
 | `magpie` | 本机 Magpie 网关（默认 18794），按 provider 分渠道（当前 `raccoon`） | 请求头 `X-Magpie-Account: <账号 pin>`（Magpie 账号 pin 定向） | 无（只读 Magpie 配置：providers.json / plugin-providers.json）；账号 / 代理 / 上限 / 模型勾选都在 Magpie 维护 |
 
 - 统一键：调度状态、流水、锁与冷却按 `接入id::渠道id` 命名；渠道排序表也按复合键收所有接入的渠道。

@@ -525,9 +525,9 @@ export const DEFAULTS = {
                 syncIntervalSec: 30
             },
             /**
-             * Workbuddy2API 直连接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
-             * 直连 hub 18791，按 X-Realm 分三条渠道（wb / codearts / raccoon）。
-             * wb 渠道与「日报管家」接入撞同一批 WorkBuddy 号，默认关；两台都靠 params.channels 控制。
+             * WorkBuddy2API Hub 直连接入（库里的 routing.access 是唯一真源，这里只是降级启动的兜底）：
+             * 直连 hub 18791，按 X-Realm 分三条渠道（WorkBuddy 账号池 / CodeArts（华为云）/ 小浣熊（商汤））。
+             * WorkBuddy 账号池渠道与「日报管家」接入撞同一批 WorkBuddy 号，默认关；两台都靠 params.channels 控制。
              */
             workbuddy2api: {
                 kind: 'workbuddy2api',

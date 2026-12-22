@@ -23,9 +23,9 @@ const ACCESS_REPOS = {
         { label: '日报管家面板仓库', url: 'https://github.com/huzhw/daily-report-panel' },
         ROUTER_REPO
     ],
-    // 直连 hub 的接入：上游是 Workbuddy2API Hub，和面板那条入口用的是同一个号池
+    // 直连 hub 的接入：上游是 WorkBuddy2API Hub，和面板那条入口用的是同一个号池
     workbuddy2api: [
-        { label: 'Workbuddy2API Hub 仓库', url: 'https://github.com/niyouqianma/workbuddy2api-hub' },
+        { label: 'WorkBuddy2API Hub 仓库', url: 'https://github.com/niyouqianma/workbuddy2api-hub' },
         ROUTER_REPO
     ],
     // Magpie 网关（插件生态的原生宿主）

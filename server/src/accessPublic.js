@@ -28,8 +28,8 @@ const ACCESS_UPSTREAM = Object.freeze({
         detail: '面板的 /wbhub-router（不兜底入口，与 DSH 共用同一号池与 4 路闸；默认 18787，以下方地址为准）'
     },
     workbuddy2api: {
-        name: 'Workbuddy2API Hub',
-        detail: '按 X-Realm 分 wb / codearts / raccoon 三条渠道（地址见下方参数）'
+        name: 'WorkBuddy2API Hub',
+        detail: '按 X-Realm 分为 WorkBuddy 账号池 / CodeArts（华为云）/ 小浣熊（商汤）三条渠道（地址见下方参数）'
     },
     magpie: {
         name: 'Magpie 网关',
@@ -42,6 +42,21 @@ const ACCESS_UPSTREAM = Object.freeze({
     phanthy: {
         name: 'OpenCode2API 桥 → Phanthy Code',
         detail: '桥 → phanthy-codeo 官方无头服务 · 单账号渠道（桥地址见下方参数）'
+    }
+});
+
+/**
+ * 各家接入的渠道显示名（渠道 id → 全称）。
+ *
+ * 用途：渠道关掉时它不在接入层合并视图里，页面按这张表补全称，
+ * 免得在「渠道开关」这类地方露出裸渠道 id（wb / codearts / raccoon）。
+ * 只写显示文案，不改渠道 id、不改启停语义。
+ */
+const ACCESS_CHANNEL_LABELS = Object.freeze({
+    workbuddy2api: {
+        wb: 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）',
+        codearts: 'CodeArts（华为云）',
+        raccoon: '小浣熊（商汤）'
     }
 });
 
@@ -87,9 +102,9 @@ const ACCESS_FIELDS = Object.freeze({
         fields: [
             { key: 'baseUrl', label: 'Hub 地址', kind: 'text' },
             { key: 'channels', label: '渠道开关', kind: 'map', hint: 'true = 启用该渠道' },
-            { key: 'models', label: '模型启用名单兜底', kind: 'list', hint: 'wb 渠道跟随 Hub 模型勾选；读不到时用这份名单，空 = 全部启用' },
-            { key: 'hubSettingsFile', label: 'Hub 设置文件', kind: 'text', hint: '读 agent_models 勾选，作为 wb 渠道启用名单真源' },
-            { key: 'panelPasswordFile', label: 'Hub 面板密码文件', kind: 'secret', hint: '读积分包到期（hub 面板口 /accounts）；不配取设置文件同目录的 credentials-local.txt' },
+            { key: 'models', label: '模型启用名单兜底', kind: 'list', hint: 'WorkBuddy 账号池渠道跟随 Hub 模型目录勾选；读不到时用这份名单，空 = 全部启用' },
+            { key: 'hubSettingsFile', label: 'Hub 设置文件', kind: 'text', hint: '读 Hub 设置里的 agent_models 勾选，作为 WorkBuddy 账号池渠道的启用名单真源' },
+            { key: 'panelPasswordFile', label: 'Hub 面板密码文件', kind: 'secret', hint: '读积分包到期（Hub 面板口 /accounts）；不配取设置文件同目录的 credentials-local.txt' },
             { key: 'apiKeyFile', label: 'Hub 密钥文件', kind: 'secret' },
             { key: 'apiKeyEnv', label: '密钥环境变量名', kind: 'text' }
         ]
@@ -228,7 +243,7 @@ export function publicAccessView(id, access) {
         }
         params.push(row);
     }
-    return { enabled, kind, upstream, params };
+    return { enabled, kind, upstream, params, channelLabels: ACCESS_CHANNEL_LABELS[id] ?? null };
 }
 
 /**

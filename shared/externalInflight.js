@@ -29,7 +29,7 @@ export const EXTERNAL_INFLIGHT_TARGETS = [
     {
         provider: 'wb',
         access: 'workbuddy2api',
-        label: 'WorkBuddy 池（hub 直连）',
+        label: 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）',
         /** 入口并发读数地址（面板「统一网关」总览，本机无鉴权；统计的是 DSH 那侧的在飞） */
         url: 'http://127.0.0.1:18787/api/uni/overview',
         reserve: EXTERNAL_INFLIGHT_POLICY.reserve
