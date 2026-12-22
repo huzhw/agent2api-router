@@ -264,7 +264,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   写操作只限建 `a2a-acct-*` 组 / key、把账号 `group_id` 移到该组（带 `expected_group_id`）。
   管理密码从 `adminPasswordFile` 读、只换会话 token；key 明文只在内存缓存，重启经 `/api/keys/{id}/secret` 回填。
   `manageAccounts=false` 只观测、不参与选路。**不写它的 SQLite**。
-- **workbuddy2api 接入（显示名 WorkBuddy（Hub 直连））**：直连 hub 本体（18791），**Router 按真实账号选路**
+- **workbuddy2api 接入（显示名 WorkBuddy2API Hub）**：直连 hub 本体（18791），**Router 按真实账号选路**
   （单活跃号 / 换号锁 / 冷却 / 排队都走 Router 自己的逻辑）。账号从 hub `GET /v1/pool-accounts` 取
   （只读内存快照、网关密钥）；模型目录读 `/v1/models`；逐号余额取 `credits`、出口合计读 `/v1/balance-summary`。
   出站走 hub 定址口 `/u/<ref>/v1/chat/completions`：**`wb` 出口（realm=cn）用裸 uid**，只有 codearts / raccoon
@@ -279,13 +279,13 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   hub 全池刷新，禁止拿它轮询）：登录换 `X-Panel-Token`、令牌缓存 + 401 重登一次 + 登录失败 60 秒冷却；每号取
   `expiringSeconds` 与 `earliest_expiring` 拼成契约 `usage`（`credits[].expireAt` = 读取时刻 + 剩余秒数），
   页面「积分到期」列、调度 `expiry` 排序与调度排名页账号子表共用这一份；面板密码读不到只少这一列，不影响选路。
-  **`wb` 渠道的模型启用名单跟随 hub「模型目录」的勾选**：读 `hubSettingsFile` 的 `agent_models` 与 hub 目录取交集，
+  **WorkBuddy 账号池渠道的模型启用名单跟随 hub「模型目录」的勾选**：读 `hubSettingsFile` 的 `agent_models` 与 hub 目录取交集，
   hub 勾选改了 ≤60 秒自动跟上、Router 页不用手勾；设置文件读不到（没配 / 损坏 / 缺字段）才回落 `params.models`（空 = 全启用），
   codearts / raccoon 仍按 `params.models`。
   **模型条目字段与 hub `/v1/models` 对齐**：能力位按真实字段读（`supports_tool_calls` 复数、`supports_images`、
   `supports_reasoning`，`max_input_tokens` / `max_completion_tokens` 兜底），展示字段挂在 `model.meta.hub`
   （`credits` 消费倍率、思考档位默认值 / 可否关闭 / 是否总是推理、`temperature` / `top_p`、描述 / `vision_note`、
-  `context_windows`、`vendor`）；管理台「模型目录」页按它展示「消费倍率/优惠」「思考档位」「默认采样参数」，
+  `context_windows`、`vendor`）；管理台「模型目录」页按它展示「消费倍率与优惠」「思考档位」「默认采样参数」，
   缺值一律写「—」，不拿 0 冒充。**零网关写操作**。
 - **magpie 接入（只读路由层）**：上游是本机 Magpie 网关（默认 18794），按 provider 分渠道（当前 `raccoon`）。
   账号从 `/v1/magpie/accounts?models=1` 读（拿 `pin` / `on` / `models`），出站带 `X-Magpie-Account: <pin>`
@@ -310,7 +310,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   上游是面板 `/wbhub-router`（伪账号 `wbhub-pool`，选号在面板）。面板服务继续跑（DSH `/wbhub/v1` 与日报功能还在用）。
   新增接入要先在配置里写 `routing.access.<接入id> = { kind, enabled, params }` 再重启
   （`PUT /api/router/access` 只能改已存在接入的开关）；管理台「模型目录」页**只读**（启停按目录 `enabled` 展示），
-  启用名单在来源侧维护（`wb` 渠道跟 hub 勾选；其它接入走 `PUT /api/router/access/models`，只收模型 id 数组）。
+  启用名单在来源侧维护（WorkBuddy 账号池渠道跟 hub 勾选；其它接入走 `PUT /api/router/access/models`，只收模型 id 数组）。
 - **历史渠道别名**：`server/src/channelHistory.js` 的 `EXPLICIT_PROVIDER_ALIASES` 显式登记「渠道换了归属」的迁移
   （当前：`custom-4d3e7712d39c → workbuddy::wbhub`，WorkBuddy 从网关自定义提供商改接成独立接入）；
   读侧 `resolveProviderAliases` 只在目标存活时归并，渠道排序表按同一张表归并（不做存活性判断）。
@@ -387,6 +387,10 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   每家接入的左栏第一项固定是账号页；「接入总览」不在左栏（页面与深链保留，页面头右上角给入口，
   那页放着接入启停开关）。模型档位页（`AccessTiers.vue`，`z2a-tiers` / `acc-tiers`）只读：
   档位按能力自动算（`groupReconciler.maxTierOf` 同口径），人工指定档位只在 Agent2API「能力档位」页可改。
+  **通用页的视觉口径**：页首是「一行摘要 + 可展开的口径说明」（`ax-intro-line` + `ax-notes`），
+  概览数字走指标卡（`ax-metrics` / `ax-metric`），不再用胶囊式 KPI；卡头挂 `AccessChip` 徽标，不摆裸接入 id。
+  **页面一律写全称**：模型写原始 id（不砍成 dp / mm）、渠道写标签表里的渠道全称、时间写完整年月日、
+  思考档位写中文名（off / low / high / max → 关闭 / 低 / 高 / 最高）；裸 id 只在悬停 title 里给。
   **通用组件要靠 `GENERIC_ACCESS_VIEW_IDS` 才会拿到 `accessId` prop**：新加的通用页 id 漏进这个集合，
   页面会以空 accessId 渲染成「接入「」没有登记」。
   「接入登记」页在路由中心·参考与系统（只读 + 开关，不做新增表单）。
@@ -400,8 +404,9 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   通用接入总览组件（`AccessOverview.vue`）已删，被各家自己的接入总览取代。
 - **加接入只写适配器 + 配置**：类型 → 适配器工厂登记在 `access/registry.js`；`index.js` 按 `routing.access` 里配的接入逐个建，
   类型没登记或建失败只记日志跳过；`contract.js` 不再枚举 kind。`normalizeAccess` 不丢未知键（其它接入只认 `kind` / `enabled` / `params`）。
-- **参数页只认白名单声明**（`server/src/accessPublic.js`）：每家接入声明 `upstream`（上游名称与入口说明）与
-  `fields`（允许展示的参数键，顺序即页面顺序），`publicAccessOf` 按声明下发；
+- **参数页只认白名单声明**（`server/src/accessPublic.js`）：每家接入声明 `upstream`（上游名称与入口说明）、
+  `fields`（允许展示的参数键，顺序即页面顺序）与 `ACCESS_CHANNEL_LABELS`（渠道 id → 渠道全称），
+  `publicAccessOf` 按声明下发；
   白名单外的键一律不出，密钥类只回 `configured`（配没配），路径与明文不出后端；
   没声明的接入仍只回 `enabled + kind`，管理台参数页会提示「还没登记上游说明」。
   所有接入共用 `AccessGenericParams.vue` 一页（zcode2api 的 `z2a-settings` 深链也落这页，旧顶层字段保留兼容）。
