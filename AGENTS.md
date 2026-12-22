@@ -270,6 +270,7 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   出站走 hub 定址口 `/u/<ref>/v1/chat/completions`：**`wb` 出口（realm=cn）用裸 uid**，只有 codearts / raccoon
   出口才带 `<realm>:` 前缀（hub 只认这两个前缀，`cn:` 会被当整串 ref 解析回 404）。
   三条渠道按 hub 的 X-Realm 出口划分（`wb` / `codearts` / `raccoon`，`channels` 开关控制，当前只开 `wb`）。
+  **WorkBuddy 账号出口代理**由 hub 的 `proxySlot` 管：本机九号分本机直连 / 阿里云 SOCKS5 / 腾讯云 SOCKS5 三组（每组三号）；云端只签到 hub 的同号绑定保留 `slot-1`（本机 `127.0.0.1:3330`，阿里云出口）/ `slot-2`（腾讯云 `49.234.196.207:3330`），未绑号走云端直连（阿里云出口）。两端槽 ID 与逐号绑定保持一致，面板每天推令牌会把 `proxySlot` 原样带到云端；云端只有阿里云 / 腾讯云两种出口 IP。hub 的 `/v1/pool-accounts` 只回代理槽名 + host:port（不带账密），适配器放进 `meta.proxy`；账号页显示出口，`lockScope=channelEgress` 按真实 host:port 连带同出口的号（换号锁与其它门卫不变）。
   能力位：`singleAccount: true`、`balance: true`、`catalog: true`、`checkin: false`、`groups: false`、`usage: false`。
   配置 `routing.access.workbuddy2api.params`：`baseUrl`、`apiKeyFile` 或 `apiKeyEnv`（hub 网关密钥，不出后端）、
   `hubSettingsFile`（hub 的 `accounts/settings.json`）、`panelPasswordFile`（hub 面板密码文件，读积分包到期用；
