@@ -109,24 +109,6 @@ test('特性限制：带工具的请求跳过该号，不带的照常用', () =>
     assert.equal(withoutTools?.provider, 'a', '不带工具仍然可用');
 });
 
-test('拒收非流式（nonstream 标记）：非流式请求跳过该号，流式请求照常用', () => {
-    const { scheduler, channelState, pools, accounts } = setup({
-        members: [memberOf('a', 'm1', 'acc1')]
-    });
-    // codearts 裸 400 打的标记：该号拒收非流式请求
-    channelState.blockFeature('a', 'acc1', 'nonstream', 60);
-
-    // 显式 stream:false 与非流式缺省（没写 stream）都要跳过该号
-    const explicitNonStream = scheduler.select({ pools, accounts, body: bodyOf({ stream: false }) });
-    assert.equal(explicitNonStream, null, '显式非流式请求应该没有候选');
-    const defaultNonStream = scheduler.select({ pools, accounts, body: bodyOf() });
-    assert.equal(defaultNonStream, null, '没写 stream 默认按非流式算，也要跳过');
-
-    // 流式请求不受影响：同号同条目照常用
-    const streaming = scheduler.select({ pools, accounts, body: bodyOf({ stream: true }) });
-    assert.equal(streaming?.provider, 'a', '流式请求照常用这个号');
-});
-
 test('号×模型排除：只跳过被排除的组合，同号其他模型、同渠道其他号照常', () => {
     const { scheduler, channelState, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1'), memberOf('a', 'm2', 'acc1'), memberOf('a', 'm1', 'acc2')]

@@ -76,10 +76,10 @@ export const CODEARTS_CREDIT_EXHAUSTED_MARKER = 'TM.00001050';
 
 /**
  * CodeArts 裸 400 文案：插件把「上游 400 且正文解析不出业务码」统一翻成这句话
- * （实测 2026-12-08 / 12-09：`{"error":{"message":"Upstream HTTP 400","type":"invalid_request_error"}}`，
- * 20 条全是**非流式**请求，同号同模型的流式请求 1800+ 条全部 200）。
+ * （实测 2026-12-08 / 12-09：`{"error":{"message":"Upstream HTTP 400","type":"invalid_request_error"}}`；
+ * 实测 2026-12-22 网关日志：撞它的请求都是流式请求，且这些号余额读数为 0、随后网关回 503「限制器拦下」）。
  *
- * 这是渠道对「非流式 + 大工具声明」这类请求的拒收，不是客户端参数错：按通用 400 透传
+ * 这是账号侧的问题（余额 / 额度不对劲），不是客户端参数错：按通用 400 透传
  * 会让整单直接失败、客户端只看到一句没头没尾的 Upstream HTTP 400。
  * 同渠道其它 400（请求体超限 / 内容拒答 / 积分耗尽）都带各自的码或文案，不会撞这句。
  */
@@ -496,19 +496,16 @@ export const PROVIDER_FAILURE_RULES = [
         decision: {
             kind: 'channelIncompatible',
             retryable: true,
-            // 给该「渠道 × 账号」打 nonstream 特征标记（复用特性限制机制）：
-            // 实测 2026-12-21 全天 42 次失败全部非流式、130 次成功全部流式 —— 渠道只拒
-            // 非流式请求形态。打标记后调度器跳过「非流式请求上的这个号」，流式照常，
-            // 跨请求不再每单重撞一遍（原来只有本单排除，下一个新请求又从这条目撞起）。
-            featureBlock: 'nonstream',
-            featureBlockSec: FIXED_FAILURE_SEC.codeartsNonstreamFeature,
-            // 不记上下文上限：实测只有非流式请求撞它，同条目流式请求在 50 万 token 级别照常 200，
-            // 记上限会把正常的流式大请求也挡掉
-            accountCooldownSec: null,
+            // 只冷却该号 30 分钟：实测（2026-12-22 网关日志）这批失败请求全是流式请求，
+            // 「渠道只拒非流式」不成立；真正的共性是这些号余额读数为 0（网关随后回
+            // 503「限制器拦下」），插件解析不出上游业务码才回这一句通用文案。
+            // 冷却只补「余额快照还没刷到」的空窗，渠道不退避、不加失败换号锁，
+            // 本单换渠道重试；余额闸读到 0 后同号自然不再被选中。
+            accountCooldownSec: FIXED_FAILURE_SEC.codeartsBare400Lock,
             channelBackoffSec: null,
-            // 不罚渠道换号锁：这是「这一单的请求形态」被拒，不是渠道或账号坏了
+            // 不记上下文上限：同条目其它请求（大上下文流式）照常 200，记上限会误伤
             punishChannel: false,
-            reason: `codearts 上游 400 无业务码（渠道拒收非流式，该号 nonstream 标记 ${asMinutes(FIXED_FAILURE_SEC.codeartsNonstreamFeature)}，换渠道）`
+            reason: `codearts 上游 400 无业务码（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.codeartsBare400Lock)}，本单换渠道重试）`
         }
     },
     {

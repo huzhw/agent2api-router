@@ -267,12 +267,12 @@ const ROW_TEXT = {
     },
     'codearts-bare-400': {
         how: 'CodeArts 上游 400 无业务码（400，正文只有「Upstream HTTP 400」）',
-        who: '不歇号，只打「拒收非流式」标记',
-        lock: () => `标记 ${fmtDuration(FIXED_FAILURE_SEC.codeartsNonstreamFeature * 1000)}（固定值）`,
-        impact: () => '插件解析不出上游业务码时只回这一句；实测这批全是非流式请求（同渠道流式请求 1800+ 条全部 200），是渠道对请求形态的拒收、不是客户端参数错；'
-            + '不锁号、不退避渠道、不加失败换号锁，给该号打 nonstream 标记：标记期内非流式请求直接跳过这个号（不再每单重撞），流式照常用；'
-            + '本单换渠道重试，客户端拿到正常回答；到期自动解除',
-        rowClass: ''
+        who: '该号',
+        lock: () => `冷却 ${fmtDuration(FIXED_FAILURE_SEC.codeartsBare400Lock * 1000)}（固定值）`,
+        impact: () => '插件解析不出上游业务码时只回这一句；实测这批失败请求都是流式请求、且撞它的号余额读数为 0（网关随后回 503「限制器拦下」），是账号侧的问题、不是请求形态被拒；'
+            + '只冷却该号、不退避渠道、不加失败换号锁，本单换渠道重试，客户端拿到正常回答；'
+            + '余额闸读到 0 后同号不再被选中，到期自动恢复',
+        rowClass: 'row-acct'
     },
     'officeace-auth-invalid': {
         how: 'OfficeAce AppKey 偶发失效（401，正文含「APIG.1009」/「AppKey or AppSecret is invalid」）',

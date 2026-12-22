@@ -357,28 +357,26 @@ test('codearts 积分耗尽 TM.00001050：只冷却该号 30 分钟，本单换�
     assert.equal(otherProvider.kind, 'badRequest');
 });
 
-test('codearts 裸 400（Upstream HTTP 400）：只换渠道，不歇号 / 不退避 / 不记上下文上限', () => {
-    // 实测原文（2026-12-08 / 12-09 共 20 条，全部非流式）：插件解析不出上游业务码时只回这一句
+test('codearts 裸 400（Upstream HTTP 400）：冷却该号 / 不退避 / 不记上下文上限', () => {
+    // 实测原文（2026-12-08 / 12-09 共 20 条）：插件解析不出上游业务码时只回这一句
     const body = bodyOf({ message: 'Upstream HTTP 400', type: 'invalid_request_error' });
     const decision = classifyFailure({
         status: 400,
         bodyText: body,
         routing,
         provider: 'codearts-plugin',
-        // 带上大上下文：这条规则不许记上限（同条目流式大请求照常 200，记了会误伤）
+        // 带上大上下文：这条规则不许记上限（同条目其它大请求照常 200，记了会误伤）
         contextTokens: 200000
     });
     assert.equal(decision.kind, 'channelIncompatible', '渠道拒收请求形态，不是客户端参数错');
     assert.equal(decision.retryable, true, '换渠道大概率能接，必须重试');
     assert.equal(decision.passthrough, false, '不能把 400 原样回给客户端');
-    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.codeartsBare400Lock, '只冷却该号 30 分钟，跨请求不再每单重撞');
     assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
-    assert.equal(decision.contextCapTokens, null, '不记上下文上限（流式大请求照常走这条渠道）');
-    assert.equal(decision.punishChannel, false, '不加失败换号锁：别连带挡住同渠道流式请求的正常换号');
+    assert.equal(decision.contextCapTokens, null, '不记上下文上限（其它大请求照常走这条渠道）');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁：别连带挡住同渠道其它号的正常换号');
     assert.match(decision.reason, /codearts/);
-    // 跨请求记忆：给该号打 nonstream 特征标记，标记期内非流式请求跳过这个号（流式照常）
-    assert.equal(decision.featureBlock, 'nonstream', '打 nonstream 特性标记，跨请求不再每单重撞');
-    assert.equal(decision.featureBlockSec, FIXED_FAILURE_SEC.codeartsNonstreamFeature, '标记时长用固定常量');
+    assert.equal(decision.featureBlock, null, '不再打 nonstream 特性标记');
 
     // 主渠道 id 同样命中（规则按渠道族匹配）
     const main = classifyFailure({ status: 400, bodyText: body, routing, provider: 'codearts' });

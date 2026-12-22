@@ -71,7 +71,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>403 特性限制（仅支持单轮 / 不支持工具）</td>
                             <td>不歇号，只打标记</td>
                             <td class="num">标记 {{ fmtDuration(eff.featureBlock * 1000) }}</td>
-                            <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）。同类标记还有「拒收非流式」（codearts 裸 400 打上）：只跳过非流式请求，流式照常用</td>
+                            <td>带工具的请求跳过这个号，不带工具的照常用；本单换渠道重试（错误不回客户端）</td>
                         </tr>
                         <tr class="row-acct">
                             <td>号×模型不可用（这个号没提供 / 没权限用这个模型，如豆包工作、Trae「当前账号未提供所选模型」、百度搭子 model_access_denied）</td>

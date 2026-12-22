@@ -416,9 +416,9 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             access: ACCESS_AGENT2API,
             label: 'CodeArts 上游 400 无业务码（Upstream HTTP 400）',
             trigger: `codearts 返回 400，正文含「${CODEARTS_BARE_400_MESSAGE}」（插件解析不出上游业务码时只回这一句）`,
-            scope: '整单（不歇谁）',
-            action: '不锁号、不退避渠道、不记上下文上限：本单换渠道重试，客户端拿到正常回答',
-            current: '不冷却、不退避、不排除（本单直接换渠道）',
+            scope: '账号',
+            action: '只冷却该号，本单换渠道重试；不退避渠道（同渠道其它号余额正常），不罚渠道换号锁',
+            current: `${asDuration(FIXED_FAILURE_SEC.codeartsBare400Lock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · codearts-bare-400'
         },
@@ -758,17 +758,6 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             trigger: `该号被标记「不支持工具调用」（见惩罚型锁 · 特性限制）`,
             scope: '账号',
             action: '只跳过带工具的请求，不带工具照常用',
-            current: '有效期内生效',
-            params: ['featureBlockSec'],
-            source: 'scheduler.js · isFeatureBlocked'
-        },
-        {
-            key: 'nonstreamBlocked',
-            access: ACCESS_WILDCARD,
-            label: BLOCK_REASONS.nonstreamBlocked,
-            trigger: `该号被标记「拒收非流式请求」（见惩罚型锁 · 特性限制）`,
-            scope: '账号',
-            action: '只跳过非流式请求，流式请求照常用',
             current: '有效期内生效',
             params: ['featureBlockSec'],
             source: 'scheduler.js · isFeatureBlocked'
