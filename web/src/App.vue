@@ -248,7 +248,7 @@ const GENERIC_ACCESS_BUSINESS = {
         {
             title: '核心运行',
             items: [
-                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '每个号的状态 / 凭证到期 / 冷却 / 额度桶（只读）' }
+                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '选号顺序 / 活跃号 / 冷却锁号 / 额度桶（只读）' }
             ]
         },
         {
@@ -667,7 +667,7 @@ const VIEW_META = {
     'a2a-home': { title: '接入总览 · Agent2API', subtitle: '网关是否可达 · 账号 / 渠道 / 模型规模 · 开关' },
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
-    'acc-accounts': { title: '账号与额度', subtitle: '通用读数：每个号的状态 / 凭证到期 / 冷却 / 余额与按模型额度桶（只读）' },
+    'acc-accounts': { title: '账号与额度', subtitle: '通用读数：渠道顺位 / 选号顺序 / 活跃号 / 换号锁 / 冷却锁号 / 余额与按模型额度桶（只读）' },
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（可勾选保存启用名单）' },
     'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },

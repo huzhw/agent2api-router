@@ -1,4 +1,6 @@
 import { buildLimiterSnapshot } from './limiterView.js';
+import { orderAccountsForPick } from './scheduler.js';
+import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
 
 /**
  * 接入层快照 → 管理台「Agent2API 同款页面」所需形状（Accounts.vue / Limiters.vue / Models.vue）。
@@ -382,4 +384,283 @@ export function buildAccessLimitersView(snapshot, accessId, options = {}) {
         accountsAt: at,
         usageAt: at
     });
+}
+
+/** 账号级门卫原因码 → 人话（与调度排名页 accountBlockTextOf 同一套词） */
+const ACCOUNT_BLOCK_TEXT = Object.freeze({
+    disabled: '已停用',
+    noCredentials: '凭证缺失',
+    needsRelogin: '要重登',
+    expired: '凭证过期',
+    gatewayCooling: '网关冷却中',
+    localCooldown: '本侧冷却中',
+    missing: '账号不存在'
+});
+
+/**
+ * 账号不可选原因：优先用调度器门卫给的原因码（channelState.accountBlockReason），
+ * 没命中时按适配器可路由读数回落（余额受限 / 冷却中 / 网关限流 / 不可路由）。
+ * 可选时返回空串。
+ *
+ * @param {object} account 接入快照账号
+ * @param {string|null} blockCode 门卫原因码
+ * @param {boolean} routable 合并本侧冷却后的可路由结论
+ * @returns {string} 人话原因；空串 = 可选
+ */
+function accountBlockText(account, blockCode, routable) {
+    if (blockCode) {
+        return ACCOUNT_BLOCK_TEXT[blockCode] ?? '不可选';
+    }
+    if (routable) {
+        return '';
+    }
+    const limitedReason = account?.limitedReason ?? account?.lastError ?? '';
+    if (limitedReason === 'balance') {
+        return '余额受限';
+    }
+    if (limitedReason === 'cooldown') {
+        return '冷却中';
+    }
+    if (limitedReason === 'gateway') {
+        return '网关限流';
+    }
+    return '不可路由';
+}
+
+/**
+ * 通用接入「账号与额度」页读数（形状对齐 /api/router/access/accounts，供 AccessGenericAccounts.vue 用）。
+ *
+ * 在接入层快照之外，把调度侧的运行时读数一起拼进来：
+ * - 排序：渠道按渠道排序表顺位、渠道内按当前选号策略（accountPickMode）的挑选顺序（游标只读，不推进）；
+ *   未进池的号排在进池号之后、顺序号留空（调度不会选它）；
+ * - 活跃 / 锁号：渠道当前活跃号、处理中、换号锁、渠道退避；
+ * - 冷却：适配器冷却与 Router 本侧冷却取更晚，附原因与出口连带（锁号作用域=渠道+出口）；
+ * - 号 × 模型排除：Router 本侧（如 WorkBuddy 6004 模型限流）逐号列出。
+ *
+ * 纯函数、只读：channelState / 排序策略 / 渠道顺位都通过 options 注入，便于单测。
+ *
+ * @param {object} snapshot accessHub 合并快照
+ * @param {string} accessId 接入 id
+ * @param {object} [options]
+ * @param {number} [options.now] 当前时刻（毫秒）
+ * @param {(provider: string) => number|null} [options.rankOf] 渠道排序表查询
+ * @param {(provider: string) => string} [options.familyKeyOf] 渠道 → 族键（channelState 键）
+ * @param {object[]} [options.stateRows] channelState.snapshot(now) 的行
+ * @param {object} [options.restrictions] channelState.restrictions(now)
+ * @param {(account: object) => string|null} [options.blockReasonOf] 调度器账号门卫
+ * @param {(provider: string) => number} [options.cursorOf] 只读游标位置
+ * @param {(provider: string) => string[]} [options.attachedIdsOf] 该渠道进池（池成员）账号 id
+ * @param {string} [options.pickMode] 'expiry' | 'cursor'
+ * @param {number} [options.freshSec] 积分到期读数新鲜度门槛（秒）
+ * @returns {{accessId: string, at: number, error: string, channels: object[], accounts: object[]}}
+ *          与旧接口同形，新增 channels 与账号的调度读数
+ */
+export function buildAccessAccountsView(snapshot, accessId, options = {}) {
+    const want = textOf(accessId);
+    const nowRaw = Number(options.now);
+    const now = Number.isFinite(nowRaw) && nowRaw > 0 ? nowRaw : Date.now();
+    const row = (snapshot?.accesses ?? []).find(item => item.id === want) ?? null;
+    const channels = (snapshot?.channels ?? []).filter(channel => channel.accessId === want);
+    const accounts = (snapshot?.accounts ?? []).filter(account => account.accessId === want);
+    const familyKeyOf = typeof options.familyKeyOf === 'function'
+        ? options.familyKeyOf
+        : (provider) => textOf(provider);
+    const rankOf = typeof options.rankOf === 'function' ? options.rankOf : () => null;
+    const blockReasonOf = typeof options.blockReasonOf === 'function' ? options.blockReasonOf : () => null;
+    const cursorOf = typeof options.cursorOf === 'function' ? options.cursorOf : () => 0;
+    const attachedIdsOf = typeof options.attachedIdsOf === 'function' ? options.attachedIdsOf : () => [];
+    const pickMode = options.pickMode === 'expiry' ? 'expiry' : 'cursor';
+    const freshSec = Math.max(0, Number(options.freshSec) || 0);
+    const stateRows = Array.isArray(options.stateRows) ? options.stateRows : [];
+    const restrictions = options.restrictions && typeof options.restrictions === 'object' ? options.restrictions : {};
+
+    /** 渠道状态按族键建表；账号冷却按「族键 + 账号 id」建表 */
+    const stateByFamily = new Map();
+    const coolingCountByFamily = new Map();
+    const localCooldowns = new Map();
+    for (const channel of stateRows) {
+        stateByFamily.set(channel.provider, channel);
+        const cooldowns = Array.isArray(channel.cooldowns) ? channel.cooldowns : [];
+        coolingCountByFamily.set(channel.provider, cooldowns.length);
+        for (const item of cooldowns) {
+            localCooldowns.set(`${channel.provider}\u0000${item.accountId}`, item);
+        }
+    }
+    /** Router 本侧「号 × 模型排除」（restrictions.accountModels 的 provider 已是族键） */
+    const exclusionsByAccount = new Map();
+    const exclusionCountByFamily = new Map();
+    for (const item of Array.isArray(restrictions.accountModels) ? restrictions.accountModels : []) {
+        if (!item || !item.accountId || !item.model) {
+            continue;
+        }
+        const until = Number(item.until) || 0;
+        if (until <= now) {
+            continue;
+        }
+        const key = `${item.provider}\u0000${item.accountId}`;
+        const list = exclusionsByAccount.get(key) ?? [];
+        list.push({
+            model: String(item.model),
+            until,
+            reason: textOf(item.reason),
+            at: Number(item.at) || 0
+        });
+        exclusionsByAccount.set(key, list);
+        exclusionCountByFamily.set(item.provider, (exclusionCountByFamily.get(item.provider) ?? 0) + 1);
+    }
+
+    /** 渠道分组的账号（选号顺序按渠道各自排） */
+    const accountsByProvider = new Map();
+    for (const account of accounts) {
+        const list = accountsByProvider.get(account.provider) ?? [];
+        list.push(account);
+        accountsByProvider.set(account.provider, list);
+    }
+    /** 账号 id → 渠道内挑选顺序（1 起；未进池 / 池成员清单缺失时不登记） */
+    const pickOrderById = new Map();
+    for (const [provider, list] of accountsByProvider) {
+        const attached = attachedIdsOf(provider);
+        const attachedSet = new Set((Array.isArray(attached) ? attached : []).map(item => String(item)));
+        const accountById = new Map(list.map(account => [account.id, account]));
+        const poolIds = list.map(account => account.id).filter(id => attachedSet.has(id));
+        // 池里没有这条渠道的成员时，按渠道全部账号排（顺序号仅作参考）
+        const baseIds = poolIds.length > 0 ? poolIds : list.map(account => account.id);
+        if (baseIds.length === 0) {
+            continue;
+        }
+        const cursorStart = Math.max(0, Number(cursorOf(provider)) || 0) % baseIds.length;
+        const ordered = orderAccountsForPick(baseIds, accountById, {
+            mode: pickMode,
+            freshSec,
+            cursorStart,
+            now
+        });
+        ordered.forEach((id, index) => {
+            pickOrderById.set(id, index + 1);
+        });
+    }
+
+    /** 渠道运行态行：顺位 / 活跃号 / 处理中 / 换号锁 / 渠道退避 / 冷却与排除计数 */
+    const channelRows = channels.map((channel, index) => {
+        const family = familyKeyOf(channel.id);
+        const state = stateByFamily.get(family) ?? null;
+        const rawRank = Number(rankOf(channel.id));
+        const rank = Number.isFinite(rawRank) && rawRank > 0 ? rawRank : index + 1;
+        const list = accountsByProvider.get(channel.id) ?? [];
+        const activeAccountId = state?.activeAccountId ? String(state.activeAccountId) : '';
+        const activeAccount = activeAccountId
+            ? (list.find(account => account.id === activeAccountId) ?? null)
+            : null;
+        return {
+            provider: channel.id,
+            channelId: channel.channelId,
+            label: channel.label ?? '',
+            rank,
+            order: index,
+            accountCount: list.length,
+            activeAccountId,
+            activeAccountName: activeAccount?.name ?? '',
+            inFlight: Number(state?.inFlight) || 0,
+            switching: state?.switching === true,
+            switchLocked: state?.switchLocked === true,
+            switchLockUntil: Number(state?.switchLockUntil) || 0,
+            channelCooling: state?.channelCooling === true,
+            channelCooldownUntil: Number(state?.channelCooldownUntil) || 0,
+            channelCooldownReason: state?.channelCooldownReason ?? '',
+            coolingCount: coolingCountByFamily.get(family) ?? 0,
+            modelExclusionCount: exclusionCountByFamily.get(family) ?? 0
+        };
+    });
+    channelRows.sort((left, right) => {
+        if (left.rank !== right.rank) {
+            return left.rank - right.rank;
+        }
+        return left.order - right.order;
+    });
+    const channelOrderByProvider = new Map();
+    for (const channel of channelRows) {
+        channelOrderByProvider.set(channel.provider, channelOrderByProvider.size);
+        delete channel.order;
+    }
+
+    const accountRows = accounts.map(account => {
+        const family = familyKeyOf(account.provider);
+        const state = stateByFamily.get(family) ?? null;
+        const local = localCooldowns.get(`${family}\u0000${account.id}`) ?? null;
+        const adapterCoolingUntil = Number(account.coolingUntil) || 0;
+        const routerCoolingUntil = local && Number(local.until) > now ? Number(local.until) : 0;
+        const coolingUntil = Math.max(adapterCoolingUntil, routerCoolingUntil);
+        const coolingActive = coolingUntil > now;
+        const routable = account.routable === true && !coolingActive;
+        const blockCode = blockReasonOf(account);
+        const soonest = soonestCreditExpiry(account.usage, now);
+        return {
+            id: account.id,
+            accessId: want,
+            provider: account.provider,
+            channelId: account.channelId,
+            name: account.name ?? '',
+            status: account.status,
+            enabled: account.enabled === true,
+            /** 本侧冷却中也不可路由（调度器门卫同口径：accountBlockReason 认 localCooldown） */
+            routable,
+            /** 不可选原因（人话；空串 = 可选） */
+            blockReason: accountBlockText(account, blockCode, routable),
+            /** 渠道内挑选顺序（按当前选号策略；未进池的号 null） */
+            pickOrder: pickOrderById.get(account.id) ?? null,
+            /** 是否该渠道当前活跃号 */
+            active: state?.activeAccountId === account.id,
+            needsRelogin: account.needsRelogin === true,
+            expiresAt: account.expiresAt ?? 0,
+            coolingUntil,
+            /** 本侧冷却原因（人话，页面悬停展示；适配器侧冷却没有原因时留空） */
+            coolingReason: local?.reason || '',
+            /** 出口级锁旁注（策略=渠道+出口时同出口的号一起上锁） */
+            coolingEgress: local?.egress || '',
+            coolingSiblings: Array.isArray(local?.siblings) ? local.siblings : [],
+            balance: account.balance ?? null,
+            quotas: account.quotas ?? [],
+            creditExpiry: soonest
+                ? {
+                    at: soonest.at,
+                    source: soonest.source,
+                    remain: soonest.remain,
+                    unit: soonest.unit,
+                    /** 这份积分读数的上游快照时刻（适配器可能带；没有就 0，页面不写） */
+                    snapshotAt: Number(account.usage?.snapshotAt) || 0
+                }
+                : null,
+            /** Router 本侧号 × 模型排除（如 WorkBuddy 6004 模型限流）；空数组 = 没有 */
+            modelExclusions: exclusionsByAccount.get(`${family}\u0000${account.id}`) ?? [],
+            /** 适配器附加的只读读数（如 workbuddy 的模型级限流 / 逐号额度窗口 / 逐号积分），页面按需展示 */
+            meta: account.meta ?? {}
+        };
+    });
+    // 排序：渠道顺位 → 渠道内挑选顺序（未进池的号排后）→ 账号 id
+    accountRows.sort((left, right) => {
+        const leftChannel = channelOrderByProvider.has(left.provider)
+            ? channelOrderByProvider.get(left.provider)
+            : Number.MAX_SAFE_INTEGER;
+        const rightChannel = channelOrderByProvider.has(right.provider)
+            ? channelOrderByProvider.get(right.provider)
+            : Number.MAX_SAFE_INTEGER;
+        if (leftChannel !== rightChannel) {
+            return leftChannel - rightChannel;
+        }
+        const leftOrder = left.pickOrder === null ? Number.MAX_SAFE_INTEGER : left.pickOrder;
+        const rightOrder = right.pickOrder === null ? Number.MAX_SAFE_INTEGER : right.pickOrder;
+        if (leftOrder !== rightOrder) {
+            return leftOrder - rightOrder;
+        }
+        return String(left.id).localeCompare(String(right.id));
+    });
+
+    return {
+        accessId: want,
+        at: Number(snapshot?.refreshedAt) || 0,
+        /** 接入没登记 / 快照还没合并 / 该接入同步报错：页面按这句话提示，不白屏 */
+        error: row ? (row.error ?? '') : '接入快照还没合并，或这个接入没登记',
+        channels: channelRows,
+        accounts: accountRows
+    };
 }

@@ -12,7 +12,7 @@ import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { buildLimiterSnapshot } from './limiterView.js';
-import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView } from './accessView.js';
+import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView, buildAccessAccountsView } from './accessView.js';
 import {
     beijingDayKey,
     readPluginCheckin,
@@ -3086,70 +3086,52 @@ app.put('/api/router/access', async (request, reply) => {
 /**
  * 通用接入账号读数（只读接入层合并视图里某个接入的号）：给没有专属页面的接入用。
  * 额度口径 = 适配器上报的账号余额 / 按模型额度桶；remaining=null 是「未查询」，页面写「—」不拿 0 冒充。
+ * 调度侧读数（渠道顺位 / 选号顺序 / 活跃号 / 换号锁 / 渠道退避 / 号 × 模型排除）由
+ * buildAccessAccountsView 一并拼进来，口径与调度器同一批函数（游标只读不推进）。
  *
  * @query access 接入 id（缺省 agent2api）
  */
 app.get('/api/router/access/accounts', async (request) => {
     const accessId = String(request.query?.access ?? 'agent2api').trim() || 'agent2api';
-    const snapshot = accessHub.snapshot();
-    const row = accessHub.accessInfo().find(item => item.id === accessId);
-    const accounts = (snapshot.accounts ?? []).filter(item => item.accessId === accessId);
     const now = Date.now();
-    // 本侧冷却（channelState 按族键记）：页面「冷却」列与「可路由」要能看出被 Router 锁住的号 ——
-    // 适配器快照只说上游侧可不可路由，Router 自己因失败锁定 / 出口连带时它仍会报 usable。
-    const localCooldowns = new Map();
-    for (const channel of channelState.snapshot(now)) {
-        for (const item of channel.cooldowns ?? []) {
-            localCooldowns.set(`${channel.provider}\u0000${item.accountId}`, item);
+    const routing = config.routing ?? {};
+    const pickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
+    const freshSec = Number(routing.creditExpiryFreshSec ?? 3600);
+    const stateRows = channelState.snapshot(now);
+    const stateFamilies = new Set(stateRows.map(channel => channel.provider));
+    // 池成员账号（调度器实际候选集）：按渠道求并集，选号顺序与调度器同一批号
+    const attachedByProvider = new Map();
+    for (const pool of accessHub.getPools()) {
+        for (const member of pool.members ?? []) {
+            if (!member?.provider) {
+                continue;
+            }
+            const set = attachedByProvider.get(member.provider) ?? new Set();
+            for (const id of member.accounts ?? []) {
+                set.add(String(id));
+            }
+            attachedByProvider.set(member.provider, set);
         }
     }
-    return {
-        accessId,
-        at: Number(snapshot.refreshedAt) || 0,
-        /** 接入没登记 / 快照还没合并 / 该接入同步报错：页面按这句话提示，不白屏 */
-        error: row ? (row.error ?? '') : '接入快照还没合并，或这个接入没登记',
-        accounts: accounts.map(account => {
-            /** 积分到期：该号最快到期的一笔有余额积分包（适配器给 usage 才有，读不到就是 null） */
-            const soonest = soonestCreditExpiry(account.usage, now);
-            /** 本侧冷却：按族键找 channelState 里的账号冷却（含失败冷却 / 出口连带） */
-            const family = channelState.familyKeyOf(account.provider);
-            const local = localCooldowns.get(`${family}\u0000${account.id}`) ?? null;
-            const adapterCoolingUntil = Number(account.coolingUntil) || 0;
-            const routerCoolingUntil = local && Number(local.until) > now ? Number(local.until) : 0;
-            const coolingUntil = Math.max(adapterCoolingUntil, routerCoolingUntil);
-            const coolingActive = coolingUntil > now;
-            return {
-                id: account.id,
-                accessId,
-                provider: account.provider,
-                channelId: account.channelId,
-                name: account.name ?? '',
-                status: account.status,
-                enabled: account.enabled === true,
-                /** 本侧冷却中也不可路由（调度器门卫同口径：accountBlockReason 认 localCooldown） */
-                routable: account.routable === true && !coolingActive,
-                needsRelogin: account.needsRelogin === true,
-                expiresAt: account.expiresAt ?? 0,
-                coolingUntil,
-                /** 本侧冷却原因（人话，页面悬停展示；适配器侧冷却没有原因时留空） */
-                coolingReason: local?.reason || '',
-                balance: account.balance ?? null,
-                quotas: account.quotas ?? [],
-                creditExpiry: soonest
-                    ? {
-                        at: soonest.at,
-                        source: soonest.source,
-                        remain: soonest.remain,
-                        unit: soonest.unit,
-                        /** 这份积分读数的上游快照时刻（适配器可能带；没有就 0，页面不写） */
-                        snapshotAt: Number(account.usage?.snapshotAt) || 0
-                    }
-                    : null,
-                /** 适配器附加的只读读数（如 workbuddy 的模型级限流 / 逐号额度窗口 / 逐号积分），页面按需展示 */
-                meta: account.meta ?? {}
-            };
-        })
-    };
+    return buildAccessAccountsView(accessHub.snapshot(), accessId, {
+        now,
+        rankOf: provider => channelRank.rankOf(provider),
+        familyKeyOf: provider => channelState.familyKeyOf(provider),
+        stateRows,
+        restrictions: channelState.restrictions(now),
+        blockReasonOf: account => channelState.accountBlockReason(account, now),
+        // 游标只读；只对已有状态的渠道取（peekCursor 会 stateOf 建空状态，别给没流量的渠道凭空建行）
+        cursorOf: provider => {
+            const family = channelState.familyKeyOf(provider);
+            if (!stateFamilies.has(family)) {
+                return 0;
+            }
+            return channelState.peekCursor(provider);
+        },
+        attachedIdsOf: provider => [...(attachedByProvider.get(provider) ?? [])],
+        pickMode,
+        freshSec
+    });
 });
 
 /**

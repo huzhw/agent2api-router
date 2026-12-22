@@ -53,6 +53,15 @@ const accounts = computed(() => {
     return list;
 });
 
+/** 渠道运行态（服务端已按渠道排序表顺位排好）：活跃号 / 处理中 / 换号锁 / 渠道退避 */
+const channelRows = computed(() => {
+    const list = payload.value?.channels;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+    return list;
+});
+
 /** 页首 KPI（纯展示汇总）：可路由 / 余额已读 / 额度桶条目；不改账号状态判定 */
 const kpi = computed(() => {
     let routable = 0;
@@ -243,6 +252,87 @@ function balanceTitle(balance) {
 function isCooling(account) {
     const until = toNumber(account?.coolingUntil);
     return until > 0 && until > Date.now();
+}
+
+/** 渠道内挑选顺序文案：#1 是下一个会被挑的号；未进池的号写「—」 */
+function pickOrderText(account) {
+    const order = toNumber(account?.pickOrder);
+    if (!order) {
+        return '—';
+    }
+    return `#${order}`;
+}
+
+function pickOrderTitle(account) {
+    if (toNumber(account?.pickOrder) === 0) {
+        return '这个号不在池成员清单里，调度不会选它（顺序留空）';
+    }
+    return '渠道内挑选顺序（按当前选号策略：到期优先 / 游标轮换）· 只读快照，不推进游标';
+}
+
+/** 可路由悬停：可路由 / 冷却原因 / 门卫给的原因 */
+function routableTitle(account) {
+    if (account?.routable === true) {
+        if (account?.active === true) {
+            return '可路由 · 该渠道当前活跃号';
+        }
+        return '此刻能参与选路';
+    }
+    if (isCooling(account)) {
+        return coolingTitle(account);
+    }
+    const reason = typeof account?.blockReason === 'string' ? account.blockReason.trim() : '';
+    if (reason !== '') {
+        return `不可选原因：${reason}`;
+    }
+    return '调度门卫不通过';
+}
+
+/** 渠道活跃号文案：优先按账号清单找显示名（脱敏），找不到写「没有活跃号」 */
+function channelActiveText(channel) {
+    const id = typeof channel?.activeAccountId === 'string' ? channel.activeAccountId : '';
+    if (id === '') {
+        return '没有活跃号';
+    }
+    const account = accounts.value.find(item => item.id === id);
+    if (account) {
+        return accountName(account);
+    }
+    const rawName = typeof channel?.activeAccountName === 'string' ? channel.activeAccountName.trim() : '';
+    if (rawName !== '') {
+        return maskAccountName(rawName);
+    }
+    return displayOr(maskAccount(id), '—');
+}
+
+/** 渠道悬停：顺位 / 处理中 / 换号锁 / 渠道退避的口径一次说清楚 */
+function channelTitle(channel) {
+    const lines = [`第 ${channel?.rank ?? '—'} 顺位（渠道排序表）`];
+    if (Number(channel?.inFlight) > 0) {
+        lines.push(`处理中 ${Number(channel.inFlight)} 个请求`);
+    }
+    if (channel?.switchLocked === true) {
+        lines.push(`换号锁至 ${fmtDateTime(channel.switchLockUntil)}：锁期内不再换号，照常接请求`);
+    }
+    if (channel?.channelCooling === true) {
+        const reason = typeof channel?.channelCooldownReason === 'string' && channel.channelCooldownReason.trim() !== ''
+            ? channel.channelCooldownReason.trim()
+            : '原因未记';
+        lines.push(`渠道退避至 ${fmtDateTime(channel.channelCooldownUntil)}（${reason}）`);
+    }
+    const coolingCount = Number(channel?.coolingCount) || 0;
+    const exclusionCount = Number(channel?.modelExclusionCount) || 0;
+    lines.push(`账号冷却 ${coolingCount} 个 · 号×模型排除 ${exclusionCount} 个`);
+    return lines.join('\n');
+}
+
+/** 渠道级锁的剩余时长文案（没有锁 / 已过期返回空串） */
+function lockRemainText(until) {
+    const left = toNumber(until) - Date.now();
+    if (left <= 0) {
+        return '';
+    }
+    return fmtDuration(left);
 }
 
 /**
@@ -480,19 +570,31 @@ function coolingTitle(account) {
     if (reason !== '') {
         lines.push(`原因：${reason}`);
     }
+    const egress = typeof account?.coolingEgress === 'string' ? account.coolingEgress.trim() : '';
+    const siblings = Array.isArray(account?.coolingSiblings) ? account.coolingSiblings : [];
+    if (egress !== '') {
+        const parts = [`锁范围：同渠道同出口（${egress}）`];
+        if (siblings.length > 0) {
+            parts.push(`同出口连带 ${siblings.length} 个号`);
+        }
+        lines.push(parts.join('，'));
+    }
     return lines.join('\n');
 }
 
 /**
- * 模型级限流行：hub 面板快照挂在 meta.modelCooldowns（按模型冷却，只取还没到期的）与
- * meta.disabledModels（hub 看板人工禁用）。只影响该号该模型，同号其它模型照常。
- * 读不到（没配面板密码 / 还没同步）返回空数组 —— 页面写「—」，不编数字。
+ * 模型级限流行：两处来源合并（按模型小写去重，恢复时刻取更晚的）——
+ * - Hub 面板快照挂在 meta.modelCooldowns（按模型冷却，只取还没到期的）与
+ *   meta.disabledModels（hub 看板人工禁用）；
+ * - Router 本侧挂 account.modelExclusions（如 WorkBuddy 6004 模型级限流，号 × 模型排除）。
+ * 只影响该号该模型，同号其它模型照常。读不到（没配面板密码 / 还没同步）返回空数组 ——
+ * 页面写「—」，不编数字。
  */
 function modelLimitRows(account) {
     const meta = account?.meta;
     const now = Date.now();
     const rows = [];
-    const seen = new Set();
+    const rowByModel = new Map();
     const cooldowns = Array.isArray(meta?.modelCooldowns) ? meta.modelCooldowns : [];
     for (const item of cooldowns) {
         const model = typeof item?.model === 'string' ? item.model : '';
@@ -500,30 +602,70 @@ function modelLimitRows(account) {
         if (!model || until <= now) {
             continue;
         }
-        seen.add(model.toLowerCase());
-        rows.push({
+        const key = model.toLowerCase();
+        if (rowByModel.has(key)) {
+            continue;
+        }
+        const row = {
             model,
             until,
             cappedAt: toNumber(item?.cappedAt),
-            disabled: false
-        });
+            disabled: false,
+            sources: ['hub'],
+            routerReason: ''
+        };
+        rowByModel.set(key, row);
+        rows.push(row);
     }
     const disabled = Array.isArray(meta?.disabledModels) ? meta.disabledModels : [];
     for (const item of disabled) {
         const model = typeof item === 'string' ? item : '';
-        if (!model || seen.has(model.toLowerCase())) {
+        if (!model || rowByModel.has(model.toLowerCase())) {
             continue;
         }
-        seen.add(model.toLowerCase());
-        rows.push({ model, until: 0, cappedAt: 0, disabled: true });
+        const row = { model, until: 0, cappedAt: 0, disabled: true, sources: ['hub'], routerReason: '' };
+        rowByModel.set(model.toLowerCase(), row);
+        rows.push(row);
+    }
+    const exclusions = Array.isArray(account?.modelExclusions) ? account.modelExclusions : [];
+    for (const item of exclusions) {
+        const model = typeof item?.model === 'string' ? item.model : '';
+        const until = toNumber(item?.until);
+        if (!model || until <= now) {
+            continue;
+        }
+        const key = model.toLowerCase();
+        const reason = typeof item?.reason === 'string' ? item.reason : '';
+        const existing = rowByModel.get(key);
+        if (existing) {
+            if (!existing.sources.includes('router')) {
+                existing.sources.push('router');
+            }
+            existing.routerReason = reason;
+            if (until > existing.until) {
+                existing.until = until;
+            }
+            continue;
+        }
+        const row = { model, until, cappedAt: 0, disabled: false, sources: ['router'], routerReason: reason };
+        rowByModel.set(key, row);
+        rows.push(row);
     }
     return rows;
 }
 
-/** 模型级限流文案：额度用满（6004）/ 上游限流 + 完整恢复时刻；人工禁用写「Hub 看板人工禁用」 */
+/** 模型级限流文案：Hub 限流 / 人工禁用 / Router 本侧号×模型排除（可并列）+ 完整恢复时刻 */
 function modelLimitText(limit) {
-    if (limit?.disabled === true) {
+    const sources = Array.isArray(limit?.sources) ? limit.sources : ['hub'];
+    const fromRouter = sources.includes('router');
+    if (limit?.disabled === true && !(toNumber(limit?.until) > 0)) {
         return 'Hub 看板人工禁用';
+    }
+    if (fromRouter && !sources.includes('hub')) {
+        return `Router 本侧排除，恢复于 ${fmtFullTime(limit?.until)}`;
+    }
+    if (fromRouter) {
+        return `Hub 限流 + Router 本侧排除，恢复于 ${fmtFullTime(limit?.until)}`;
     }
     let kind = '上游限流';
     if (limit?.cappedAt > 0) {
@@ -532,14 +674,30 @@ function modelLimitText(limit) {
     return `${kind}，恢复于 ${fmtFullTime(limit?.until)}`;
 }
 
-/** 模型级限流悬停：模型全名 + 恢复时刻 + 撞线时刻（额度用满时） */
+/** 模型级限流悬停：模型全名 + 来源 + 恢复时刻 + 撞线时刻 / Router 原因 */
 function modelLimitTitle(limit) {
-    if (limit?.disabled === true) {
+    if (limit?.disabled === true && !(toNumber(limit?.until) > 0)) {
         return `模型：${limit.model}\nHub 看板里人工禁用（同号其它模型照常）`;
     }
-    const lines = [`模型：${limit.model}`, `恢复：${fmtFullTime(limit.until)}`];
+    const lines = [`模型：${limit.model}`];
+    const sources = Array.isArray(limit?.sources) ? limit.sources : ['hub'];
+    const sourceTexts = [];
+    if (sources.includes('hub')) {
+        sourceTexts.push('Hub 面板限流');
+    }
+    if (sources.includes('router')) {
+        sourceTexts.push('Router 本侧「号 × 模型」排除');
+    }
+    if (sourceTexts.length > 0) {
+        lines.push(`来源：${sourceTexts.join(' + ')}`);
+    }
+    lines.push(`恢复：${fmtFullTime(limit.until)}`);
     if (limit?.cappedAt) {
         lines.push(`撞线时刻：${fmtFullTime(limit.cappedAt)}（上游 6004 额度用满）`);
+    }
+    const reason = typeof limit?.routerReason === 'string' ? limit.routerReason.trim() : '';
+    if (reason !== '') {
+        lines.push(`Router 原因：${reason}`);
     }
     return lines.join('\n');
 }
@@ -693,15 +851,16 @@ onBeforeUnmount(() => {
     <div class="ax-page">
         <div class="ax-intro">
             <p class="ax-intro-line">
-                {{ label }} 的账号与额度（只读）：每个账号的状态 · 是否可路由 · 出口代理 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度与限流。
+                {{ label }} 的账号与额度（只读）：按调度选号顺序排列 · 活跃号 / 换号锁 / 渠道退避 · 状态 · 是否可路由 · 出口代理 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度与限流。
             </p>
             <details class="ax-notes">
                 <summary>口径说明</summary>
                 <ul>
+                    <li>「顺序」是渠道内按当前选号策略（到期优先 / 游标轮换）的挑选顺序，与调度器同一函数；只读快照，不推进游标；未进池的号调度不会选，写「—」。</li>
+                    <li>「活跃」是渠道当前活跃号；换号锁 / 渠道退避 / 处理中是渠道级状态，见表格上方渠道运行态。</li>
                     <li>额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。</li>
                     <li>「凭证到期」是登录令牌的到期时间；「积分到期」是最快到期的那笔有余额积分包；按模型额度里的「到期」是额度本身的到期，三者不是一回事。</li>
-                    <li>「冷却」含 Router 本侧失败锁（悬停看原因）。</li>
-                    <li>「按模型额度与限流」一列：上游给了逐模型额度桶就显示剩余 / 总量；上游不给逐模型额度时显示 Hub 的模型级限流（写全模型名与恢复时刻，只限该号该模型，同号其它模型照常）。</li>
+                    <li>「冷却」含 Router 本侧失败锁与同出口连带锁（悬停看原因）；「按模型额度与限流」同时列 Hub 面板限流与 Router 本侧「号 × 模型」排除（如 WorkBuddy 6004 模型级限流）。</li>
                 </ul>
             </details>
         </div>
@@ -737,6 +896,23 @@ onBeforeUnmount(() => {
                     <span class="ax-metric-label">{{ metric.label }}</span>
                     <strong class="ax-metric-value" :class="metric.tone">{{ metric.value }}</strong>
                     <span class="ax-metric-note" :title="metric.note">{{ metric.note }}</span>
+                </div>
+            </div>
+
+            <!-- 渠道运行态（Router 本侧调度）：顺位 / 活跃号 / 处理中 / 换号锁 / 渠道退避 -->
+            <div v-if="exists && enabled && channelRows.length > 0" class="ax-channels">
+                <div
+                    v-for="channel in channelRows"
+                    :key="channel.provider"
+                    class="ax-channel"
+                    :title="channelTitle(channel)"
+                >
+                    <span class="ax-channel-name ellipsis">{{ displayOr(channel.label, channel.provider) }}</span>
+                    <span class="ax-channel-meta">第 {{ channel.rank }} 顺位</span>
+                    <span class="ax-channel-meta">活跃号 <b>{{ channelActiveText(channel) }}</b></span>
+                    <span class="ax-channel-meta">处理中 {{ channel.inFlight }}</span>
+                    <span v-if="channel.switchLocked" class="ax-channel-tag warn">换号锁剩 {{ lockRemainText(channel.switchLockUntil) || '—' }}</span>
+                    <span v-if="channel.channelCooling" class="ax-channel-tag danger">渠道退避剩 {{ lockRemainText(channel.channelCooldownUntil) || '—' }}</span>
                 </div>
             </div>
 
@@ -776,20 +952,24 @@ onBeforeUnmount(() => {
             <div v-else class="ax-scroll">
                 <table class="ax-table">
                     <colgroup>
-                        <col style="width: 22%" />
+                        <col style="width: 4%" />
+                        <col style="width: 18%" />
                         <col style="width: 7%" />
-                        <col style="width: 7%" />
-                        <col style="width: 13%" />
-                        <col style="width: 8%" />
+                        <col style="width: 6%" />
                         <col style="width: 7%" />
                         <col style="width: 11%" />
                         <col style="width: 8%" />
-                        <col style="width: 17%" />
+                        <col style="width: 7%" />
+                        <col style="width: 10%" />
+                        <col style="width: 7%" />
+                        <col style="width: 15%" />
                     </colgroup>
                     <thead>
                         <tr>
+                            <th title="渠道内挑选顺序：按当前选号策略（到期优先 / 游标轮换）· 只读快照，不推进游标">顺序</th>
                             <th>账号</th>
                             <th>状态</th>
+                            <th title="该渠道当前活跃号（单活跃号：活跃号直连，不主动换号）">活跃</th>
                             <th>可路由</th>
                             <th title="账号出口代理（适配器从上游配置只读映射）">出口代理</th>
                             <th>凭证到期</th>
@@ -800,7 +980,8 @@ onBeforeUnmount(() => {
                         </tr>
                     </thead>
                     <tbody>
-                        <tr v-for="account in accounts" :key="account.id">
+                        <tr v-for="account in accounts" :key="account.id" :class="{ 'ax-row-active': account.active === true }">
+                            <td class="mono" :title="pickOrderTitle(account)">{{ pickOrderText(account) }}</td>
                             <td class="ax-cell-ident">
                                 <div class="ax-ident-main" :title="maskAccount(account.id)">{{ accountName(account) }}</div>
                                 <div class="ax-ident-sub">
@@ -814,7 +995,11 @@ onBeforeUnmount(() => {
                                 <span v-if="account.needsRelogin" class="ax-subflag">需重登</span>
                             </td>
                             <td>
-                                <span class="chip" :class="routableClass(account)">{{ routableText(account) }}</span>
+                                <span v-if="account.active === true" class="chip ok" title="该渠道当前活跃号（活跃号直连，不主动换号）">活跃</span>
+                                <span v-else class="muted-text">—</span>
+                            </td>
+                            <td>
+                                <span class="chip" :class="routableClass(account)" :title="routableTitle(account)">{{ routableText(account) }}</span>
                             </td>
                             <td :title="proxyTitle(account)">
                                 <div class="ax-proxy">
@@ -1007,6 +1192,61 @@ onBeforeUnmount(() => {
 
 .ax-metric-value.warn {
     color: var(--warn);
+}
+
+/* 渠道运行态：一条渠道一行，活跃号 / 处理中 / 换号锁 / 渠道退避 */
+.ax-channels {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: #fbfcff;
+}
+
+.ax-channel {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-soft);
+}
+
+.ax-channel-name {
+    max-width: 34%;
+    color: var(--text);
+    font-weight: 600;
+}
+
+.ax-channel-meta b {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.ax-channel-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 99px;
+    font-size: 11px;
+}
+
+.ax-channel-tag.warn {
+    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
+    border: 1px solid #f5ddb0;
+    color: #b45309;
+}
+
+.ax-channel-tag.danger {
+    background: linear-gradient(180deg, #fff5f5 0%, #ffeded 100%);
+    border: 1px solid #f6c9c9;
+    color: #b91c1c;
+}
+
+/* 当前活跃号行：淡绿底，与「活跃」徽章呼应 */
+.ax-table tbody tr.ax-row-active td {
+    background: #f4fdf8;
 }
 
 /* 出口代理：名称一行、地址一行 */
