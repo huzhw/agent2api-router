@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess } from '../api.js';
 import { fmtClock } from '../format.js';
-import { accessLabelOf } from '../composables/useChannelMeta.js';
+import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 接入参数（只读，所有接入共用这一页）。
@@ -104,7 +105,7 @@ function rowText(item) {
         if (entries.length === 0) {
             return '（空）';
         }
-        return entries.map(([key, on]) => `${key}：${on ? '开' : '关'}`).join(' · ');
+        return entries.map(([key, on]) => `${channelTextOf(key)}：${on ? '开' : '关'}`).join(' · ');
     }
     if (item.value === null || item.value === undefined || item.value === '') {
         return '—';
@@ -121,6 +122,19 @@ function isMono(item) {
         return true;
     }
     return false;
+}
+
+/** 渠道开关里的渠道 id → 全称：先看后端下发的渠道名表（关掉的渠道也在表里），再看标签表，最后回原 id */
+function channelTextOf(channelId) {
+    const fromTable = block.value?.channelLabels?.[channelId];
+    if (typeof fromTable === 'string' && fromTable !== '') {
+        return fromTable;
+    }
+    const text = providerLabel(`${props.accessId}::${channelId}`, { withAccess: false });
+    if (!text || text === '—') {
+        return channelId;
+    }
+    return text;
 }
 
 /** 能力位：后端补齐缺省值，这里只做展示 */
@@ -148,6 +162,25 @@ const capabilityRows = computed(() => {
 /** 已声明的能力位数量（纯展示汇总，不改能力判定） */
 const capOnCount = computed(() => capabilityRows.value.filter(cap => cap.on).length);
 
+/** 接入类型的人话：裸 kind 就是接入 id，有位置就写显示名 */
+const kindText = computed(() => {
+    const kind = String(row.value?.kind ?? block.value?.kind ?? '').trim();
+    if (kind === '') {
+        return '—';
+    }
+    if (kind === props.accessId) {
+        return label.value;
+    }
+    return kind;
+});
+
+/** 页首指标卡（纯展示汇总）：接入类型 / 参数项 / 能力位 */
+const metrics = computed(() => [
+    { key: 'kind', label: '接入类型', value: kindText.value, note: '适配器类型（配置里的 kind）', tone: 'is-text' },
+    { key: 'params', label: '参数项', value: rows.value.length, note: '白名单里已配置、可展示的参数条数', tone: '' },
+    { key: 'caps', label: '能力位', value: `${capOnCount.value} / ${capabilityRows.value.length}`, note: '这家接入声明支持的能力位', tone: 'info' }
+]);
+
 /** 错误转人话 */
 function errorText(e) {
     if (e && typeof e.message === 'string' && e.message !== '') {
@@ -171,6 +204,8 @@ async function pull() {
 }
 
 onMounted(() => {
+    // 渠道标签走共享层（同名渠道跨接入不串标签）：渠道开关那行要写渠道全称
+    ensureChannelMeta().catch(() => {});
     pull();
     timer = setInterval(pull, REFRESH_MS);
 });
@@ -184,10 +219,18 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ax-page">
-        <p class="ax-intro">
-            {{ label }} 的接入参数（只读）：上游是谁、Router 连它用的地址 / 库路径 / 开关，已由后端脱敏。
-            改参数只能改配置文件（routing.access.{{ accessId }}）后重启 Router，页面不开放编辑。
-        </p>
+        <div class="ax-intro">
+            <p class="ax-intro-line">
+                {{ label }} 的接入参数（只读）：上游是谁、Router 连它用的地址 / 库路径 / 开关，已由后端脱敏。
+            </p>
+            <details class="ax-notes">
+                <summary>口径说明</summary>
+                <ul>
+                    <li>改参数只能改配置文件（routing.access.{{ accessId }}）后重启 Router，页面不开放编辑。</li>
+                    <li>密钥与密码文件只回「配没配」，明文不出后端、不进日志。</li>
+                </ul>
+            </details>
+        </div>
 
         <div v-if="error" class="ax-alert danger" role="alert">
             <span class="ax-alert-title">读取接入参数失败</span>
@@ -198,13 +241,12 @@ onBeforeUnmount(() => {
         <section class="ax-panel">
             <header class="ax-panel-head">
                 <div class="ax-panel-ident">
-                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
                     <div class="ax-panel-text">
                         <div class="ax-panel-title">
-                            {{ label }}
-                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                            接入参数
+                            <AccessChip :access-id="accessId" />
                         </div>
-                        <div class="ax-panel-sub">参数来自 MySQL router_setting 的 access 键（按白名单脱敏后下发）</div>
+                        <div class="ax-panel-sub">参数来自数据库 router_setting 表的 access 键（按白名单脱敏后下发）</div>
                     </div>
                 </div>
                 <div class="ax-panel-actions">
@@ -222,10 +264,12 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 参数概览：只做展示汇总，字段值仍逐项读 params -->
-            <div v-if="exists && block" class="ax-kpis">
-                <span class="ax-kpi">类型 <strong>{{ row?.kind || block.kind || '—' }}</strong></span>
-                <span class="ax-kpi">参数项 <strong>{{ rows.length }}</strong></span>
-                <span class="ax-kpi info">能力位 <strong>{{ capOnCount }} / {{ capabilityRows.length }}</strong></span>
+            <div v-if="exists && block" class="ax-metrics">
+                <div v-for="metric in metrics" :key="metric.key" class="ax-metric">
+                    <span class="ax-metric-label">{{ metric.label }}</span>
+                    <strong class="ax-metric-value" :class="metric.tone" :title="metric.note">{{ metric.value }}</strong>
+                    <span class="ax-metric-note" :title="metric.note">{{ metric.note }}</span>
+                </div>
             </div>
 
             <div v-if="loading && !snapshot" class="ax-empty">
@@ -233,7 +277,7 @@ onBeforeUnmount(() => {
                 <span class="ax-empty-text">第一次拉取 /api/router/access，稍等片刻。</span>
             </div>
             <div v-else-if="!exists" class="ax-empty">
-                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-title">接入「{{ label }}」（标识 {{ accessId }}）没有登记</span>
                 <span class="ax-empty-text">
                     配置 routing.access 里没有这一家，或适配器创建失败（启动日志里有原因）。
                     加一家的步骤见「接入登记」页底部的说明。
@@ -257,12 +301,15 @@ onBeforeUnmount(() => {
 
                 <div v-if="rows.length > 0" class="ax-detail-list">
                     <div v-for="item in rows" :key="item.key" class="ax-detail-row">
-                        <span class="ax-detail-label" :title="item.key">{{ item.label }}</span>
-                        <span
-                            class="ax-detail-value"
-                            :class="{ mono: isMono(item), masked: item.kind === 'secret' && item.configured === true }"
-                            :title="item.hint || rowText(item)"
-                        >{{ rowText(item) }}<span v-if="item.hint" class="ax-detail-hint">{{ item.hint }}</span></span>
+                        <span class="ax-detail-label" :title="`配置键：${item.key}`">{{ item.label }}</span>
+                        <div class="ax-detail-value-box">
+                            <span
+                                class="ax-detail-value"
+                                :class="{ mono: isMono(item), masked: item.kind === 'secret' && item.configured === true }"
+                                :title="rowText(item)"
+                            >{{ rowText(item) }}</span>
+                            <span v-if="item.hint" class="ax-detail-hint">{{ item.hint }}</span>
+                        </div>
                     </div>
                 </div>
                 <div v-else class="ax-empty">
@@ -306,14 +353,60 @@ onBeforeUnmount(() => {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* 接入徽标：品牌渐变 + 品牌色落影 */
-.ax-mark {
-    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
-    color: #ffffff;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 1px 2px rgba(49, 46, 129, 0.20),
-        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+/* 页首说明：一行摘要 + 可展开的口径说明（默认收起，不占版面） */
+.ax-intro-line {
+    margin: 0;
+}
+
+.ax-notes {
+    margin-top: 6px;
+}
+
+.ax-notes > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: #ffffff;
+    color: var(--brand);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.ax-notes > summary:hover {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+}
+
+.ax-notes > ul {
+    margin: 8px 0 0;
+    padding: 8px 12px 8px 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fbfcff;
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+/* 指标卡：浅渐变底 + 顶部内高光，数值等宽 */
+.ax-metric {
+    border-color: #e6ebf5;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
+}
+
+.ax-metric-value.info {
+    color: #0369a1;
+}
+
+/* 接入类型是名字不是数字：换成正文字体，别用等宽大字 */
+.ax-metric-value.is-text {
+    font-family: var(--font-ui);
+    font-size: 15px;
 }
 
 /* 上游说明：一行三列，名称加粗、说明次要色 */
@@ -348,47 +441,6 @@ onBeforeUnmount(() => {
     line-height: 1.5;
 }
 
-/* 参数概览：软底细边胶囊 */
-.ax-kpis {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 10px 16px;
-    border-bottom: 1px solid var(--line);
-}
-
-.ax-kpi {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    height: 24px;
-    padding: 0 10px;
-    border: 1px solid #e3e8f2;
-    border-radius: 99px;
-    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1;
-}
-
-.ax-kpi strong {
-    color: var(--text);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-}
-
-.ax-kpi.info {
-    border-color: #c4e5f8;
-    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
-}
-
-.ax-kpi.info strong {
-    color: #0369a1;
-}
-
 /* 参数行：hover 淡蓝 */
 .ax-detail-row {
     transition: background-color 0.15s ease;
@@ -398,10 +450,27 @@ onBeforeUnmount(() => {
     background: #f8faff;
 }
 
+/* 参数值与说明：值一行、说明一行，都不截断（长路径换行而不是省略） */
+.ax-detail-value-box {
+    flex: 1;
+    min-width: 0;
+}
+
+.ax-detail-value {
+    display: block;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    word-break: break-word;
+}
+
 .ax-detail-hint {
-    margin-left: 6px;
+    display: block;
+    margin-top: 2px;
     color: var(--faint);
     font-size: 11px;
+    line-height: 1.5;
+    white-space: normal;
 }
 
 /* 密钥行：已配置用点状掩码，不摆明文长度 */

@@ -5,6 +5,7 @@ import { fetchAccess, fetchCatalog, saveAccessModels } from '../api.js';
 import { fmtClock, fmtTokensCoarse } from '../format.js';
 import { costTitle, priceText, sourceLabel } from '../pricing.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 通用模型目录（给没有专属页面的接入用）。
@@ -12,7 +13,7 @@ import { accessLabelOf } from '../composables/useChannelMeta.js';
  * 这一页管什么：某一家接入的渠道 × 模型清单 —— 按渠道分组，逐条看启停、能力位、计价。
  * **启用名单可勾选保存**：勾选后调 PUT /api/router/access/models 写 routing.access.<id>.params.models
  * （名单里的启用、名单外的停用；空名单 = 全启用，所以不允许保存空选）。
- * WorkBuddy 直连的 wb 渠道名单跟着 workbuddy-hub 的模型目录勾选走，这里改了不变。
+ * WorkBuddy2API Hub 直连的 WorkBuddy 账号池渠道，名单跟着 Hub 的模型目录勾选走，这里改了不变。
  *
  * 数据从哪来：GET /api/router/catalog 的 `providers`（跨接入合并目录，每行带 accessId 与复合键 id），
  * 只取 accessId 与 prop 一致的那些渠道；计价口径取同一份响应的 `pricing`（目录级币种与汇率）。
@@ -101,6 +102,20 @@ const enabledCount = computed(() => {
 
 /** 列表筛选：全部 / 只看启用 / 只看停用（按目录的 enabled，和「状态」列一致）；默认只看启用 */
 const statusFilter = ref('on');
+
+/** 页首指标卡（纯展示汇总）：渠道 / 模型 / 启用中 / 已停用 */
+const metrics = computed(() => {
+    const disabled = Math.max(0, allModelIds.value.length - enabledCount.value);
+    return [
+        { key: 'providers', label: '渠道', value: providers.value.length, note: '这家接入在目录里的渠道数', tone: '' },
+        { key: 'models', label: '模型', value: totalModels.value, note: '渠道 × 模型条目总数', tone: '' },
+        { key: 'enabled', label: '启用中', value: enabledCount.value, note: '当前启用名单里的模型数（跨渠道去重）', tone: 'ok' },
+        { key: 'disabled', label: '已停用', value: disabled, note: '目录里有、但不在启用名单里的模型数', tone: '' }
+    ];
+});
+
+/** 这家接入是不是 WorkBuddy2API Hub 直连：它的启用名单跟着 Hub 勾选走，说明只对它讲 */
+const isHubAccess = computed(() => props.accessId === 'workbuddy2api');
 
 /* ── 启用名单编辑（勾选 → 保存到 routing.access.<id>.params.models） ── */
 
@@ -309,11 +324,37 @@ function hubOf(model) {
     return hub;
 }
 
-/** 消费倍率 / 优惠文案：hub 的 credits（如 x0.11、x0.00）；没有写「—」 */
+/** 消费倍率 / 优惠文案：hub 的 credits（如 x0.11、x0.00）写成「0.11 倍」；认不出的原样显示，没有写「—」 */
 function creditTextOf(model) {
     const text = String(hubOf(model)?.credits ?? '').trim();
     if (text === '') {
         return '—';
+    }
+    const matched = /^x\s*([\d.]+)$/i.exec(text);
+    if (matched) {
+        return `${matched[1]} 倍`;
+    }
+    return text;
+}
+
+/** 思考档位的中文名：hub 给的是英文档位值（off / low / high / max …），有位置就写中文 */
+const EFFORT_LABELS = {
+    off: '关闭',
+    none: '不思考',
+    minimal: '最低',
+    low: '低',
+    medium: '中',
+    high: '高',
+    xhigh: '极高',
+    max: '最高'
+};
+
+/** 思考档位 → 中文名；认不出的原样返回 */
+function effortLabel(level) {
+    const text = String(level ?? '').trim();
+    const key = text.toLowerCase();
+    if (EFFORT_LABELS[key]) {
+        return EFFORT_LABELS[key];
     }
     return text;
 }
@@ -331,7 +372,7 @@ function effortNoteOf(model) {
     const parts = [];
     const defaultEffort = String(hub?.reasoningDefaultEffort ?? '').trim();
     if (defaultEffort !== '') {
-        parts.push(`默认 ${defaultEffort}`);
+        parts.push(`默认 ${effortLabel(defaultEffort)}`);
     }
     if (hub?.reasoningCanDisable === true) {
         parts.push('可关闭思考');
@@ -341,7 +382,7 @@ function effortNoteOf(model) {
     return parts.join(' · ');
 }
 
-/** 默认采样参数文案：温度 / top_p（hub meta）；缺值写「—」 */
+/** 默认采样参数文案：温度 / 核采样（hub meta）；缺值写「—」 */
 function samplingTextOf(model) {
     const hub = hubOf(model);
     if (!hub) {
@@ -352,7 +393,7 @@ function samplingTextOf(model) {
         parts.push(`温度 ${hub.temperature}`);
     }
     if (typeof hub.topP === 'number' && Number.isFinite(hub.topP)) {
-        parts.push(`top_p ${hub.topP}`);
+        parts.push(`核采样 ${hub.topP}`);
     }
     if (parts.length === 0) {
         return '—';
@@ -417,12 +458,20 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ax-page">
-        <p class="ax-intro">
-            {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的启停、能力位与计价。
-            <strong>勾选要启用的模型后点「保存名单」</strong>（写 routing.access.{{ accessId }}.params.models；空名单 = 全启用）。
-            WorkBuddy 直连的 wb 渠道仍跟着 workbuddy-hub 的「模型目录」勾选走（这里改了不变）。
-            目录来自 Router 的跨接入合并视图（/api/router/catalog）。
-        </p>
+        <div class="ax-intro">
+            <p class="ax-intro-line">
+                {{ label }} 的模型目录：按渠道分组列出「渠道 × 模型」的启停、能力位与计价；
+                <strong>勾选要启用的模型后点「保存名单」</strong>才生效（写配置项 routing.access.{{ accessId }}.params.models；空名单 = 全部启用）。
+            </p>
+            <details class="ax-notes">
+                <summary>口径说明</summary>
+                <ul>
+                    <li>目录来自 Router 的跨接入合并视图（/api/router/catalog）。</li>
+                    <li>没有计价写「未定价」，不拿 0 冒充免费。</li>
+                    <li v-if="isHubAccess">WorkBuddy2API Hub 直连的 WorkBuddy 账号池渠道，启用名单仍跟着 Hub 的「模型目录」勾选走（这里改了不变）。</li>
+                </ul>
+            </details>
+        </div>
 
         <div v-if="error" class="ax-alert danger" role="alert">
             <span class="ax-alert-title">读取模型目录失败</span>
@@ -433,11 +482,10 @@ onBeforeUnmount(() => {
         <section class="ax-panel">
             <header class="ax-panel-head">
                 <div class="ax-panel-ident">
-                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
                     <div class="ax-panel-text">
                         <div class="ax-panel-title">
                             模型目录
-                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                            <AccessChip :access-id="accessId" />
                         </div>
                         <div class="ax-panel-sub">
                             {{ providers.length }} 个渠道 · {{ totalModels }} 个模型 · 目录读数于 {{ refreshedText }}
@@ -479,11 +527,13 @@ onBeforeUnmount(() => {
                 <span class="ax-alert-text">{{ saveNotice }}</span>
             </div>
 
-            <!-- 目录 KPI：只做展示汇总 -->
-            <div v-if="exists && enabled && providers.length > 0" class="ax-kpis">
-                <span class="ax-kpi">渠道 <strong>{{ providers.length }}</strong></span>
-                <span class="ax-kpi">模型 <strong>{{ totalModels }}</strong></span>
-                <span class="ax-kpi ok">启用 <strong>{{ enabledCount }}</strong></span>
+            <!-- 目录指标卡：只做展示汇总 -->
+            <div v-if="exists && enabled && providers.length > 0" class="ax-metrics">
+                <div v-for="metric in metrics" :key="metric.key" class="ax-metric">
+                    <span class="ax-metric-label">{{ metric.label }}</span>
+                    <strong class="ax-metric-value" :class="metric.tone">{{ metric.value }}</strong>
+                    <span class="ax-metric-note" :title="metric.note">{{ metric.note }}</span>
+                </div>
             </div>
 
             <div v-if="loading && !catalog" class="ax-empty">
@@ -491,7 +541,7 @@ onBeforeUnmount(() => {
                 <span class="ax-empty-text">第一次拉取 /api/router/catalog，稍等片刻。</span>
             </div>
             <div v-else-if="!exists" class="ax-empty">
-                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-title">接入「{{ label }}」（标识 {{ accessId }}）没有登记</span>
                 <span class="ax-empty-text">
                     配置 routing.access 里没有这一家，或适配器创建失败（启动日志里有原因）。
                     加一家的步骤见「接入登记」页底部的说明。
@@ -513,8 +563,7 @@ onBeforeUnmount(() => {
                 <section v-for="provider in providers" :key="provider.id" class="ax-group">
                     <header class="ax-group-head">
                         <div class="ax-group-ident">
-                            <span class="ax-group-name">{{ displayOr(provider.label, displayOr(provider.channelId, '—')) }}</span>
-                            <span class="ax-group-id mono" :title="provider.id">{{ provider.channelId }}</span>
+                            <span class="ax-group-name" :title="`渠道标识：${provider.id}`">{{ displayOr(provider.label, displayOr(provider.channelId, '—')) }}</span>
                         </div>
                         <div class="ax-group-badges">
                             <span v-if="provider.custom" class="chip muted" title="自定义提供商">自定义</span>
@@ -545,9 +594,9 @@ onBeforeUnmount(() => {
                                 <th class="ta-right" title="该模型可接收的最大上下文 token 数">上下文</th>
                                 <th class="ta-right" title="该模型单次最多输出的 token 数">最大输出</th>
                                 <th class="ta-right" title="输入 / 输出单价，悬停看计价来源">成本</th>
-                                <th title="消费倍率 / 优惠（来自 Hub 模型目录）">消费倍率/优惠</th>
+                                <th title="消费倍率 / 优惠（来自 Hub 模型目录）">消费倍率与优惠</th>
                                 <th title="可选的思考档位、默认档与能否关闭">思考档位</th>
-                                <th title="默认采样参数（温度 / top_p）">默认采样参数</th>
+                                <th title="默认采样参数（温度 / 核采样）">默认采样参数</th>
                                 <th>支持能力</th>
                             </tr>
                         </thead>
@@ -593,7 +642,8 @@ onBeforeUnmount(() => {
                                                 v-for="level in effortLevelsOf(model)"
                                                 :key="level"
                                                 class="ax-cap on"
-                                            >{{ level }}</span>
+                                                :title="`Hub 原值：${level}`"
+                                            >{{ effortLabel(level) }}</span>
                                         </div>
                                         <span v-if="effortNoteOf(model) !== ''" class="ax-hub-note">{{ effortNoteOf(model) }}</span>
                                     </div>
@@ -620,7 +670,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ax-foot">
-                <span>勾选改动后点右上角「保存名单」才生效（写 routing.access.&lt;id&gt;.params.models，空名单 = 全启用）；WorkBuddy 直连的 wb 渠道以 hub 勾选为准</span>
+                <span>勾选改动后点右上角「保存名单」才生效（写配置项 routing.access.&lt;id&gt;.params.models，空名单 = 全部启用）<template v-if="isHubAccess">；WorkBuddy2API Hub 直连的 WorkBuddy 账号池渠道以 Hub 勾选为准</template></span>
                 <span>没有计价写「未定价」，不拿 0 冒充免费</span>
             </div>
         </section>
@@ -642,65 +692,54 @@ onBeforeUnmount(() => {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* 接入徽标：品牌渐变 + 品牌色落影 */
-.ax-mark {
-    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
-    color: #ffffff;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 1px 2px rgba(49, 46, 129, 0.20),
-        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+/* 页首说明：一行摘要 + 可展开的口径说明（默认收起，不占版面） */
+.ax-intro-line {
+    margin: 0;
 }
 
-/* 目录 KPI：软底细边胶囊 */
-.ax-kpis {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 10px 16px;
-    border-bottom: 1px solid var(--line);
+.ax-notes {
+    margin-top: 6px;
 }
 
-.ax-kpi {
+.ax-notes > summary {
     display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    height: 24px;
-    padding: 0 10px;
-    border: 1px solid #e3e8f2;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
     border-radius: 99px;
-    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1;
+    background: #ffffff;
+    color: var(--brand);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
 }
 
-.ax-kpi strong {
-    color: var(--text);
-    font-family: var(--font-mono);
+.ax-notes > summary:hover {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+}
+
+.ax-notes > ul {
+    margin: 8px 0 0;
+    padding: 8px 12px 8px 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fbfcff;
+    color: var(--text-soft);
     font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
+    line-height: 1.7;
 }
 
-.ax-kpi.ok {
-    border-color: #c6ead8;
-    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+/* 目录指标卡：浅渐变底 + 顶部内高光，数值等宽 */
+.ax-metric {
+    border-color: #e6ebf5;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
 }
 
-.ax-kpi.ok strong {
-    color: #047857;
-}
-
-.ax-kpi.is-alert {
-    border-color: #f5ddb0;
-    background: linear-gradient(180deg, #fffcf0 0%, #fff6e0 100%);
-}
-
-.ax-kpi.is-alert strong {
-    color: #b45309;
-    font-family: var(--font-ui);
+.ax-metric-value.ok {
+    color: var(--ok);
 }
 
 /* 分组头：浅色渐变已有全局层，这里补一条左侧品牌细条 */

@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess, fetchAccessAccounts } from '../api.js';
-import { fmtDateTime, fmtDuration } from '../format.js';
+import { fmtDateTime, fmtDuration, fmtFullTime } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 通用账号与额度（给没有专属页面的接入用）。
@@ -70,6 +71,35 @@ const kpi = computed(() => {
         modelLimits += modelLimitRows(account).length;
     }
     return { routable, balanceKnown, buckets, modelLimits };
+});
+
+/**
+ * 页首指标卡（纯展示汇总）：账号数 / 可路由 / 余额已读 / 额度桶 / 模型限流；不改账号状态判定。
+ * 额度桶为 0（上游不给逐模型额度）时不出这张卡，避免摆一个永远为 0 的空读数。
+ */
+const metrics = computed(() => {
+    const list = [
+        { key: 'accounts', label: '账号总数', value: accounts.value.length, note: '接入快照里的全部账号', tone: '' },
+        { key: 'routable', label: '可路由', value: kpi.value.routable, note: '此刻能参与选路的账号', tone: 'ok' },
+        { key: 'balance', label: '余额已读', value: kpi.value.balanceKnown, note: '拿到余额读数的账号；读不到写「—」', tone: 'info' },
+        { key: 'limits', label: '模型限流', value: kpi.value.modelLimits, note: '正在限流或被人工禁用的「账号 × 模型」组合', tone: '' }
+    ];
+    if (kpi.value.buckets > 0) {
+        list.splice(3, 0, { key: 'buckets', label: '额度桶', value: kpi.value.buckets, note: '上游给了逐模型额度桶的条目数', tone: '' });
+    }
+    return list;
+});
+
+/** 接入类型的人话：裸 kind 是接入 id，页面有位置就写显示名 */
+const kindText = computed(() => {
+    const kind = displayOr(accessRow.value?.kind, '');
+    if (kind === '') {
+        return '—';
+    }
+    if (kind === props.accessId) {
+        return label.value;
+    }
+    return kind;
 });
 
 /**
@@ -223,30 +253,33 @@ function isCooling(account) {
 function statusOf(account) {
     const status = String(account?.status ?? '').toLowerCase();
     if (status === 'disabled') {
-        return { text: '已停用', cls: 'muted' };
+        return { text: '已停用', cls: 'muted', title: '上游标记这个号已停用' };
     }
     if (status === 'relogin') {
-        return { text: '要重登', cls: 'warn' };
+        return { text: '要重登', cls: 'warn', title: '凭证失效，需要重新登录' };
     }
     if (status === 'expired') {
-        return { text: '已过期', cls: 'danger' };
+        return { text: '已过期', cls: 'danger', title: '登录令牌已过期' };
     }
     if (isCooling(account)) {
-        return { text: '冷却中', cls: 'warn' };
+        return { text: '冷却中', cls: 'warn', title: coolingTitle(account) };
     }
     if (status === 'active') {
-        return { text: '正常', cls: 'ok' };
+        return { text: '正常', cls: 'ok', title: '上游说这个号此刻可用' };
     }
     if (status === 'limited') {
-        return { text: '限流中', cls: 'warn' };
+        return { text: '限流中', cls: 'warn', title: '上游正在限流这个号' };
     }
     if (status === 'unverified') {
-        return { text: '未验证', cls: 'muted' };
+        return { text: '未验证', cls: 'muted', title: '上游还没验证过这个号' };
+    }
+    if (status === 'unknown') {
+        return { text: '未知', cls: 'muted', title: '上游没给出这个号此刻能不能用（未知不等于正常，也不参与选路）' };
     }
     if (status === '') {
-        return { text: '—', cls: 'muted' };
+        return { text: '—', cls: 'muted', title: '没有状态读数' };
     }
-    return { text: status, cls: 'muted' };
+    return { text: status, cls: 'muted', title: `上游原样返回的状态：${status}` };
 }
 
 /** 可路由：布尔直接映射；缺字段写「—」；冷却中单独写「冷却中」 */
@@ -276,7 +309,7 @@ function routableClass(account) {
 
 /**
  * 代理文案：适配器把账号出口挂在 meta.proxy（source / label / host / port / error）。
- * 没有这份读数写「—」（不猜直连）；有读数时展示直连或 host:port。
+ * 没有这份读数写「—」（不猜直连）；有读数时展示出口名称。
  */
 function proxyText(account) {
     const proxy = account?.meta?.proxy;
@@ -290,12 +323,27 @@ function proxyText(account) {
         return String(proxy.label);
     }
     if (proxy.source === 'direct') {
-        return '直连';
+        return '本机直连';
     }
     if (proxy.host && proxy.port) {
         return `${proxy.host}:${proxy.port}`;
     }
     return '—';
+}
+
+/** 出口地址副行：有代理写 host:port，直连写「不经代理」，没读数返回空串（不占行） */
+function proxyAddress(account) {
+    const proxy = account?.meta?.proxy;
+    if (!proxy || typeof proxy !== 'object' || proxy.error) {
+        return '';
+    }
+    if (proxy.host && proxy.port) {
+        return `${proxy.host}:${proxy.port}`;
+    }
+    if (proxy.source === 'direct') {
+        return '不经代理';
+    }
+    return '';
 }
 
 /** 代理悬停：口径 + 原因（有错误时写错误） */
@@ -308,9 +356,47 @@ function proxyTitle(account) {
         return `代理不可用：${proxy.error}`;
     }
     if (proxy.source === 'direct') {
-        return '直连（该号没有配置代理）';
+        return '本机直连（该号没有配置代理）';
     }
-    return `当前：${proxy.label || `${proxy.host}:${proxy.port}`}（来源 ${proxy.source || 'custom'}）`;
+    return `当前出口：${proxy.label || `${proxy.host}:${proxy.port}`}（来源 ${proxy.source || 'custom'}）`;
+}
+
+/**
+ * 余额占比（0–100 的整数）：没有总量 / 无限额度 / 读不到时返回 null，页面不画进度条。
+ * 只做展示，不参与任何选路判定。
+ */
+function balancePercent(balance) {
+    if (!balance || typeof balance !== 'object' || balance.unlimited === true) {
+        return null;
+    }
+    const remaining = Number(balance.remaining);
+    const total = Number(balance.total);
+    if (!Number.isFinite(remaining) || !Number.isFinite(total) || total <= 0) {
+        return null;
+    }
+    const percent = Math.round((remaining / total) * 100);
+    if (percent < 0) {
+        return 0;
+    }
+    if (percent > 100) {
+        return 100;
+    }
+    return percent;
+}
+
+/** 余额进度条配色：剩不到一成红、不到三成黄、其余绿（纯展示档位） */
+function balanceTone(balance) {
+    const percent = balancePercent(balance);
+    if (percent === null) {
+        return '';
+    }
+    if (percent <= 10) {
+        return 'danger';
+    }
+    if (percent <= 30) {
+        return 'warn';
+    }
+    return 'ok';
 }
 
 /** 凭证到期：没有到期时间写「—」；已过期 / 剩余时长分档说人话 */
@@ -398,36 +484,6 @@ function coolingTitle(account) {
 }
 
 /**
- * 模型简称：与日报管家「限 · dp · 12-23 12:04」同口径
- * （deepseek→dp、glm→glm、minimax→mm；其余取第一段前 8 个字符）。
- */
-function modelShort(model) {
-    const text = String(model ?? '').toLowerCase();
-    if (!text) {
-        return '';
-    }
-    if (text.includes('deepseek')) {
-        return 'dp';
-    }
-    if (text.includes('glm')) {
-        return 'glm';
-    }
-    if (text.includes('grok')) {
-        return 'grok';
-    }
-    if (text.includes('kimi')) {
-        return 'kimi';
-    }
-    if (text.includes('qwen')) {
-        return 'qwen';
-    }
-    if (text.includes('minimax')) {
-        return 'mm';
-    }
-    return text.split(/[-_.]/)[0].slice(0, 8);
-}
-
-/**
  * 模型级限流行：hub 面板快照挂在 meta.modelCooldowns（按模型冷却，只取还没到期的）与
  * meta.disabledModels（hub 看板人工禁用）。只影响该号该模型，同号其它模型照常。
  * 读不到（没配面板密码 / 还没同步）返回空数组 —— 页面写「—」，不编数字。
@@ -464,35 +520,28 @@ function modelLimitRows(account) {
     return rows;
 }
 
-/** 模型级限流短文案：额度用满（6004）/ 上游限流 + 恢复时刻；人工禁用写「已禁用」 */
+/** 模型级限流文案：额度用满（6004）/ 上游限流 + 完整恢复时刻；人工禁用写「Hub 看板人工禁用」 */
 function modelLimitText(limit) {
     if (limit?.disabled === true) {
-        return '已禁用';
+        return 'Hub 看板人工禁用';
     }
-    const kind = limit?.cappedAt > 0 ? '额度用满' : '限流';
-    return `${kind}至 ${shortDateTime(limit?.until)}`;
+    let kind = '上游限流';
+    if (limit?.cappedAt > 0) {
+        kind = '额度用满';
+    }
+    return `${kind}，恢复于 ${fmtFullTime(limit?.until)}`;
 }
 
 /** 模型级限流悬停：模型全名 + 恢复时刻 + 撞线时刻（额度用满时） */
 function modelLimitTitle(limit) {
     if (limit?.disabled === true) {
-        return `模型：${limit.model}\nhub 看板里人工禁用（同号其它模型照常）`;
+        return `模型：${limit.model}\nHub 看板里人工禁用（同号其它模型照常）`;
     }
-    const lines = [`模型：${limit.model}`, `恢复：${fmtDateTime(limit.until)}`];
+    const lines = [`模型：${limit.model}`, `恢复：${fmtFullTime(limit.until)}`];
     if (limit?.cappedAt) {
-        lines.push(`撞线时刻：${fmtDateTime(limit.cappedAt)}（上游 6004 额度用满）`);
+        lines.push(`撞线时刻：${fmtFullTime(limit.cappedAt)}（上游 6004 额度用满）`);
     }
     return lines.join('\n');
-}
-
-/** 短时间文案：MM-DD HH:mm（日报管家「限 · dp · 12-23 12:04」同款） */
-function shortDateTime(at) {
-    const date = new Date(toNumber(at));
-    if (Number.isNaN(date.getTime())) {
-        return '—';
-    }
-    const pad = (value) => String(value).padStart(2, '0');
-    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** 按模型额度桶：remaining 为 null 写「—」 */
@@ -642,12 +691,20 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ax-page">
-        <p class="ax-intro">
-            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度 / 限流。
-            额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。
-            「凭证到期」是登录令牌的到期时间；「积分到期」是最快到期的那笔有余额积分包；按模型额度那一列里的「到期」是额度本身的到期，三者不是一回事。
-            「冷却」含 Router 本侧失败锁（悬停看原因）；「按模型额度 / 限流」一列：上游给了逐模型额度桶就显示剩余 / 总量，WorkBuddy 上游不给逐模型额度，显示 hub 的模型级限流（如 dp · 额度用满至 12-23 12:04，只限该号该模型，同号其它模型照常）。
-        </p>
+        <div class="ax-intro">
+            <p class="ax-intro-line">
+                {{ label }} 的账号与额度（只读）：每个账号的状态 · 是否可路由 · 出口代理 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度与限流。
+            </p>
+            <details class="ax-notes">
+                <summary>口径说明</summary>
+                <ul>
+                    <li>额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。</li>
+                    <li>「凭证到期」是登录令牌的到期时间；「积分到期」是最快到期的那笔有余额积分包；按模型额度里的「到期」是额度本身的到期，三者不是一回事。</li>
+                    <li>「冷却」含 Router 本侧失败锁（悬停看原因）。</li>
+                    <li>「按模型额度与限流」一列：上游给了逐模型额度桶就显示剩余 / 总量；上游不给逐模型额度时显示 Hub 的模型级限流（写全模型名与恢复时刻，只限该号该模型，同号其它模型照常）。</li>
+                </ul>
+            </details>
+        </div>
 
         <div v-if="error" class="ax-alert danger" role="alert">
             <span class="ax-alert-title">读取账号读数失败</span>
@@ -658,14 +715,13 @@ onBeforeUnmount(() => {
         <section class="ax-panel">
             <header class="ax-panel-head">
                 <div class="ax-panel-ident">
-                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
                     <div class="ax-panel-text">
                         <div class="ax-panel-title">
                             账号与额度
-                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                            <AccessChip :access-id="accessId" />
                         </div>
                         <div class="ax-panel-sub">
-                            共 {{ accounts.length }} 个号 · 接入类型 {{ displayOr(accessRow?.kind, '—') }} · 只读 · 额度读不到写「—」
+                            共 {{ accounts.length }} 个账号 · 接入类型：{{ kindText }} · 只读 · 额度读不到写「—」
                         </div>
                     </div>
                 </div>
@@ -675,13 +731,13 @@ onBeforeUnmount(() => {
                 </div>
             </header>
 
-            <!-- 页首 KPI：只做展示汇总，状态 / 余额口径仍走原字段 -->
-            <div v-if="exists && enabled && accounts.length > 0" class="ax-kpis">
-                <span class="ax-kpi">账号 <strong>{{ accounts.length }}</strong></span>
-                <span class="ax-kpi ok">可路由 <strong>{{ kpi.routable }}</strong></span>
-                <span class="ax-kpi info">余额已读 <strong>{{ kpi.balanceKnown }}</strong></span>
-                <span class="ax-kpi">额度桶 <strong>{{ kpi.buckets }}</strong></span>
-                <span v-if="kpi.modelLimits > 0" class="ax-kpi">模型限流 <strong>{{ kpi.modelLimits }}</strong></span>
+            <!-- 页首指标卡：只做展示汇总，状态 / 余额口径仍走原字段 -->
+            <div v-if="exists && enabled && accounts.length > 0" class="ax-metrics">
+                <div v-for="metric in metrics" :key="metric.key" class="ax-metric">
+                    <span class="ax-metric-label">{{ metric.label }}</span>
+                    <strong class="ax-metric-value" :class="metric.tone">{{ metric.value }}</strong>
+                    <span class="ax-metric-note" :title="metric.note">{{ metric.note }}</span>
+                </div>
             </div>
 
             <div v-if="loading && !payload" class="ax-empty">
@@ -697,7 +753,7 @@ onBeforeUnmount(() => {
                 </span>
             </div>
             <div v-else-if="!exists" class="ax-empty">
-                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-title">接入「{{ label }}」（标识 {{ accessId }}）没有登记</span>
                 <span class="ax-empty-text">
                     配置 routing.access 里没有这一家，或适配器创建失败（启动日志里有原因）。
                     加一家的步骤见「接入登记」页底部的说明。
@@ -720,27 +776,27 @@ onBeforeUnmount(() => {
             <div v-else class="ax-scroll">
                 <table class="ax-table">
                     <colgroup>
-                        <col style="width: 15%" />
+                        <col style="width: 22%" />
                         <col style="width: 7%" />
                         <col style="width: 7%" />
-                        <col style="width: 7%" />
-                        <col style="width: 7%" />
-                        <col style="width: 7%" />
+                        <col style="width: 13%" />
                         <col style="width: 8%" />
-                        <col style="width: 9%" />
-                        <col style="width: 33%" />
+                        <col style="width: 7%" />
+                        <col style="width: 11%" />
+                        <col style="width: 8%" />
+                        <col style="width: 17%" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>账号</th>
                             <th>状态</th>
                             <th>可路由</th>
-                            <th title="账号出口代理（适配器从上游配置只读映射）">代理</th>
+                            <th title="账号出口代理（适配器从上游配置只读映射）">出口代理</th>
                             <th>凭证到期</th>
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
-                            <th class="ta-right" title="该号最快到期的一笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
-                            <th>按模型额度 / 限流</th>
+                            <th class="ta-right" title="该号最快到期的那笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
+                            <th>按模型额度与限流</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -750,22 +806,34 @@ onBeforeUnmount(() => {
                                 <div class="ax-ident-sub">
                                     <span class="mono" :title="maskAccount(account.id)">{{ maskAccount(account.id) }}</span>
                                     <span class="ax-ident-sep">·</span>
-                                    <span class="ellipsis" :title="account.provider || account.channelId">{{ channelText(account) }}</span>
+                                    <span class="ellipsis" :title="channelText(account)">{{ channelText(account) }}</span>
                                 </div>
                             </td>
                             <td>
-                                <span class="chip" :class="statusOf(account).cls">{{ statusOf(account).text }}</span>
+                                <span class="chip" :class="statusOf(account).cls" :title="statusOf(account).title">{{ statusOf(account).text }}</span>
                                 <span v-if="account.needsRelogin" class="ax-subflag">需重登</span>
                             </td>
                             <td>
                                 <span class="chip" :class="routableClass(account)">{{ routableText(account) }}</span>
                             </td>
                             <td :title="proxyTitle(account)">
-                                <span class="ellipsis">{{ proxyText(account) }}</span>
+                                <div class="ax-proxy">
+                                    <span class="ellipsis">{{ proxyText(account) }}</span>
+                                    <span v-if="proxyAddress(account) !== ''" class="ax-proxy-sub mono ellipsis">{{ proxyAddress(account) }}</span>
+                                </div>
                             </td>
                             <td class="mono" :title="expiryTitle(account)">{{ expiryText(account) }}</td>
                             <td class="mono" :title="coolingTitle(account)">{{ coolingText(account) }}</td>
-                            <td class="num ta-right" :title="balanceTitle(account.balance)">{{ balanceText(account.balance) }}</td>
+                            <td class="num ta-right" :title="balanceTitle(account.balance)">
+                                <div class="ax-balance">
+                                    <span>{{ balanceText(account.balance) }}</span>
+                                    <span
+                                        v-if="balancePercent(account.balance) !== null"
+                                        class="ax-bar"
+                                        :class="balanceTone(account.balance)"
+                                    ><i :style="{ width: `${balancePercent(account.balance)}%` }"></i></span>
+                                </div>
+                            </td>
                             <td class="num ta-right" :title="creditExpiryTitle(account)">{{ creditExpiryText(account) }}</td>
                             <td class="ax-cell-quota">
                                 <span v-if="quotaRows(account).length === 0 && modelLimitRows(account).length === 0" class="muted-text">—</span>
@@ -782,11 +850,11 @@ onBeforeUnmount(() => {
                                     <div
                                         v-for="limit in modelLimitRows(account)"
                                         :key="`lim-${limit.model}`"
-                                        class="ax-bucket"
+                                        class="ax-limit"
                                         :title="modelLimitTitle(limit)"
                                     >
-                                        <span class="ax-bucket-model ellipsis">{{ modelShort(limit.model) }}</span>
-                                        <span class="ax-bucket-num">{{ modelLimitText(limit) }}</span>
+                                        <span class="ax-limit-model mono ellipsis">{{ limit.model }}</span>
+                                        <span class="ax-limit-text">{{ modelLimitText(limit) }}</span>
                                     </div>
                                 </div>
                             </td>
@@ -887,64 +955,124 @@ onBeforeUnmount(() => {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* 接入徽标：品牌渐变 + 品牌色落影 */
-.ax-mark {
-    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
-    color: #ffffff;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 1px 2px rgba(49, 46, 129, 0.20),
-        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+/* 页首说明：一行摘要 + 可展开的口径说明（默认收起，不占版面） */
+.ax-intro-line {
+    margin: 0;
 }
 
-/* 页首 KPI：软底细边胶囊，数值等宽 */
-.ax-kpis {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 10px 16px 12px;
-    border-bottom: 1px solid var(--line);
+.ax-notes {
+    margin-top: 6px;
 }
 
-.ax-kpi {
+.ax-notes > summary {
     display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    height: 24px;
-    padding: 0 10px;
-    border: 1px solid #e3e8f2;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
     border-radius: 99px;
-    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1;
+    background: #ffffff;
+    color: var(--brand);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
 }
 
-.ax-kpi strong {
-    color: var(--text);
-    font-family: var(--font-mono);
+.ax-notes > summary:hover {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+}
+
+.ax-notes > ul {
+    margin: 8px 0 0;
+    padding: 8px 12px 8px 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fbfcff;
+    color: var(--text-soft);
     font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
+    line-height: 1.7;
 }
 
-.ax-kpi.ok {
-    border-color: #c6ead8;
-    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+/* 指标卡：浅渐变底 + 顶部内高光，数值等宽 */
+.ax-metric {
+    border-color: #e6ebf5;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
 }
 
-.ax-kpi.ok strong {
-    color: #047857;
-}
-
-.ax-kpi.info {
-    border-color: #c4e5f8;
-    background: linear-gradient(180deg, #f2faff 0%, #e8f5ff 100%);
-}
-
-.ax-kpi.info strong {
+.ax-metric-value.info {
     color: #0369a1;
+}
+
+.ax-metric-value.warn {
+    color: var(--warn);
+}
+
+/* 出口代理：名称一行、地址一行 */
+.ax-proxy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.ax-proxy-sub {
+    color: var(--faint);
+    font-size: 10.5px;
+}
+
+/* 余额：数值 + 剩余占比进度条 */
+.ax-balance {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    min-width: 0;
+}
+
+.ax-bar {
+    width: 72px;
+    max-width: 100%;
+    height: 4px;
+    border-radius: 99px;
+    background: #eef1f8;
+    overflow: hidden;
+}
+
+.ax-bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--ok);
+}
+
+.ax-bar.warn > i {
+    background: var(--warn);
+}
+
+.ax-bar.danger > i {
+    background: var(--danger);
+}
+
+/* 模型级限流行：模型全名一行、处置一行 */
+.ax-limit {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding: 2px 0;
+}
+
+.ax-limit-model {
+    color: var(--text);
+    font-size: 11.5px;
+}
+
+.ax-limit-text {
+    color: var(--warn);
+    font-size: 11px;
+    line-height: 1.35;
 }
 
 /* 表头浅色渐变 + 字距；行 hover 淡蓝 */

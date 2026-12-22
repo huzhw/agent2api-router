@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess, saveAccess } from '../api.js';
 import { fmtClock, fmtDateTime, fmtInt } from '../format.js';
 import { accessLabelOf } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 通用接入总览（给没有专属页面的接入用）。
@@ -51,6 +52,18 @@ const revision = computed(() => snapshot.value?.revision ?? null);
 /** 展示名：接口下发优先，回落接入 id */
 const label = computed(() => accessLabelOf(props.accessId));
 
+/** 接入类型的人话：裸 kind 就是接入 id，有位置就写显示名 */
+const kindText = computed(() => {
+    const kind = String(row.value?.kind ?? '').trim();
+    if (kind === '') {
+        return '—';
+    }
+    if (kind === props.accessId) {
+        return label.value;
+    }
+    return kind;
+});
+
 /** 开关是否开着：只有明确 true 才算 */
 const enabled = computed(() => row.value?.enabled === true);
 
@@ -77,15 +90,6 @@ function toNumber(value) {
         return num;
     }
     return 0;
-}
-
-/** 文本兜底：空串 / 缺值换成占位文案（纯取值兜底，单层） */
-function displayOr(value, fallback) {
-    const text = String(value ?? '').trim();
-    if (text === '') {
-        return fallback;
-    }
-    return text;
 }
 
 /** 健康位读数的一句话：详情 + 读数时刻（都没有就给兜底说明） */
@@ -122,9 +126,9 @@ const health = computed(() => {
     const detail = typeof data.health?.detail === 'string' ? data.health.detail : '';
     const checkedAt = toNumber(data.health?.checkedAt);
     if (ok) {
-        return { text: '在线', cls: 'ok', title: healthTitleOf(detail, checkedAt, '健康位 ok = true') };
+        return { text: '在线', cls: 'ok', title: healthTitleOf(detail, checkedAt, '健康读数为在线') };
     }
-    return { text: '离线', cls: 'danger', title: healthTitleOf(detail, checkedAt, '健康位 ok = false') };
+    return { text: '离线', cls: 'danger', title: healthTitleOf(detail, checkedAt, '健康读数为离线') };
 });
 
 /** 规模指标格：字段缺哪个，那一格就写「—」 */
@@ -233,10 +237,18 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ax-page">
-        <p class="ax-intro">
-            {{ label }} 这家接入没有专属页面，这里是通用读数：健康 · 规模 · 最近同步 · 同步问题。
-            数据来自接入层合并视图（/api/router/access 的 list），与专属页面读的是同一份快照。
-        </p>
+        <div class="ax-intro">
+            <p class="ax-intro-line">
+                {{ label }} 这家接入没有专属页面，这里是通用读数：健康 · 规模 · 最近同步 · 同步问题。
+            </p>
+            <details class="ax-notes">
+                <summary>口径说明</summary>
+                <ul>
+                    <li>数据来自接入层合并视图（/api/router/access 的接入清单），与专属页面读的是同一份快照。</li>
+                    <li>规模读数取接入层快照；读不到显示「—」，不拿 0 冒充。</li>
+                </ul>
+            </details>
+        </div>
 
         <div v-if="error" class="ax-alert danger" role="alert">
             <span class="ax-alert-title">读取接入读数失败</span>
@@ -248,14 +260,13 @@ onBeforeUnmount(() => {
         <section class="ax-panel">
             <header class="ax-panel-head">
                 <div class="ax-panel-ident">
-                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
                     <div class="ax-panel-text">
                         <div class="ax-panel-title">
-                            {{ label }}
-                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                            接入总览
+                            <AccessChip :access-id="accessId" />
                         </div>
                         <div class="ax-panel-sub">
-                            类型 {{ displayOr(row?.kind, '—') }} · 开关写 routing.access.{{ accessId }}.enabled
+                            接入类型：{{ kindText }} · 开关写配置项 routing.access.{{ accessId }}.enabled
                         </div>
                     </div>
                 </div>
@@ -294,7 +305,7 @@ onBeforeUnmount(() => {
                 </span>
             </div>
             <div v-else-if="!row" class="ax-empty">
-                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-title">接入「{{ label }}」（标识 {{ accessId }}）没有登记</span>
                 <span class="ax-empty-text">
                     接口返回的接入清单里没有这个 id：可能是配置 routing.access 里没写这一家，或适配器创建失败（启动日志里有原因）。
                     加一家的步骤见「接入登记」页底部的说明。
@@ -360,14 +371,43 @@ onBeforeUnmount(() => {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* 接入徽标：品牌渐变 + 品牌色落影 */
-.ax-mark {
-    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
-    color: #ffffff;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 1px 2px rgba(49, 46, 129, 0.20),
-        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+/* 页首说明：一行摘要 + 可展开的口径说明（默认收起，不占版面） */
+.ax-intro-line {
+    margin: 0;
+}
+
+.ax-notes {
+    margin-top: 6px;
+}
+
+.ax-notes > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: #ffffff;
+    color: var(--brand);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.ax-notes > summary:hover {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+}
+
+.ax-notes > ul {
+    margin: 8px 0 0;
+    padding: 8px 12px 8px 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fbfcff;
+    color: var(--text-soft);
+    font-size: 12px;
+    line-height: 1.7;
 }
 
 /* 指标格：浅渐变底 + 顶部内高光 */

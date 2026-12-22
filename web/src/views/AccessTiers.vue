@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchAccess, fetchCatalog, fetchConfig } from '../api.js';
 import { fmtClock, fmtTokensCoarse } from '../format.js';
 import { accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import AccessChip from '../components/AccessChip.vue';
 
 /**
  * 通用接入档位（只读，给没有专属档位页的接入用）。
@@ -109,20 +110,44 @@ function tierTitle(tierNo) {
         + `\n够到第 ${no} 档 = 第 1–${no} 档都能服务`;
 }
 
+/** 目录里模型 id → 展示名（本接入的渠道条目）：模型列第一行写全称，第二行才放原始 id */
+const modelNameOf = computed(() => {
+    const map = new Map();
+    const providers = Array.isArray(catalog.value?.providers) ? catalog.value.providers : [];
+    for (const provider of providers) {
+        if (!provider || provider.accessId !== props.accessId) {
+            continue;
+        }
+        const models = Array.isArray(provider.models) ? provider.models : [];
+        for (const model of models) {
+            const id = String(model?.id ?? '');
+            const name = String(model?.name ?? '').trim();
+            if (id && name && name !== id && !map.has(id.toLowerCase())) {
+                map.set(id.toLowerCase(), name);
+            }
+        }
+    }
+    return map;
+});
+
 /** 每个池的成员行：按档位从低到高排（与调度挑最小档的口径一致） */
 const poolRows = computed(() => pools.value.map(pool => {
     const members = Array.isArray(pool.members) ? pool.members : [];
-    const rows = members.map(member => ({
-        key: `${member.provider}\u0000${member.model}`,
-        model: String(member.model ?? ''),
-        provider: String(member.provider ?? ''),
-        channelId: String(member.channelId ?? ''),
-        channelLabel: providerLabel(member.provider, { withAccess: false }) || String(member.channelId ?? ''),
-        maxTier: Number(member.maxTier) || 0,
-        capabilities: member.capabilities ?? null,
-        accountCount: Number(member.accountCount ?? (Array.isArray(member.accounts) ? member.accounts.length : 0)) || 0,
-        catalogState: String(member.catalogState ?? '')
-    }));
+    const rows = members.map(member => {
+        const model = String(member.model ?? '');
+        return {
+            key: `${member.provider}\u0000${member.model}`,
+            model,
+            modelName: modelNameOf.value.get(model.toLowerCase()) ?? '',
+            provider: String(member.provider ?? ''),
+            channelId: String(member.channelId ?? ''),
+            channelLabel: providerLabel(member.provider, { withAccess: false }) || String(member.channelId ?? ''),
+            maxTier: Number(member.maxTier) || 0,
+            capabilities: member.capabilities ?? null,
+            accountCount: Number(member.accountCount ?? (Array.isArray(member.accounts) ? member.accounts.length : 0)) || 0,
+            catalogState: String(member.catalogState ?? '')
+        };
+    });
     rows.sort((left, right) => {
         if (left.maxTier !== right.maxTier) {
             return left.maxTier - right.maxTier;
@@ -170,6 +195,24 @@ const tierBreakdown = computed(() => {
     return [...buckets.entries()]
         .sort((left, right) => left[0] - right[0])
         .map(([tierNo, count]) => ({ tierNo, count }));
+});
+
+/** 页首指标卡（纯展示汇总）：模型 / 够得上一档 / 各档分布 */
+const metrics = computed(() => {
+    const list = [
+        { key: 'models', label: '模型', value: totalModels.value, note: '按池成员去重的模型数', tone: '' },
+        { key: 'servable', label: '够得上一档', value: servableCount.value, note: '能力位够得上第一档、会参与选路的模型数', tone: 'ok' }
+    ];
+    for (const bucket of tierBreakdown.value) {
+        list.push({
+            key: `tier-${bucket.tierNo}`,
+            label: tierChipText(bucket.tierNo),
+            value: bucket.count,
+            note: tierTitle(bucket.tierNo),
+            tone: ''
+        });
+    }
+    return list;
 });
 
 /** 时间戳归一：非法 / 缺值一律 0 */
@@ -238,11 +281,19 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ax-page">
-        <p class="ax-intro">
-            {{ label }} 的模型档位：按「渠道 × 模型」列出每个模型落在第几档规格（只读）；
-            档位按模型能力自动算（5% 容差，与调度同一口径），<strong>这家接入不支持人工指定档位</strong>；
-            够到第 N 档 = 第 1–N 档都能服务。数据来自 Router 的跨接入合并视图（/api/router/catalog）。
-        </p>
+        <div class="ax-intro">
+            <p class="ax-intro-line">
+                {{ label }} 的模型档位：按「渠道 × 模型」列出每个模型落在第几档规格（只读）；
+                档位按模型能力自动算（5% 容差，与调度同一口径），<strong>这家接入不支持人工指定档位</strong>。
+            </p>
+            <details class="ax-notes">
+                <summary>口径说明</summary>
+                <ul>
+                    <li>够到第 N 档 = 第 1–N 档都能服务；够不上任何档的模型不参与选路。</li>
+                    <li>数据来自 Router 的跨接入合并视图（/api/router/catalog）。</li>
+                </ul>
+            </details>
+        </div>
 
         <div v-if="error" class="ax-alert danger" role="alert">
             <span class="ax-alert-title">读取档位失败</span>
@@ -253,11 +304,10 @@ onBeforeUnmount(() => {
         <section class="ax-panel">
             <header class="ax-panel-head">
                 <div class="ax-panel-ident">
-                    <span class="ax-mark">{{ label.slice(0, 2) }}</span>
                     <div class="ax-panel-text">
                         <div class="ax-panel-title">
                             模型档位
-                            <span class="ax-panel-id mono" :title="accessId">{{ accessId }}</span>
+                            <AccessChip :access-id="accessId" />
                         </div>
                         <div class="ax-panel-sub">
                             {{ poolRows.length }} 个池 · {{ totalModels }} 个模型 · 档位表 {{ tiers.length }} 条 · 读数于 {{ refreshedText }}
@@ -270,15 +320,12 @@ onBeforeUnmount(() => {
                 </div>
             </header>
 
-            <div v-if="exists && enabled && poolRows.length > 0" class="ax-kpis">
-                <span class="ax-kpi">模型 <strong>{{ totalModels }}</strong></span>
-                <span class="ax-kpi ok">够得上一档 <strong>{{ servableCount }}</strong></span>
-                <span
-                    v-for="bucket in tierBreakdown"
-                    :key="bucket.tierNo"
-                    class="ax-kpi"
-                    :title="tierTitle(bucket.tierNo)"
-                >{{ tierChipText(bucket.tierNo) }} <strong>{{ bucket.count }}</strong></span>
+            <div v-if="exists && enabled && poolRows.length > 0" class="ax-metrics">
+                <div v-for="metric in metrics" :key="metric.key" class="ax-metric">
+                    <span class="ax-metric-label">{{ metric.label }}</span>
+                    <strong class="ax-metric-value" :class="metric.tone">{{ metric.value }}</strong>
+                    <span class="ax-metric-note" :title="metric.note">{{ metric.note }}</span>
+                </div>
             </div>
 
             <div v-if="loading && !catalog" class="ax-empty">
@@ -286,7 +333,7 @@ onBeforeUnmount(() => {
                 <span class="ax-empty-text">第一次拉取 /api/router/catalog，稍等片刻。</span>
             </div>
             <div v-else-if="!exists" class="ax-empty">
-                <span class="ax-empty-title">接入「{{ accessId }}」没有登记</span>
+                <span class="ax-empty-title">接入「{{ label }}」（标识 {{ accessId }}）没有登记</span>
                 <span class="ax-empty-text">
                     配置 routing.access 里没有这一家，或适配器创建失败（启动日志里有原因）。
                     加一家的步骤见「接入登记」页底部的说明。
@@ -308,8 +355,7 @@ onBeforeUnmount(() => {
                 <section v-for="pool in poolRows" :key="pool.id" class="ax-group">
                     <header class="ax-group-head">
                         <div class="ax-group-ident">
-                            <span class="ax-group-name">{{ pool.name }}</span>
-                            <span class="ax-group-id mono" :title="pool.id">{{ pool.id }}</span>
+                            <span class="ax-group-name" :title="`池标识：${pool.id}`">{{ pool.name }}</span>
                         </div>
                         <div class="ax-group-badges">
                             <span class="chip muted">{{ pool.rows.length }} 个模型</span>
@@ -317,11 +363,11 @@ onBeforeUnmount(() => {
                     </header>
                     <table class="ax-table">
                         <colgroup>
-                            <col style="width: 34%" />
-                            <col style="width: 14%" />
+                            <col style="width: 30%" />
+                            <col style="width: 20%" />
                             <col style="width: 12%" />
-                            <col style="width: 20%" />
-                            <col style="width: 20%" />
+                            <col style="width: 19%" />
+                            <col style="width: 19%" />
                         </colgroup>
                         <thead>
                             <tr>
@@ -335,10 +381,11 @@ onBeforeUnmount(() => {
                         <tbody>
                             <tr v-for="row in pool.rows" :key="row.key">
                                 <td class="ax-cell-model">
+                                    <span v-if="row.modelName" class="ax-model-name ellipsis" :title="row.modelName">{{ row.modelName }}</span>
                                     <span class="ax-model-id mono ellipsis" :title="row.model">{{ row.model }}</span>
                                 </td>
                                 <td>
-                                    <span class="ellipsis" :title="row.provider">{{ row.channelLabel }}</span>
+                                    <span class="ellipsis" :title="`渠道标识：${row.provider}`">{{ row.channelLabel }}</span>
                                 </td>
                                 <td>
                                     <span
@@ -380,53 +427,54 @@ onBeforeUnmount(() => {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-.ax-mark {
-    background: linear-gradient(135deg, #5f61ea 0%, #4f46e5 52%, #4338ca 100%);
-    color: #ffffff;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 1px 2px rgba(49, 46, 129, 0.20),
-        0 8px 16px -10px rgba(79, 70, 229, 0.85);
+/* 页首说明：一行摘要 + 可展开的口径说明（默认收起，不占版面） */
+.ax-intro-line {
+    margin: 0;
 }
 
-.ax-kpis {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 10px 16px;
-    border-bottom: 1px solid var(--line);
+.ax-notes {
+    margin-top: 6px;
 }
 
-.ax-kpi {
+.ax-notes > summary {
     display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    height: 24px;
-    padding: 0 10px;
-    border: 1px solid #e3e8f2;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
     border-radius: 99px;
-    background: linear-gradient(180deg, #fbfcff 0%, #f4f7fd 100%);
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1;
+    background: #ffffff;
+    color: var(--brand);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
 }
 
-.ax-kpi strong {
-    color: var(--text);
-    font-family: var(--font-mono);
+.ax-notes > summary:hover {
+    border-color: #c7d2fe;
+    background: var(--brand-soft);
+}
+
+.ax-notes > ul {
+    margin: 8px 0 0;
+    padding: 8px 12px 8px 26px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: #fbfcff;
+    color: var(--text-soft);
     font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
+    line-height: 1.7;
 }
 
-.ax-kpi.ok {
-    border-color: #c6ead8;
-    background: linear-gradient(180deg, #f2fdf8 0%, #e8fbf2 100%);
+/* 指标卡：浅渐变底 + 顶部内高光，数值等宽 */
+.ax-metric {
+    border-color: #e6ebf5;
+    background: linear-gradient(180deg, #fbfcff 0%, #f5f7fd 100%);
+    box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16, 24, 40, 0.03);
 }
 
-.ax-kpi.ok strong {
-    color: #047857;
+.ax-metric-value.ok {
+    color: var(--ok);
 }
 
 .ax-group-head {
