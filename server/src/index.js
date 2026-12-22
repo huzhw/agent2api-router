@@ -47,6 +47,7 @@ import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor } from './monitorStats.js';
 import { createScheduler, orderAccountsForPick } from './scheduler.js';
+import { buildAvailabilityRows } from './availabilityRows.js';
 import { createExternalInflight } from './externalInflight.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { entryFuse } from './entryFuse.js';
@@ -2222,7 +2223,19 @@ app.get('/api/router/availability', async () => {
             dropped: candidateConfigured ? (candidates?.dropped ?? []) : []
         },
         /** 本轮按第几档算的（上下文 / 输出都没超小档时为起步档，页面上能对上调度口径） */
-        tier: normal?.tier ?? null
+        tier: normal?.tier ?? null,
+        /**
+         * 逐条表（一族一行）：大屏「可用渠道」表格用。
+         * 口径与上面的 available / total 同源（按渠道族去重），只是把每条渠道摊开：
+         * 可用（按调度顺序）/ 候选（第二梯队，单独一档）/ 接不了（带原因码与明细）。
+         */
+        rows: buildAvailabilityRows({
+            normal,
+            candidates,
+            families: providers,
+            familyMap,
+            candidateConfigured
+        })
     };
 });
 

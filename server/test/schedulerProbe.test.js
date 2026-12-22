@@ -209,3 +209,33 @@ test('探测：处理中占满上限时不算可用（与真实选路同口径�
     const full = result.rejected.find(item => item.reason === 'inFlightFull');
     assert.ok(full, '原因里写明处理中已满');
 });
+
+test('探测：逐条明细带渠道名（rejectedRows / droppedRows），汇总形状保持不变', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        groups: [
+            [memberOf('a', 'ma', 'acc-a1')],
+            [memberOf('b', 'mb', 'acc-b1')],
+            [memberOf('c', 'mc', 'acc-c1')]
+        ]
+    });
+    channelState.backoffChannel('b', 600, '5xx 上游错误');
+    channelState.cooldownAccount('c', 'acc-c1', 600, '429 限流');
+
+    const result = scheduler.select({ pools, accounts, body: probeBody(), probe: true });
+
+    // 渠道级明细：带渠道名 + 原因码 + 说明（汇总 tally 里没有渠道名）
+    const cooling = result.rejectedRows.find(item => item.provider === 'b');
+    assert.ok(cooling, '退避的 b 出现在 rejectedRows 里');
+    assert.equal(cooling.reason, 'channelCooling');
+    assert.equal(cooling.detail, '渠道退避中');
+
+    // 成员级明细：带渠道 + 条目 + 原因；不带宽 blocks（账号级明细不上接口）
+    const dropped = result.droppedRows.find(item => item.provider === 'c' && item.reason === 'noUsableAccount');
+    assert.ok(dropped, '全号冷却的 c 出现在 droppedRows 里');
+    assert.equal(dropped.model, 'mc');
+    assert.equal(dropped.blocks, undefined, 'droppedRows 不带宽 blocks');
+
+    // 旧的汇总字段形状不动（旧页面 / 旧断言仍能用）
+    const tally = result.rejected.find(item => item.reason === 'channelCooling');
+    assert.equal(tally.count, 1);
+});

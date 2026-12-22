@@ -55,6 +55,7 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
 5. 正常梯队与候选梯队都没有可用渠道 → 先进先出排队；排队超时或队列满 → 429 并带 `Retry-After`。
    **此刻有几条渠道能接单**由 `select({ probe: true })` 只读探测算出（同一套门卫，不推进游标 / 不选活跃号 / 不写锁），
    经 `GET /api/router/availability` 给大屏与管理台状态带展示；口径是**纯文本小请求**，带图 / 带工具 / 大上下文会再少几条。
+   同一接口的 `rows` 是逐族逐条表（`available` / `candidate` / `blocked` + 原因码），大屏底区「可用渠道」表格读它。
    **候选渠道（第二梯队）**（`routing.candidateProviders`，默认空 = 不启用）：名单里的渠道族正常选路时不参与
    （调度器排除，不进排名不占并发位）；正常渠道接不住当前请求——并发满 / 要排队 / 换号锁拿不到 / 没号可换——
    **立刻**改用候选渠道接单（`candidatesOnly`），不等队列满 20、不等排队 45 秒、不等请求失败；
@@ -524,6 +525,8 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 - `server/src/scheduler.js`：选渠道 / 选号 / 排序键（纯逻辑）；`select({ probe: true })` 是只读探测模式
   （同一套门卫，但不推进游标、不选活跃号、不写锁，一条没中时也回原因而不回 null），供
   `GET /api/router/availability` 与大屏「可用渠道」格用
+- `server/src/availabilityRows.js`：可用渠道逐族表（把探测结果摊成「一族一行」：可用 / 候选 / 不可用 +
+  原因码；纯函数，口径与 `available` / `total` 同源）
 - `server/src/registry.js`：池组与账号拓扑、单号组对账、对外模型清单
 - `server/src/poolMaintenance.js`：池自动维护纯逻辑（挑自动加模型的候选、清失效归类）
 - `server/src/groupReconciler.js`：单号组建 / 改 / 清

@@ -846,6 +846,23 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 rejected: tally(rejected),
                 /** 成员级淘汰原因汇总（渠道还在、条目不行：没号过门卫 / 条目排除 / 档位不够） */
                 dropped: tally(droppedMembers),
+                /**
+                 * 逐条淘汰明细（原始数组，probe 模式不截断）：
+                 * 汇总 tally 只给「某原因 × N」，渠道名在汇总那一步丢了 ——
+                 * 「可用渠道」表格要看「哪条渠道、什么原因」，这里把渠道 / 条目带出来。
+                 * 只到渠道 / 条目级（不带宽 blocks 账号级明细）。
+                 */
+                rejectedRows: rejected.map(item => ({
+                    provider: item.provider,
+                    reason: item.reason,
+                    detail: item.detail ?? ''
+                })),
+                droppedRows: droppedMembers.map(item => ({
+                    provider: item.provider,
+                    model: item.model,
+                    reason: item.reason,
+                    detail: item.detail ?? ''
+                })),
                 rejectedTotal,
                 droppedTotal,
                 // 探测也带档位：页面上能看出「这轮按几档算的」，与真实选路口径一致

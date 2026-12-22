@@ -31,9 +31,10 @@ import { useCountUp } from '../components/ro/useRoMotion.js';
  * 3. 主区四列：左列上排两张并排小图（近 60 分钟 / 今日 24 小时，各约 150px 高）、
  *    下排渠道成功率占满剩余高度；第二列渠道实时跨两行通栏；第三列三张等高小卡
  *    （Top 渠道 / Top 模型 / 失败构成），最右一列（最宽）实时链路跨两行 —— 链路是主视觉；
- * 4. 底区五列：实时请求流（最宽）、签到 + 接入（上下叠成一列，各占半高）、响应时间、实测健康、换号原因。
+ * 4. 底区五列：实时请求流（最宽）、签到 + 接入（上下叠成一列，各占半高）、响应时间、实测健康、
+ *    可用渠道（双列小表：可用 / 候选 / 不可用 + 原因 / 模型 / 可选号数）。
  *
- * 行数自适应：六张列表卡（渠道实时 / 渠道成功率 / 实时链路 / 请求流 / 响应时间 / 实测健康）
+ * 行数自适应：七张列表卡（渠道实时 / 渠道成功率 / 实时链路 / 请求流 / 响应时间 / 实测健康 / 可用渠道）
  * 的可见行数按实测卡高算（ResizeObserver 量容器 ÷ 行高常量），量不到回兜底值；
  * 多出的条数折成卡脚「另有 N 条」，任何窗口高度都不裁行。
  *
@@ -67,6 +68,7 @@ const chainListEl = ref(null);
 const streamEl = ref(null);
 const latencyEl = ref(null);
 const healthEl = ref(null);
+const availBodyEl = ref(null);
 /** 大时钟：每秒一跳，与数据刷新无关 */
 const clock = ref(Date.now());
 
@@ -228,6 +230,7 @@ onMounted(() => {
     watchBoxHeight('stream', streamEl.value);
     watchBoxHeight('latency', latencyEl.value);
     watchBoxHeight('health', healthEl.value);
+    watchBoxHeight('availBody', availBodyEl.value);
     fastTimer = setInterval(pullFast, FAST_MS);
     slowTimer = setInterval(pullSlow, SLOW_MS);
     makeupTimer = setInterval(pullMakeup, MAKEUP_MS);
@@ -508,6 +511,73 @@ function reasonTextOf(rejected, dropped) {
     }
     return parts.join('；');
 }
+
+// ── 可用渠道（逐条表） ─────────────────────────────────────
+
+/**
+ * 可用渠道逐条表（一族一行）：后端按渠道族去重后摊开，与 KPI 的 X / Y 同口径。
+ *
+ * 三档状态：
+ * - `available`：正常梯队此刻能接，按调度顺序排（第一条就是现在真会打的那条）；
+ * - `candidate`：候选梯队（第二梯队）能接 —— 单独一档，不与可用数相加；
+ * - `blocked`：接不了，带原因码（渠道级优先：退避 / 并发满 / 换号锁；成员级其次）。
+ *
+ * 族成员在一行里合着（同一家上游的插件条目共享运行态，拆成两行会与 9/21 对不上），
+ * 完整成员键放悬停里。
+ */
+const availabilityRows = computed(() => {
+    const payload = availability.value;
+    if (!payload || payload.ok !== true) {
+        return [];
+    }
+    const list = Array.isArray(payload.rows) ? payload.rows : [];
+    return list.map(row => {
+        const family = String(row.family ?? '');
+        const members = Array.isArray(row.members) && row.members.length > 0 ? row.members : [family];
+        const state = row.state === 'available' || row.state === 'candidate' ? row.state : 'blocked';
+        const reason = row.reason ? describeReason(row.reason) : '';
+        const detail = String(row.detail ?? '');
+        // 圆点色档：可用 = 绿、候选 = 琥珀（第二梯队，不是错）、不可用 = 灰（常态，不是故障）
+        let tone = 'off';
+        if (state === 'available') {
+            tone = 'ok';
+        } else if (state === 'candidate') {
+            tone = 'warn';
+        }
+        return {
+            key: family,
+            family,
+            members,
+            state,
+            tone,
+            candidate: row.candidate === true || state === 'candidate',
+            label: providerLabel(family),
+            model: row.model ?? '',
+            accounts: numOf(row.accounts),
+            reason,
+            detail,
+            tip: [
+                family,
+                members.length > 1 ? `成员：${members.join(' / ')}` : '',
+                reason ? `原因：${reason}` : '',
+                detail && detail !== reason ? detail : ''
+            ].filter(Boolean).join(' · ')
+        };
+    });
+});
+
+/**
+ * 每列行数与行高（px）：双列表，先填满左列、再走右列（grid-auto-flow: column）。
+ * 行数按实测卡高算（行高 22px，JS 与 CSS 共用同一常量）；量不到时兜底每列 8 行、最少 5 行。
+ */
+const AVAIL_ROW_H = 22;
+const availRowsPerCol = computed(() => rowsFor('availBody', AVAIL_ROW_H, { fallback: 8, min: 5, max: 14 }));
+
+/** 卡里显示的行：两列合计（先填满左列、再走右列） */
+const availVisible = computed(() => availabilityRows.value.slice(0, availRowsPerCol.value * 2));
+
+/** 没露出的行数（卡脚提示，不假装这就是全部） */
+const availHidden = computed(() => Math.max(0, availabilityRows.value.length - availVisible.value.length));
 
 const switchCount = computed(() => numOf(monitor.value?.switches?.count));
 
@@ -1266,39 +1336,6 @@ const makeupStateText = computed(() => {
     return '等待开跑';
 });
 
-// ── 换号原因 ────────────────────────────────────────────────
-
-/** 换号原因 Top6：按次数倒序，条形按最高值归一 */
-const switchReasons = computed(() => {
-    const rows = Array.isArray(monitor.value?.switches?.reasons) ? monitor.value.switches.reasons : [];
-    const sorted = [...rows].sort((left, right) => numOf(right.count) - numOf(left.count)).slice(0, 6);
-    const peak = sorted.reduce((max, row) => Math.max(max, numOf(row.count)), 0);
-    return sorted.map((row, index) => {
-        const count = numOf(row.count);
-        let width = 0;
-        if (peak > 0) {
-            width = Math.max(4, Math.round((count / peak) * 100));
-        }
-        return {
-            index,
-            text: row.text ?? row.code ?? '未知',
-            count,
-            width
-        };
-    });
-});
-
-/** 换号账号对 Top3：谁换到谁 */
-const switchPairs = computed(() => {
-    const rows = Array.isArray(monitor.value?.switches?.pairs) ? monitor.value.switches.pairs : [];
-    return [...rows].sort((left, right) => numOf(right.count) - numOf(left.count)).slice(0, 3).map(row => ({
-        key: `${row.fromProvider}-${row.fromAccount}-${row.toProvider}-${row.toAccount}`,
-        from: `${rankLabelOf(row.fromProvider)} / ${accountText({ accountName: row.fromAccountName, account: row.fromAccount })}`,
-        to: `${rankLabelOf(row.toProvider)} / ${accountText({ accountName: row.toAccountName, account: row.toAccount })}`,
-        count: numOf(row.count)
-    }));
-});
-
 // ── 实测健康（最差条目） ────────────────────────────────────
 
 /** 样本门槛：少于这么多，成功率还看不出问题，不排进「最差」榜 */
@@ -1913,28 +1950,55 @@ const readFailed = computed(() => error.value !== '');
                 </footer>
             </article>
 
-            <!-- 换号原因 -->
-            <article class="bs-card">
+            <!-- 可用渠道：此刻能立刻接单的渠道逐条摊开（一族一行，两列并排） -->
+            <article class="bs-card is-avail" :style="{ '--bs-avail-row-h': `${AVAIL_ROW_H}px` }">
                 <header class="bs-card-head">
-                    <h2>换号原因</h2>
-                    <span class="bs-card-meta">今日 <b>{{ fmtInt(switchCount) }}</b> 次</span>
+                    <h2>可用渠道</h2>
+                    <span class="bs-card-meta">
+                        <template v-if="availableChannels === null">—</template>
+                        <template v-else>可用 <b>{{ fmtInt(availableChannels) }}</b> / {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}</template>
+                    </span>
                 </header>
-                <ul class="bs-rank-list is-compact">
-                    <li v-for="row in switchReasons" :key="row.index">
-                        <span class="bs-rank-name" :title="row.text">{{ row.text }}</span>
-                        <span class="bs-rank-bar is-warn"><i :style="{ width: `${row.width}%` }"></i></span>
-                        <span class="bs-rank-value">{{ fmtInt(row.count) }}</span>
-                    </li>
-                    <li v-if="switchReasons.length === 0" class="bs-empty">今天没有换号</li>
-                </ul>
-                <div v-if="switchPairs.length > 0" class="bs-pairs">
-                    <div v-for="pair in switchPairs" :key="pair.key" class="bs-pair">
-                        <span>{{ pair.from }}</span>
-                        <em>→</em>
-                        <span>{{ pair.to }}</span>
-                        <b>{{ pair.count }}</b>
-                    </div>
+                <!-- 两列各一张小表：列宽与数据行一致 -->
+                <div class="bs-avail-head">
+                    <span class="bs-avail-col-head">
+                        <span>渠道</span>
+                        <span>状态</span>
+                        <span>模型 / 不可用原因</span>
+                        <span class="is-num">号</span>
+                    </span>
+                    <span class="bs-avail-col-head">
+                        <span>渠道</span>
+                        <span>状态</span>
+                        <span>模型 / 不可用原因</span>
+                        <span class="is-num">号</span>
+                    </span>
                 </div>
+                <div ref="availBodyEl" class="bs-avail-body">
+                    <ul class="bs-avail-list" :style="{ '--bs-avail-rows': `${availRowsPerCol}` }">
+                        <li v-for="row in availVisible" :key="row.key" :class="`is-${row.state}`" :title="row.tip">
+                            <span class="bs-avail-name">
+                                <ProviderLogo :provider="row.family" :label="row.label" :size="12" :radius="3" />
+                                <em>{{ row.label }}</em>
+                                <!-- 候选但接不了的行：状态列只写「不可用」，名字旁补个候选徽标说明它是第二梯队 -->
+                                <span v-if="row.candidate && row.state === 'blocked'" class="bs-candidate-tag" title="候选渠道：正常渠道能接时不参与选路">候选</span>
+                            </span>
+                            <span class="bs-avail-state">
+                                <i class="bs-dot" :class="`is-${row.tone}`"></i>{{ row.state === 'available' ? '可用' : (row.state === 'candidate' ? '候选' : '不可用') }}
+                            </span>
+                            <span class="bs-avail-detail" :title="row.reason || row.detail || row.model">
+                                <template v-if="row.state === 'available' || row.state === 'candidate'">{{ row.model || '—' }}</template>
+                                <template v-else>{{ row.reason || '未知原因' }}</template>
+                            </span>
+                            <b class="bs-avail-accounts">{{ row.state === 'blocked' ? '—' : fmtInt(row.accounts) }}</b>
+                        </li>
+                        <li v-if="availVisible.length === 0" class="bs-empty">还没读到可用渠道读数</li>
+                    </ul>
+                </div>
+                <footer class="bs-card-foot">
+                    <span>纯文本小请求口径</span>
+                    <span v-if="availHidden > 0" class="bs-card-foot-right">另有 {{ availHidden }} 条未显示</span>
+                </footer>
             </article>
         </section>
     </div>
@@ -2893,23 +2957,13 @@ const readFailed = computed(() => error.value !== '');
     text-align: right;
 }
 
-.bs-rank-list.is-compact li {
-    gap: 6px;
-}
-
-/* 换号原因的文字长（「本侧冷却中（429 / 鉴权失败 / 超时）」）：名字多让一点宽度，条形压短 */
-.bs-rank-list.is-compact .bs-rank-name {
-    width: 72%;
-    font-size: clamp(8.5px, 0.6vw, 11px);
-}
-
 /* ── 底区 ───────────────────────────────────────────────── */
-/* 五列：第二列里签到与接入上下叠（各半高），响应时间占单独一列 */
 .bs-bottom {
     position: relative;
     z-index: 1;
     display: grid;
-    grid-template-columns: 2.0fr 1.12fr 1.25fr 1.02fr 1.02fr;
+    /* 五列：实时请求流 / 签到+接入 / 响应时间 / 实测健康 / 可用渠道表（双列小表） */
+    grid-template-columns: 1.72fr 0.98fr 1.1fr 0.9fr 2.25fr;
     gap: clamp(6px, 0.7vw, 12px);
     min-height: 0;
 }
@@ -3715,42 +3769,123 @@ const readFailed = computed(() => error.value !== '');
     font-variant-numeric: tabular-nums;
 }
 
-/* ── 换号账号对 ─────────────────────────────────────────── */
-.bs-pairs {
-    display: flex;
-    flex: 0 0 auto;
-    flex-direction: column;
-    gap: 1px;
-    padding-top: clamp(3px, 0.4vh, 6px);
-    border-top: 1px solid rgba(17, 24, 39, 0.07);
+/* ── 可用渠道（双列小表：渠道 / 状态 / 模型·原因 / 号） ───────
+   每列一张小表，列宽与数据行一致；列表按「先填满一列、再走右列」排
+   （grid-auto-flow: column），行数由 JS 注入的 --bs-avail-rows 决定。 */
+/* 列表容器：高度只由卡片剩余空间决定，与行数无关 —— 量它算行数才不会有回流 */
+.bs-avail-body {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
 }
 
-.bs-pair {
-    display: flex;
+/* 列表绝对定位铺满容器：容器高度不受行数影响，量容器 = 量真实可用高度 */
+.bs-avail-list {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: repeat(var(--bs-avail-rows), var(--bs-avail-row-h));
+    grid-auto-flow: column;
+    column-gap: 14px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+}
+
+.bs-avail-head {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 14px;
+    flex: 0 0 auto;
+    padding-bottom: 3px;
+    border-bottom: 1px solid rgba(17, 24, 39, 0.07);
+    color: var(--bs-faint);
+    font-size: clamp(8px, 0.56vw, 10.5px);
+}
+
+/* 每列的表头：与数据行同一套列宽 */
+.bs-avail-col-head,
+.bs-avail-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.9em minmax(0, 1.25fr) 2em;
     align-items: center;
     gap: 5px;
     min-width: 0;
-    color: var(--bs-faint);
+    padding: 0 3px;
+}
+
+.bs-avail-col-head span:nth-child(2),
+.bs-avail-col-head span:nth-child(4) {
+    text-align: right;
+}
+
+/* 行高固定（行高常量由 JS 注入同一份，JS 算放得下几行、CSS 排行高不漂） */
+.bs-avail-list li {
+    height: var(--bs-avail-row-h);
+    border-radius: 5px;
+    color: var(--bs-text-soft);
+    font-size: clamp(9px, 0.62vw, 11.5px);
+    transition: background-color 0.14s ease;
+}
+
+.bs-avail-list li:hover {
+    background: rgba(79, 70, 229, 0.06);
+}
+
+.bs-avail-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.bs-avail-name em {
+    overflow: hidden;
+    color: var(--bs-text-soft);
+    font-style: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bs-avail-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--bs-muted);
     font-size: clamp(8.5px, 0.58vw, 10.5px);
     white-space: nowrap;
 }
 
-.bs-pair span {
+.bs-avail-list li.is-available .bs-avail-state {
+    color: var(--bs-ok);
+}
+
+.bs-avail-list li.is-candidate .bs-avail-state {
+    color: var(--bs-warn);
+}
+
+.bs-avail-detail {
     overflow: hidden;
+    color: var(--bs-muted);
     text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.bs-pair em {
-    flex: 0 0 auto;
-    color: var(--bs-brand);
-    font-style: normal;
-}
-
-.bs-pair b {
-    flex: 0 0 auto;
-    margin-left: auto;
+.bs-avail-list li.is-available .bs-avail-detail,
+.bs-avail-list li.is-candidate .bs-avail-detail {
     color: var(--bs-text-soft);
+}
+
+.bs-avail-accounts {
+    color: var(--bs-text);
     font-family: var(--font-mono);
+    font-size: clamp(8.5px, 0.58vw, 10.5px);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
 }
 
 /* ── 窄屏兜底：1440 以下藏掉品牌副标题，给读数腾位置 ───────── */
