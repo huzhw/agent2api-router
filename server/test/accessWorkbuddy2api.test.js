@@ -92,7 +92,10 @@ const POOL_ACCOUNTS = {
                     coolingSeconds: 0,
                     models: [],
                     credits: { remain: 100, total: 200, unit: 'credit' },
-                    expiresAt: 1799467254
+                    expiresAt: 1799467254,
+                    // 出口代理读数（hub 面板只给 slotId / 槽名 / host / port，不给账密）
+                    proxySlot: 'slot-1',
+                    proxy: { slotId: 'slot-1', label: '阿里云3330', host: '39.97.52.202', port: 3330 }
                 },
                 {
                     uid: 'uid-b',
@@ -104,7 +107,9 @@ const POOL_ACCOUNTS = {
                     coolingSeconds: 120,
                     models: ['deepseek-v4.1-flash'],
                     credits: { remain: 0, total: 100, unit: 'credit' },
-                    expiresAt: 0
+                    expiresAt: 0,
+                    // 新版 hub 明确给 proxy:null = 直连
+                    proxy: null
                 },
                 {
                     uid: 'uid-c',
@@ -117,6 +122,7 @@ const POOL_ACCOUNTS = {
                     models: [],
                     credits: { remain: 50, total: 100, unit: 'credit' },
                     expiresAt: 0
+                    // 老版 hub 不给 proxy 字段 = 读不到，页面写「—」不冒充直连
                 }
             ]
         },
@@ -157,7 +163,17 @@ const PANEL_ACCOUNTS = {
             credits: {
                 updated_at: 1797400000,
                 earliest_expiring: { name: '测试积分包', remain: 12.5 }
-            }
+            },
+            // hub 面板快照的模型级限流：只限这个号的这个模型（同号其它模型照常）
+            modelCooldowns: [
+                {
+                    model: 'deepseek-v4.1-flash',
+                    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+                    startedAt: Math.floor(Date.now() / 1000) - 120,
+                    cappedAt: Math.floor(Date.now() / 1000) - 120
+                }
+            ],
+            disabledModels: []
         },
         {
             uid: 'uid-b',
@@ -168,7 +184,8 @@ const PANEL_ACCOUNTS = {
         {
             uid: 'uid-c',
             realm: 'cn',
-            credits: null
+            credits: null,
+            disabledModels: ['deepseek-v4.1-flash']
         }
     ]
 };
@@ -392,6 +409,42 @@ test('workbuddy2api：号 × 模型可用性按 hub 的账号模型清单判', a
     // 零额度 / 冷却号在 isAccountRoutable 里同样不可路由
     assert.equal(adapter.isAccountRoutable({ id: 'uid-a', channelId: 'wb', meta: { realm: 'cn' } }), true);
     assert.equal(adapter.isAccountRoutable({ id: 'uid-b', channelId: 'wb', meta: { realm: 'cn' } }), false);
+});
+
+test('workbuddy2api：读 hub 的出口代理读数（meta.proxy，含 host:port 不含账密）', async () => {
+    const { adapter } = makeAdapter();
+    await settle();
+    const snapshot = adapter.snapshot();
+    const accountA = snapshot.accounts.find(account => account.id === 'uid-a');
+    const accountB = snapshot.accounts.find(account => account.id === 'uid-b');
+    // 走代理的号：带槽名与 host:port（出口键靠它归一）
+    assert.deepEqual(accountA.meta.proxy, {
+        source: 'hub-slot',
+        label: '阿里云3330',
+        host: '39.97.52.202',
+        port: 3330
+    });
+    // 没配代理的号 = 直连：hub 明确给 proxy:null（页面写「本机直连」）
+    assert.deepEqual(accountB.meta.proxy, { source: 'direct', label: '本机直连', host: '', port: 0 });
+});
+
+test('workbuddy2api：读 hub 面板的模型级限流（modelCooldowns / disabledModels），只挡该号该模型', async () => {
+    const { adapter } = makeAdapter({
+        params: { hubSettingsFile: 'D:/fake/settings.json' },
+        panelPassword: 'pw-test'
+    });
+    await settle();
+    const snapshot = adapter.snapshot();
+    const accountA = snapshot.accounts.find(account => account.id === 'uid-a');
+    assert.equal(accountA.meta.modelCooldowns.length, 1);
+    assert.equal(accountA.meta.modelCooldowns[0].model, 'deepseek-v4.1-flash');
+    assert.ok(accountA.meta.modelCooldowns[0].expiresAt > Date.now());
+    assert.equal(adapter.isAccountModelBlocked('wb', 'uid-a', 'deepseek-v4.1-flash'), true, '该号该模型限流中');
+    assert.equal(adapter.isAccountModelBlocked('wb', 'uid-a', 'glm-5.3-flash'), false, '同号其它模型照常');
+    // 人工禁用模型同样只挡该号该模型
+    assert.equal(adapter.isAccountModelBlocked('wb', 'uid-c', 'deepseek-v4.1-flash'), true);
+    // 其它号不受牵连
+    assert.equal(adapter.isAccountModelBlocked('wb', 'uid-b', 'deepseek-v4.1-flash'), false);
 });
 
 test('workbuddy2api：字段按 hub 真实响应对齐（supports_tool_calls / credits / 思考档位 / 采样参数）', async () => {

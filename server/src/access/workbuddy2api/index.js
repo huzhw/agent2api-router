@@ -376,14 +376,18 @@ export function createWorkbuddy2apiAdapter({
     }
 
     /**
-     * 拉 hub 面板的积分快照（只读、不打上游）：uid → usage（契约里的余额明细）。
-     * 每号只取「最快到期的一笔有余额积分包」——页面「积分到期」列与调度「到期优先」都只用到它。
+     * 拉 hub 面板的账号快照（只读、不打上游）：积分到期读数 + 模型级限流窗口。
+     *
+     * 积分到期：每号只取「最快到期的一笔有余额积分包」——页面「积分到期」列与调度「到期优先」用。
+     * 模型级限流：hub 的 `modelCooldowns`（429 临时限流 / 6004 额度用满，只限该号该模型）与
+     * `disabledModels`（hub 看板人工禁用）—— 日报管家「限 · dp · 12-23 12:04」读的就是这一份，
+     * Router 拿它提前绕开被限流的「号 × 模型」，并在账号页展示。
      *
      * @param {string} baseUrl hub 根地址
      * @param {object} settings 接入参数
-     * @returns {Promise<Map<string, object|null>>} uid → usage
+     * @returns {Promise<{creditUsage: Map<string, object|null>, modelLimits: Map<string, object>}>}
      */
-    async function fetchCreditUsage(baseUrl, settings) {
+    async function fetchPanelSnapshot(baseUrl, settings) {
         const password = readPanelPassword(settings);
         if (!password) {
             throw new Error('hub 面板密码读不到（params.panelPasswordFile 或 hubSettingsFile 同目录的 credentials-local.txt）');
@@ -408,15 +412,91 @@ export function createWorkbuddy2apiAdapter({
         const body = await response.json().catch(() => null);
         const rows = Array.isArray(body?.accounts) ? body.accounts : [];
         const readAt = Date.now();
-        const byUid = new Map();
+        const creditUsage = new Map();
+        const modelLimits = new Map();
         for (const row of rows) {
             const uid = textOf(row?.uid);
             if (!uid) {
                 continue;
             }
-            byUid.set(uid, creditUsageOf(row, readAt));
+            creditUsage.set(uid, creditUsageOf(row, readAt));
+            modelLimits.set(uid, modelLimitsOf(row, readAt));
         }
-        return byUid;
+        return { creditUsage, modelLimits };
+    }
+
+    /**
+     * 一个 hub 账号行 → 模型级限流读数（毫秒）。
+     *
+     * hub 的 modelCooldowns 只放「还没到期」的逐模型冷却（429 临时限流 / 6004 额度用满），
+     * 每项 { model, expiresAt, startedAt?, cappedAt? }，时间都是 epoch 秒；这里换算成毫秒并
+     * 滤掉已过期的（快照可能拿到手上的时候已到期）。disabledModels 是 hub 看板人工禁用的模型。
+     * cooldownFor 是 hub 综合判定的号级冷却剩余秒（cooldown_until / balance / breaker / degrade）。
+     *
+     * @param {object} row hub `/accounts` 的账号行
+     * @param {number} readAt 本次读取时刻（毫秒）
+     * @returns {{cooldowns: object[], disabled: string[], coolingUntil: number}}
+     */
+    function modelLimitsOf(row, readAt) {
+        const raw = Array.isArray(row?.modelCooldowns) ? row.modelCooldowns : [];
+        const cooldowns = [];
+        for (const item of raw) {
+            const model = textOf(item?.model);
+            const expiresAt = toMillis(item?.expiresAt);
+            if (!model || !expiresAt || expiresAt <= readAt) {
+                continue;
+            }
+            cooldowns.push({
+                model,
+                expiresAt,
+                startedAt: toMillis(item?.startedAt),
+                cappedAt: toMillis(item?.cappedAt)
+            });
+        }
+        const disabled = Array.isArray(row?.disabledModels)
+            ? row.disabledModels.map(item => textOf(item)).filter(Boolean)
+            : [];
+        const cooldownFor = numberOrNull(row?.cooldownFor);
+        const coolingUntil = cooldownFor !== null && cooldownFor > 0
+            ? readAt + Math.round(cooldownFor * 1000)
+            : 0;
+        return { cooldowns, disabled, coolingUntil };
+    }
+
+    /**
+     * hub 账号行 → 契约 `meta.proxy`（出口代理读数，不含账密）。
+     *
+     * hub `/v1/pool-accounts` 只给 slotId / 槽名 / host / port（没有代理 = null = 直连）。
+     * 形状与 magpie 接入同款：{ source, label, host, port, error }，
+     * 出口键由 shared/egress.js 归一（host:port；直连归一成一桶）。
+     * 账号页「代理」列展示、出口级锁（同出口连带）、余额巡检按出口分组都读这一份。
+     *
+     * @param {object} row hub `/v1/pool-accounts` 的账号行
+     * @returns {object|null} 代理读数；null = 直连
+     */
+    function proxyOf(row) {
+        // 新版 hub 明确给 proxy:null = 直连；老版没给 proxy 字段 = 读不到，不冒充直连。
+        if (!Object.hasOwn(row ?? {}, 'proxy')) {
+            return null;
+        }
+        if (row.proxy === null) {
+            return { source: 'direct', label: '本机直连', host: '', port: 0 };
+        }
+        const proxy = row.proxy && typeof row.proxy === 'object' ? row.proxy : null;
+        if (!proxy) {
+            return null;
+        }
+        const host = textOf(proxy.host);
+        const port = numberOrZero(proxy.port);
+        if (!host || port <= 0) {
+            return null;
+        }
+        return {
+            source: 'hub-slot',
+            label: textOf(proxy.label) || `${host}:${port}`,
+            host,
+            port
+        };
     }
 
     /**
@@ -602,6 +682,7 @@ export function createWorkbuddy2apiAdapter({
                     accounts: previous.accounts ?? [],
                     balance: null,
                     creditUsage: previous.creditUsage ?? new Map(),
+                    modelLimits: previous.modelLimits ?? new Map(),
                     error: 'hub 密钥未配置（params.apiKeyFile 或 params.apiKeyEnv）',
                     at: now
                 });
@@ -635,17 +716,21 @@ export function createWorkbuddy2apiAdapter({
             }
             const balance = await fetchBalance(baseUrl, key, def.realm, def.id);
             /**
-             * 积分包到期读数（只读 hub 面板快照，不打上游）：只有 wb 渠道（cn 主池）接。
-             * 失败沿用上一份（它的 usage.at 保持旧时刻，调度新鲜度门槛会自然把它降级）；
-             * 日志单独一个去重键，别被下面渠道恢复时的 clearLogged(def.id) 清掉造成每轮刷日志。
+             * 面板快照读数（只读 hub 面板口，不打上游）：积分包到期 + 模型级限流，只有 wb 渠道
+             * （cn 主池）接。失败沿用上一份（它的 usage.at 保持旧时刻，调度新鲜度门槛会自然把它降级；
+             * 模型限流读数沿用上一份也只会多挡一会儿，快照过期后换下一轮）。日志单独一个去重键，
+             * 别被下面渠道恢复时的 clearLogged(def.id) 清掉造成每轮刷日志。
              */
             let creditUsage = previous.creditUsage instanceof Map ? previous.creditUsage : new Map();
+            let modelLimits = previous.modelLimits instanceof Map ? previous.modelLimits : new Map();
             if (def.realm === 'cn') {
                 try {
-                    creditUsage = await fetchCreditUsage(baseUrl, settings);
+                    const panel = await fetchPanelSnapshot(baseUrl, settings);
+                    creditUsage = panel.creditUsage;
+                    modelLimits = panel.modelLimits;
                     clearLogged(`${def.id}-credits`);
                 } catch (error) {
-                    logOnce(`${def.id}-credits`, `积分到期读数失败（沿用上一份）：${messageOf(error)}`);
+                    logOnce(`${def.id}-credits`, `面板快照（积分到期 / 模型限流）读数失败（沿用上一份）：${messageOf(error)}`);
                 }
             }
             if (healthOk) {
@@ -656,6 +741,7 @@ export function createWorkbuddy2apiAdapter({
                 accounts,
                 balance,
                 creditUsage,
+                modelLimits,
                 error: healthOk ? '' : healthDetail,
                 at: now
             });
@@ -688,9 +774,11 @@ export function createWorkbuddy2apiAdapter({
      */
     function buildChannelSnapshot(def, now) {
         const state = perChannel.get(def.id)
-            ?? { models: [], accounts: [], balance: null, creditUsage: new Map(), error: '', at: now };
+            ?? { models: [], accounts: [], balance: null, creditUsage: new Map(), modelLimits: new Map(), error: '', at: now };
         /** uid → 积分到期读数（hub 面板快照）；没读到（含还没接过）就是 null */
         const creditUsage = state.creditUsage instanceof Map ? state.creditUsage : null;
+        /** uid → 模型级限流读数（hub 面板快照：modelCooldowns / disabledModels / 号级冷却） */
+        const modelLimits = state.modelLimits instanceof Map ? state.modelLimits : null;
         const tiers = tiersOfConfig(config);
         // 渠道级余额构造后过形状归一（补字段，不改取值与判据）
         const balance = state.balance
@@ -718,7 +806,18 @@ export function createWorkbuddy2apiAdapter({
             if (!uid) {
                 continue;
             }
-            const cooling = numberOrZero(row?.coolingSeconds) > 0;
+            /** hub 面板快照的模型级限流读数（可能没有：没配面板密码 / 还没读到） */
+            const limits = modelLimits ? (modelLimits.get(uid) ?? null) : null;
+            // 号级冷却：hub `/v1/pool-accounts` 的 coolingSeconds 与面板快照的 cooldownFor 取更晚的；
+            // cn 池在 pool-accounts 里 coolingSeconds 恒 0，面板快照才是真读数来源。
+            const rowCoolingUntil = numberOrZero(row?.coolingSeconds) > 0
+                ? now + numberOrZero(row?.coolingSeconds) * 1000
+                : 0;
+            const panelCoolingUntil = limits && numberOrZero(limits.coolingUntil) > now
+                ? numberOrZero(limits.coolingUntil)
+                : 0;
+            const coolingUntil = Math.max(rowCoolingUntil, panelCoolingUntil);
+            const cooling = coolingUntil > now;
             const needsRelogin = row?.needsRelogin === true;
             const disabled = row?.disabled === true;
             const usable = row?.usable === true;
@@ -791,14 +890,19 @@ export function createWorkbuddy2apiAdapter({
                 needsRelogin,
                 /** 到期时刻（毫秒）：hub 给的是 epoch 秒，0 = 没读到 */
                 expiresAt: expiresAtRaw && expiresAtRaw > 0 ? Math.round(expiresAtRaw * 1000) : 0,
-                coolingUntil: cooling
-                    ? now + numberOrZero(row?.coolingSeconds) * 1000
-                    : 0,
+                coolingUntil: cooling ? coolingUntil : 0,
                 lastError: textOf(row?.lastError),
                 meta: {
                     realm: def.realm,
                     maxConcurrent: numberOrZero(row?.maxConcurrent),
-                    note: '直连 hub 定址口 /u/<realm>:<uid>/v1'
+                    note: '直连 hub 定址口 /u/<realm>:<uid>/v1',
+                    /** 出口代理读数（hub 面板只给 slotId / 槽名 / host / port，不给账密）：
+                     *  账号页「代理」列展示 + 出口级锁（同出口连带）+ 余额巡检分组都按它认出口。 */
+                    proxy: proxyOf(row),
+                    /** hub 面板快照的按模型限流窗口（毫秒）：[{ model, expiresAt, startedAt, cappedAt }] */
+                    modelCooldowns: limits ? limits.cooldowns : [],
+                    /** hub 看板里人工禁用的模型：只挡该号该模型，同号其它模型照常 */
+                    disabledModels: limits ? limits.disabled : []
                 }
             });
         }
@@ -949,8 +1053,10 @@ export function createWorkbuddy2apiAdapter({
     }
 
     /**
-     * 「号 × 模型」是否被挡：hub 的账号清单里，这个号的模型列表不含该模型就算挡。
-     * 清单为空（还没发现模型）时放行，让它试一次。
+     * 「号 × 模型」是否被挡：
+     * - hub 的账号清单里，这个号的模型列表不含该模型就算挡（清单为空 = 还没发现，放行试一次）；
+     * - hub 面板快照里该号该模型正在限流（modelCooldowns 的 expiresAt 还没到，429 临时限流 /
+     *   6004 额度用满）或人工禁用（disabledModels）也算挡 —— 只挡这一个组合，同号其它模型照常。
      *
      * @returns {boolean} true = 挡（hub 口径：返回 true 表示这个组合不能用）
      */
@@ -959,18 +1065,29 @@ export function createWorkbuddy2apiAdapter({
         if (!def) {
             return false;
         }
-        const rows = perChannel.get(def.id)?.accounts ?? [];
-        const row = rows.find(item => textOf(item?.uid) === textOf(accountId));
+        const state = perChannel.get(def.id);
+        const rows = state?.accounts ?? [];
+        const uid = textOf(accountId);
+        const row = rows.find(item => textOf(item?.uid) === uid);
         if (!row) {
             return false;
         }
+        const wantedModel = textOf(model).toLowerCase();
         const models = Array.isArray(row?.models)
             ? row.models.map(item => textOf(item).toLowerCase()).filter(Boolean)
             : [];
-        if (models.length === 0) {
+        if (models.length > 0 && !models.includes(wantedModel)) {
+            return true;
+        }
+        const limits = state?.modelLimits instanceof Map ? state.modelLimits.get(uid) : null;
+        if (!limits) {
             return false;
         }
-        return !models.includes(textOf(model).toLowerCase());
+        if (limits.disabled.some(item => item.toLowerCase() === wantedModel)) {
+            return true;
+        }
+        const now = Date.now();
+        return limits.cooldowns.some(item => item.model.toLowerCase() === wantedModel && item.expiresAt > now);
     }
 
     /**
@@ -989,7 +1106,8 @@ export function createWorkbuddy2apiAdapter({
         if (!def) {
             return null;
         }
-        const rows = perChannel.get(def.id)?.accounts ?? [];
+        const state = perChannel.get(def.id);
+        const rows = state?.accounts ?? [];
         const row = rows.find(item => textOf(item?.uid) === uid);
         if (!row) {
             return null;
@@ -1000,9 +1118,13 @@ export function createWorkbuddy2apiAdapter({
         if (numberOrZero(row.coolingSeconds) > 0) {
             return false;
         }
+        // 面板快照的号级冷却（cn 池在 pool-accounts 里 coolingSeconds 恒 0，只能从这里读到）
+        const limits = state?.modelLimits instanceof Map ? state.modelLimits.get(uid) : null;
+        if (limits && numberOrZero(limits.coolingUntil) > Date.now()) {
+            return false;
+        }
         // 零余额硬闸必须和快照同口径：快照里已把 0 积分号标成 routable=false，
         // 这里漏判的话调度器会绕过快照重新选中它（hub 只认适配器这一口）。
-        const state = perChannel.get(def.id);
         const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
         const remaining = credits ? numberOrNull(credits.remain) : null;
         // 构造后过形状归一（补 total/used/unit 空位）；只喂零额度硬闸，remaining/source/at 原样、判据不变

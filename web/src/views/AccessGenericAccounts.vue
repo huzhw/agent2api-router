@@ -57,6 +57,7 @@ const kpi = computed(() => {
     let routable = 0;
     let balanceKnown = 0;
     let buckets = 0;
+    let modelLimits = 0;
     for (const account of accounts.value) {
         if (account?.routable === true) {
             routable += 1;
@@ -66,8 +67,9 @@ const kpi = computed(() => {
             balanceKnown += 1;
         }
         buckets += quotaRows(account).length;
+        modelLimits += modelLimitRows(account).length;
     }
-    return { routable, balanceKnown, buckets };
+    return { routable, balanceKnown, buckets, modelLimits };
 });
 
 /**
@@ -207,26 +209,36 @@ function balanceTitle(balance) {
     return lines.join('\n');
 }
 
+/** 这个号此刻在冷却里吗：coolingUntil 晚于当前时刻（接入侧冷却或 Router 本侧冷却，接口已取更晚的） */
+function isCooling(account) {
+    const until = toNumber(account?.coolingUntil);
+    return until > 0 && until > Date.now();
+}
+
 /**
  * 状态徽章：status 是契约层的固定词表（active / limited / disabled / expired / relogin / unverified / unknown）。
  * 认不出的状态原样显示，配色走中性 —— 不猜业务含义。
+ * Router 本侧冷却（失败锁 / 出口连带）优先于快照的「正常」：锁着的号不能看着还能用。
  */
 function statusOf(account) {
     const status = String(account?.status ?? '').toLowerCase();
+    if (status === 'disabled') {
+        return { text: '已停用', cls: 'muted' };
+    }
+    if (status === 'relogin') {
+        return { text: '要重登', cls: 'warn' };
+    }
+    if (status === 'expired') {
+        return { text: '已过期', cls: 'danger' };
+    }
+    if (isCooling(account)) {
+        return { text: '冷却中', cls: 'warn' };
+    }
     if (status === 'active') {
         return { text: '正常', cls: 'ok' };
     }
     if (status === 'limited') {
         return { text: '限流中', cls: 'warn' };
-    }
-    if (status === 'expired') {
-        return { text: '已过期', cls: 'danger' };
-    }
-    if (status === 'relogin') {
-        return { text: '要重登', cls: 'warn' };
-    }
-    if (status === 'disabled') {
-        return { text: '已停用', cls: 'muted' };
     }
     if (status === 'unverified') {
         return { text: '未验证', cls: 'muted' };
@@ -237,7 +249,7 @@ function statusOf(account) {
     return { text: status, cls: 'muted' };
 }
 
-/** 可路由：布尔直接映射；缺字段写「—」 */
+/** 可路由：布尔直接映射；缺字段写「—」；冷却中单独写「冷却中」 */
 function routableText(account) {
     if (typeof account?.routable !== 'boolean') {
         return '—';
@@ -245,7 +257,21 @@ function routableText(account) {
     if (account.routable) {
         return '可路由';
     }
+    if (isCooling(account)) {
+        return '冷却中';
+    }
     return '不参与';
+}
+
+/** 可路由徽章配色：可路由 ok / 冷却中 warn / 其余 muted */
+function routableClass(account) {
+    if (account?.routable === true) {
+        return 'ok';
+    }
+    if (isCooling(account)) {
+        return 'warn';
+    }
+    return 'muted';
 }
 
 /**
@@ -363,7 +389,110 @@ function coolingTitle(account) {
     if (!until) {
         return '没有冷却';
     }
-    return `冷却至 ${fmtDateTime(until)}`;
+    const lines = [`冷却至 ${fmtDateTime(until)}`];
+    const reason = typeof account?.coolingReason === 'string' ? account.coolingReason.trim() : '';
+    if (reason !== '') {
+        lines.push(`原因：${reason}`);
+    }
+    return lines.join('\n');
+}
+
+/**
+ * 模型简称：与日报管家「限 · dp · 12-23 12:04」同口径
+ * （deepseek→dp、glm→glm、minimax→mm；其余取第一段前 8 个字符）。
+ */
+function modelShort(model) {
+    const text = String(model ?? '').toLowerCase();
+    if (!text) {
+        return '';
+    }
+    if (text.includes('deepseek')) {
+        return 'dp';
+    }
+    if (text.includes('glm')) {
+        return 'glm';
+    }
+    if (text.includes('grok')) {
+        return 'grok';
+    }
+    if (text.includes('kimi')) {
+        return 'kimi';
+    }
+    if (text.includes('qwen')) {
+        return 'qwen';
+    }
+    if (text.includes('minimax')) {
+        return 'mm';
+    }
+    return text.split(/[-_.]/)[0].slice(0, 8);
+}
+
+/**
+ * 模型级限流行：hub 面板快照挂在 meta.modelCooldowns（按模型冷却，只取还没到期的）与
+ * meta.disabledModels（hub 看板人工禁用）。只影响该号该模型，同号其它模型照常。
+ * 读不到（没配面板密码 / 还没同步）返回空数组 —— 页面写「—」，不编数字。
+ */
+function modelLimitRows(account) {
+    const meta = account?.meta;
+    const now = Date.now();
+    const rows = [];
+    const seen = new Set();
+    const cooldowns = Array.isArray(meta?.modelCooldowns) ? meta.modelCooldowns : [];
+    for (const item of cooldowns) {
+        const model = typeof item?.model === 'string' ? item.model : '';
+        const until = toNumber(item?.expiresAt);
+        if (!model || until <= now) {
+            continue;
+        }
+        seen.add(model.toLowerCase());
+        rows.push({
+            model,
+            until,
+            cappedAt: toNumber(item?.cappedAt),
+            disabled: false
+        });
+    }
+    const disabled = Array.isArray(meta?.disabledModels) ? meta.disabledModels : [];
+    for (const item of disabled) {
+        const model = typeof item === 'string' ? item : '';
+        if (!model || seen.has(model.toLowerCase())) {
+            continue;
+        }
+        seen.add(model.toLowerCase());
+        rows.push({ model, until: 0, cappedAt: 0, disabled: true });
+    }
+    return rows;
+}
+
+/** 模型级限流短文案：额度用满（6004）/ 上游限流 + 恢复时刻；人工禁用写「已禁用」 */
+function modelLimitText(limit) {
+    if (limit?.disabled === true) {
+        return '已禁用';
+    }
+    const kind = limit?.cappedAt > 0 ? '额度用满' : '限流';
+    return `${kind}至 ${shortDateTime(limit?.until)}`;
+}
+
+/** 模型级限流悬停：模型全名 + 恢复时刻 + 撞线时刻（额度用满时） */
+function modelLimitTitle(limit) {
+    if (limit?.disabled === true) {
+        return `模型：${limit.model}\nhub 看板里人工禁用（同号其它模型照常）`;
+    }
+    const lines = [`模型：${limit.model}`, `恢复：${fmtDateTime(limit.until)}`];
+    if (limit?.cappedAt) {
+        lines.push(`撞线时刻：${fmtDateTime(limit.cappedAt)}（上游 6004 额度用满）`);
+    }
+    return lines.join('\n');
+}
+
+/** 短时间文案：MM-DD HH:mm（日报管家「限 · dp · 12-23 12:04」同款） */
+function shortDateTime(at) {
+    const date = new Date(toNumber(at));
+    if (Number.isNaN(date.getTime())) {
+        return '—';
+    }
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** 按模型额度桶：remaining 为 null 写「—」 */
@@ -514,9 +643,10 @@ onBeforeUnmount(() => {
 <template>
     <div class="ax-page">
         <p class="ax-intro">
-            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度桶。
+            {{ label }} 的账号与额度（只读）：状态 · 可路由 · 凭证到期 · 冷却 · 余额 · 积分到期 · 按模型额度 / 限流。
             额度口径是上游账号自己的余额读数，不是网关 key 的配额；读不到写「—」，不拿 0 冒充。
             「凭证到期」是登录令牌的到期时间；「积分到期」是最快到期的那笔有余额积分包；按模型额度那一列里的「到期」是额度本身的到期，三者不是一回事。
+            「冷却」含 Router 本侧失败锁（悬停看原因）；「按模型额度 / 限流」一列：上游给了逐模型额度桶就显示剩余 / 总量，WorkBuddy 上游不给逐模型额度，显示 hub 的模型级限流（如 dp · 额度用满至 12-23 12:04，只限该号该模型，同号其它模型照常）。
         </p>
 
         <div v-if="error" class="ax-alert danger" role="alert">
@@ -551,6 +681,7 @@ onBeforeUnmount(() => {
                 <span class="ax-kpi ok">可路由 <strong>{{ kpi.routable }}</strong></span>
                 <span class="ax-kpi info">余额已读 <strong>{{ kpi.balanceKnown }}</strong></span>
                 <span class="ax-kpi">额度桶 <strong>{{ kpi.buckets }}</strong></span>
+                <span v-if="kpi.modelLimits > 0" class="ax-kpi">模型限流 <strong>{{ kpi.modelLimits }}</strong></span>
             </div>
 
             <div v-if="loading && !payload" class="ax-empty">
@@ -609,7 +740,7 @@ onBeforeUnmount(() => {
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
                             <th class="ta-right" title="该号最快到期的一笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
-                            <th>按模型额度（剩余 / 总量）</th>
+                            <th>按模型额度 / 限流</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -627,7 +758,7 @@ onBeforeUnmount(() => {
                                 <span v-if="account.needsRelogin" class="ax-subflag">需重登</span>
                             </td>
                             <td>
-                                <span class="chip" :class="account.routable === true ? 'ok' : 'muted'">{{ routableText(account) }}</span>
+                                <span class="chip" :class="routableClass(account)">{{ routableText(account) }}</span>
                             </td>
                             <td :title="proxyTitle(account)">
                                 <span class="ellipsis">{{ proxyText(account) }}</span>
@@ -637,7 +768,7 @@ onBeforeUnmount(() => {
                             <td class="num ta-right" :title="balanceTitle(account.balance)">{{ balanceText(account.balance) }}</td>
                             <td class="num ta-right" :title="creditExpiryTitle(account)">{{ creditExpiryText(account) }}</td>
                             <td class="ax-cell-quota">
-                                <span v-if="quotaRows(account).length === 0" class="muted-text">—</span>
+                                <span v-if="quotaRows(account).length === 0 && modelLimitRows(account).length === 0" class="muted-text">—</span>
                                 <div v-else class="ax-buckets">
                                     <div
                                         v-for="bucket in quotaRows(account)"
@@ -647,6 +778,15 @@ onBeforeUnmount(() => {
                                     >
                                         <span class="ax-bucket-model ellipsis">{{ bucket.model }}</span>
                                         <span class="ax-bucket-num">{{ quotaLine(bucket) }}</span>
+                                    </div>
+                                    <div
+                                        v-for="limit in modelLimitRows(account)"
+                                        :key="`lim-${limit.model}`"
+                                        class="ax-bucket"
+                                        :title="modelLimitTitle(limit)"
+                                    >
+                                        <span class="ax-bucket-model ellipsis">{{ modelShort(limit.model) }}</span>
+                                        <span class="ax-bucket-num">{{ modelLimitText(limit) }}</span>
                                     </div>
                                 </div>
                             </td>

@@ -3095,6 +3095,14 @@ app.get('/api/router/access/accounts', async (request) => {
     const row = accessHub.accessInfo().find(item => item.id === accessId);
     const accounts = (snapshot.accounts ?? []).filter(item => item.accessId === accessId);
     const now = Date.now();
+    // 本侧冷却（channelState 按族键记）：页面「冷却」列与「可路由」要能看出被 Router 锁住的号 ——
+    // 适配器快照只说上游侧可不可路由，Router 自己因失败锁定 / 出口连带时它仍会报 usable。
+    const localCooldowns = new Map();
+    for (const channel of channelState.snapshot(now)) {
+        for (const item of channel.cooldowns ?? []) {
+            localCooldowns.set(`${channel.provider}\u0000${item.accountId}`, item);
+        }
+    }
     return {
         accessId,
         at: Number(snapshot.refreshedAt) || 0,
@@ -3103,6 +3111,13 @@ app.get('/api/router/access/accounts', async (request) => {
         accounts: accounts.map(account => {
             /** 积分到期：该号最快到期的一笔有余额积分包（适配器给 usage 才有，读不到就是 null） */
             const soonest = soonestCreditExpiry(account.usage, now);
+            /** 本侧冷却：按族键找 channelState 里的账号冷却（含失败冷却 / 出口连带） */
+            const family = channelState.familyKeyOf(account.provider);
+            const local = localCooldowns.get(`${family}\u0000${account.id}`) ?? null;
+            const adapterCoolingUntil = Number(account.coolingUntil) || 0;
+            const routerCoolingUntil = local && Number(local.until) > now ? Number(local.until) : 0;
+            const coolingUntil = Math.max(adapterCoolingUntil, routerCoolingUntil);
+            const coolingActive = coolingUntil > now;
             return {
                 id: account.id,
                 accessId,
@@ -3111,10 +3126,13 @@ app.get('/api/router/access/accounts', async (request) => {
                 name: account.name ?? '',
                 status: account.status,
                 enabled: account.enabled === true,
-                routable: account.routable === true,
+                /** 本侧冷却中也不可路由（调度器门卫同口径：accountBlockReason 认 localCooldown） */
+                routable: account.routable === true && !coolingActive,
                 needsRelogin: account.needsRelogin === true,
                 expiresAt: account.expiresAt ?? 0,
-                coolingUntil: account.coolingUntil ?? 0,
+                coolingUntil,
+                /** 本侧冷却原因（人话，页面悬停展示；适配器侧冷却没有原因时留空） */
+                coolingReason: local?.reason || '',
                 balance: account.balance ?? null,
                 quotas: account.quotas ?? [],
                 creditExpiry: soonest
@@ -3127,7 +3145,7 @@ app.get('/api/router/access/accounts', async (request) => {
                         snapshotAt: Number(account.usage?.snapshotAt) || 0
                     }
                     : null,
-                /** 适配器附加的只读读数（如 workbuddy 的逐号额度窗口 / 逐号积分），页面按需展示 */
+                /** 适配器附加的只读读数（如 workbuddy 的模型级限流 / 逐号额度窗口 / 逐号积分），页面按需展示 */
                 meta: account.meta ?? {}
             };
         })

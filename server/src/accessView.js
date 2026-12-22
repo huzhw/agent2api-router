@@ -118,6 +118,8 @@ function mapAccountForPage(account, channel, rank) {
         needsRelogin: account?.needsRelogin === true,
         needsReloginReason: '',
         expiresAt: numberOrNull(account?.expiresAt) ?? 0,
+        coolingUntil: numberOrNull(account?.coolingUntil) ?? 0,
+        quotas: Array.isArray(account?.quotas) ? account.quotas : [],
         limited: capHit || zeroBlocked || account?.limited === true,
         limitedReason,
         blockedSource: zeroBlocked ? 'zero' : '',
