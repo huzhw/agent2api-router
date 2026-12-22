@@ -178,7 +178,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     </tbody>
                 </table>
                 <div class="plan-notice info">
-                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API / WorkBuddy2API 模型级限流）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
                 <table class="plan-table plan-switch-table">
@@ -195,11 +195,11 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts / WorkBuddy2API 模型级限流）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效 / qwenwork 上游拒绝 / Zcode2API 模型不可用的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效 / qwenwork 上游拒绝 / Zcode2API 模型不可用 / WorkBuddy2API 模型级限流（429 + 6004，只排除该号 × 该模型到 reset 时刻）的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>

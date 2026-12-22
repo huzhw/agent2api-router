@@ -411,6 +411,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         switch (decision.kind) {
             case 'rateLimit':
                 return '429 限流';
+            case 'modelRateLimit':
+                return '429 模型级限流（只排除该号 × 该模型）';
             case 'quota':
                 return '额度耗尽';
             case 'auth':

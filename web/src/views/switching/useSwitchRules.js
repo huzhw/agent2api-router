@@ -132,7 +132,8 @@ export function useSwitchRules() {
 OfficeAce AppKey 失效（401，正文含 APIG.1009 / AppKey or AppSecret is invalid）→ 只冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.officeaceAuthLock * 1000)}（固定值），不退避渠道、不加失败换号锁，本单换渠道重试（上游鉴权偶发拒绝，同号一分钟后又可 200）；
 OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked）→ 冷却该号 ${fmtDuration(FIXED_FAILURE_SEC.officeaceMaasLock * 1000)}（固定值），本单换渠道重试（账号凭据缺 modelAppKey，需人工到 OfficeAce 客户端接入一次，同步后自动恢复）；
 Zcode2API 模型不可用（404，unsupported_model / model_not_allowed / model not found）→ 只排除该「渠道 × 模型」条目 ${FIXED_FAILURE_SEC.zcode2apiModelExclude} 秒（固定值），不锁号、不退避渠道，本单换渠道重试；
-Zcode2API 专用 key / 账号凭证被拒（401 / 403）→ 只冷却该号 ${Math.round(FIXED_FAILURE_SEC.zcode2apiAuthLock / 60)} 分钟（固定值），不退避渠道、不加失败换号锁，本单换渠道重试。`;
+Zcode2API 专用 key / 账号凭证被拒（401 / 403）→ 只冷却该号 ${Math.round(FIXED_FAILURE_SEC.zcode2apiAuthLock / 60)} 分钟（固定值），不退避渠道、不加失败换号锁，本单换渠道重试；
+WorkBuddy 模型级限流（429 / 上游 6004，文案含「超出频率限制」「切换其他模型」或 hub 的模型冷却提示）→ 只排除该「号 × 模型」到上游 reset 时刻（24 小时信任上限，保 60 秒下限），不锁整号、不走出口连带、不退避渠道、不加失败换号锁，同号其它模型和其它号照常，本单换号 / 换渠道重试。`;
         return { stage1, stage2, stage3, stage4, stage5, stageVendor };
     });
 

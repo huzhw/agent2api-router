@@ -655,6 +655,15 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
                 input.contextCapSec = Number(routing.contextCapSec ?? ROUTING_DURATION_DEFAULTS.contextCapSec);
             }
         }
+        // 「只排除该号 × 该模型，时长跟着上游恢复时刻走」（WorkBuddy 6004 模型级限流）：
+        // 采信 reset_at（24 小时信任上限由 upstreamRecoverAtMs 卡住），保 60 秒下限；
+        // 上游没给恢复时刻就按通用 429 兜底冷却（accountCooldownSec + 抖动），同样只落
+        // 在「号 × 模型」上，不牵连整号 / 同出口兄弟号 / 整条渠道。
+        if (input.accountModelExcludeFromReset === true) {
+            delete input.accountModelExcludeFromReset;
+            const fallbackSec = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
+            input.accountModelExcludeSec = Math.max(60, cooldownSeconds(fallbackSec));
+        }
         return decision(input);
     }
 

@@ -72,7 +72,7 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
     assert.equal(agentRules.length, 19 + agentInflightRules.length);
     const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
-    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['inflight-limit-wb']);
+    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['workbuddy2api-model-rate-limit', 'inflight-limit-wb']);
     assert.deepEqual(zcodeRules.map(rule => rule.id).sort(), ['zcode2api-key-denied', 'zcode2api-model-unavailable']);
     // zcode2api 两条必须挂在裸渠道 id 'zcode' 上，且显式写自己的接入
     for (const rule of zcodeRules) {
@@ -102,6 +102,40 @@ test('规则表：通配规则只能出现在数组末尾（有通配时必须�
             `第 ${index} 条必须是通配规则：通配只能连续放在数组末尾`
         );
     }
+});
+
+test('workbuddy2api 模型级限流：429 + 6004 只排除号 × 模型到 reset，不锁号、不出口连带', () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 79886;
+    const body = JSON.stringify({
+        error: {
+            message: 'upstream rate limit reached for this model; retry in 79886s - {"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-12-23 12:04:44 UTC+8 重置，您也可以切换其他模型继续使用。","resetAt":' + resetAt + '}',
+            type: 'rate_limit_error',
+            code: 429,
+            retry_after: 79886,
+            reset_at: resetAt
+        }
+    });
+    const decision = classifyFailure({ status: 429, bodyText: body, routing, provider: 'wb', accessId: 'workbuddy2api' });
+    assert.equal(decision.kind, 'modelRateLimit');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.accountCooldownSec, null, '不锁整号');
+    assert.equal(decision.channelBackoffSec, null, '不退避渠道');
+    assert.equal(decision.punishChannel, false, '不罚换号锁');
+    assert.equal(decision.modelExcludeSec, null, '不排除整条渠道的模型条目');
+    assert.ok(decision.accountModelExcludeSec >= 79880 && decision.accountModelExcludeSec <= 79890,
+        `应采信 reset_at 约 79886 秒，实际 ${decision.accountModelExcludeSec}`);
+    // 普通 429（没有模型级限流文案）仍走通用 429
+    const plain = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({ message: 'too many requests, slow down' }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(plain.kind, 'rateLimit');
+    // 别的接入不吃这条规则
+    const other = classifyFailure({ status: 429, bodyText: body, routing, provider: 'wb', accessId: 'agent2api' });
+    assert.equal(other.kind, 'rateLimit');
 });
 
 test('zcode2api 404 模型不可用：routeEmptyOther + 条目排除 60 秒 + 不透传', () => {

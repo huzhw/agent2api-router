@@ -362,6 +362,19 @@ ROW_TEXT['modelscope-no-provider-400'] = {
     rowClass: 'row-chan'
 };
 
+// WorkBuddy 模型级限流（2026-12-22 加）：6004 只限「一个号 × 一个模型」，
+// 按通用 429 会把整号（+ 出口连带）锁到 reset_at（实测近 22 小时）
+ROW_TEXT['workbuddy2api-model-rate-limit'] = {
+    how: 'WorkBuddy（workbuddy2api.wb）返回 429，文案含「超出频率限制」/「切换其他模型」/ "code":6004'
+        + '，或 hub 的模型冷却提示（rate limit reached for this model / cooling the upstream / waiting for the upstream）',
+    who: '该「号 × 模型」组合',
+    lock: () => '按上游 reset_at 排除该号 × 该模型（24 小时信任上限，保 60 秒下限）；没给恢复时刻按通用 429 兜底冷却',
+    impact: () => '上游 6004 是「一个号的一个模型」额度用满 / 限流（同号其它模型照常，与日报管家「限 · dp · 12-23 12:04」同口径）：'
+        + '不锁整号、不走出口连带、不退避渠道、不加失败换号锁、不计 429 升级；只排除该号在该模型上的服务，'
+        + '本单换号 / 换渠道重试，其它号和其它模型继续接单',
+    rowClass: 'row-acct'
+};
+
 // 外部并发闸的规则也在规则表里（id = inflight-limit-<provider>），文案按闸目标动态生成
 for (const target of EXTERNAL_INFLIGHT_TARGETS) {
     ROW_TEXT[`inflight-limit-${target.provider}`] = {

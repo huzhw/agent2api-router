@@ -201,6 +201,9 @@ export const ACCESS_ZCODE2API = 'zcode2api';
 /** 规则归属：magpie 接入（本机 Magpie 网关，按 provider 分渠道） */
 export const ACCESS_MAGPIE = 'magpie';
 
+/** 规则归属：workbuddy2api 接入（Hub 直连，按真实账号选路） */
+export const ACCESS_WORKBUDDY2API = 'workbuddy2api';
+
 /**
  * zcode2api 模型不可用的条目排除时长：真源在 shared/failureDurations.js 的
  * FIXED_FAILURE_SEC.zcode2apiModelExclude（前后端同一份）。
@@ -734,6 +737,48 @@ export const PROVIDER_FAILURE_RULES = [
             punishChannel: false,
             passthrough: false,
             reason: 'zcode2api 专用 key / 账号凭证被拒（冷却该号，换渠道重试）'
+        }
+    },
+    /**
+     * WorkBuddy 模型级限流（429 / 上游业务码 6004）：上游明说「您的使用量已超出频率限制，
+     * 将在 <时间> 重置，您也可以切换其他模型继续使用」——只限「这一个号 × 这一个模型」，
+     * 同号其它模型和其它号照常（hub 自己的 wb_accounts.py 也按同一口径把 6004 记成模型冷却）。
+     * 按通用 429 会把整号冷却到 reset_at（实测近 22 小时），叠加 lockScope=channelEgress
+     * 还会连带同出口全部号 —— 一个模型限额就把整条渠道锁到第二天。这里只排除该
+     * 「账号 × 模型」到上游 reset 时刻（24 小时信任上限内），不锁号、不出口连带、
+     * 不退避渠道、不罚换号锁、不计 429 升级。
+     */
+    {
+        id: 'workbuddy2api-model-rate-limit',
+        access: ACCESS_WORKBUDDY2API,
+        provider: 'wb',
+        label: 'WorkBuddy 模型级限流（429 / 上游 6004）',
+        match: {
+            statuses: [429],
+            // 上游 6004 原文在 message 里（hub 把它包成 detail 字符串，中文里带「超出频率限制」/
+            // 「切换其他模型」，也可能只剩转义 JSON 里的 "code":6004）；hub 自己判「该模型窗口
+            // 在冷却」时的 429 文案是 cooling / waiting for the upstream ... window。
+            ignoreCase: true,
+            messageIncludes: [
+                '超出频率限制',
+                '切换其他模型',
+                '"code":6004',
+                'rate limit reached for this model',
+                'cooling the upstream',
+                'waiting for the upstream'
+            ]
+        },
+        decision: {
+            kind: 'modelRateLimit',
+            retryable: true,
+            // 只排除该「号 × 模型」：不锁整号、不走 channelEgress 出口连带、不退避渠道、
+            // 不罚换号锁、不计 429 升级（proxy 的出口连带与升级只认 kind === 'rateLimit'）
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            punishChannel: false,
+            // 由 failurePolicy 按上游 reset_at 动态算 accountModelExcludeSec（24h 上限、保 60 秒）
+            accountModelExcludeFromReset: true,
+            reason: 'WorkBuddy 模型级限流（只排除该号在该模型上的服务，同号其它模型照常；本单换号 / 换渠道重试）'
         }
     },
     // 入口并发已满：渠道上游是别的号池入口（面板 /wbhub/v1），入口的并发总闸满了。

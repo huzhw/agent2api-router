@@ -49,7 +49,8 @@ import {
     ACCESS_WILDCARD,
     ACCESS_AGENT2API,
     ACCESS_ZCODE2API,
-    ACCESS_MAGPIE
+    ACCESS_MAGPIE,
+    ACCESS_WORKBUDDY2API
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
@@ -517,6 +518,20 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.magpieUsageCapLock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · magpie-usage-cap-429'
+        },
+        {
+            key: 'workbuddyModelRateLimit',
+            access: ACCESS_WORKBUDDY2API,
+            label: 'WorkBuddy 模型级限流（429 / 上游 6004）',
+            trigger: 'workbuddy2api 的 wb 渠道返回 429，文案含「超出频率限制」/「切换其他模型」/ 6004'
+                + ' 或 hub 的模型冷却提示（upstream rate limit reached for this model / cooling the upstream）',
+            scope: '账号 × 模型（只排除这个组合）',
+            action: '不锁整号、不走出口连带、不退避渠道、不罚换号锁、不计 429 升级；'
+                + '只排除该号在该模型上的服务，同号其它模型和其它号照常，本单换号 / 换渠道重试',
+            current: '按上游 reset_at（24 小时信任上限，保 60 秒下限）；'
+                + '没给恢复时刻按通用 429 兜底冷却（accountCooldownSec + 抖动）',
+            params: [],
+            source: 'providerFailureRules.js · workbuddy2api-model-rate-limit'
         },
         {
             key: 'externalInflight',
