@@ -819,7 +819,13 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
           SUM(credit) credit,
           SUM(CASE WHEN ${PEAK_COND} THEN prompt_tokens ELSE 0 END) promptPeak,
           SUM(CASE WHEN ${PEAK_COND} THEN completion_tokens ELSE 0 END) completionPeak,
-          SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak
+          SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak,
+          SUM(CASE WHEN credit > 0 THEN prompt_tokens ELSE 0 END) creditPromptTokens,
+          SUM(CASE WHEN credit > 0 THEN completion_tokens ELSE 0 END) creditCompletionTokens,
+          SUM(CASE WHEN credit > 0 THEN cache_read_tokens ELSE 0 END) creditCachedTokens,
+          SUM(CASE WHEN credit > 0 AND ${PEAK_COND} THEN prompt_tokens ELSE 0 END) creditPromptPeak,
+          SUM(CASE WHEN credit > 0 AND ${PEAK_COND} THEN completion_tokens ELSE 0 END) creditCompletionPeak,
+          SUM(CASE WHEN credit > 0 AND ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) creditCachePeak
         FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
         GROUP BY provider, upstream_model`).all(dayStart, dayEnd));
                 liveAihot = 0;
@@ -848,6 +854,29 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                         row.costCny = null;
                         liveUnpriced += Number(row.requests) || 0;
                     }
+                    // 「记了积分那批请求」自己的花费（与 credit 同批行配对）：挂件渠道积分价用
+                    // creditCostCny ÷ credit，不能拿全渠道花费除部分请求的 credit（覆盖不全时价会虚高）。
+                    if ((Number(row.credit) || 0) > 0) {
+                        const creditPromptTokens = Number(row.creditPromptTokens) || 0;
+                        const creditCompletionTokens = Number(row.creditCompletionTokens) || 0;
+                        const creditCachedTokens = Number(row.creditCachedTokens) || 0;
+                        const creditPromptPeak = Number(row.creditPromptPeak) || 0;
+                        const creditCompletionPeak = Number(row.creditCompletionPeak) || 0;
+                        const creditCachePeak = Number(row.creditCachePeak) || 0;
+                        const creditCost = await aihot.costOfSplit(
+                            String(row.upstream_model || ''),
+                            { prompt_tokens: creditPromptPeak, completion_tokens: creditCompletionPeak, cached_tokens: creditCachePeak },
+                            {
+                                prompt_tokens: Math.max(0, creditPromptTokens - creditPromptPeak),
+                                completion_tokens: Math.max(0, creditCompletionTokens - creditCompletionPeak),
+                                cached_tokens: Math.max(0, creditCachedTokens - creditCachePeak)
+                            },
+                            String(row.provider || '')
+                        );
+                        row.creditCostCny = creditCost ? creditCost.cny : 0;
+                    } else {
+                        row.creditCostCny = 0;
+                    }
                 }
                 liveAihot = Math.round(liveAihot * 1e6) / 1e6;
             } catch {
@@ -866,28 +895,33 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
             // 顺带带出每渠道的累计花费(costCny)与累计积分(credit)：挂件「渠道积分价」用 ——
             // 渠道积分价 = 累计花费 ÷ 渠道余额 JSON 里的已用积分(该渠道自己的记账单位)。
             // 2026-12-11 起花费统一用 AIHOT 官方价（入账冻结），网关那把美元尺不再当主口径。
+            // creditCostCny 只统计 credit > 0 那批行的花费，与 credit 同一批请求 —— 部分模型记了
+            // credit、部分没有时，全渠道花费 ÷ 部分 credit 会把渠道价虚高（小浣熊实见 800 倍）。
             const histProv = await q(`SELECT provider, COALESCE(SUM(requests),0) requests,
         COALESCE(SUM(total_tokens),0) tokens, COALESCE(SUM(cost_cny_aihot),0) costCny,
-        COALESCE(SUM(credit),0) credit
+        COALESCE(SUM(credit),0) credit,
+        COALESCE(SUM(CASE WHEN credit > 0 THEN cost_cny_aihot ELSE 0 END),0) creditCostCny
       FROM agent2api_usage_daily WHERE stat_date < ? GROUP BY provider`, [today]);
-            const provMap = new Map(); // provider → { requests, tokens, costCny, credit }
+            const provMap = new Map(); // provider → { requests, tokens, costCny, credit, creditCostCny }
             for (const row of histProv) {
                 provMap.set(String(row.provider || ''), {
                     requests: Number(row.requests) || 0,
                     tokens: Number(row.tokens) || 0,
                     costCny: Number(row.costCny) || 0,
-                    credit: Number(row.credit) || 0
+                    credit: Number(row.credit) || 0,
+                    creditCostCny: Number(row.creditCostCny) || 0
                 });
             }
             if (live && liveModelRows) {
                 // 今天的活水分渠道补上；成本已在上面按模型算好（AIHOT），这里只按渠道求和
                 for (const row of liveModelRows) {
                     const key = String(row.provider || '');
-                    const item = provMap.get(key) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
+                    const item = provMap.get(key) || { requests: 0, tokens: 0, costCny: 0, credit: 0, creditCostCny: 0 };
                     item.requests += Number(row.requests) || 0;
                     item.tokens += Number(row.totalTokens) || 0;
                     item.costCny += Number(row.costCny) || 0;
                     item.credit += Number(row.credit) || 0;
+                    item.creditCostCny += Number(row.creditCostCny) || 0;
                     provMap.set(key, item);
                 }
             }
@@ -905,11 +939,12 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     if (!source) {
                         continue;
                     }
-                    const target = provMap.get(to) || { requests: 0, tokens: 0, costCny: 0, credit: 0 };
+                    const target = provMap.get(to) || { requests: 0, tokens: 0, costCny: 0, credit: 0, creditCostCny: 0 };
                     target.requests += source.requests;
                     target.tokens += source.tokens;
                     target.costCny += source.costCny;
                     target.credit += source.credit;
+                    target.creditCostCny += source.creditCostCny;
                     provMap.set(to, target);
                     provMap.delete(from);
                 }
@@ -923,7 +958,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                     requests: value.requests,
                     tokens: value.tokens,
                     costCny: value.costCny,
-                    credit: value.credit
+                    credit: value.credit,
+                    creditCostCny: value.creditCostCny
                 }))
                 .sort((left, right) => right.requests - left.requests);
         } catch (error) {

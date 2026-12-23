@@ -278,7 +278,8 @@ nssm start agent2api-router
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
 - `POST /api/router/tasks/run`：手动触发一个定时任务（body `{label}`，与「定时任务」页的行名一致）；
   同一任务正在跑回 409，结果照常记进任务台账
-- `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）；`?access=zcode2api` 读 zcode2api 那本（无计价）
+- `GET /api/router/ledger`：消耗小账（今日 / 累计 / 模型分布 / 每渠道累计）；`?access=zcode2api` 读 zcode2api 那本（无计价）。
+  每渠道行带 `costCny` / `credit` / `creditCostCny`（`creditCostCny` 只统计 `credit > 0` 那批请求的 AIHOT 花费，与 `credit` 同批配对）
 - `GET /api/router/ledger/monthly`：请求汇总（当月逐日 + 往月每月）；同样支持 `?access=`
 - `GET /api/router/ledger/requests`：逐条请求明细（分页 + 筛选 + 合计；`fresh=1` 先现搬一轮归档）；同样支持 `?access=`
 - `GET /api/router/ledger/stability`：按号聚合近 N 天（默认 3 天，窗口 = 明细归档保留期）的成败与延迟
