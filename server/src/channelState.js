@@ -860,13 +860,19 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
-    /** 换号：要求处理中已清零且锁空闲；调用方先 beginSwitch 再 completeSwitch。 */
-    function beginSwitch(provider, now = Date.now()) {
+    /** 换号：要求处理中已清零且锁空闲；调用方先 beginSwitch 再 completeSwitch。
+     *
+     * @param {string} provider 渠道（复合键 / 族键均可）
+     * @param {number} [now] 当前时刻
+     * @param {{bypassLock?: boolean}} [options] bypassLock=true 时忽略换号锁：
+     *        只给「活跃号因余额区间限制停选」这一种周期状态用，其它换号原因仍受锁约束
+     */
+    function beginSwitch(provider, now = Date.now(), options = {}) {
         const state = stateOf(provider);
         if (state.switching) {
             return false;
         }
-        if (state.switchLockUntil > now) {
+        if (options.bypassLock !== true && state.switchLockUntil > now) {
             return false;
         }
         if (state.inFlight > 0) {

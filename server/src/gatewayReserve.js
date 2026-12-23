@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR, DEFAULTS } from './config.js';
 import { beijingClock, parseHm } from './checkinMakeup.js';
 import { normalizeBalance } from '../../shared/balanceView.js';
+import { withLimiterWriteLock } from './limiterWriteLock.js';
 
 /**
  * 保留积分（网关层）：每天把「余额低于阈值跳过」的限制器阈值换一个值，写回网关账号。
@@ -562,7 +563,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
      * 跑一轮轮换：读网关账号 → 按渠道算今天的值 → 逐号写限制器 → 回读核对 → 落进度。
      * 调用方先用 startRotate 做同步的前置判断，这里只管干活。
      */
-    async function rotate(conf, clock, trigger) {
+    async function rotateUnlocked(conf, clock, trigger) {
         const startedAt = Date.now();
         const plan = planForToday(clock);
         const items = [];
@@ -643,7 +644,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
      * 账号用「余额不足自动禁用」的不动它（那不是保留积分写的）；本来就没有余额规则的记「无需还原」；
      * 读不到插件缺省声明时整号不动（判不出缺省就不能写，写错会把缺省关掉）。
      */
-    async function resetThresholds() {
+    async function resetThresholdsUnlocked() {
         const conf = settings();
         if (conf.enabled) {
             return { ok: false, error: '保留积分还开着：先停用再还原，否则下一轮轮换会写回' };
@@ -740,7 +741,7 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
      * - 只在保留积分停用时允许（开着的话轮换会按配置改写阈值，两边打架）；
      * - 逐号串行、写后回读核对，单号失败不影响其余。
      */
-    async function restoreDefaults({ dryRun = true, providers = null } = {}) {
+    async function restoreDefaultsUnlocked({ dryRun = true, providers = null } = {}) {
         const conf = settings();
         if (conf.enabled) {
             return { ok: false, error: '保留积分还开着：先停用再补回，否则下一轮轮换会改写阈值' };
@@ -844,6 +845,19 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         } finally {
             running = false;
         }
+    }
+
+    /** 写入限制器统一走进程内锁：与余额区间限制的校准 / 还原串行，避免两边整组互踩。 */
+    function rotate(conf, clock, trigger) {
+        return withLimiterWriteLock(() => rotateUnlocked(conf, clock, trigger));
+    }
+
+    function resetThresholds() {
+        return withLimiterWriteLock(() => resetThresholdsUnlocked());
+    }
+
+    function restoreDefaults(options = {}) {
+        return withLimiterWriteLock(() => restoreDefaultsUnlocked(options));
     }
 
     /**

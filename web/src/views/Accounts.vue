@@ -429,6 +429,18 @@ function statusMeta(account) {
  * 阈值数字只在 threshold 分支带，单位跟该号余额读数一致。
  * 模型级受限（limiterBlockedModels 非空）只在号本身正常时显示 —— 那时号还能跑别的模型。
  */
+/**
+ * 严格数值：null / undefined / 空串 / 非有限数返回 null。
+ * 不能直接 Number(value) —— Number(null) 是 0，会把「没读数」显示成余额 0。
+ */
+function strictNumber(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
 /** 余额区间限制读数（没有配置该渠道时返回 null） */
 function rangeMeta(account) {
     const range = account?.balanceRange;
@@ -438,15 +450,22 @@ function rangeMeta(account) {
     const unit = usageUnitLabel(String(range.unit || account?.balance?.unit || '')).trim();
     const floor = Number(range.floor);
     const ceil = Number(range.ceil);
-    const remaining = Number(range.remaining);
-    let armed = false;
-    if (range.armed === true) {
-        armed = true;
-    }
+    const remaining = strictNumber(range.remaining);
+    const armed = range.armed === true;
     const bounds = `${fmtNumber(floor)}–${fmtNumber(ceil)}`;
     let detail = bounds;
-    if (Number.isFinite(remaining)) {
+    if (remaining !== null) {
         detail = `${bounds} · 余 ${fmtNumber(remaining)}${unit ? ` ${unit}` : ''}`;
+    }
+    // 读不到读数 / 读数过期：Router 不拿旧读数判定（不拦这个号），页面标未知而不是攒分中
+    if (range.unknown === true) {
+        const reason = range.readingMissing === true ? '读不到额度读数' : '读数超过 6 小时没更新';
+        return {
+            text: '读数未知',
+            cls: 'warn',
+            detail,
+            title: `余额区间限制：${reason}，此刻不判定放量 / 停选，Router 不会因为区间限制跳过这个号`
+        };
     }
     let text = '攒分中';
     let cls = 'warn';
@@ -474,11 +493,11 @@ function limitMeta(account) {
     }
     if (account.limitedReason === 'balanceRange') {
         const range = account.balanceRange ?? null;
-        const left = Number(range?.remaining ?? account.balance?.remaining);
+        const left = strictNumber(range?.remaining ?? account.balance?.remaining);
         const unit = usageUnitLabel(String(range?.unit || account.balance?.unit || '')).trim();
         const floorText = range ? `${fmtNumber(range.floor)}${unit ? ` ${unit}` : ''}` : '';
         const ceilText = range ? `${fmtNumber(range.ceil)}${unit ? ` ${unit}` : ''}` : '';
-        const leftText = Number.isFinite(left) ? `${fmtNumber(left)}${unit ? ` ${unit}` : ''}` : '';
+        const leftText = left !== null ? `${fmtNumber(left)}${unit ? ` ${unit}` : ''}` : '';
         return {
             text: '区间限制·攒分中',
             cls: 'warn',

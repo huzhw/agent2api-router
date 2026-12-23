@@ -393,6 +393,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
         // 旧号为何不可用：门卫挡住（精确）+ 条目被淘汰（粗）两张表，取用时门卫优先
         const activeGateBlocks = new Map();
         const activeEntryDrops = new Map();
+        // 活跃号仅因「余额区间限制·攒分中」不可用：允许不等换号锁就换到同渠道其它可用号
+        const activeRangeBlocks = new Set();
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
                 const caps = member.capabilities;
@@ -568,7 +570,11 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         continue;
                     }
                     if (!registry.isAccountRoutable(account)) {
-                        blockedAccounts.push({ accountId, reason: 'notRoutable' });
+                        // 区间限制停选是余额周期状态，不是号坏了；标记出来供换号时放宽换号锁
+                        const balanceRangeBlocked = account?.balanceRange?.blocked === true
+                            || account?.lastError === 'balanceRange'
+                            || account?.limitedReason === 'balanceRange';
+                        blockedAccounts.push({ accountId, reason: 'notRoutable', balanceRangeBlocked });
                         continue;
                     }
                     if (registry.hasAcctGroup(member.provider, member.model, accountId)) {
@@ -585,6 +591,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                         const hit = blockedAccounts.find(block => block.accountId === activeAccount);
                         if (hit) {
                             activeGateBlocks.set(member.provider, hit.reason);
+                            if (hit.balanceRangeBlocked === true) {
+                                activeRangeBlocks.add(member.provider);
+                            }
                         }
                     }
                     continue;
@@ -594,6 +603,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     const hit = blockedAccounts.find(block => block.accountId === activeAccount);
                     if (hit) {
                         activeGateBlocks.set(member.provider, hit.reason);
+                        if (hit.balanceRangeBlocked === true) {
+                            activeRangeBlocks.add(member.provider);
+                        }
                     }
                 }
                 const list = byProvider.get(member.provider) ?? [];
@@ -710,16 +722,19 @@ export function createScheduler({ config, channelState, registry, metrics = null
             let sticky;
             let servable;
             let switchReason = null;
+            let switchBypassLock = false;
             if (activeUsable) {
                 sticky = 0;
                 servable = entries.filter(entry => entry.accounts.includes(active));
             } else if (!active) {
                 sticky = 1;
                 servable = entries;
-            } else if (state.inFlight === 0 && !channelState.isSwitchLocked(provider, now)) {
+            } else if (state.inFlight === 0 && (!channelState.isSwitchLocked(provider, now) || activeRangeBlocks.has(provider))) {
                 // 换号：旧号还在，但这次用不了了（卡门卫 / 不在本轮服务范围）
+                // 仅「余额区间限制」导致旧号不可用时可不等换号锁（周期状态，不该让渠道空等锁过期）
                 sticky = 2;
                 servable = entries;
+                switchBypassLock = activeRangeBlocks.has(provider);
                 if (activeGateBlocks.has(provider)) {
                     switchReason = activeGateBlocks.get(provider);
                 } else if (activeEntryDrops.has(provider)) {
@@ -793,6 +808,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 entry,
                 sticky,
                 switchReason,
+                switchBypassLock,
                 capScore: ranked[0].cap,
                 // 归类行键（快照审计用）：代表条目按归类映射 / 内置猜法归属的家族键，决策弹窗展示，一眼核对映射生效
                 groupKey: resolveModelGroup(channelId, entry.model, aliases).key,
@@ -989,6 +1005,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
             // 选中渠道族此刻可服务号数（429 升级账号门槛收敛用，见 channelState.noteRateLimit）
             familyAccountCount: familyAccounts.size,
             score: picked.sticky,
+            // 仅当活跃号因余额区间限制停选时置 true：proxy 换号时允许不等换号锁
+            switchBypassLock: picked.switchBypassLock === true,
             tier,
             contextTokens,
             outputTokens,

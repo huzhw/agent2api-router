@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
     normalizeBalanceRange,
+    validateBalanceRangeInput,
     pickRangeReading,
     nextRangeState,
     findBalanceSkipGroup,
@@ -248,14 +249,111 @@ test('evaluate 迟滞状态跨重启保留、跨天不清零', () => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('evaluate 未配置渠道 / 读不到读数不拦', () => {
+test('evaluate 未配置渠道返回 null / 读不到读数标 unknown 但不拦', () => {
     const { dir, file } = tempStateFile();
     const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
     const client = { async accounts() { return { accounts: [] }; } };
     const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
     assert.equal(range.evaluate({ id: 'acc-1', provider: 'trae' }, raccoonUsage(100), 1), null);
-    assert.equal(range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, { error: '读取失败' }, 1), null);
-    assert.equal(range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, null, 1), null);
+    const errorReading = range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, { error: '读取失败' }, 1);
+    assert.equal(errorReading.unknown, true);
+    assert.equal(errorReading.blocked, false);
+    assert.equal(errorReading.remaining, null);
+    const missing = range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, null, 1);
+    assert.equal(missing.unknown, true);
+    assert.equal(missing.readingMissing, true);
+    assert.equal(missing.blocked, false);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('pickRangeReading 缺失 remaining 不当 0，百分比窗口不参与', () => {
+    // 第一条窗口 remaining 缺失：跳过它，不能返回 0
+    const withEmptyWindow = {
+        windows: [
+            { window: 'Empty', label: 'Empty', unit: 'credits', aside: false, remaining: null },
+            { window: 'Credits', label: 'Credits', unit: 'credits', aside: false, remaining: 777 }
+        ],
+        quotaSources: []
+    };
+    assert.deepEqual(pickRangeReading(withEmptyWindow, ''), { remaining: 777, window: 'Credits', unit: 'credits' });
+    // 显式窗口命中但单位是百分比：同样拒绝，不拿 80% 当 80 分
+    const percentSource = {
+        windows: [],
+        quotaSources: [{ id: 'p', label: '百分比', unit: '%', remaining: 80 }]
+    };
+    assert.equal(pickRangeReading(percentSource, '百分比'), null);
+    const percentWindow = {
+        windows: [{ window: 'pct', label: 'pct', unit: '%', aside: false, remaining: 80 }],
+        quotaSources: []
+    };
+    assert.equal(pickRangeReading(percentWindow, 'pct'), null);
+    // 空串 / 布尔也不能被 Number 强转成 0
+    const blank = { windows: [], quotaSources: [{ id: 'q', label: 'Q', unit: '积分', remaining: '' }] };
+    assert.equal(pickRangeReading(blank, 'Q'), null);
+});
+
+test('validateBalanceRangeInput 拦住空值 / 越界 / 同族重复', () => {
+    assert.deepEqual(validateBalanceRangeInput({
+        enabled: true,
+        floor: 100,
+        ceil: 1000,
+        providers: { raccoon: { floor: 100, ceil: 1000, window: 'Credits', note: '' } }
+    }), []);
+    const blankFloor = validateBalanceRangeInput({ enabled: true, floor: '', ceil: 1000, providers: {} });
+    assert.equal(blankFloor.some(item => item.includes('floor 不能为空')), true);
+    const blankCeil = validateBalanceRangeInput({ enabled: true, floor: 100, ceil: null, providers: {} });
+    assert.equal(blankCeil.some(item => item.includes('ceil 不能为空')), true);
+    const reversed = validateBalanceRangeInput({
+        enabled: true,
+        floor: 100,
+        ceil: 1000,
+        providers: { raccoon: { floor: 1000, ceil: 100 } }
+    });
+    assert.equal(reversed.some(item => item.includes('上限 ceil 必须大于下限 floor')), true);
+    const duplicate = validateBalanceRangeInput({
+        enabled: true,
+        floor: 100,
+        ceil: 1000,
+        providers: {
+            raccoon: { floor: 100, ceil: 1000 },
+            'raccoon-plugin': { floor: 200, ceil: 1200 }
+        }
+    }, { familyKeyOf: () => 'raccoon' });
+    assert.equal(duplicate.some(item => item.includes('同一渠道族')), true);
+});
+
+test('evaluate 读数缺失 / 过期不改放量状态，窗口变化才重置', () => {
+    const { dir, file } = tempStateFile();
+    const autoConfig = {
+        enabled: true,
+        floor: 100,
+        ceil: 1000,
+        providers: { 'raccoon-plugin': { floor: 100, ceil: 1000, window: '', note: '' } }
+    };
+    const config = { routing: { balanceRange: normalizeBalanceRange(autoConfig) } };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    const account = { id: 'acc-1', provider: 'raccoon-plugin', name: '小浣熊' };
+    const armedUsage = raccoonUsage(1500);
+    armedUsage.at = 1000;
+    const armed = range.evaluate(account, armedUsage, 1000);
+    assert.equal(armed.armed, true);
+    // 读数过期（超过 6 小时）：不放量也不拦，状态保持 armed 但标 unknown
+    const stale = range.evaluate(account, armedUsage, 1000 + 7 * 60 * 60 * 1000);
+    assert.equal(stale.unknown, true);
+    assert.equal(stale.stale, true);
+    assert.equal(stale.blocked, false);
+    assert.equal(stale.armed, true);
+    // 换到另一个窗口、读数在 floor 与 ceil 之间：旧的放量标记不能沿用
+    const otherWindow = {
+        windows: [{ window: 'Other', label: 'Other', unit: 'credits', aside: false, remaining: 500 }],
+        quotaSources: [],
+        at: 2000
+    };
+    const changed = range.evaluate(account, otherWindow, 2000);
+    assert.equal(changed.window, 'Other');
+    assert.equal(changed.armed, false);
+    assert.equal(changed.blocked, true);
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -338,5 +436,170 @@ test('calibrate 关闭开关时不写网关', async () => {
     const result = await range.calibrate('manual');
     assert.equal(result.reason, 'disabled');
     assert.equal(called, 0);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('calibrate 跳过停用条件组，不把它当成已写入', async () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    const disabledGroup = { ...raccoonGroup(200), enabled: false };
+    const client = {
+        async accounts() {
+            return { accounts: [{ id: 'acc-1', provider: 'raccoon-plugin', name: 'A', limiterGroups: [disabledGroup] }] };
+        },
+        async usageSnapshot() { return { results: [] }; },
+        async updateAccountLimiterGroups() { throw new Error('不该写网关'); }
+    };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    const result = await range.calibrate('manual');
+    assert.equal(result.skipped, 1);
+    assert.equal(result.done, 0);
+    // 全是跳过时不能报「成功」：页面要能看出没校准到东西
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.gateway.counts.skipped, 1);
+    assert.match(saved.gateway.lastDetail, /跳过 1/);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('restoreThresholds 按底稿还原原值，人工改过的不动', async () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    const writes = [];
+    let current = { id: 'acc-1', provider: 'raccoon-plugin', name: 'A', limiterGroups: [raccoonGroup(200)] };
+    const client = {
+        async accounts() { return { accounts: [current] }; },
+        async usageSnapshot() { return { results: [] }; },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            writes.push({ id, limiterGroups });
+            current = { ...current, limiterGroups: JSON.parse(JSON.stringify(limiterGroups)) };
+            return { account: current };
+        }
+    };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    // 先校准一次：阈值 200 → 100，并记下底稿
+    const calibrated = await range.calibrate('manual');
+    assert.equal(calibrated.done, 1);
+    // 还原：写回底稿里的 200
+    const restored = await range.restoreThresholds({});
+    assert.equal(restored.ok, true);
+    assert.equal(restored.done, 1);
+    const written = writes[writes.length - 1].limiterGroups[0].conditions[0];
+    assert.equal(written.threshold, 200);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('restoreThresholds 网关值被人工改过时跳过，不覆盖', async () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    let writes = 0;
+    let current = { id: 'acc-1', provider: 'raccoon-plugin', name: 'A', limiterGroups: [raccoonGroup(200)] };
+    const client = {
+        async accounts() { return { accounts: [current] }; },
+        async usageSnapshot() { return { results: [] }; },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            writes += 1;
+            current = { ...current, limiterGroups: JSON.parse(JSON.stringify(limiterGroups)) };
+            return { account: current };
+        }
+    };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    await range.calibrate('manual');
+    // 人工把网关阈值改成 7
+    current = { ...current, limiterGroups: [raccoonGroup(7)] };
+    const restored = await range.restoreThresholds({});
+    assert.equal(restored.skipped, 1);
+    assert.equal(restored.done, 0);
+    assert.equal(writes, 1, '人工改过之后不能再写');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('calibrate 配置变更时停手，不按旧区间继续写', async () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    const writes = [];
+    const client = {
+        async accounts() {
+            return {
+                accounts: [
+                    { id: 'acc-1', provider: 'raccoon-plugin', name: 'A', limiterGroups: [raccoonGroup(200)] },
+                    { id: 'acc-2', provider: 'raccoon-plugin', name: 'B', limiterGroups: [raccoonGroup(200)] }
+                ]
+            };
+        },
+        async usageSnapshot() { return { results: [] }; },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            writes.push({ id, limiterGroups });
+            return { account: { id, limiterGroups: JSON.parse(JSON.stringify(limiterGroups)) } };
+        }
+    };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    // 第一次写完就改配置（模拟保存）：第二个号不该再按旧 floor 写
+    const original = client.updateAccountLimiterGroups;
+    client.updateAccountLimiterGroups = async (id, limiterGroups) => {
+        const result = await original(id, limiterGroups);
+        range.markConfigChanged();
+        return result;
+    };
+    const result = await range.calibrate('manual');
+    assert.equal(result.aborted, true);
+    assert.equal(writes.length, 1, '配置变更后不该继续写第二个号');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('restoreThresholds 没有底稿时按网关缺省口径还原', async () => {
+    const { dir, file } = tempStateFile();
+    // 老版本状态文件：只有 gateway 写入记录、没有 base 底稿
+    fs.writeFileSync(file, JSON.stringify({
+        accounts: {
+            'acc-1': {
+                armed: false,
+                gateway: { ok: true, threshold: 100, sourceId: 'window:script:Credits', enabled: true, at: 1, error: '' }
+            }
+        }
+    }), 'utf8');
+    const config = { routing: { balanceRange: normalizeBalanceRange({ ...RACCOON_CONFIG, enabled: false }) } };
+    const writes = [];
+    let current = { id: 'acc-1', provider: 'raccoon-plugin', name: 'A', limiterGroups: [raccoonGroup(100)] };
+    const client = {
+        async accounts() { return { accounts: [current] }; },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            writes.push({ id, limiterGroups });
+            current = { ...current, limiterGroups: JSON.parse(JSON.stringify(limiterGroups)) };
+            return { account: current };
+        }
+    };
+    const range = createBalanceRange({
+        config,
+        client,
+        stateFile: file,
+        familyKeyOf: (p) => p,
+        providerDefaultLimiters: () => ({ known: true, declared: [{ kind: 'balance', action: 'skip', threshold: 1 }] })
+    });
+    const result = await range.restoreThresholds({});
+    assert.equal(result.ok, true);
+    assert.equal(result.done, 1);
+    const cond = writes[0].limiterGroups[0].conditions[0];
+    assert.equal(cond.threshold, 1);
+    assert.equal(cond.sourceId, '');
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('status 与调度同口径：读数缺失时标 unknown，不显示攒分中', () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    // 先评估一次记下状态，再在读数缺失的情况下看状态页
+    range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin', name: 'A' }, raccoonUsage(500), 1);
+    const snapshot = range.status([{
+        id: 'acc-1',
+        provider: 'raccoon-plugin',
+        name: 'A',
+        usage: null
+    }]);
+    assert.equal(snapshot.rows[0].unknown, true);
+    assert.equal(snapshot.rows[0].readingMissing, true);
+    assert.equal(snapshot.rows[0].blocked, false, '缺读数时调度不拦，页面也不能显示攒分中');
+    assert.equal(snapshot.rows[0].remaining, null);
     fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -679,6 +679,38 @@ test('本单排除：活跃号被拦时按换号处理（score=2），不是死�
     assert.equal(picked?.switchInfo?.reason, 'excludedThisRequest', '换号原因要能回放');
 });
 
+test('区间限制停选：活跃号因 balanceRange 不可用时不等换号锁，其它原因仍等锁', () => {
+    const config = { routing: routingOf({ switchLockSec: 900 }) };
+    const make = (lastError) => {
+        const channelState = createChannelState(config);
+        const registry = {
+            isModelEnabled: () => true,
+            isAccountRoutable: (account) => account.id !== 'acc1',
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null })
+        };
+        const scheduler = createScheduler({ config, channelState, registry });
+        const member = memberOf('a', 'm1', 'acc1');
+        member.accounts = ['acc1', 'acc2'];
+        const pools = [poolOf('p1', [member])];
+        const accounts = [
+            { ...accountOf('a', 'acc1'), lastError },
+            accountOf('a', 'acc2')
+        ];
+        channelState.activate('a', 'acc1');
+        return scheduler.select({ pools, accounts, body: bodyOf() });
+    };
+    const rangePick = make('balanceRange');
+    assert.equal(rangePick?.provider, 'a', '区间限制时换号锁不该把渠道挡死');
+    assert.equal(rangePick?.accountId, 'acc2');
+    assert.equal(rangePick?.score, 2);
+    assert.equal(rangePick?.switchBypassLock, true, '只对区间限制原因放行换号锁');
+
+    const otherPick = make('balance');
+    assert.equal(otherPick, null, '其它原因（余额受限等）仍按原口径等换号锁');
+});
+
 test('限制器按模型拦下：只跳过该组合，同号其他模型照常', () => {
     // ZCode 形状：同一渠道同一号，GLM-5.3-Flash 额度用尽被网关拦，GLM-5.4 照常
     const blocked = new Map([['acc1', new Set(['m1'])]]);

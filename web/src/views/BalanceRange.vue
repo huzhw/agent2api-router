@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NInputNumber, NModal, NSwitch } from 'naive-ui';
-import { fetchBalanceRange, saveBalanceRangeConfig, calibrateBalanceRange } from '../api.js';
+import { fetchBalanceRange, saveBalanceRangeConfig, calibrateBalanceRange, restoreBalanceRange } from '../api.js';
 import { fmtClock, fmtFullTime } from '../format.js';
 import { fmtNumber, usageUnitLabel } from '../usageReadings.js';
 import { maskAccountName, maskOn } from '../mask.js';
@@ -23,11 +23,14 @@ const PULL_MS = 15000;
 const loading = ref(false);
 const saving = ref(false);
 const calibrating = ref(false);
+const restoring = ref(false);
 const error = ref('');
 const notice = ref('');
 const status = ref(null);
 const revision = ref(null);
 const updatedAt = ref(0);
+/** 与后端 validateBalanceRangeInput 同口径的阈值上限 */
+const MAX_THRESHOLD = 10000000;
 /** 表单：总开关 + 默认上下限 */
 const form = ref({ enabled: false, floor: 50, ceil: 1000 });
 /** 渠道规则：{ <族键>: { floor, ceil, window, note } } */
@@ -44,13 +47,22 @@ const editError = ref('');
 let timer = null;
 let stopped = false;
 
+/** 严格数值：null / undefined / 空串 / 非有限数一律返回 null（Number(null) 会变 0，不能直接用） */
+function strictNumber(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
 /** 表单快照：只比会被保存的形状（去掉空 window 的首尾空白）。 */
 function normalizedPayload() {
     const providers = {};
     for (const [key, value] of Object.entries(rules.value)) {
-        const floor = Number(value?.floor);
-        const ceil = Number(value?.ceil);
-        if (!Number.isFinite(floor) || !Number.isFinite(ceil)) {
+        const floor = strictNumber(value?.floor);
+        const ceil = strictNumber(value?.ceil);
+        if (floor === null || ceil === null) {
             continue;
         }
         let window = '';
@@ -65,8 +77,8 @@ function normalizedPayload() {
     }
     return {
         enabled: form.value.enabled === true,
-        floor: Number(form.value.floor),
-        ceil: Number(form.value.ceil),
+        floor: strictNumber(form.value.floor),
+        ceil: strictNumber(form.value.ceil),
         providers
     };
 }
@@ -98,21 +110,35 @@ function applyConfig(payload) {
 /** 配置错误清单（保存前拦下，不把无效区间发给后端）。 */
 const formErrors = computed(() => {
     const list = [];
-    const floor = Number(form.value.floor);
-    const ceil = Number(form.value.ceil);
-    if (!Number.isFinite(floor) || floor < 0) {
-        list.push('默认下限 floor 必须 ≥ 0');
+    const floor = strictNumber(form.value.floor);
+    const ceil = strictNumber(form.value.ceil);
+    if (floor === null) {
+        list.push('默认下限 floor 不能为空');
+    } else if (floor < 0 || floor > MAX_THRESHOLD) {
+        list.push(`默认下限 floor 必须在 0–${MAX_THRESHOLD} 之间`);
     }
-    if (!Number.isFinite(ceil) || ceil <= floor) {
+    if (ceil === null) {
+        list.push('默认上限 ceil 不能为空');
+    } else if (ceil < 0 || ceil > MAX_THRESHOLD) {
+        list.push(`默认上限 ceil 必须在 0–${MAX_THRESHOLD} 之间`);
+    }
+    if (floor !== null && ceil !== null && ceil <= floor) {
         list.push('默认上限 ceil 必须大于默认下限 floor');
     }
     for (const [key, value] of Object.entries(rules.value)) {
-        const low = Number(value?.floor);
-        const high = Number(value?.ceil);
-        if (!Number.isFinite(low) || low < 0) {
-            list.push(`${key}：下限必须 ≥ 0`);
+        const low = strictNumber(value?.floor);
+        const high = strictNumber(value?.ceil);
+        if (low === null) {
+            list.push(`${key}：下限不能为空`);
+        } else if (low < 0 || low > MAX_THRESHOLD) {
+            list.push(`${key}：下限必须在 0–${MAX_THRESHOLD} 之间`);
         }
-        if (!Number.isFinite(high) || high <= low) {
+        if (high === null) {
+            list.push(`${key}：上限不能为空`);
+        } else if (high < 0 || high > MAX_THRESHOLD) {
+            list.push(`${key}：上限必须在 0–${MAX_THRESHOLD} 之间`);
+        }
+        if (low !== null && high !== null && high <= low) {
             list.push(`${key}：上限必须大于下限`);
         }
     }
@@ -157,9 +183,12 @@ async function save() {
             status.value = { ...(status.value ?? {}), config: payload.routing.balanceRange };
         }
         await pull(true);
-        notice.value = payload?.calibrateStarted
-            ? '配置已保存，后台正在校准网关阈值'
-            : '配置已保存';
+        const parts = [];
+        parts.push(payload?.calibrateStarted ? '配置已保存，后台正在校准网关阈值' : '配置已保存');
+        if (payload?.restoreStarted) {
+            parts.push('已触发网关阈值还原（停用或移除渠道时自动执行）');
+        }
+        notice.value = parts.join('；');
     } catch (e) {
         error.value = e?.message || String(e);
     } finally {
@@ -182,6 +211,28 @@ async function calibrate() {
         error.value = e?.message || String(e);
     } finally {
         calibrating.value = false;
+    }
+}
+
+/**
+ * 还原网关阈值：把本功能写进网关的余额跳过阈值恢复成原值。
+ * 只还原「网关上的当前值仍等于本功能最后写入的值」的账号，人工改过的会逐号报告为跳过。
+ */
+async function restore() {
+    if (restoring.value) {
+        return;
+    }
+    restoring.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        const result = await restoreBalanceRange();
+        notice.value = `还原完成：已还原 ${result.done ?? 0} / 跳过 ${result.skipped ?? 0} / 无需还原 ${result.none ?? 0} / 失败 ${result.failed ?? 0}`;
+        await pull(true);
+    } catch (e) {
+        error.value = e?.message || String(e);
+    } finally {
+        restoring.value = false;
     }
 }
 
@@ -228,8 +279,8 @@ function addRule() {
     rules.value = {
         ...rules.value,
         [key]: {
-            floor: Number.isFinite(Number(form.value.floor)) ? Number(form.value.floor) : 50,
-            ceil: Number.isFinite(Number(form.value.ceil)) ? Number(form.value.ceil) : 1000,
+            floor: strictNumber(form.value.floor) ?? 50,
+            ceil: strictNumber(form.value.ceil) ?? 1000,
             window: '',
             note: ''
         }
@@ -267,13 +318,25 @@ function saveEditor() {
         closeEditor();
         return;
     }
-    const floor = Number(editForm.value.floor);
-    const ceil = Number(editForm.value.ceil);
-    if (!Number.isFinite(floor) || floor < 0) {
-        editError.value = '下限 floor 必须 ≥ 0';
+    const floor = strictNumber(editForm.value.floor);
+    const ceil = strictNumber(editForm.value.ceil);
+    if (floor === null) {
+        editError.value = '下限 floor 不能为空';
         return;
     }
-    if (!Number.isFinite(ceil) || ceil <= floor) {
+    if (floor < 0 || floor > MAX_THRESHOLD) {
+        editError.value = `下限 floor 必须在 0–${MAX_THRESHOLD} 之间`;
+        return;
+    }
+    if (ceil === null) {
+        editError.value = '上限 ceil 不能为空';
+        return;
+    }
+    if (ceil < 0 || ceil > MAX_THRESHOLD) {
+        editError.value = `上限 ceil 必须在 0–${MAX_THRESHOLD} 之间`;
+        return;
+    }
+    if (ceil <= floor) {
         editError.value = '上限 ceil 必须大于下限 floor';
         return;
     }
@@ -303,15 +366,33 @@ const ruleRows = computed(() => Object.keys(rules.value).map(key => ({
 const rows = computed(() => (Array.isArray(status.value?.rows) ? status.value.rows : []));
 const armedCount = computed(() => rows.value.filter(row => row.armed).length);
 const blockedCount = computed(() => rows.value.filter(row => row.blocked).length);
-const gatewayInfo = computed(() => status.value?.gateway ?? { lastAt: 0, lastOk: null, lastDetail: '', items: [] });
+const unknownCount = computed(() => rows.value.filter(row => row.unknown).length);
+const gatewayInfo = computed(() => {
+    const info = status.value?.gateway ?? {};
+    return {
+        lastAt: info.lastAt ?? 0,
+        lastOk: info.lastOk ?? null,
+        lastDetail: info.lastDetail ?? '',
+        mode: info.mode ?? '',
+        counts: {
+            done: info.counts?.done ?? 0,
+            unchanged: info.counts?.unchanged ?? 0,
+            skipped: info.counts?.skipped ?? 0,
+            failed: info.counts?.failed ?? 0
+        },
+        items: Array.isArray(info.items) ? info.items : []
+    };
+});
+const gatewaySkipped = computed(() => Number(gatewayInfo.value.counts.skipped) > 0);
 
 /** 余额读数文案 */
 function balanceText(row) {
-    if (row.remaining === null || row.remaining === undefined || !Number.isFinite(Number(row.remaining))) {
+    const remaining = strictNumber(row.remaining);
+    if (remaining === null) {
         return '—';
     }
     const unit = usageUnitLabel(row.unit || '');
-    return `${fmtNumber(row.remaining)}${unit ? ` ${unit}` : ''}`;
+    return `${fmtNumber(remaining)}${unit ? ` ${unit}` : ''}`;
 }
 
 /** 区间文案 */
@@ -319,13 +400,16 @@ function rangeText(row) {
     return `${fmtNumber(row.floor)} – ${fmtNumber(row.ceil)}`;
 }
 
-/** 校准条目状态文案 */
+/** 校准 / 还原条目状态文案 */
 function itemStatusText(item) {
     if (item.status === 'done') {
-        return '已写入';
+        return gatewayInfo.value.mode === 'restore' ? '已还原' : '已写入';
     }
     if (item.status === 'unchanged') {
         return '已一致';
+    }
+    if (item.status === 'none') {
+        return '无需还原';
     }
     if (item.status === 'skipped') {
         return '跳过';
@@ -336,15 +420,21 @@ function itemStatusText(item) {
     return item.status || '—';
 }
 
-/** 校准条目一句话 */
+/** 校准 / 还原条目一句话 */
 function itemDetailText(item) {
     const parts = [];
     if (item.status === 'done') {
-        parts.push(`阈值 ${fmtNumber(item.previousThreshold)} → ${fmtNumber(item.threshold)}`);
-        if (item.sourceFixed) {
-            parts.push(`来源 id ${item.previousSourceId || '空'} → ${item.sourceId}`);
+        if (gatewayInfo.value.mode === 'restore') {
+            if (item.message) {
+                parts.push(item.message);
+            }
+        } else {
+            parts.push(`阈值 ${fmtNumber(item.previousThreshold)} → ${fmtNumber(item.threshold)}`);
+            if (item.sourceFixed) {
+                parts.push(`来源 id ${item.previousSourceId || '空'} → ${item.sourceId}`);
+            }
         }
-    } else if (item.status === 'failed' || item.status === 'skipped') {
+    } else if (item.status === 'failed' || item.status === 'skipped' || item.status === 'none') {
         if (item.message) {
             parts.push(item.message);
         }
@@ -382,6 +472,7 @@ onBeforeUnmount(() => {
                 <span class="br-bar-divider"></span>
                 <span class="br-stat">放量中 <b>{{ armedCount }}</b></span>
                 <span class="br-stat">攒分中 <b>{{ blockedCount }}</b></span>
+                <span v-if="unknownCount > 0" class="br-stat">读数未知 <b>{{ unknownCount }}</b></span>
                 <span class="br-stat">渠道 <b>{{ ruleRows.length }}</b></span>
             </div>
             <div class="br-bar-right">
@@ -392,12 +483,16 @@ onBeforeUnmount(() => {
                 <button class="btn small" :disabled="calibrating" title="逐号把网关的余额跳过阈值校准成下限 floor，写后回读核对" @click="calibrate">
                     {{ calibrating ? '校准中…' : '立即校准网关阈值' }}
                 </button>
+                <button class="btn small" :disabled="restoring" title="把本功能写进网关的余额跳过阈值还原成原值；人工改过的号会跳过" @click="restore">
+                    {{ restoring ? '还原中…' : '还原网关阈值' }}
+                </button>
             </div>
         </section>
 
         <div class="br-summary">
             读数达到上限 ceil 才放量（打上标记），之后一直可以用，直到余额回落到下限 floor 才重新攒分。
             标记按账号持久化、不跨天清零；网关的余额跳过阈值会被校准成 floor 作为兜底。优先读额度窗口（如小浣熊的 Credits），没有 windows 的渠道（trae / AutoClaw）自动回退读 quotaSources 的第一项绝对额度。
+            读不到读数或读数超过 6 小时没更新时按「没有证据不罚号」放行，页面标「读数缺失 / 过期」，不显示成攒分中；停用功能或移除渠道会自动还原网关阈值。
         </div>
 
         <div v-if="error" class="br-alert danger">{{ error }}</div>
@@ -517,7 +612,10 @@ onBeforeUnmount(() => {
                             <td class="num">{{ balanceText(row) }}</td>
                             <td class="num">{{ rangeText(row) }}</td>
                             <td>
-                                <span v-if="row.blocked" class="br-chip is-warn">攒分中</span>
+                                <span v-if="row.unknown" class="br-chip is-warn" :title="row.readingMissing ? '读不到这个号的额度读数：Router 不拦它，页面只展示历史状态' : `读数超过 6 小时没更新（最后 ${fmtFullTime(row.readingAt)}）：Router 不拿旧读数判定，页面标为过期`">
+                                    {{ row.readingMissing ? '读数缺失' : '读数过期' }}
+                                </span>
+                                <span v-else-if="row.blocked" class="br-chip is-warn">攒分中</span>
                                 <span v-else-if="row.armed" class="br-chip is-ok">放量中</span>
                                 <span v-else>—</span>
                             </td>
@@ -540,10 +638,15 @@ onBeforeUnmount(() => {
 
         <section class="br-card">
             <div class="br-section-head">
-                <span class="br-section-title">最近一次网关阈值校准</span>
-                <span class="br-section-sub">把网关账号的余额跳过条件组阈值设成 floor，并修正过期的来源 id（如 window:script-0 → window:script:Credits）</span>
-                <span v-if="gatewayInfo.lastOk === true" class="br-chip is-ok">成功</span>
-                <span v-else-if="gatewayInfo.lastOk === false" class="br-chip is-danger">有失败</span>
+                <span class="br-section-title">{{ gatewayInfo.mode === 'restore' ? '最近一次网关阈值还原' : '最近一次网关阈值校准' }}</span>
+                <span class="br-section-sub">
+                    {{ gatewayInfo.mode === 'restore'
+                        ? '把本功能写进去的余额跳过组恢复成原值；人工改过当前值的账号会跳过并逐号说明'
+                        : '把网关账号的余额跳过条件组阈值设成 floor，并修正过期的来源 id（如 window:script-0 → window:script:Credits）' }}
+                </span>
+                <span v-if="gatewayInfo.lastOk === false" class="br-chip is-danger">有失败</span>
+                <span v-else-if="gatewaySkipped" class="br-chip is-warn">有跳过</span>
+                <span v-else-if="gatewayInfo.lastOk === true" class="br-chip is-ok">成功</span>
             </div>
             <div class="br-calib-line">
                 <span>时间：{{ gatewayInfo.lastAt ? fmtFullTime(gatewayInfo.lastAt) : '还没校准过' }}</span>

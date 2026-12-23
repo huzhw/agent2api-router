@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, DEFAULTS } from './config.js';
+import { withLimiterWriteLock } from './limiterWriteLock.js';
+import { GATEWAY_DEFAULT_BALANCE_THRESHOLD, defaultHasBalanceSkip } from './gatewayReserve.js';
 
 /**
  * 余额区间限制（迟滞开关）：把「积分攒到上限才放量、一直用到下限再停下攒分」
@@ -51,6 +53,8 @@ const MAX_ITEMS = 100;
 const SAVE_MIN_INTERVAL_MS = 10000;
 /** 自动挑窗口时视为「短周期」的窗口时长上限（24 小时） */
 const SHORT_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** 读数超过这么久没更新视为过期（不参与迟滞判定，页面标「读数过期」） */
+const MAX_READING_AGE_MS = 6 * 60 * 60 * 1000;
 /** 进度与迟滞标记文件（按账号 id 记，重启恢复） */
 const STATE_FILE = path.join(DATA_DIR, 'balance-range.json');
 
@@ -62,10 +66,32 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/** 数值归一：非有限 / 越界返回 null。 */
+/**
+ * 把任意输入转成有限数值；null / undefined / 空串 / 布尔 / 对象 / 非有限值一律返回 null。
+ * 不能直接 Number(value)：Number(null) / Number('') 都是 0，会把「没读数」冒充成余额 0。
+ */
+function finiteNumberOrNull(value) {
+    if (value === null || value === undefined || value === '') {
+        return null;
+    }
+    if (typeof value === 'number') {
+        return Number.isFinite(value) ? value : null;
+    }
+    if (typeof value === 'string') {
+        const text = value.trim();
+        if (!text) {
+            return null;
+        }
+        const number = Number(text);
+        return Number.isFinite(number) ? number : null;
+    }
+    return null;
+}
+
+/** 数值归一：非有限 / 越界 / 空值返回 null。 */
 function cleanNumber(value, low, high, integer = false) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) {
+    const number = finiteNumberOrNull(value);
+    if (number === null) {
         return null;
     }
     if (number < low || number > high) {
@@ -139,6 +165,104 @@ export function normalizeBalanceRange(input) {
 }
 
 /**
+ * 严格校验保存入参（只用于 PUT 保存；读库 / 旧配置仍走宽松 normalizeBalanceRange）。
+ *
+ * 与 normalize 的区别：空值、非有限数、超上限、ceil <= floor、同族重复配置、
+ * 渠道数超上限都明确报错，不静默回落默认值或丢弃条目 —— 否则页面清空 floor 一保存
+ * 就变 0，或某渠道规则被悄悄删掉而网关旧阈值还留着。
+ *
+ * @param {object} input 请求体里的 balanceRange 配置
+ * @param {{familyKeyOf?: Function}} [options] 族归并函数，用来拦同族重复配置
+ * @returns {string[]} 错误文案列表（空数组 = 通过）
+ */
+export function validateBalanceRangeInput(input, { familyKeyOf = null } = {}) {
+    const errors = [];
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return ['配置格式不对：balanceRange 必须是对象'];
+    }
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+        errors.push('enabled 必须是布尔值');
+    }
+    /** 严格解析一个数值字段：没给用默认；给了就必须是非空有限数且在 [0, MAX_THRESHOLD]。 */
+    const strictNumber = (value, fallback, label) => {
+        if (value === undefined) {
+            return fallback;
+        }
+        if (value === null || value === '' || (typeof value === 'string' && value.trim() === '')) {
+            errors.push(`${label} 不能为空`);
+            return fallback;
+        }
+        if (typeof value !== 'number' && typeof value !== 'string') {
+            errors.push(`${label} 必须是数字`);
+            return fallback;
+        }
+        const number = Number(value);
+        if (!Number.isFinite(number)) {
+            errors.push(`${label} 必须是有限数字`);
+            return fallback;
+        }
+        if (number < 0 || number > MAX_THRESHOLD) {
+            errors.push(`${label} 超出允许范围（0–${MAX_THRESHOLD}）`);
+            return fallback;
+        }
+        return Math.round(number * 100) / 100;
+    };
+    const floor = strictNumber(input.floor, BALANCE_RANGE_DEFAULTS.floor, '默认下限 floor');
+    const ceil = strictNumber(input.ceil, BALANCE_RANGE_DEFAULTS.ceil, '默认上限 ceil');
+    if (ceil <= floor) {
+        errors.push('默认上限 ceil 必须大于默认下限 floor');
+    }
+    if (input.providers === undefined) {
+        return errors;
+    }
+    if (!input.providers || typeof input.providers !== 'object' || Array.isArray(input.providers)) {
+        errors.push('providers 必须是对象');
+        return errors;
+    }
+    const entries = Object.entries(input.providers);
+    if (entries.length > MAX_PROVIDERS) {
+        errors.push(`渠道数超过上限（最多 ${MAX_PROVIDERS} 个）`);
+    }
+    const seenFamilies = new Map();
+    for (const [rawKey, rawRule] of entries) {
+        const provider = String(rawKey ?? '').trim();
+        const label = provider || '（空渠道名）';
+        if (!provider || provider.length > 128) {
+            errors.push(`渠道键不合法：${label}`);
+            continue;
+        }
+        if (!rawRule || typeof rawRule !== 'object' || Array.isArray(rawRule)) {
+            errors.push(`${label}：区间配置必须是对象`);
+            continue;
+        }
+        const ruleFloor = strictNumber(rawRule.floor, floor, `${label} 下限 floor`);
+        const ruleCeil = strictNumber(rawRule.ceil, ceil, `${label} 上限 ceil`);
+        if (ruleCeil <= ruleFloor) {
+            errors.push(`${label}：上限 ceil 必须大于下限 floor`);
+        }
+        if (rawRule.window !== undefined && typeof rawRule.window !== 'string') {
+            errors.push(`${label}：窗口名必须是字符串`);
+        } else if (typeof rawRule.window === 'string' && rawRule.window.trim().length > 64) {
+            errors.push(`${label}：窗口名最长 64 字`);
+        }
+        if (rawRule.note !== undefined && typeof rawRule.note !== 'string') {
+            errors.push(`${label}：备注必须是字符串`);
+        } else if (typeof rawRule.note === 'string' && rawRule.note.trim().length > MAX_NOTE_LENGTH) {
+            errors.push(`${label}：备注最长 ${MAX_NOTE_LENGTH} 字`);
+        }
+        if (typeof familyKeyOf === 'function') {
+            const family = familyKeyOf(provider) || provider;
+            if (seenFamilies.has(family)) {
+                errors.push(`${label} 与 ${seenFamilies.get(family)} 属于同一渠道族（${family}），只能配一条`);
+            } else {
+                seenFamilies.set(family, provider);
+            }
+        }
+    }
+    return errors;
+}
+
+/**
  * windows 里挑不到时回退读 quotaSources：trae / AutoClaw 这类渠道的额度读数
  * 只挂在 quotaSources 上（如「积分池」「账号主额度」），没有 windows。
  * 自动模式取第一条有数值的绝对额度（跳过百分比与无限额度），不累加多个来源。
@@ -154,8 +278,8 @@ function pickQuotaSourceReading(usage, windowName = '') {
         if (!source || typeof source !== 'object' || source.unlimited === true) {
             continue;
         }
-        const remaining = Number(source.remaining);
-        if (!Number.isFinite(remaining)) {
+        const remaining = finiteNumberOrNull(source.remaining);
+        if (remaining === null) {
             continue;
         }
         const label = String(source.label ?? '').trim().toLowerCase();
@@ -164,7 +288,8 @@ function pickQuotaSourceReading(usage, windowName = '') {
             continue;
         }
         const unit = String(source.unit ?? '').trim();
-        if (!want && unit === '%') {
+        // 百分比不是绝对额度：自动挑和显式指定窗口都不拿它和绝对 floor/ceil 比
+        if (unit === '%') {
             continue;
         }
         let window = String(source.label ?? '').trim();
@@ -206,15 +331,20 @@ export function pickRangeReading(usage, windowName = '', now = Date.now()) {
             if (win !== want && label !== want) {
                 continue;
             }
-            const remaining = Number(row.remaining);
-            if (!Number.isFinite(remaining)) {
+            const remaining = finiteNumberOrNull(row.remaining);
+            if (remaining === null) {
+                continue;
+            }
+            // 显式窗口同样拒绝百分比读数，避免把 80% 和绝对阈值直接比较
+            const unit = String(row.unit ?? '').trim();
+            if (unit === '%') {
                 continue;
             }
             let window = String(row.window ?? '').trim();
             if (!window) {
                 window = String(row.label ?? '').trim();
             }
-            return { remaining, window, unit: String(row.unit ?? '') };
+            return { remaining, window, unit };
         }
         return pickQuotaSourceReading(usage, want);
     }
@@ -226,8 +356,8 @@ export function pickRangeReading(usage, windowName = '', now = Date.now()) {
         if (unit === '%') {
             continue;
         }
-        const remaining = Number(row.remaining);
-        if (!Number.isFinite(remaining)) {
+        const remaining = finiteNumberOrNull(row.remaining);
+        if (remaining === null) {
             continue;
         }
         const resetsAt = Number(row.resetsAt);
@@ -298,6 +428,10 @@ export function findBalanceSkipGroup(groups, windowName = '') {
         if (!group || typeof group !== 'object') {
             continue;
         }
+        // 停用的条件组网关不会执行：不把它当命中，避免校准「写成功但实际不拦」
+        if (group.enabled === false) {
+            continue;
+        }
         if (String(group.action ?? '') !== 'skip') {
             continue;
         }
@@ -363,7 +497,35 @@ function emptyState() {
     return {
         updatedAt: 0,
         accounts: {},
-        gateway: { lastAt: 0, lastOk: null, lastDetail: '', items: [] }
+        gateway: {
+            lastAt: 0,
+            lastOk: null,
+            lastDetail: '',
+            mode: '',
+            counts: { done: 0, unchanged: 0, skipped: 0, failed: 0 },
+            items: []
+        }
+    };
+}
+
+/** 归一化网关执行结果块（拿不到字段按空值补齐）。 */
+function normalizeGatewayState(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const countsRaw = source.counts && typeof source.counts === 'object' && !Array.isArray(source.counts)
+        ? source.counts
+        : {};
+    return {
+        lastAt: Number(source.lastAt) || 0,
+        lastOk: source.lastOk === true ? true : (source.lastOk === false ? false : null),
+        lastDetail: typeof source.lastDetail === 'string' ? source.lastDetail : '',
+        mode: typeof source.mode === 'string' ? source.mode : '',
+        counts: {
+            done: Number(countsRaw.done) || 0,
+            unchanged: Number(countsRaw.unchanged) || 0,
+            skipped: Number(countsRaw.skipped) || 0,
+            failed: Number(countsRaw.failed) || 0
+        },
+        items: Array.isArray(source.items) ? source.items.slice(-MAX_ITEMS) : []
     };
 }
 
@@ -400,9 +562,21 @@ function normalizeAccountEntry(raw) {
  * @param {Function} [options.logLine] 日志
  * @param {string} [options.stateFile] 状态文件（测试注入）
  * @param {Function} [options.familyKeyOf] 渠道 id → 族键
+ * @param {Function} [options.providerDefaultLimiters] 渠道 id → 插件缺省限制器声明（还原到缺省口径用）
  */
-export function createBalanceRange({ config, client, logLine = () => {}, stateFile = STATE_FILE, familyKeyOf = null }) {
+export function createBalanceRange({
+    config,
+    client,
+    logLine = () => {},
+    stateFile = STATE_FILE,
+    familyKeyOf = null,
+    providerDefaultLimiters = null
+}) {
     let running = false;
+    let restoring = false;
+    let pending = false;
+    let pendingTrigger = '';
+    let generation = 0;
     let timer = null;
     let bootTimer = null;
     let lastSaveAt = 0;
@@ -440,12 +614,7 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             return {
                 updatedAt: Number(parsed.updatedAt) || 0,
                 accounts,
-                gateway: {
-                    lastAt: Number(gatewayRaw.lastAt) || 0,
-                    lastOk: gatewayRaw.lastOk === true ? true : (gatewayRaw.lastOk === false ? false : null),
-                    lastDetail: typeof gatewayRaw.lastDetail === 'string' ? gatewayRaw.lastDetail : '',
-                    items: Array.isArray(gatewayRaw.items) ? gatewayRaw.items.slice(-MAX_ITEMS) : []
-                }
+                gateway: normalizeGatewayState(gatewayRaw)
             };
         } catch {
             return emptyState();
@@ -508,17 +677,55 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             return null;
         }
         const reading = pickRangeReading(usage, rule.window, now);
-        if (!reading) {
-            return null;
+        const readingAtRaw = finiteNumberOrNull(usage?.at);
+        const readingAt = readingAtRaw !== null && readingAtRaw > 0 ? readingAtRaw : 0;
+        const stale = usage?.stale === true
+            || (readingAt > 0 && now - readingAt > MAX_READING_AGE_MS);
+        // 读不到读数 / 读数过期：按现有设计不拦（没有证据不罚号），但标记 unknown，
+        // 让页面显示「读数缺失 / 过期」而不是沿用旧读数假装「攒分中」。
+        if (!reading || stale) {
+            const existing = state.accounts[id] ?? null;
+            return {
+                enabled: true,
+                provider: famKey,
+                window: existing?.window || rule.window || '',
+                remaining: null,
+                unit: existing?.lastUnit || '',
+                floor: rule.floor,
+                ceil: rule.ceil,
+                note: rule.note || '',
+                armed: existing?.armed === true,
+                blocked: false,
+                unknown: true,
+                readingMissing: !reading,
+                stale,
+                readingAt
+            };
         }
         let entry = state.accounts[id];
         if (!entry) {
             entry = normalizeAccountEntry({ armed: false, floor: rule.floor, ceil: rule.ceil, window: rule.window });
             state.accounts[id] = entry;
         }
-        const transition = nextRangeState(entry.armed === true, reading.remaining, rule.floor, rule.ceil);
         let changed = false;
         let fieldsChanged = false;
+        const readingUnit = String(reading.unit ?? '');
+        // 读数窗口 / 单位变了（插件升级、窗口顺序变化）：旧放量标记不跨窗口沿用，重新评估
+        if (entry.lastAt > 0 && (entry.window !== reading.window
+            || (entry.lastUnit && readingUnit && entry.lastUnit !== readingUnit))) {
+            const previousWindow = entry.window || '（空）';
+            const previousUnit = entry.lastUnit || '（空）';
+            if (entry.armed) {
+                entry.armed = false;
+                entry.disarmedAt = now;
+                changed = true;
+                logLine('range', `区间限制读数窗口变化（${previousWindow}/${previousUnit} → ${reading.window}/${readingUnit || '（空）'}），${provider} ${account.name ?? id} 重新评估`);
+            }
+            entry.window = reading.window;
+            entry.lastUnit = readingUnit;
+            fieldsChanged = true;
+        }
+        const transition = nextRangeState(entry.armed === true, reading.remaining, rule.floor, rule.ceil);
         if (transition.changed) {
             entry.armed = transition.armed;
             if (transition.armed) {
@@ -530,18 +737,16 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             fieldsChanged = true;
             logLine('range', `区间限制${transition.armed ? '放量' : '停选'}：${provider} ${account.name ?? id} 余额 ${reading.remaining}（区间 ${rule.floor}–${rule.ceil}）`);
         }
-        if (entry.floor !== rule.floor || entry.ceil !== rule.ceil || entry.window !== rule.window) {
+        if (entry.floor !== rule.floor || entry.ceil !== rule.ceil
+            || entry.window !== reading.window || entry.lastUnit !== readingUnit) {
             entry.floor = rule.floor;
             entry.ceil = rule.ceil;
-            entry.window = rule.window;
+            entry.window = reading.window;
+            entry.lastUnit = readingUnit;
             fieldsChanged = true;
         }
         if (entry.lastRemaining !== reading.remaining) {
             entry.lastRemaining = reading.remaining;
-            fieldsChanged = true;
-        }
-        if (entry.lastUnit !== reading.unit) {
-            entry.lastUnit = reading.unit;
             fieldsChanged = true;
         }
         entry.lastAt = now;
@@ -561,7 +766,11 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             ceil: rule.ceil,
             note: rule.note || '',
             armed: transition.armed,
-            blocked: !transition.armed
+            blocked: !transition.armed,
+            unknown: false,
+            readingMissing: false,
+            stale: false,
+            readingAt
         };
     }
 
@@ -574,13 +783,56 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
         }
         entry.floor = rule.floor;
         entry.ceil = rule.ceil;
+        // 配置窗口为空时保留 evaluate 记下的实际读数窗口，别被空串覆盖
+        entry.window = rule.window || entry.window || '';
         entry.gateway = gateway;
+    }
+
+    /** 这个号的网关阈值是否归本功能管（写过 / 有底稿 / 老版本校准记录；还原后 written=false 算已交回）。 */
+    function isGatewayManaged(entry) {
+        const gateway = entry?.gateway;
+        if (!gateway || typeof gateway !== 'object') {
+            return false;
+        }
+        if (gateway.written === false) {
+            return false;
+        }
+        return gateway.written === true || gateway.ok === true || gateway.base != null;
+    }
+
+    /**
+     * 记下「我们第一次动这个号之前，网关原来的余额跳过组长什么样」。
+     * 还原时按这份底稿把原值写回去；没有底稿的（老版本写的）走网关缺省口径还原。
+     */
+    function recordGatewayBase(accountId, rule, groups, found, condition) {
+        let entry = state.accounts[accountId];
+        if (!entry) {
+            entry = normalizeAccountEntry({ armed: false, floor: rule.floor, ceil: rule.ceil, window: rule.window });
+            state.accounts[accountId] = entry;
+        }
+        if (entry.gateway && entry.gateway.base) {
+            return;
+        }
+        const group = groups[found.groupIndex];
+        entry.gateway = entry.gateway && typeof entry.gateway === 'object' ? entry.gateway : {};
+        entry.gateway.base = {
+            group: cloneGroups([group])[0],
+            groupIndex: found.groupIndex,
+            threshold: finiteNumberOrNull(condition.threshold),
+            sourceId: String(condition.sourceId ?? ''),
+            at: Date.now()
+        };
     }
 
     /**
      * 校准网关阈值：读网关账号 → 对配置渠道的账号找余额跳过组 →
      * 阈值设成 floor、过期 sourceId 按当前 quotaSources 修正 → 整组写回、回读核对。
      * 逐号串行、写前先看是否已经一致（不制造无意义变更）。
+     *
+     * 并发与竞态口径：
+     * - 整轮放进限制器写入锁（与保留积分、手动还原串行），避免两边互相整组覆盖；
+     * - 每写一个号前检查配置版本（generation）与总开关：配置刚改过就停下，别按旧区间继续写；
+     * - 上一轮在跑时再来一轮 → 记 pending，跑完自动补跑最新配置。
      */
     async function calibrate(trigger = 'tick') {
         const conf = settings();
@@ -592,168 +844,428 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             return { ok: false, reason: 'empty', items: [] };
         }
         if (running) {
+            pending = true;
+            pendingTrigger = trigger;
             return { ok: false, reason: 'running', items: [] };
         }
+        // 这一轮从最新配置开始跑：保存时标下的 pending 已经被本轮覆盖，不必再补跑一次
+        pending = false;
+        pendingTrigger = '';
         running = true;
         const startedAt = Date.now();
+        const startGeneration = generation;
         const items = [];
+        let aborted = false;
         try {
-            let gatewayAccounts = [];
-            try {
-                const payload = await client.accounts();
-                gatewayAccounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
-            } catch (error) {
-                const detail = `读网关账号失败：${error.message}`;
-                state.gateway = { lastAt: Date.now(), lastOk: false, lastDetail: detail, items: [] };
-                saveState();
-                logLine('range', `区间限制校准失败：${detail}`);
-                return { ok: false, reason: 'accounts_failed', error: error.message, items: [] };
-            }
-            // 额度快照只用来修 sourceId；读不到不影响阈值校准
-            const usageById = new Map();
-            if (typeof client.usageSnapshot === 'function') {
+            return await withLimiterWriteLock(async () => {
+                let gatewayAccounts = [];
                 try {
-                    const snapshot = await client.usageSnapshot();
-                    const results = Array.isArray(snapshot?.results) ? snapshot.results : [];
-                    for (const result of results) {
-                        const id = String(result?.id ?? '');
-                        if (id) {
-                            usageById.set(id, result.usage ?? null);
-                        }
-                    }
-                } catch {
-                    // 快照读不到：sourceId 照旧不修，阈值照常校准
-                }
-            }
-            for (const account of gatewayAccounts) {
-                const accountId = String(account?.id ?? '');
-                if (!accountId) {
-                    continue;
-                }
-                const provider = String(account?.provider ?? '');
-                const famKey = fam(provider);
-                const rule = rules.get(famKey);
-                if (!rule) {
-                    continue;
-                }
-                const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
-                const base = {
-                    accountId,
-                    provider,
-                    name: String(account.displayName ?? account.name ?? accountId),
-                    threshold: rule.floor
-                };
-                const found = findBalanceSkipGroup(groups, rule.window);
-                if (!found) {
-                    const message = rule.window
-                        ? `没有匹配「${rule.window}」的余额跳过组`
-                        : '没有余额跳过组';
-                    items.push({ ...base, status: 'skipped', message });
-                    continue;
-                }
-                const condition = groups[found.groupIndex].conditions[found.conditionIndex];
-                const previousThreshold = Number(condition.threshold);
-                const previousSourceId = String(condition.sourceId ?? '');
-                const expectedId = expectedSourceIdOf(usageById.get(accountId), condition, rule.window);
-                const sourceFixed = Boolean(expectedId) && expectedId !== previousSourceId;
-                const thresholdChanged = !Number.isFinite(previousThreshold)
-                    || Math.abs(previousThreshold - rule.floor) > 1e-9;
-                if (!thresholdChanged && !sourceFixed) {
-                    items.push({ ...base, status: 'unchanged', previousThreshold, previousSourceId, sourceFixed: false, message: '已经一致，未写' });
-                    setAccountGateway(accountId, rule, {
-                        ok: true,
-                        threshold: previousThreshold,
-                        sourceId: previousSourceId,
-                        enabled: groups[found.groupIndex].enabled !== false,
-                        at: Date.now(),
-                        error: ''
-                    });
-                    continue;
-                }
-                try {
-                    const nextGroups = cloneGroups(groups);
-                    const nextCondition = nextGroups[found.groupIndex].conditions[found.conditionIndex];
-                    nextCondition.threshold = rule.floor;
-                    if (sourceFixed) {
-                        nextCondition.sourceId = expectedId;
-                        if (nextCondition.source && typeof nextCondition.source === 'object') {
-                            nextCondition.source = { ...nextCondition.source, id: expectedId };
-                        }
-                    }
-                    const result = await client.updateAccountLimiterGroups(accountId, nextGroups);
-                    const writtenGroups = Array.isArray(result?.account?.limiterGroups)
-                        ? result.account.limiterGroups
-                        : null;
-                    if (writtenGroups === null) {
-                        throw new Error('写网关后没有回读到 limiterGroups');
-                    }
-                    const writtenFound = findBalanceSkipGroup(writtenGroups, rule.window);
-                    if (!writtenFound) {
-                        throw new Error('回读找不到余额跳过组');
-                    }
-                    const writtenCondition = writtenGroups[writtenFound.groupIndex].conditions[writtenFound.conditionIndex];
-                    const writtenThreshold = Number(writtenCondition.threshold);
-                    if (!Number.isFinite(writtenThreshold) || Math.abs(writtenThreshold - rule.floor) > 1e-9) {
-                        throw new Error(`回读阈值不一致（期望 ${rule.floor}，实际 ${writtenCondition.threshold}）`);
-                    }
-                    const writtenSourceId = String(writtenCondition.sourceId ?? '');
-                    if (sourceFixed && writtenSourceId !== expectedId) {
-                        throw new Error(`回读来源 id 不一致（期望 ${expectedId}，实际 ${writtenSourceId}）`);
-                    }
-                    items.push({ ...base, status: 'done', previousThreshold, previousSourceId, sourceFixed, sourceId: writtenSourceId });
-                    setAccountGateway(accountId, rule, {
-                        ok: true,
-                        threshold: writtenThreshold,
-                        sourceId: writtenSourceId,
-                        enabled: nextGroups[writtenFound.groupIndex].enabled !== false,
-                        at: Date.now(),
-                        error: ''
-                    });
+                    const payload = await client.accounts();
+                    gatewayAccounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
                 } catch (error) {
-                    items.push({ ...base, status: 'failed', previousThreshold, previousSourceId, sourceFixed, message: error.message });
-                    setAccountGateway(accountId, rule, {
-                        ok: false,
-                        threshold: previousThreshold,
-                        sourceId: previousSourceId,
-                        enabled: groups[found.groupIndex].enabled !== false,
-                        at: Date.now(),
-                        error: error.message
+                    const detail = `读网关账号失败：${error.message}`;
+                    state.gateway = normalizeGatewayState({
+                        lastAt: Date.now(),
+                        lastOk: false,
+                        lastDetail: detail,
+                        mode: 'calibrate',
+                        counts: { done: 0, unchanged: 0, skipped: 0, failed: 1 },
+                        items: []
                     });
+                    saveState();
+                    logLine('range', `区间限制校准失败：${detail}`);
+                    return { ok: false, reason: 'accounts_failed', error: error.message, items: [] };
                 }
-                await sleep(WRITE_GAP_MS);
-            }
-            const done = items.filter(item => item.status === 'done').length;
-            const failed = items.filter(item => item.status === 'failed').length;
-            const unchanged = items.filter(item => item.status === 'unchanged').length;
-            const skipped = items.filter(item => item.status === 'skipped').length;
-            let detail = `写入 ${done} / 已一致 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`;
-            if (items.length === 0) {
-                detail = '没有配置渠道下的账号';
-            }
-            state.gateway = {
-                lastAt: Date.now(),
-                lastOk: failed === 0,
-                lastDetail: detail,
-                items: items.slice(-MAX_ITEMS)
-            };
-            saveState();
-            if (done > 0 || failed > 0 || trigger === 'manual' || trigger === 'save') {
-                logLine('range', `区间限制校准（${trigger}）：${detail}，用时 ${Date.now() - startedAt}ms`);
-            }
-            return { ok: failed === 0, done, unchanged, skipped, failed, items };
+                // 额度快照只用来修 sourceId 与定位账号实际读数窗口；读不到不影响阈值校准
+                const usageById = new Map();
+                if (typeof client.usageSnapshot === 'function') {
+                    try {
+                        const snapshot = await client.usageSnapshot();
+                        const results = Array.isArray(snapshot?.results) ? snapshot.results : [];
+                        for (const result of results) {
+                            const id = String(result?.id ?? '');
+                            if (id) {
+                                usageById.set(id, result.usage ?? null);
+                            }
+                        }
+                    } catch {
+                        // 快照读不到：sourceId 照旧不修，阈值照常校准
+                    }
+                }
+                for (const account of gatewayAccounts) {
+                    const accountId = String(account?.id ?? '');
+                    if (!accountId) {
+                        continue;
+                    }
+                    // 配置在跑的过程中改了 / 功能被停用：立刻停手，别按旧区间继续写网关
+                    if (generation !== startGeneration) {
+                        aborted = true;
+                        logLine('range', '区间限制配置在本轮校准期间变更，本轮停止写入（按新配置补跑）');
+                        break;
+                    }
+                    if (!settings().enabled) {
+                        aborted = true;
+                        logLine('range', '区间限制在本轮校准期间被停用，本轮停止写入');
+                        break;
+                    }
+                    const provider = String(account?.provider ?? '');
+                    const famKey = fam(provider);
+                    const rule = rules.get(famKey);
+                    if (!rule) {
+                        continue;
+                    }
+                    const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
+                    const base = {
+                        accountId,
+                        provider,
+                        name: String(account.displayName ?? account.name ?? accountId),
+                        threshold: rule.floor
+                    };
+                    // 找余额跳过组：优先按账号此刻实际读数的窗口找，找不到再按配置窗口，最后回落到第一条
+                    const usage = usageById.get(accountId) ?? null;
+                    const reading = pickRangeReading(usage, rule.window, Date.now());
+                    let found = reading ? findBalanceSkipGroup(groups, reading.window) : null;
+                    let matchedBy = 'reading';
+                    if (!found) {
+                        found = findBalanceSkipGroup(groups, rule.window);
+                        matchedBy = 'config';
+                    }
+                    if (!found && !rule.window) {
+                        found = findBalanceSkipGroup(groups, '');
+                        matchedBy = 'first';
+                    }
+                    if (!found) {
+                        const message = rule.window
+                            ? `没有匹配「${rule.window}」的余额跳过组`
+                            : '没有余额跳过组';
+                        items.push({ ...base, status: 'skipped', message });
+                        continue;
+                    }
+                    const condition = groups[found.groupIndex].conditions[found.conditionIndex];
+                    const previousThreshold = finiteNumberOrNull(condition.threshold);
+                    const previousSourceId = String(condition.sourceId ?? '');
+                    const expectedId = expectedSourceIdOf(usage, condition, rule.window || reading?.window || '');
+                    const sourceFixed = Boolean(expectedId) && expectedId !== previousSourceId;
+                    const thresholdChanged = previousThreshold === null
+                        || Math.abs(previousThreshold - rule.floor) > 1e-9;
+                    if (!thresholdChanged && !sourceFixed) {
+                        items.push({ ...base, status: 'unchanged', previousThreshold, previousSourceId, sourceFixed: false, message: '已经一致，未写' });
+                        setAccountGateway(accountId, rule, {
+                            ok: true,
+                            threshold: previousThreshold,
+                            sourceId: previousSourceId,
+                            enabled: groups[found.groupIndex].enabled !== false,
+                            at: Date.now(),
+                            error: '',
+                            written: isGatewayManaged(state.accounts[accountId]),
+                            base: state.accounts[accountId]?.gateway?.base ?? null
+                        });
+                        continue;
+                    }
+                    try {
+                        recordGatewayBase(accountId, rule, groups, found, condition);
+                        const nextGroups = cloneGroups(groups);
+                        const nextCondition = nextGroups[found.groupIndex].conditions[found.conditionIndex];
+                        nextCondition.threshold = rule.floor;
+                        if (sourceFixed) {
+                            nextCondition.sourceId = expectedId;
+                            if (nextCondition.source && typeof nextCondition.source === 'object') {
+                                nextCondition.source = { ...nextCondition.source, id: expectedId };
+                            }
+                        }
+                        const result = await client.updateAccountLimiterGroups(accountId, nextGroups);
+                        const writtenGroups = Array.isArray(result?.account?.limiterGroups)
+                            ? result.account.limiterGroups
+                            : null;
+                        if (writtenGroups === null) {
+                            throw new Error('写网关后没有回读到 limiterGroups');
+                        }
+                        const writtenFound = findBalanceSkipGroup(writtenGroups, rule.window);
+                        if (!writtenFound) {
+                            throw new Error('回读找不到余额跳过组');
+                        }
+                        const writtenCondition = writtenGroups[writtenFound.groupIndex].conditions[writtenFound.conditionIndex];
+                        const writtenThreshold = finiteNumberOrNull(writtenCondition.threshold);
+                        if (writtenThreshold === null || Math.abs(writtenThreshold - rule.floor) > 1e-9) {
+                            throw new Error(`回读阈值不一致（期望 ${rule.floor}，实际 ${writtenCondition.threshold}）`);
+                        }
+                        const writtenSourceId = String(writtenCondition.sourceId ?? '');
+                        if (sourceFixed && writtenSourceId !== expectedId) {
+                            throw new Error(`回读来源 id 不一致（期望 ${expectedId}，实际 ${writtenSourceId}）`);
+                        }
+                        items.push({ ...base, status: 'done', previousThreshold, previousSourceId, sourceFixed, sourceId: writtenSourceId, matchedBy });
+                        setAccountGateway(accountId, rule, {
+                            ok: true,
+                            threshold: writtenThreshold,
+                            sourceId: writtenSourceId,
+                            enabled: nextGroups[writtenFound.groupIndex].enabled !== false,
+                            at: Date.now(),
+                            error: '',
+                            written: true,
+                            base: state.accounts[accountId]?.gateway?.base ?? null
+                        });
+                    } catch (error) {
+                        items.push({ ...base, status: 'failed', previousThreshold, previousSourceId, sourceFixed, message: error.message });
+                        setAccountGateway(accountId, rule, {
+                            ok: false,
+                            threshold: previousThreshold,
+                            sourceId: previousSourceId,
+                            enabled: groups[found.groupIndex].enabled !== false,
+                            at: Date.now(),
+                            error: error.message,
+                            written: isGatewayManaged(state.accounts[accountId]),
+                            base: state.accounts[accountId]?.gateway?.base ?? null
+                        });
+                    }
+                    await sleep(WRITE_GAP_MS);
+                }
+                const done = items.filter(item => item.status === 'done').length;
+                const failed = items.filter(item => item.status === 'failed').length;
+                const unchanged = items.filter(item => item.status === 'unchanged').length;
+                const skipped = items.filter(item => item.status === 'skipped').length;
+                let detail = `写入 ${done} / 已一致 ${unchanged} / 跳过 ${skipped} / 失败 ${failed}`;
+                if (items.length === 0) {
+                    detail = '没有配置渠道下的账号';
+                }
+                if (aborted) {
+                    detail += '（配置变更，本轮提前停止，按新配置补跑）';
+                }
+                state.gateway = normalizeGatewayState({
+                    lastAt: Date.now(),
+                    lastOk: failed === 0,
+                    lastDetail: detail,
+                    mode: 'calibrate',
+                    counts: { done, unchanged, skipped, failed },
+                    items: items.slice(-MAX_ITEMS)
+                });
+                saveState();
+                if (done > 0 || failed > 0 || aborted || trigger === 'manual' || trigger === 'save') {
+                    logLine('range', `区间限制校准（${trigger}）：${detail}，用时 ${Date.now() - startedAt}ms`);
+                }
+                return { ok: failed === 0, done, unchanged, skipped, failed, aborted, items };
+            });
         } finally {
             running = false;
+            if (pending) {
+                const nextTrigger = pendingTrigger || 'pending';
+                pending = false;
+                pendingTrigger = '';
+                setTimeout(() => {
+                    calibrate(nextTrigger).catch(error => logLine('range', `区间限制补跑校准异常：${error?.message || error}`));
+                }, 100);
+            }
+        }
+    }
+
+    /**
+     * 还原网关阈值：把本功能写进网关的余额跳过组恢复成原值。
+     *
+     * 口径：
+     * - 只处理「当前网关值仍等于我们最后写入的值」的账号：人工后来改过的不覆盖（跳过并报告）；
+     * - 有底稿（第一次写之前的样子）就按底稿把原组写回（含原来的 sourceId）；
+     * - 没有底稿的（老版本写的）按网关缺省口径还原：缺省含余额跳过 → 阈值改回 1（与缺省等价），
+     *   缺省不含 → 移除余额跳过组（但条件组会空时不写，写空会把网关缺省永久关掉）；
+     * - 读不到插件缺省声明时整号不动（判不出缺省就不能写）。
+     *
+     * @param {object} [options]
+     * @param {string[]} [options.families] 只还原这些渠道族（空 = 全部）
+     */
+    async function restoreThresholds({ families = null } = {}) {
+        // 还原与校准共用同一把限制器写入锁：不判 running，等当前校准批次结束再进锁执行
+        if (restoring) {
+            return { ok: false, reason: 'running', items: [] };
+        }
+        restoring = true;
+        const startedAt = Date.now();
+        const items = [];
+        const only = Array.isArray(families) && families.length > 0 ? new Set(families.map(id => String(id))) : null;
+        try {
+            return await withLimiterWriteLock(async () => {
+                let gatewayAccounts = [];
+                try {
+                    const payload = await client.accounts();
+                    gatewayAccounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+                } catch (error) {
+                    const detail = `读网关账号失败：${error.message}`;
+                    state.gateway = normalizeGatewayState({
+                        lastAt: Date.now(),
+                        lastOk: false,
+                        lastDetail: detail,
+                        mode: 'restore',
+                        counts: { done: 0, unchanged: 0, skipped: 0, failed: 1 },
+                        items: []
+                    });
+                    saveState();
+                    return { ok: false, reason: 'accounts_failed', error: error.message, items: [] };
+                }
+                for (const account of gatewayAccounts) {
+                    const accountId = String(account?.id ?? '');
+                    if (!accountId) {
+                        continue;
+                    }
+                    const provider = String(account?.provider ?? '');
+                    const famKey = fam(provider);
+                    if (only && !only.has(famKey) && !only.has(provider)) {
+                        continue;
+                    }
+                    const entry = state.accounts[accountId] ?? null;
+                    if (!isGatewayManaged(entry)) {
+                        continue;
+                    }
+                    const base = {
+                        accountId,
+                        provider,
+                        name: String(account.displayName ?? account.name ?? accountId),
+                        threshold: entry.gateway.threshold ?? null
+                    };
+                    const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
+                    let found = findBalanceSkipGroup(groups, entry.gateway.window || entry.window || '');
+                    if (!found) {
+                        found = findBalanceSkipGroup(groups, '');
+                    }
+                    if (!found) {
+                        items.push({ ...base, status: 'none', message: '网关上已经没有余额跳过组，无需还原' });
+                        continue;
+                    }
+                    const condition = groups[found.groupIndex].conditions[found.conditionIndex];
+                    const currentThreshold = finiteNumberOrNull(condition.threshold);
+                    const currentSourceId = String(condition.sourceId ?? '');
+                    const lastThreshold = finiteNumberOrNull(entry.gateway.threshold);
+                    const lastSourceId = String(entry.gateway.sourceId ?? '');
+                    // 网关当前值与我们写的值不一致：多半是人工改过，不覆盖
+                    const thresholdSame = currentThreshold !== null && lastThreshold !== null
+                        && Math.abs(currentThreshold - lastThreshold) <= 1e-9;
+                    const sourceSame = !lastSourceId || currentSourceId === lastSourceId;
+                    if (!thresholdSame || !sourceSame) {
+                        items.push({
+                            ...base,
+                            status: 'skipped',
+                            message: `网关上的值（${currentThreshold ?? '空'} / ${currentSourceId || '空'}）与本功能最后写入的不一致，判定为人工改动，未还原`
+                        });
+                        continue;
+                    }
+                    const baseGroup = entry.gateway.base?.group ?? null;
+                    let nextGroups = null;
+                    let expectThreshold = null;
+                    let expectRemoved = false;
+                    let message = '';
+                    if (baseGroup) {
+                        nextGroups = cloneGroups(groups);
+                        nextGroups[found.groupIndex] = cloneGroups([baseGroup])[0];
+                        expectThreshold = finiteNumberOrNull(baseGroup.conditions?.[0]?.threshold);
+                        message = `已还原成原值（阈值 ${expectThreshold ?? '空'}）`;
+                    } else {
+                        const declaration = typeof providerDefaultLimiters === 'function'
+                            ? providerDefaultLimiters(provider)
+                            : null;
+                        const defaultSkip = defaultHasBalanceSkip(provider, declaration);
+                        if (defaultSkip === null) {
+                            items.push({ ...base, status: 'skipped', message: '读不到插件缺省声明，判不出该还原成什么，未改动' });
+                            continue;
+                        }
+                        if (defaultSkip) {
+                            nextGroups = cloneGroups(groups);
+                            const defaultCondition = nextGroups[found.groupIndex].conditions[found.conditionIndex];
+                            defaultCondition.threshold = GATEWAY_DEFAULT_BALANCE_THRESHOLD;
+                            defaultCondition.sourceId = '';
+                            defaultCondition.source = null;
+                            expectThreshold = GATEWAY_DEFAULT_BALANCE_THRESHOLD;
+                            message = `已还原成网关缺省等价值（余额 < ${GATEWAY_DEFAULT_BALANCE_THRESHOLD} → 跳过）`;
+                        } else {
+                            const rest = groups.filter((group, index) => index !== found.groupIndex);
+                            if (rest.length === 0) {
+                                items.push({ ...base, status: 'skipped', message: '移除余额跳过组后条件组会为空，写空会把网关缺省永久关掉，未改动（请在网关页面手工删除该规则）' });
+                                continue;
+                            }
+                            nextGroups = rest;
+                            expectRemoved = true;
+                            message = '已移除余额跳过组，回到网关自己的缺省';
+                        }
+                    }
+                    try {
+                        const result = await client.updateAccountLimiterGroups(accountId, nextGroups);
+                        const writtenGroups = Array.isArray(result?.account?.limiterGroups)
+                            ? result.account.limiterGroups
+                            : null;
+                        if (writtenGroups === null) {
+                            throw new Error('写网关后没有回读到 limiterGroups');
+                        }
+                        if (expectRemoved) {
+                            if (findBalanceSkipGroup(writtenGroups, '')) {
+                                throw new Error('回读仍有余额跳过组');
+                            }
+                        } else {
+                            const writtenFound = findBalanceSkipGroup(writtenGroups, '');
+                            if (!writtenFound) {
+                                throw new Error('回读找不到余额跳过组');
+                            }
+                            if (expectThreshold !== null) {
+                                const writtenThreshold = finiteNumberOrNull(writtenGroups[writtenFound.groupIndex].conditions[0].threshold);
+                                if (writtenThreshold === null || Math.abs(writtenThreshold - expectThreshold) > 1e-9) {
+                                    throw new Error(`回读阈值不一致（期望 ${expectThreshold}，实际 ${writtenThreshold ?? '空'}）`);
+                                }
+                            }
+                        }
+                        items.push({ ...base, status: 'done', message });
+                        const restoredEntry = state.accounts[accountId];
+                        if (restoredEntry) {
+                            restoredEntry.gateway = {
+                                ok: true,
+                                threshold: expectThreshold,
+                                sourceId: '',
+                                enabled: true,
+                                at: Date.now(),
+                                error: '',
+                                written: false,
+                                base: null
+                            };
+                        }
+                    } catch (error) {
+                        items.push({ ...base, status: 'failed', message: error.message });
+                    }
+                    await sleep(WRITE_GAP_MS);
+                }
+                const done = items.filter(item => item.status === 'done').length;
+                const failed = items.filter(item => item.status === 'failed').length;
+                const skipped = items.filter(item => item.status === 'skipped').length;
+                const none = items.filter(item => item.status === 'none').length;
+                let detail = `还原 ${done} / 跳过 ${skipped} / 无需还原 ${none} / 失败 ${failed}`;
+                if (items.length === 0) {
+                    detail = '没有需要还原的账号';
+                }
+                state.gateway = normalizeGatewayState({
+                    lastAt: Date.now(),
+                    lastOk: failed === 0,
+                    lastDetail: detail,
+                    mode: 'restore',
+                    counts: { done, unchanged: none, skipped, failed },
+                    items: items.slice(-MAX_ITEMS)
+                });
+                saveState();
+                logLine('range', `区间限制还原：${detail}，用时 ${Date.now() - startedAt}ms`);
+                return { ok: failed === 0, done, skipped, none, failed, items };
+            });
+        } finally {
+            restoring = false;
         }
     }
 
     /**
      * 页面状态：配置 + 账号逐行区间状态 + 最近一次校准结果。
      *
+     * 口径与调度一致：读不到读数 / 读数过期 → 显示「读数缺失 / 过期」，不显示「攒分中」。
+     * 页面不拿旧读数推状态（旧读数只是历史，不代表此刻的判定）。
+     *
      * @param {Array} accounts registry 账号清单（拿名字 / 余额 / 用量读数）
+     * @param {Map|object} [channelLabels] 渠道 id / 族键 → 渠道展示名
      */
-    function status(accounts = []) {
+    function status(accounts = [], channelLabels = null) {
         const conf = settings();
         const rules = rulesByFamily(conf);
+        const now = Date.now();
+        const labels = channelLabels instanceof Map
+            ? channelLabels
+            : new Map(Object.entries(channelLabels && typeof channelLabels === 'object' ? channelLabels : {}));
         const rows = [];
         for (const account of Array.isArray(accounts) ? accounts : []) {
             const provider = String(account?.provider ?? '');
@@ -764,35 +1276,35 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             }
             const id = String(account?.id ?? '');
             const entry = state.accounts[id] ?? null;
-            const reading = pickRangeReading(account?.usage, rule.window, Date.now());
-            let remaining = null;
-            if (reading) {
-                remaining = reading.remaining;
-            } else if (entry && entry.lastRemaining !== null) {
-                remaining = entry.lastRemaining;
-            }
-            let unit = '';
-            if (reading) {
-                unit = reading.unit;
-            } else if (entry?.lastUnit) {
-                unit = entry.lastUnit;
-            } else if (account?.balance?.unit) {
-                unit = String(account.balance.unit);
-            }
-            let windowName = '';
-            if (reading) {
-                windowName = reading.window;
-            } else if (entry?.window) {
-                windowName = entry.window;
-            } else {
-                windowName = rule.window || '';
+            const usage = account?.usage ?? null;
+            const reading = pickRangeReading(usage, rule.window, now);
+            const readingAtRaw = finiteNumberOrNull(usage?.at);
+            const readingAt = readingAtRaw !== null && readingAtRaw > 0 ? readingAtRaw : 0;
+            const stale = usage?.stale === true
+                || (readingAt > 0 && now - readingAt > MAX_READING_AGE_MS);
+            const unknown = !reading || stale;
+            // 读数缺失 / 过期时不展示旧余额数字（与 evaluate 的 remaining=null 同口径）
+            let remaining = unknown ? null : reading.remaining;
+            let unit = reading ? reading.unit : '';
+            let windowName = reading ? reading.window : '';
+            if (!reading) {
+                // 没有可用读数：只保留历史单位 / 窗口作参考，余额数字不显示（不拿旧值冒充此刻）
+                unit = entry?.lastUnit || account?.balance?.unit || '';
+                windowName = entry?.window || rule.window || '';
             }
             const armed = entry?.armed === true;
+            // 底稿（原始条件组）只用于内部还原，不下发页面
+            const rowGateway = entry?.gateway && typeof entry.gateway === 'object'
+                ? { ...entry.gateway }
+                : null;
+            if (rowGateway) {
+                delete rowGateway.base;
+            }
             rows.push({
                 accountId: id,
                 name: account?.name ?? id,
                 provider,
-                providerLabel: account?.providerLabel ?? provider,
+                providerLabel: labels.get(provider) || labels.get(famKey) || account?.providerLabel || provider,
                 family: famKey,
                 window: windowName,
                 unit,
@@ -801,11 +1313,16 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
                 ceil: rule.ceil,
                 note: rule.note || '',
                 armed,
-                blocked: conf.enabled && !armed && remaining !== null,
+                // 只有「有读数 + 没放量」才是攒分中；读数缺失 / 过期时 Router 不拦这个号
+                blocked: conf.enabled && !armed && !unknown,
+                unknown,
+                readingMissing: !reading,
+                stale,
+                readingAt,
                 armedAt: entry?.armedAt ?? 0,
                 disarmedAt: entry?.disarmedAt ?? 0,
                 lastAt: entry?.lastAt ?? 0,
-                gateway: entry?.gateway ?? null
+                gateway: rowGateway
             });
         }
         return {
@@ -814,6 +1331,13 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             gateway: state.gateway,
             rows
         };
+    }
+
+    /** 配置保存后调用：配置版本 +1，让在跑的校准停下并按新配置补跑。 */
+    function markConfigChanged() {
+        // 只改版本号：保存处理器随后会再调 calibrate；在跑的校准收尾时会看到 running=true
+        // 把它记成 pending 并补跑。这里不自行置 pending，避免重复排一轮。
+        generation += 1;
     }
 
     /** 定时校准：启动 5 秒后先补一拍，之后每 TICK_MS 一拍。 */
@@ -846,8 +1370,10 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
     return {
         evaluate,
         calibrate,
+        restoreThresholds,
         status,
         settings,
+        markConfigChanged,
         start,
         stop,
         stateSnapshot: () => JSON.parse(JSON.stringify(state))

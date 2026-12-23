@@ -944,3 +944,16 @@ export async function calibrateBalanceRange() {
         body: '{}'
     });
 }
+
+/**
+ * 还原网关阈值：把本功能写进网关账号的余额跳过组恢复成原值。
+ * families 省略 = 全部；只还原当前值仍等于本功能最后写入值的账号。
+ */
+export async function restoreBalanceRange(families) {
+    const body = Array.isArray(families) ? { families } : {};
+    return requestJson('/api/router/balance-range/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}

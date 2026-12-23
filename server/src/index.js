@@ -11,7 +11,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
-import { createBalanceRange, TICK_MS as BALANCE_RANGE_TICK_MS } from './balanceRange.js';
+import { createBalanceRange, validateBalanceRangeInput, TICK_MS as BALANCE_RANGE_TICK_MS } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
 import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView, buildAccessAccountsView } from './accessView.js';
 import {
@@ -226,6 +226,8 @@ const balanceRange = createBalanceRange({
         }
     },
     familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    // 还原到网关缺省口径时判断该渠道缺省有没有余额跳过规则（与保留积分同一份声明）
+    providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
 });
 const registry = createRegistry(config, {
@@ -4493,19 +4495,37 @@ app.post('/api/router/balance-patrol/gateway/off', async (request, reply) => {
  * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果。
  * 只读内存与账号快照，不写网关。
  */
-app.get('/api/router/balance-range', async () => ({
-    ...balanceRange.status(registry.state.accounts ?? []),
-    providers: (registry.state.channels ?? []).map(channel => ({
-        provider: channel.id,
-        label: channel.label ?? channel.id,
-        family: familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id
-    })),
-    db: routingStore.info(true)
-}));
+app.get('/api/router/balance-range', async () => {
+    const channels = registry.state.channels ?? [];
+    const labels = new Map();
+    for (const channel of channels) {
+        const label = channel.label ?? channel.id;
+        labels.set(channel.id, label);
+        const family = familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id;
+        if (!labels.has(family)) {
+            labels.set(family, label);
+        }
+    }
+    return {
+        ...balanceRange.status(registry.state.accounts ?? [], labels),
+        providers: channels.map(channel => ({
+            provider: channel.id,
+            label: channel.label ?? channel.id,
+            family: familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id
+        })),
+        db: routingStore.info(true)
+    };
+});
 
 /**
  * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
- * 启用后后台立刻校准一次网关阈值（不阻塞保存响应），页面轮询状态看结果。
+ *
+ * 校验走严格口径（validateBalanceRangeInput）：空值 / 非有限数 / 超上限 / ceil ≤ floor /
+ * 同族重复配置都直接 400 报错，不静默回落默认值 —— 否则页面把 floor 清空一保存就变 0，
+ * 网关阈值也照着写 0，兜底几乎等于关掉。
+ *
+ * 停用功能或移除渠道时自动还原网关阈值：只留旧阈值的号会被网关按旧 floor 一直跳过，
+ * Router 又已经不再拦它，两边口径不一致。
  */
 app.put('/api/router/balance-range', async (request, reply) => {
     const body = request.body ?? {};
@@ -4515,6 +4535,18 @@ app.put('/api/router/balance-range', async (request, reply) => {
         reply.code(400).send({ error: '配置格式不对：balanceRange 必须是对象' });
         return;
     }
+    const errors = validateBalanceRangeInput(patch, {
+        familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap())
+    });
+    if (errors.length > 0) {
+        reply.code(400).send({ error: errors.join('；') });
+        return;
+    }
+    // 旧配置（保存前）：用来判断哪些渠道被停用 / 移除，需要还原网关阈值
+    const previous = config.routing?.balanceRange ?? {};
+    const previousFamilies = new Set(Object.keys(previous.providers ?? {}).map(provider => (
+        familyKeyOf(provider, agent2apiFamilyMap()) || provider
+    )));
     const merged = { ...config.routing, balanceRange: patch };
     try {
         const saved = await routingStore.save(merged, body.revision);
@@ -4522,9 +4554,28 @@ app.put('/api/router/balance-range', async (request, reply) => {
         configSource = 'mysql';
         const range = saved.routing.balanceRange;
         logLine('config', `余额区间限制配置已保存（revision ${saved.revision}）：${range.enabled ? '开' : '关'} · ${Object.keys(range.providers).length} 个渠道`);
+        // 配置版本 +1：在跑的校准看到版本变了会停手，按新配置补跑
+        balanceRange.markConfigChanged();
         let calibrateStarted = false;
+        let restoreStarted = false;
+        // 停用功能 / 移除渠道：把网关上残留的旧阈值还原掉
+        const nextFamilies = new Set(Object.keys(range.providers ?? {}).map(provider => (
+            familyKeyOf(provider, agent2apiFamilyMap()) || provider
+        )));
+        const droppedFamilies = [...previousFamilies].filter(family => !nextFamilies.has(family));
+        if (!range.enabled || droppedFamilies.length > 0) {
+            const families = range.enabled ? droppedFamilies : null;
+            balanceRange.restoreThresholds({ families }).then(result => {
+                if (result.ok === false && result.reason !== 'running') {
+                    logLine('range', `保存后还原网关阈值未完成：${result.reason || `失败 ${result.failed} 个`}`);
+                }
+            }).catch(error => {
+                logLine('range', `保存后还原网关阈值异常：${error?.message || error}`);
+            });
+            restoreStarted = true;
+        }
         if (range.enabled) {
-            // 保存后后台校准网关阈值；并发时 calibrate 自己返回 running，不重复写
+            // 保存后后台校准网关阈值；并发时 calibrate 自己返回 running，会在收尾补跑
             balanceRange.calibrate('save').then(result => {
                 if (result.ok === false && result.reason !== 'running' && result.reason !== 'disabled' && result.reason !== 'empty') {
                     logLine('range', `保存后校准未完成：${result.reason || `失败 ${result.failed} 个`}`);
@@ -4538,12 +4589,39 @@ app.put('/api/router/balance-range', async (request, reply) => {
             ok: true,
             routing: publicRouting(),
             calibrateStarted,
+            restoreStarted,
             source: configSource,
             db: routingStore.info(true)
         };
     } catch (error) {
         sendSaveError(reply, error);
     }
+});
+
+/**
+ * 还原网关阈值：把本功能写进网关账号的余额跳过组恢复成原值。
+ * 只处理「网关上的当前值仍等于本功能最后写入的值」的账号，人工改过的不覆盖（逐号报告）。
+ */
+app.post('/api/router/balance-range/restore', async (request, reply) => {
+    const body = request.body ?? {};
+    const families = Array.isArray(body.families) ? body.families : null;
+    const result = await balanceRange.restoreThresholds({ families });
+    if (result.reason === 'running') {
+        reply.code(409).send({ error: '还原正在跑，请稍后再试' });
+        return;
+    }
+    if (result.reason === 'accounts_failed') {
+        reply.code(502).send({ error: `读网关账号失败：${result.error || '未知错误'}` });
+        return;
+    }
+    return {
+        ok: result.ok !== false,
+        done: result.done ?? 0,
+        skipped: result.skipped ?? 0,
+        none: result.none ?? 0,
+        failed: result.failed ?? 0,
+        items: result.items ?? []
+    };
 });
 
 /**

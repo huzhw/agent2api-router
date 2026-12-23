@@ -931,7 +931,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         function acquirePick(picked) {
             let switchingBegun = false;
             if (picked.score === 2) {
-                if (!channelState.beginSwitch(picked.provider)) {
+                if (!channelState.beginSwitch(picked.provider, Date.now(), {
+                    bypassLock: picked.switchBypassLock === true
+                })) {
                     return { ok: false, reason: 'switchLock' };
                 }
                 switchingBegun = true;

@@ -22,7 +22,7 @@
   底区「可用渠道」表逐族列出（可用 / 候选 / 不可用 + 原因 / 模型 / 可选号数，纯文本小请求口径）
 - 每日错峰补签：同渠道两个号间隔 10–20 分钟，避免网关批量补签同秒连打触发风控
 - 保留积分：按渠道配一个区间，每天把网关「余额低于阈值跳过」换成新值写回账号，号不会被打到 0分（新号自动生效，写后回读核对）；停用后「还原网关阈值」把账号放回网关自己的缺省，「补回网关缺省余额规则」把被写空的缺省补回来（先预览再写）
-- 余额区间限制（迟滞）：按渠道配「攒到上限才放量、一直用到下限再停下攒分」，标记按账号持久化、不跨天清零；网关的余额跳过阈值自动校准成下限（当前小浣熊 Credits 100–1000、trae 200–1000、AutoClaw 300–1500、LobsterAI 100–1000、QuWork 50–1000、Meoo 500–1500；windows 为空的渠道自动回退读 `quotaSources`；渠道可写备注）
+- 余额区间限制（迟滞）：按渠道配「攒到上限才放量、一直用到下限再停下攒分」，标记按账号持久化、不跨天清零；网关的余额跳过阈值自动校准成下限（当前小浣熊 Credits 100–1000、trae 200–1000、AutoClaw 300–1500、LobsterAI 100–1000、QuWork 50–1000、Meoo 500–1500；windows 为空的渠道自动回退读 `quotaSources`；渠道可写备注）。读数缺失 / 过期超过 6 小时时按「没有证据不罚号」放行（页面标「读数缺失 / 过期」）；读数窗口变化会重置放量标记；停用功能或移除渠道会自动还原网关阈值，也可手动「还原网关阈值」
 
 ## 架构
 
@@ -269,8 +269,10 @@ nssm start agent2api-router
 - `GET /api/router/makeup/status` / `POST /api/router/makeup/run`：补签状态与手动补签
 - `GET /api/router/reserve/status` / `PUT /api/router/reserve/config` / `POST /api/router/reserve/rotate`：
   保留积分状态、保存渠道区间、手动轮换（`force` 重跑今天）
-- `GET /api/router/balance-range` / `PUT /api/router/balance-range` / `POST /api/router/balance-range/calibrate`：
-  余额区间限制状态（逐号攒分 / 放量）、保存渠道区间、立即校准网关阈值（逐号串行写余额跳过组 threshold=floor，写后回读核对）
+- `GET /api/router/balance-range` / `PUT /api/router/balance-range` / `POST /api/router/balance-range/calibrate` /
+  `POST /api/router/balance-range/restore`：
+  余额区间限制状态（逐号攒分 / 放量）、保存渠道区间（严格校验：空值 / 越界 / 同族重复直接 400）、
+  立即校准网关阈值（逐号串行写余额跳过组 threshold=floor，写后回读核对）、还原网关阈值（写前记底稿，只还原仍等于本功能写入值的账号）
 - `GET /api/router/iterlog` / `version`：更新日志（只读解析仓库根 `CHANGELOG.md`：版本清单（每段带小节）/ 当前版本 / 格式问题）与当前版本号
 - `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）

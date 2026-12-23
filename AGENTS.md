@@ -139,9 +139,14 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 - **余额区间限制（迟滞）**：`routing.balanceRange` 按渠道族配 `{ floor, ceil, window, note }`（当前小浣熊 `raccoon-plugin` Credits 100–1000、trae 200–1000、AutoClaw 300–1500、LobsterAI 100–1000、QuWork 50–1000、Meoo 500–1500；`dumate` / `modelscope` / `codar` 不配，原因见 memory-ai）。`note` 是备注（≤200 字，页面备注列编辑）。
   读数达到 `ceil` 才放量、回落到 `floor` 才重新攒分；标记按账号落 `server/data/balance-range.json`，
   **不跨天清零**。Registry 的 `balanceGate` 把攒分中的号记成 `limitedReason=balanceRange`（`blockedSource=range`）；
-  网关余额跳过组的阈值由 `balanceRange.js` 每 5 分钟校准成 `floor`（整组带回、写后回读，修过期 `sourceId`）。
-  读数优先取 `usage.windows`，没有 windows 的渠道（trae / AutoClaw）回退取 `usage.quotaSources` 第一条绝对额度。
-  页面「余额区间限制」，接口 `GET/PUT /api/router/balance-range`、`POST /api/router/balance-range/calibrate`。
+  网关余额跳过组的阈值由 `balanceRange.js` 每 5 分钟校准成 `floor`（整组带回、写后回读，修过期 `sourceId`），
+  与「保留积分」等限制器写入共用进程内 `limiterWriteLock` 串行；配置保存严格校验（空值 / 越界 / 同族重复 400），
+  在跑的校准遇到配置变更会停手并按新配置补跑。
+  读数优先取 `usage.windows`，没有 windows 的渠道（trae / AutoClaw）回退取 `usage.quotaSources` 第一条绝对额度；
+  百分比读数不参与、缺失 `remaining` 不当 0；读数缺失 / `usage.stale` / 超过 6 小时不更新按「没有证据不罚号」放行，
+  页面标「读数缺失 / 过期」；读数窗口或单位变化重置放量标记。活跃号因区间限制停选时允许不等换号锁换到同渠道可用号。
+  停用功能或移除渠道时自动还原网关阈值（首次写入前记底稿，只还原仍等于本功能写入值的账号；没有底稿按网关缺省口径）。
+  页面「余额区间限制」，接口 `GET/PUT /api/router/balance-range`、`POST /api/router/balance-range/calibrate`、`POST /api/router/balance-range/restore`。
 - **选号策略**（`routing.accountPickMode`，默认 `expiry`）：渠道选定后从候选号里挑谁。`expiry` = 积分最快到期
   且还有剩余的号优先（判据在 `shared/creditExpiry.js`，排除快照 / 每日回满 / 流水 / 不限四类），
   没有到期读数、或 `usage.at` 超过 `creditExpiryFreshSec`（默认 3600 秒）没刷新的号按游标顺序垫后；
