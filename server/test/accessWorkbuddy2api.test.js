@@ -351,8 +351,14 @@ test('workbuddy2api：积分到期走 hub 面板口（usage.credits 带绝对到
     // 读数时刻 = Router 拿到这份读数的时刻；hub 快照自己的更新时刻单独放 snapshotAt
     assert.ok(accountA.usage.at > 0 && accountA.usage.at <= Date.now());
     assert.equal(accountA.usage.snapshotAt, 1797400000 * 1000);
-    // 没有有余额到期包的号如实 null，不造一条假的到期
-    assert.equal(accountB.usage, null);
+    // 额度窗口（余额区间限制读这条）来自 /v1/pool-accounts，不需要面板密码
+    assert.equal(accountA.usage.windows.length, 1);
+    assert.equal(accountA.usage.windows[0].window, 'Credits');
+    assert.equal(accountA.usage.windows[0].remaining, 100);
+    assert.equal(accountA.usage.windows[0].limit, 200);
+    // 没有有余额到期包的号照样有额度窗口（到期读数为空数组，不造一条假的到期）
+    assert.equal(accountB.usage.credits.length, 0);
+    assert.equal(accountB.usage.windows.length, 1);
     // 共享判据能直接算出「最快到期」，调度与页面同一份
     const soonest = soonestCreditExpiry(accountA.usage, Date.now());
     assert.equal(soonest.at, accountA.usage.credits[0].expireAt);
@@ -364,7 +370,10 @@ test('workbuddy2api：面板密码读不到只少积分到期读数，账号快�
     const snapshot = adapter.snapshot();
     assert.equal(snapshot.health.ok, true);
     assert.equal(snapshot.accounts.length, 3);
-    assert.equal(snapshot.accounts[0].usage, null);
+    // 没有面板密码：没有到期读数，但额度窗口照样有（余额区间限制不依赖面板密码）
+    assert.equal(snapshot.accounts[0].usage.credits.length, 0);
+    assert.equal(snapshot.accounts[0].usage.windows.length, 1);
+    assert.equal(snapshot.accounts[0].usage.windows[0].remaining, 100);
     // 没密码就不该去试登录（hub 登录口限流 5 次/分钟）
     assert.equal(calls.filter(url => url.endsWith('/panel/login')).length, 0);
 });

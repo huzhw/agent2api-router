@@ -310,3 +310,55 @@ test('同步一轮：调用适配器 sync 后刷新视图', async () => {
     assert.equal(synced, 1);
     assert.equal(hub.snapshot().summary.channels, 2);
 });
+
+test('余额区间限制闸：balanceGate 给 blocked 的号不可路由（跨接入通用）', () => {
+    const calls = [];
+    const hub = createAccessHub({
+        balanceGate: (account, usage) => {
+            calls.push({ id: account.id, usage });
+            // 这个接入的规则：读数 200 没到上限 → 攒分中
+            if (account.accessId !== 'workbuddy2api') {
+                return null;
+            }
+            return { enabled: true, blocked: account.id === 'w-acc-1', armed: false, floor: 500, ceil: 3000 };
+        }
+    });
+    hub.register(fakeAdapter({
+        id: 'workbuddy2api',
+        kind: 'workbuddy2api',
+        channels: [{ id: 'wb', label: 'WorkBuddy 账号池', familyKey: 'wb' }],
+        accounts: [
+            {
+                id: 'w-acc-1',
+                channelId: 'wb',
+                status: 'active',
+                usage: { at: 1, windows: [{ window: 'Credits', remaining: 200 }] }
+            },
+            {
+                id: 'w-acc-2',
+                channelId: 'wb',
+                status: 'active',
+                usage: { at: 1, windows: [{ window: 'Credits', remaining: 3500 }] }
+            }
+        ],
+        models: [{ id: 'm1', channelId: 'wb', capabilities: { maxInputTokens: 1000, maxOutputTokens: 100 } }],
+        pools: [{
+            id: 'pool',
+            name: 'wb 池',
+            members: [{ channelId: 'wb', model: 'm1', accounts: ['w-acc-1', 'w-acc-2'] }]
+        }]
+    }));
+    hub.refresh();
+    const snapshot = hub.snapshot();
+    const blockedAccount = snapshot.accounts.find(item => item.id === 'w-acc-1');
+    const armedAccount = snapshot.accounts.find(item => item.id === 'w-acc-2');
+    assert.equal(blockedAccount.balanceRange.blocked, true);
+    assert.equal(blockedAccount.limitedReason, 'balanceRange');
+    assert.equal(armedAccount.balanceRange.blocked, false);
+    // 区间闸在 isAccountRoutable 里生效：攒分中的号不可选
+    assert.equal(hub.isAccountRoutable(blockedAccount), false);
+    assert.equal(hub.isAccountRoutable(armedAccount), true);
+    // balanceGate 被调用且拿到了 usage
+    assert.equal(calls.length, 2);
+    assert.equal(calls.every(item => item.usage && item.usage.windows), true);
+});

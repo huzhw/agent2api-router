@@ -165,3 +165,19 @@ test('适配器契约：缺 snapshot / resolveTarget、id 非法、kind 不是�
     assert.throws(() => assertAdapter({ id: 'a', kind: 'agent2api', snapshot() {} }), /缺少 resolveTarget/);
     assert.doesNotThrow(() => assertAdapter({ id: 'a', kind: 'agent2api', resolveTarget() {}, snapshot() {} }));
 });
+
+test('余额区间限制字段：balanceRange / limitedReason 原样透传，缺省为 null / 空串', () => {
+    const withRange = normalizeAccount({
+        id: 'a',
+        channelId: 'c',
+        status: 'active',
+        balanceRange: { enabled: true, blocked: true, armed: false, floor: 100, ceil: 1000, remaining: 300 },
+        limitedReason: 'balanceRange'
+    });
+    assert.equal(withRange.balanceRange.blocked, true);
+    assert.equal(withRange.balanceRange.ceil, 1000);
+    assert.equal(withRange.limitedReason, 'balanceRange');
+    const without = normalizeAccount({ id: 'b', channelId: 'c', status: 'active' });
+    assert.equal(without.balanceRange, null);
+    assert.equal(without.limitedReason, '');
+});

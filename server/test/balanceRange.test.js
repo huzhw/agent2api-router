@@ -603,3 +603,155 @@ test('status 与调度同口径：读数缺失时标 unknown，不显示攒分�
     assert.equal(snapshot.rows[0].remaining, null);
     fs.rmSync(dir, { recursive: true, force: true });
 });
+
+/** 接入层（workbuddy2api）的 usage 形状：适配器从 pool-accounts 造出来的额度窗口。 */
+function hubUsage(credits, at = 1000) {
+    return {
+        at,
+        snapshotAt: 0,
+        credits: [],
+        windows: [{
+            group: 'credits',
+            window: 'Credits',
+            label: 'Credits',
+            unit: 'credit',
+            remaining: credits,
+            limit: 5000,
+            aside: false
+        }]
+    };
+}
+
+test('跨接入：接入层用复合键配规则、状态键带接入前缀，Agent2API 仍用裸键', () => {
+    const { dir, file } = tempStateFile();
+    const config = {
+        routing: {
+            balanceRange: normalizeBalanceRange({
+                enabled: true,
+                floor: 100,
+                ceil: 1000,
+                providers: {
+                    // Agent2API 的裸渠道键（现有配置口径）
+                    'raccoon-plugin': { floor: 100, ceil: 1000, window: 'Credits', note: '' },
+                    // 接入层的复合渠道键
+                    'workbuddy2api::wb': { floor: 500, ceil: 3000, window: 'Credits', note: '' }
+                }
+            })
+        }
+    };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const familyKeyOf = (provider) => {
+        const id = String(provider ?? '');
+        if (id.includes('::')) {
+            return id;
+        }
+        return id;
+    };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf });
+
+    // 接入层账号：provider 是复合键（hub 合并视图里就是这样），accessId 标出接入
+    const hubAccount = {
+        id: 'uid-a',
+        provider: 'workbuddy2api::wb',
+        accessId: 'workbuddy2api',
+        name: 'Hub A号'
+    };
+    const blocked = range.evaluate(hubAccount, hubUsage(200), 1000);
+    assert.equal(blocked.provider, 'workbuddy2api::wb');
+    assert.equal(blocked.configKey, 'workbuddy2api::wb');
+    assert.equal(blocked.accessId, 'workbuddy2api');
+    assert.equal(blocked.floor, 500);
+    assert.equal(blocked.ceil, 3000);
+    assert.equal(blocked.blocked, true);
+
+    // 到上限放量
+    const armed = range.evaluate(hubAccount, hubUsage(3500), 2000);
+    assert.equal(armed.armed, true);
+    assert.equal(armed.blocked, false);
+
+    // 状态键带接入前缀，不与 Agent2API 同名账号混
+    const snapshot = range.stateSnapshot();
+    assert.equal(Boolean(snapshot.accounts['workbuddy2api::uid-a']), true);
+    assert.equal(Boolean(snapshot.accounts['uid-a']), false);
+
+    // Agent2API 在接入层合并视图里 provider 是 agent2api::xxx，accessId=agent2api：
+    // 仍按裸渠道 id 查规则、裸账号 id 存状态（现有 18 个号的标记不迁移）
+    const a2aMerged = {
+        id: 'raccoon-plugin-account-x',
+        provider: 'agent2api::raccoon-plugin',
+        accessId: 'agent2api',
+        name: '小浣熊一号'
+    };
+    const a2aRange = range.evaluate(a2aMerged, raccoonUsage(500), 1000);
+    assert.equal(a2aRange.configKey, 'raccoon-plugin');
+    assert.equal(a2aRange.floor, 100);
+    assert.equal(Boolean(range.stateSnapshot().accounts['raccoon-plugin-account-x']), true);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('跨接入：status 吃接入层合并视图账号，行里带 accessId / configKey', () => {
+    const { dir, file } = tempStateFile();
+    const config = {
+        routing: {
+            balanceRange: normalizeBalanceRange({
+                enabled: true,
+                floor: 100,
+                ceil: 1000,
+                providers: { 'workbuddy2api::wb': { floor: 500, ceil: 3000, window: 'Credits', note: 'Hub 备注' } }
+            })
+        }
+    };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    const fresh = Date.now();
+    const hubAccounts = [{
+        id: 'uid-a',
+        provider: 'workbuddy2api::wb',
+        accessId: 'workbuddy2api',
+        name: 'Hub A号',
+        usage: hubUsage(200, fresh)
+    }];
+    range.evaluate(hubAccounts[0], hubUsage(200, fresh), fresh);
+    const snapshot = range.status(hubAccounts, new Map([['workbuddy2api::wb', 'WorkBuddy 账号池']]));
+    assert.equal(snapshot.rows.length, 1);
+    const row = snapshot.rows[0];
+    assert.equal(row.accessId, 'workbuddy2api');
+    assert.equal(row.configKey, 'workbuddy2api::wb');
+    assert.equal(row.providerLabel, 'WorkBuddy 账号池');
+    assert.equal(row.remaining, 200);
+    assert.equal(row.floor, 500);
+    assert.equal(row.ceil, 3000);
+    assert.equal(row.note, 'Hub 备注');
+    assert.equal(row.blocked, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('跨接入：同名渠道不串（Agent2API 的 raccoon 与 hub 的 raccoon 各吃各的规则）', () => {
+    const { dir, file } = tempStateFile();
+    const config = {
+        routing: {
+            balanceRange: normalizeBalanceRange({
+                enabled: true,
+                floor: 100,
+                ceil: 1000,
+                providers: {
+                    'raccoon-plugin': { floor: 100, ceil: 1000, window: 'Credits', note: '' },
+                    'workbuddy2api::raccoon': { floor: 900, ceil: 9999, window: 'Credits', note: '' }
+                }
+            })
+        }
+    };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    // Agent2API 的 raccoon-plugin 只匹配自己的规则
+    const a2a = range.evaluate({ id: 'a1', provider: 'raccoon-plugin', accessId: 'agent2api' }, raccoonUsage(500), 1000);
+    assert.equal(a2a.configKey, 'raccoon-plugin');
+    assert.equal(a2a.floor, 100);
+    // hub 的 raccoon 只匹配自己的规则（floor 900）
+    const hub = range.evaluate({ id: 'h1', provider: 'workbuddy2api::raccoon', accessId: 'workbuddy2api' }, hubUsage(500), 1000);
+    assert.equal(hub.configKey, 'workbuddy2api::raccoon');
+    assert.equal(hub.floor, 900);
+    assert.equal(hub.blocked, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
