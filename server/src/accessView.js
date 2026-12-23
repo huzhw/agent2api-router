@@ -418,6 +418,9 @@ function accountBlockText(account, blockCode, routable) {
     if (limitedReason === 'balance') {
         return '余额受限';
     }
+    if (limitedReason === 'balanceRange') {
+        return '区间限制·攒分中';
+    }
     if (limitedReason === 'cooldown') {
         return '冷却中';
     }

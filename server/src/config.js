@@ -487,6 +487,23 @@ export const DEFAULTS = {
             providers: {}
         },
         /**
+         * 余额区间限制（迟滞开关）：按渠道配「攒到上限才放量、一直用到下限再停」，
+         * 适合每天领一点、积分可累计的渠道（先只给小浣熊 raccoon-plugin 试）。
+         *
+         * - providers 的键是渠道族键，值是 { floor, ceil, window }；
+         *   window 是额度窗口名（如 Credits），空串 = 自动挑第一个非 aside、非百分比、
+         *   不是 24 小时内重置的窗口；
+         * - 放量标记按账号持久化（server/data/balance-range.json），不跨天清零；
+         * - enabled 默认关，页面打开并给渠道配了区间才生效；
+         * - 网关侧的余额跳过阈值会被校准成 floor（定期任务），写后回读核对。
+         */
+        balanceRange: {
+            enabled: false,
+            floor: 50,
+            ceil: 1000,
+            providers: {}
+        },
+        /**
          * 接入（接入层）开关与连接参数：Router 同时接多个「反代上游」，
          * 每个上游是一个独立的接入，各有自己的账号口径、额度算法与转发地址。
          *

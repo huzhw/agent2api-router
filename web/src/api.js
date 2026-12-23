@@ -910,3 +910,37 @@ export async function appConfigReset(key) {
         body: JSON.stringify({ key })
     });
 }
+
+/**
+ * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果（只读）。
+ */
+export async function fetchBalanceRange() {
+    return requestJson('/api/router/balance-range');
+}
+
+/**
+ * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
+ * 启用后后端会后台校准一次网关阈值。
+ */
+export async function saveBalanceRangeConfig(balanceRange, revision) {
+    const body = { routing: { balanceRange } };
+    if (revision !== undefined && revision !== null) {
+        body.revision = revision;
+    }
+    return requestJson('/api/router/balance-range', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}
+
+/**
+ * 立即校准网关阈值（逐号串行写 limiterGroups，写后回读核对）。
+ */
+export async function calibrateBalanceRange() {
+    return requestJson('/api/router/balance-range/calibrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}

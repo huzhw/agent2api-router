@@ -142,6 +142,9 @@ function limitTextOf(reason) {
     if (reason === 'balance') {
         return '余额受限';
     }
+    if (reason === 'balanceRange') {
+        return '区间限制·攒分中';
+    }
     if (reason === 'cooldown') {
         return '冷却中';
     }

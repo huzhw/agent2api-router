@@ -11,6 +11,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
+import { createBalanceRange, TICK_MS as BALANCE_RANGE_TICK_MS } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
 import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView, buildAccessAccountsView } from './accessView.js';
 import {
@@ -205,6 +206,28 @@ const persistence = createStatePersistence({ redis: config.redis, logLine });
 const channelState = createChannelState(config, persistence);
 // 渠道排序表：所有页面渠道先后的唯一真源，定时任务按消耗账本累计刷新（registry 只读它）
 const channelRank = createChannelRank({ pool: routingStore.pool, logLine });
+// 余额区间限制（迟滞开关）：Router 选路层按读数判断「攒分中 / 放量中」，
+// 网关侧的余额跳过阈值由它定期校准成下限 floor（见 balanceRange.js 模块头）
+const rangeClient = createGatewayClient(config);
+const balanceRange = createBalanceRange({
+    config,
+    client: {
+        async accounts() {
+            rangeClient.setKey(readGatewayKey(config));
+            return rangeClient.accounts();
+        },
+        async usageSnapshot() {
+            rangeClient.setKey(readGatewayKey(config));
+            return rangeClient.usageSnapshot();
+        },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            rangeClient.setKey(readGatewayKey(config));
+            return rangeClient.updateAccountLimiterGroups(id, limiterGroups);
+        }
+    },
+    familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    logLine
+});
 const registry = createRegistry(config, {
     routingStore,
     channelRank,
@@ -253,7 +276,9 @@ const registry = createRegistry(config, {
     },
     // 其它接入的「渠道 × 模型」目录（惰性读取）：失效归类清理据此区分「渠道真删了」与
     // 「这个渠道 / 模型属于别的接入」，避免只看 Agent2API 目录时误删跨接入共用的归类。
-    extraCatalogProviders: () => collectExtraCatalogProviders()
+    extraCatalogProviders: () => collectExtraCatalogProviders(),
+    // 余额区间限制：账号快照重建时按读数评估迟滞状态（没配 / 关了 / 读不到读数返回 null）
+    balanceGate: (account, usage) => balanceRange.evaluate(account, usage)
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
@@ -761,6 +786,8 @@ checkinMakeup.start();
 balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
 gatewayReserve.start();
+// 余额区间限制：每 5 分钟校准一次网关侧的余额跳过阈值（开关关着则什么都不做）
+balanceRange.start();
 aihotLeaderboard.start();
 // 更新日志：启动读一次 CHANGELOG.md 并记日志；之后每次读都按文件修改时间自动重载，不用重启
 iterLog.init();
@@ -1223,6 +1250,26 @@ async function hiddenTaskRows() {
         }, { accessId: 'agent2api' }));
     }
 
+    // 余额区间限制：打开后才展示（停用时不占任务页），每 5 分钟校准一次网关阈值
+    if (config.routing?.balanceRange?.enabled === true) {
+        rows.push(withTaskScope({
+            label: '余额区间限制',
+            desc: '把网关的余额跳过阈值校准成区间下限（floor）',
+            descDetail: '按渠道配置读取网关账号，找「余额跳过」条件组：阈值设成 floor、过期的来源 id 按当前额度源修正；'
+                + '整组带回只改这一组，逐号串行、写后回读核对。是否放量由 Router 侧迟滞状态判定（读数 ≥ ceil 才放行，回落到 ≤ floor 再拦）',
+            source: '网关 /api/accounts/{id}',
+            kind: '自动维护',
+            intervalSec: BALANCE_RANGE_TICK_MS / 1000,
+            lastAt: 0,
+            lastMs: null,
+            lastOk: null,
+            lastDetail: '',
+            nextAt: 0,
+            running: false,
+            runs: []
+        }, { accessId: 'agent2api' }));
+    }
+
     // 实测健康分：常驻轮询网关库，没有手动入口
     const metricsInfo = metrics.info();
     const metricsIntervalSec = Math.max(5, Number(config.routing?.metricsRefreshSec ?? ROUTING_DURATION_DEFAULTS.metricsRefreshSec));
@@ -1500,6 +1547,26 @@ const MANUAL_TASK_RUNNERS = {
             ? '今天已经轮换过（要重跑请到「保留积分」页点「强制重跑今天」）'
             : '没配任何渠道区间';
         return { ok: false, reason: 'skipped', detail };
+    },
+    'agent2api::余额区间限制': async () => {
+        const result = await balanceRange.calibrate('manual');
+        if (result.reason === 'running') {
+            return { ok: false, reason: 'running', detail: '上一轮校准还没跑完' };
+        }
+        if (result.reason === 'disabled') {
+            return { ok: false, reason: 'disabled', detail: '余额区间限制没开' };
+        }
+        if (result.reason === 'empty') {
+            return { ok: false, reason: 'skipped', detail: '没有配置任何渠道区间' };
+        }
+        if (result.reason === 'accounts_failed') {
+            return { ok: false, reason: 'failed', detail: result.error || '读网关账号失败' };
+        }
+        const detail = `写入 ${result.done} / 已一致 ${result.unchanged} / 跳过 ${result.skipped} / 失败 ${result.failed}`;
+        if (result.failed > 0) {
+            return { ok: false, reason: 'failed', detail };
+        }
+        return { ok: true, reason: 'done', detail };
     }
 };
 
@@ -2346,6 +2413,9 @@ app.get('/api/router/ranking', async () => {
             const limitedReason = account.limitedReason ?? account.lastError ?? '';
             if (limitedReason === 'balance') {
                 return '余额受限';
+            }
+            if (limitedReason === 'balanceRange') {
+                return '区间限制·攒分中';
             }
             if (limitedReason === 'cooldown') {
                 return '冷却中';
@@ -4114,6 +4184,9 @@ function gatewayLimitedReason(reason) {
     if (reason === 'balance') {
         return '余额低于阈值（网关跳过）';
     }
+    if (reason === 'balanceRange') {
+        return '余额区间限制（攒分中）';
+    }
     if (reason === 'gateway') {
         return '网关标记受限';
     }
@@ -4415,6 +4488,95 @@ app.post('/api/router/balance-patrol/gateway/off', async (request, reply) => {
     return { ok: true, changed: result.changed };
 });
 
+
+/**
+ * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果。
+ * 只读内存与账号快照，不写网关。
+ */
+app.get('/api/router/balance-range', async () => ({
+    ...balanceRange.status(registry.state.accounts ?? []),
+    providers: (registry.state.channels ?? []).map(channel => ({
+        provider: channel.id,
+        label: channel.label ?? channel.id,
+        family: familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id
+    })),
+    db: routingStore.info(true)
+}));
+
+/**
+ * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
+ * 启用后后台立刻校准一次网关阈值（不阻塞保存响应），页面轮询状态看结果。
+ */
+app.put('/api/router/balance-range', async (request, reply) => {
+    const body = request.body ?? {};
+    // 两种入参都认：{routing:{balanceRange:{…}}} 与 {balanceRange:{…}}
+    const patch = body.routing?.balanceRange ?? body.balanceRange ?? null;
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        reply.code(400).send({ error: '配置格式不对：balanceRange 必须是对象' });
+        return;
+    }
+    const merged = { ...config.routing, balanceRange: patch };
+    try {
+        const saved = await routingStore.save(merged, body.revision);
+        Object.assign(config.routing, saved.routing);
+        configSource = 'mysql';
+        const range = saved.routing.balanceRange;
+        logLine('config', `余额区间限制配置已保存（revision ${saved.revision}）：${range.enabled ? '开' : '关'} · ${Object.keys(range.providers).length} 个渠道`);
+        let calibrateStarted = false;
+        if (range.enabled) {
+            // 保存后后台校准网关阈值；并发时 calibrate 自己返回 running，不重复写
+            balanceRange.calibrate('save').then(result => {
+                if (result.ok === false && result.reason !== 'running' && result.reason !== 'disabled' && result.reason !== 'empty') {
+                    logLine('range', `保存后校准未完成：${result.reason || `失败 ${result.failed} 个`}`);
+                }
+            }).catch(error => {
+                logLine('range', `保存后校准异常：${error?.message || error}`);
+            });
+            calibrateStarted = true;
+        }
+        return {
+            ok: true,
+            routing: publicRouting(),
+            calibrateStarted,
+            source: configSource,
+            db: routingStore.info(true)
+        };
+    } catch (error) {
+        sendSaveError(reply, error);
+    }
+});
+
+/**
+ * 立即校准网关阈值：逐号串行写 limiterGroups（只改余额跳过组），写后回读核对。
+ * 同步等结果返回，单号失败不影响其余（items 里逐号给原因）。
+ */
+app.post('/api/router/balance-range/calibrate', async (request, reply) => {
+    const result = await balanceRange.calibrate('manual');
+    if (result.reason === 'disabled') {
+        reply.code(409).send({ error: '余额区间限制没开：先在页面启用并配置渠道区间' });
+        return;
+    }
+    if (result.reason === 'empty') {
+        reply.code(409).send({ error: '还没有配置任何渠道的区间' });
+        return;
+    }
+    if (result.reason === 'running') {
+        reply.code(409).send({ error: '校准正在跑，请稍后再试' });
+        return;
+    }
+    if (result.reason === 'accounts_failed') {
+        reply.code(502).send({ error: `读网关账号失败：${result.error || '未知错误'}` });
+        return;
+    }
+    return {
+        ok: result.ok !== false,
+        done: result.done ?? 0,
+        unchanged: result.unchanged ?? 0,
+        skipped: result.skipped ?? 0,
+        failed: result.failed ?? 0,
+        items: result.items ?? []
+    };
+});
 
 app.get('/api/router/reserve/status', async () => ({
     ...gatewayReserve.status(),

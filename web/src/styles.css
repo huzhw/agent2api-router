@@ -2233,53 +2233,58 @@ button.version-chip {
 }
 
 .acct-table col.col-order {
-    width: 5%;
+    width: 4%;
 }
 
 /* 账号列：名字 + uid/编号两行 */
 .acct-table col.col-account {
-    width: 17%;
+    width: 15%;
 }
 
 .acct-table col.col-proxy {
-    width: 8%;
-}
-
-.acct-table col.col-conn {
-    width: 5%;
-}
-
-.acct-table col.col-status {
-    width: 7%;
-}
-
-.acct-table col.col-limit {
-    width: 10%;
-}
-
-.acct-table col.col-models {
     width: 6%;
 }
 
+.acct-table col.col-conn {
+    width: 4%;
+}
+
+.acct-table col.col-status {
+    width: 6%;
+}
+
+.acct-table col.col-limit {
+    width: 9%;
+}
+
+.acct-table col.col-models {
+    width: 5%;
+}
+
 .acct-table col.col-expiry {
-    width: 8%;
+    width: 7%;
 }
 
 .acct-table col.col-usage {
-    width: 15%;
+    width: 14%;
+}
+
+/* 余额区间限制：状态徽章 + floor–ceil / 余量 */
+.acct-table col.col-range {
+    width: 14%;
 }
 
 /* 积分到期：最快到期的一笔（相对时长），窄列 */
 .acct-table col.col-points {
-    width: 6%;
+    width: 5%;
 }
 
 .acct-table col.col-checkin {
-    width: 7%;
+    width: 6%;
 }
 
 .acct-table col.col-detail {
-    width: 6%;
+    width: 5%;
 }
 
 .acct-table thead th {
@@ -2536,6 +2541,7 @@ button.version-chip {
 .cell-models,
 .cell-checkin,
 .cell-expiry,
+.cell-range,
 .cell-points,
 .cell-detail {
     text-align: center;
@@ -2593,6 +2599,15 @@ button.version-chip {
 }
 
 /* 积分到期：只写最快到期的相对时长，完整时刻放 title */
+.cell-range .range-sub {
+    margin-top: 1px;
+    font-size: 10px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .cell-points {
     color: #475569;
     font-size: 11.5px;

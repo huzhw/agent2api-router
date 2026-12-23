@@ -429,6 +429,36 @@ function statusMeta(account) {
  * 阈值数字只在 threshold 分支带，单位跟该号余额读数一致。
  * 模型级受限（limiterBlockedModels 非空）只在号本身正常时显示 —— 那时号还能跑别的模型。
  */
+/** 余额区间限制读数（没有配置该渠道时返回 null） */
+function rangeMeta(account) {
+    const range = account?.balanceRange;
+    if (!range || range.enabled !== true) {
+        return null;
+    }
+    const unit = usageUnitLabel(String(range.unit || account?.balance?.unit || '')).trim();
+    const floor = Number(range.floor);
+    const ceil = Number(range.ceil);
+    const remaining = Number(range.remaining);
+    let armed = false;
+    if (range.armed === true) {
+        armed = true;
+    }
+    const bounds = `${fmtNumber(floor)}–${fmtNumber(ceil)}`;
+    let detail = bounds;
+    if (Number.isFinite(remaining)) {
+        detail = `${bounds} · 余 ${fmtNumber(remaining)}${unit ? ` ${unit}` : ''}`;
+    }
+    let text = '攒分中';
+    let cls = 'warn';
+    let title = `余额区间限制：攒分中（${bounds}${unit ? ` ${unit}` : ''}）；读数达到上限 ceil 才放量，Router 选路会跳过这个号`;
+    if (armed) {
+        text = '放量中';
+        cls = 'ok';
+        title = `余额区间限制：放量中（${bounds}${unit ? ` ${unit}` : ''}）；读数达到上限 ceil 后一直可用，回落到下限 floor 才停下攒分`;
+    }
+    return { text, cls, detail, title };
+}
+
 function limitMeta(account) {
     if (account.limitedReason === 'magpieCap') {
         const detail = account?.meta?.capsDetail || '账号窗口用量达到 Magpie providers.json 配的用量上限';
@@ -436,6 +466,19 @@ function limitMeta(account) {
             text: '用量上限·已跳过',
             cls: 'warn',
             title: `Magpie 用量上限命中：${detail}（Magpie 转发时会跳过该账号；Router 同步跳过它，不再对着超限号重试）`
+        };
+    }
+    if (account.limitedReason === 'balanceRange') {
+        const range = account.balanceRange ?? null;
+        const left = Number(range?.remaining ?? account.balance?.remaining);
+        const unit = usageUnitLabel(String(range?.unit || account.balance?.unit || '')).trim();
+        const floorText = range ? `${fmtNumber(range.floor)}${unit ? ` ${unit}` : ''}` : '';
+        const ceilText = range ? `${fmtNumber(range.ceil)}${unit ? ` ${unit}` : ''}` : '';
+        const leftText = Number.isFinite(left) ? `${fmtNumber(left)}${unit ? ` ${unit}` : ''}` : '';
+        return {
+            text: '区间限制·攒分中',
+            cls: 'warn',
+            title: `余额区间限制：读数达到上限 ${ceilText || '—'} 才放量，回落到下限 ${floorText || '—'} 再停下攒分；此刻余额${leftText ? ` ${leftText}` : ''}，还没到上限，Router 先跳过这个号（读数达标后下一轮同步自动恢复）`
         };
     }
     if (account.limitedReason === 'balance' && account.blockedSource === 'zero') {
@@ -944,6 +987,7 @@ function detailRows(account) {
                                 <col class="col-models" />
                                 <col class="col-expiry" />
                                 <col class="col-usage" />
+                                <col class="col-range" />
                                 <col class="col-points" />
                                 <col class="col-checkin" />
                                 <col class="col-detail" />
@@ -959,6 +1003,7 @@ function detailRows(account) {
                                     <th class="ta-center num">模型</th>
                                     <th class="ta-center">凭证到期</th>
                                     <th class="ta-center">余额</th>
+                                    <th class="ta-center" title="余额区间限制：floor–ceil 与攒分 / 放量状态（只对已配置的渠道生效）">区间</th>
                                     <th class="ta-center" title="该账号最快到期的积分包 / 额度窗口（只看还有剩余的）；没有到期读数写 —">积分到期</th>
                                     <th class="ta-center">今日已签</th>
                                     <th class="ta-center">操作</th>
@@ -1034,6 +1079,15 @@ function detailRows(account) {
                                                 </div>
                                             </template>
                                         </div>
+                                    </td>
+                                    <td class="cell-range" :title="rangeMeta(account)?.title || '该渠道未配置余额区间限制'">
+                                        <template v-if="rangeMeta(account)">
+                                            <span class="chip status" :class="rangeMeta(account).cls">
+                                                <i class="chip-dot"></i>{{ rangeMeta(account).text }}
+                                            </span>
+                                            <div class="range-sub">{{ rangeMeta(account).detail }}</div>
+                                        </template>
+                                        <span v-else class="cell-empty">—</span>
                                     </td>
                                     <td class="cell-points" :title="pointsExpiryMeta(account)?.title || '没有可读的积分 / 额度到期时间'">
                                         <span v-if="pointsExpiryMeta(account)">{{ pointsExpiryMeta(account).text }}</span>

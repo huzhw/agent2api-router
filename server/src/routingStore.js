@@ -1,6 +1,7 @@
 import { DEFAULTS } from './config.js';
 import { createDb } from './db.js';
 import { normalizeGatewayReserve } from './gatewayReserve.js';
+import { normalizeBalanceRange } from './balanceRange.js';
 import { normalizeAccess } from './access.js';
 import { normalizeModelId } from '../../shared/modelMeta.js';
 
@@ -100,7 +101,7 @@ export function taskFailRowOf(row) {
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'visionDisabledProviders', 'visionEnabledProviders',
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'balanceRange', 'visionDisabledProviders', 'visionEnabledProviders',
     'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders'];
 
 /**
@@ -335,6 +336,7 @@ export function normalizeRouting(input) {
     routing.toolEnabledProviders = normalizeProviderList(source.toolEnabledProviders);
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
+    routing.balanceRange = normalizeBalanceRange(source.balanceRange);
     routing.access = normalizeAccess(source.access);
     // 候选渠道名单（第二梯队）：渠道族键（小写去空白去重）。正常渠道能接时它们不参与；
     // 正常渠道繁忙 / 排队 / 换号锁拿不到时立刻接单。旧键 fallbackProviders 只做读取兼容，
@@ -859,6 +861,7 @@ export function createRoutingStore(config) {
         routing.contextLimits = normalizeContextLimits(routing.contextLimits);
         // 保留积分配置同理：老库没有这行 / 手工改过形状，都收回到稳定形状
         routing.gatewayReserve = normalizeGatewayReserve(routing.gatewayReserve);
+        routing.balanceRange = normalizeBalanceRange(routing.balanceRange);
         // 候选渠道旧键迁移：老库只有 fallbackProviders（旧兜底语义），新键缺失时沿用旧名单。
         // 语义已改成「正常渠道繁忙时接的第二梯队」，名单本身不用改；保存后旧键不再写入。
         if (!Array.isArray(routing.candidateProviders) || routing.candidateProviders.length === 0) {

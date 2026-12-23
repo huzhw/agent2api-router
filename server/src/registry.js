@@ -226,7 +226,7 @@ export function planTaskTrigger(keyOrLabel, { getRunner, isRunning, accessId = R
     return { reason: 'started', label, entry };
 }
 
-export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null } = {}) {
+export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null, balanceGate = null } = {}) {
     const client = createGatewayClient(config);
     const balanceReader = createBalanceReader(config);
 
@@ -923,30 +923,48 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             lastSyncAt: state.lastSyncAt
         });
         const limiterBlocked = limiterBlockedById.get(account.id) === true;
+        // 余额区间限制（迟滞开关）：由 balanceRange 模块按配置评估（未配置 / 关闭时返回 null）。
+        // 攒分阶段（未放量）的号直接不选，放量后一直用到下限再拦（见 balanceRange.js 模块头）。
+        const range = typeof balanceGate === 'function' ? balanceGate(account, usage) : null;
+        const rangeBlocked = Boolean(range && range.blocked === true);
         // 模型级受限：网关按模型拦下的组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）。
         // 号本身没受限，所以不写进 limited，单独一个字段给页面显示「N 个模型受限」。
         const blockedModelSet = limiterBlockedModelsById.get(account.id);
         const limiterBlockedModels = blockedModelSet ? [...blockedModelSet] : [];
         // 受限原因分源给页面：zero = 余额读数已归零（Router 自己的硬闸，不依赖网关限制器）；
+        // range = 余额区间限制处在攒分阶段（未到上限不放量）；
         // threshold 是保留积分写的阈值（低于它会说的「保留线」）；
         // limiter 是网关自己的限制器判定（额度真用光了 / Token 周期超限），文案不能混。
         // 零额度排最前：remaining=0 时 threshold 分支的「不是真没额度」会误导。
         let blockedSource = '';
         if (zeroBlocked) {
             blockedSource = 'zero';
+        } else if (rangeBlocked) {
+            blockedSource = 'range';
         } else if (balanceShort) {
             blockedSource = 'threshold';
         } else if (limiterBlocked) {
             blockedSource = 'limiter';
         }
         const signals = { balance, blockedSource, limiterBlockedModels };
+        if (range) {
+            signals.balanceRange = range;
+        }
         if (!blockedSource) {
             return signals;
+        }
+        let limitedReason = account.limitedReason || '';
+        if (!limitedReason) {
+            if (blockedSource === 'range') {
+                limitedReason = 'balanceRange';
+            } else {
+                limitedReason = 'balance';
+            }
         }
         return {
             ...signals,
             limited: true,
-            limitedReason: account.limitedReason || 'balance'
+            limitedReason
         };
     }
 

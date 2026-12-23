@@ -1,0 +1,788 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { NInputNumber, NSwitch } from 'naive-ui';
+import { fetchBalanceRange, saveBalanceRangeConfig, calibrateBalanceRange } from '../api.js';
+import { fmtClock, fmtFullTime } from '../format.js';
+import { fmtNumber, usageUnitLabel } from '../usageReadings.js';
+import { maskAccountName, maskOn } from '../mask.js';
+
+/**
+ * 余额区间限制页：按渠道配「积分攒到上限才放量、一直用到下限再停下攒分」。
+ *
+ * 页面回答四件事：
+ *   ① 总开关与默认上下限；
+ *   ② 每个渠道的区间（floor 下限 / ceil 上限 / 窗口名）——只有列在这里的渠道参与；
+ *   ③ 逐号迟滞状态（攒分中 / 放量中）+ 网关侧跳过的阈值与来源 id；
+ *   ④ 最近一次网关阈值校准结果（写入 / 已一致 / 跳过 / 失败）。
+ *
+ * 标记按账号持久化、不跨天清零：读数达到 ceil 后打上放量标记，之后一直可用，
+ * 直到余额回落到 floor 才取消。页面只改配置，不直接写网关；写网关阈值走校准任务。
+ */
+const PULL_MS = 15000;
+
+const loading = ref(false);
+const saving = ref(false);
+const calibrating = ref(false);
+const error = ref('');
+const notice = ref('');
+const status = ref(null);
+const revision = ref(null);
+const updatedAt = ref(0);
+/** 表单：总开关 + 默认上下限 */
+const form = ref({ enabled: false, floor: 50, ceil: 1000 });
+/** 渠道规则：{ <族键>: { floor, ceil, window } } */
+const rules = ref({});
+/** 上次装载的表单快照（脏检查） */
+const snapshot = ref('');
+/** 新增渠道下拉选中的键 */
+const addKey = ref('');
+let timer = null;
+let stopped = false;
+
+/** 表单快照：只比会被保存的形状（去掉空 window 的首尾空白）。 */
+function normalizedPayload() {
+    const providers = {};
+    for (const [key, value] of Object.entries(rules.value)) {
+        const floor = Number(value?.floor);
+        const ceil = Number(value?.ceil);
+        if (!Number.isFinite(floor) || !Number.isFinite(ceil)) {
+            continue;
+        }
+        let window = '';
+        if (typeof value?.window === 'string') {
+            window = value.window.trim();
+        }
+        providers[key] = { floor, ceil, window };
+    }
+    return {
+        enabled: form.value.enabled === true,
+        floor: Number(form.value.floor),
+        ceil: Number(form.value.ceil),
+        providers
+    };
+}
+
+/** 有未保存修改吗？ */
+const dirty = computed(() => snapshot.value !== '' && JSON.stringify(normalizedPayload()) !== snapshot.value);
+
+/** 用接口返回的配置重建表单（没有未保存修改时才调用）。 */
+function applyConfig(payload) {
+    const conf = payload?.config ?? {};
+    form.value = {
+        enabled: conf.enabled === true,
+        floor: Number.isFinite(Number(conf.floor)) ? Number(conf.floor) : 50,
+        ceil: Number.isFinite(Number(conf.ceil)) ? Number(conf.ceil) : 1000
+    };
+    const next = {};
+    for (const [key, rule] of Object.entries(conf.providers ?? {})) {
+        next[key] = {
+            floor: Number(rule?.floor),
+            ceil: Number(rule?.ceil),
+            window: typeof rule?.window === 'string' ? rule.window : ''
+        };
+    }
+    rules.value = next;
+    snapshot.value = JSON.stringify(normalizedPayload());
+}
+
+/** 配置错误清单（保存前拦下，不把无效区间发给后端）。 */
+const formErrors = computed(() => {
+    const list = [];
+    const floor = Number(form.value.floor);
+    const ceil = Number(form.value.ceil);
+    if (!Number.isFinite(floor) || floor < 0) {
+        list.push('默认下限 floor 必须 ≥ 0');
+    }
+    if (!Number.isFinite(ceil) || ceil <= floor) {
+        list.push('默认上限 ceil 必须大于默认下限 floor');
+    }
+    for (const [key, value] of Object.entries(rules.value)) {
+        const low = Number(value?.floor);
+        const high = Number(value?.ceil);
+        if (!Number.isFinite(low) || low < 0) {
+            list.push(`${key}：下限必须 ≥ 0`);
+        }
+        if (!Number.isFinite(high) || high <= low) {
+            list.push(`${key}：上限必须大于下限`);
+        }
+    }
+    return list;
+});
+
+async function pull(force = false) {
+    if (!force && dirty.value) {
+        return;
+    }
+    loading.value = true;
+    try {
+        const payload = await fetchBalanceRange();
+        status.value = payload;
+        revision.value = payload?.db?.revision ?? null;
+        updatedAt.value = Date.now();
+        if (!dirty.value || force) {
+            applyConfig(payload);
+        }
+        error.value = '';
+    } catch (e) {
+        error.value = e?.message || String(e);
+    } finally {
+        loading.value = false;
+    }
+}
+
+async function save() {
+    if (saving.value) {
+        return;
+    }
+    if (formErrors.value.length > 0) {
+        error.value = formErrors.value.join('；');
+        return;
+    }
+    saving.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        const payload = await saveBalanceRangeConfig(normalizedPayload(), revision.value);
+        if (payload?.routing) {
+            status.value = { ...(status.value ?? {}), config: payload.routing.balanceRange };
+        }
+        await pull(true);
+        notice.value = payload?.calibrateStarted
+            ? '配置已保存，后台正在校准网关阈值'
+            : '配置已保存';
+    } catch (e) {
+        error.value = e?.message || String(e);
+    } finally {
+        saving.value = false;
+    }
+}
+
+async function calibrate() {
+    if (calibrating.value) {
+        return;
+    }
+    calibrating.value = true;
+    error.value = '';
+    notice.value = '';
+    try {
+        const result = await calibrateBalanceRange();
+        notice.value = `校准完成：写入 ${result.done ?? 0} / 已一致 ${result.unchanged ?? 0} / 跳过 ${result.skipped ?? 0} / 失败 ${result.failed ?? 0}`;
+        await pull(true);
+    } catch (e) {
+        error.value = e?.message || String(e);
+    } finally {
+        calibrating.value = false;
+    }
+}
+
+/** 可添加的渠道：服务端渠道清单里还没配规则的（按族键去重）。 */
+const addCandidates = computed(() => {
+    const list = Array.isArray(status.value?.providers) ? status.value.providers : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+        const key = String(item?.family || item?.provider || '');
+        if (!key || seen.has(key) || key in rules.value) {
+            continue;
+        }
+        seen.add(key);
+        out.push({ key, label: item?.label || key, provider: item?.provider || key });
+    }
+    return out;
+});
+
+/** 渠道展示名：规则键 → 渠道全称（找不到就用行里的 providerLabel）。 */
+function labelOf(key) {
+    const rows = Array.isArray(status.value?.rows) ? status.value.rows : [];
+    const row = rows.find(item => item.family === key || item.provider === key);
+    if (row?.providerLabel) {
+        return row.providerLabel;
+    }
+    const providers = Array.isArray(status.value?.providers) ? status.value.providers : [];
+    const found = providers.find(item => item.family === key || item.provider === key);
+    if (found?.label) {
+        return found.label;
+    }
+    return key;
+}
+
+function addRule() {
+    const key = String(addKey.value || '');
+    if (!key) {
+        return;
+    }
+    if (key in rules.value) {
+        addKey.value = '';
+        return;
+    }
+    rules.value = {
+        ...rules.value,
+        [key]: {
+            floor: Number.isFinite(Number(form.value.floor)) ? Number(form.value.floor) : 50,
+            ceil: Number.isFinite(Number(form.value.ceil)) ? Number(form.value.ceil) : 1000,
+            window: ''
+        }
+    };
+    addKey.value = '';
+}
+
+function removeRule(key) {
+    const next = { ...rules.value };
+    delete next[key];
+    rules.value = next;
+}
+
+const ruleRows = computed(() => Object.keys(rules.value).map(key => ({
+    key,
+    label: labelOf(key),
+    rule: rules.value[key]
+})));
+
+const rows = computed(() => (Array.isArray(status.value?.rows) ? status.value.rows : []));
+const armedCount = computed(() => rows.value.filter(row => row.armed).length);
+const blockedCount = computed(() => rows.value.filter(row => row.blocked).length);
+const gatewayInfo = computed(() => status.value?.gateway ?? { lastAt: 0, lastOk: null, lastDetail: '', items: [] });
+
+/** 余额读数文案 */
+function balanceText(row) {
+    if (row.remaining === null || row.remaining === undefined || !Number.isFinite(Number(row.remaining))) {
+        return '—';
+    }
+    const unit = usageUnitLabel(row.unit || '');
+    return `${fmtNumber(row.remaining)}${unit ? ` ${unit}` : ''}`;
+}
+
+/** 区间文案 */
+function rangeText(row) {
+    return `${fmtNumber(row.floor)} – ${fmtNumber(row.ceil)}`;
+}
+
+/** 校准条目状态文案 */
+function itemStatusText(item) {
+    if (item.status === 'done') {
+        return '已写入';
+    }
+    if (item.status === 'unchanged') {
+        return '已一致';
+    }
+    if (item.status === 'skipped') {
+        return '跳过';
+    }
+    if (item.status === 'failed') {
+        return '失败';
+    }
+    return item.status || '—';
+}
+
+/** 校准条目一句话 */
+function itemDetailText(item) {
+    const parts = [];
+    if (item.status === 'done') {
+        parts.push(`阈值 ${fmtNumber(item.previousThreshold)} → ${fmtNumber(item.threshold)}`);
+        if (item.sourceFixed) {
+            parts.push(`来源 id ${item.previousSourceId || '空'} → ${item.sourceId}`);
+        }
+    } else if (item.status === 'failed' || item.status === 'skipped') {
+        if (item.message) {
+            parts.push(item.message);
+        }
+    } else if (item.status === 'unchanged') {
+        parts.push(`阈值已是 ${fmtNumber(item.threshold)}`);
+    }
+    return parts.join(' · ') || '—';
+}
+
+onMounted(async () => {
+    await pull(true);
+    timer = setInterval(() => {
+        if (!stopped) {
+            void pull(false);
+        }
+    }, PULL_MS);
+});
+
+onBeforeUnmount(() => {
+    stopped = true;
+    if (timer) {
+        clearInterval(timer);
+        timer = null;
+    }
+});
+</script>
+
+<template>
+    <div class="br-page">
+        <section class="br-bar">
+            <div class="br-bar-left">
+                <span class="br-bar-title">余额区间限制</span>
+                <span v-if="form.enabled" class="br-chip is-ok"><i class="chip-dot"></i>已启用</span>
+                <span v-else class="br-chip is-off"><i class="chip-dot"></i>已停用</span>
+                <span class="br-bar-divider"></span>
+                <span class="br-stat">放量中 <b>{{ armedCount }}</b></span>
+                <span class="br-stat">攒分中 <b>{{ blockedCount }}</b></span>
+                <span class="br-stat">渠道 <b>{{ ruleRows.length }}</b></span>
+            </div>
+            <div class="br-bar-right">
+                <span v-if="dirty" class="br-chip is-dirty">有未保存修改</span>
+                <span class="refresh-note">更新于 {{ fmtClock(updatedAt) }}</span>
+                <button class="btn small" :disabled="loading" @click="pull(true)">刷新</button>
+                <button class="btn small" :disabled="saving" @click="save">保存</button>
+                <button class="btn small" :disabled="calibrating" title="逐号把网关的余额跳过阈值校准成下限 floor，写后回读核对" @click="calibrate">
+                    {{ calibrating ? '校准中…' : '立即校准网关阈值' }}
+                </button>
+            </div>
+        </section>
+
+        <div class="br-summary">
+            读数达到上限 ceil 才放量（打上标记），之后一直可以用，直到余额回落到下限 floor 才重新攒分。
+            标记按账号持久化、不跨天清零；网关的余额跳过阈值会被校准成 floor 作为兜底。优先读额度窗口（如小浣熊的 Credits），没有 windows 的渠道（trae / AutoClaw）自动回退读 quotaSources 的第一项绝对额度。
+        </div>
+
+        <div v-if="error" class="br-alert danger">{{ error }}</div>
+        <div v-if="notice" class="br-alert ok">{{ notice }}</div>
+
+        <section class="br-card">
+            <div class="br-section-head">
+                <span class="br-section-title">总开关与默认上下限</span>
+                <span class="br-section-sub">新加渠道时用这两个值当默认；每个渠道可单独改</span>
+            </div>
+            <div class="br-form-row">
+                <label class="br-field">
+                    <span class="br-field-label">启用区间限制</span>
+                    <NSwitch v-model:value="form.enabled" />
+                </label>
+                <label class="br-field">
+                    <span class="br-field-label">默认下限 floor（停选线）</span>
+                    <NInputNumber v-model:value="form.floor" :min="0" :step="10" size="small" style="width: 150px" />
+                </label>
+                <label class="br-field">
+                    <span class="br-field-label">默认上限 ceil（放量线）</span>
+                    <NInputNumber v-model:value="form.ceil" :min="1" :step="100" size="small" style="width: 150px" />
+                </label>
+            </div>
+
+            <div class="br-section-head" style="margin-top: 12px">
+                <span class="br-section-title">渠道区间</span>
+                <span class="br-section-sub">只有列在这里的渠道参与；窗口名留空 = 自动取窗口（无 windows 时回退 quotaSources 第一项）</span>
+                <span class="br-section-count">{{ ruleRows.length }} 个渠道</span>
+            </div>
+            <div class="br-table-wrap">
+                <table class="br-table">
+                    <colgroup>
+                        <col style="width: 22%" />
+                        <col style="width: 22%" />
+                        <col style="width: 18%" />
+                        <col style="width: 18%" />
+                        <col style="width: 12%" />
+                        <col style="width: 8%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>渠道</th>
+                            <th>窗口名（如 Credits）</th>
+                            <th>下限 floor</th>
+                            <th>上限 ceil</th>
+                            <th>键</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="row in ruleRows" :key="row.key">
+                            <td><b>{{ row.label }}</b></td>
+                            <td>
+                                <input v-model="row.rule.window" class="br-input" type="text" placeholder="留空 = 自动挑" />
+                            </td>
+                            <td>
+                                <NInputNumber v-model:value="row.rule.floor" :min="0" :step="10" size="small" style="width: 120px" />
+                            </td>
+                            <td>
+                                <NInputNumber v-model:value="row.rule.ceil" :min="1" :step="100" size="small" style="width: 120px" />
+                            </td>
+                            <td class="br-mono">{{ row.key }}</td>
+                            <td>
+                                <button class="btn small" @click="removeRule(row.key)">移除</button>
+                            </td>
+                        </tr>
+                        <tr v-if="ruleRows.length === 0">
+                            <td colspan="6" class="br-empty">还没有配置任何渠道；从下面选一个渠道加进来</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="br-add-row">
+                <select v-model="addKey" class="br-input br-select">
+                    <option value="">选择要加的渠道…</option>
+                    <option v-for="item in addCandidates" :key="item.key" :value="item.key">{{ item.label }}（{{ item.key }}）</option>
+                </select>
+                <button class="btn small" :disabled="!addKey" @click="addRule">添加渠道</button>
+            </div>
+        </section>
+
+        <section class="br-card">
+            <div class="br-section-head">
+                <span class="br-section-title">账号区间状态</span>
+                <span class="br-section-sub">读数 ≥ 上限才放量，回落到下限才停；未放量的号 Router 选路时会直接跳过</span>
+                <span class="br-section-count">{{ rows.length }} 个账号</span>
+            </div>
+            <div class="br-table-wrap">
+                <table class="br-table">
+                    <colgroup>
+                        <col style="width: 20%" />
+                        <col style="width: 12%" />
+                        <col style="width: 12%" />
+                        <col style="width: 12%" />
+                        <col style="width: 12%" />
+                        <col style="width: 12%" />
+                        <col style="width: 20%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>账号</th>
+                            <th>渠道</th>
+                            <th>窗口</th>
+                            <th>当前余额</th>
+                            <th>区间 floor – ceil</th>
+                            <th>状态</th>
+                            <th>网关阈值 / 来源 id</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="row in rows" :key="row.accountId">
+                            <td :title="row.accountId">{{ maskOn ? maskAccountName(row.name) : row.name }}</td>
+                            <td>{{ row.providerLabel || row.provider }}</td>
+                            <td>{{ row.window || '—' }}</td>
+                            <td class="num">{{ balanceText(row) }}</td>
+                            <td class="num">{{ rangeText(row) }}</td>
+                            <td>
+                                <span v-if="row.blocked" class="br-chip is-warn">攒分中</span>
+                                <span v-else-if="row.armed" class="br-chip is-ok">放量中</span>
+                                <span v-else>—</span>
+                            </td>
+                            <td class="br-mono">
+                                <template v-if="row.gateway">
+                                    <span :class="row.gateway.ok === false ? 'br-err' : ''">{{ fmtNumber(row.gateway.threshold) }}</span>
+                                    <span class="br-sub"> / {{ row.gateway.sourceId || '—' }}</span>
+                                    <span v-if="row.gateway.error" class="br-err" :title="row.gateway.error">（{{ row.gateway.error }}）</span>
+                                </template>
+                                <span v-else>未校准</span>
+                            </td>
+                        </tr>
+                        <tr v-if="rows.length === 0">
+                            <td colspan="7" class="br-empty">没有配置渠道下的账号（或还没同步到账号清单）</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="br-card">
+            <div class="br-section-head">
+                <span class="br-section-title">最近一次网关阈值校准</span>
+                <span class="br-section-sub">把网关账号的余额跳过条件组阈值设成 floor，并修正过期的来源 id（如 window:script-0 → window:script:Credits）</span>
+                <span v-if="gatewayInfo.lastOk === true" class="br-chip is-ok">成功</span>
+                <span v-else-if="gatewayInfo.lastOk === false" class="br-chip is-danger">有失败</span>
+            </div>
+            <div class="br-calib-line">
+                <span>时间：{{ gatewayInfo.lastAt ? fmtFullTime(gatewayInfo.lastAt) : '还没校准过' }}</span>
+                <span>结果：{{ gatewayInfo.lastDetail || '—' }}</span>
+            </div>
+            <div class="br-table-wrap">
+                <table class="br-table">
+                    <colgroup>
+                        <col style="width: 22%" />
+                        <col style="width: 14%" />
+                        <col style="width: 12%" />
+                        <col style="width: 52%" />
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>账号</th>
+                            <th>渠道</th>
+                            <th>结果</th>
+                            <th>说明</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="item in gatewayInfo.items" :key="`${item.accountId}-${item.status}`">
+                            <td :title="item.accountId">{{ maskOn ? maskAccountName(item.name) : item.name }}</td>
+                            <td>{{ item.provider }}</td>
+                            <td>
+                                <span :class="item.status === 'failed' ? 'br-err' : ''">{{ itemStatusText(item) }}</span>
+                            </td>
+                            <td>{{ itemDetailText(item) }}</td>
+                        </tr>
+                        <tr v-if="gatewayInfo.items.length === 0">
+                            <td colspan="4" class="br-empty">还没有校准记录</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</template>
+
+<style scoped>
+.br-page {
+    --br-border: #e5e7eb;
+    --br-muted: #6b7280;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+}
+
+.br-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid var(--br-border);
+    border-radius: 10px;
+}
+
+.br-bar-left,
+.br-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.br-bar-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+}
+
+.br-bar-divider {
+    width: 1px;
+    height: 14px;
+    background: #dbe2f0;
+}
+
+.br-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.br-chip .chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.br-chip.is-ok {
+    color: #15803d;
+    background: #ecfdf3;
+    border-color: #bbf7d0;
+}
+
+.br-chip.is-off {
+    color: #6b7280;
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+}
+
+.br-chip.is-warn {
+    color: #b45309;
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+
+.br-chip.is-danger {
+    color: #b91c1c;
+    background: #fef2f2;
+    border-color: #fecaca;
+}
+
+.br-chip.is-dirty {
+    color: #92400e;
+    background: #fffbeb;
+    border-color: #fde68a;
+    font-weight: 600;
+}
+
+.br-stat {
+    font-size: 12px;
+    color: var(--br-muted);
+    white-space: nowrap;
+}
+
+.br-stat b {
+    color: #111827;
+}
+
+.br-summary {
+    font-size: 12px;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid var(--br-border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    line-height: 1.6;
+}
+
+.br-alert {
+    font-size: 12px;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+.br-alert.danger {
+    color: #b91c1c;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+}
+
+.br-alert.ok {
+    color: #15803d;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+}
+
+.br-card {
+    background: #fff;
+    border: 1px solid var(--br-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.br-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.br-section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+    white-space: nowrap;
+}
+
+.br-section-sub {
+    font-size: 12px;
+    color: var(--br-muted);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.br-section-count {
+    font-size: 12px;
+    color: var(--br-muted);
+    white-space: nowrap;
+}
+
+.br-form-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 18px;
+    flex-wrap: wrap;
+}
+
+.br-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.br-field-label {
+    font-size: 12px;
+    color: var(--br-muted);
+}
+
+.br-table-wrap {
+    overflow-x: auto;
+}
+
+.br-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 12px;
+}
+
+.br-table th,
+.br-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid #eef2f7;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.br-table th {
+    color: var(--br-muted);
+    font-weight: 600;
+    background: #f8fafc;
+}
+
+.br-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.br-empty {
+    color: var(--br-muted);
+    text-align: center !important;
+    padding: 14px 8px !important;
+}
+
+.br-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 12px;
+    padding: 4px 6px;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+}
+
+.br-select {
+    width: 280px;
+}
+
+.br-add-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.br-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+}
+
+.br-sub {
+    color: var(--br-muted);
+}
+
+.br-err {
+    color: #b91c1c;
+}
+
+.br-calib-line {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: #475569;
+}
+</style>
