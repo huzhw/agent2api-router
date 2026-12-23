@@ -456,6 +456,10 @@ function rangeMeta(account) {
         cls = 'ok';
         title = `余额区间限制：放量中（${bounds}${unit ? ` ${unit}` : ''}）；读数达到上限 ceil 后一直可用，回落到下限 floor 才停下攒分`;
     }
+    const note = typeof range.note === 'string' ? range.note.trim() : '';
+    if (note) {
+        title = `${title}｜备注：${note}`;
+    }
     return { text, cls, detail, title };
 }
 

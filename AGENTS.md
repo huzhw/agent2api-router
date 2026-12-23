@@ -136,7 +136,7 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
 - **同一单不重打**（`proxy.js` 的 `limiterBlockedKeys` + `scheduler.select({ exclude })`）：网关回 503
   「所有启用中的账号都被限制器拦下」时不锁号、不退避渠道，但要记住这个「渠道|账号」，本单重试跳过它 ——
   否则同一单会对着同一个空号连打 4~5 次。排除只在一单内生效，不影响其他请求。
-- **余额区间限制（迟滞）**：`routing.balanceRange` 按渠道族配 `{ floor, ceil, window }`（当前小浣熊 `raccoon-plugin` Credits 100–1000、trae 200–1000、AutoClaw 300–1500）。
+- **余额区间限制（迟滞）**：`routing.balanceRange` 按渠道族配 `{ floor, ceil, window, note }`（当前小浣熊 `raccoon-plugin` Credits 100–1000、trae 200–1000、AutoClaw 300–1500、LobsterAI 100–1000、QuWork 50–1000、Meoo 500–1500；`dumate` / `modelscope` / `codar` 不配，原因见 memory-ai）。`note` 是备注（≤200 字，页面备注列编辑）。
   读数达到 `ceil` 才放量、回落到 `floor` 才重新攒分；标记按账号落 `server/data/balance-range.json`，
   **不跨天清零**。Registry 的 `balanceGate` 把攒分中的号记成 `limitedReason=balanceRange`（`blockedSource=range`）；
   网关余额跳过组的阈值由 `balanceRange.js` 每 5 分钟校准成 `floor`（整组带回、写后回读，修过期 `sourceId`）。

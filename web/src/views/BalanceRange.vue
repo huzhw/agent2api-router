@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { NInputNumber, NSwitch } from 'naive-ui';
+import { NInput, NInputNumber, NModal, NSwitch } from 'naive-ui';
 import { fetchBalanceRange, saveBalanceRangeConfig, calibrateBalanceRange } from '../api.js';
 import { fmtClock, fmtFullTime } from '../format.js';
 import { fmtNumber, usageUnitLabel } from '../usageReadings.js';
@@ -30,12 +30,17 @@ const revision = ref(null);
 const updatedAt = ref(0);
 /** 表单：总开关 + 默认上下限 */
 const form = ref({ enabled: false, floor: 50, ceil: 1000 });
-/** 渠道规则：{ <族键>: { floor, ceil, window } } */
+/** 渠道规则：{ <族键>: { floor, ceil, window, note } } */
 const rules = ref({});
 /** 上次装载的表单快照（脏检查） */
 const snapshot = ref('');
 /** 新增渠道下拉选中的键 */
 const addKey = ref('');
+/** 编辑渠道区间的弹窗状态 */
+const editOpen = ref(false);
+const editKey = ref('');
+const editForm = ref({ floor: 50, ceil: 1000, window: '', note: '' });
+const editError = ref('');
 let timer = null;
 let stopped = false;
 
@@ -52,7 +57,11 @@ function normalizedPayload() {
         if (typeof value?.window === 'string') {
             window = value.window.trim();
         }
-        providers[key] = { floor, ceil, window };
+        let note = '';
+        if (typeof value?.note === 'string') {
+            note = value.note.trim();
+        }
+        providers[key] = { floor, ceil, window, note };
     }
     return {
         enabled: form.value.enabled === true,
@@ -78,7 +87,8 @@ function applyConfig(payload) {
         next[key] = {
             floor: Number(rule?.floor),
             ceil: Number(rule?.ceil),
-            window: typeof rule?.window === 'string' ? rule.window : ''
+            window: typeof rule?.window === 'string' ? rule.window : '',
+            note: typeof rule?.note === 'string' ? rule.note : ''
         };
     }
     rules.value = next;
@@ -220,7 +230,8 @@ function addRule() {
         [key]: {
             floor: Number.isFinite(Number(form.value.floor)) ? Number(form.value.floor) : 50,
             ceil: Number.isFinite(Number(form.value.ceil)) ? Number(form.value.ceil) : 1000,
-            window: ''
+            window: '',
+            note: ''
         }
     };
     addKey.value = '';
@@ -231,6 +242,57 @@ function removeRule(key) {
     delete next[key];
     rules.value = next;
 }
+
+/** 打开编辑弹窗：把该渠道当前配置拷进表单副本，确定后再写回 rules。 */
+function openEditor(row) {
+    editKey.value = row.key;
+    editForm.value = {
+        floor: Number(row.rule.floor),
+        ceil: Number(row.rule.ceil),
+        window: typeof row.rule.window === 'string' ? row.rule.window : '',
+        note: typeof row.rule.note === 'string' ? row.rule.note : ''
+    };
+    editError.value = '';
+    editOpen.value = true;
+}
+
+function closeEditor() {
+    editOpen.value = false;
+    editError.value = '';
+}
+
+function saveEditor() {
+    const key = editKey.value;
+    if (!key || !(key in rules.value)) {
+        closeEditor();
+        return;
+    }
+    const floor = Number(editForm.value.floor);
+    const ceil = Number(editForm.value.ceil);
+    if (!Number.isFinite(floor) || floor < 0) {
+        editError.value = '下限 floor 必须 ≥ 0';
+        return;
+    }
+    if (!Number.isFinite(ceil) || ceil <= floor) {
+        editError.value = '上限 ceil 必须大于下限 floor';
+        return;
+    }
+    let window = '';
+    if (typeof editForm.value.window === 'string') {
+        window = editForm.value.window.trim();
+    }
+    let note = '';
+    if (typeof editForm.value.note === 'string') {
+        note = editForm.value.note.trim();
+    }
+    rules.value = {
+        ...rules.value,
+        [key]: { floor, ceil, window, note }
+    };
+    closeEditor();
+}
+
+const editLabel = computed(() => (editKey.value ? labelOf(editKey.value) : ''));
 
 const ruleRows = computed(() => Object.keys(rules.value).map(key => ({
     key,
@@ -363,48 +425,49 @@ onBeforeUnmount(() => {
 
             <div class="br-section-head" style="margin-top: 12px">
                 <span class="br-section-title">渠道区间</span>
-                <span class="br-section-sub">只有列在这里的渠道参与；窗口名留空 = 自动取窗口（无 windows 时回退 quotaSources 第一项）</span>
+                <span class="br-section-sub">只有列在这里的渠道参与；点「编辑」改窗口名 / 上下限 / 备注，确认后点右上「保存」生效</span>
                 <span class="br-section-count">{{ ruleRows.length }} 个渠道</span>
             </div>
             <div class="br-table-wrap">
                 <table class="br-table">
                     <colgroup>
-                        <col style="width: 22%" />
-                        <col style="width: 22%" />
-                        <col style="width: 18%" />
-                        <col style="width: 18%" />
                         <col style="width: 12%" />
                         <col style="width: 8%" />
+                        <col style="width: 7%" />
+                        <col style="width: 7%" />
+                        <col style="width: 45%" />
+                        <col style="width: 11%" />
+                        <col style="width: 10%" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>渠道</th>
-                            <th>窗口名（如 Credits）</th>
-                            <th>下限 floor</th>
-                            <th>上限 ceil</th>
+                            <th>窗口名</th>
+                            <th class="num">下限 floor</th>
+                            <th class="num">上限 ceil</th>
+                            <th>备注</th>
                             <th>键</th>
-                            <th></th>
+                            <th>操作</th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr v-for="row in ruleRows" :key="row.key">
                             <td><b>{{ row.label }}</b></td>
-                            <td>
-                                <input v-model="row.rule.window" class="br-input" type="text" placeholder="留空 = 自动挑" />
-                            </td>
-                            <td>
-                                <NInputNumber v-model:value="row.rule.floor" :min="0" :step="10" size="small" style="width: 120px" />
-                            </td>
-                            <td>
-                                <NInputNumber v-model:value="row.rule.ceil" :min="1" :step="100" size="small" style="width: 120px" />
+                            <td :title="row.rule.window ? row.rule.window : '自动挑窗口（无 windows 时回退 quotaSources 第一项）'">{{ row.rule.window || '自动' }}</td>
+                            <td class="num">{{ fmtNumber(row.rule.floor) }}</td>
+                            <td class="num">{{ fmtNumber(row.rule.ceil) }}</td>
+                            <td class="br-note-cell">
+                                <span v-if="row.rule.note" class="br-note-text" :title="row.rule.note">{{ row.rule.note }}</span>
+                                <span v-else class="cell-empty">—</span>
                             </td>
                             <td class="br-mono">{{ row.key }}</td>
-                            <td>
+                            <td class="br-actions">
+                                <button class="btn small" @click="openEditor(row)">编辑</button>
                                 <button class="btn small" @click="removeRule(row.key)">移除</button>
                             </td>
                         </tr>
                         <tr v-if="ruleRows.length === 0">
-                            <td colspan="6" class="br-empty">还没有配置任何渠道；从下面选一个渠道加进来</td>
+                            <td colspan="7" class="br-empty">还没有配置任何渠道；从下面选一个渠道加进来</td>
                         </tr>
                     </tbody>
                 </table>
@@ -518,6 +581,49 @@ onBeforeUnmount(() => {
                 </table>
             </div>
         </section>
+
+        <NModal
+            v-model:show="editOpen"
+            preset="card"
+            :title="editLabel ? `编辑渠道区间 · ${editLabel}` : '编辑渠道区间'"
+            style="width: 580px"
+            :bordered="false"
+            :mask-closable="false"
+        >
+            <div class="br-edit-form">
+                <label class="br-field">
+                    <span class="br-field-label">窗口名（留空 = 自动挑窗口）</span>
+                    <NInput v-model:value="editForm.window" size="small" placeholder="如 Credits；留空自动挑（无 windows 回退 quotaSources 第一项）" />
+                </label>
+                <div class="br-edit-row">
+                    <label class="br-field">
+                        <span class="br-field-label">下限 floor（停选线）</span>
+                        <NInputNumber v-model:value="editForm.floor" :min="0" :step="10" size="small" style="width: 160px" />
+                    </label>
+                    <label class="br-field">
+                        <span class="br-field-label">上限 ceil（放量线）</span>
+                        <NInputNumber v-model:value="editForm.ceil" :min="1" :step="100" size="small" style="width: 160px" />
+                    </label>
+                </div>
+                <label class="br-field">
+                    <span class="br-field-label">备注（积分消耗 + 积分有效期）</span>
+                    <NInput
+                        v-model:value="editForm.note"
+                        type="textarea"
+                        size="small"
+                        :autosize="{ minRows: 3, maxRows: 6 }"
+                        :maxlength="200"
+                        show-count
+                        placeholder="例：单次均 10 / 最高 39 分；签到 +100/天，30 天过期；1000→100 约打 23–87 单，攒满约 10 天"
+                    />
+                </label>
+                <div v-if="editError" class="br-alert danger">{{ editError }}</div>
+                <div class="br-edit-actions">
+                    <button class="btn small" @click="closeEditor">取消</button>
+                    <button class="btn small" @click="saveEditor">确定</button>
+                </div>
+            </div>
+        </NModal>
     </div>
 </template>
 
@@ -744,6 +850,48 @@ onBeforeUnmount(() => {
     color: var(--br-muted);
     text-align: center !important;
     padding: 14px 8px !important;
+}
+
+.br-note-cell {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    vertical-align: top;
+}
+
+.br-note-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: normal;
+    line-height: 1.55;
+}
+
+.br-actions {
+    white-space: nowrap;
+}
+
+.br-actions .btn + .btn {
+    margin-left: 4px;
+}
+
+.br-edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.br-edit-row {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.br-edit-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
 }
 
 .br-input {

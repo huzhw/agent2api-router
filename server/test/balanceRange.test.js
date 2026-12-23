@@ -61,7 +61,7 @@ const RACCOON_CONFIG = {
     enabled: true,
     floor: 100,
     ceil: 1000,
-    providers: { 'raccoon-plugin': { floor: 100, ceil: 1000, window: 'Credits' } }
+    providers: { 'raccoon-plugin': { floor: 100, ceil: 1000, window: 'Credits', note: '测试备注' } }
 };
 
 test('normalizeBalanceRange 校验区间与渠道条目', () => {
@@ -76,7 +76,7 @@ test('normalizeBalanceRange 校验区间与渠道条目', () => {
         floor: 80,
         ceil: 900,
         providers: {
-            'raccoon-plugin': { floor: 100, ceil: 1000, window: ' Credits ' },
+            'raccoon-plugin': { floor: 100, ceil: 1000, window: ' Credits ', note: '  Credits 累计；每单 2 分  ' },
             'bad-order': { floor: 1000, ceil: 500 },
             'bad-name': 'not-an-object',
             '': { floor: 1, ceil: 2 },
@@ -86,13 +86,19 @@ test('normalizeBalanceRange 校验区间与渠道条目', () => {
     assert.equal(result.enabled, true);
     assert.equal(result.floor, 80);
     assert.equal(result.ceil, 900);
-    assert.deepEqual(result.providers['raccoon-plugin'], { floor: 100, ceil: 1000, window: 'Credits' });
+    assert.deepEqual(result.providers['raccoon-plugin'], { floor: 100, ceil: 1000, window: 'Credits', note: 'Credits 累计；每单 2 分' });
     // ceil <= floor 的整条丢弃（不偷偷改数）
     assert.equal(result.providers['bad-order'], undefined);
     assert.equal(result.providers['bad-name'], undefined);
     assert.equal(result.providers[''], undefined);
     // 没填单条区间时回落顶层上下限
-    assert.deepEqual(result.providers['fallback-numbers'], { floor: 80, ceil: 900, window: 'Credits' });
+    assert.deepEqual(result.providers['fallback-numbers'], { floor: 80, ceil: 900, window: 'Credits', note: '' });
+    // 备注超长截到 200 字，非字符串按空串
+    const longNote = normalizeBalanceRange({
+        providers: { 'p1': { floor: 1, ceil: 2, note: 'a'.repeat(260) }, 'p2': { floor: 1, ceil: 2, note: 123 } }
+    });
+    assert.equal(longNote.providers.p1.note.length, 200);
+    assert.equal(longNote.providers.p2.note, '');
 });
 
 test('nextRangeState 迟滞：到上限放量，回落到下限才取消', () => {
@@ -211,6 +217,7 @@ test('evaluate 迟滞状态跨重启保留、跨天不清零', () => {
     assert.equal(blocked.blocked, true);
     assert.equal(blocked.floor, 100);
     assert.equal(blocked.ceil, 1000);
+    assert.equal(blocked.note, '测试备注');
 
     // 读 1750：放量，blocked=false
     const armed = range.evaluate(account, raccoonUsage(1750), 2000);

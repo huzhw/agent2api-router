@@ -43,6 +43,8 @@ const WRITE_GAP_MS = 60;
 /** 配置上限：渠道数 / 阈值上限 */
 const MAX_PROVIDERS = 200;
 const MAX_THRESHOLD = 10000000;
+/** 单条渠道备注长度上限（页面备注列用） */
+const MAX_NOTE_LENGTH = 200;
 /** 状态文件最多留多少条最近校准结果 */
 const MAX_ITEMS = 100;
 /** 普通读数变化落盘的最小间隔（毫秒）：状态翻转时立刻落盘，其余节流 */
@@ -126,7 +128,11 @@ export function normalizeBalanceRange(input) {
         if (typeof rawRule.window === 'string') {
             window = rawRule.window.trim().slice(0, 64);
         }
-        providers[provider] = { floor: ruleFloor, ceil: ruleCeil, window };
+        let note = '';
+        if (typeof rawRule.note === 'string') {
+            note = rawRule.note.trim().slice(0, MAX_NOTE_LENGTH);
+        }
+        providers[provider] = { floor: ruleFloor, ceil: ruleCeil, window, note };
         count += 1;
     }
     return { enabled, floor, ceil, providers };
@@ -553,6 +559,7 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
             unit: reading.unit,
             floor: rule.floor,
             ceil: rule.ceil,
+            note: rule.note || '',
             armed: transition.armed,
             blocked: !transition.armed
         };
@@ -792,6 +799,7 @@ export function createBalanceRange({ config, client, logLine = () => {}, stateFi
                 remaining,
                 floor: rule.floor,
                 ceil: rule.ceil,
+                note: rule.note || '',
                 armed,
                 blocked: conf.enabled && !armed && remaining !== null,
                 armedAt: entry?.armedAt ?? 0,
