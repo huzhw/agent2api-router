@@ -250,7 +250,8 @@ const GENERIC_ACCESS_BUSINESS = {
         {
             title: '核心运行',
             items: [
-                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '选号顺序 / 活跃号 / 冷却锁号 / 额度桶（只读）' }
+                { id: 'acc-accounts', label: '账号与额度', icon: 'channels', hint: '选号顺序 / 活跃号 / 冷却锁号 / 额度桶（只读）' },
+                { id: 'acc-balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（按渠道配区间 · Router 侧判定）' }
             ]
         },
         {
@@ -573,6 +574,8 @@ const VIEWS = {
     'access-registry': AccessRegistry,
     'acc-home': AccessGenericHome,
     'acc-accounts': AccessGenericAccounts,
+    // 各接入自己的余额区间限制（复用 BalanceRange 页，按 accessId 过滤渠道与账号）
+    'acc-balancerange': BalanceRange,
     'acc-tiers': AccessTiers,
     'acc-models': AccessGenericModels,
     'acc-params': AccessGenericParams,
@@ -608,6 +611,7 @@ const VIEWS = {
 const GENERIC_ACCESS_VIEW_IDS = new Set([
     'acc-home',
     'acc-accounts',
+    'acc-balancerange',
     'acc-tiers',
     'acc-models',
     'acc-params',
@@ -672,6 +676,7 @@ const VIEW_META = {
     'access-registry': { title: '接入登记', subtitle: '所有接入的类型 / 开关 / 健康 / 规模 / 同步问题 · 加一个新接入的步骤' },
     'acc-home': { title: '接入总览', subtitle: '通用读数：健康 · 规模 · 最近同步 · 开关（这家接入没有专属页面）' },
     'acc-accounts': { title: '账号与额度', subtitle: '通用读数：渠道顺位 / 选号顺序 / 活跃号 / 换号锁 / 冷却锁号 / 余额与按模型额度桶（只读）' },
+    'acc-balancerange': { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（按渠道配区间 · Router 侧判定，无网关阈值）' },
     'acc-tiers': { title: '模型档位', subtitle: '每个池成员落在第几档规格 · 按模型能力自动算（5% 容差）· 只读' },
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（可勾选保存启用名单）' },
     'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },
@@ -1132,7 +1137,7 @@ const NAV_COMMON = {
 
 /** 没有专属菜单的接入用这份通用常用页（与 GENERIC_ACCESS_BUSINESS 的页面 id 对应） */
 const GENERIC_NAV_COMMON = [
-    { title: '核心运行', ids: ['acc-accounts'] },
+    { title: '核心运行', ids: ['acc-accounts', 'acc-balancerange'] },
     { title: '模型与配置', ids: ['acc-tiers', 'acc-models', 'acc-params'] },
     { title: '日志', ids: ['acc-requests', 'acc-tasklogs'] },
     { title: '任务', ids: ['acc-tasks'] },

@@ -398,6 +398,86 @@ function routableClass(account) {
 }
 
 /**
+ * 余额区间限制读数（迟滞）：没配置该渠道 / 没这个字段时返回 null（页面写「—」）。
+ * 读数 ≥ 上限才放量、回落到下限才攒分；攒分中的号 Router 选路时直接跳过。
+ */
+function rangeOf(account) {
+    const range = account?.balanceRange;
+    if (!range || range.enabled !== true) {
+        return null;
+    }
+    return range;
+}
+
+/** 区间徽章文案：攒分中 / 放量中 / 读数缺失 / 读数过期 */
+function rangeText(account) {
+    const range = rangeOf(account);
+    if (!range) {
+        return '—';
+    }
+    if (range.unknown === true) {
+        if (range.readingMissing === true) {
+            return '读数缺失';
+        }
+        return '读数过期';
+    }
+    if (range.blocked === true) {
+        return '攒分中';
+    }
+    if (range.armed === true) {
+        return '放量中';
+    }
+    return '—';
+}
+
+/** 区间徽章配色：放量中 ok / 攒分中 warn / 读数未知 warn / 未配置 muted */
+function rangeClass(account) {
+    const range = rangeOf(account);
+    if (!range) {
+        return 'muted';
+    }
+    if (range.unknown === true) {
+        return 'warn';
+    }
+    if (range.blocked === true) {
+        return 'warn';
+    }
+    if (range.armed === true) {
+        return 'ok';
+    }
+    return 'muted';
+}
+
+/** 区间悬停：区间上下限 / 当前读数 / 状态说明（没配置返回空串） */
+function rangeTitle(account) {
+    const range = rangeOf(account);
+    if (!range) {
+        return '';
+    }
+    const floor = Number(range.floor);
+    const ceil = Number(range.ceil);
+    const bounds = `${fmtExact(floor)} – ${fmtExact(ceil)}`;
+    const unit = typeof range.unit === 'string' ? range.unit : '';
+    const left = range.remaining === null || range.remaining === undefined ? null : fmtExact(range.remaining);
+    const parts = [`余额区间限制 ${bounds}${unit ? ` ${unit}` : ''}`];
+    if (left !== null) {
+        parts.push(`当前余额 ${left}`);
+    }
+    if (range.unknown === true) {
+        parts.push('读数缺失或过期：Router 不拦这个号');
+    } else if (range.blocked === true) {
+        parts.push('攒分中（读数没到上限）：Router 选路时跳过这个号');
+    } else if (range.armed === true) {
+        parts.push('放量中：读数到过上限，回落到下限才停选');
+    }
+    const note = typeof range.note === 'string' ? range.note.trim() : '';
+    if (note) {
+        parts.push(`备注：${note}`);
+    }
+    return parts.join(' · ');
+}
+
+/**
  * 代理文案：适配器把账号出口挂在 meta.proxy（source / label / host / port / error）。
  * 没有这份读数写「—」（不猜直连）；有读数时展示出口名称。
  */
@@ -953,15 +1033,16 @@ onBeforeUnmount(() => {
                 <table class="ax-table">
                     <colgroup>
                         <col style="width: 4%" />
-                        <col style="width: 18%" />
-                        <col style="width: 7%" />
+                        <col style="width: 17%" />
                         <col style="width: 6%" />
-                        <col style="width: 7%" />
-                        <col style="width: 11%" />
-                        <col style="width: 8%" />
-                        <col style="width: 7%" />
+                        <col style="width: 5%" />
+                        <col style="width: 6%" />
                         <col style="width: 10%" />
                         <col style="width: 7%" />
+                        <col style="width: 6%" />
+                        <col style="width: 9%" />
+                        <col style="width: 7%" />
+                        <col style="width: 8%" />
                         <col style="width: 15%" />
                     </colgroup>
                     <thead>
@@ -976,6 +1057,7 @@ onBeforeUnmount(() => {
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
                             <th class="ta-right" title="该号最快到期的那笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
+                            <th title="余额区间限制（迟滞）：攒分中的号 Router 选路时直接跳过；没配置该渠道写 —">区间</th>
                             <th>按模型额度与限流</th>
                         </tr>
                     </thead>
@@ -1020,6 +1102,10 @@ onBeforeUnmount(() => {
                                 </div>
                             </td>
                             <td class="num ta-right" :title="creditExpiryTitle(account)">{{ creditExpiryText(account) }}</td>
+                            <td>
+                                <span v-if="rangeOf(account)" class="chip" :class="rangeClass(account)" :title="rangeTitle(account)">{{ rangeText(account) }}</span>
+                                <span v-else class="muted-text">—</span>
+                            </td>
                             <td class="ax-cell-quota">
                                 <span v-if="quotaRows(account).length === 0 && modelLimitRows(account).length === 0" class="muted-text">—</span>
                                 <div v-else class="ax-buckets">

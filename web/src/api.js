@@ -913,19 +913,34 @@ export async function appConfigReset(key) {
 
 /**
  * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果（只读）。
+ *
+ * 接入维度：缺省 agent2api（网关那条线）；别的接入传接入 id，
+ * 渠道清单与账号行都按接入过滤（同名渠道各看各的）。
+ *
+ * @param {string} [accessId] 接入 id
  */
-export async function fetchBalanceRange() {
-    return requestJson('/api/router/balance-range');
+export async function fetchBalanceRange(accessId) {
+    const access = String(accessId ?? '').trim();
+    const query = access ? `?access=${encodeURIComponent(access)}` : '';
+    return requestJson(`/api/router/balance-range${query}`);
 }
 
 /**
  * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
- * 启用后后端会后台校准一次网关阈值。
+ * 启用后后端会后台校准一次网关阈值（只有 Agent2API 有网关阈值可校准）。
+ *
+ * @param {object} balanceRange 区间限制配置
+ * @param {string|number|null} [revision] 配置版本（乐观锁）
+ * @param {string} [accessId] 接入 id（缺省 agent2api）
  */
-export async function saveBalanceRangeConfig(balanceRange, revision) {
+export async function saveBalanceRangeConfig(balanceRange, revision, accessId) {
     const body = { routing: { balanceRange } };
     if (revision !== undefined && revision !== null) {
         body.revision = revision;
+    }
+    const access = String(accessId ?? '').trim();
+    if (access) {
+        body.access = access;
     }
     return requestJson('/api/router/balance-range', {
         method: 'PUT',
@@ -936,21 +951,39 @@ export async function saveBalanceRangeConfig(balanceRange, revision) {
 
 /**
  * 立即校准网关阈值（逐号串行写 limiterGroups，写后回读核对）。
+ * 只有 Agent2API 有网关阈值可校准；别的接入后端回 409。
+ *
+ * @param {string} [accessId] 接入 id（缺省 agent2api）
  */
-export async function calibrateBalanceRange() {
+export async function calibrateBalanceRange(accessId) {
+    const body = {};
+    const access = String(accessId ?? '').trim();
+    if (access) {
+        body.access = access;
+    }
     return requestJson('/api/router/balance-range/calibrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}'
+        body: JSON.stringify(body)
     });
 }
 
 /**
  * 还原网关阈值：把本功能写进网关账号的余额跳过组恢复成原值。
  * families 省略 = 全部；只还原当前值仍等于本功能最后写入值的账号。
+ *
+ * @param {string[]} [families] 只还原这些渠道族
+ * @param {string} [accessId] 接入 id（缺省 agent2api）
  */
-export async function restoreBalanceRange(families) {
-    const body = Array.isArray(families) ? { families } : {};
+export async function restoreBalanceRange(families, accessId) {
+    const body = {};
+    if (Array.isArray(families)) {
+        body.families = families;
+    }
+    const access = String(accessId ?? '').trim();
+    if (access) {
+        body.access = access;
+    }
     return requestJson('/api/router/balance-range/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

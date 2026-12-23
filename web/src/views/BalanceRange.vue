@@ -17,8 +17,28 @@ import { maskAccountName, maskOn } from '../mask.js';
  *
  * 标记按账号持久化、不跨天清零：读数达到 ceil 后打上放量标记，之后一直可用，
  * 直到余额回落到 floor 才取消。页面只改配置，不直接写网关；写网关阈值走校准任务。
+ *
+ * 接入维度（accessId prop）：缺省 agent2api（网关那条线，有网关阈值可校准）；
+ * 别的接入（如 WorkBuddy2API Hub）只有 Router 侧的迟滞判定，没有网关阈值可写，
+ * 「立即校准 / 还原网关阈值」两个按钮不显示。
  */
+const props = defineProps({
+    accessId: { type: String, default: 'agent2api' }
+});
+
 const PULL_MS = 15000;
+
+/** 当前接入 id（缺省 agent2api） */
+const accessId = computed(() => {
+    const text = String(props.accessId ?? '').trim();
+    if (text) {
+        return text;
+    }
+    return 'agent2api';
+});
+
+/** 只有 Agent2API 网关有 limiterGroups 可写：别家接入不显示校准 / 还原按钮 */
+const hasGatewayThreshold = computed(() => accessId.value === 'agent2api');
 
 const loading = ref(false);
 const saving = ref(false);
@@ -151,7 +171,7 @@ async function pull(force = false) {
     }
     loading.value = true;
     try {
-        const payload = await fetchBalanceRange();
+        const payload = await fetchBalanceRange(accessId.value);
         status.value = payload;
         revision.value = payload?.db?.revision ?? null;
         updatedAt.value = Date.now();
@@ -178,7 +198,7 @@ async function save() {
     error.value = '';
     notice.value = '';
     try {
-        const payload = await saveBalanceRangeConfig(normalizedPayload(), revision.value);
+        const payload = await saveBalanceRangeConfig(normalizedPayload(), revision.value, accessId.value);
         if (payload?.routing) {
             status.value = { ...(status.value ?? {}), config: payload.routing.balanceRange };
         }
@@ -204,7 +224,7 @@ async function calibrate() {
     error.value = '';
     notice.value = '';
     try {
-        const result = await calibrateBalanceRange();
+        const result = await calibrateBalanceRange(accessId.value);
         notice.value = `校准完成：写入 ${result.done ?? 0} / 已一致 ${result.unchanged ?? 0} / 跳过 ${result.skipped ?? 0} / 失败 ${result.failed ?? 0}`;
         await pull(true);
     } catch (e) {
@@ -226,7 +246,7 @@ async function restore() {
     error.value = '';
     notice.value = '';
     try {
-        const result = await restoreBalanceRange();
+        const result = await restoreBalanceRange(undefined, accessId.value);
         notice.value = `还原完成：已还原 ${result.done ?? 0} / 跳过 ${result.skipped ?? 0} / 无需还原 ${result.none ?? 0} / 失败 ${result.failed ?? 0}`;
         await pull(true);
     } catch (e) {
@@ -357,11 +377,31 @@ function saveEditor() {
 
 const editLabel = computed(() => (editKey.value ? labelOf(editKey.value) : ''));
 
-const ruleRows = computed(() => Object.keys(rules.value).map(key => ({
-    key,
-    label: labelOf(key),
-    rule: rules.value[key]
-})));
+/**
+ * 规则键属于哪家接入：
+ * - `接入id::渠道id` 复合键 → 那家接入（接入层）；
+ * - 裸渠道 id → agent2api（网关那条线的老口径）。
+ */
+function ruleAccessOf(key) {
+    const text = String(key ?? '');
+    const index = text.indexOf('::');
+    if (index <= 0) {
+        return 'agent2api';
+    }
+    return text.slice(0, index);
+}
+
+/**
+ * 本接入要展示的规则行：配置块是多接入共用的，页面只看自己这一摊
+ * （保存时 rules.value 里别家的规则原样带回，不能丢）。
+ */
+const ruleRows = computed(() => Object.keys(rules.value)
+    .filter(key => ruleAccessOf(key) === accessId.value)
+    .map(key => ({
+        key,
+        label: labelOf(key),
+        rule: rules.value[key]
+    })));
 
 const rows = computed(() => (Array.isArray(status.value?.rows) ? status.value.rows : []));
 const armedCount = computed(() => rows.value.filter(row => row.armed).length);
@@ -480,10 +520,10 @@ onBeforeUnmount(() => {
                 <span class="refresh-note">更新于 {{ fmtClock(updatedAt) }}</span>
                 <button class="btn small" :disabled="loading" @click="pull(true)">刷新</button>
                 <button class="btn small" :disabled="saving" @click="save">保存</button>
-                <button class="btn small" :disabled="calibrating" title="逐号把网关的余额跳过阈值校准成下限 floor，写后回读核对" @click="calibrate">
+                <button v-if="hasGatewayThreshold" class="btn small" :disabled="calibrating" title="逐号把网关的余额跳过阈值校准成下限 floor，写后回读核对" @click="calibrate">
                     {{ calibrating ? '校准中…' : '立即校准网关阈值' }}
                 </button>
-                <button class="btn small" :disabled="restoring" title="把本功能写进网关的余额跳过阈值还原成原值；人工改过的号会跳过" @click="restore">
+                <button v-if="hasGatewayThreshold" class="btn small" :disabled="restoring" title="把本功能写进网关的余额跳过阈值还原成原值；人工改过的号会跳过" @click="restore">
                     {{ restoring ? '还原中…' : '还原网关阈值' }}
                 </button>
             </div>
@@ -491,8 +531,11 @@ onBeforeUnmount(() => {
 
         <div class="br-summary">
             读数达到上限 ceil 才放量（打上标记），之后一直可以用，直到余额回落到下限 floor 才重新攒分。
-            标记按账号持久化、不跨天清零；网关的余额跳过阈值会被校准成 floor 作为兜底。优先读额度窗口（如小浣熊的 Credits），没有 windows 的渠道（trae / AutoClaw）自动回退读 quotaSources 的第一项绝对额度。
-            读不到读数或读数超过 6 小时没更新时按「没有证据不罚号」放行，页面标「读数缺失 / 过期」，不显示成攒分中；停用功能或移除渠道会自动还原网关阈值。
+            标记按账号持久化、不跨天清零。<template v-if="hasGatewayThreshold">网关的余额跳过阈值会被校准成 floor 作为兜底；</template>
+            优先读额度窗口（如小浣熊的 Credits），没有 windows 的渠道（trae / AutoClaw）自动回退读 quotaSources 的第一项绝对额度。
+            读不到读数或读数超过 6 小时没更新时按「没有证据不罚号」放行，页面标「读数缺失 / 过期」，不显示成攒分中。
+            <template v-if="hasGatewayThreshold">停用功能或移除渠道会自动还原网关阈值。</template>
+            <template v-else>这家接入没有网关阈值可写（不做 limiterGroups 校准），只有 Router 侧选路这一层判定。</template>
         </div>
 
         <div v-if="error" class="br-alert danger">{{ error }}</div>
@@ -585,13 +628,14 @@ onBeforeUnmount(() => {
             <div class="br-table-wrap">
                 <table class="br-table">
                     <colgroup>
-                        <col style="width: 20%" />
+                        <col v-if="hasGatewayThreshold" style="width: 20%" />
+                        <col v-else style="width: 34%" />
                         <col style="width: 12%" />
                         <col style="width: 12%" />
                         <col style="width: 12%" />
                         <col style="width: 12%" />
                         <col style="width: 12%" />
-                        <col style="width: 20%" />
+                        <col v-if="hasGatewayThreshold" style="width: 20%" />
                     </colgroup>
                     <thead>
                         <tr>
@@ -601,7 +645,7 @@ onBeforeUnmount(() => {
                             <th>当前余额</th>
                             <th>区间 floor – ceil</th>
                             <th>状态</th>
-                            <th>网关阈值 / 来源 id</th>
+                            <th v-if="hasGatewayThreshold">网关阈值 / 来源 id</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -619,7 +663,7 @@ onBeforeUnmount(() => {
                                 <span v-else-if="row.armed" class="br-chip is-ok">放量中</span>
                                 <span v-else>—</span>
                             </td>
-                            <td class="br-mono">
+                            <td v-if="hasGatewayThreshold" class="br-mono">
                                 <template v-if="row.gateway">
                                     <span :class="row.gateway.ok === false ? 'br-err' : ''">{{ fmtNumber(row.gateway.threshold) }}</span>
                                     <span class="br-sub"> / {{ row.gateway.sourceId || '—' }}</span>
@@ -629,14 +673,14 @@ onBeforeUnmount(() => {
                             </td>
                         </tr>
                         <tr v-if="rows.length === 0">
-                            <td colspan="7" class="br-empty">没有配置渠道下的账号（或还没同步到账号清单）</td>
+                            <td :colspan="hasGatewayThreshold ? 7 : 6" class="br-empty">没有配置渠道下的账号（或还没同步到账号清单）</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
         </section>
 
-        <section class="br-card">
+        <section v-if="hasGatewayThreshold" class="br-card">
             <div class="br-section-head">
                 <span class="br-section-title">{{ gatewayInfo.mode === 'restore' ? '最近一次网关阈值还原' : '最近一次网关阈值校准' }}</span>
                 <span class="br-section-sub">
