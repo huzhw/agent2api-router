@@ -143,4 +143,4 @@ node skills/router-rule-audit/scripts/audit.mjs --out memory-ai/tmp/规则审计
 
 1. 审计结论写 `memory-ai/`（中文名 + `-YYYY-MM-DD` 后缀），更新 `memory-ai/MEMORY.md` 索引；`memory-ai/` 不入 git。
 2. 临时文件（`--out` 的报告）放 `memory-ai/tmp/<任务名>/`，**任务收尾删掉**。
-3. 真要改规则时，三处同步改：`shared/failureDurations.js`（或 `shared/providerFailureRules.js`）→ `server/src/lockRules.js` → 管理台页面文案；改完跑 `cd server && npm test`，再按 AGENTS.md 第五节重启 Router（硬标准 = 18796 端口 PID 变了）。
+3. 真要改规则时，三处同步改：`shared/failureDurations.js`（或 `shared/providerFailureRules.js`）→ `server/src/lockRules.js` → 管理台页面文案；改完跑 `cd server && npm test`，再按 `docs/dev-spec/08-开发与运维.md` 的 `08-08` 重启 Router（硬标准 = 18796 端口 PID 变了）。
