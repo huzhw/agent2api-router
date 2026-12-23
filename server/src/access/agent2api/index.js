@@ -270,6 +270,15 @@ function mapAccount(account, context) {
         coolingUntil: numberOrZero(account?.coolingUntil),
         limited: account?.limited === true,
         lastError: textOf(account?.limitedReason),
+        /** 受限原因（内核门卫认的原因码）：余额区间限制攒分中 = 'balanceRange' */
+        limitedReason: textOf(account?.limitedReason),
+        /**
+         * 余额区间限制（迟滞）的判定结果：registry 在账号快照重建时算好，这里原样透传。
+         * 攒分中的号 blocked=true，内核据此不选它（换号时也不等换号锁）。
+         */
+        balanceRange: account?.balanceRange && typeof account.balanceRange === 'object'
+            ? { ...account.balanceRange }
+            : null,
         // 余额明细（逐份积分包 / 额度窗口，含到期）：调度器「到期优先」与排名页账号子表要读
         usage: account?.usage && typeof account.usage === 'object' ? account.usage : null,
         meta: accountMetaOf(account)

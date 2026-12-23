@@ -594,7 +594,9 @@ export function buildAccessAccountsView(snapshot, accessId, options = {}) {
         const routerCoolingUntil = local && Number(local.until) > now ? Number(local.until) : 0;
         const coolingUntil = Math.max(adapterCoolingUntil, routerCoolingUntil);
         const coolingActive = coolingUntil > now;
-        const routable = account.routable === true && !coolingActive;
+        // 余额区间限制（迟滞）：攒分中的号 Router 选路时直接跳过（与调度器同口径）
+        const rangeBlocked = account?.balanceRange?.blocked === true;
+        const routable = account.routable === true && !coolingActive && !rangeBlocked;
         const blockCode = blockReasonOf(account);
         const soonest = soonestCreditExpiry(account.usage, now);
         return {
@@ -609,6 +611,8 @@ export function buildAccessAccountsView(snapshot, accessId, options = {}) {
             routable,
             /** 不可选原因（人话；空串 = 可选） */
             blockReason: accountBlockText(account, blockCode, routable),
+            /** 余额区间限制读数（迟滞）：攒分中 / 放量中 / 读数缺失过期；没配置的渠道为 null */
+            balanceRange: account.balanceRange ?? null,
             /** 渠道内挑选顺序（按当前选号策略；未进池的号 null） */
             pickOrder: pickOrderById.get(account.id) ?? null,
             /** 是否该渠道当前活跃号 */

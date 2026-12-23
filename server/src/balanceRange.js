@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR, DEFAULTS } from './config.js';
 import { withLimiterWriteLock } from './limiterWriteLock.js';
 import { GATEWAY_DEFAULT_BALANCE_THRESHOLD, defaultHasBalanceSkip } from './gatewayReserve.js';
+import { isCompositeChannelKey, rawChannelIdOf } from '../../shared/accessKey.js';
 
 /**
  * 余额区间限制（迟滞开关）：把「积分攒到上限才放量、一直用到下限再停下攒分」
@@ -31,11 +32,23 @@ import { GATEWAY_DEFAULT_BALANCE_THRESHOLD, defaultHasBalanceSkip } from './gate
  * ── 配置（routing.balanceRange）────────────────────────────────
  * - enabled：总开关，默认关；
  * - floor / ceil：新加渠道时的默认上下限；
- * - providers：{ <渠道族键>: { floor, ceil, window } }，只有列在这里的渠道参与。
+ * - providers：{ <渠道键>: { floor, ceil, window } }，只有列在这里的渠道参与。
  *   window = 额度窗口名（如 Credits），空串 = 自动取第一个非 aside、非百分比、
  *   不是 24 小时内重置的窗口。api 侧另给 providers 列表供页面加渠道。
  *
- * 只读网关快照读数（registry 的 usage）；读不到读数时不拦（没有证据不罚号）。
+ * ── 跨接入（2026-12-23 起）────────────────────────────────────────
+ * 迟滞状态机原来只服务 Agent2API 网关（registry 在账号快照重建时调 evaluate）。
+ * 现在接入层（workbuddy2api 等）的号也要吃同一套判定，所以：
+ * - **渠道键带接入前缀**：Agent2API 仍用裸渠道 id（`raccoon-plugin` / `trae`…，
+ *   现有配置一个字不动）；接入层用复合键 `接入id::渠道id`（`workbuddy2api::wb`）。
+ *   两边同名渠道（`raccoon`）各配各的，互不串。
+ * - **状态键带接入前缀**：接入层的号用 `接入id::账号id`，Agent2API 的号继续用裸
+ *   账号 id —— 现有 18 个号的放量标记不迁移、不重置。
+ * - **网关阈值校准只对 Agent2API**：其它接入没有 limiterGroups 可写（红线：
+ *   workbuddy2api 零网关写操作），校准 / 还原只遍历网关账号清单，接入层的号天然不在里面。
+ *
+ * 只读快照读数（Agent2API 走 registry 的 usage；接入层走适配器给的 usage）；
+ * 读不到读数时不拦（没有证据不罚号）。
  */
 
 /** 校准节拍：5 分钟看一次网关阈值有没有被人改回去或 sourceId 过期 */
@@ -582,13 +595,70 @@ export function createBalanceRange({
     let lastSaveAt = 0;
     let state = loadState();
 
-    /** 渠道 id → 族键（配置与读数归属都按族算）。 */
+    /**
+     * 渠道 id → 族键（配置与读数归属都按族算）。
+     *
+     * 复合键（`接入id::渠道id`）走接入族的族表，裸 id 走 Agent2API 的裸族表 ——
+     * 两套族表各管各的，同名渠道（Agent2API 的 `raccoon` 与 hub 的 `raccoon`）
+     * 不会归到同一个族，也不会互相顶掉对方的配置。
+     *
+     * @param {string} provider 裸渠道 id 或复合渠道键
+     * @returns {string} 族键
+     */
     function fam(provider) {
         const id = String(provider ?? '');
         if (typeof familyKeyOf !== 'function') {
             return id;
         }
         return familyKeyOf(id) || id;
+    }
+
+    /**
+     * 状态文件里的账号键：接入层的号带接入前缀，Agent2API 的号保持裸 id。
+     *
+     * 为什么不统一加前缀：Agent2API 现有 18 个号的放量标记已经落在裸 id 上，
+     * 改键等于把它们全部重置成「攒分中」，等于让这批号当天全部停选。
+     * 两边各用各的命名空间就不会撞（接入层账号 id 是 uid，与网关 account id 形态不同，
+     * 但仍按接入前缀隔离最稳）。
+     *
+     * @param {object} account 账号对象（含 id / provider / accessId）
+     * @returns {string} 状态键
+     */
+    function stateKeyOf(account) {
+        const id = String(account?.id ?? '');
+        const accessId = String(account?.accessId ?? '').trim();
+        if (accessId && accessId !== 'agent2api') {
+            return `${accessId}::${id}`;
+        }
+        return id;
+    }
+
+    /**
+     * 渠道配置键：Agent2API 的渠道用裸 id，接入层的渠道用复合键。
+     *
+     * 注意：接入层合并视图里的 `account.provider` **已经是复合键**（hub 合并时拼好的），
+     * 这里不能再拼接入前缀（会变成 `workbuddy2api::workbuddy2api::wb`）。
+     * Agent2API 在合并视图里也是复合键，但它沿用**裸渠道 id**做配置键 ——
+     * 现有配置（`raccoon-plugin` / `trae` / `meoo`…）一个字不动，也不与接入层同名渠道串。
+     *
+     * @param {object} account 账号对象
+     * @returns {string} 配置键
+     */
+    function configKeyOf(account) {
+        const provider = String(account?.provider ?? '');
+        const accessId = String(account?.accessId ?? '').trim();
+        // Agent2API：裸渠道 id（registry 层没有 accessId，合并视图里有 accessId='agent2api'）
+        if (accessId === 'agent2api') {
+            return rawChannelIdOf(provider);
+        }
+        // 接入层：复合键原样用
+        if (isCompositeChannelKey(provider)) {
+            return provider;
+        }
+        if (accessId) {
+            return `${accessId}::${provider}`;
+        }
+        return provider;
     }
 
     /** 读状态文件；坏文件按空处理（不因为一个坏文件把功能停掉）。 */
@@ -653,10 +723,11 @@ export function createBalanceRange({
 
     /**
      * 估算一个账号此刻的区间判定（纯读，幂等副作用只落状态文件）。
-     * 供 registry 的 withQuotaSignals 调用；未配置 / 关了 / 读不到读数时返回 null。
+     * 供 registry 的 withQuotaSignals（Agent2API）与接入层账号快照重建调用；
+     * 未配置 / 关了 / 读不到读数时返回 null。
      *
-     * @param {object} account registry 账号对象（含 id / provider）
-     * @param {object|null} usage 余额快照视图
+     * @param {object} account 账号对象（含 id / provider / 可选 accessId）
+     * @param {object|null} usage 余额快照视图（registry 的 usage 或适配器给的 usage）
      * @param {number} [now]
      * @returns {object|null}
      */
@@ -671,11 +742,16 @@ export function createBalanceRange({
             return null;
         }
         const rules = rulesByFamily(conf);
-        const famKey = fam(provider);
+        // 配置键：接入层用复合键（workbuddy2api::wb），Agent2API 用裸渠道 id
+        const configKey = configKeyOf(account);
+        // 族键：配置键按族归并后的键（Agent2API 走裸族表，接入层走复合族表）
+        const famKey = fam(configKey);
         const rule = rules.get(famKey);
         if (!rule) {
             return null;
         }
+        // 状态键：接入层带接入前缀，Agent2API 保持裸账号 id
+        const stateKey = stateKeyOf(account);
         const reading = pickRangeReading(usage, rule.window, now);
         const readingAtRaw = finiteNumberOrNull(usage?.at);
         const readingAt = readingAtRaw !== null && readingAtRaw > 0 ? readingAtRaw : 0;
@@ -684,10 +760,12 @@ export function createBalanceRange({
         // 读不到读数 / 读数过期：按现有设计不拦（没有证据不罚号），但标记 unknown，
         // 让页面显示「读数缺失 / 过期」而不是沿用旧读数假装「攒分中」。
         if (!reading || stale) {
-            const existing = state.accounts[id] ?? null;
+            const existing = state.accounts[stateKey] ?? null;
             return {
                 enabled: true,
                 provider: famKey,
+                configKey,
+                accessId: String(account?.accessId ?? '') || 'agent2api',
                 window: existing?.window || rule.window || '',
                 remaining: null,
                 unit: existing?.lastUnit || '',
@@ -702,10 +780,10 @@ export function createBalanceRange({
                 readingAt
             };
         }
-        let entry = state.accounts[id];
+        let entry = state.accounts[stateKey];
         if (!entry) {
             entry = normalizeAccountEntry({ armed: false, floor: rule.floor, ceil: rule.ceil, window: rule.window });
-            state.accounts[id] = entry;
+            state.accounts[stateKey] = entry;
         }
         let changed = false;
         let fieldsChanged = false;
@@ -759,6 +837,8 @@ export function createBalanceRange({
         return {
             enabled: true,
             provider: famKey,
+            configKey,
+            accessId: String(account?.accessId ?? '') || 'agent2api',
             window: reading.window,
             remaining: reading.remaining,
             unit: reading.unit,
@@ -1256,7 +1336,10 @@ export function createBalanceRange({
      * 口径与调度一致：读不到读数 / 读数过期 → 显示「读数缺失 / 过期」，不显示「攒分中」。
      * 页面不拿旧读数推状态（旧读数只是历史，不代表此刻的判定）。
      *
-     * @param {Array} accounts registry 账号清单（拿名字 / 余额 / 用量读数）
+     * 跨接入：账号可以来自 Agent2API 的 registry（裸渠道 id）或接入层合并视图
+     * （复合渠道键 + accessId）。配置键按接入命名空间取，同名渠道各配各的。
+     *
+     * @param {Array} accounts 账号清单（registry 的或接入层合并视图的）
      * @param {Map|object} [channelLabels] 渠道 id / 族键 → 渠道展示名
      */
     function status(accounts = [], channelLabels = null) {
@@ -1269,13 +1352,15 @@ export function createBalanceRange({
         const rows = [];
         for (const account of Array.isArray(accounts) ? accounts : []) {
             const provider = String(account?.provider ?? '');
-            const famKey = fam(provider);
+            const configKey = configKeyOf(account);
+            const famKey = fam(configKey);
             const rule = rules.get(famKey);
             if (!rule) {
                 continue;
             }
             const id = String(account?.id ?? '');
-            const entry = state.accounts[id] ?? null;
+            const stateKey = stateKeyOf(account);
+            const entry = state.accounts[stateKey] ?? null;
             const usage = account?.usage ?? null;
             const reading = pickRangeReading(usage, rule.window, now);
             const readingAtRaw = finiteNumberOrNull(usage?.at);
@@ -1304,7 +1389,9 @@ export function createBalanceRange({
                 accountId: id,
                 name: account?.name ?? id,
                 provider,
-                providerLabel: labels.get(provider) || labels.get(famKey) || account?.providerLabel || provider,
+                configKey,
+                accessId: String(account?.accessId ?? '') || 'agent2api',
+                providerLabel: labels.get(provider) || labels.get(configKey) || labels.get(famKey) || account?.providerLabel || provider,
                 family: famKey,
                 window: windowName,
                 unit,

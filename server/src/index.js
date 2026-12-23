@@ -225,7 +225,9 @@ const balanceRange = createBalanceRange({
             return rangeClient.updateAccountLimiterGroups(id, limiterGroups);
         }
     },
-    familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap()),
+    // 族归并按接入分流：Agent2API 走裸族表（现有配置键一个不动），接入层走复合族表
+    // （`workbuddy2api::wb` 这类复合键归族）。同名渠道各归各的族，不互相顶掉配置。
+    familyKeyOf: (provider) => balanceRangeFamilyKey(provider),
     // 还原到网关缺省口径时判断该渠道缺省有没有余额跳过规则（与保留积分同一份声明）
     providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
@@ -285,7 +287,16 @@ const registry = createRegistry(config, {
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 
-const accessHub = createAccessHub({ logLine });
+/**
+ * 接入层合并视图。
+ *
+ * balanceGate：余额区间限制（迟滞，跨接入通用）。Agent2API 的号由 registry 在快照重建时
+ * 判好（账号自带 balanceRange），别的接入由这个闸现算 —— 攒分中的号一律不参与选路。
+ */
+const accessHub = createAccessHub({
+    logLine,
+    balanceGate: (account, usage) => balanceRange.evaluate(account, usage)
+});
 
 /**
  * 其它接入（非 Agent2API）的「渠道 × 模型」目录：给 registry 的失效归类清理当跨接入对照。
@@ -444,6 +455,25 @@ function agent2apiFamilyMap() {
         );
     }
     return map;
+}
+
+/**
+ * 余额区间限制的族键（跨接入）：
+ * - Agent2API 的渠道用裸族表（现有配置键 `raccoon-plugin` / `trae` / `meoo`… 一个不动）；
+ * - 接入层的渠道用复合族表（`workbuddy2api::wb` 归族），同名渠道各归各的族。
+ *
+ * 族键只用于「配置按族归并」与「同族重复校验」；配置本身的键仍是渠道键
+ * （Agent2API 裸 id / 接入层复合键），页面按那张表读写。
+ *
+ * @param {string} provider 裸渠道 id 或复合渠道键
+ * @returns {string} 族键
+ */
+function balanceRangeFamilyKey(provider) {
+    const id = String(provider ?? '');
+    if (isCompositeChannelKey(id)) {
+        return familyKeyOf(id, accessHub.familyMap()) || id;
+    }
+    return familyKeyOf(id, agent2apiFamilyMap()) || id;
 }
 
 /**
@@ -4494,25 +4524,57 @@ app.post('/api/router/balance-patrol/gateway/off', async (request, reply) => {
 /**
  * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果。
  * 只读内存与账号快照，不写网关。
+ *
+ * 按接入分流（`?access=<接入id>`，缺省 agent2api）：
+ * - agent2api：账号来自 registry（裸渠道 id + 网关的 usage 视图）；
+ * - 其它接入：账号来自接入层合并视图（复合渠道键 + 适配器给的 usage）。
+ * 渠道清单与账号行都按接入过滤，两家同名渠道各看各的。
  */
-app.get('/api/router/balance-range', async () => {
-    const channels = registry.state.channels ?? [];
+app.get('/api/router/balance-range', async (request) => {
+    const accessId = String(request.query?.access ?? '').trim() || 'agent2api';
     const labels = new Map();
-    for (const channel of channels) {
-        const label = channel.label ?? channel.id;
-        labels.set(channel.id, label);
-        const family = familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id;
-        if (!labels.has(family)) {
-            labels.set(family, label);
+    let providers = [];
+    let accounts = [];
+    if (accessId === 'agent2api') {
+        const channels = registry.state.channels ?? [];
+        for (const channel of channels) {
+            const label = channel.label ?? channel.id;
+            labels.set(channel.id, label);
+            const family = familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id;
+            if (!labels.has(family)) {
+                labels.set(family, label);
+            }
         }
-    }
-    return {
-        ...balanceRange.status(registry.state.accounts ?? [], labels),
-        providers: channels.map(channel => ({
+        providers = channels.map(channel => ({
             provider: channel.id,
             label: channel.label ?? channel.id,
-            family: familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id
-        })),
+            family: familyKeyOf(channel.id, agent2apiFamilyMap()) || channel.id,
+            accessId: 'agent2api',
+            accessLabel: 'Agent2API'
+        }));
+        accounts = registry.state.accounts ?? [];
+    } else {
+        // 接入层：合并视图里的 provider 已是复合键（`workbuddy2api::wb`），配置键就用它
+        const snapshot = accessHub.snapshot();
+        const channels = (snapshot?.channels ?? []).filter(channel => channel.accessId === accessId);
+        for (const channel of channels) {
+            const label = channel.label ?? channel.channelId;
+            labels.set(channel.id, label);
+            labels.set(channel.channelId, label);
+        }
+        providers = channels.map(channel => ({
+            provider: channel.id,
+            label: channel.label ?? channel.channelId,
+            family: balanceRangeFamilyKey(channel.id) || channel.id,
+            accessId,
+            accessLabel: channel.accessLabel ?? accessId
+        }));
+        accounts = (snapshot?.accounts ?? []).filter(account => account.accessId === accessId);
+    }
+    return {
+        ...balanceRange.status(accounts, labels),
+        accessId,
+        providers,
         db: routingStore.info(true)
     };
 });
@@ -4536,7 +4598,7 @@ app.put('/api/router/balance-range', async (request, reply) => {
         return;
     }
     const errors = validateBalanceRangeInput(patch, {
-        familyKeyOf: (provider) => familyKeyOf(provider, agent2apiFamilyMap())
+        familyKeyOf: (provider) => balanceRangeFamilyKey(provider)
     });
     if (errors.length > 0) {
         reply.code(400).send({ error: errors.join('；') });
@@ -4545,7 +4607,7 @@ app.put('/api/router/balance-range', async (request, reply) => {
     // 旧配置（保存前）：用来判断哪些渠道被停用 / 移除，需要还原网关阈值
     const previous = config.routing?.balanceRange ?? {};
     const previousFamilies = new Set(Object.keys(previous.providers ?? {}).map(provider => (
-        familyKeyOf(provider, agent2apiFamilyMap()) || provider
+        balanceRangeFamilyKey(provider) || provider
     )));
     const merged = { ...config.routing, balanceRange: patch };
     try {
@@ -4560,7 +4622,7 @@ app.put('/api/router/balance-range', async (request, reply) => {
         let restoreStarted = false;
         // 停用功能 / 移除渠道：把网关上残留的旧阈值还原掉
         const nextFamilies = new Set(Object.keys(range.providers ?? {}).map(provider => (
-            familyKeyOf(provider, agent2apiFamilyMap()) || provider
+            balanceRangeFamilyKey(provider) || provider
         )));
         const droppedFamilies = [...previousFamilies].filter(family => !nextFamilies.has(family));
         if (!range.enabled || droppedFamilies.length > 0) {
@@ -4601,9 +4663,17 @@ app.put('/api/router/balance-range', async (request, reply) => {
 /**
  * 还原网关阈值：把本功能写进网关账号的余额跳过组恢复成原值。
  * 只处理「网关上的当前值仍等于本功能最后写入的值」的账号，人工改过的不覆盖（逐号报告）。
+ *
+ * 只对 Agent2API 有意义：网关阈值是 Agent2API 的概念，其它接入没有 limiterGroups 可写
+ * （workbuddy2api 是零写接入）。传 access 非 agent2api 时直接 409。
  */
 app.post('/api/router/balance-range/restore', async (request, reply) => {
     const body = request.body ?? {};
+    const accessId = String(body.access ?? request.query?.access ?? '').trim() || 'agent2api';
+    if (accessId !== 'agent2api') {
+        reply.code(409).send({ error: '这家接入没有网关阈值可还原（只有 Agent2API 网关有 limiterGroups）' });
+        return;
+    }
     const families = Array.isArray(body.families) ? body.families : null;
     const result = await balanceRange.restoreThresholds({ families });
     if (result.reason === 'running') {
@@ -4627,8 +4697,15 @@ app.post('/api/router/balance-range/restore', async (request, reply) => {
 /**
  * 立即校准网关阈值：逐号串行写 limiterGroups（只改余额跳过组），写后回读核对。
  * 同步等结果返回，单号失败不影响其余（items 里逐号给原因）。
+ *
+ * 只对 Agent2API 有意义（其它接入没有 limiterGroups 可写），传 access 非 agent2api 时 409。
  */
 app.post('/api/router/balance-range/calibrate', async (request, reply) => {
+    const accessId = String(request.body?.access ?? request.query?.access ?? '').trim() || 'agent2api';
+    if (accessId !== 'agent2api') {
+        reply.code(409).send({ error: '这家接入没有网关阈值可校准（只有 Agent2API 网关有 limiterGroups）' });
+        return;
+    }
     const result = await balanceRange.calibrate('manual');
     if (result.reason === 'disabled') {
         reply.code(409).send({ error: '余额区间限制没开：先在页面启用并配置渠道区间' });

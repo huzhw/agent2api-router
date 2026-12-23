@@ -23,9 +23,12 @@ import {
  *
  * @param {object} [options]
  * @param {Function} [options.logLine] 日志函数（测试可注入）
+ * @param {Function} [options.balanceGate] 余额区间限制判定（跨接入通用）：
+ *        (account, usage) => { blocked: boolean, ... } | null。
+ *        适配器自己没给判定时由它现算（见 refresh 里合并账号那段）。
  * @returns {object} hub 实例
  */
-export function createAccessHub({ logLine = () => {} } = {}) {
+export function createAccessHub({ logLine = () => {}, balanceGate = null } = {}) {
     /** 接入 id → 适配器 */
     const adapters = new Map();
     /** 最近一次合并出的内核视图 */
@@ -203,12 +206,26 @@ export function createAccessHub({ logLine = () => {} } = {}) {
                     continue;
                 }
                 keptAccountIds.add(account.id);
-                merged.accounts.push({
+                const mergedAccount = {
                     ...account,
                     accessId: adapter.id,
                     accessLabel: meta.label,
                     provider: channel.id
-                });
+                };
+                // 余额区间限制（迟滞，跨接入通用）：
+                // 适配器自己给了判定（Agent2API 由 registry 在快照重建时算）就原样带；
+                // 没给的（其它接入）由 balanceGate 现算 —— 攒分中的号直接不参与选路。
+                if (!mergedAccount.balanceRange && typeof balanceGate === 'function') {
+                    const range = balanceGate(mergedAccount, mergedAccount.usage);
+                    if (range) {
+                        mergedAccount.balanceRange = range;
+                        if (range.blocked === true) {
+                            mergedAccount.limitedReason = 'balanceRange';
+                            mergedAccount.limited = true;
+                        }
+                    }
+                }
+                merged.accounts.push(mergedAccount);
             }
             if (duplicate) {
                 logLine('access', `接入 ${adapter.id} 存在跨接入重复的账号 id，相关账号已跳过选路`);
@@ -445,10 +462,19 @@ export function createAccessHub({ logLine = () => {} } = {}) {
     /**
      * 账号是否可路由。适配器没实现时按快照里的 routable 判定。
      *
+     * **余额区间限制（迟滞）在这一层叠加**（跨接入通用）：攒分中的号（读数没到上限）
+     * 一律判不可路由 —— 调度器选路时直接跳过它。
+     * Agent2API 那边由 registry 在账号快照重建时判（`limited` / `limitedReason`），
+     * 接入层这边由 balanceGate 现算，两边口径一致。
+     *
      * @param {object} account 合并后的账号
      * @returns {boolean} true = 可以选
      */
     function isAccountRoutable(account) {
+        // 区间限制优先：攒分中的号不管适配器怎么说都不可选
+        if (account?.balanceRange?.blocked === true) {
+            return false;
+        }
         const { adapter } = targetOf(account?.provider);
         if (adapter && typeof adapter.isAccountRoutable === 'function') {
             return adapter.isAccountRoutable(account) !== false;

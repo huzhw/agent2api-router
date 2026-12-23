@@ -151,6 +151,20 @@ export function normalizeAccount(raw) {
          * 按「没有到期读数」处理（回退游标顺序）。原样透传，内核只读不改。
          */
         usage: raw?.usage && typeof raw.usage === 'object' && !Array.isArray(raw.usage) ? raw.usage : null,
+        /**
+         * 余额区间限制（迟滞）的判定结果（可选，跨接入通用）：
+         * { enabled, armed, blocked, unknown, remaining, unit, floor, ceil, window, note }。
+         * 由 balanceRange 模块在账号快照重建时算好，适配器原样透传；内核只读不改。
+         * blocked=true = 这个号在攒分中（读数没到上限），调度器选路时跳过它。
+         */
+        balanceRange: raw?.balanceRange && typeof raw.balanceRange === 'object' && !Array.isArray(raw.balanceRange)
+            ? { ...raw.balanceRange }
+            : null,
+        /**
+         * 受限原因（可选）：'balanceRange' = 余额区间限制攒分中；其余沿用各接入自己的口径。
+         * 与 lastError 分开：lastError 是上游错误文案，limitedReason 是内核门卫认的原因码。
+         */
+        limitedReason: textOf(raw?.limitedReason),
         quotas,
         /** 内核门卫（channelState.accountBlockReason）认的旧字段名，契约层统一补齐 */
         enabled,

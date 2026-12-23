@@ -419,7 +419,12 @@ export function createWorkbuddy2apiAdapter({
             if (!uid) {
                 continue;
             }
-            creditUsage.set(uid, creditUsageOf(row, readAt));
+            // 面板口只取「积分包到期」；额度窗口（余额区间限制读的那条）走 pool-accounts ——
+            // 它不需要面板密码，页面没配密码时余额区间限制照样能生效。
+            const expiry = creditExpiryOf(row, readAt);
+            if (expiry) {
+                creditUsage.set(uid, expiry);
+            }
             modelLimits.set(uid, modelLimitsOf(row, readAt));
         }
         return { creditUsage, modelLimits };
@@ -500,19 +505,19 @@ export function createWorkbuddy2apiAdapter({
     }
 
     /**
-     * 一个 hub 账号行 → 契约 usage（只放最快到期的一笔）。
+     * 一个 hub 面板账号行 → 到期读数（只放最快到期的那一笔积分包）。
      *
      * 到期时刻用 hub 已按 +08:00 算好的剩余秒数（`expiringSeconds`），Router 不自己解析时间字符串。
-     * `usage.at` 记**读取时刻**（Router 何时拿到这份读数，与逐号余额 `balance.at = state.at` 同一口径）：
+     * `at` 记**读取时刻**（Router 何时拿到这份读数，与逐号余额 `balance.at = state.at` 同一口径）：
      * 调度「到期优先」的新鲜度门槛看的是「这份读数是不是刚拿到的」，而 hub 快照自身刷新的时刻
      * 放在 `snapshotAt`（页面悬停显示，说明数据有多旧）。到期日是上游给的绝对时刻，不随快照变旧而漂移。
-     * 没有「有余额且带到期」的包时如实返回 null —— 页面写「—」，不造一条假的到期。
+     * 没有「有余额且带到期」的包时到期部分为空 —— 页面写「—」，不造一条假的到期。
      *
-     * @param {object} row hub `/accounts` 的账号行
+     * @param {object} row hub 面板 `/accounts` 的账号行
      * @param {number} readAt 本次读取时刻（毫秒）
-     * @returns {object|null} usage
+     * @returns {object} 到期读数（credits 数组 + 快照时刻）
      */
-    function creditUsageOf(row, readAt) {
+    function creditExpiryOf(row, readAt) {
         const credits = row?.credits && typeof row.credits === 'object' ? row.credits : null;
         if (!credits) {
             return null;
@@ -526,7 +531,6 @@ export function createWorkbuddy2apiAdapter({
             return null;
         }
         return {
-            at: readAt,
             /** hub 那份积分快照自己的更新时刻（上游刷积分的时刻，不是 Router 的读取时刻） */
             snapshotAt: toMillis(credits.updated_at),
             credits: [{
@@ -872,6 +876,38 @@ export function createWorkbuddy2apiAdapter({
                 usageAt: state.at,
                 now
             });
+            /**
+             * 契约 usage：额度窗口（余额读数）+ 积分包到期（面板快照），两份合一份。
+             * - 额度窗口来自 `/v1/pool-accounts` 的 `credits`：余额区间限制（迟滞）读这条 ——
+             *   读数 ≥ 上限才放量、回落到下限再攒分。没有它 Hub 这边的号吃不到区间限制。
+             *   这份读数来自 hub 的**内存缓存**（hub 侧红线：绝不主动打上游），
+             *   更新节奏 = hub 看板刷积分的节奏，不是 Router 推的。
+             * - 积分包到期来自 hub 面板口 `/accounts`（要面板密码）：调度「到期优先」与页面共用。
+             */
+            const expiryUsage = creditUsage ? (creditUsage.get(uid) ?? null) : null;
+            const quotaWindow = (remaining !== null || total !== null)
+                ? [{
+                    group: 'credits',
+                    window: 'Credits',
+                    label: 'Credits',
+                    unit: textOf(credits?.unit) || 'credit',
+                    remaining,
+                    limit: total,
+                    aside: false
+                }]
+                : [];
+            const usage = (quotaWindow.length > 0 || expiryUsage)
+                ? {
+                    /** 读取时刻（Router 何时拿到这份读数） */
+                    at: state.at,
+                    /** 额度窗口：余额区间限制读这条 */
+                    windows: quotaWindow,
+                    /** 积分包（带到期）：调度「到期优先」与页面「积分到期」读这条 */
+                    credits: expiryUsage?.credits ?? [],
+                    /** hub 快照自己的刷新时刻（页面悬停显示读数有多旧） */
+                    snapshotAt: expiryUsage?.snapshotAt ?? toMillis(credits?.updated_at)
+                }
+                : null;
             const expiresAtRaw = numberOrNull(row?.expiresAt);
             accounts.push({
                 id: uid,
@@ -884,8 +920,8 @@ export function createWorkbuddy2apiAdapter({
                 capabilities,
                 balance,
                 quotas: [],
-                /** 积分到期读数（hub 面板快照）：契约里的余额明细，调度「到期优先」与页面共用 */
-                usage: creditUsage ? (creditUsage.get(uid) ?? null) : null,
+                /** 余额明细（额度窗口 + 积分包到期）：调度「到期优先」/ 余额区间限制 / 页面共用 */
+                usage,
                 hasCredentials: !needsRelogin,
                 needsRelogin,
                 /** 到期时刻（毫秒）：hub 给的是 epoch 秒，0 = 没读到 */
