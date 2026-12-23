@@ -147,6 +147,13 @@ Router 只认网关已经算好的两份读数，口径与网关一致，不另�
   页面标「读数缺失 / 过期」；读数窗口或单位变化重置放量标记。活跃号因区间限制停选时允许不等换号锁换到同渠道可用号。
   停用功能或移除渠道时自动还原网关阈值（首次写入前记底稿，只还原仍等于本功能写入值的账号；没有底稿按网关缺省口径）。
   页面「余额区间限制」，接口 `GET/PUT /api/router/balance-range`、`POST /api/router/balance-range/calibrate`、`POST /api/router/balance-range/restore`。
+  **跨接入（2026-12-23 起）**：接入层的渠道同样吃这套迟滞判定（WorkBuddy2API Hub 等）。
+  配置键：Agent2API 用裸渠道 id（`raccoon-plugin` / `trae`…，现有配置不动）；接入层用复合键（`workbuddy2api::wb`），同名渠道各配各的。
+  状态键：接入层的号用 `接入id::账号id`，Agent2API 的号仍用裸账号 id（现有放量标记不迁移）。
+  读数：接入层由适配器把逐号余额造进 `usage.windows`（`credits.remain`/`total` → `Credits` 窗口，来自 `/v1/pool-accounts`，不需要面板密码）；
+  `accessHub.isAccountRoutable` 里叠区间闸（`account.balanceRange.blocked` → 不可路由），`hub.refresh` 合并时现算（`balanceGate` 注入）。
+  网关阈值校准 / 还原只对 `agent2api` 有效（接入层没有 `limiterGroups` 可写），页面不显示那两个按钮，接口传别的 `access` 回 409。
+  页面：Agent2API 用 `#agent2api/balancerange`，其它接入走通用页 `#<接入>/acc-balancerange`（共用 `BalanceRange.vue`，按 `?access=` 过滤）。
 - **选号策略**（`routing.accountPickMode`，默认 `expiry`）：渠道选定后从候选号里挑谁。`expiry` = 积分最快到期
   且还有剩余的号优先（判据在 `shared/creditExpiry.js`，排除快照 / 每日回满 / 流水 / 不限四类），
   没有到期读数、或 `usage.at` 超过 `creditExpiryFreshSec`（默认 3600 秒）没刷新的号按游标顺序垫后；
@@ -286,7 +293,12 @@ Router 同时接多个反代上游，每个上游是一个「接入」，由 `se
   **WorkBuddy 账号出口代理**由 hub 的 `proxySlot` 管：本机九号分本机直连 / 阿里云 SOCKS5 / 腾讯云 SOCKS5 三组（每组三号）；云端只签到 hub 的同号绑定保留 `slot-1`（本机 `127.0.0.1:3330`，阿里云出口）/ `slot-2`（腾讯云 `49.234.196.207:3330`），未绑号走云端直连（阿里云出口）。两端槽 ID 与逐号绑定保持一致，面板每天推令牌会把 `proxySlot` 原样带到云端；云端只有阿里云 / 腾讯云两种出口 IP。hub 的 `/v1/pool-accounts` 只回代理槽名 + host:port（不带账密），适配器放进 `meta.proxy`；账号页显示出口，`lockScope=channelEgress` 按真实 host:port 连带同出口的号（换号锁与其它门卫不变）。
   账号与额度页按调度口径排：渠道顺位（排序表）→ 渠道内选号顺序（`orderAccountsForPick`，游标只读不推进）；
   显示当前活跃号、换号锁 / 渠道退避 / 处理中（渠道运行态），本侧冷却附原因与同出口连带，
-  「按模型额度与限流」列合并 Hub 面板限流与 Router 本侧「号 × 模型」排除。
+  「按模型额度与限流」列合并 Hub 面板限流与 Router 本侧「号 × 模型」排除，「区间」列显示余额区间限制状态。
+  **余额区间限制**：逐号余额（`/v1/pool-accounts` 的 `credits.remain`/`total`）由适配器造进契约 `usage.windows`
+  （`Credits` 窗口），余额区间限制（迟滞）读的就是这条窗口 —— 配置键写复合键 `workbuddy2api::wb` 这类
+  （与 Agent2API 的裸渠道键不撞，同名渠道各配各的）。这份读数来自 hub 的**内存缓存**（hub 侧红线：不主动打上游），
+  更新节奏 = hub 看板刷积分的节奏，不是 Router 推的。**hub 这边没有网关阈值可写**（零网关写操作），
+  只有 Router 侧选路这一层判定，页面不显示校准 / 还原按钮。
   能力位：`singleAccount: true`、`balance: true`、`catalog: true`、`checkin: false`、`groups: false`、`usage: false`。
   配置 `routing.access.workbuddy2api.params`：`baseUrl`、`apiKeyFile` 或 `apiKeyEnv`（hub 网关密钥，不出后端）、
   `hubSettingsFile`（hub 的 `accounts/settings.json`）、`panelPasswordFile`（hub 面板密码文件，读积分包到期用；
