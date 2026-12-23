@@ -244,7 +244,7 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             access: ACCESS_WILDCARD,
             label: '429 升级锁号',
             trigger: `同一个渠道在最近 ${asDuration(escalateWindowSec)}内累计撞满 ${escalateCount} 次 429，`
-                + `且涉及至少 ${escalateAccounts} 个不同账号（配 0 = 不看账号数）；`
+                + `且涉及至少 ${escalateAccounts} 个不同账号（配 0 = 不看账号数；族内可服务号数少于门槛时按实际号数判，1 个号的族按 1 个号判）；`
                 + `同一个账号自己撞满 ${escalateSameAccountCount} 次也升级（配 0 = 关掉这条兜底）`,
             scope: '账号 + 整条渠道',
             action: '升级为锁号，并把整条渠道一起退避（多个号都撞才说明换号也没用；单号偶发限流只冷却该号）',

@@ -888,6 +888,21 @@ export function createScheduler({ config, channelState, registry, metrics = null
         };
         scored.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
         const picked = scored[0];
+        // 选中渠道所在族「此刻可服务号数」：同族（含插件条目）所有可服务条目的账号并集。
+        // 给 429 升级判账号门槛用：族里只剩 1 个能接单的号时，按配置的「≥2 个号」永远升不了级
+        // （channelState.noteRateLimit 按它把门槛收敛到实际号数）。
+        const pickedFamily = picked ? channelState.familyKeyOf(picked.provider) : '';
+        const familyAccounts = new Set();
+        if (picked) {
+            for (const item of scored) {
+                if (channelState.familyKeyOf(item.provider) !== pickedFamily) {
+                    continue;
+                }
+                for (const accountId of item.entry.accounts ?? []) {
+                    familyAccounts.add(accountId);
+                }
+            }
+        }
 
         // 决策快照：按最终名次记候选渠道，每个排序键都留，事后能核对算法为什么这么排
         if (traceEnabled) {
@@ -971,6 +986,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
             model: picked.entry.model,
             // 选中模型的真实输出上限：出站要把客户端声明的 max_*tokens 收敛到这个数，否则 300K 打到 6.4 万模型上会被上游拒或截断
             modelMaxOutputTokens: Number(picked.entry.capabilities?.maxOutputTokens) || 0,
+            // 选中渠道族此刻可服务号数（429 升级账号门槛收敛用，见 channelState.noteRateLimit）
+            familyAccountCount: familyAccounts.size,
             score: picked.sticky,
             tier,
             contextTokens,

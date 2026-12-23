@@ -207,12 +207,12 @@ test('429 升级：撞满次数且涉及多个号才升级，升级后计数清�
         }
     });
     const now = Date.now();
-    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false, accountThreshold: 2, accountPoolSize: 0 });
     // 第二个号撞：次数够 3 了但只涉及 2 个号 → 升级
-    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 1000), { strikes: 2, accounts: 2, escalated: false });
-    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 2000), { strikes: 3, accounts: 2, escalated: true });
+    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 1000), { strikes: 2, accounts: 2, escalated: false, accountThreshold: 2, accountPoolSize: 0 });
+    assert.deepEqual(state.noteRateLimit('p', 'a2', now + 2000), { strikes: 3, accounts: 2, escalated: true, accountThreshold: 2, accountPoolSize: 0 });
     // 升级后从头数，锁到期再撞满一次窗口才会再升级
-    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 3000), { strikes: 1, accounts: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 3000), { strikes: 1, accounts: 1, escalated: false, accountThreshold: 2, accountPoolSize: 0 });
 });
 
 test('429 升级：同一个号反复撞不升级（单号被限流只冷却该号）', () => {
@@ -277,7 +277,7 @@ test('429 升级：超出统计时长的旧记录不算数', () => {
     state.noteRateLimit('p', 'a1', now);
     state.noteRateLimit('p', 'a2', now + 1000);
     // 第三条落在统计时长外：前两条早过期，这条只算第一次
-    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 61000), { strikes: 1, accounts: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now + 61000), { strikes: 1, accounts: 1, escalated: false, accountThreshold: 2, accountPoolSize: 0 });
 });
 
 test('429 升级：按渠道族累计，同族不同账号合并计数', () => {
@@ -291,13 +291,52 @@ test('429 升级：按渠道族累计，同族不同账号合并计数', () => {
     });
     const now = Date.now();
     // 渠道 p：第一个号撞一次，30 分钟后换号再撞一次 —— 2 次且 2 个号 → 升级
-    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false });
+    assert.deepEqual(state.noteRateLimit('p', 'a1', now), { strikes: 1, accounts: 1, escalated: false, accountThreshold: 2, accountPoolSize: 0 });
     assert.deepEqual(
         state.noteRateLimit('p', 'a2', now + 30 * 60 * 1000),
-        { strikes: 2, accounts: 2, escalated: true },
+        { strikes: 2, accounts: 2, escalated: true, accountThreshold: 2, accountPoolSize: 0 },
         '同渠道不同账号各撞一次也要升级'
     );
     assert.equal(state.rateLimitStrikesOf('q', now + 1), 0, '别的渠道不算');
+});
+
+test('429 升级：族内只剩 1 个可服务号时账号门槛收敛到 1，撞满次数就升级', () => {
+    const state = createChannelState({
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600
+        }
+    });
+    const now = Date.now();
+    // 三撞都来自同一个号，但调用方告知族内可服务号数只有 1（国际版单号场景）
+    assert.equal(state.noteRateLimit('p', 'a1', now, { accountPoolSize: 1 }).escalated, false);
+    assert.equal(state.noteRateLimit('p', 'a1', now + 1000, { accountPoolSize: 1 }).escalated, false);
+    const third = state.noteRateLimit('p', 'a1', now + 2000, { accountPoolSize: 1 });
+    assert.equal(third.escalated, true, '1 号族按 1 个号判，第 3 次就升级');
+    assert.equal(third.accountThreshold, 1, '有效门槛收敛到 1');
+    assert.equal(third.accountPoolSize, 1);
+});
+
+test('429 升级：族内可服务号数 ≥ 配置门槛时门槛不变，单号撞满次数仍不升级', () => {
+    const state = createChannelState({
+        routing: {
+            rateLimitEscalateCount: 3,
+            rateLimitEscalateAccounts: 2,
+            rateLimitEscalateSameAccountCount: 0,
+            rateLimitEscalateWindowSec: 3600
+        }
+    });
+    const now = Date.now();
+    for (let i = 0; i < 5; i += 1) {
+        assert.equal(state.noteRateLimit('p', 'a1', now + i * 1000, { accountPoolSize: 2 }).escalated, false);
+    }
+    const hit = state.rateLimitStrikesSnapshot(now + 5000).find(item => item.provider === 'p');
+    assert.equal(hit.accountThreshold, 2, '2 号族账号门槛仍为 2');
+    assert.equal(hit.configuredAccountThreshold, 2);
+    assert.equal(hit.accountPoolSize, 2);
+    assert.equal(hit.sameAccountStrikes, 5, '同号撞得最多的次数照常统计');
 });
 
 test('429 升级：升级次数配 0 等于关掉，永远不升级', () => {

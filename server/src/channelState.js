@@ -68,6 +68,12 @@ export function createChannelState(config, persistence = null) {
      * 单个号反复撞是它自己被限流，按上游给的恢复时间冷却即可。
      */
     const rateLimitStrikes = new Map();
+    /**
+     * 429 升级时族内「可服务号数」：渠道族键 → 最近一次调用传入的号数。
+     * 账号门槛按「配置值」与「族内可服务号数」取小 —— 族里只剩 1 个能接单的号时，
+     * 按 2 个号判永远升不了级。快照读它展示有效门槛，升级后随计数一起清掉。
+     */
+    const rateLimitPoolSizes = new Map();
 
     /** 特性限制表的键（渠道 + 账号）。 */
     function featureBlockKey(provider, accountId) {
@@ -250,6 +256,7 @@ export function createChannelState(config, persistence = null) {
         // 429 升级计数与五张旁注表同样按族键重排（读侧全过 familyKey，旧键留着就是幽灵）
         const maxOf = (left, right) => Math.max(Number(left) || 0, Number(right) || 0);
         rekeyMap(rateLimitStrikes, (value, existing) => mergeStrikeHistory(value, existing), resolve);
+        rekeyMap(rateLimitPoolSizes, (value, existing) => Math.max(Number(value) || 0, Number(existing) || 0), resolve);
         rekeyMap(cooldownMeta, null, resolve);
         rekeyMap(featureMeta, null, resolve);
         rekeyMap(modelMeta, null, resolve);
@@ -398,22 +405,33 @@ export function createChannelState(config, persistence = null) {
      * 调用方拿到 escalated=true 就把当前号锁 rateLimitEscalateBlockSec 秒，并整条渠道退避。
      * 升级后计数清零，锁到期再撞满一次窗口仍然会再升级（坏渠道不会一直白试）。
      *
+     * 账号门槛收敛：`accountPoolSize` 是族内此刻可服务的号数（调度器按本单可用号并集算），
+     * 传了正数且小于配置的 rateLimitEscalateAccounts 时按它判 —— 族里只剩 1 个号能接单时，
+     * 要求「≥2 个号同撞」永远满足不了，等于把升级规则关死；其余情况（没传 / 多号族）照旧。
+     *
      * count <= 0 表示关掉整套升级，只返回普通计数（永远 escalated=false）。
      *
      * @param {string} provider 渠道 id（内部归一到族键）
      * @param {string} accountId 撞限流的账号 id（空串 = 旧调用方 / 未知账号，不计入账号数）
      * @param {number} now 撞车时刻（测试注入用）
-     * @returns {{ strikes: number, accounts: number, escalated: boolean }} 窗口内第几次撞、涉及几个号、是否升级
+     * @param {{accountPoolSize?: number}} [options] accountPoolSize = 族内可服务号数（缺省 0 = 不收敛门槛）
+     * @returns {{ strikes: number, accounts: number, escalated: boolean, accountThreshold: number, accountPoolSize: number }} 窗口内第几次撞、涉及几个号、是否升级
      */
-    function noteRateLimit(provider, accountId = '', now = Date.now()) {
+    function noteRateLimit(provider, accountId = '', now = Date.now(), options = {}) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
         const accountThreshold = Math.max(0, Number(routing.rateLimitEscalateAccounts ?? DEFAULTS.routing.rateLimitEscalateAccounts));
         const sameAccountThreshold = Math.max(0, Number(routing.rateLimitEscalateSameAccountCount ?? DEFAULTS.routing.rateLimitEscalateSameAccountCount));
+        const poolSize = Math.max(0, Math.floor(Number(options?.accountPoolSize) || 0));
         const account = typeof accountId === 'string' ? accountId : '';
         // 渠道级累计：同渠道不同账号合并计数；同族成员（raccoon / raccoon-plugin）合并到族上。
         // 本次记录无条件追加（不去重）：同一毫秒撞两次就是两次，旧口径也这么算。
         const key = familyKey(provider);
+        // 记下族内可服务号数（快照展示有效门槛用）：只增不减，升级后清掉
+        if (poolSize > 0) {
+            rateLimitPoolSizes.set(key, poolSize);
+        }
+        const effectivePoolSize = rateLimitPoolSizes.get(key) ?? 0;
         const since = now - windowSec * 1000;
         const history = (rateLimitStrikes.get(key) ?? [])
             .map(strikeOf)
@@ -425,15 +443,20 @@ export function createChannelState(config, persistence = null) {
                 const latest = list.length > 0 ? strikeOf(list[list.length - 1])?.at ?? 0 : 0;
                 if (latest <= since) {
                     rateLimitStrikes.delete(owner);
+                    rateLimitPoolSizes.delete(owner);
                 }
             }
         }
         const accounts = countStrikeAccounts(history);
+        // 有效账号门槛：族内可服务号数比配置门槛少时按实际号数判（1 个号的族不能卡在「≥2 个号」）
+        const effectiveAccountThreshold = accountThreshold > 0 && effectivePoolSize > 0
+            ? Math.min(accountThreshold, effectivePoolSize)
+            : accountThreshold;
         // 两个条件各自独立判，任一命中就升级：
         // ① 撞够次数且涉及足够多的号（渠道级问题）；② 同一个号自己撞太多次（兜底止损）。
         // 整条规则的总开关是 rateLimitEscalateCount：配 0 = 整套关掉（兜底也不生效）。
         const enoughHits = history.length >= threshold;
-        const enoughAccounts = accountThreshold <= 0 || accounts >= accountThreshold;
+        const enoughAccounts = effectiveAccountThreshold <= 0 || accounts >= effectiveAccountThreshold;
         const escalateByChannel = enoughHits && enoughAccounts;
         const escalateByAccount = sameAccountThreshold > 0
             && account !== ''
@@ -445,6 +468,7 @@ export function createChannelState(config, persistence = null) {
             // 锁一到期首次 429 就直接再升级（少撞了几次窗口）。
             // Redis 一律按族键存：同族成员写的是同一条 strike，删 / 恢复也按族对上。
             rateLimitStrikes.delete(key);
+            rateLimitPoolSizes.delete(key);
             persistence?.deleteRateLimitStrikes?.(key);
         } else {
             rateLimitStrikes.set(key, history);
@@ -452,7 +476,13 @@ export function createChannelState(config, persistence = null) {
             const writeWindowSec = Math.max(1, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
             persistence?.saveRateLimitStrikes(key, history, writeWindowSec, now);
         }
-        return { strikes: history.length, accounts, escalated: escalate };
+        return {
+            strikes: history.length,
+            accounts,
+            escalated: escalate,
+            accountThreshold: effectiveAccountThreshold,
+            accountPoolSize: effectivePoolSize
+        };
     }
 
     /** 一组计数记录里有多少个不同账号（空账号是旧格式记录，不计入）。 */
@@ -483,6 +513,7 @@ export function createChannelState(config, persistence = null) {
         const windowSec = Math.max(0, Number(routing.rateLimitEscalateWindowSec ?? ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec));
         const threshold = Math.max(0, Number(routing.rateLimitEscalateCount ?? DEFAULTS.routing.rateLimitEscalateCount));
         const accountThreshold = Math.max(0, Number(routing.rateLimitEscalateAccounts ?? DEFAULTS.routing.rateLimitEscalateAccounts));
+        const sameAccountThreshold = Math.max(0, Number(routing.rateLimitEscalateSameAccountCount ?? DEFAULTS.routing.rateLimitEscalateSameAccountCount));
         const since = now - windowSec * 1000;
         const list = [];
         for (const [provider, history] of rateLimitStrikes) {
@@ -492,6 +523,20 @@ export function createChannelState(config, persistence = null) {
             if (hits.length === 0) {
                 continue;
             }
+            const poolSize = rateLimitPoolSizes.get(provider) ?? 0;
+            // 有效账号门槛：与 noteRateLimit 同一口径（族内可服务号数少于配置时按实际号数判）
+            const effectiveAccountThreshold = accountThreshold > 0 && poolSize > 0
+                ? Math.min(accountThreshold, poolSize)
+                : accountThreshold;
+            // 同号撞得最多的次数（页面展示「同号 X/6」兜底进度）
+            const perAccount = new Map();
+            for (const item of hits) {
+                if (!item.accountId) {
+                    continue;
+                }
+                perAccount.set(item.accountId, (perAccount.get(item.accountId) ?? 0) + 1);
+            }
+            const sameAccountStrikes = perAccount.size > 0 ? Math.max(...perAccount.values()) : 0;
             list.push({
                 provider,
                 accountId: null,
@@ -500,7 +545,11 @@ export function createChannelState(config, persistence = null) {
                 accounts: countStrikeAccounts(hits),
                 windowSec,
                 threshold,
-                accountThreshold,
+                accountThreshold: effectiveAccountThreshold,
+                configuredAccountThreshold: accountThreshold,
+                accountPoolSize: poolSize,
+                sameAccountThreshold,
+                sameAccountStrikes,
                 lastAt: hits[hits.length - 1].at
             });
         }

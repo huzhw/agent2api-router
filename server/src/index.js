@@ -3756,18 +3756,29 @@ app.get('/api/router/locks', async () => {
     for (const strike of channelState.rateLimitStrikesSnapshot(now)) {
         // 窗口时长按分钟展示（默认 1 小时 = 60 分钟）；不足 1 分钟按分钟向上取整，别显示 0 分钟
         const windowMin = Math.max(1, Math.round(strike.windowSec / 60));
+        // 族内可服务号数少于配置门槛时，门槛已收敛到实际号数（1 个号的族不卡在「≥2 个号」）
+        const poolNote = strike.accountPoolSize > 0 && strike.accountThreshold < strike.configuredAccountThreshold
+            ? `（族内可服务 ${strike.accountPoolSize} 个号，账号门槛按 ${strike.accountThreshold} 个号判）`
+            : '';
+        const sameNote = strike.sameAccountThreshold > 0
+            ? `；同号满 ${strike.sameAccountThreshold} 次也升级`
+            : '';
         locks.push({
             type: 'rateLimitStrikes',
             provider: strike.provider,
             accountId: strike.accountId,
             until: null,
             reason: `该渠道最近 ${windowMin} 分钟内第 ${strike.strikes} 次 429、涉及 ${strike.accounts} 个号`
-                + `（满 ${strike.threshold} 次且 ≥${strike.accountThreshold} 个号升级锁号）`,
+                + `（满 ${strike.threshold} 次且 ≥${strike.accountThreshold} 个号升级锁号${poolNote}${sameNote}）`,
             inferred: false,
             strikes: strike.strikes,
             accounts: strike.accounts,
             threshold: strike.threshold,
             accountThreshold: strike.accountThreshold,
+            configuredAccountThreshold: strike.configuredAccountThreshold,
+            accountPoolSize: strike.accountPoolSize,
+            sameAccountThreshold: strike.sameAccountThreshold,
+            sameAccountStrikes: strike.sameAccountStrikes,
             lastAt: strike.lastAt,
             windowSec: strike.windowSec
         });

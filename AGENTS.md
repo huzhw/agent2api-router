@@ -49,6 +49,8 @@ Agent2API 网关（C:\Program Files\Agent2API\agent2api.exe --autostart｜18795�
    撞满 `rateLimitEscalateCount`（默认 3）次且涉及 ≥ `rateLimitEscalateAccounts`（默认 2）个不同账号
    才升级成锁号 + 整渠道退避；单个号反复撞只按上游给的恢复时间冷却该号（同号自己撞满
    `rateLimitEscalateSameAccountCount`（默认 6）次是单号渠道的兜底，0 = 关掉兜底，升级次数 0 = 整条关）。
+   **账号门槛按族内可服务号数收敛**：调度器把选中族本单可服务号数（同族可服务条目账号并集）传给
+   `noteRateLimit`，族内只剩 1 个能接单的号时账号门槛按 1 个号判（否则「≥2 个号」永远满足不了）。
    换号锁（稳定锁）在激活 / 换号 / 失败时写，另在**每次沿用现有活跃号接请求**时续期：
    剩余锁窗不足 `switchLockRefreshWithinSec`（默认 300 秒）就补到 `switchLockRefreshToSec`（默认 600 秒），
    只补不缩 —— 渠道一直有活干就一直不换号（`channelState.refreshSwitchLock`，proxy 的 `score === 0` 分支）。
@@ -693,4 +695,4 @@ Router 按渠道排节拍，关掉网关自己的自动查询（`server/src/bala
 - 临时文件放 `memory-ai/tmp/<任务名>/`，任务收尾删除。
 - 说明类文档只写现状与做法，不写变更叙事；修订时间只保留文末一处。
 
-最后修改：2026-12-22
+最后修改：2026-12-23

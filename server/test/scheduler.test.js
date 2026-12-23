@@ -942,3 +942,25 @@ test('候选渠道：名单写基名也能兜住只剩插件条目的渠道', ()
     const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
     assert.equal(fb?.provider, 'agent2api::zcode-plugin', '候选耗尽时它要被放进来候选');
 });
+
+test('429 账号门槛：选路结果带族内可服务号数（同族条目账号并集，被拦下的号不算）', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [
+            memberOf('autoclaw-intl', 'm1', 'acc-intl'),
+            memberOf('autoclaw', 'm1', 'acc-cn')
+        ]
+    });
+    // 国内 / 国际版同一族（显式同上游登记）
+    channelState.setFamilyMap(new Map([['autoclaw', ['autoclaw', 'autoclaw-intl']]]));
+    const body = bodyOf();
+
+    const both = scheduler.select({ pools, accounts, body });
+    assert.equal(both?.familyAccountCount, 2, '同族两个号都可服务时按 2 个号算');
+
+    // 国内号被判定不可路由（等价于网关限制器 / 余额拦下）→ 族内只剩国际版 1 个号
+    const cnAccount = accounts.find(account => account.provider === 'autoclaw');
+    cnAccount.enabled = false;
+    const onlyIntl = scheduler.select({ pools, accounts, body });
+    assert.equal(onlyIntl?.provider, 'autoclaw-intl');
+    assert.equal(onlyIntl?.familyAccountCount, 1, '族内只剩 1 个可服务号时按 1 个号算');
+});
