@@ -181,6 +181,13 @@ const ENTRIES = {
         note: '2.8T-A104B（官方称 3T 级）；highspeed 为提速版（同权重约 2-3 倍速）；「-max」为推理档位',
         source: 'https://platform.kimi.com/docs/'
     },
+    'kimi-k32f': {
+        version: 'Kimi-K3.2-Flash',
+        released: '未查到',
+        precision: '未查到',
+        note: 'Kimi-K3.2 系列 Flash 档，独立成行（版本列显示真名、用量单独统计）',
+        source: ''
+    },
 
     // ── MiniMax ──
     'mm-m1': {
@@ -804,6 +811,7 @@ const VENDORS = {
     'kimi-k28p': 'Kimi',
     'kimi-k3': 'Kimi',
     'kimi-k31': 'Kimi',
+    'kimi-k32f': 'Kimi',
     'mm-m1': 'MiniMax',
     'mm-m25': 'MiniMax',
     'mm-m27': 'MiniMax',
@@ -1059,6 +1067,7 @@ const PREFIX_MAP = {
     'glm-5-1': 'glm-51',
     'glm-5': 'glm-5',
     'kimi-k3-1-pro': 'kimi-k31',
+    'kimi-k3-2-flash': 'kimi-k32f',
     'kimi-k3': 'kimi-k3',
     'kimi-k2-7': 'kimi-k27c',
     'kimi-k2-8': 'kimi-k28p',

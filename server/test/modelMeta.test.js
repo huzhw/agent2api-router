@@ -30,6 +30,17 @@ test('没配归类：知识库认得出就并入家族行（点号 / 大小写�
     assert.equal(minimax4.meta?.version, 'MiniMax-M4');
 });
 
+test('Kimi-K3.2 系独立成行：不被 kimi-k3 前缀并进 Kimi-K3', () => {
+    const flash = resolveModelGroup('lobsterai', 'kimi-k3.2-flash', {});
+    assert.equal(flash.key, 'kimi-k32f');
+    assert.equal(flash.meta?.version, 'Kimi-K3.2-Flash');
+    assert.equal(flash.meta?.vendor, 'Kimi');
+    // -max 推理档位同家族
+    assert.equal(resolveModelGroup('trae', 'kimi-k3.2-flash-max', {}).key, 'kimi-k32f');
+    // K3 本体仍归 Kimi-K3，不被新条目抢走
+    assert.equal(resolveModelGroup('raccoon', 'kimi-k3', {}).key, 'kimi-k3');
+});
+
 test('没配归类：知识库认不出才独立成行（行键 = 归一 id，meta 为 null）', () => {
     const orphan = resolveModelGroup('somechannel', 'totally-unknown-model-x', {});
     assert.equal(orphan.key, 'totally-unknown-model-x');

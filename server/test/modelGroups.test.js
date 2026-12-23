@@ -33,7 +33,9 @@ test('model-groups 解析口径：知识库认得出就归家族行', async () =
         ['trae', 'deepseek-v4.1-flash-1214-max', 'ds-v41f-1214'],
         ['trae-cn', 'deepseek-v4.1-flash-1214-max', 'ds-v41f-1214'],
         ['doubaowork', 'person-deepseek-v4-1-flash-261017', 'ds-v41f-1017'],
-        ['modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'ds-v41f-1017']
+        ['modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'ds-v41f-1017'],
+        ['lobsterai', 'kimi-k3.2-flash', 'kimi-k32f'],
+        ['trae', 'kimi-k3.2-flash-max', 'kimi-k32f']
     ];
     for (const [provider, model, wantKey] of cases) {
         const r = resolveModelGroup(provider, model, aliases);
