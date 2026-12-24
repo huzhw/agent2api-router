@@ -170,6 +170,85 @@ test('可用渠道表：没配候选名单时，候选梯队的结果不出现',
     assert.equal(rows[0].state, 'available');
 });
 
+test('可用渠道表：备选梯队单独一档，不混进可用数与候选数', () => {
+    const familyMap = familyMapOf([
+        ['agent2api::a', ['agent2api::a']],
+        ['agent2api::cand', ['agent2api::cand']],
+        ['agent2api::bak', ['agent2api::bak']]
+    ]);
+    const rows = buildAvailabilityRows({
+        // 正常梯队探测：候选族记 candidateHeld、备选族记 backupHeld
+        normal: normalOf({
+            providers: [{ provider: 'agent2api::a', model: 'ma', accounts: 1 }],
+            rejectedRows: [
+                { provider: 'agent2api::cand', reason: 'candidateHeld', detail: '候选渠道：正常渠道能接时不参与选路' },
+                { provider: 'agent2api::bak', reason: 'backupHeld', detail: '备选渠道：正常与候选渠道能接时不参与选路' }
+            ]
+        }),
+        candidates: candidateOf({
+            providers: [{ provider: 'agent2api::cand', model: 'mc', accounts: 4 }]
+        }),
+        backups: candidateOf({
+            providers: [{ provider: 'agent2api::bak', model: 'mb', accounts: 2 }]
+        }),
+        families: new Set(['agent2api::a', 'agent2api::cand', 'agent2api::bak']),
+        familyMap,
+        candidateConfigured: true,
+        backupConfigured: true
+    });
+
+    assert.equal(rows.filter(row => row.state === 'available').length, 1, '可用只有一条');
+    assert.equal(rows.filter(row => row.state === 'candidate').length, 1, '候选单独一档');
+    const backup = rows.filter(row => row.state === 'backup');
+    assert.equal(backup.length, 1, '备选单独一档');
+    assert.equal(backup[0].family, 'agent2api::bak');
+    assert.equal(backup[0].backup, true, '备选行标出 backup');
+    assert.equal(backup[0].candidate, false, '备选行不标 candidate');
+    assert.equal(backup[0].accounts, 2);
+});
+
+test('可用渠道表：备选族接不了时，原因取备选梯队的，不写「备选渠道不参与选路」', () => {
+    const familyMap = familyMapOf([
+        ['agent2api::a', ['agent2api::a']],
+        ['agent2api::bak', ['agent2api::bak']]
+    ]);
+    const rows = buildAvailabilityRows({
+        normal: normalOf({
+            providers: [{ provider: 'agent2api::a', model: 'ma', accounts: 1 }],
+            rejectedRows: [{ provider: 'agent2api::bak', reason: 'backupHeld', detail: '备选渠道：正常与候选渠道能接时不参与选路' }]
+        }),
+        candidates: candidateOf(),
+        backups: candidateOf({
+            droppedRows: [{ provider: 'agent2api::bak', model: 'mb', reason: 'noUsableAccount', detail: '该条目下没有过门卫的账号' }]
+        }),
+        families: new Set(['agent2api::a', 'agent2api::bak']),
+        familyMap,
+        candidateConfigured: false,
+        backupConfigured: true
+    });
+
+    const bak = rows.find(row => row.family === 'agent2api::bak');
+    assert.equal(bak.state, 'blocked');
+    assert.equal(bak.reason, 'noUsableAccount', '原因说「号过不了门卫」，不是「不参与选路」');
+    assert.equal(bak.backup, true, '仍标出它是备选族');
+});
+
+test('可用渠道表：没配备选名单时，备选梯队的结果不出现', () => {
+    const familyMap = familyMapOf([['agent2api::a', ['agent2api::a']]]);
+    const rows = buildAvailabilityRows({
+        normal: normalOf({ providers: [{ provider: 'agent2api::a', model: 'ma', accounts: 1 }] }),
+        candidates: candidateOf(),
+        backups: candidateOf({ providers: [{ provider: 'agent2api::x', model: 'mx', accounts: 1 }] }),
+        families: new Set(['agent2api::a']),
+        familyMap,
+        candidateConfigured: false,
+        backupConfigured: false
+    });
+
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].state, 'available');
+});
+
 test('可用渠道表：池里没有条目的渠道（探测看不到它）归为 noEntry，不留空原因', () => {
     const familyMap = familyMapOf([
         ['agent2api::a', ['agent2api::a']],

@@ -155,8 +155,9 @@ test('候选梯队：正常渠道接不住时立刻改用候选，不等排队',
         const calls = [];
         const scheduler = {
             select(options = {}) {
-                calls.push(options.candidatesOnly === true);
-                if (options.candidatesOnly === true) {
+                const tier = options.channelTier ?? 'normal';
+                calls.push(tier);
+                if (tier === 'candidate') {
                     return pickedOf('agent2api::zcode-plugin');
                 }
                 return null; // 正常梯队：并发满 / 没号
@@ -187,11 +188,75 @@ test('候选梯队：正常渠道接不住时立刻改用候选，不等排队',
             { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
             reply
         );
-        assert.deepEqual(calls, [false, true], '先正常梯队，接不住立刻试候选（没有排队等待）');
+        assert.deepEqual(calls, ['normal', 'candidate'], '先正常梯队，接不住立刻试候选（没有排队等待）');
         assert.equal(records.length, 1, '候选承接后落一条请求流水');
         assert.equal(records[0].provider, 'agent2api::zcode-plugin', '由候选渠道承接');
         assert.equal(records[0].candidate, true, '请求流水带 candidate 标记');
         assert.equal(records[0].status, 200, '候选渠道正常返回');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('备选梯队：正常与候选都接不住时立刻改用备选，不等排队', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return { id: 'x', usage: {} };
+        },
+        async text() {
+            return '';
+        }
+    });
+    try {
+        const calls = [];
+        const scheduler = {
+            select(options = {}) {
+                const tier = options.channelTier ?? 'normal';
+                calls.push(tier);
+                if (tier === 'backup') {
+                    return pickedOf('agent2api::zcode-plugin');
+                }
+                return null; // 正常与候选梯队都接不住
+            }
+        };
+        const records = [];
+        const { handlers } = await registerTestProxy({
+            scheduler,
+            records,
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'agent2api',
+                    channelId: 'zcode-plugin',
+                    baseUrl: 'http://backup.local:13001',
+                    apiKey: 'k',
+                    outboundModel: 'glm-5.3-flash-upstream',
+                    headers: {}
+                })
+            },
+            routing: { candidateProviders: ['custom-cand'], backupProviders: ['zcode'], overflowPolicy: 'queue', queueTimeoutSec: 60 }
+        });
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            reply
+        );
+        assert.deepEqual(
+            calls,
+            ['normal', 'candidate', 'backup'],
+            '正常 → 候选 → 备选逐级顺延（没有排队等待）'
+        );
+        assert.equal(records.length, 1, '备选承接后落一条请求流水');
+        assert.equal(records[0].provider, 'agent2api::zcode-plugin', '由备选渠道承接');
+        assert.equal(records[0].backup, true, '请求流水带 backup 标记');
+        assert.equal(records[0].candidate, undefined, '备选承接不算候选');
+        assert.equal(records[0].status, 200, '备选渠道正常返回');
     } finally {
         globalThis.fetch = originalFetch;
     }

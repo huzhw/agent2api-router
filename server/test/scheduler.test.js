@@ -905,8 +905,8 @@ test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输
     assert.ok(plain > 0, `正常参数仍按长度估算，实际：${plain}`);
 });
 
-test('候选渠道：平时排除，candidatesOnly 时只出候选', () => {
-    // zcode 配成候选：正常选路永远不出它；正常渠道接不住时重选（candidatesOnly=true）只出它。
+test('候选渠道：平时排除，只跑候选梯队时只出候选', () => {
+    // zcode 配成候选：正常选路永远不出它；正常渠道接不住时重选（channelTier=candidate）只出它。
     // 按族匹配：zcode 的复合成员与裸 id 都吃这条名单。
     const { scheduler, pools, accounts } = setup({
         pools: [
@@ -920,17 +920,17 @@ test('候选渠道：平时排除，candidatesOnly 时只出候选', () => {
     const normal = scheduler.select({ pools, accounts, body });
     assert.equal(normal?.provider, 'agent2api::raccoon', '正常选路不出候选渠道');
 
-    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
+    const fb = scheduler.select({ pools, accounts, body, channelTier: 'candidate' });
     assert.equal(fb?.provider, 'agent2api::zcode', '候选重选只出候选渠道');
 });
 
-test('候选渠道：名单为空时 candidatesOnly 不影响正常选路', () => {
-    // 没配候选名单时 proxy 永远不会传 candidatesOnly；调度器也不能因为
-    // candidatesOnly=true 就把普通候选全跳过（名单为空的「只跑候选」= 没有候选）。
+test('候选渠道：名单为空时只跑候选梯队不影响正常选路', () => {
+    // 没配候选名单时 proxy 永远不会传候选梯队；调度器也不能因为
+    // 只跑候选梯队就把普通候选全跳过（名单为空的「只跑候选」= 没有候选）。
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')]
     });
-    const picked = scheduler.select({ pools, accounts, body: bodyOf(), candidatesOnly: true });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), channelTier: 'candidate' });
     assert.equal(picked?.provider, 'a', '名单为空时照常出普通候选');
 });
 
@@ -949,7 +949,7 @@ test('候选渠道：按族匹配，<base>-plugin 跟着 base 一起候选', () 
     const normal = scheduler.select({ pools, accounts, body });
     assert.equal(normal?.provider, 'agent2api::zcode', '主渠道与插件条目都被排除，只剩非候选渠道');
 
-    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
+    const fb = scheduler.select({ pools, accounts, body, channelTier: 'candidate' });
     assert.ok(
         fb?.provider === 'agent2api::raccoon' || fb?.provider === 'agent2api::raccoon-plugin',
         '候选重选只出 raccoon 族成员'
@@ -971,8 +971,123 @@ test('候选渠道：名单写基名也能兜住只剩插件条目的渠道', ()
     const normal = scheduler.select({ pools, accounts, body });
     assert.equal(normal?.provider, 'agent2api::raccoon', '只剩插件条目的候选渠道也要被正常排除');
 
-    const fb = scheduler.select({ pools, accounts, body, candidatesOnly: true });
+    const fb = scheduler.select({ pools, accounts, body, channelTier: 'candidate' });
     assert.equal(fb?.provider, 'agent2api::zcode-plugin', '候选耗尽时它要被放进来候选');
+});
+
+test('备选渠道：平时排除，只跑备选梯队时只出备选', () => {
+    // 备选是第三梯队：正常与候选梯队能接时它完全不参与；
+    // 两级都接不住时（channelTier=backup）才上场。
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::zcode', 'm1', 'accz')]
+        ],
+        routing: { candidateProviders: ['custom-cand'], backupProviders: ['zcode'] }
+    });
+    const body = bodyOf();
+
+    const normal = scheduler.select({ pools, accounts, body });
+    assert.equal(normal?.provider, 'agent2api::raccoon', '正常选路不出备选渠道');
+
+    const backup = scheduler.select({ pools, accounts, body, channelTier: 'backup' });
+    assert.equal(backup?.provider, 'agent2api::zcode', '只跑备选梯队时只出备选渠道');
+});
+
+test('备选渠道：正常梯队探测把备选族记成 backupHeld', () => {
+    // 页面「可用渠道」表靠这个原因码区分「候选」与「备选」两档
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::zcode', 'm1', 'accz')]
+        ],
+        routing: { backupProviders: ['zcode'] }
+    });
+    const probe = scheduler.select({ pools, accounts, body: bodyOf(), probe: true });
+    const held = (probe.rejectedRows ?? []).find(row => row.reason === 'backupHeld');
+    assert.ok(held, '备选渠道在正常梯队探测里记 backupHeld');
+    assert.equal(held.provider, 'agent2api::zcode');
+});
+
+test('梯队内优先级：候选名单靠前的先上场，不看模型评分', () => {
+    // 名单顺序 = 优先级：custom-bbb 排在 custom-aaa 前面，即使 aaa 的评分更高也要先试 bbb。
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::custom-aaa', 'm1', 'accA', { capabilities: { maxInputTokens: 1000000, maxOutputTokens: 300000, supportsToolCall: true } })],
+            [memberOf('agent2api::custom-bbb', 'm1', 'accB')]
+        ],
+        routing: {
+            candidateProviders: ['custom-bbb', 'custom-aaa'],
+            modelCapability: { 'custom-aaa': 90, 'custom-bbb': 10 }
+        }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), channelTier: 'candidate' });
+    assert.equal(picked?.provider, 'agent2api::custom-bbb', '候选名单第一条先上场（优先级高于模型评分）');
+    assert.equal(picked?.trace?.candidates?.[0]?.tierRank, 1, '快照记下梯队内位次');
+});
+
+test('梯队内优先级：备选名单靠前的先上场', () => {
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::custom-aaa', 'm1', 'accA')],
+            [memberOf('agent2api::custom-bbb', 'm1', 'accB')]
+        ],
+        routing: {
+            backupProviders: ['custom-bbb', 'custom-aaa'],
+            modelCapability: { 'custom-aaa': 90, 'custom-bbb': 10 }
+        }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), channelTier: 'backup' });
+    assert.equal(picked?.provider, 'agent2api::custom-bbb', '备选名单第一条先上场');
+});
+
+test('梯队内优先级：同一位次并列时仍按原比较器（模型评分）分先后', () => {
+    // 同一个渠道的多个成员共享一个位次（按族算），位次相同时不能把原排序键废掉
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::custom-aaa', 'm1', 'accA')],
+            [memberOf('agent2api::custom-bbb', 'm1', 'accB')]
+        ],
+        routing: {
+            candidateProviders: ['custom-aaa', 'custom-bbb'],
+            modelCapability: { 'custom-aaa': 10, 'custom-bbb': 90 }
+        }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf(), channelTier: 'candidate' });
+    assert.equal(picked?.provider, 'agent2api::custom-aaa', '位次 1 的先上（名单顺序优先于评分）');
+});
+
+test('正常梯队不受名单顺序影响（位次全为 0，排序仍按原口径）', () => {
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::custom-aaa', 'm1', 'accA')],
+            [memberOf('agent2api::custom-bbb', 'm1', 'accB')]
+        ],
+        routing: {
+            candidateProviders: ['custom-bbb'],
+            backupProviders: ['custom-aaa'],
+            modelCapability: { 'custom-aaa': 10, 'custom-bbb': 90 }
+        }
+    });
+    // custom-aaa 是备选梯队，正常选路不该出它；custom-bbb 是候选梯队，也不出
+    const normal = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(normal, null, '两个渠道都在名单里时正常梯队没有可选渠道');
+});
+
+test('候选与备选同时命中时按候选梯队算', () => {
+    // 同一渠道写进两份名单：按「先接单的梯队」解释 —— 候选优先
+    const { scheduler, pools, accounts } = setup({
+        pools: [
+            [memberOf('agent2api::raccoon', 'm1', 'acc1')],
+            [memberOf('agent2api::zcode', 'm1', 'accz')]
+        ],
+        routing: { candidateProviders: ['zcode'], backupProviders: ['zcode'] }
+    });
+    const body = bodyOf();
+    const candidate = scheduler.select({ pools, accounts, body, channelTier: 'candidate' });
+    assert.equal(candidate?.provider, 'agent2api::zcode', '候选梯队能出它');
+    const backup = scheduler.select({ pools, accounts, body, channelTier: 'backup' });
+    assert.equal(backup, null, '备选梯队不再出它（已被候选占了）');
 });
 
 test('429 账号门槛：选路结果带族内可服务号数（同族条目账号并集，被拦下的号不算）', () => {

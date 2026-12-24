@@ -137,3 +137,28 @@ test('候选渠道名单：大小写归一、去空白去重；缺失回落空�
         '旧键读兼容'
     );
 });
+
+test('候选 / 备选名单：归一化保留顺序（顺序 = 梯队内优先级）', () => {
+    const normalized = normalizeRouting({
+        candidateProviders: ['zcode', 'custom-bbb', 'custom-aaa'],
+        backupProviders: ['custom-ccc', 'zcode']
+    });
+    assert.deepEqual(
+        normalized.candidateProviders,
+        ['zcode', 'custom-bbb', 'custom-aaa'],
+        '候选名单保序（靠前先上场）'
+    );
+    assert.deepEqual(
+        normalized.backupProviders,
+        ['custom-ccc', 'zcode'],
+        '备选名单保序'
+    );
+    // 去重仍生效，但不改变先后
+    const deduped = normalizeRouting({ candidateProviders: ['zcode', 'ZCODE', 'custom-bbb'] });
+    assert.deepEqual(deduped.candidateProviders, ['zcode', 'custom-bbb'], '去重且不乱序');
+});
+
+test('备选名单：缺失或非数组回落空数组（不启用备选梯队）', () => {
+    assert.deepEqual(normalizeRouting({}).backupProviders, [], '没配 = 不启用备选梯队');
+    assert.deepEqual(normalizeRouting({ backupProviders: 'not-an-array' }).backupProviders, [], '非数组回落空');
+});
