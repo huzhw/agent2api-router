@@ -228,6 +228,15 @@ const candidateAvailable = computed(() => {
     return Number(rows.available) || 0;
 });
 
+/** 备选梯队（第三梯队）可用条数：没配备选名单时为 null，状态带不显示这一段 */
+const backupAvailable = computed(() => {
+    const rows = availability.value?.backups;
+    if (!rows || rows.configured !== true) {
+        return null;
+    }
+    return Number(rows.available) || 0;
+});
+
 const availabilityTip = computed(() => {
     const rows = availability.value;
     if (!rows || rows.ok !== true) {
@@ -450,6 +459,7 @@ onBeforeUnmount(() => {
                 >
                     可用渠道 <b>{{ availableChannels === null ? '—' : `${availableChannels}/${totalChannels ?? '—'}` }}</b>
                     <template v-if="candidateAvailable !== null">（另候选 {{ candidateAvailable }}）</template>
+                    <template v-if="backupAvailable !== null">（备选 {{ backupAvailable }}）</template>
                 </span>
                 <span class="ro-strip-item" :class="{ 'is-warn': persistenceWarn }">惩罚状态 <b>{{ persistenceText }}</b></span>
 

@@ -64,9 +64,15 @@ const GROUPS = [
     },
     {
         title: '候选渠道（第二梯队）',
-        hint: '正常渠道繁忙时接单的第二梯队（如专门用来吸收排队的订阅号）',
+        hint: '正常渠道繁忙时接单的第二梯队（如专门用来吸收排队的订阅号）· 名单顺序 = 梯队内优先级',
         fields: [],
         extra: 'candidate'
+    },
+    {
+        title: '备选渠道（第三梯队）',
+        hint: '正常与候选渠道都接不住时接单的第三梯队 · 名单顺序 = 梯队内优先级',
+        fields: [],
+        extra: 'backup'
     },
     {
         title: '估算与换大规格',
@@ -156,6 +162,7 @@ const config = useRoutingConfig({
         patch.lockScope = routing.lockScope ?? 'account';
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
         patch.candidateProviders = Array.isArray(routing.candidateProviders) ? [...routing.candidateProviders] : [];
+        patch.backupProviders = Array.isArray(routing.backupProviders) ? [...routing.backupProviders] : [];
         return patch;
     },
     diff(current, original) {
@@ -193,6 +200,9 @@ const config = useRoutingConfig({
             count += 1;
         }
         if (JSON.stringify(current.candidateProviders ?? []) !== JSON.stringify(original.candidateProviders ?? [])) {
+            count += 1;
+        }
+        if (JSON.stringify(current.backupProviders ?? []) !== JSON.stringify(original.backupProviders ?? [])) {
             count += 1;
         }
         return count;
@@ -263,7 +273,10 @@ const costOptions = [
     { label: '官方性之后直接比价格', value: 'prefer' }
 ];
 
-/** 候选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 candidateProviders 数组互转。 */
+/**
+ * 候选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 candidateProviders 数组互转。
+ * **顺序 = 梯队内优先级**：靠前先上场（同梯队内位次相同再按评分 / 健康分等原口径排）。
+ */
 const candidateText = computed({
     get() {
         const list = routing.value.candidateProviders;
@@ -271,6 +284,23 @@ const candidateText = computed({
     },
     set(value) {
         routing.value.candidateProviders = String(value ?? '')
+            .split(/[,，\s]+/)
+            .map(item => item.trim().toLowerCase())
+            .filter(Boolean);
+    }
+});
+
+/**
+ * 备选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 backupProviders 数组互转。
+ * **顺序 = 梯队内优先级**：靠前先上场（同梯队内位次相同再按评分 / 健康分等原口径排）。
+ */
+const backupText = computed({
+    get() {
+        const list = routing.value.backupProviders;
+        return Array.isArray(list) ? list.join(', ') : '';
+    },
+    set(value) {
+        routing.value.backupProviders = String(value ?? '')
             .split(/[,，\s]+/)
             .map(item => item.trim().toLowerCase())
             .filter(Boolean);
@@ -386,11 +416,28 @@ onMounted(refresh);
                             <div class="pp-text">
                                 <span class="pp-label">候选渠道（正常渠道繁忙时接第二梯队）</span>
                                 <span class="pp-key">candidateProviders</span>
-                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。正常渠道能接时它不参与；正常渠道并发满 / 要排队 / 换号锁拿不到 / 没号可换时，立刻由候选渠道接单，不等队列满、不等排队超时、不等请求失败。候选也接不住才排队或 429。保存即生效</span>
+                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场（同一位次再按评分 / 健康分等原口径排）。正常渠道能接时它不参与；正常渠道并发满 / 要排队 / 换号锁拿不到 / 没号可换时，立刻由候选渠道接单，不等队列满、不等排队超时、不等请求失败。候选也接不住才看备选梯队。保存即生效</span>
                             </div>
                             <div class="pp-input">
                                 <n-input
                                     v-model:value="candidateText"
+                                    size="small"
+                                    placeholder="如：zcode（留空 = 不启用）"
+                                    :theme-overrides="controlTheme"
+                                    class="pp-input-wide"
+                                />
+                                <div class="pp-convert"></div>
+                            </div>
+                        </div>
+                        <div v-if="group.extra === 'backup'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">备选渠道（正常与候选都接不住时接第三梯队）</span>
+                                <span class="pp-key">backupProviders</span>
+                                <span class="pp-hint">填渠道族键，逗号分隔（命中规则与候选名单同一份：写基名也能覆盖插件条目）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场。正常与候选渠道能接时它不参与；两级都接不住（并发满 / 要排队 / 换号锁拿不到 / 没号可换）时立刻由备选渠道接单，不等队列满、不等排队超时、不等请求失败。备选也接不住才排队或 429。保存即生效</span>
+                            </div>
+                            <div class="pp-input">
+                                <n-input
+                                    v-model:value="backupText"
                                     size="small"
                                     placeholder="如：zcode（留空 = 不启用）"
                                     :theme-overrides="controlTheme"

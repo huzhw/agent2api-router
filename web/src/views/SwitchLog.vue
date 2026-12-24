@@ -9,7 +9,8 @@ import { ensureIcons } from '../icons.js';
 import { fetchSwitches } from '../api.js';
 import { fmtClock, fmtDateTime, fmtFullTime, fmtDuration, fmtTokens, fmtInt, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, accessLabelOf, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import TierChip from '../components/TierChip.vue';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { explainCandidate, explainSummary } from '../../../shared/decisionWhy.js';
 
@@ -557,7 +558,7 @@ onBeforeUnmount(() => {
                                             <ProviderLogo :provider="event.provider" :label="providerLabel(event.provider)" :size="18" :radius="5" />
                                             <div class="sw-channel-text">
                                                 <span class="sw-channel-name">{{ providerLabel(event.provider, { withAccess: false }) }}</span>
-                                                <span v-if="isCandidateProvider(event.provider)" class="chip status warn" title="候选渠道：正常渠道繁忙时这单由第二梯队承接"><i class="chip-dot"></i>候选</span>
+                                                <TierChip :provider="event.provider" />
                                                 <span class="sw-channel-sub">
                                                     <!-- 非 Agent2API 的行标接入徽标；默认那家不标 -->
                                                     <AccessChip :access-id="accessIdOfRow(event)" />
@@ -643,6 +644,7 @@ onBeforeUnmount(() => {
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
                                     <col class="sw-c-num" />
+                                    <col class="sw-c-num" />
                                     <col class="sw-c-pick" />
                                 </colgroup>
                                 <thead>
@@ -655,6 +657,7 @@ onBeforeUnmount(() => {
                                         <th title="调度排序第二键：代表条目的模型评分（模型基础分，按来源类型比例扣减）">模型评分</th>
                                         <th title="调度排序第三键：实测健康分（成功率与首字延迟），高的优先；样本不足按中性分">实测健康分</th>
                                         <th title="1 = 官方直发（厂牌原版权重）；0 = 无法确认">官方</th>
+                                        <th title="候选 / 备选梯队内的位次（1 起）：名单顺序 = 优先级，靠前的先上场；正常梯队显示 —">梯队位次</th>
                                         <th title="调度排序第一键（1 起）：按渠道「本单可服务条目」的最小规格档从小到大，小规格先试、大规格留兜底；低档有实测且差距到阈值时高档越档先试">尝试顺序</th>
                                         <th title="0 = 活跃号直连；1 = 首次激活；2 = 换号">换号档</th>
                                         <th title="当时该渠道正在处理的请求数">进行中</th>
@@ -671,6 +674,7 @@ onBeforeUnmount(() => {
                                         <td class="num">{{ item.capScore ?? '—' }}</td>
                                         <td class="num">{{ item.observed ?? '—' }}</td>
                                         <td class="num">{{ officialText(item.official) }}</td>
+                                        <td class="num">{{ item.tierRank ? item.tierRank : '—' }}</td>
                                         <td class="num">{{ item.tier ?? '—' }}</td>
                                         <td class="num">{{ stickyText(item.sticky) }}</td>
                                         <td class="num">{{ item.inFlight }}</td>

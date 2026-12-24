@@ -1,7 +1,7 @@
 import { ref } from 'vue';
 import { fetchState, fetchFamilies, fetchAccessChannels, fetchChannelOrder, fetchAccess, fetchConfig } from '../api.js';
-// 别名导入：模块内已有同名 ref familyKeyOf（渠道 id → 族键映射），别撞名
-import { matchesProviderName } from '../../../shared/channelFamily.js';
+// 梯队判据与后端同一份（shared/channelTier.js）：候选 = 第二梯队，备选 = 第三梯队
+import { buildChannelTierGate, TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../../shared/channelTier.js';
 
 /**
  * 渠道元信息共享层：显示名（labels）、渠道顺位（providerOrder）、原始渠道列表、渠道族。
@@ -39,6 +39,8 @@ const familyKeyOf = ref({});
 const accessRows = ref([]);
 /** 候选渠道族键集合（routing.candidateProviders，小写）；空集 = 没启用候选梯队 */
 const candidateFamilies = ref(new Set());
+/** 备选渠道族键集合（routing.backupProviders，小写）；空集 = 没启用备选梯队 */
+const backupFamilies = ref(new Set());
 let loading = null;
 
 /** 接口还没返回 / 读失败时的内置回落：新接入没拉到清单也能显示中文名 */
@@ -121,6 +123,9 @@ async function load() {
     }
     const candidateRows = Array.isArray(candidateList) ? candidateList : [];
     candidateFamilies.value = new Set(candidateRows.map(item => String(item).trim().toLowerCase()).filter(Boolean));
+    // 备选渠道族键（第三梯队）：徽章与后端同一份判据（shared/channelTier.js）
+    const backupRows = Array.isArray(config?.routing?.backupProviders) ? config.routing.backupProviders : [];
+    backupFamilies.value = new Set(backupRows.map(item => String(item).trim().toLowerCase()).filter(Boolean));
     const nextAccessRows = Array.isArray(access?.list) ? access.list : null;
     if (nextAccessRows) {
         // 只保留有 id 的行：后面按 id 查名、按顺序取配色，脏行会把位次挤乱
@@ -230,26 +235,75 @@ export function familyMembersOf(provider) {
 }
 
 /**
+ * 梯队判据表缓存：名单或族表变了就重建。
+ *
+ * 判据表建一次不贵，但页面表格每行都问一次「这渠道什么梯队」——
+ * 缓存住，名单 / 族表任一变化才重建，避免每行重算（每行一次 = 表格一屏几十次）。
+ */
+let tierGateCache = null;
+let tierGateCacheKey = '';
+
+/** 当前梯队判据表（按名单 + 族表版本缓存，键变了才重建） */
+function tierGate() {
+    const families = new Map(Object.entries(familyMembers.value ?? {}));
+    const key = JSON.stringify([
+        [...candidateFamilies.value],
+        [...backupFamilies.value],
+        [...families.entries()]
+    ]);
+    if (tierGateCache && tierGateCacheKey === key) {
+        return tierGateCache;
+    }
+    tierGateCache = buildChannelTierGate({
+        candidateProviders: [...candidateFamilies.value],
+        backupProviders: [...backupFamilies.value],
+        familyMap: families
+    });
+    tierGateCacheKey = key;
+    return tierGateCache;
+}
+
+/**
+ * 这条渠道属于哪一梯队（'normal' / 'candidate' / 'backup'）。
+ *
+ * 判据与后端同一份（shared/channelTier.js 的 buildChannelTierGate）：
+ * 候选名单 = 第二梯队，备选名单 = 第三梯队；名单写基名（如 zcode）也能覆盖只剩插件条目的情况
+ * （池里只有 zcode-plugin、没有 zcode 主条目时，按判族规则它独立成族，否则名单匹配不到）。
+ * 同一渠道写进两份名单时按候选算（先接单的梯队）。
+ *
+ * @param {string} provider 复合键或旧裸渠道 id
+ * @returns {string} 梯队名
+ */
+export function tierOfProvider(provider) {
+    const { channelId } = splitProvider(provider);
+    if (!channelId) {
+        return TIER_NORMAL;
+    }
+    return tierGate().tierOf(channelId);
+}
+
+/**
  * 这条渠道是不是候选渠道（routing.candidateProviders 名单内）。
  * 页面据此加「候选」徽章：这类渠道是第二梯队——正常渠道能接时它不参与，
  * 正常渠道繁忙 / 排队 / 换号锁拿不到时才上场。
- * 与后端同一份判据（matchesProviderName）：名单写基名（如 zcode）也能覆盖只剩插件条目的情况
- * （池里只有 zcode-plugin、没有 zcode 主条目时，按判族规则它独立成族，否则名单匹配不到）。
  *
  * @param {string} provider 复合键或旧裸渠道 id
  * @returns {boolean} true = 在候选名单里
  */
 export function isCandidateProvider(provider) {
-    if (candidateFamilies.value.size === 0) {
-        return false;
-    }
-    const { channelId } = splitProvider(provider);
-    if (!channelId) {
-        return false;
-    }
-    // 已载入的族表转成 Map（familyKeyOf / matchesProviderName 要 Map），让族键级比对也生效
-    const families = new Map(Object.entries(familyMembers.value ?? {}));
-    return matchesProviderName(channelId, candidateFamilies.value, families);
+    return tierOfProvider(provider) === TIER_CANDIDATE;
+}
+
+/**
+ * 这条渠道是不是备选渠道（routing.backupProviders 名单内）。
+ * 页面据此加「备选」徽章：这类渠道是第三梯队——正常与候选渠道能接时它不参与，
+ * 两级都接不住时才上场。
+ *
+ * @param {string} provider 复合键或旧裸渠道 id
+ * @returns {boolean} true = 在备选名单里
+ */
+export function isBackupProvider(provider) {
+    return tierOfProvider(provider) === TIER_BACKUP;
 }
 
 /**

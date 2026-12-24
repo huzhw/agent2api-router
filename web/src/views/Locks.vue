@@ -4,7 +4,8 @@ import Icon from '../components/Icon.vue';
 import { fetchAccessChannels, fetchLocks, fetchLockRules } from '../api.js';
 import { fmtClock, fmtFullTime, fmtDuration, accountShort } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import TierChip from '../components/TierChip.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { LOCK_TYPES, lockTypeOf } from '../../../shared/lockTypes.js';
 
@@ -378,7 +379,7 @@ function remainingRatio(lock) {
                             <td class="mono locks-channel" :title="providerLabel(lock.provider, { withAccess: false }) || lock.provider">
                                 <div class="locks-channel-inner">
                                     <span class="locks-channel-text">{{ providerLabel(lock.provider, { withAccess: false }) || lock.provider }}</span>
-                                    <span v-if="isCandidateProvider(lock.provider)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
+                                    <TierChip :provider="lock.provider" />
                                     <AccessChip :access-id="accessIdOfRow(lock)" />
                                     <span
                                         v-if="(lock.members?.length ?? 1) > 1"

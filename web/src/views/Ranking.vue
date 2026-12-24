@@ -7,7 +7,8 @@ import { ensureIcons } from '../icons.js';
 import { fetchRanking } from '../api.js';
 import { fmtClock, fmtTokens, fmtDuration, fmtFullTime } from '../format.js';
 import { ROUTE_PENALTY_RATE } from '../../../shared/routeMeta.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import TierChip from '../components/TierChip.vue';
 import { maskAccountName } from '../mask.js';
 import { fmtNumber } from '../usageReadings.js';
 import AccessChip from '../components/AccessChip.vue';
@@ -636,9 +637,7 @@ function specTitle(row) {
                                         <td class="num" :title="attemptOrderTitle(row)">{{ channelOrderText(row.channelOrder) }}</td>
                                         <td>
                                             <!-- 候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与），与启用/停用并列展示 -->
-                                            <span v-if="isCandidateProvider(row.provider)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）">
-                                                <i class="chip-dot"></i>候选
-                                            </span>
+                                            <TierChip :provider="row.provider" />
                                             <span class="chip status" :class="row.enabled ? 'ok' : 'muted'">
                                                 <i class="chip-dot"></i>{{ row.enabled ? '启用' : '停用' }}
                                             </span>

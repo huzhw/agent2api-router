@@ -6,7 +6,8 @@ import ModelName from '../components/ModelName.vue';
 import Icon from '../components/Icon.vue';
 import { fmtClock, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
-import { accessIdOfRow, ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { accessIdOfRow, ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import TierChip from '../components/TierChip.vue';
 import AccessChip from '../components/AccessChip.vue';
 
 /**
@@ -186,7 +187,7 @@ const stats = computed(() => {
                             <tr v-for="member in pool.members" :key="member.id">
                                 <td>
                                     <span class="pools-name" :title="providerLabel(member.provider, { withAccess: false })">{{ providerLabel(member.provider, { withAccess: false }) }}</span>
-                                    <span v-if="isCandidateProvider(member.provider)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
+                                    <TierChip :provider="member.provider" />
                                     <AccessChip :access-id="accessIdOfRow(member)" />
                                     <span class="pools-sub" :title="member.provider">{{ member.provider }}</span>
                                 </td>

@@ -14,7 +14,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
 import { accountText, accessOfProvider, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
-import { ensureChannelMeta, providerLabel, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, isCandidateProvider, isBackupProvider } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
@@ -474,6 +474,15 @@ const candidateAvailable = computed(() => {
     return numOf(rows.available);
 });
 
+/** 备选梯队（第三梯队）可用条数：没配备选名单时为 null，页面不显示这一段 */
+const backupAvailable = computed(() => {
+    const rows = availability.value?.backups;
+    if (!rows || rows.configured !== true) {
+        return null;
+    }
+    return numOf(rows.available);
+});
+
 /** 悬停说明：把淘汰原因摊开，一眼看出「为什么只剩 N 条」 */
 const availabilityTip = computed(() => {
     const rows = availability.value;
@@ -517,9 +526,10 @@ function reasonTextOf(rejected, dropped) {
 /**
  * 可用渠道逐条表（一族一行）：后端按渠道族去重后摊开，与 KPI 的 X / Y 同口径。
  *
- * 三档状态：
+ * 四档状态：
  * - `available`：正常梯队此刻能接，按调度顺序排（第一条就是现在真会打的那条）；
  * - `candidate`：候选梯队（第二梯队）能接 —— 单独一档，不与可用数相加；
+ * - `backup`：备选梯队（第三梯队）能接 —— 单独一档，不与可用 / 候选数相加；
  * - `blocked`：接不了，带原因码（渠道级优先：退避 / 并发满 / 换号锁；成员级其次）。
  *
  * 族成员在一行里合着（同一家上游的插件条目共享运行态，拆成两行会与 9/21 对不上），
@@ -534,15 +544,19 @@ const availabilityRows = computed(() => {
     return list.map(row => {
         const family = String(row.family ?? '');
         const members = Array.isArray(row.members) && row.members.length > 0 ? row.members : [family];
-        const state = row.state === 'available' || row.state === 'candidate' ? row.state : 'blocked';
+        const state = row.state === 'available' || row.state === 'candidate' || row.state === 'backup'
+            ? row.state
+            : 'blocked';
         const reason = row.reason ? describeReason(row.reason) : '';
         const detail = String(row.detail ?? '');
-        // 圆点色档：可用 = 绿、候选 = 琥珀（第二梯队，不是错）、不可用 = 灰（常态，不是故障）
+        // 圆点色档：可用 = 绿、候选 = 琥珀（第二梯队，不是错）、备选 = 蓝（第三梯队）、不可用 = 灰（常态，不是故障）
         let tone = 'off';
         if (state === 'available') {
             tone = 'ok';
         } else if (state === 'candidate') {
             tone = 'warn';
+        } else if (state === 'backup') {
+            tone = 'info';
         }
         return {
             key: family,
@@ -551,6 +565,7 @@ const availabilityRows = computed(() => {
             state,
             tone,
             candidate: row.candidate === true || state === 'candidate',
+            backup: row.backup === true || state === 'backup',
             label: providerLabel(family),
             model: row.model ?? '',
             accounts: numOf(row.accounts),
@@ -1498,7 +1513,10 @@ const readFailed = computed(() => error.value !== '');
                     <template v-else>{{ fmtInt(availableChannels) }}<em>/ {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}</em></template>
                 </strong>
                 <span class="bs-kpi-note">
-                    <template v-if="candidateAvailable !== null">另有候选 {{ candidateAvailable }}</template>
+                    <template v-if="candidateAvailable !== null || backupAvailable !== null">
+                        <template v-if="candidateAvailable !== null">另有候选 {{ candidateAvailable }}</template>
+                        <template v-if="backupAvailable !== null"> · 备选 {{ backupAvailable }}</template>
+                    </template>
                     <template v-else>纯文本小请求口径</template>
                 </span>
             </article>
@@ -1611,6 +1629,7 @@ const readFailed = computed(() => error.value !== '');
                         <ProviderLogo :provider="row.provider" :label="row.label" :size="13" :radius="3" />
                         <span class="bs-chan-name" :title="row.provider">{{ row.label }}</span>
                         <span v-if="isCandidateProvider(row.provider)" class="bs-candidate-tag" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）">候选</span>
+                        <span v-if="isBackupProvider(row.provider)" class="bs-backup-tag" title="备选渠道：正常与候选渠道都接不住时接第三梯队">备选</span>
                         <span class="bs-chan-account">{{ row.account }}</span>
                         <span v-if="row.egress" class="bs-chan-egress" :title="`出口：${row.egress}`">{{ row.egress }}</span>
                         <span class="bs-chan-count">{{ fmtInt(row.inflight) }}</span>
@@ -1980,14 +1999,15 @@ const readFailed = computed(() => error.value !== '');
                             <span class="bs-avail-name">
                                 <ProviderLogo :provider="row.family" :label="row.label" :size="12" :radius="3" />
                                 <em>{{ row.label }}</em>
-                                <!-- 候选但接不了的行：状态列只写「不可用」，名字旁补个候选徽标说明它是第二梯队 -->
+                                <!-- 候选 / 备选但接不了的行：状态列只写「不可用」，名字旁补个梯队徽标说明它是后备梯队 -->
                                 <span v-if="row.candidate && row.state === 'blocked'" class="bs-candidate-tag" title="候选渠道：正常渠道能接时不参与选路">候选</span>
+                                <span v-if="row.backup && row.state === 'blocked'" class="bs-backup-tag" title="备选渠道：正常与候选渠道能接时不参与选路">备选</span>
                             </span>
                             <span class="bs-avail-state">
-                                <i class="bs-dot" :class="`is-${row.tone}`"></i>{{ row.state === 'available' ? '可用' : (row.state === 'candidate' ? '候选' : '不可用') }}
+                                <i class="bs-dot" :class="`is-${row.tone}`"></i>{{ row.state === 'available' ? '可用' : (row.state === 'candidate' ? '候选' : (row.state === 'backup' ? '备选' : '不可用')) }}
                             </span>
                             <span class="bs-avail-detail" :title="row.reason || row.detail || row.model">
-                                <template v-if="row.state === 'available' || row.state === 'candidate'">{{ row.model || '—' }}</template>
+                                <template v-if="row.state !== 'blocked'">{{ row.model || '—' }}</template>
                                 <template v-else>{{ row.reason || '未知原因' }}</template>
                             </span>
                             <b class="bs-avail-accounts">{{ row.state === 'blocked' ? '—' : fmtInt(row.accounts) }}</b>
@@ -2292,6 +2312,12 @@ const readFailed = computed(() => error.value !== '');
 .bs-dot.is-warn {
     background: var(--bs-warn);
     box-shadow: 0 0 6px rgba(180, 83, 9, 0.45);
+}
+
+/* 备选梯队（第三梯队）：蓝点，不闪（不是「在跑」而是「待命」） */
+.bs-dot.is-info {
+    background: var(--bs-info);
+    box-shadow: 0 0 6px rgba(2, 132, 199, 0.45);
 }
 
 .bs-dot.is-danger {
@@ -2854,6 +2880,17 @@ const readFailed = computed(() => error.value !== '');
     border-radius: 4px;
     background: rgba(180, 83, 9, 0.10);
     color: var(--bs-warn);
+    font-size: clamp(8px, 0.56vw, 10.5px);
+    white-space: nowrap;
+}
+
+/* 备选渠道标记：第三梯队，比候选更靠后，用蓝标区分 */
+.bs-backup-tag {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(2, 132, 199, 0.10);
+    color: var(--bs-info);
     font-size: clamp(8px, 0.56vw, 10.5px);
     white-space: nowrap;
 }
@@ -3868,6 +3905,10 @@ const readFailed = computed(() => error.value !== '');
     color: var(--bs-warn);
 }
 
+.bs-avail-list li.is-backup .bs-avail-state {
+    color: var(--bs-info);
+}
+
 .bs-avail-detail {
     overflow: hidden;
     color: var(--bs-muted);
@@ -3876,7 +3917,8 @@ const readFailed = computed(() => error.value !== '');
 }
 
 .bs-avail-list li.is-available .bs-avail-detail,
-.bs-avail-list li.is-candidate .bs-avail-detail {
+.bs-avail-list li.is-candidate .bs-avail-detail,
+.bs-avail-list li.is-backup .bs-avail-detail {
     color: var(--bs-text-soft);
 }
 

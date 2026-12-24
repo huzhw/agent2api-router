@@ -1,5 +1,6 @@
 <script setup>
 import { accessIdOfRow } from '../composables/useChannelMeta.js';
+import TierChip from '../components/TierChip.vue';
 import AccessChip from '../components/AccessChip.vue';
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -11,7 +12,7 @@ import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, 
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
-import { providerLabel, ensureChannelMeta, isCandidateProvider } from '../composables/useChannelMeta.js';
+import { providerLabel, ensureChannelMeta } from '../composables/useChannelMeta.js';
 
 /**
  * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日签到 / 消耗小账，
@@ -1354,7 +1355,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                                 class="channel-name"
                                 :title="`${channel.channelId || channel.id} · ${channel.counts.total} 个账号`"
                             >{{ channel.label }}</div>
-                            <span v-if="isCandidateProvider(channel.channelId || channel.id)" class="chip status warn" title="候选渠道：正常渠道繁忙时接第二梯队（正常能接时不参与）"><i class="chip-dot"></i>候选</span>
+                            <TierChip :provider="channel.channelId || channel.id" />
                             <span v-if="channel.busy.on" class="channel-busy" :title="channel.busy.title">进行中 {{ channel.busy.count }}</span>
                             <AccessChip :access-id="accessIdOfRow({ provider: channel.id })" />
                         </div>
