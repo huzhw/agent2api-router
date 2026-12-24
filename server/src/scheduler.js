@@ -4,7 +4,8 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { rawChannelIdOf } from '../../shared/accessKey.js';
 import { creditExpiryOrderOf } from '../../shared/creditExpiry.js';
-import { familyKeyOf, channelFamiliesOf, matchesProviderName } from '../../shared/channelFamily.js';
+import { channelFamiliesOf } from '../../shared/channelFamily.js';
+import { buildChannelTierGate, TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import {
     capabilityScoreOf,
@@ -282,10 +283,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *        用于「网关限制器拦下」这类不锁号、不退避渠道的失败：渠道本身没坏，但那个号这单别再打。
      * @param {Set<string>} [options.excludeEntries] 本单已撞过且不必再撞的「渠道|模型」键（`${provider}|${model}`）。
      *        用于「渠道参数 / 上下文不兼容」这类失败：条目没坏，只是接不了这一单的载荷，换渠道继续。
-     * @param {boolean} [options.candidatesOnly] 是否只跑候选渠道（默认 false = 只跑正常渠道）。
-     *        候选渠道（routing.candidateProviders，按族匹配）是第二梯队：正常渠道能接时它不参与；
-     *        正常渠道繁忙 / 排队 / 换号锁拿不到时，proxy 立刻用它重选一次，不是等请求失败再兜底。
-     *        候选梯队与正常候选同一套排序与门卫，不是特殊通道。
+     * @param {string} [options.channelTier] 本轮只跑哪一梯队：'normal'（默认，正常渠道）/ 'candidate'（第二梯队）/
+     *        'backup'（第三梯队）。
+     *        候选与备选梯队（routing.candidateProviders / routing.backupProviders，按族匹配）是后备：
+     *        正常渠道能接时它们不参与；正常渠道繁忙 / 排队 / 换号锁拿不到时，proxy 立刻往下顺延一档重选，
+     *        不是等请求失败再兜底。
+     *        两档都走同一套排序与门卫，不是特殊通道；梯队内按名单顺序定优先级（靠前先上）。
      * @param {boolean} [options.probe] 是否只探测「此刻能接单的渠道有几个」（默认 false = 真实选路）。
      *        探测模式与真实选路走**同一套门卫**，但三处必须区别对待，否则会污染运行态：
      *        ① 游标只读不推进（真实选路用 nextCursor 真转，探测每几秒跑一次会把轮换节奏打乱）；
@@ -294,7 +297,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *           「为什么是 0」，不是「0」。
      *        探测结果只用于读数展示，绝不能当选路结果转发。
      */
-    function select({ pools, accounts, body, exclude = null, excludeEntries = null, candidatesOnly = false, probe = false }) {
+    function select({ pools, accounts, body, exclude = null, excludeEntries = null, channelTier = TIER_NORMAL, probe = false }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -639,20 +642,24 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
         });
 
-        // 渠道候选：先做粘性判定（沿用原三档语义），候选条目限定当前粘性能服务的范围
-        // 候选名单：配置里配的渠道族键（小写）；candidatesOnly=true 时只跑它们。
-        // 按族匹配：写 'zcode' 时 zcode-plugin 等同族成员一起进候选梯队（与调度惩罚同口径）。
+        // 渠道梯队：正常 → 候选 → 备选。
+        // 名单：配置里配的渠道族键（小写）；候选名单 = 第二梯队，备选名单 = 第三梯队。
+        // 按族匹配：写 'zcode' 时 zcode-plugin 等同族成员一起进梯队（与调度惩罚同口径）。
         // 判族用现场族表：与 channelState 的族归一同一份纯函数（名称亲和 + 插件包 + 显示名桥接）。
         // 旧配置键 fallbackProviders 只做读取兼容，保存后统一写成 candidateProviders。
         let candidateList = routing.candidateProviders;
         if (!Array.isArray(candidateList)) {
             candidateList = routing.fallbackProviders;
         }
-        const candidateFamilies = new Set(
-            (Array.isArray(candidateList) ? candidateList : []).map(item => String(item).toLowerCase())
-        );
+        if (!Array.isArray(candidateList)) {
+            candidateList = [];
+        }
+        let backupList = routing.backupProviders;
+        if (!Array.isArray(backupList)) {
+            backupList = [];
+        }
         let familyMap = null;
-        if (candidateFamilies.size > 0) {
+        if (candidateList.length > 0 || backupList.length > 0) {
             const allIds = [];
             for (const pool of pools ?? []) {
                 for (const member of pool.members ?? []) {
@@ -661,32 +668,39 @@ export function createScheduler({ config, channelState, registry, metrics = null
             }
             familyMap = channelFamiliesOf(allIds);
         }
-        // 候选族键判定：命中名单返回族键，没命中返回 null。
-        // 用 matchesProviderName：池里可能只剩插件条目（只配到 zcode-plugin、没有 zcode 主条目），
-        // 按判族规则算它独立成族，名单写 zcode 会匹配不到 —— 这个函数会剥 -plugin / -cn 比基名。
-        const candidateOf = (provider) => {
-            if (candidateFamilies.size === 0) {
-                return null;
-            }
-            const channelId = rawChannelIdOf(provider);
-            if (!matchesProviderName(channelId, candidateFamilies, familyMap)) {
-                return null;
-            }
-            const family = familyKeyOf(channelId, familyMap);
-            return String(family || channelId).toLowerCase();
-        };
+        // 梯队判据（shared/channelTier.js）：梯队名 + 梯队内位次（名单顺序 = 优先级）。
+        const tierGate = buildChannelTierGate({
+            candidateProviders: candidateList,
+            backupProviders: backupList,
+            familyMap
+        });
+        /**
+         * 本轮要跑的梯队（'normal' / 'candidate' / 'backup'）。
+         * 三档互斥：正常选路只跑正常梯队，候选 / 备选各跑各的。
+         *
+         * 名单为空的那一档视为「没启用」：这一轮退回跑正常梯队（候选 / 备选都空时，
+         * 「只跑候选」就是没有候选，不该把普通渠道全跳过）。
+         */
+        let runTier = channelTier === TIER_CANDIDATE ? TIER_CANDIDATE
+            : (channelTier === TIER_BACKUP ? TIER_BACKUP : TIER_NORMAL);
+        if (runTier === TIER_CANDIDATE && !tierGate.hasCandidate) {
+            runTier = TIER_NORMAL;
+        }
+        if (runTier === TIER_BACKUP && !tierGate.hasBackup) {
+            runTier = TIER_NORMAL;
+        }
         const scored = [];
         for (const [provider, entries] of byProvider) {
-            // 候选梯队门（放在所有门卫最前）：
-            // - 正常选路跳过整个候选梯队，它们只在正常渠道接不住时上场；
-            // - candidatesOnly 只跑候选梯队，正常渠道刚才已经试过了。
-            const family = candidateOf(provider);
-            if (!candidatesOnly && family) {
-                rejectProvider(provider, 'candidateHeld', '候选渠道：正常渠道能接时不参与选路');
-                continue;
-            }
-            // candidatesOnly 是「只跑候选」模式：名单为空时不要把所有渠道都跳过
-            if (candidatesOnly && candidateFamilies.size > 0 && !family) {
+            // 梯队门（放在所有门卫最前）：
+            // - 正常选路跳过候选与备选梯队，它们只在正常渠道接不住时上场；
+            // - 只跑某一梯队时，其它梯队一条不碰（正常渠道刚才已经试过了）。
+            const tierInfo = tierGate.resolve(rawChannelIdOf(provider));
+            if (tierInfo.tier !== runTier) {
+                if (tierInfo.tier === TIER_CANDIDATE) {
+                    rejectProvider(provider, 'candidateHeld', '候选渠道：正常渠道能接时不参与选路');
+                } else if (tierInfo.tier === TIER_BACKUP) {
+                    rejectProvider(provider, 'backupHeld', '备选渠道：正常与候选渠道能接时不参与选路');
+                }
                 continue;
             }
             // 裸渠道 id：入口闸、知识库（模型评分 / 官方性）、实测健康分都按它查；状态仍按复合 provider 记。
@@ -820,6 +834,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 cost: ranked[0].cost,
                 tier: channelOrders.get(provider)?.tier ?? Number.MAX_SAFE_INTEGER,
                 poolOrder: providerOrder.has(provider) ? providerOrder.get(provider) : Number.MAX_SAFE_INTEGER,
+                // 梯队内位次（名单顺序 = 优先级，1 起）：候选 / 备选梯队内靠前的先上；
+                // 正常梯队全是 0（同梯队内按原比较器排，不受名单影响）。
+                tierRank: tierInfo.rank,
                 inFlight: state.inFlight,
                 lastServedAt: state.lastServedAt
             });
@@ -894,13 +911,16 @@ export function createScheduler({ config, channelState, registry, metrics = null
         }
 
         // 选路排序（比较器在 channelOrder.js，与「模型排序」页共用）：
-        // 渠道顺位（本单可服务条目的最小档，低档有实测且差距到阈值让高档越档）→ 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 处理中 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
+        // 梯队内位次（候选 / 备选梯队：名单顺序 = 优先级，靠前先上）→ 渠道顺位（本单可服务条目的最小档，
+        // 低档有实测且差距到阈值让高档越档）→ 实测健康分 → 官方性 →〔成本（prefer）〕→ 粘性 → 处理中 → 最久没服务 →〔成本（tiebreak）〕→ 渠道名
         // capDesc 口径退回老顺序：模型评分 → 实测健康分 → 官方性 →〔成本〕→ 池下标 → 粘性 → …
         const compareCtx = {
             mode: priorityMode,
             costMode,
             useObserved,
-            healthCrossTierGap: Number(routing.healthCrossTierGap ?? 30)
+            healthCrossTierGap: Number(routing.healthCrossTierGap ?? 30),
+            // 梯队内位次当第一键：候选 / 备选梯队里名单靠前的先上；正常梯队全是 0，等价于不生效
+            tierRankFirst: true
         };
         scored.sort((left, right) => compareChannelCandidates(left, right, compareCtx));
         const picked = scored[0];
@@ -940,6 +960,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     cost: item.cost === null ? null : Math.round(item.cost * 10000) / 10000,
                     tier: item.tier,
                     order: item.poolOrder,
+                    // 梯队内位次（名单顺序 = 优先级）：候选 / 备选梯队里靠前的先上，页面可核对
+                    tierRank: item.tierRank ?? 0,
                     sticky: item.sticky,
                     inFlight: item.inFlight,
                     lastServedAt: item.lastServedAt,

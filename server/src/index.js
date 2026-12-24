@@ -72,7 +72,8 @@ import { accessIdOf, channelKeyOf, isCompositeChannelKey, rawChannelIdOf, splitC
 import { egressOf } from '../../shared/egress.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
 import { soonestCreditExpiry } from '../../shared/creditExpiry.js';
-import { familyKeyOf, channelFamiliesOf, explicitFamilyHostOf, matchesProviderName } from '../../shared/channelFamily.js';
+import { familyKeyOf, channelFamiliesOf, explicitFamilyHostOf } from '../../shared/channelFamily.js';
+import { buildChannelTierGate, TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
 import { buildCheckinScope } from '../../shared/checkinScope.js';
 import { ROUTING_DURATION_DEFAULTS } from '../../shared/failureDurations.js';
 import { buildLockRules } from './lockRules.js';
@@ -2254,8 +2255,8 @@ app.get('/api/router/external-inflight', async () => externalInflight.status());
  * 探测**不改运行态**：不推进轮换游标、不选活跃号、不写换号锁、不占处理中（scheduler 的 probe 分支）。
  * 实测单次约 0.05 ms（19 渠道 / 20 条目 / 55 号），大屏 5 秒轮询的开销可忽略。
  *
- * upToDate 口径说明：正常梯队与候选梯队分开报 —— 候选渠道平时不参与选路（第二梯队），
- * 只有正常渠道接不住时才上场，所以不能简单相加。
+ * upToDate 口径说明：正常梯队、候选梯队与备选梯队分开报 —— 候选 / 备选渠道平时不参与选路
+ * （第二 / 第三梯队），只有前面的梯队接不住时才上场，所以不能简单相加。
  */
 app.get('/api/router/availability', async () => {
     const config0 = config.routing ?? {};
@@ -2268,12 +2269,19 @@ app.get('/api/router/availability', async () => {
     const pools = accessHub.getPools();
     const accounts = accessHub.snapshot()?.accounts ?? [];
 
-    const normal = scheduler.select({ pools, accounts, body: probeBody, probe: true, candidatesOnly: false });
-    const candidates = scheduler.select({ pools, accounts, body: probeBody, probe: true, candidatesOnly: true });
+    const normal = scheduler.select({ pools, accounts, body: probeBody, probe: true, channelTier: TIER_NORMAL });
+    const candidates = scheduler.select({ pools, accounts, body: probeBody, probe: true, channelTier: TIER_CANDIDATE });
+    const backups = scheduler.select({ pools, accounts, body: probeBody, probe: true, channelTier: TIER_BACKUP });
 
     /** 候选名单为空时「候选梯队」这一轮等于没跑，别把它的 0 条当成「候选都挂了」 */
     const candidateConfigured = (() => {
         const list = config0.candidateProviders ?? config0.fallbackProviders;
+        return Array.isArray(list) && list.length > 0;
+    })();
+
+    /** 备选名单为空时同理：这一档没启用，别报 0 条 */
+    const backupConfigured = (() => {
+        const list = config0.backupProviders;
         return Array.isArray(list) && list.length > 0;
     })();
 
@@ -2299,6 +2307,7 @@ app.get('/api/router/availability', async () => {
     const familyOfProvider = (provider) => familyKeyOf(provider, familyMap);
     const availableFamilies = new Set((normal?.providers ?? []).map(item => familyOfProvider(item.provider)));
     const candidateFamilies = new Set((candidates?.providers ?? []).map(item => familyOfProvider(item.provider)));
+    const backupFamilies = new Set((backups?.providers ?? []).map(item => familyOfProvider(item.provider)));
 
     return {
         ok: true,
@@ -2321,19 +2330,29 @@ app.get('/api/router/availability', async () => {
             rejected: candidateConfigured ? (candidates?.rejected ?? []) : [],
             dropped: candidateConfigured ? (candidates?.dropped ?? []) : []
         },
+        /** 备选梯队（第三梯队）：正常与候选渠道都接不住时才上场，单独报 */
+        backups: {
+            configured: backupConfigured,
+            available: backupFamilies.size,
+            providers: backupConfigured ? (backups?.providers ?? []).map(item => item.provider) : [],
+            rejected: backupConfigured ? (backups?.rejected ?? []) : [],
+            dropped: backupConfigured ? (backups?.dropped ?? []) : []
+        },
         /** 本轮按第几档算的（上下文 / 输出都没超小档时为起步档，页面上能对上调度口径） */
         tier: normal?.tier ?? null,
         /**
          * 逐条表（一族一行）：大屏「可用渠道」表格用。
          * 口径与上面的 available / total 同源（按渠道族去重），只是把每条渠道摊开：
-         * 可用（按调度顺序）/ 候选（第二梯队，单独一档）/ 接不了（带原因码与明细）。
+         * 可用（按调度顺序）/ 候选（第二梯队，单独一档）/ 备选（第三梯队，单独一档）/ 接不了（带原因码与明细）。
          */
         rows: buildAvailabilityRows({
             normal,
             candidates,
+            backups,
             families: providers,
             familyMap,
-            candidateConfigured
+            candidateConfigured,
+            backupConfigured
         })
     };
 });
@@ -2388,18 +2407,16 @@ app.get('/api/router/ranking', async () => {
     const accountPickMode = String(routing.accountPickMode ?? 'cursor') === 'expiry' ? 'expiry' : 'cursor';
     const creditExpiryFreshSec = Number(routing.creditExpiryFreshSec ?? 3600);
     const hubAccountById = new Map((accessHub.snapshot().accounts ?? []).map(account => [account.id, account]));
-    // 候选名单：配置里的渠道族键；排名页每行带 candidate 标记，页面加「候选」徽章——
-    // 这类渠道是第二梯队：正常渠道能接时它不参与，正常渠道繁忙 / 排队 / 换号锁拿不到时才上场。
+    // 梯队名单：配置里的渠道族键；排名页每行带 candidate / backup 标记，页面加「候选」「备选」徽章——
+    // 候选是第二梯队（正常渠道能接时它不参与），备选是第三梯队（正常与候选都接不住时才上场）。
     // 旧键 fallbackProviders 只做读取兼容，保存后统一写 candidateProviders。
     let rankingCandidateList = routing.candidateProviders;
     if (!Array.isArray(rankingCandidateList)) {
         rankingCandidateList = routing.fallbackProviders;
     }
-    const candidateFamilies = new Set(
-        (Array.isArray(rankingCandidateList) ? rankingCandidateList : []).map(item => String(item).toLowerCase())
-    );
+    const rankingBackupList = Array.isArray(routing.backupProviders) ? routing.backupProviders : [];
     let rankingFamilyMap = null;
-    if (candidateFamilies.size > 0) {
+    if (rankingCandidateList.length > 0 || rankingBackupList.length > 0) {
         const allIds = [];
         for (const pool of pools) {
             for (const member of pool.members ?? []) {
@@ -2408,14 +2425,16 @@ app.get('/api/router/ranking', async () => {
         }
         rankingFamilyMap = channelFamiliesOf(allIds);
     }
+    // 梯队判据与调度器同一份（shared/channelTier.js）：候选优先于备选
+    const rankingTierGate = buildChannelTierGate({
+        candidateProviders: rankingCandidateList,
+        backupProviders: rankingBackupList,
+        familyMap: rankingFamilyMap
+    });
     /** 该条目是不是候选渠道（与调度器的候选梯队门同一份判据：允许名单写基名覆盖插件条目）。 */
-    const isCandidateProvider = (provider) => {
-        if (candidateFamilies.size === 0) {
-            return false;
-        }
-        const channelId = rawChannelIdOf(provider);
-        return matchesProviderName(channelId, candidateFamilies, rankingFamilyMap);
-    };
+    const isCandidateProvider = (provider) => rankingTierGate.tierOf(rawChannelIdOf(provider)) === TIER_CANDIDATE;
+    /** 该条目是不是备选渠道（第三梯队）。 */
+    const isBackupProvider = (provider) => rankingTierGate.tierOf(rawChannelIdOf(provider)) === TIER_BACKUP;
 
     /** 账号为什么不能选（空串 = 可选）；文案与账号页的门卫口径一致。 */
     function accountBlockTextOf(account, provider, model) {
@@ -2600,6 +2619,8 @@ app.get('/api/router/ranking', async () => {
                 enabled: accessHub.isModelEnabled(member.provider, member.model),
                 // 候选渠道：正常渠道繁忙时接的第二梯队；页面据此加「候选」徽章
                 candidate: isCandidateProvider(member.provider),
+                // 备选渠道：正常与候选渠道都接不住时接的第三梯队；页面据此加「备选」徽章
+                backup: isBackupProvider(member.provider),
                 // 渠道账号总数（展开表列渠道全部账号）；accountAttachedCount = 挂在本模型成员清单里的号数
                 accountCount: channelAccountCountByProvider.get(member.provider) ?? 0,
                 accountAttachedCount: (Array.isArray(member.accounts) ? member.accounts : [])

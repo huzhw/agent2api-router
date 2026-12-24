@@ -866,9 +866,20 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             trigger: '该渠道在候选名单里，且正常梯队此刻能接这一单',
             scope: '渠道族',
             action: '正常选路跳过、不占并发位；正常渠道接不住时作为第二梯队上场',
-            current: '候选名单见「运行参数 → 候选渠道（第二梯队）」',
+            current: '候选名单见「运行参数 → 候选渠道（第二梯队）」；名单顺序 = 梯队内优先级',
             params: ['candidateProviders'],
             source: 'scheduler.js · candidateHeld'
+        },
+        {
+            key: 'backupHeld',
+            access: ACCESS_WILDCARD,
+            label: REJECT_REASONS.backupHeld,
+            trigger: '该渠道在备选名单里，且正常与候选梯队此刻能接这一单',
+            scope: '渠道族',
+            action: '正常选路跳过、不占并发位；正常与候选渠道都接不住时作为第三梯队上场',
+            current: '备选名单见「运行参数 → 备选渠道（第三梯队）」；名单顺序 = 梯队内优先级',
+            params: ['backupProviders'],
+            source: 'scheduler.js · backupHeld'
         },
         {
             key: 'channelCooling',

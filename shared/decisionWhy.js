@@ -2,6 +2,7 @@
  * 决策弹窗「为啥选它 / 输在哪」解释器（服务端与前端共用）。
  *
  * 口径锚死 server/src/channelOrder.js 的 compareChannelCandidates（capAsc 默认口径）：
+ * ⓪ 梯队内位次（候选 / 备选梯队：名单顺序 = 优先级，1 起）
  * ① 尝试顺序升序（1 起，渠道内最小启用模型的上下文/输出规格档）② 模型评分降序 ③ 实测健康分降序
  * ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 粘性档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名。
  * 服务端改排序时两边同步改；快照缺字段时解释降级为「—」，不编造。
@@ -45,9 +46,33 @@ function lowerObsOthers(picked, sameTier) {
     );
 }
 
+/**
+ * 梯队内位次短语（候选 / 备选梯队）：名单顺序 = 优先级，靠前的先上。
+ * 正常梯队位次为 0 → 返回 null（这一键不参与）。
+ */
+function tierRankPhrase(item) {
+    const rank = Number(item?.tierRank) || 0;
+    if (rank <= 0) {
+        return null;
+    }
+    return `梯队位次 ${rank}`;
+}
+
 /** 选中行：赢在哪一把钥匙。 */
 function explainPicked(picked, all, labelOf) {
     const name = labelOf(picked);
+    // 梯队内位次是第一键：位次小的先上（同位次才看下面的键）
+    const rank = tierRankPhrase(picked);
+    const sameRank = all.filter(row =>
+        row !== picked && !row.picked &&
+        (Number(row.tierRank) || 0) === (Number(picked.tierRank) || 0)
+    );
+    if (rank) {
+        if (sameRank.length > 0) {
+            return `${rank}（名单顺序 = 优先级），同位次 ${sameRank.length} 家里它排最前`;
+        }
+        return `${rank}（名单顺序 = 优先级），它排最前`;
+    }
     const sameTier = all.filter(row =>
         row !== picked && !row.picked &&
         row.tier !== null && row.tier !== undefined &&
@@ -74,6 +99,12 @@ function explainPicked(picked, all, labelOf) {
 
 /** 落选行：输在哪一把钥匙（从第一把往后找第一个比不过的点）。 */
 function explainLoser(item, picked, labelOf) {
+    // ⓿ 梯队内位次（名单顺序 = 优先级）：位次比选中行大 → 「没轮到比」
+    const itemRank = Number(item?.tierRank) || 0;
+    const pickedRank = Number(picked?.tierRank) || 0;
+    if (itemRank > 0 && pickedRank > 0 && itemRank > pickedRank) {
+        return `梯队位次 ${itemRank}，没轮到比（选中行位次 ${pickedRank} 更靠前）`;
+    }
     // ① 尝试顺序（渠道内最小模型规格档）：顺位比选中行大 → 「没轮到比」
     if (item.tier !== null && item.tier !== undefined &&
         picked.tier !== null && picked.tier !== undefined &&
@@ -143,6 +174,12 @@ export function explainSummary(candidates, rejected, labelOf = row => row.provid
     }
     const lines = [];
     const name = labelOf(picked);
+    // 梯队内位次（候选 / 备选梯队）：名单顺序 = 优先级，是第一键
+    const rank = tierRankPhrase(picked);
+    const sameRank = list.filter(row =>
+        row !== picked && !row.picked &&
+        (Number(row.tierRank) || 0) === (Number(picked.tierRank) || 0)
+    );
     const sameTier = list.filter(row =>
         row !== picked && !row.picked &&
         row.tier !== null && row.tier !== undefined &&
@@ -151,11 +188,26 @@ export function explainSummary(candidates, rejected, labelOf = row => row.provid
     );
     // ① 它为什么有资格进候选、② 同档怎么比、③ 被挡在外面的有哪些
     const head = [`选中 ${name}`];
+    if (rank) {
+        head.push(`${rank}（名单顺序 = 优先级）`);
+    }
     if (picked.tier !== null && picked.tier !== undefined) {
         head.push(`顺位 ${picked.tier}`);
     }
     const obs = observedPhrase(picked);
-    if (obs && sameTier.length > 0) {
+    if (rank) {
+        // 梯队内位次定了先后：同位次才比健康分
+        if (obs && sameRank.length > 0) {
+            const lower = lowerObsOthers(picked, sameRank);
+            if (lower.length > 0) {
+                head.push(`同位次 ${sameRank.length} 家里它的${obs}，最高`);
+            } else {
+                head.push(`同位次 ${sameRank.length} 家里它的${obs}`);
+            }
+        } else if (obs) {
+            head.push(obs);
+        }
+    } else if (obs && sameTier.length > 0) {
         const lower = lowerObsOthers(picked, sameTier);
         if (lower.length > 0) {
             head.push(`同档 ${sameTier.length} 家里它的${obs}，最高`);

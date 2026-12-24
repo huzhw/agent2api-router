@@ -31,6 +31,7 @@ export const BLOCK_REASONS = {
 export const REJECT_REASONS = {
     inFlightFull: '渠道并发已满',
     candidateHeld: '候选渠道（正常渠道能接时不参与）',
+    backupHeld: '备选渠道（正常与候选渠道能接时不参与）',
     switching: '换号进行中',
     channelCooling: '渠道退避中',
     activeBusy: '旧号不可用，但渠道还有请求没处理完',

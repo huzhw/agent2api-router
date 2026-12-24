@@ -6,6 +6,7 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
 import { accessIdOf, rawChannelIdOf } from '../../shared/accessKey.js';
+import { TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
 import { egressScopeOf } from './egressScope.js';
 import { channelAccountKey } from './scheduler.js';
 import { entryFuse } from './entryFuse.js';
@@ -903,6 +904,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             candidateList = routing.fallbackProviders;
         }
         const candidateEnabled = Array.isArray(candidateList) && candidateList.length > 0;
+        // 备选名单（第三梯队）：候选也接不住时接
+        const backupList = Array.isArray(routing.backupProviders) ? routing.backupProviders : [];
+        const backupEnabled = backupList.length > 0;
         const requestId = newRequestId();
         let attempt = 0;
         let lastError = null;
@@ -978,7 +982,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 body,
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
-                candidatesOnly: true
+                channelTier: TIER_CANDIDATE
             });
             if (!picked) {
                 return null;
@@ -992,8 +996,37 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         }
 
         /**
-         * 选一个能立刻接的渠道：先正常梯队；正常接不住再试候选梯队。
-         * 返回 null 表示两个梯队此刻都接不了，由调用方排队或 429。
+         * 备选梯队选一次：正常与候选梯队都接不住时的第三梯队。
+         * 口径与候选梯队完全一致（同一套门卫 / 换号 / 占位），只是更靠后。
+         *
+         * @returns {object|null} 已占到并发位的 pick（带 backupTier=true），接不住返回 null
+         */
+        function pickBackupTier() {
+            if (!backupEnabled) {
+                return null;
+            }
+            const picked = scheduler.select({
+                pools: poolsOf(),
+                accounts: accountsOf(),
+                body,
+                exclude: limiterBlockedKeys,
+                excludeEntries: excludedEntries,
+                channelTier: TIER_BACKUP
+            });
+            if (!picked) {
+                return null;
+            }
+            const acquired = acquirePick(picked);
+            if (!acquired.ok) {
+                return null;
+            }
+            picked.backupTier = true;
+            return picked;
+        }
+
+        /**
+         * 选一个能立刻接的渠道：正常梯队 → 候选梯队 → 备选梯队。
+         * 返回 null 表示三个梯队此刻都接不了，由调用方排队或 429。
          *
          * @returns {{picked: object|null, reason: string}} reason 供换号锁自旋判断
          */
@@ -1004,17 +1037,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 body,
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
-                candidatesOnly: false
+                channelTier: TIER_NORMAL
             });
             if (normal) {
                 const acquired = acquirePick(normal);
                 if (acquired.ok) {
                     return { picked: normal, reason: '' };
                 }
-                // 正常渠道要换号但锁被占 / 抢并发位失败：先看候选梯队，再决定排队
+                // 正常渠道要换号但锁被占 / 抢并发位失败：先往下顺延梯队，再决定排队
                 const candidate = pickCandidateTier();
                 if (candidate) {
                     return { picked: candidate, reason: '' };
+                }
+                const backup = pickBackupTier();
+                if (backup) {
+                    return { picked: backup, reason: '' };
                 }
                 return { picked: null, reason: acquired.reason };
             }
@@ -1023,6 +1060,11 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (candidate) {
                 return { picked: candidate, reason: '' };
             }
+            // 候选梯队也接不住：交给备选梯队
+            const backup = pickBackupTier();
+            if (backup) {
+                return { picked: backup, reason: '' };
+            }
             return { picked: null, reason: 'noPick' };
         }
 
@@ -1030,10 +1072,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         retryBudget.record(false);
         while (true) {
             let picked = null;
-            // 1) 队列里还有人等：先试候选梯队（第二梯队），接不住才排队。
-            //    候选渠道就是给「正常渠道繁忙」准备的：不等队列满 20 个、也不等排队 45 秒超时。
+            // 1) 队列里还有人等：先试候选梯队（第二梯队），再试备选梯队（第三梯队），都接不住才排队。
+            //    候选与备选渠道就是给「正常渠道繁忙」准备的：不等队列满 20 个、也不等排队 45 秒超时。
             if (!wokeOnce && String(routing.overflowPolicy ?? 'queue') === 'queue' && waitQueue.depth() > 0) {
                 picked = pickCandidateTier();
+                if (!picked) {
+                    picked = pickBackupTier();
+                }
                 if (!picked) {
                     if (Date.now() >= deadline) {
                         return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
@@ -1065,7 +1110,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     if (String(routing.overflowPolicy ?? 'queue') !== 'queue' || Date.now() >= deadline) {
                         return reply.code(429).header('retry-after', String(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)))).send(noChannelError(poolModel));
                     }
-                    // 两个梯队都接不住：排队等位置（先进先出）
+                    // 三个梯队都接不住：排队等位置（先进先出）
                     try {
                         await waitQueue.wait({
                             timeoutMs: Math.max(1, deadline - Date.now()),
@@ -1084,8 +1129,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             try {
                 // 位子已占到：排队身份用完，重试时按新请求重新排队（不插队）
                 wokeOnce = false;
-                // 候选标记：请求流水 attempt 行带 candidate=true，能看出这单由候选梯队承接
+                // 梯队标记：请求流水 attempt 行带 candidate=true / backup=true，能看出这单由哪一梯队承接
                 const candidateAttempt = picked.candidateTier === true;
+                const backupAttempt = picked.backupTier === true;
                 // 换号事件：拿到号就判这次是不是换了号（锁没拿到的不算，换号没发生）
                 const event = buildSwitchEvent({ picked, prev, attempt, requestId, poolModel });
                 if (event) {
@@ -1094,7 +1140,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 const attemptStarted = Date.now();
                 let outcome;
                 try {
-                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, candidate: candidateAttempt });
+                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, candidate: candidateAttempt, backup: backupAttempt });
                 } catch (error) {
                     // 转发里的未预期异常（适配器解析、凭据读取、序列化等）不能裸抛给 Fastify：
                     // 默认错误处理会把原始 message 回给客户端，里面可能带本机路径（如凭据文件 ENOENT）。
@@ -1109,7 +1155,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         error: '转发异常（详见服务日志）',
                         requestId,
                         switchEvent: event,
-                        ...(candidateAttempt ? { candidate: true } : {})
+                        ...(candidateAttempt ? { candidate: true } : {}),
+                        ...(backupAttempt ? { backup: true } : {})
                     }));
                     if (reply.sent) {
                         // 响应已经开始写（含 SSE hijack）：不能再写也不能换渠道重试；
@@ -1374,7 +1421,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, candidate = false }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, candidate = false, backup = false }) {
         const started = Date.now();
         /** 会话标识：客户端带来的会话 / 对话 id；没有就是空串，不猜 */
         const sessionId = sessionIdOf(request, body);
@@ -1388,8 +1435,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             attempt,
             requestId,
             switchEvent,
-            // 候选标记：这单是候选梯队（正常渠道繁忙时）承接的
+            // 梯队标记：这单是候选梯队（第二梯队）或备选梯队（第三梯队）承接的
             ...(candidate ? { candidate: true } : {}),
+            ...(backup ? { backup: true } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...extra
         }));

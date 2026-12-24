@@ -211,6 +211,7 @@ export function computeChannelOrders(pools, isEnabled = null, canServe = null) {
  * 候选字段：provider / tier（尝试顺序，1 起）/ capScore（模型评分）/ observedRank（实测健康分算式后的值）
  *          / official（0|1）/ cost（本单预估成本，可空）/ poolOrder（池下标）
  *          / sticky / inFlight / lastServedAt
+ *          / tierRank（梯队内位次，名单顺序 = 优先级，1 起；只有 ctx.tierRankFirst 为真时才当键）
  *
  * capAsc（默认）：① 尝试顺序升序（本单可服务条目的最小规格档小的先试；低档渠道「有实测」且
  *                健康分比高档差到 healthCrossTierGap 阈值以上时，高档越档先试——中性不让位）
@@ -218,11 +219,23 @@ export function computeChannelOrders(pools, isEnabled = null, canServe = null) {
  *                ③ 实测健康分降序 ④ 官方来源降序 ⑤〔成本 prefer〕⑥ 换号档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
  * capDesc（老口径）：① 模型评分降序 ② 实测健康分降序 ③ 官方来源降序 ④〔成本 prefer〕⑤ 池下标
  *                ⑥ 换号档 ⑦ 处理中 ⑧ 最久没服务 ⑨〔成本 tiebreak〕⑩ 渠道名
+ *
+ * ctx.tierRankFirst：候选 / 备选梯队内「名单顺序 = 优先级」，位次小的先上（位次相同再走上面的键）。
+ * 正常梯队全是位次 0，这一键等价于不生效，所以调度器可以一直开着；冠军表混着多梯队，不开这一键。
  */
 export function compareChannelCandidates(left, right, ctx = {}) {
     const mode = ctx.mode === 'capDesc' ? 'capDesc' : 'capAsc';
     const costMode = ctx.costMode ?? 'off';
     const useObserved = ctx.useObserved !== false;
+
+    // 梯队内位次（候选 / 备选梯队）：名单里靠前的先上场，位次相同再比后面的键
+    if (ctx.tierRankFirst === true) {
+        const leftRank = Number(left.tierRank) || 0;
+        const rightRank = Number(right.tierRank) || 0;
+        if (leftRank !== rightRank) {
+            return leftRank - rightRank;
+        }
+    }
 
     if (mode !== 'capDesc') {
         // 默认口径第一键：尝试顺序小的先上（本单可服务条目的最小规格档小的先试）

@@ -4,6 +4,7 @@
  * 口径与 `/api/router/availability` 的 `available` / `total` 完全一致（按渠道族去重）：
  * - `available`：正常梯队此刻能接，按调度顺序排（第一条就是现在真会打的那条）；
  * - `candidate`：候选梯队能接（第二梯队，正常渠道能接时不参与）—— 单独一档，不混进可用数；
+ * - `backup`：备选梯队能接（第三梯队，正常与候选渠道能接时不参与）—— 单独一档；
  * - `blocked`：接不了，带原因码（渠道级优先：退避 / 并发满 / 换号锁 / 外部闸；
  *   成员级其次：条目下没有过门卫的账号 / 条目被排除 / 模型已停用…）与明细文字。
  *
@@ -69,14 +70,16 @@ function collectPrimaryReason(result, familyOf) {
  *
  * @param {object} input
  * @param {object|null} input.normal 正常梯队 probe 结果
- * @param {object|null} input.candidates 候选梯队 probe 结果（candidatesOnly）
+ * @param {object|null} input.candidates 候选梯队 probe 结果（channelTier=candidate）
+ * @param {object|null} input.backups 备选梯队 probe 结果（channelTier=backup）
  * @param {Set<string>} input.families 分母：有账号的渠道族集合（与 total 同源）
  * @param {Map<string, string[]>} input.familyMap 族表（族键 → 成员复合键）
  * @param {boolean} input.candidateConfigured 是否配置了候选名单
+ * @param {boolean} input.backupConfigured 是否配置了备选名单
  * @returns {Array<object>} 一行一族：
- *   { family, members, state, candidate, model, accounts, reason, detail }
+ *   { family, members, state, candidate, backup, model, accounts, reason, detail }
  */
-export function buildAvailabilityRows({ normal, candidates, families, familyMap, candidateConfigured }) {
+export function buildAvailabilityRows({ normal, candidates, backups, families, familyMap, candidateConfigured, backupConfigured }) {
     const familyOf = (provider) => familyKeyOf(provider, familyMap);
     const membersOf = (family) => {
         const members = familyMap instanceof Map ? familyMap.get(family) : null;
@@ -100,6 +103,7 @@ export function buildAvailabilityRows({ normal, candidates, families, familyMap,
             family,
             state: 'available',
             candidate: false,
+            backup: false,
             model: item.model ?? null,
             accounts: Number(item.accounts) || 0,
             reason: null,
@@ -115,6 +119,7 @@ export function buildAvailabilityRows({ normal, candidates, families, familyMap,
                 family,
                 state: 'candidate',
                 candidate: true,
+                backup: false,
                 model: item.model ?? null,
                 accounts: Number(item.accounts) || 0,
                 reason: null,
@@ -123,29 +128,57 @@ export function buildAvailabilityRows({ normal, candidates, families, familyMap,
         }
     }
 
-    // 候选族的识别：正常梯队探测把它们记成 candidateHeld（正常渠道能接时不参与选路）
+    // ③ 备选梯队可用（第三梯队单独一档，不与可用 / 候选相加）
+    if (backupConfigured) {
+        for (const item of backups?.providers ?? []) {
+            const family = familyOf(item.provider);
+            push({
+                family,
+                state: 'backup',
+                candidate: false,
+                backup: true,
+                model: item.model ?? null,
+                accounts: Number(item.accounts) || 0,
+                reason: null,
+                detail: ''
+            });
+        }
+    }
+
+    // 后备族的识别：正常梯队探测把它们记成 candidateHeld / backupHeld（正常渠道能接时不参与选路）
     const candidateFamilies = new Set();
+    const backupFamilies = new Set();
     for (const row of normal?.rejectedRows ?? []) {
         if (row.reason === 'candidateHeld') {
             candidateFamilies.add(familyOf(row.provider));
+        } else if (row.reason === 'backupHeld') {
+            backupFamilies.add(familyOf(row.provider));
         }
     }
 
     const normalReason = collectPrimaryReason(normal, familyOf);
     const candidateReason = collectPrimaryReason(candidates, familyOf);
+    const backupReason = collectPrimaryReason(backups, familyOf);
 
-    // ③ 接不了的：按分母族补全（保证行数 = total；候选族用候选梯队探测的原因，
-    //    不拿正常梯队那条 candidateHeld 当「不可用原因」）
+    // ④ 接不了的：按分母族补全（保证行数 = total；候选 / 备选族用各自梯队探测的原因，
+    //    不拿正常梯队那条 candidateHeld / backupHeld 当「不可用原因」）
     for (const family of families) {
         if (seen.has(family)) {
             continue;
         }
         const isCandidate = candidateFamilies.has(family);
-        const hit = isCandidate ? (candidateReason.get(family) ?? null) : (normalReason.get(family) ?? null);
+        const isBackup = !isCandidate && backupFamilies.has(family);
+        let hit = normalReason.get(family) ?? null;
+        if (isCandidate) {
+            hit = candidateReason.get(family) ?? null;
+        } else if (isBackup) {
+            hit = backupReason.get(family) ?? null;
+        }
         push({
             family,
             state: 'blocked',
             candidate: isCandidate,
+            backup: isBackup,
             model: null,
             accounts: 0,
             // 有账号但池里一个条目都没有的渠道（探测看不到它）：原因记「没有可服务条目」，不留空

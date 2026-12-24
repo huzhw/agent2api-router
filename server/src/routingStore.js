@@ -4,6 +4,7 @@ import { normalizeGatewayReserve } from './gatewayReserve.js';
 import { normalizeBalanceRange } from './balanceRange.js';
 import { normalizeAccess } from './access.js';
 import { normalizeModelId } from '../../shared/modelMeta.js';
+import { normalizeTierList } from '../../shared/channelTier.js';
 
 /**
  * 路由配置的 MySQL 存储（唯一真源）。
@@ -102,7 +103,7 @@ export function taskFailRowOf(row) {
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'balanceRange', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders', 'backupProviders'];
 
 /**
  * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
@@ -338,15 +339,16 @@ export function normalizeRouting(input) {
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.balanceRange = normalizeBalanceRange(source.balanceRange);
     routing.access = normalizeAccess(source.access);
-    // 候选渠道名单（第二梯队）：渠道族键（小写去空白去重）。正常渠道能接时它们不参与；
+    // 候选渠道名单（第二梯队）：渠道族键（小写去空白去重，**保序**）。正常渠道能接时它们不参与；
     // 正常渠道繁忙 / 排队 / 换号锁拿不到时立刻接单。旧键 fallbackProviders 只做读取兼容，
     // 保存后统一写成 candidateProviders。
     let candidateSource = source.candidateProviders;
     if (!Array.isArray(candidateSource)) {
         candidateSource = source.fallbackProviders;
     }
-    const candidateRaw = normalizeProviderList(candidateSource).map(item => item.toLowerCase());
-    routing.candidateProviders = [...new Set(candidateRaw)];
+    routing.candidateProviders = normalizeTierList(candidateSource);
+    // 备选渠道名单（第三梯队）：候选也接不住时才上场。名单顺序 = 梯队内优先级，靠前先上。
+    routing.backupProviders = normalizeTierList(source.backupProviders);
 
     // 稳定锁续期：补锁目标不能小于触发阈值，否则每次请求都触发补锁、锁永远不缩
     if (routing.switchLockRefreshWithinSec > routing.switchLockRefreshToSec) {
@@ -873,6 +875,9 @@ export function createRoutingStore(config) {
                 }
             }
         }
+        // 候选 / 备选名单保序归一：顺序 = 梯队内优先级，老库可能手工改过形状
+        routing.candidateProviders = normalizeTierList(routing.candidateProviders);
+        routing.backupProviders = normalizeTierList(routing.backupProviders);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({
