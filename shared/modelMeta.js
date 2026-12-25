@@ -993,6 +993,8 @@ const EXACT_MAP = {
     'kimi-k31': 'kimi-k31',
     'kimi-k2-5': 'kimi-k25',
     'kimi-k2-6': 'kimi-k26',
+    // Kimi Code 订阅端点（api.kimi.com/coding/v1）的官方模型 id：归一后是 k3-2-flash
+    'k3-2-flash': 'kimi-k32f',
     // MiniMax：老款
     'minimax-m1-80k': 'mm-m1',
     'minimax-m2-5': 'mm-m25',

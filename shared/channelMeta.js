@@ -195,6 +195,17 @@ const CHANNELS = {
             'Intern-S1/S2 商汤官网未见托管记录'
         ]
     },
+    // Kimi Code 订阅（网关自定义提供商「Kimi-Plus订阅」）：Moonshot 官方订阅，
+    // 模型经 Kimi Code 官方托管接口 api.kimi.com/coding/v1 直转，权重是 Kimi 自家模型。
+    // 裸渠道 id 是网关自定义提供商的 id（custom- 前缀 + 随机后缀）：
+    // 在网关重建这个自定义提供商会换 id，届时需同步改这里（认渠道名「Kimi-Plus订阅」）。
+    'custom-f3c964411f2b': {
+        label: '官方平台',
+        desc: 'Moonshot Kimi Code 订阅（Plus 档）；模型经 Kimi Code 官方托管接口 api.kimi.com/coding/v1 直转',
+        relay: 'official',
+        upstream: 'direct',
+        issues: []
+    },
     monkeycode: {
         label: '平台自接',
         desc: '长亭科技开源企业级 AI 开发平台，上游模型由部署方自行接入',
