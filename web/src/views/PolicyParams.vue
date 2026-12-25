@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui';
 import { useRoutingConfig } from '../composables/useRoutingConfig.js';
+import { ensureChannelMeta, providerLabel, useChannelMeta } from '../composables/useChannelMeta.js';
 import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 import { ROUTING_DURATION_DEFAULTS } from '../../../shared/failureDurations.js';
@@ -274,38 +275,192 @@ const costOptions = [
 ];
 
 /**
- * 候选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 candidateProviders 数组互转。
- * **顺序 = 梯队内优先级**：靠前先上场（同梯队内位次相同再按评分 / 健康分等原口径排）。
+ * 候选 / 备选名单的可选渠道（2026-12-25 改）：
+ * 原来是一个逗号分隔的文本框 —— 逗号打不出来（computed 的 get/set 每敲一个就 split 再 join 吃掉），
+ * 填进去的还是裸族键，人看不出填的是啥、填错也不知道。
+ * 现在改成「带标签的下拉多选 + 上下调顺序」：
+ *   - 选项来自渠道族表（/api/router/families），值 = 族键（名单真正认的形态）；
+ *   - 显示名取渠道标签（providerLabel），人看的是「Kimi-Plus订阅」这类名字；
+ *   - 顺序 = 梯队内优先级，用上下按钮调（拖拽会误拖，按钮键盘也能用）；
+ *   - 名单里列表外的族键（刚在网关建的渠道、Router 还没同步到）照旧显示，
+ *     带「列表外」标记，手填区仍可补 —— 不能因为下拉里没有就把人填的藏起来。
  */
-const candidateText = computed({
+const { channels: metaChannels, familyMembers: metaFamilyMembers } = useChannelMeta();
+
+/** 渠道族表：族键 → 成员渠道 id 列表（读不到就退回渠道 id 自己成族）。 */
+const tierFamilyMembers = computed(() => {
+    const members = metaFamilyMembers.value ?? {};
+    return (provider) => {
+        const text = String(provider ?? '').trim();
+        const index = text.indexOf('::');
+        const channelId = index > 0 ? text.slice(index + 2) : text;
+        const list = members[channelId] ?? [channelId];
+        return Array.isArray(list) && list.length > 0 ? list : [channelId];
+    };
+});
+
+/** 族键的基名别名：-plugin / -cn 族键剥后缀得基名（后端 matchesProviderName 同口径，写基名能覆盖插件条目）。 */
+const TIER_BASE_SUFFIXES = ['-plugin', '-cn'];
+
+/** 基名 → 族键（只收带后缀的族键；多个族撞同一基名时取先出现的那个）。 */
+const tierBaseAlias = computed(() => {
+    const map = {};
+    for (const familyKey of Object.keys(metaFamilyMembers.value ?? {})) {
+        for (const suffix of TIER_BASE_SUFFIXES) {
+            if (!familyKey.endsWith(suffix)) {
+                continue;
+            }
+            const base = familyKey.slice(0, -suffix.length);
+            if (base && !map[base]) {
+                map[base] = familyKey;
+            }
+        }
+    }
+    return map;
+});
+
+/** 一个族键（或基名）的展示名：族内第一个有标签的渠道名；都没有就退回键本身。 */
+function tierFamilyLabel(familyKey) {
+    const text = String(familyKey ?? '').trim();
+    const key = tierBaseAlias.value[text] ?? text;
+    const members = tierFamilyMembers.value(key);
+    for (const member of members) {
+        const label = providerLabel(member, { withAccess: false });
+        if (label && label !== member) {
+            return label;
+        }
+    }
+    return text;
+}
+
+/** 下拉选项：族表里的全部族键 + 其基名别名（-plugin / -cn 剥后缀）+ 渠道清单里的裸渠道 id。 */
+const tierOptions = computed(() => {
+    const options = [];
+    const seen = new Set();
+    const push = (value, label, outside) => {
+        const key = String(value ?? '').trim();
+        if (!key || seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        options.push({ value: key, label, outside: outside === true });
+    };
+    for (const familyKey of Object.keys(metaFamilyMembers.value ?? {})) {
+        push(familyKey, tierFamilyLabel(familyKey), false);
+    }
+    for (const [base, familyKey] of Object.entries(tierBaseAlias.value)) {
+        push(base, tierFamilyLabel(familyKey), false);
+    }
+    for (const channel of metaChannels.value ?? []) {
+        const id = String(channel?.id ?? '').trim();
+        if (!id) {
+            continue;
+        }
+        const label = String(channel?.label ?? '').trim() || id;
+        push(id, label, false);
+    }
+    return options;
+});
+
+/** 某份名单的下拉选项：族表选项 + 名单里列表外的族键（带「列表外」标记，不隐藏）。 */
+function tierSelectOptions(list) {
+    const known = new Set(tierOptions.value.map(item => item.value));
+    const options = [...tierOptions.value];
+    for (const key of list ?? []) {
+        const text = String(key ?? '').trim();
+        if (!text || known.has(text)) {
+            continue;
+        }
+        known.add(text);
+        options.push({ value: text, label: `${text}（列表外）`, outside: true });
+    }
+    return options;
+}
+
+/** 候选名单（第二梯队）。顺序 = 梯队内优先级，靠前先上场。 */
+const candidateList = computed({
     get() {
         const list = routing.value.candidateProviders;
-        return Array.isArray(list) ? list.join(', ') : '';
+        return Array.isArray(list) ? list : [];
     },
     set(value) {
-        routing.value.candidateProviders = String(value ?? '')
-            .split(/[,，\s]+/)
-            .map(item => item.trim().toLowerCase())
-            .filter(Boolean);
+        routing.value.candidateProviders = Array.isArray(value) ? [...value] : [];
     }
 });
 
-/**
- * 备选渠道输入：逗号分隔的渠道族键（如 zcode），与配置里的 backupProviders 数组互转。
- * **顺序 = 梯队内优先级**：靠前先上场（同梯队内位次相同再按评分 / 健康分等原口径排）。
- */
-const backupText = computed({
+/** 备选名单（第三梯队）。顺序 = 梯队内优先级，靠前先上场。 */
+const backupList = computed({
     get() {
         const list = routing.value.backupProviders;
-        return Array.isArray(list) ? list.join(', ') : '';
+        return Array.isArray(list) ? list : [];
     },
     set(value) {
-        routing.value.backupProviders = String(value ?? '')
-            .split(/[,，\s]+/)
-            .map(item => item.trim().toLowerCase())
-            .filter(Boolean);
+        routing.value.backupProviders = Array.isArray(value) ? [...value] : [];
     }
 });
+
+const candidateSelectOptions = computed(() => tierSelectOptions(candidateList.value));
+const backupSelectOptions = computed(() => tierSelectOptions(backupList.value));
+
+/**
+ * 下拉项渲染：显示「渠道名（族键）」，让人在选择时就知道存的是哪个键；
+ * 列表外的族键（Router 还没同步到）额外标「列表外」。
+ * naive-ui 的 render-label 收 { label, value, outside }。
+ */
+function renderTierOption(option) {
+    const item = option ?? {};
+    const value = String(item.value ?? '');
+    const text = String(item.label ?? value);
+    if (item.outside) {
+        return text;
+    }
+    return value === text ? text : `${text}（${value}）`;
+}
+
+/** 梯队内优先级调整：上移一位 / 下移一位（靠前的先上场）。 */
+function moveTierItem(list, index, delta) {
+    const next = [...list];
+    const target = index + delta;
+    if (index < 0 || index >= next.length || target < 0 || target >= next.length) {
+        return next;
+    }
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
+    return next;
+}
+
+function moveCandidate(index, delta) {
+    candidateList.value = moveTierItem(candidateList.value, index, delta);
+}
+
+function moveBackup(index, delta) {
+    backupList.value = moveTierItem(backupList.value, index, delta);
+}
+
+/** 手动补一个族键（列表外的渠道：刚在网关建好、Router 还没同步到的那批）。 */
+function addTierKey(list, text) {
+    const key = String(text ?? '').trim().toLowerCase();
+    if (!key) {
+        return list;
+    }
+    if (list.includes(key)) {
+        return list;
+    }
+    return [...list, key];
+}
+
+const manualCandidateKey = ref('');
+const manualBackupKey = ref('');
+
+function addCandidateKey() {
+    candidateList.value = addTierKey(candidateList.value, manualCandidateKey.value);
+    manualCandidateKey.value = '';
+}
+
+function addBackupKey() {
+    backupList.value = addTierKey(backupList.value, manualBackupKey.value);
+    manualBackupKey.value = '';
+}
 
 /** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
 const stats = computed(() => ([
@@ -317,6 +472,9 @@ const stats = computed(() => ([
 ]));
 
 onMounted(refresh);
+// 候选 / 备选名单的下拉选项来自渠道族表与标签表：进页时拉一次（读不到不阻断，
+// 下拉退化成只有已填项，其余照常可保存）
+ensureChannelMeta().catch(() => {});
 </script>
 
 <template>
@@ -416,34 +574,76 @@ onMounted(refresh);
                             <div class="pp-text">
                                 <span class="pp-label">候选渠道（正常渠道繁忙时接第二梯队）</span>
                                 <span class="pp-key">candidateProviders</span>
-                                <span class="pp-hint">填渠道族键，逗号分隔（如 zcode，写基名也能覆盖 zcode-plugin 这类插件条目）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场（同一位次再按评分 / 健康分等原口径排）。正常渠道能接时它不参与；正常渠道并发满 / 要排队 / 换号锁拿不到 / 没号可换时，立刻由候选渠道接单，不等队列满、不等排队超时、不等请求失败。候选也接不住才看备选梯队。保存即生效</span>
+                                <span class="pp-hint">从下拉里选渠道（显示渠道名，存的是族键）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场，用箭头调（同一位次再按评分 / 健康分等原口径排）。正常渠道能接时它不参与；正常渠道并发满 / 要排队 / 换号锁拿不到 / 没号可换时，立刻由候选渠道接单，不等队列满、不等排队超时、不等请求失败。候选也接不住才看备选梯队。保存即生效</span>
                             </div>
-                            <div class="pp-input">
-                                <n-input
-                                    v-model:value="candidateText"
+                            <div class="pp-tier">
+                                <n-select
+                                    v-model:value="candidateList"
+                                    multiple
+                                    filterable
                                     size="small"
-                                    placeholder="如：zcode（留空 = 不启用）"
+                                    :options="candidateSelectOptions"
+                                    :render-label="renderTierOption"
                                     :theme-overrides="controlTheme"
-                                    class="pp-input-wide"
+                                    placeholder="选候选渠道（留空 = 不启用）"
                                 />
-                                <div class="pp-convert"></div>
+                                <div class="pp-tier-list" v-if="candidateList.length">
+                                    <div class="pp-tier-item" v-for="(key, index) in candidateList" :key="key">
+                                        <span class="pp-tier-rank">{{ index + 1 }}</span>
+                                        <span class="pp-tier-name">{{ tierFamilyLabel(key) }}</span>
+                                        <span class="pp-tier-key">{{ key }}</span>
+                                        <button type="button" class="pp-tier-btn" :disabled="index === 0" @click="moveCandidate(index, -1)">↑</button>
+                                        <button type="button" class="pp-tier-btn" :disabled="index === candidateList.length - 1" @click="moveCandidate(index, 1)">↓</button>
+                                    </div>
+                                </div>
+                                <div class="pp-tier-manual">
+                                    <n-input
+                                        v-model:value="manualCandidateKey"
+                                        size="small"
+                                        placeholder="手动补族键（如刚建的渠道）"
+                                        :theme-overrides="controlTheme"
+                                        @keyup.enter="addCandidateKey"
+                                    />
+                                    <button type="button" class="pp-tier-add" @click="addCandidateKey">加入</button>
+                                </div>
                             </div>
                         </div>
                         <div v-if="group.extra === 'backup'" class="pp-row">
                             <div class="pp-text">
                                 <span class="pp-label">备选渠道（正常与候选都接不住时接第三梯队）</span>
                                 <span class="pp-key">backupProviders</span>
-                                <span class="pp-hint">填渠道族键，逗号分隔（命中规则与候选名单同一份：写基名也能覆盖插件条目）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场。正常与候选渠道能接时它不参与；两级都接不住（并发满 / 要排队 / 换号锁拿不到 / 没号可换）时立刻由备选渠道接单，不等队列满、不等排队超时、不等请求失败。备选也接不住才排队或 429。保存即生效</span>
+                                <span class="pp-hint">从下拉里选渠道（显示渠道名，存的是族键；命中规则与候选名单同一份：选基名也能覆盖插件条目）；留空 = 不启用。<b>顺序 = 梯队内优先级</b>，靠前先上场，用箭头调。正常与候选渠道能接时它不参与；两级都接不住（并发满 / 要排队 / 换号锁拿不到 / 没号可换）时立刻由备选渠道接单，不等队列满、不等排队超时、不等请求失败。备选也接不住才排队或 429。保存即生效</span>
                             </div>
-                            <div class="pp-input">
-                                <n-input
-                                    v-model:value="backupText"
+                            <div class="pp-tier">
+                                <n-select
+                                    v-model:value="backupList"
+                                    multiple
+                                    filterable
                                     size="small"
-                                    placeholder="如：zcode（留空 = 不启用）"
+                                    :options="backupSelectOptions"
+                                    :render-label="renderTierOption"
                                     :theme-overrides="controlTheme"
-                                    class="pp-input-wide"
+                                    placeholder="选备选渠道（留空 = 不启用）"
                                 />
-                                <div class="pp-convert"></div>
+                                <div class="pp-tier-list" v-if="backupList.length">
+                                    <div class="pp-tier-item" v-for="(key, index) in backupList" :key="key">
+                                        <span class="pp-tier-rank">{{ index + 1 }}</span>
+                                        <span class="pp-tier-name">{{ tierFamilyLabel(key) }}</span>
+                                        <span class="pp-tier-key">{{ key }}</span>
+                                        <button type="button" class="pp-tier-btn" :disabled="index === 0" @click="moveBackup(index, -1)">↑</button>
+                                        <button type="button" class="pp-tier-btn" :disabled="index === backupList.length - 1" @click="moveBackup(index, 1)">↓</button>
+                                    </div>
+                                </div>
+                                <div class="pp-tier-manual">
+                                    <n-input
+                                        v-model:value="manualBackupKey"
+                                        size="small"
+                                        placeholder="手动补族键（如刚建的渠道）"
+                                        :theme-overrides="controlTheme"
+                                        @keyup.enter="addBackupKey"
+                                    />
+                                    <button type="button" class="pp-tier-add" @click="addBackupKey">加入</button>
+                                </div>
                             </div>
                         </div>
                         <div v-if="group.extra === 'cost'" class="pp-row">
@@ -626,7 +826,7 @@ onMounted(refresh);
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding: 10px 14px;
+    padding: 12px 16px;
     border: 1px solid #e4e9f3;
     border-radius: var(--radius);
     background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
@@ -634,6 +834,15 @@ onMounted(refresh);
         inset 0 1px 0 rgba(255, 255, 255, 0.9),
         0 1px 2px rgba(16, 24, 40, 0.04),
         0 14px 28px -26px rgba(30, 41, 89, 0.30);
+    transition: box-shadow 0.15s, transform 0.15s;
+}
+
+.pp-stat:hover {
+    transform: translateY(-1px);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 3px 8px rgba(16, 24, 40, 0.08),
+        0 18px 32px -24px rgba(30, 41, 89, 0.36);
 }
 
 .pp-stat-label {
@@ -663,9 +872,9 @@ onMounted(refresh);
     text-overflow: ellipsis;
 }
 
-/* 参数分组：两列瀑布流卡片，卡片之间互相独立；长短组不再互相拉出空档 */
+/* 参数分组：单列卡片，从上到下排（2026-12-25 起：双列瀑布流说明挤、长 hint 看不全，改单列） */
 .pp-grid {
-    column-count: 2;
+    column-count: 1;
     column-gap: 12px;
     padding: 12px 14px;
 }
@@ -760,7 +969,7 @@ onMounted(refresh);
     color: #b45309;
 }
 
-/* 参数行：标签 / 说明在左，控件区固定在右，右缘对齐同一竖线 */
+/* 参数行：单列后说明在上、控件在下，长 hint 整行展开不再省略 */
 .pp-list {
     display: flex;
     flex-direction: column;
@@ -768,11 +977,10 @@ onMounted(refresh);
 
 .pp-row {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-    min-height: 48px;
-    padding: 8px 14px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 16px;
     border-top: 1px solid #f2f4f7;
     transition: background 0.15s;
 }
@@ -786,21 +994,21 @@ onMounted(refresh);
 }
 
 .pp-text {
-    flex: 1;
+    flex: none;
     min-width: 0;
 }
 
 .pp-label {
     display: block;
     color: var(--text-soft);
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
-    line-height: 1.35;
+    line-height: 1.4;
 }
 
 .pp-key {
-    display: block;
-    margin-top: 1px;
+    display: inline-block;
+    margin-left: 8px;
     color: var(--faint);
     font-family: var(--font-mono);
     font-size: 10.5px;
@@ -824,33 +1032,161 @@ onMounted(refresh);
 
 .pp-hint {
     display: block;
-    margin-top: 2px;
+    margin-top: 3px;
     color: var(--muted);
     font-size: 12px;
-    line-height: 1.5;
+    line-height: 1.6;
 }
 
+/* 控件行：紧凑控件靠左排，数字与下拉不再贴右 */
 .pp-input {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 0 0 auto;
+    flex: none;
 }
 
 .pp-num {
-    flex: 0 0 150px;
-    width: 150px;
+    flex: 0 0 300px;
+    width: 300px;
 }
 
 .pp-select {
-    flex: 0 0 240px;
-    width: 240px;
+    flex: 0 0 440px;
+    width: 440px;
 }
 
 /* 候选渠道输入框：与下拉同宽（渠道族键串比单个数字长） */
 .pp-input-wide {
-    flex: 0 0 240px;
-    width: 240px;
+    flex: 0 0 440px;
+    width: 440px;
+}
+
+/* 候选 / 备选名单：下拉 + 顺序列表 + 手填补录竖排一块（横排会把左侧说明挤成竖排窄条） */
+.pp-tier {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    flex: none;
+    width: 100%;
+    max-width: 720px;
+}
+
+/* 候选 / 备选名单：已选项的顺序列表（顺序 = 梯队内优先级） */
+.pp-tier-list {
+    width: 100%;
+    margin-top: 0;
+    border: 1px solid #e8ecf3;
+    border-radius: 6px;
+    background: #fbfcfe;
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+.pp-tier-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-bottom: 1px solid #eef1f6;
+    font-size: 11.5px;
+    transition: background 0.12s;
+}
+
+.pp-tier-item:hover {
+    background: #f3f7ff;
+}
+
+.pp-tier-item:last-child {
+    border-bottom: none;
+}
+
+.pp-tier-rank {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #eef4ff 0%, #e3edff 100%);
+    color: #3b6fd4;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.pp-tier-name {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pp-tier-key {
+    flex: 0 0 auto;
+    max-width: 108px;
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pp-tier-btn {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid #d9dfe8;
+    border-radius: 4px;
+    background: #fff;
+    color: var(--text-soft);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.pp-tier-btn:hover:not(:disabled) {
+    border-color: #9db8e8;
+    background: #f3f7ff;
+}
+
+.pp-tier-btn:disabled {
+    color: #c8cedb;
+    cursor: not-allowed;
+}
+
+/* 手动补族键：给刚在网关建好、Router 还没同步到的渠道用 */
+.pp-tier-manual {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    width: 100%;
+    margin-top: 0;
+}
+
+.pp-tier-add {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid #d9dfe8;
+    border-radius: 4px;
+    background: #fff;
+    color: var(--text-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+}
+
+.pp-tier-add:hover {
+    border-color: #9db8e8;
+    background: #f3f7ff;
 }
 
 .pp-num :deep(.n-input__input-el) {
@@ -859,11 +1195,11 @@ onMounted(refresh);
 }
 
 .pp-convert {
-    flex: 0 0 88px;
+    flex: 0 1 auto;
     min-height: 1px;
     color: var(--muted);
-    font-size: 11px;
-    text-align: right;
+    font-size: 12px;
+    text-align: left;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
