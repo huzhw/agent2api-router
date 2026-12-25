@@ -122,7 +122,7 @@ export const FIXED_FAILURE_SEC = {
      */
     zcode2apiAuthLock: 600,
     /**
-     * WorkBuddy 会话被上游吊销（401 + invalid_grant / refresh token revoked / 12153）：
+     * WorkBuddy 会话被上游吊销（网关回 500，文案含 invalid_grant / refresh token revoked / 12153）：
      * 该号冷却 6 小时。
      * 吊销 = 上游把 refresh token 一起废了，本地换不出新凭证，只有重新扫码登录才救得回。
      * 按通用 401 只锁 1 小时，到期后 Router 又会选中这个废号再撞一次（客户端还在重试，
@@ -131,22 +131,28 @@ export const FIXED_FAILURE_SEC = {
      */
     workbuddyRevokedLock: 6 * 3600,
     /**
-     * WorkBuddy 定址号此刻接不了单（hub 回 503「pinned account ... is not usable right now」）：
+     * WorkBuddy 定址号此刻接不了单（网关回 500，文案含「is not usable right now」）：
      * 该号冷却 1 小时，渠道不退避。
      * 落通用 5xx 会退避整条渠道 —— 9 个号里 8 个好好的被连坐白闲。这里只歇这一个号，
      * 本单换号继续。同理不罚换号锁、不计条目熔断（号坏了不是「这个模型不行」）。
      */
     workbuddyAccountUnusableLock: 3600,
     /**
-     * WorkBuddy 定址号「这个模型」不可用（503 / 模型冷却 / 仅限 PRO / 该模型今日额度用尽）：
+     * WorkBuddy 定址号「这个模型」不可用（网关 500 / 模型冷却 / 仅限 PRO / 该模型今日额度用尽）：
      * 只排除该「号 × 模型」10 分钟，不锁整号。
-     * hub 的「not usable right now」一句话里，号级原因和模型级原因混在一起 ——
+     * 网关的「not usable right now」一句话里，号级原因和模型级原因混在一起 ——
      * 「模型 X 冷却 剩余 3 min」是模型级、「账号封禁」是号级，处置完全不同。
      * 按模型级排除：同号其它模型照常服务；同模型在冷却期内也不再选它。
      */
     workbuddyModelUnusableExclude: 600,
     /**
-     * WorkBuddy 号池暂时抽干（hub 回 503「no usable account for realm ...」）：
+     * WorkBuddy 账号额度用尽（上游 14018 / 积分不足）：该号冷却 30 分钟。
+     * 额度是号自己的问题（同渠道其它号余额正常），渠道不退避；零额度硬闸要等余额快照刷到 0 才拦，
+     * 这 30 分钟补「读数还没刷到」的空窗，避免同一单连续重撞同一个空号。
+     */
+    workbuddyCreditLock: 1800,
+    /**
+     * WorkBuddy 号池暂时抽干（网关回 500，文案含「no usable account」）：
      * 渠道退避 10 秒，不锁任何号。
      * 号都在冷却 / 停用 / 吊销里，锁号没有意义（号没坏，是「此刻都不该用」）；
      * 等一小会儿再试即可，不必退避到分钟级。

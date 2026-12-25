@@ -499,8 +499,13 @@ export function upstreamRecoverAtMs(text, now = Date.now()) {
  * 返回原始值（字符串或数字），取不到返回 null。
  */
 function readKey(text, key) {
+    // 网关把上游错误原文塞进 `error.message` 时，JSON 里的引号被转义成 \"，
+    // 于是 `"resetAt":1798…` 在文本里长成 `\"resetAt\":1798…` —— 先把转义引号还原
+    // 再匹配，两种形态都认得到（否则 6004 的恢复时刻会丢，退化成通用 429 兜底时长，
+    // 整号被冷却到 reset_at 附近十几小时）。
+    const normalized = String(text).replace(/\\"/g, '"');
     const pattern = new RegExp(`"${key}"\\s*:\\s*("([^"]*)"|(-?\\d+(?:\\.\\d+)?))`);
-    const match = text.match(pattern);
+    const match = normalized.match(pattern);
     if (!match) {
         return null;
     }

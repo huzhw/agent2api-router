@@ -739,30 +739,71 @@ export const PROVIDER_FAILURE_RULES = [
             reason: 'zcode2api 专用 key / 账号凭证被拒（冷却该号，换渠道重试）'
         }
     },
+        /**
+     * WorkBuddy 走 Agent2API 网关（2026-12-25 切换：官方 workbuddy 插件接管，
+     * 渠道 id = `workbuddy`，归属 agent2api 接入）。
+     *
+     * **网关的错误体形状与旧 hub 完全不同**（实测 2026-12-25）：
+     * 网关把上游错误统一包成 HTTP 500 + `{"error":{"code":"internal",
+     * "message":"<上游原文>","type":"proxy_error"}}`：
+     * - 会话被吊销 → message = `WorkBuddy未返回合法JSON；自动续期也失败：上游返回 401：12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)`
+     * - 额度用尽 / 限流 → message = 上游原文（带「超出频率限制」/ `"code":6004` / 积分相关字样）
+     * - 号此刻不可用 → message = `is not usable right now: …`
+     * 所以**上游的 401 / 429 / 503 不会原样出现在 HTTP 状态码上**，按状态码认必然漏判；
+     * 全部改成按 message 里的证据串认，并且 status 写 500（网关的 proxy_error 那一档）。
+     */
+    {
+        id: 'workbuddy-session-revoked',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 会话被上游吊销（网关 500 / 12153 invalid_grant）',
+        match: {
+            // 网关把上游 401 包成 500 proxy_error；也留 401 兜底（将来网关改回原样透传时仍认）
+            statuses: [500, 401],
+            ignoreCase: true,
+            messageIncludes: [
+                '12153',
+                'invalid_grant',
+                'refresh token revoked',
+                'refresh token failed',
+                'session has been revoked',
+                '自动续期也失败'
+            ]
+        },
+        decision: {
+            kind: 'auth',
+            retryable: true,
+            // 只锁这一个号：同渠道其它号凭证完好，照常服务
+            accountCooldownSec: FIXED_FAILURE_SEC.workbuddyRevokedLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: 'WorkBuddy 会话被上游吊销（refresh token 已作废，需重新扫码登录；该号冷却 6 小时，本单换号重试）'
+        }
+    },
     /**
-     * WorkBuddy 模型级限流（429 / 上游业务码 6004）：上游明说「您的使用量已超出频率限制，
-     * 将在 <时间> 重置，您也可以切换其他模型继续使用」——只限「这一个号 × 这一个模型」，
-     * 同号其它模型和其它号照常（hub 自己的 wb_accounts.py 也按同一口径把 6004 记成模型冷却）。
+     * WorkBuddy 模型级限流（上游 6004「您的使用量已超出频率限制，将在 <时间> 重置」）：
+     * 只限「这一个号 × 这一个模型」，同号其它模型和其它号照常。
      * 按通用 429 会把整号冷却到 reset_at（实测近 22 小时），叠加 lockScope=channelEgress
      * 还会连带同出口全部号 —— 一个模型限额就把整条渠道锁到第二天。这里只排除该
      * 「账号 × 模型」到上游 reset 时刻（24 小时信任上限内），不锁号、不出口连带、
      * 不退避渠道、不罚换号锁、不计 429 升级。
      */
     {
-        id: 'workbuddy2api-model-rate-limit',
-        access: ACCESS_WORKBUDDY2API,
-        provider: 'wb',
-        label: 'WorkBuddy 模型级限流（429 / 上游 6004）',
+        id: 'workbuddy-model-rate-limit',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 模型级限流（上游 6004）',
         match: {
-            statuses: [429],
-            // 上游 6004 原文在 message 里（hub 把它包成 detail 字符串，中文里带「超出频率限制」/
-            // 「切换其他模型」，也可能只剩转义 JSON 里的 "code":6004）；hub 自己判「该模型窗口
-            // 在冷却」时的 429 文案是 cooling / waiting for the upstream ... window。
+            // 网关把上游 429 包成 500 proxy_error；429 一并留着（网关若原样透传仍认）
+            statuses: [500, 429],
+            // 上游 6004 原文在 message 里（中文「超出频率限制」/「切换其他模型」，
+            // 也可能只剩转义 JSON 里的 "code":6004）
             ignoreCase: true,
             messageIncludes: [
                 '超出频率限制',
                 '切换其他模型',
                 '"code":6004',
+                '"code": 6004',
                 'rate limit reached for this model',
                 'cooling the upstream',
                 'waiting for the upstream'
@@ -782,68 +823,54 @@ export const PROVIDER_FAILURE_RULES = [
         }
     },
     /**
-     * WorkBuddy 会话被上游吊销（401 + invalid_grant / refresh token revoked / 12153）：
-     * 客户端重登也无用，必须重新扫码登录 —— refresh token 已被上游作废，本地换不出新凭证。
-     *
-     * 为什么要单列：按通用 401 只锁 1 小时（accountHardBlockSec），到期后 Router 又会选中
-     * 这个废号再撞一次；客户端收到 401 还会原地重试，于是同一个废号被反复打，
-     * 每次都白消耗一发上游、还把别的号的机会挤掉。锁 6 小时挡住一整轮重试，
-     * 又不会跨天挡住重新登录后的号。
-     *
-     * 处置口径：只锁这一个号（同渠道其它号凭证都好），本单换号重试；
-     * 不退避渠道（退渠道 = 让另外 8 个号白闲）、不罚换号锁、不计条目熔断
-     * （kind 用 auth，不在 entryFuse 的计数口径里）。
+     * WorkBuddy 账号积分 / 额度用尽：上游明说积分不够、套餐用尽 —— 是**号**的问题
+     * （同渠道其它号余额正常），只冷却该号，不退避渠道、不计 429 升级、不罚换号锁。
+     * 网关把上游 429 包成 500 proxy_error，识别靠 message 里的额度字样。
      */
     {
-        id: 'workbuddy2api-session-revoked',
-        access: ACCESS_WORKBUDDY2API,
-        provider: 'wb',
-        label: 'WorkBuddy 会话被上游吊销（401 / invalid_grant / 12153）',
+        id: 'workbuddy-credit-exhausted',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 账号额度用尽（上游 14018 / 积分不足）',
         match: {
-            statuses: [401],
-            // hub 把上游正文原样塞进 message（"upstream 401: {…}"），上游业务码只能按文本认。
-            // 这几串是 hub 侧判「不可续期」用的同一批证据（wb_accounts._refresh_revocation_diagnostic）：
-            // 「refresh token revoked」/「invalid_grant」/「externalRevocation」/ 12153。
-            // 「Session has been revoked」是上游对已失效会话的固定说法。
+            statuses: [500, 429, 402],
             ignoreCase: true,
             messageIncludes: [
-                'session has been revoked',
-                'invalid_grant',
-                'refresh token revoked',
-                'refresh_token_revoked',
-                'externalrevocation',
-                // 12153 只认 JSON 里的码字段形态（裸数字会撞上 32 位十六进制 requestId 里的巧合子串）
-                '"code":12153',
-                '"code": 12153',
-                '上游已吊销'
+                '积分余额不足',
+                '积分已耗尽',
+                '额度已用尽',
+                '"code":14018',
+                '"code": 14018',
+                'insufficient credit',
+                'credit exhausted',
+                'credits exhausted'
             ]
         },
         decision: {
-            kind: 'auth',
+            kind: 'quota',
             retryable: true,
-            // 只锁这一个号：同渠道其它号凭证完好，照常服务
-            accountCooldownSec: FIXED_FAILURE_SEC.workbuddyRevokedLock,
+            // 额度是号自己的问题：只歇该号，渠道照常
+            accountCooldownSec: FIXED_FAILURE_SEC.workbuddyCreditLock,
             channelBackoffSec: null,
             punishChannel: false,
-            reason: 'WorkBuddy 会话被上游吊销（refresh token 已作废，需重新扫码登录；该号冷却 6 小时，本单换号重试）'
+            reason: 'WorkBuddy 该号额度用尽（只冷却该号，本单换号 / 换渠道重试；不退避渠道）'
         }
     },
     /**
-     * WorkBuddy 定址号「这个模型」不可用（hub 回 503「pinned account ... is not usable right now:
-     * 模型 X 冷却 剩余 3 min」/「该模型仅限 PRO 账号」/「该模型今日额度用尽」/「该模型已被人工禁用」）：
+     * WorkBuddy 定址号「这个模型」不可用（网关回 `is not usable right now: 模型 X 冷却 …`）：
      * 号本身是好的，只是这一个模型接不了 —— 只排除「号 × 模型」，同号其它模型照常。
      *
-     * **必须排在下面「号不可用」规则之前**：两条都是 503 + not usable right now，
+     * **必须排在下面「号不可用」规则之前**：两条都是 500 + not usable right now，
      * 匹配器先命中先返回。如果先命中号级规则，一个 3 分钟的模型冷却会被锁成整号 1 小时，
      * 同号其它模型跟着白闲 —— 正是要避免的误伤。
      */
     {
-        id: 'workbuddy2api-model-unusable',
-        access: ACCESS_WORKBUDDY2API,
-        provider: 'wb',
-        label: 'WorkBuddy 定址号该模型不可用（503 / 模型冷却 / 仅限 PRO）',
+        id: 'workbuddy-model-unusable',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 定址号该模型不可用（模型冷却 / 仅限 PRO）',
         match: {
-            statuses: [503],
+            statuses: [500, 503],
             ignoreCase: true,
             messageIncludes: [
                 'not usable right now: 模型 ',
@@ -864,8 +891,8 @@ export const PROVIDER_FAILURE_RULES = [
         }
     },
     /**
-     * WorkBuddy 定址号此刻接不了单（hub 回 503「pinned account '...' is not usable right now: …」）：
-     * 号被停用 / 封禁 / 凭证过期 / 熔断 / 余额或额度用尽 —— hub 判**整个号**这会儿不能接单。
+     * WorkBuddy 定址号此刻接不了单（网关回 `is not usable right now: 已停用 / 账号封禁 / 凭证已过期 …`）：
+     * hub 判**整个号**这会儿不能接单。
      *
      * 为什么要单列：落通用 5xx 会退避整条渠道（channelBackoffSec）—— 一个号不可用，
      * 9 个号里 8 个好好的被连坐白闲。这里只歇这一个号 1 小时，本单换号继续。
@@ -875,12 +902,12 @@ export const PROVIDER_FAILURE_RULES = [
      * 不靠裸「已停用」这类短词误伤别处的 503 文案。
      */
     {
-        id: 'workbuddy2api-account-unusable',
-        access: ACCESS_WORKBUDDY2API,
-        provider: 'wb',
-        label: 'WorkBuddy 定址号不可用（503 / pinned account not usable）',
+        id: 'workbuddy-account-unusable',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 定址号不可用（网关 500 / not usable right now）',
         match: {
-            statuses: [503],
+            statuses: [500, 503],
             ignoreCase: true,
             messageIncludes: [
                 'not usable right now: 账号封禁',
@@ -908,21 +935,21 @@ export const PROVIDER_FAILURE_RULES = [
         }
     },
     /**
-     * WorkBuddy 号池暂时抽干（hub 回 503「no usable account for realm 'cn': every candidate is …」）：
+     * WorkBuddy 号池暂时抽干（网关回 `no usable account for realm 'cn': …`）：
      * 池里每个号都在冷却 / 停用 / 吊销 / 额度用尽，此刻一个都派不出。
      *
      * 为什么要单列：落通用 5xx 会退避整条渠道（默认 10 秒起、连续被拒还会升级成长退避），
      * 但这里号本身没坏 —— 是「此刻都不该用」。所以退避渠道一小会儿、**不锁任何号**
      * （锁号会把一个健康的号按在冷却里，等它自己恢复得更慢），本单换渠道重试。
-     * 识别串与上一条互斥：上一条只认「is not usable right now」，本条只认「no usable account」。
+     * 识别串与上一条互斥：上一条只认「not usable right now」，本条只认「no usable account」。
      */
     {
-        id: 'workbuddy2api-pool-empty',
-        access: ACCESS_WORKBUDDY2API,
-        provider: 'wb',
-        label: 'WorkBuddy 号池暂时抽干（503 / no usable account）',
+        id: 'workbuddy-pool-empty',
+        access: ACCESS_AGENT2API,
+        provider: 'workbuddy',
+        label: 'WorkBuddy 号池暂时抽干（网关 500 / no usable account）',
         match: {
-            statuses: [503],
+            statuses: [500, 503],
             ignoreCase: true,
             messageIncludes: [
                 'no usable account',

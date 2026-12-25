@@ -49,8 +49,7 @@ import {
     ACCESS_WILDCARD,
     ACCESS_AGENT2API,
     ACCESS_ZCODE2API,
-    ACCESS_MAGPIE,
-    ACCESS_WORKBUDDY2API
+    ACCESS_MAGPIE
 } from './providerFailureRules.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
@@ -520,10 +519,24 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             source: 'providerFailureRules.js · magpie-usage-cap-429'
         },
         {
+            key: 'workbuddySessionRevoked',
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 会话被上游吊销（网关 500 / 12153 invalid_grant）',
+            trigger: 'workbuddy 渠道（Agent2API 网关官方插件）返回 500 proxy_error，'
+                + '文案含 12153 / invalid_grant / refresh token revoked / 自动续期也失败'
+                + '（上游把 refresh token 一起废了，本地换不出新凭证）',
+            scope: '账号（只锁这一个号）',
+            action: '只冷却该号，同渠道其它号凭证完好照常服务；不退避渠道、不罚换号锁、不计条目熔断；'
+                + '本单换号重试。号重新扫码登录后即恢复',
+            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyRevokedLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · workbuddy-session-revoked'
+        },
+        {
             key: 'workbuddyModelRateLimit',
-            access: ACCESS_WORKBUDDY2API,
-            label: 'WorkBuddy 模型级限流（429 / 上游 6004）',
-            trigger: 'workbuddy2api 的 wb 渠道返回 429，文案含「超出频率限制」/「切换其他模型」/ 6004'
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 模型级限流（上游 6004）',
+            trigger: 'workbuddy 渠道返回 500 proxy_error，文案含「超出频率限制」/「切换其他模型」/ 6004'
                 + ' 或 hub 的模型冷却提示（upstream rate limit reached for this model / cooling the upstream）',
             scope: '账号 × 模型（只排除这个组合）',
             action: '不锁整号、不走出口连带、不退避渠道、不罚换号锁、不计 429 升级；'
@@ -531,59 +544,58 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: '按上游 reset_at（24 小时信任上限，保 60 秒下限）；'
                 + '没给恢复时刻按通用 429 兜底冷却（accountCooldownSec + 抖动）',
             params: [],
-            source: 'providerFailureRules.js · workbuddy2api-model-rate-limit'
+            source: 'providerFailureRules.js · workbuddy-model-rate-limit'
         },
         {
-            key: 'workbuddySessionRevoked',
-            access: ACCESS_WORKBUDDY2API,
-            label: 'WorkBuddy 会话被上游吊销（401 / invalid_grant / 12153）',
-            trigger: 'workbuddy2api 的 wb 渠道返回 401，文案含 Session has been revoked / invalid_grant / '
-                + 'refresh token revoked / externalRevocation / 12153（上游把 refresh token 一起废了，本地换不出新凭证）',
+            key: 'workbuddyCreditExhausted',
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 账号额度用尽（上游 14018 / 积分不足）',
+            trigger: 'workbuddy 渠道返回 500 proxy_error，文案含「积分余额不足」/「额度已用尽」/ 14018'
+                + ' / insufficient credit（是号的问题，同渠道其它号余额正常）',
             scope: '账号（只锁这一个号）',
-            action: '只冷却该号，同渠道其它号凭证完好照常服务；不退避渠道、不罚换号锁、不计条目熔断；'
-                + '本单换号重试。号重新扫码登录后即恢复',
-            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyRevokedLock)}（固定策略值，不可配、不抖动）`,
+            action: '只冷却该号，本单换号 / 换渠道重试；不退避渠道、不罚换号锁、不计 429 升级',
+            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyCreditLock)}（固定策略值，不可配、不抖动）`,
             params: [],
-            source: 'providerFailureRules.js · workbuddy2api-session-revoked'
+            source: 'providerFailureRules.js · workbuddy-credit-exhausted'
         },
         {
             key: 'workbuddyAccountUnusable',
-            access: ACCESS_WORKBUDDY2API,
-            label: 'WorkBuddy 定址号此刻不可用（503 / pinned account not usable）',
-            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 not usable right now 且原因是号级'
-                + '（已停用 / 账号封禁 / 凭证过期 / 熔断 / 余额或额度用尽）',
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 定址号此刻不可用（网关 500 / not usable right now）',
+            trigger: 'workbuddy 渠道返回 500 proxy_error，文案含 not usable right now 且原因是号级'
+                + '（已停用 / 账号封禁 / 凭证已过期 / 熔断 / 余额或额度用尽）',
             scope: '账号（只锁这一个号）',
             action: '只冷却该号，不退避整条渠道（同渠道其它号照常服务）、不罚换号锁、不计条目熔断；'
                 + '本单换号重试',
             current: `${asDuration(FIXED_FAILURE_SEC.workbuddyAccountUnusableLock)}（固定策略值，不可配、不抖动）`,
             params: [],
-            source: 'providerFailureRules.js · workbuddy2api-account-unusable'
+            source: 'providerFailureRules.js · workbuddy-account-unusable'
         },
         {
             key: 'workbuddyModelUnusable',
-            access: ACCESS_WORKBUDDY2API,
-            label: 'WorkBuddy 定址号该模型不可用（503 / 模型冷却 / 仅限 PRO）',
-            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 not usable right now 且原因是模型级'
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 定址号该模型不可用（模型冷却 / 仅限 PRO）',
+            trigger: 'workbuddy 渠道返回 500 proxy_error，文案含 not usable right now 且原因是模型级'
                 + '（模型冷却 / 该模型仅限 PRO 账号 / 该模型今日额度用尽 / 该模型被人工禁用）',
             scope: '账号 × 模型（只排除这个组合）',
             action: '不锁整号（同号其它模型照常）、不退避渠道、不罚换号锁；'
                 + '只排除该号在该模型上的服务，本单换号重试',
             current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.workbuddyModelUnusableExclude)}（固定策略值，不可配、不抖动）`,
             params: [],
-            source: 'providerFailureRules.js · workbuddy2api-model-unusable'
+            source: 'providerFailureRules.js · workbuddy-model-unusable'
         },
         {
             key: 'workbuddyPoolEmpty',
-            access: ACCESS_WORKBUDDY2API,
-            label: 'WorkBuddy 号池暂时抽干（503 / no usable account）',
-            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 no usable account / no healthy account'
+            access: ACCESS_AGENT2API,
+            label: 'WorkBuddy 号池暂时抽干（网关 500 / no usable account）',
+            trigger: 'workbuddy 渠道返回 500 proxy_error，文案含 no usable account / no healthy account'
                 + '（池里每个号都在冷却 / 停用 / 吊销 / 额度用尽，此刻一个都派不出）',
             scope: '整条渠道（不锁任何号）',
             action: '不锁号（号没坏，是此刻都不该用；锁号反而拖慢它自己恢复），只退避整条渠道一小会儿；'
                 + '本单换渠道重试',
             current: `${asDuration(FIXED_FAILURE_SEC.workbuddyPoolEmptyBackoff)}（固定策略值，不可配、不抖动）`,
             params: [],
-            source: 'providerFailureRules.js · workbuddy2api-pool-empty'
+            source: 'providerFailureRules.js · workbuddy-pool-empty'
         },
         {
             key: 'externalInflight',

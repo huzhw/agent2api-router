@@ -8,7 +8,8 @@ import { EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
  * 外部并发闸：入口读数 → 发不发（纯判定），以及运行时的刷新 / 过期 / 被拒升级。
  */
 
-const PROVIDER = 'wb';
+// 2026-12-25：WorkBuddy 改由 Agent2API 网关的官方 workbuddy 插件接管，闸目标随之改名
+const PROVIDER = 'workbuddy';
 
 test('纯判定：发出去之后仍给其它调用方留够路数才放行', () => {
     // 上限 4、留 2 路：在飞 1 时发出去是 2，还剩 2 路 → 放行
@@ -36,7 +37,7 @@ test('纯判定：读数不完整一律放行，不拿缺数当满载', () => {
 });
 
 test('闸目标：只有登记的渠道受闸', () => {
-    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）');
+    assert.equal(targetOf(PROVIDER)?.label, 'WorkBuddy 账号池（Agent2API 网关 · 官方 workbuddy 插件）');
     assert.equal(targetOf('trae'), null);
     assert.equal(targetOf(''), null);
 });

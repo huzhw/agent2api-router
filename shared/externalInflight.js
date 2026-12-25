@@ -20,16 +20,17 @@ export const PANEL_INFLIGHT_CODE = 'panel_inflight_limit';
  * 闸的目标：哪个渠道的上游是哪个入口、给其它调用方留几路、这条渠道属于哪个接入。
  * 渠道 id 是裸渠道 id（接入层的渠道用它自己的渠道 id）。
  * 渠道删了 / 换了 id 要同步这里：旧的自定义提供商渠道 `custom-4d3e7712d39c` 已从网关删除，目标一并撤掉；
- * WorkBuddy 改由 Router 直连 hub 后，目标挂到直连接入的 `wb` 渠道（面板那条 `wbhub` 已停用）。
+ * WorkBuddy 2026-12-25 改由 Agent2API 网关的官方 workbuddy 插件接管（provider=`workbuddy`，
+ * 属 agent2api 接入），旧 hub 直连接入 `workbuddy2api::wb` 与面板 `wbhub` 入口都已退役。
  *
- * 读数地址仍是面板的「统一网关」总览：Router 不再经过面板，这份在飞数现在只反映 DSH 的流量。
+ * 读数地址仍是面板的「统一网关」总览：Router 不经过面板，这份在飞数现在只反映 DSH 那侧的流量。
  * 留着这道闸的意义是「DSH 忙的时候 Router 让路」，两边共用同一批 WorkBuddy 号与上游额度。
  */
 export const EXTERNAL_INFLIGHT_TARGETS = [
     {
-        provider: 'wb',
-        access: 'workbuddy2api',
-        label: 'WorkBuddy 账号池（WorkBuddy2API Hub 直连）',
+        provider: 'workbuddy',
+        access: 'agent2api',
+        label: 'WorkBuddy 账号池（Agent2API 网关 · 官方 workbuddy 插件）',
         /** 入口并发读数地址（面板「统一网关」总览，本机无鉴权；统计的是 DSH 那侧的在飞） */
         url: 'http://127.0.0.1:18787/api/uni/overview',
         reserve: EXTERNAL_INFLIGHT_POLICY.reserve

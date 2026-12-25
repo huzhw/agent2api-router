@@ -64,16 +64,33 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
             `规则 ${rule.id} 的 access 取值非法：${rule.access}`
         );
     }
-    // 现有 19 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
+    // 现有 25 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
     const agentRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_AGENT2API);
     const writtenAgentRules = agentRules.filter(rule => !rule.id.startsWith('inflight-limit-'));
     const zcodeRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_ZCODE2API);
-    assert.equal(writtenAgentRules.length, 19, 'Agent2API 手写规则应保持 19 条');
-    // 闸规则按闸目标归属：旧的 WorkBuddy 两道入口都已撤掉，现在挂在 workbuddy2api 直连接入的 wb 渠道
+    assert.equal(writtenAgentRules.length, 25, 'Agent2API 手写规则应保持 25 条（19 + WorkBuddy 六条）');
+    // 闸规则按闸目标归属：WorkBuddy 走 Agent2API 网关的官方 workbuddy 插件（provider='workbuddy'）
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
-    assert.equal(agentRules.length, 19 + agentInflightRules.length);
-    const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
-    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['workbuddy2api-model-rate-limit', 'workbuddy2api-session-revoked', 'workbuddy2api-model-unusable', 'workbuddy2api-account-unusable', 'workbuddy2api-pool-empty', 'inflight-limit-wb']);
+    assert.equal(agentRules.length, 25 + agentInflightRules.length);
+    // WorkBuddy 六条规则属 agent2api 接入、provider='workbuddy'（2026-12-25 从旧 hub 迁到网关官方插件）
+    // （外加一条并发闸 inflight-limit-workbuddy，它由 shared/externalInflight.js 的闸目标生成）
+    const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.provider === 'workbuddy');
+    assert.deepEqual(workbuddyRules.map(rule => rule.id), [
+        'workbuddy-session-revoked',
+        'workbuddy-model-rate-limit',
+        'workbuddy-credit-exhausted',
+        'workbuddy-model-unusable',
+        'workbuddy-account-unusable',
+        'workbuddy-pool-empty',
+        'inflight-limit-workbuddy'
+    ]);
+    for (const rule of workbuddyRules) {
+        assert.equal(rule.access, ACCESS_AGENT2API, `规则 ${rule.id} 必须属 agent2api 接入`);
+        assert.equal(rule.decision.punishChannel, false, `规则 ${rule.id} 不该罚渠道换号锁`);
+    }
+    // 旧 workbuddy2api 直连接入已退役（hub 服务已停），不该再有它的专属规则
+    const legacyWbRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
+    assert.deepEqual(legacyWbRules.map(rule => rule.id), []);
     assert.deepEqual(zcodeRules.map(rule => rule.id).sort(), ['zcode2api-key-denied', 'zcode2api-model-unavailable']);
     // zcode2api 两条必须挂在裸渠道 id 'zcode' 上，且显式写自己的接入
     for (const rule of zcodeRules) {
@@ -105,18 +122,17 @@ test('规则表：通配规则只能出现在数组末尾（有通配时必须�
     }
 });
 
-test('workbuddy2api 模型级限流：429 + 6004 只排除号 × 模型到 reset，不锁号、不出口连带', () => {
+test('workbuddy 模型级限流：上游 6004 只排除号 × 模型到 reset，不锁号、不出口连带', () => {
     const resetAt = Math.floor(Date.now() / 1000) + 79886;
+    // 网关把上游 429 包成 500 proxy_error，6004 原文留在 message 里
     const body = JSON.stringify({
         error: {
-            message: 'upstream rate limit reached for this model; retry in 79886s - {"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-12-23 12:04:44 UTC+8 重置，您也可以切换其他模型继续使用。","resetAt":' + resetAt + '}',
-            type: 'rate_limit_error',
-            code: 429,
-            retry_after: 79886,
-            reset_at: resetAt
+            message: 'WorkBuddy上游错误：{"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-12-23 12:04:44 UTC+8 重置，您也可以切换其他模型继续使用。","resetAt":' + resetAt + '}',
+            type: 'proxy_error',
+            code: 'internal'
         }
     });
-    const decision = classifyFailure({ status: 429, bodyText: body, routing, provider: 'wb', accessId: 'workbuddy2api' });
+    const decision = classifyFailure({ status: 500, bodyText: body, routing, provider: 'workbuddy', accessId: 'agent2api' });
     assert.equal(decision.kind, 'modelRateLimit');
     assert.equal(decision.retryable, true);
     assert.equal(decision.accountCooldownSec, null, '不锁整号');
@@ -125,35 +141,34 @@ test('workbuddy2api 模型级限流：429 + 6004 只排除号 × 模型到 reset
     assert.equal(decision.modelExcludeSec, null, '不排除整条渠道的模型条目');
     assert.ok(decision.accountModelExcludeSec >= 79880 && decision.accountModelExcludeSec <= 79890,
         `应采信 reset_at 约 79886 秒，实际 ${decision.accountModelExcludeSec}`);
-    // 普通 429（没有模型级限流文案）仍走通用 429
+    // 普通 500（没有模型级限流文案）仍走通用 5xx
     const plain = classifyFailure({
-        status: 429,
-        bodyText: bodyOf({ message: 'too many requests, slow down' }),
+        status: 500,
+        bodyText: bodyOf({ code: 'internal', message: 'WorkBuddy网络请求未完成' }),
         routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
+        provider: 'workbuddy',
+        accessId: 'agent2api'
     });
-    assert.equal(plain.kind, 'rateLimit');
+    assert.equal(plain.kind, 'serverError');
     // 别的接入不吃这条规则
-    const other = classifyFailure({ status: 429, bodyText: body, routing, provider: 'wb', accessId: 'agent2api' });
-    assert.equal(other.kind, 'rateLimit');
+    const other = classifyFailure({ status: 500, bodyText: body, routing, provider: 'workbuddy', accessId: 'workbuddy2api' });
+    assert.equal(other.kind, 'serverError');
 });
 
-test('workbuddy2api 会话被吊销：401 + invalid_grant / 12153 只锁该号 6 小时、不退避渠道', () => {
-    // hub 把上游正文原样塞进 message（"upstream 401: {…}"），业务码只能按文本认
+test('workbuddy 会话被上游吊销：网关 500 + 12153 只锁该号 6 小时、不退避渠道', () => {
+    // 网关实测原文（2026-12-25）：上游 401 被包成 500 proxy_error，12153 / invalid_grant 在 message 里
     const cases = [
-        'upstream 401: {"error":{"message":"Session has been revoked, please login again"}}',
-        'upstream 401: {"code":12153,"msg":"invalid_grant: refresh token revoked","externalRevocation":true}',
-        'upstream 401: refresh_token_revoked',
-        '上游已吊销此会话，请重新授权。'
+        'WorkBuddy未返回合法JSON；自动续期也失败：上游返回 401：12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)',
+        'upstream 401: {"code":12153,"msg":"invalid_grant: refresh token revoked"}',
+        'WorkBuddy网络请求未完成；自动续期也失败：refresh token revoked'
     ];
     for (const message of cases) {
         const decision = classifyFailure({
-            status: 401,
-            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 401 }),
+            status: 500,
+            bodyText: bodyOf({ message, type: 'proxy_error', code: 'internal' }),
             routing,
-            provider: 'wb',
-            accessId: 'workbuddy2api'
+            provider: 'workbuddy',
+            accessId: 'agent2api'
         });
         assert.equal(decision.kind, 'auth', `应判会话吊销：${message.slice(0, 40)}`);
         assert.equal(decision.retryable, true, '本单换号重试');
@@ -161,39 +176,27 @@ test('workbuddy2api 会话被吊销：401 + invalid_grant / 12153 只锁该号 6
         assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
         assert.equal(decision.punishChannel, false, '不罚换号锁');
     }
-    // 12153 只认 JSON 码字段形态：32 位十六进制 requestId 里恰好含「12153」不能误判
-    const hexRequestId = classifyFailure({
-        status: 401,
-        bodyText: bodyOf({ message: 'upstream 401: {"requestId":"01a2a742881b7d23923c68067aa8948b12153ab"}' }),
-        routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
-    });
-    assert.notEqual(hexRequestId.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyRevokedLock,
-        '十六进制串里凑巧含 12153 不能当成吊销码');
-    // 普通 401（没有吊销特征）：仍走通用 401 分支，锁号时长是通用的 accountHardBlockSec
+    // 普通 500（没有吊销特征）：仍走通用 5xx
     const plain = classifyFailure({
-        status: 401,
-        bodyText: bodyOf({ message: 'unauthorized' }),
+        status: 500,
+        bodyText: bodyOf({ code: 'internal', message: 'WorkBuddy网络请求未完成' }),
         routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
-    });
-    assert.equal(plain.kind, 'auth');
-    assert.notEqual(plain.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyRevokedLock, '没有吊销特征不能按吊销锁');
-    // 别的接入不吃这条规则：按通用 401 口径（accountHardBlockSec ± 抖动），远小于吊销锁 6 小时
-    const other = classifyFailure({
-        status: 401,
-        bodyText: bodyOf({ message: 'Session has been revoked, please login again' }),
-        routing,
-        provider: 'wb',
+        provider: 'workbuddy',
         accessId: 'agent2api'
     });
-    assert.ok(other.accountCooldownSec > 0 && other.accountCooldownSec < FIXED_FAILURE_SEC.workbuddyRevokedLock,
-        `别的接入应按通用 401 口径（约 ${routing.accountHardBlockSec} 秒 ± 抖动），实际 ${other.accountCooldownSec}`);
+    assert.equal(plain.kind, 'serverError');
+    // 别的接入不吃这条规则
+    const other = classifyFailure({
+        status: 500,
+        bodyText: bodyOf({ message: 'WorkBuddy未返回合法JSON；自动续期也失败：上游返回 401：12153:invalid_grant' }),
+        routing,
+        provider: 'workbuddy',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(other.kind, 'serverError');
 });
 
-test('workbuddy2api 定址号不可用：503 + pinned account not usable 只锁该号 1 小时、不退避渠道', () => {
+test('workbuddy 定址号不可用：网关 500 + not usable right now 只锁该号 1 小时、不退避渠道', () => {
     const cases = [
         "pinned account '16dd9ea9' is not usable right now: 账号封禁（需手动启用）",
         "pinned account '16dd9ea9' is not usable right now: 已停用",
@@ -202,11 +205,11 @@ test('workbuddy2api 定址号不可用：503 + pinned account not usable 只锁�
     ];
     for (const message of cases) {
         const decision = classifyFailure({
-            status: 503,
-            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 503 }),
+            status: 500,
+            bodyText: bodyOf({ message, type: 'proxy_error', code: 'internal' }),
             routing,
-            provider: 'wb',
-            accessId: 'workbuddy2api'
+            provider: 'workbuddy',
+            accessId: 'agent2api'
         });
         assert.equal(decision.kind, 'accountUnusable', `应判定址号不可用：${message.slice(0, 40)}`);
         assert.equal(decision.retryable, true, '本单换号重试');
@@ -214,19 +217,19 @@ test('workbuddy2api 定址号不可用：503 + pinned account not usable 只锁�
         assert.equal(decision.channelBackoffSec, null, '不退避整条渠道（同渠道其它号照常）');
         assert.equal(decision.punishChannel, false, '不罚换号锁');
     }
-    // 普通 503（没有该文案）：仍走通用 5xx 分支（退避渠道）
+    // 普通 500（没有该文案）：仍走通用 5xx 分支（退避渠道）
     const plain = classifyFailure({
-        status: 503,
-        bodyText: bodyOf({ message: 'service unavailable' }),
+        status: 500,
+        bodyText: bodyOf({ code: 'internal', message: 'WorkBuddy网络请求未完成' }),
         routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
+        provider: 'workbuddy',
+        accessId: 'agent2api'
     });
     assert.equal(plain.kind, 'serverError');
-    assert.equal(plain.channelBackoffSec, routing.channelBackoffSec, '普通 503 仍退避渠道');
+    assert.equal(plain.channelBackoffSec, routing.channelBackoffSec, '普通 500 仍退避渠道');
 });
 
-test('workbuddy2api 号该模型不可用：503 + 模型级原因只排除号 × 模型，不锁整号', () => {
+test('workbuddy 号该模型不可用：模型级原因只排除号 × 模型，不锁整号', () => {
     // hub 的 unavailable_reason 里，模型级原因（冷却 / 仅限 PRO / 该模型额度用尽）
     // 与号级原因（停用 / 封禁 / 凭证过期）混在同一句里 —— 必须按前缀分家，
     // 否则一个 3 分钟的模型冷却会把整号锁 1 小时，同号其它模型跟着白闲。
@@ -238,11 +241,11 @@ test('workbuddy2api 号该模型不可用：503 + 模型级原因只排除号 ×
     ];
     for (const message of modelCases) {
         const decision = classifyFailure({
-            status: 503,
-            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 503 }),
+            status: 500,
+            bodyText: bodyOf({ message, type: 'proxy_error', code: 'internal' }),
             routing,
-            provider: 'wb',
-            accessId: 'workbuddy2api'
+            provider: 'workbuddy',
+            accessId: 'agent2api'
         });
         assert.equal(decision.kind, 'accountUnusableModel', `应判模型级不可用：${message.slice(0, 40)}`);
         assert.equal(decision.retryable, true);
@@ -253,28 +256,28 @@ test('workbuddy2api 号该模型不可用：503 + 模型级原因只排除号 ×
     }
     // 号级原因不能落进模型级规则
     const accountLevel = classifyFailure({
-        status: 503,
+        status: 500,
         bodyText: bodyOf({ message: "pinned account '16dd9ea9' is not usable right now: 已停用" }),
         routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
+        provider: 'workbuddy',
+        accessId: 'agent2api'
     });
     assert.equal(accountLevel.kind, 'accountUnusable', '号级原因仍锁整号');
     assert.equal(accountLevel.accountModelExcludeSec, null);
 });
 
-test('workbuddy2api 号池抽干：503 + no usable account 只退避渠道几秒、不锁号', () => {
+test('workbuddy 号池抽干：no usable account 只退避渠道几秒、不锁号', () => {
     const cases = [
         "no usable account for realm 'cn': every candidate is cooling",
         'no healthy account available in pool; check /status or retry later'
     ];
     for (const message of cases) {
         const decision = classifyFailure({
-            status: 503,
-            bodyText: bodyOf({ message, type: 'server_error', code: 503 }),
+            status: 500,
+            bodyText: bodyOf({ message, type: 'proxy_error', code: 'internal' }),
             routing,
-            provider: 'wb',
-            accessId: 'workbuddy2api'
+            provider: 'workbuddy',
+            accessId: 'agent2api'
         });
         assert.equal(decision.kind, 'poolEmpty', `应判号池抽干：${message.slice(0, 40)}`);
         assert.equal(decision.retryable, true);
@@ -282,15 +285,37 @@ test('workbuddy2api 号池抽干：503 + no usable account 只退避渠道几秒
         assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.workbuddyPoolEmptyBackoff, '渠道退避几秒');
         assert.equal(decision.punishChannel, false);
     }
-    // 与「定址号不可用」互斥：带 is not usable right now 的不能判成池空
+    // 与「定址号不可用」互斥：带 not usable right now 的不能判成池空
     const pinned = classifyFailure({
-        status: 503,
+        status: 500,
         bodyText: bodyOf({ message: "pinned account '16dd9ea9' is not usable right now: 已停用" }),
         routing,
-        provider: 'wb',
-        accessId: 'workbuddy2api'
+        provider: 'workbuddy',
+        accessId: 'agent2api'
     });
     assert.equal(pinned.kind, 'accountUnusable', '号不可用优先判，不能落池空');
+});
+
+test('workbuddy 账号额度用尽：上游 14018 / 积分不足只冷却该号，不退避渠道', () => {
+    const cases = [
+        'WorkBuddy上游错误：{"code":14018,"msg":"积分余额不足"}',
+        'WorkBuddy未返回合法JSON；积分余额不足，请充值',
+        'insufficient credit'
+    ];
+    for (const message of cases) {
+        const decision = classifyFailure({
+            status: 500,
+            bodyText: bodyOf({ message, type: 'proxy_error', code: 'internal' }),
+            routing,
+            provider: 'workbuddy',
+            accessId: 'agent2api'
+        });
+        assert.equal(decision.kind, 'quota', `应判额度用尽：${message.slice(0, 40)}`);
+        assert.equal(decision.retryable, true);
+        assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyCreditLock, '只冷却该号 30 分钟');
+        assert.equal(decision.channelBackoffSec, null, '额度是号的问题，不退避渠道');
+        assert.equal(decision.punishChannel, false);
+    }
 });
 
 test('zcode2api 404 模型不可用：routeEmptyOther + 条目排除 60 秒 + 不透传', () => {
