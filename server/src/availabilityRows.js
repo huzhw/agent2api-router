@@ -1,17 +1,22 @@
 /**
- * 可用渠道逐条表（大屏「可用渠道」表格用）：把调度器探测结果摊成「一族一行」。
+ * 可用渠道读数（大屏「可用渠道」表格用）：把调度器探测结果摊成「一族一行」，
+ * 并按梯队汇总「可用数 / 分母」。
  *
- * 口径与 `/api/router/availability` 的 `available` / `total` 完全一致（按渠道族去重）：
+ * 逐条表四档（按渠道族去重）：
  * - `available`：正常梯队此刻能接，按调度顺序排（第一条就是现在真会打的那条）；
  * - `candidate`：候选梯队能接（第二梯队，正常渠道能接时不参与）—— 单独一档，不混进可用数；
  * - `backup`：备选梯队能接（第三梯队，正常与候选渠道能接时不参与）—— 单独一档；
  * - `blocked`：接不了，带原因码（渠道级优先：退避 / 并发满 / 换号锁 / 外部闸；
  *   成员级其次：条目下没有过门卫的账号 / 条目被排除 / 模型已停用…）与明细文字。
  *
+ * 汇总三档（`summarizeTiers`）：分母也按梯队拆开，正常梯队的分母不含候选 / 备选族，
+ * 否则第一梯队永远填不满「可用 / 总数」，可用率还会被后备渠道稀释。
+ *
  * 纯函数：只吃探测结果与族表，不碰运行态、不碰网关。
  */
 
 import { familyKeyOf } from '../../shared/channelFamily.js';
+import { TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
 
 /**
  * 从一次探测结果里按族归并「主因」。
@@ -160,8 +165,8 @@ export function buildAvailabilityRows({ normal, candidates, backups, families, f
     const candidateReason = collectPrimaryReason(candidates, familyOf);
     const backupReason = collectPrimaryReason(backups, familyOf);
 
-    // ④ 接不了的：按分母族补全（保证行数 = total；候选 / 备选族用各自梯队探测的原因，
-    //    不拿正常梯队那条 candidateHeld / backupHeld 当「不可用原因」）
+    // ④ 接不了的：按全部有账号族补全（行数 = 全部族数，含候选 / 备选；它们不占正常梯队分母。
+    //    候选 / 备选族用各自梯队探测的原因，不拿正常梯队那条 candidateHeld / backupHeld 当「不可用原因」）
     for (const family of families) {
         if (seen.has(family)) {
             continue;
@@ -188,4 +193,57 @@ export function buildAvailabilityRows({ normal, candidates, backups, families, f
     }
 
     return rows;
+}
+
+/**
+ * 按梯队汇总「可用数 / 分母」：正常、候选、备选三档各报各的，禁止相加。
+ *
+ * 分母按族去重，每族只算进它所属的那一档（候选优先于备选，与调度器同一份判据）；
+ * 分子只认本档探测出的可用族，并与梯队归属交叉核对 —— 某族已配进候选名单却出现在
+ * 正常梯队探测里时不计入正常档，避免分子分母又错位。
+ *
+ * @param {object} input
+ * @param {Set<string>} input.families 全部有账号的族键（分母来源）
+ * @param {(family: string) => string} input.tierOf 族键 → 梯队名（normal / candidate / backup）
+ * @param {Set<string>} input.normalAvailable 正常梯队探测出的可用族
+ * @param {Set<string>} input.candidateAvailable 候选梯队探测出的可用族
+ * @param {Set<string>} input.backupAvailable 备选梯队探测出的可用族
+ * @returns {{normal: {available: number, total: number}, candidate: {available: number, total: number}, backup: {available: number, total: number}}}
+ *   三档各自的可用数与分母（族去重）
+ */
+export function summarizeTiers({ families, tierOf, normalAvailable, candidateAvailable, backupAvailable }) {
+    const totals = { normal: 0, candidate: 0, backup: 0 };
+    for (const family of families) {
+        const tier = tierOf(family);
+        if (tier === TIER_CANDIDATE) {
+            totals.candidate += 1;
+        } else if (tier === TIER_BACKUP) {
+            totals.backup += 1;
+        } else {
+            totals.normal += 1;
+        }
+    }
+
+    /**
+     * 数某档的可用族：只认归属本档的，串档的不算。
+     *
+     * @param {Set<string>} available 该梯队探测出的可用族
+     * @param {string} tier 梯队名
+     * @returns {number} 可用族数
+     */
+    function countAvailable(available, tier) {
+        let count = 0;
+        for (const family of available) {
+            if (tierOf(family) === tier) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    return {
+        normal: { available: countAvailable(normalAvailable, TIER_NORMAL), total: totals.normal },
+        candidate: { available: countAvailable(candidateAvailable, TIER_CANDIDATE), total: totals.candidate },
+        backup: { available: countAvailable(backupAvailable, TIER_BACKUP), total: totals.backup }
+    };
 }

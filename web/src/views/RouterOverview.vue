@@ -197,7 +197,7 @@ const availableChannels = computed(() => {
     return Number(rows.available) || 0;
 });
 
-/** 有账号的渠道总数（分母，按渠道族去重）：读不到同为 null，与分子同进退 */
+/** 正常梯队有账号的渠道数（分母，按渠道族去重）：读不到同为 null，与分子同进退 */
 const totalChannels = computed(() => {
     const rows = availability.value;
     if (!rows || rows.ok !== true) {
@@ -219,23 +219,33 @@ const availabilityWarn = computed(() => {
 /** 一条渠道都不剩：下一单必排队，状态带转红 */
 const availabilityEmpty = computed(() => availableChannels.value === 0);
 
-/** 候选梯队（第二梯队）可用条数：没配候选名单时为 null，状态带不显示这一段 */
-const candidateAvailable = computed(() => {
-    const rows = availability.value?.candidates;
-    if (!rows || rows.configured !== true) {
+/**
+ * 梯队读数：把候选 / 备选那一段摊成 { available, total }。
+ * 该档没启用（没配名单）时回 null，状态带不显示这一段；三档分母各自独立，不相加。
+ *
+ * @param {{configured?: boolean, available?: number, total?: number}|undefined} section 梯队读数
+ * @returns {{available: number, total: number}|null} 该档可用 / 分母；没启用为 null
+ */
+function tierCountsOf(section) {
+    if (!section || section.configured !== true) {
         return null;
     }
-    return Number(rows.available) || 0;
-});
+    let available = Number(section.available);
+    if (!Number.isFinite(available)) {
+        available = 0;
+    }
+    let total = Number(section.total);
+    if (!Number.isFinite(total)) {
+        total = 0;
+    }
+    return { available, total };
+}
 
-/** 备选梯队（第三梯队）可用条数：没配备选名单时为 null，状态带不显示这一段 */
-const backupAvailable = computed(() => {
-    const rows = availability.value?.backups;
-    if (!rows || rows.configured !== true) {
-        return null;
-    }
-    return Number(rows.available) || 0;
-});
+/** 候选梯队（第二梯队）读数：没配候选名单时为 null，状态带不显示这一段 */
+const candidateCounts = computed(() => tierCountsOf(availability.value?.candidates));
+
+/** 备选梯队（第三梯队）读数：没配备选名单时为 null，状态带不显示这一段 */
+const backupCounts = computed(() => tierCountsOf(availability.value?.backups));
 
 const availabilityTip = computed(() => {
     const rows = availability.value;
@@ -243,6 +253,7 @@ const availabilityTip = computed(() => {
         return '还没读到可用渠道读数';
     }
     const parts = [`口径：${rows.basis ?? '纯文本小请求'}（带图 / 带工具 / 大上下文会再少几条）`];
+    parts.push('分母只数正常梯队（第一梯队）有账号的渠道；候选 / 备选各自单独计，三档不相加');
     const channelRows = Array.isArray(rows.rejected) ? rows.rejected.slice(0, 2) : [];
     const memberRows = Array.isArray(rows.dropped) ? rows.dropped.slice(0, 2) : [];
     if (channelRows.length > 0) {
@@ -458,8 +469,8 @@ onBeforeUnmount(() => {
                     :title="availabilityTip"
                 >
                     可用渠道 <b>{{ availableChannels === null ? '—' : `${availableChannels}/${totalChannels ?? '—'}` }}</b>
-                    <template v-if="candidateAvailable !== null">（另候选 {{ candidateAvailable }}）</template>
-                    <template v-if="backupAvailable !== null">（备选 {{ backupAvailable }}）</template>
+                    <template v-if="candidateCounts !== null">（候选 {{ candidateCounts.available }}/{{ candidateCounts.total }}）</template>
+                    <template v-if="backupCounts !== null">（备选 {{ backupCounts.available }}/{{ backupCounts.total }}）</template>
                 </span>
                 <span class="ro-strip-item" :class="{ 'is-warn': persistenceWarn }">惩罚状态 <b>{{ persistenceText }}</b></span>
 

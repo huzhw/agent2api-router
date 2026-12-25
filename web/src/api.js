@@ -322,6 +322,9 @@ export async function fetchStatus() {
  *
  * 后端对调度器跑一次探测（probe 模式），与真实选路共用同一套门卫，
  * 但不推进游标、不选活跃号、不写锁，纯读。
+ *
+ * 读数按梯队拆开：`available` / `total` 是正常梯队（第一梯队）；`candidates` / `backups`
+ * 各带自己的 `available` / `total`（该梯队可用数 / 该梯队有账号的族数），三档不相加。
  */
 export async function fetchAvailability() {
     return requestJson('/api/router/availability');

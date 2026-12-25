@@ -48,7 +48,7 @@ import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor } from './monitorStats.js';
 import { createScheduler, orderAccountsForPick } from './scheduler.js';
-import { buildAvailabilityRows } from './availabilityRows.js';
+import { buildAvailabilityRows, summarizeTiers } from './availabilityRows.js';
 import { createExternalInflight } from './externalInflight.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { entryFuse } from './entryFuse.js';
@@ -2255,8 +2255,9 @@ app.get('/api/router/external-inflight', async () => externalInflight.status());
  * 探测**不改运行态**：不推进轮换游标、不选活跃号、不写换号锁、不占处理中（scheduler 的 probe 分支）。
  * 实测单次约 0.05 ms（19 渠道 / 20 条目 / 55 号），大屏 5 秒轮询的开销可忽略。
  *
- * upToDate 口径说明：正常梯队、候选梯队与备选梯队分开报 —— 候选 / 备选渠道平时不参与选路
- * （第二 / 第三梯队），只有前面的梯队接不住时才上场，所以不能简单相加。
+ * 读数口径说明：正常梯队、候选梯队与备选梯队分开报，**分母也按梯队拆开** ——
+ * 候选 / 备选渠道平时不参与选路（第二 / 第三梯队），只有前面的梯队接不住时才上场；
+ * 若把它们算进正常梯队的分母，第一梯队永远填不满「可用 / 总数」，可用率还会被稀释。
  */
 app.get('/api/router/availability', async () => {
     const config0 = config.routing ?? {};
@@ -2273,17 +2274,22 @@ app.get('/api/router/availability', async () => {
     const candidates = scheduler.select({ pools, accounts, body: probeBody, probe: true, channelTier: TIER_CANDIDATE });
     const backups = scheduler.select({ pools, accounts, body: probeBody, probe: true, channelTier: TIER_BACKUP });
 
+    // 梯队名单：旧键 fallbackProviders 只做读取兼容，保存后统一写 candidateProviders（与调度器同口径）
+    let candidateSource = config0.candidateProviders;
+    if (!Array.isArray(candidateSource)) {
+        candidateSource = config0.fallbackProviders;
+    }
+    if (!Array.isArray(candidateSource)) {
+        candidateSource = [];
+    }
+    let backupSource = config0.backupProviders;
+    if (!Array.isArray(backupSource)) {
+        backupSource = [];
+    }
     /** 候选名单为空时「候选梯队」这一轮等于没跑，别把它的 0 条当成「候选都挂了」 */
-    const candidateConfigured = (() => {
-        const list = config0.candidateProviders ?? config0.fallbackProviders;
-        return Array.isArray(list) && list.length > 0;
-    })();
-
+    const candidateConfigured = candidateSource.length > 0;
     /** 备选名单为空时同理：这一档没启用，别报 0 条 */
-    const backupConfigured = (() => {
-        const list = config0.backupProviders;
-        return Array.isArray(list) && list.length > 0;
-    })();
+    const backupConfigured = backupSource.length > 0;
 
     /**
      * 分母：当前有账号的渠道数（按**渠道族**去重）。
@@ -2303,37 +2309,59 @@ app.get('/api/router/availability', async () => {
         }
     }
 
+    // 梯队归属：与调度器同一份判据（shared/channelTier.js）。族键剥接入前缀后再判，
+    // 名单写的是裸渠道 id（写基名也能覆盖插件条目）；名单重复写时按候选算（靠前先接单）。
+    const tierGate = buildChannelTierGate({
+        candidateProviders: candidateSource,
+        backupProviders: backupSource
+    });
+    const tierOfFamily = (family) => tierGate.tierOf(rawChannelIdOf(family));
+
     /** 分子也按族去重：一族里两个成员同时可用只算一条渠道 */
     const familyOfProvider = (provider) => familyKeyOf(provider, familyMap);
     const availableFamilies = new Set((normal?.providers ?? []).map(item => familyOfProvider(item.provider)));
     const candidateFamilies = new Set((candidates?.providers ?? []).map(item => familyOfProvider(item.provider)));
     const backupFamilies = new Set((backups?.providers ?? []).map(item => familyOfProvider(item.provider)));
 
+    /**
+     * 三档分母各自拆开：正常梯队的分母只数正常族，候选 / 备选各报
+     * 「该梯队此刻能接几条 / 该梯队有账号几条」。三档禁止相加。
+     */
+    const tierCounts = summarizeTiers({
+        families: providers,
+        tierOf: tierOfFamily,
+        normalAvailable: availableFamilies,
+        candidateAvailable: candidateFamilies,
+        backupAvailable: backupFamilies
+    });
+
     return {
         ok: true,
         at: Date.now(),
         /** 口径说明（页面直接展示，避免读成「所有载荷都接得住」） */
         basis: '纯文本小请求',
-        /** 正常梯队：此刻能接单的渠道数 / 有账号的渠道数 */
-        available: availableFamilies.size,
-        total: providers.size,
+        /** 正常梯队（第一梯队）：此刻能接单的渠道数 / 属于正常梯队且有账号的渠道数 */
+        available: tierCounts.normal.available,
+        total: tierCounts.normal.total,
         /** 正常梯队能接单的渠道清单（按调度顺序，第一条就是现在真会打的那条） */
         providers: (normal?.providers ?? []).map(item => item.provider),
         /** 正常梯队的淘汰原因（渠道级 + 成员级），页面「为什么只剩 N 条」用 */
         rejected: normal?.rejected ?? [],
         dropped: normal?.dropped ?? [],
-        /** 候选梯队（第二梯队）：只有正常渠道接不住时才上场，单独报，不与上面相加 */
+        /** 候选梯队（第二梯队）：只有正常渠道接不住时才上场；单独报可用 / 分母，不与上面相加 */
         candidates: {
             configured: candidateConfigured,
-            available: candidateFamilies.size,
+            available: tierCounts.candidate.available,
+            total: tierCounts.candidate.total,
             providers: candidateConfigured ? (candidates?.providers ?? []).map(item => item.provider) : [],
             rejected: candidateConfigured ? (candidates?.rejected ?? []) : [],
             dropped: candidateConfigured ? (candidates?.dropped ?? []) : []
         },
-        /** 备选梯队（第三梯队）：正常与候选渠道都接不住时才上场，单独报 */
+        /** 备选梯队（第三梯队）：正常与候选渠道都接不住时才上场；单独报可用 / 分母 */
         backups: {
             configured: backupConfigured,
-            available: backupFamilies.size,
+            available: tierCounts.backup.available,
+            total: tierCounts.backup.total,
             providers: backupConfigured ? (backups?.providers ?? []).map(item => item.provider) : [],
             rejected: backupConfigured ? (backups?.rejected ?? []) : [],
             dropped: backupConfigured ? (backups?.dropped ?? []) : []
@@ -2342,8 +2370,8 @@ app.get('/api/router/availability', async () => {
         tier: normal?.tier ?? null,
         /**
          * 逐条表（一族一行）：大屏「可用渠道」表格用。
-         * 口径与上面的 available / total 同源（按渠道族去重），只是把每条渠道摊开：
-         * 可用（按调度顺序）/ 候选（第二梯队，单独一档）/ 备选（第三梯队，单独一档）/ 接不了（带原因码与明细）。
+         * 行数 = 全部有账号族（含候选 / 备选），比正常梯队的分母多 —— 表格要能看到
+         * 后备梯队此刻能不能接、接不了卡在哪；分子分母口径以三档汇总为准。
          */
         rows: buildAvailabilityRows({
             normal,

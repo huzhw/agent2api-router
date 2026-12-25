@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAvailabilityRows } from '../src/availabilityRows.js';
+import { buildAvailabilityRows, summarizeTiers } from '../src/availabilityRows.js';
+import { buildChannelTierGate, TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
+import { rawChannelIdOf } from '../../shared/accessKey.js';
 
 /**
- * 「可用渠道」逐条表：一族一行，口径与 /api/router/availability 的 available / total 一致。
+ * 可用渠道读数：逐条表「一族一行」，加按梯队汇总的「可用 / 分母」。
  *
- * 三档状态：available（正常梯队能接，按调度顺序）/ candidate（第二梯队能接，单独一档）/
- * blocked（接不了，带原因码）。族去重是关键：同族两个成员共享运行态，只能算一条渠道。
+ * 逐条表四档状态：available（正常梯队能接，按调度顺序）/ candidate（第二梯队能接，单独一档）/
+ * backup（第三梯队能接，单独一档）/ blocked（接不了，带原因码）。族去重是关键：
+ * 同族两个成员共享运行态，只能算一条渠道。
+ *
+ * 汇总三档分母按梯队拆开：正常梯队分母不含候选 / 备选族，三档不相加。
  */
 
 /** 族表：族键 → 成员复合键 */
@@ -266,4 +271,71 @@ test('可用渠道表：池里没有条目的渠道（探测看不到它）归�
     assert.equal(deveco.state, 'blocked');
     assert.equal(deveco.reason, 'noEntry', '池里没有条目的渠道原因是「没有可服务条目」');
     assert.equal(deveco.detail, '没有可服务条目');
+});
+
+test('梯队汇总：分母按梯队拆开，正常分母不含候选 / 备选族', () => {
+    const tiers = new Map([
+        ['agent2api::a', TIER_NORMAL],
+        ['agent2api::b', TIER_NORMAL],
+        ['agent2api::cand', TIER_CANDIDATE],
+        ['agent2api::bak', TIER_BACKUP]
+    ]);
+    const tierOf = (family) => {
+        const tier = tiers.get(family);
+        if (tier) {
+            return tier;
+        }
+        return TIER_NORMAL;
+    };
+    const counts = summarizeTiers({
+        families: new Set(tiers.keys()),
+        tierOf,
+        normalAvailable: new Set(['agent2api::a', 'agent2api::cand', 'agent2api::bak']),
+        candidateAvailable: new Set(['agent2api::cand']),
+        backupAvailable: new Set(['agent2api::bak'])
+    });
+
+    assert.equal(counts.normal.total, 2, '正常梯队分母只数正常族');
+    assert.equal(counts.normal.available, 1, '候选 / 备选串进正常可用集合也不算正常档');
+    assert.equal(counts.candidate.total, 1, '候选梯队有自己的分母');
+    assert.equal(counts.candidate.available, 1);
+    assert.equal(counts.backup.total, 1, '备选梯队有自己的分母');
+    assert.equal(counts.backup.available, 1);
+});
+
+test('梯队汇总：名单里有、账号里没有的族不进分母', () => {
+    const tierOf = (family) => {
+        if (family === 'agent2api::cand') {
+            return TIER_CANDIDATE;
+        }
+        return TIER_NORMAL;
+    };
+    const counts = summarizeTiers({
+        families: new Set(['agent2api::a']),
+        tierOf,
+        normalAvailable: new Set(['agent2api::a']),
+        candidateAvailable: new Set(),
+        backupAvailable: new Set()
+    });
+
+    assert.equal(counts.normal.total, 1);
+    assert.equal(counts.normal.available, 1);
+    assert.equal(counts.candidate.total, 0, '有名单但没账号的族不算分母');
+});
+
+test('梯队汇总：族键剥掉接入前缀后判档，名单写基名也认插件条目', () => {
+    const tierGate = buildChannelTierGate({ candidateProviders: ['zcode'], backupProviders: [] });
+    const tierOf = (family) => tierGate.tierOf(rawChannelIdOf(family));
+    const counts = summarizeTiers({
+        families: new Set(['agent2api::zcode-plugin', 'agent2api::other']),
+        tierOf,
+        normalAvailable: new Set(['agent2api::other']),
+        candidateAvailable: new Set(['agent2api::zcode-plugin']),
+        backupAvailable: new Set()
+    });
+
+    assert.equal(counts.candidate.total, 1, 'zcode-plugin 归候选梯队（名单写基名）');
+    assert.equal(counts.candidate.available, 1);
+    assert.equal(counts.normal.total, 1, '正常梯队分母只剩 other');
+    assert.equal(counts.normal.available, 1);
 });

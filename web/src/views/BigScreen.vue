@@ -465,22 +465,28 @@ const availabilityTone = computed(() => {
     return 'ok';
 });
 
-/** 候选梯队（第二梯队）可用条数：没配候选名单时为 null，页面不显示这一段 */
-const candidateAvailable = computed(() => {
+/**
+ * 候选梯队（第二梯队）读数：没配候选名单时为 null，页面不显示这一段。
+ * 返回 { available, total }：候选有自己的分母（该梯队有账号的族数），不与正常梯队相加。
+ */
+const candidateCounts = computed(() => {
     const rows = availability.value?.candidates;
     if (!rows || rows.configured !== true) {
         return null;
     }
-    return numOf(rows.available);
+    return { available: numOf(rows.available), total: numOf(rows.total) };
 });
 
-/** 备选梯队（第三梯队）可用条数：没配备选名单时为 null，页面不显示这一段 */
-const backupAvailable = computed(() => {
+/**
+ * 备选梯队（第三梯队）读数：没配备选名单时为 null，页面不显示这一段。
+ * 返回 { available, total }：备选同样有自己的分母，不与前面两档相加。
+ */
+const backupCounts = computed(() => {
     const rows = availability.value?.backups;
     if (!rows || rows.configured !== true) {
         return null;
     }
-    return numOf(rows.available);
+    return { available: numOf(rows.available), total: numOf(rows.total) };
 });
 
 /** 悬停说明：把淘汰原因摊开，一眼看出「为什么只剩 N 条」 */
@@ -490,6 +496,7 @@ const availabilityTip = computed(() => {
         return '还没读到可用渠道读数';
     }
     const parts = [`口径：${rows.basis ?? '纯文本小请求'}（带图 / 带工具 / 大上下文会再少几条）`];
+    parts.push('分母只数正常梯队（第一梯队）有账号的渠道；候选 / 备选各自单独计，三档不相加');
     const reasonText = reasonTextOf(rows.rejected, rows.dropped);
     if (reasonText) {
         parts.push(`不可用原因：${reasonText}`);
@@ -1513,9 +1520,9 @@ const readFailed = computed(() => error.value !== '');
                     <template v-else>{{ fmtInt(availableChannels) }}<em>/ {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}</em></template>
                 </strong>
                 <span class="bs-kpi-note">
-                    <template v-if="candidateAvailable !== null || backupAvailable !== null">
-                        <template v-if="candidateAvailable !== null">另有候选 {{ candidateAvailable }}</template>
-                        <template v-if="backupAvailable !== null"> · 备选 {{ backupAvailable }}</template>
+                    <template v-if="candidateCounts !== null || backupCounts !== null">
+                        <template v-if="candidateCounts !== null">候选 {{ candidateCounts.available }}/{{ candidateCounts.total }}</template>
+                        <template v-if="backupCounts !== null"> · 备选 {{ backupCounts.available }}/{{ backupCounts.total }}</template>
                     </template>
                     <template v-else>纯文本小请求口径</template>
                 </span>
@@ -1975,7 +1982,7 @@ const readFailed = computed(() => error.value !== '');
                     <h2>可用渠道</h2>
                     <span class="bs-card-meta">
                         <template v-if="availableChannels === null">—</template>
-                        <template v-else>可用 <b>{{ fmtInt(availableChannels) }}</b> / {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}</template>
+                        <template v-else>可用 <b>{{ fmtInt(availableChannels) }}</b> / {{ totalChannels === null ? '—' : fmtInt(totalChannels) }}（第一梯队）</template>
                     </span>
                 </header>
                 <!-- 两列各一张小表：列宽与数据行一致 -->
