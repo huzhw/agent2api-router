@@ -534,6 +534,58 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             source: 'providerFailureRules.js · workbuddy2api-model-rate-limit'
         },
         {
+            key: 'workbuddySessionRevoked',
+            access: ACCESS_WORKBUDDY2API,
+            label: 'WorkBuddy 会话被上游吊销（401 / invalid_grant / 12153）',
+            trigger: 'workbuddy2api 的 wb 渠道返回 401，文案含 Session has been revoked / invalid_grant / '
+                + 'refresh token revoked / externalRevocation / 12153（上游把 refresh token 一起废了，本地换不出新凭证）',
+            scope: '账号（只锁这一个号）',
+            action: '只冷却该号，同渠道其它号凭证完好照常服务；不退避渠道、不罚换号锁、不计条目熔断；'
+                + '本单换号重试。号重新扫码登录后即恢复',
+            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyRevokedLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · workbuddy2api-session-revoked'
+        },
+        {
+            key: 'workbuddyAccountUnusable',
+            access: ACCESS_WORKBUDDY2API,
+            label: 'WorkBuddy 定址号此刻不可用（503 / pinned account not usable）',
+            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 not usable right now 且原因是号级'
+                + '（已停用 / 账号封禁 / 凭证过期 / 熔断 / 余额或额度用尽）',
+            scope: '账号（只锁这一个号）',
+            action: '只冷却该号，不退避整条渠道（同渠道其它号照常服务）、不罚换号锁、不计条目熔断；'
+                + '本单换号重试',
+            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyAccountUnusableLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · workbuddy2api-account-unusable'
+        },
+        {
+            key: 'workbuddyModelUnusable',
+            access: ACCESS_WORKBUDDY2API,
+            label: 'WorkBuddy 定址号该模型不可用（503 / 模型冷却 / 仅限 PRO）',
+            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 not usable right now 且原因是模型级'
+                + '（模型冷却 / 该模型仅限 PRO 账号 / 该模型今日额度用尽 / 该模型被人工禁用）',
+            scope: '账号 × 模型（只排除这个组合）',
+            action: '不锁整号（同号其它模型照常）、不退避渠道、不罚换号锁；'
+                + '只排除该号在该模型上的服务，本单换号重试',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.workbuddyModelUnusableExclude)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · workbuddy2api-model-unusable'
+        },
+        {
+            key: 'workbuddyPoolEmpty',
+            access: ACCESS_WORKBUDDY2API,
+            label: 'WorkBuddy 号池暂时抽干（503 / no usable account）',
+            trigger: 'workbuddy2api 的 wb 渠道返回 503，文案含 no usable account / no healthy account'
+                + '（池里每个号都在冷却 / 停用 / 吊销 / 额度用尽，此刻一个都派不出）',
+            scope: '整条渠道（不锁任何号）',
+            action: '不锁号（号没坏，是此刻都不该用；锁号反而拖慢它自己恢复），只退避整条渠道一小会儿；'
+                + '本单换渠道重试',
+            current: `${asDuration(FIXED_FAILURE_SEC.workbuddyPoolEmptyBackoff)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · workbuddy2api-pool-empty'
+        },
+        {
             key: 'externalInflight',
             // 归属接入跟闸目标走（见 inflightAccess 的说明），不写死 Agent2API
             access: inflightAccess,

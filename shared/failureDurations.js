@@ -122,6 +122,37 @@ export const FIXED_FAILURE_SEC = {
      */
     zcode2apiAuthLock: 600,
     /**
+     * WorkBuddy 会话被上游吊销（401 + invalid_grant / refresh token revoked / 12153）：
+     * 该号冷却 6 小时。
+     * 吊销 = 上游把 refresh token 一起废了，本地换不出新凭证，只有重新扫码登录才救得回。
+     * 按通用 401 只锁 1 小时，到期后 Router 又会选中这个废号再撞一次（客户端还在重试，
+     * 每次都白打一发上游）。6 小时够挡住一整轮客户端重试，又不会跨天挡住重新登录后的号。
+     * 只锁这一个号：同渠道其它号凭证都好，照常服务。
+     */
+    workbuddyRevokedLock: 6 * 3600,
+    /**
+     * WorkBuddy 定址号此刻接不了单（hub 回 503「pinned account ... is not usable right now」）：
+     * 该号冷却 1 小时，渠道不退避。
+     * 落通用 5xx 会退避整条渠道 —— 9 个号里 8 个好好的被连坐白闲。这里只歇这一个号，
+     * 本单换号继续。同理不罚换号锁、不计条目熔断（号坏了不是「这个模型不行」）。
+     */
+    workbuddyAccountUnusableLock: 3600,
+    /**
+     * WorkBuddy 定址号「这个模型」不可用（503 / 模型冷却 / 仅限 PRO / 该模型今日额度用尽）：
+     * 只排除该「号 × 模型」10 分钟，不锁整号。
+     * hub 的「not usable right now」一句话里，号级原因和模型级原因混在一起 ——
+     * 「模型 X 冷却 剩余 3 min」是模型级、「账号封禁」是号级，处置完全不同。
+     * 按模型级排除：同号其它模型照常服务；同模型在冷却期内也不再选它。
+     */
+    workbuddyModelUnusableExclude: 600,
+    /**
+     * WorkBuddy 号池暂时抽干（hub 回 503「no usable account for realm ...」）：
+     * 渠道退避 10 秒，不锁任何号。
+     * 号都在冷却 / 停用 / 吊销里，锁号没有意义（号没坏，是「此刻都不该用」）；
+     * 等一小会儿再试即可，不必退避到分钟级。
+     */
+    workbuddyPoolEmptyBackoff: 10,
+    /**
      * 上游 reset_at 的信任上限（24 小时）：超过按「上游没给时间」处理，走配置兜底 + 抖动。
      * 防异常 / 恶意上游给个远期 reset_at 把号锁到公元后。
      */

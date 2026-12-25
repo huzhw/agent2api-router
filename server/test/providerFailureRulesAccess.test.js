@@ -13,6 +13,7 @@ import {
 import { classifyFailure } from '../src/failurePolicy.js';
 import { buildLockRules } from '../src/lockRules.js';
 import { knownAccessKinds } from '../src/access/registry.js';
+import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 
 /**
  * 渠道失败规则表按接入隔离（2026-12-08）：
@@ -72,7 +73,7 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
     assert.equal(agentRules.length, 19 + agentInflightRules.length);
     const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === 'workbuddy2api');
-    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['workbuddy2api-model-rate-limit', 'inflight-limit-wb']);
+    assert.deepEqual(workbuddyRules.map(rule => rule.id), ['workbuddy2api-model-rate-limit', 'workbuddy2api-session-revoked', 'workbuddy2api-model-unusable', 'workbuddy2api-account-unusable', 'workbuddy2api-pool-empty', 'inflight-limit-wb']);
     assert.deepEqual(zcodeRules.map(rule => rule.id).sort(), ['zcode2api-key-denied', 'zcode2api-model-unavailable']);
     // zcode2api 两条必须挂在裸渠道 id 'zcode' 上，且显式写自己的接入
     for (const rule of zcodeRules) {
@@ -136,6 +137,160 @@ test('workbuddy2api 模型级限流：429 + 6004 只排除号 × 模型到 reset
     // 别的接入不吃这条规则
     const other = classifyFailure({ status: 429, bodyText: body, routing, provider: 'wb', accessId: 'agent2api' });
     assert.equal(other.kind, 'rateLimit');
+});
+
+test('workbuddy2api 会话被吊销：401 + invalid_grant / 12153 只锁该号 6 小时、不退避渠道', () => {
+    // hub 把上游正文原样塞进 message（"upstream 401: {…}"），业务码只能按文本认
+    const cases = [
+        'upstream 401: {"error":{"message":"Session has been revoked, please login again"}}',
+        'upstream 401: {"code":12153,"msg":"invalid_grant: refresh token revoked","externalRevocation":true}',
+        'upstream 401: refresh_token_revoked',
+        '上游已吊销此会话，请重新授权。'
+    ];
+    for (const message of cases) {
+        const decision = classifyFailure({
+            status: 401,
+            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 401 }),
+            routing,
+            provider: 'wb',
+            accessId: 'workbuddy2api'
+        });
+        assert.equal(decision.kind, 'auth', `应判会话吊销：${message.slice(0, 40)}`);
+        assert.equal(decision.retryable, true, '本单换号重试');
+        assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyRevokedLock, '只锁该号 6 小时');
+        assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+        assert.equal(decision.punishChannel, false, '不罚换号锁');
+    }
+    // 12153 只认 JSON 码字段形态：32 位十六进制 requestId 里恰好含「12153」不能误判
+    const hexRequestId = classifyFailure({
+        status: 401,
+        bodyText: bodyOf({ message: 'upstream 401: {"requestId":"01a2a742881b7d23923c68067aa8948b12153ab"}' }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.notEqual(hexRequestId.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyRevokedLock,
+        '十六进制串里凑巧含 12153 不能当成吊销码');
+    // 普通 401（没有吊销特征）：仍走通用 401 分支，锁号时长是通用的 accountHardBlockSec
+    const plain = classifyFailure({
+        status: 401,
+        bodyText: bodyOf({ message: 'unauthorized' }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(plain.kind, 'auth');
+    assert.notEqual(plain.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyRevokedLock, '没有吊销特征不能按吊销锁');
+    // 别的接入不吃这条规则：按通用 401 口径（accountHardBlockSec ± 抖动），远小于吊销锁 6 小时
+    const other = classifyFailure({
+        status: 401,
+        bodyText: bodyOf({ message: 'Session has been revoked, please login again' }),
+        routing,
+        provider: 'wb',
+        accessId: 'agent2api'
+    });
+    assert.ok(other.accountCooldownSec > 0 && other.accountCooldownSec < FIXED_FAILURE_SEC.workbuddyRevokedLock,
+        `别的接入应按通用 401 口径（约 ${routing.accountHardBlockSec} 秒 ± 抖动），实际 ${other.accountCooldownSec}`);
+});
+
+test('workbuddy2api 定址号不可用：503 + pinned account not usable 只锁该号 1 小时、不退避渠道', () => {
+    const cases = [
+        "pinned account '16dd9ea9' is not usable right now: 账号封禁（需手动启用）",
+        "pinned account '16dd9ea9' is not usable right now: 已停用",
+        "pinned account '16dd9ea9' is not usable right now: 凭证已过期",
+        "pinned account '16dd9ea9' is not usable right now: 软限流冷却 剩余 3 min"
+    ];
+    for (const message of cases) {
+        const decision = classifyFailure({
+            status: 503,
+            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 503 }),
+            routing,
+            provider: 'wb',
+            accessId: 'workbuddy2api'
+        });
+        assert.equal(decision.kind, 'accountUnusable', `应判定址号不可用：${message.slice(0, 40)}`);
+        assert.equal(decision.retryable, true, '本单换号重试');
+        assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.workbuddyAccountUnusableLock, '只锁该号 1 小时');
+        assert.equal(decision.channelBackoffSec, null, '不退避整条渠道（同渠道其它号照常）');
+        assert.equal(decision.punishChannel, false, '不罚换号锁');
+    }
+    // 普通 503（没有该文案）：仍走通用 5xx 分支（退避渠道）
+    const plain = classifyFailure({
+        status: 503,
+        bodyText: bodyOf({ message: 'service unavailable' }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(plain.kind, 'serverError');
+    assert.equal(plain.channelBackoffSec, routing.channelBackoffSec, '普通 503 仍退避渠道');
+});
+
+test('workbuddy2api 号该模型不可用：503 + 模型级原因只排除号 × 模型，不锁整号', () => {
+    // hub 的 unavailable_reason 里，模型级原因（冷却 / 仅限 PRO / 该模型额度用尽）
+    // 与号级原因（停用 / 封禁 / 凭证过期）混在同一句里 —— 必须按前缀分家，
+    // 否则一个 3 分钟的模型冷却会把整号锁 1 小时，同号其它模型跟着白闲。
+    const modelCases = [
+        "pinned account '16dd9ea9' is not usable right now: 模型 deepseek-v4.1-flash 冷却 剩余 3 min",
+        "pinned account '16dd9ea9' is not usable right now: 该模型仅限 PRO 账号",
+        "pinned account '16dd9ea9' is not usable right now: 该模型今日额度用尽",
+        "pinned account '16dd9ea9' is not usable right now: 该模型已被人工禁用"
+    ];
+    for (const message of modelCases) {
+        const decision = classifyFailure({
+            status: 503,
+            bodyText: bodyOf({ message, type: 'invalid_request_error', code: 503 }),
+            routing,
+            provider: 'wb',
+            accessId: 'workbuddy2api'
+        });
+        assert.equal(decision.kind, 'accountUnusableModel', `应判模型级不可用：${message.slice(0, 40)}`);
+        assert.equal(decision.retryable, true);
+        assert.equal(decision.accountCooldownSec, null, '不锁整号（同号其它模型照常）');
+        assert.equal(decision.accountModelExcludeSec, FIXED_FAILURE_SEC.workbuddyModelUnusableExclude, '只排除该号 × 该模型');
+        assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+        assert.equal(decision.punishChannel, false);
+    }
+    // 号级原因不能落进模型级规则
+    const accountLevel = classifyFailure({
+        status: 503,
+        bodyText: bodyOf({ message: "pinned account '16dd9ea9' is not usable right now: 已停用" }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(accountLevel.kind, 'accountUnusable', '号级原因仍锁整号');
+    assert.equal(accountLevel.accountModelExcludeSec, null);
+});
+
+test('workbuddy2api 号池抽干：503 + no usable account 只退避渠道几秒、不锁号', () => {
+    const cases = [
+        "no usable account for realm 'cn': every candidate is cooling",
+        'no healthy account available in pool; check /status or retry later'
+    ];
+    for (const message of cases) {
+        const decision = classifyFailure({
+            status: 503,
+            bodyText: bodyOf({ message, type: 'server_error', code: 503 }),
+            routing,
+            provider: 'wb',
+            accessId: 'workbuddy2api'
+        });
+        assert.equal(decision.kind, 'poolEmpty', `应判号池抽干：${message.slice(0, 40)}`);
+        assert.equal(decision.retryable, true);
+        assert.equal(decision.accountCooldownSec, null, '不锁号（号没坏，是此刻都不该用）');
+        assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.workbuddyPoolEmptyBackoff, '渠道退避几秒');
+        assert.equal(decision.punishChannel, false);
+    }
+    // 与「定址号不可用」互斥：带 is not usable right now 的不能判成池空
+    const pinned = classifyFailure({
+        status: 503,
+        bodyText: bodyOf({ message: "pinned account '16dd9ea9' is not usable right now: 已停用" }),
+        routing,
+        provider: 'wb',
+        accessId: 'workbuddy2api'
+    });
+    assert.equal(pinned.kind, 'accountUnusable', '号不可用优先判，不能落池空');
 });
 
 test('zcode2api 404 模型不可用：routeEmptyOther + 条目排除 60 秒 + 不透传', () => {

@@ -781,6 +781,165 @@ export const PROVIDER_FAILURE_RULES = [
             reason: 'WorkBuddy 模型级限流（只排除该号在该模型上的服务，同号其它模型照常；本单换号 / 换渠道重试）'
         }
     },
+    /**
+     * WorkBuddy 会话被上游吊销（401 + invalid_grant / refresh token revoked / 12153）：
+     * 客户端重登也无用，必须重新扫码登录 —— refresh token 已被上游作废，本地换不出新凭证。
+     *
+     * 为什么要单列：按通用 401 只锁 1 小时（accountHardBlockSec），到期后 Router 又会选中
+     * 这个废号再撞一次；客户端收到 401 还会原地重试，于是同一个废号被反复打，
+     * 每次都白消耗一发上游、还把别的号的机会挤掉。锁 6 小时挡住一整轮重试，
+     * 又不会跨天挡住重新登录后的号。
+     *
+     * 处置口径：只锁这一个号（同渠道其它号凭证都好），本单换号重试；
+     * 不退避渠道（退渠道 = 让另外 8 个号白闲）、不罚换号锁、不计条目熔断
+     * （kind 用 auth，不在 entryFuse 的计数口径里）。
+     */
+    {
+        id: 'workbuddy2api-session-revoked',
+        access: ACCESS_WORKBUDDY2API,
+        provider: 'wb',
+        label: 'WorkBuddy 会话被上游吊销（401 / invalid_grant / 12153）',
+        match: {
+            statuses: [401],
+            // hub 把上游正文原样塞进 message（"upstream 401: {…}"），上游业务码只能按文本认。
+            // 这几串是 hub 侧判「不可续期」用的同一批证据（wb_accounts._refresh_revocation_diagnostic）：
+            // 「refresh token revoked」/「invalid_grant」/「externalRevocation」/ 12153。
+            // 「Session has been revoked」是上游对已失效会话的固定说法。
+            ignoreCase: true,
+            messageIncludes: [
+                'session has been revoked',
+                'invalid_grant',
+                'refresh token revoked',
+                'refresh_token_revoked',
+                'externalrevocation',
+                // 12153 只认 JSON 里的码字段形态（裸数字会撞上 32 位十六进制 requestId 里的巧合子串）
+                '"code":12153',
+                '"code": 12153',
+                '上游已吊销'
+            ]
+        },
+        decision: {
+            kind: 'auth',
+            retryable: true,
+            // 只锁这一个号：同渠道其它号凭证完好，照常服务
+            accountCooldownSec: FIXED_FAILURE_SEC.workbuddyRevokedLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: 'WorkBuddy 会话被上游吊销（refresh token 已作废，需重新扫码登录；该号冷却 6 小时，本单换号重试）'
+        }
+    },
+    /**
+     * WorkBuddy 定址号「这个模型」不可用（hub 回 503「pinned account ... is not usable right now:
+     * 模型 X 冷却 剩余 3 min」/「该模型仅限 PRO 账号」/「该模型今日额度用尽」/「该模型已被人工禁用」）：
+     * 号本身是好的，只是这一个模型接不了 —— 只排除「号 × 模型」，同号其它模型照常。
+     *
+     * **必须排在下面「号不可用」规则之前**：两条都是 503 + not usable right now，
+     * 匹配器先命中先返回。如果先命中号级规则，一个 3 分钟的模型冷却会被锁成整号 1 小时，
+     * 同号其它模型跟着白闲 —— 正是要避免的误伤。
+     */
+    {
+        id: 'workbuddy2api-model-unusable',
+        access: ACCESS_WORKBUDDY2API,
+        provider: 'wb',
+        label: 'WorkBuddy 定址号该模型不可用（503 / 模型冷却 / 仅限 PRO）',
+        match: {
+            statuses: [503],
+            ignoreCase: true,
+            messageIncludes: [
+                'not usable right now: 模型 ',
+                'not usable right now: 该模型已被人工禁用',
+                'not usable right now: 该模型仅限 pro 账号',
+                'not usable right now: 该模型今日额度用尽'
+            ]
+        },
+        decision: {
+            kind: 'accountUnusableModel',
+            retryable: true,
+            // 只排除该「号 × 模型」：同号其它模型照常，不锁整号
+            accountCooldownSec: null,
+            accountModelExcludeSec: FIXED_FAILURE_SEC.workbuddyModelUnusableExclude,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: 'WorkBuddy 该号这个模型不可用（冷却 / 仅限 PRO / 今日额度用尽；只排除该号 × 该模型，本单换号重试）'
+        }
+    },
+    /**
+     * WorkBuddy 定址号此刻接不了单（hub 回 503「pinned account '...' is not usable right now: …」）：
+     * 号被停用 / 封禁 / 凭证过期 / 熔断 / 余额或额度用尽 —— hub 判**整个号**这会儿不能接单。
+     *
+     * 为什么要单列：落通用 5xx 会退避整条渠道（channelBackoffSec）—— 一个号不可用，
+     * 9 个号里 8 个好好的被连坐白闲。这里只歇这一个号 1 小时，本单换号继续。
+     * 不罚换号锁、不计条目熔断：坏的是「这个号此刻不行」，不是「这个模型不行」。
+     *
+     * 识别串一律带 "not usable right now: " 前缀：与上面「该模型不可用」规则互斥，
+     * 不靠裸「已停用」这类短词误伤别处的 503 文案。
+     */
+    {
+        id: 'workbuddy2api-account-unusable',
+        access: ACCESS_WORKBUDDY2API,
+        provider: 'wb',
+        label: 'WorkBuddy 定址号不可用（503 / pinned account not usable）',
+        match: {
+            statuses: [503],
+            ignoreCase: true,
+            messageIncludes: [
+                'not usable right now: 账号封禁',
+                'not usable right now: 已停用',
+                'not usable right now: 无凭证',
+                'not usable right now: 凭证已过期',
+                'not usable right now: 熔断',
+                'not usable right now: 降权',
+                'not usable right now: 软限流冷却',
+                'not usable right now: 余额保护',
+                'not usable right now: 余额低于保留线',
+                'not usable right now: 今日 token 额度用尽',
+                'not usable right now: 今日积分额度用尽'
+            ]
+        },
+        decision: {
+            kind: 'accountUnusable',
+            retryable: true,
+            // 只锁这一个号：同渠道其它号照常
+            accountCooldownSec: FIXED_FAILURE_SEC.workbuddyAccountUnusableLock,
+            // 不退避渠道：退渠道 = 让同渠道其它号白闲
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: 'WorkBuddy 该号此刻不可用（停用 / 封禁 / 冷却 / 额度用尽；只冷却该号 1 小时，本单换号重试）'
+        }
+    },
+    /**
+     * WorkBuddy 号池暂时抽干（hub 回 503「no usable account for realm 'cn': every candidate is …」）：
+     * 池里每个号都在冷却 / 停用 / 吊销 / 额度用尽，此刻一个都派不出。
+     *
+     * 为什么要单列：落通用 5xx 会退避整条渠道（默认 10 秒起、连续被拒还会升级成长退避），
+     * 但这里号本身没坏 —— 是「此刻都不该用」。所以退避渠道一小会儿、**不锁任何号**
+     * （锁号会把一个健康的号按在冷却里，等它自己恢复得更慢），本单换渠道重试。
+     * 识别串与上一条互斥：上一条只认「is not usable right now」，本条只认「no usable account」。
+     */
+    {
+        id: 'workbuddy2api-pool-empty',
+        access: ACCESS_WORKBUDDY2API,
+        provider: 'wb',
+        label: 'WorkBuddy 号池暂时抽干（503 / no usable account）',
+        match: {
+            statuses: [503],
+            ignoreCase: true,
+            messageIncludes: [
+                'no usable account',
+                'no healthy account',
+                'no ready account'
+            ]
+        },
+        decision: {
+            kind: 'poolEmpty',
+            retryable: true,
+            // 不锁号：号没坏，是「此刻都不该用」；锁号反而拖慢它自己恢复
+            accountCooldownSec: null,
+            channelBackoffSec: FIXED_FAILURE_SEC.workbuddyPoolEmptyBackoff,
+            punishChannel: false,
+            reason: 'WorkBuddy 号池暂时抽干（所有号都在冷却 / 停用 / 额度用尽；不锁号，渠道退避几秒后重试）'
+        }
+    },
     // 入口并发已满：渠道上游是别的号池入口（面板 /wbhub/v1），入口的并发总闸满了。
     // 渠道 id 跟着 shared/externalInflight.js 的闸目标走，两边不会各写一个 id；
     // 归属接入也跟闸目标走（过渡期旧的自定义提供商渠道属 agent2api，新的池入口渠道属 workbuddy）。

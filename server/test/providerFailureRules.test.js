@@ -25,12 +25,13 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 一条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + workbuddy2api 模型级限流一条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 一条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + workbuddy2api 五条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'wb', 'wb', 'zcode', 'zcode']);
+    // workbuddy2api 五条挂在 wb 上：模型级限流 + 会话吊销 + 定址号不可用 + 定址号该模型不可用 + 号池抽干（外加一条并发闸 inflight-limit-wb）
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'wb', 'wb', 'wb', 'wb', 'wb', 'wb', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
