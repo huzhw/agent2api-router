@@ -79,7 +79,7 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 | status（只读） | 服务状态、PID、当前版本、账号数、插件就绪数、最新正式版与官方校验值、备份清单 | 只报错，不动任何东西 |
 | prepare | 下载官方包并校验 SHA-256 → 解压到 `_pkgs\a2a-extract-<版本>` → **打图标补丁（停服前，可关）** → 备份 exe + ui 到 `_deploy-backups\gateway-<旧版本>-<时间戳>\`（含 `manifest.json`，记录补丁结果） | 网关全程不受影响（补丁锚点检查失败也在此阶段中止，未停服） |
 | switch | 停服（等进程退出，不硬杀）→ 备份数据库三件（db / wal / shm）→ 替换 exe 与 ui → 起服 → 逐项验收 | **验收不过就地还原 exe + ui + 数据库并起回旧版** |
-| patch（`--patch-icons`） | 预演直接只读检查线上 `ui`；执行时先把线上 `ui` 复制到临时目录打补丁 → 短暂停服 → 只替换 `ui` → 起服验收 | 检查失败在停服前中止、线上不动；验收不过**自动把原 `ui` 移回并起回服务**（`rolledBack=true`，退出码 2） |
+| patch（`--patch-icons`） | 预演直接只读检查线上 `ui`；执行时先从当前版本官方 zip（校验 SHA-256）提取**干净原版 `ui`** 打补丁（不拿线上 `ui` 当底子） → 短暂停服 → 只替换 `ui` → 起服验收 | 检查失败在停服前中止、线上不动；验收不过**自动把原 `ui` 移回并起回服务**（`rolledBack=true`，退出码 2） |
 | rollback（`--rollback`） | 从 `gateway-*` 备份还原程序（`--with-db` 才连库）；`--patch-icons --rollback` 则从 `ui-icon-patch-*` 备份只还原 `ui` | 还原前自动停服；带 `--with-db` 而备份里没有库时拒绝执行 |
 
 升级 / 回滚验收硬标准（switch 内部逐项检查，全过才算成功）：
@@ -94,12 +94,14 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 
 ### 渠道图标兜底补丁规则（`remote-common.ps1` 的 `Invoke-UiIconPatch`）
 
-只改 `ui/islands/chunks/` 下的 `provider-icon-*.js`（`useProviderIcon` 所在 chunk）**一个 chunk**（`provider-icons-*.js` 映射表只读不改）：
+只修改 `provider-icon`（`useProviderIcon` 所在 chunk）的代码内容，其余改动仅改引用文件名（`provider-icons-*.js` 映射表只读不改）：
 
-1. **先检查官方修没修（6 个独立子项）**：内置表 `provider-icons-*.js` 是否已收 `trae-cn` / `trae-global` / `opencode-go`；`useProviderIcon` chunk 是否已含 `-plugin` 处理、`wbPresetProviders`/`presetKey`/`customList` 自定义预设兜底、`kimi-code`/`api.kimi.com` 兜底。**官方已具备的子项跳过不注入**（报告中列在 `skippedOfficialItems`）；**6 项官方全具备时整体跳过（`official-already-complete`），零文件改动、单独补丁连停服都不停**；已含补丁标记 `a2a-icon-patch-v1` 时幂等跳过（`already-patched`）。
+1. **先检查官方修没修（6 个独立子项）**：内置表 `provider-icons-*.js` 是否已收 `trae-cn` / `trae-global` / `opencode-go`；`useProviderIcon` chunk 是否已含 `-plugin` 处理、`wbPresetProviders`/`presetKey`/`customList` 自定义预设兜底、`kimi-code`/`api.kimi.com` 兜底。**官方已具备的子项跳过不注入**（报告中列在 `skippedOfficialItems`）；**6 项官方全具备时整体跳过（`official-already-complete`），零文件改动**；已含 v2 补丁标记 `a2a-icon-patch-v2` 时幂等跳过（`already-patched`）；单独补丁检测到旧 v1 原地引用补丁（`a2a-icon-patch-v1`）或混合状态时，预演报 `legacyRebuild = true`，执行时从官方原版 `ui` 重打自愈。
 2. **官方结果优先**：包裹 `return useImageFallback(icon, fallback)` 的最终 fallback 值（注入 `__a2aIconPick`）——只要官方算出的 fallback 非空就原样返回官方结果；**只有官方算出空串**时才按本次未跳过子项的顺序补：内置别名映射（`trae-cn` / `trae-global` → `assets/providers/trae.png`，`opencode-go` → `assets/providers/opencode-go.png`）→ 剥 `-plugin` 后缀查内置表（`zcode-plugin` → `zcode.png`）→ 自定义渠道按 `presetKey`（或规范化 `baseUrl` 同项）取 `wbPresetProviders.iconOf` → `api.kimi.com` 域名返回 `assets/agents/kimi-code.png` → 仍空则返回空串（保持原首字母占位）。全部 `if/else` 写法，不 import 任何新模块。
-3. **唯一锚点校验，不过绝不硬打**：必须恰好匹配到 1 个 `provider-icon-*.js`（排除 `provider-icons-*`）、1 处 `function fn(p, fb = table[p] || "")` 函数签名（且 `table` 的下标变量名必须等于 `p`）和 1 处 `return hook(icon, fb)` 调用，同时不能与已有标识符重名；任一不满足**在写文件前直接抛错中止**。
-4. **换新文件名 + 同步改引用**：改完内容重算 SHA256 前 8 位生成 `provider-icon-<新hash>.js`，只把含旧文件名的 `.js` / `.html` 文件里的引用替换为新名，校验全目录无旧名残留后才删旧 chunk；`ui` 文件总数不变，未引用旧名的文件字节不动；新文件名避开 `immutable` 缓存，浏览器普通 F5 即生效。图标图片本身用网关自带的 `ui/assets/providers/` 与 `ui/assets/agents/` 资源，不往包里加图片。
+3. **唯一锚点校验，不过绝不硬打**：在干净基准上要求未含补丁标记、恰好 1 个原版 `provider-icon-*.js`（排除 `provider-icons-*`）、1 处 `function fn(p, fb = table[p] || "")` 函数签名（且 `table` 的下标变量名必须等于 `p`）和 1 处 `return hook(icon, fb)` 调用，同时不能与已有标识符重名；任一不满足**在写文件前直接抛错中止**。
+4. **级联换新文件名，旧 chunk 全部原样保留（v2 核心规则）**：`islands/chunks/` 下**所有** `.js` 在服务端都走 `Cache-Control: immutable`（与文件名是否含 hash 无关），因此**任何位于 `islands/chunks/` 的既有文件都不允许原地改内容、也不允许删除**（否则浏览器旧缓存会拿旧内容或去请求已删文件导致 404）。实现：先沿反向引用把传递引用了补丁 chunk 的所有 `chunks` 下 `.js` **一次性收进闭包**（循环引用也一次收全、不死循环），给它们各自分配**与磁盘现存文件名零冲突的新唯一文件名**，再用**单次正则回调替换**改写引用（一遍完成，不递归替换结果）；新文件以新路径落盘，**原有旧 chunk 原封不动保留在目录里**；非 chunks 固定入口（`islands/ui.js`、`.html` 等走 `no-cache`）保留原文件名、仅在内容含引用变更时原地更新。落盘后做闭包校验，保证新链路每个引用目标在磁盘上存在。效果：普通 F5 从新 `ui.js`（`no-cache`）加载全新引用链，旧缓存/旧标签页照旧加载旧文件链全部 200。图标图片用网关自带的 `ui/assets/providers/` 与 `ui/assets/agents/` 资源，不往包里加图片。
+
+单独补丁的干净基准（`Resolve-CleanBaseUiDir`）：取当前运行面板版本对应的官方包 `agent2api-server-windows-amd64-<版本>.zip`——本地 `_pkgs` 已有该 zip 且 SHA-256 与升级备份 `manifest.json` 记录的 `zipSha` 一致时直接复用，否则调 `Get-ReleaseInfo` 按 `releases/tags/v<版本>` 拉官方 `.sha256` 校验后下载；解压到临时目录取原版 `ui`，绝不用线上可能已被改动的 `ui` 当打补丁底子。
 
 网关升级备份目录布局：`agent2api-server.exe` + `ui\`（`prepare` 备份的升级前原 ui）+ `ui-old\`（switch 时被替换下来的线上 ui，升级前若线上已打过补丁它也在里面）+ `install-service.ps1` + `db\agent2api.db*` + `manifest.json`（记录 fromVersion / toVersion / 各文件哈希与 `iconPatch` 摘要；旧备份没有 manifest 时按目录名解析版本、ui 取 `ui\`）。
 
@@ -122,14 +124,14 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 ## 五、坑
 
 - **ps/ 下的脚本必须纯 ASCII**：Windows PowerShell 5.1 对无 BOM 文件按系统 ANSI 代码页解析，一个中文字符就能把引号配错、报「缺少右}」。`upgrade-gateway.mjs` 每次运行都会检查这一点（含 `patch.ps1`），新增/修改阶段脚本后同时检查 `selftest.ps1` 纯 ASCII。
-- **带 hash 的静态 chunk 响应头是 `max-age=31536000, immutable`**：禁止同名覆盖改内容（浏览器正常打开页面根本不会再请求旧文件名）；必须重算新 hash 文件名、替换所有 `.js` / `.html` 引用并确认无旧名残留后再删旧文件。固定入口 `islands/ui.js` 是 `no-cache, must-revalidate`，会指向新 chunk。
+- **`islands/chunks/` 下所有 `.js` 的响应头都是 `max-age=31536000, immutable`**（服务端 `is_hashed_chunk_path` 只按目录与扩展名判定，**不看文件名里有没有 hash**）：禁止原地改其中任何既有文件的内容（哪怕它只改了 import 文件名也不行），也禁止删旧文件让旧缓存 404；被引用链改动到的 chunk 必须**全部换新文件名落盘并保留旧文件**，只让 `ui.js` / `.html` 这类 `no-cache` 固定入口改指新文件名。
 - **PowerShell 变量名不区分大小写**：循环里写 `$assetName` 会直接覆盖参数 `$AssetName`，同名匹配永远失败；局部变量避开参数名的其他大小写变体。
 - **`nssm get` 输出是 UTF-16**：读出来要 `-replace "`0", ''` 清洗，否则字符串比较、`Test-Path` 全部落空。
 - **网关环境变量在 NSSM 的 `Parameters\AppEnvironmentExtra`**，不在服务注册表的 `Environment` 多字符串里；升级只换文件，这两处都不碰。
 - **数据迁移不自动回退**：新版本首次启动可能迁移 SQLite 且不会迁回来。所以切换失败时脚本把数据库连同程序一起还原；手工 `--rollback` 不带 `--with-db` 只还原程序时，要清楚库还停在新版结构上。
 - **`--with-db` 会丢数据**：还原到备份时刻，升级之后产生的请求流水一并回退。默认不还原库正是为此；单独 `--patch-icons` 不碰数据库也不提供连库回滚。
 - **单独补丁备份目录绝不叫 `gateway-*`**：`Get-GatewayBackupDirs` 按 `gateway-*` 挑最新备份做普通回滚，若把只含 `ui` 的备份起成 `gateway-` 前缀，会让 `--rollback` 误选它并因缺 `exe` 失败。
-- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、GitHub 网络层，覆盖升级、回滚、补丁检查、官方部分/全部修好让位、单独补丁失败自动还原等 19 个场景），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
+- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、GitHub 网络层，覆盖升级、回滚、补丁检查、官方部分/全部修好让位、循环引用闭包改名与旧文件保留、v1 原地污染重打自愈、单独补丁失败自动还原等 21 个场景），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
 
 ## 六、维护提示
 

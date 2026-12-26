@@ -155,6 +155,8 @@ function Wait-PluginsReady {
 function Invoke-RestMethod {
     [CmdletBinding()]
     param([string]$Uri, $Headers, [int]$TimeoutSec = 30)
+    $tagVersion = [string]$script:SelfTest.TargetVersion
+    if ($Uri -match '/releases/tags/v([^/]+)$') { $tagVersion = $Matches[1] }
     $assets = @(
         [PSCustomObject]@{ name = 'Agent2API-1.1.0.apk'; size = 1; browser_download_url = 'https://example.invalid/app.apk' },
         [PSCustomObject]@{ name = 'agent2api-server-windows-amd64.zip'; size = (Get-Item -LiteralPath $script:SelfTest.ZipPath).Length; browser_download_url = 'https://example.invalid/release.zip' }
@@ -163,7 +165,7 @@ function Invoke-RestMethod {
         $assets += [PSCustomObject]@{ name = 'agent2api-server-windows-amd64.zip.sha256'; size = 64; browser_download_url = 'https://example.invalid/release.zip.sha256' }
     }
     return [PSCustomObject]@{
-        tag_name     = ('v' + $script:SelfTest.TargetVersion)
+        tag_name     = ('v' + $tagVersion)
         prerelease   = $false
         published_at = '2026-01-01T00:00:00Z'
         assets       = $assets
@@ -212,6 +214,8 @@ function Write-TestIconChunks {
     Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icons-Cy9kZJCC.js') -Text $tableJs
     $hookJs = $HookTopJs + 'function x(e,n=b[e]||""){const d=null;return w(d,n)}export{x as u};'
     Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icon-hj4hJZMK.js') -Text $hookJs
+    # Middle hashed chunk referencing the icon hook, simulating page chunks under immutable cache.
+    Write-Utf8NoBom -Path (Join-Path $chunksDir 'consumer-AAA111.js') -Text 'import{x as u}from"./provider-icon-hj4hJZMK.js";export const c=u;'
 }
 
 function Rebuild-TestZip {
@@ -271,11 +275,11 @@ function Reset-Sandbox {
     }
     # The "executables" are plain text files: only their bytes have to differ.
     Set-Content -LiteralPath (Join-Path $s.AppDir 'agent2api-server.exe') -Value 'old-program'
-    Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\index.html') -Value '<html>old<script type="module" src="./islands/chunks/provider-icon-hj4hJZMK.js"></script></html>'
+    Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\index.html') -Value '<html>old<script type="module" src="./islands/chunks/consumer-AAA111.js"></script></html>'
     Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\old-only.js') -Value 'old'
     Set-Content -LiteralPath (Join-Path $s.AppDir 'install-service.ps1') -Value '# old installer'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'agent2api-server.exe') -Value 'new-program'
-    Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\index.html') -Value '<html>new<script type="module" src="./islands/chunks/provider-icon-hj4hJZMK.js"></script></html>'
+    Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\index.html') -Value '<html>new<script type="module" src="./islands/chunks/consumer-AAA111.js"></script></html>'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\new-only.js') -Value 'new'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\css\a.css') -Value 'a {}'
     Write-TestIconChunks -UiDir (Join-Path $s.AppDir 'ui')
@@ -376,7 +380,7 @@ function Test-Prepare {
     Assert-True ($p.reused -eq $false) 'first prepare downloads'
     Assert-Equal (Get-Sha256 -Path $p.zipPath) $s.ExpectedSha 'zip downloaded and verified'
     Assert-Equal $p.stagedExeSha $s.NewExeSha 'staged exe is the new program'
-    Assert-Equal $p.stagedUiCount 5 'staged ui file count'
+    Assert-Equal $p.stagedUiCount 8 'staged ui file count (6 originals + 2 new closure chunks, old kept)'
     Assert-Equal $p.iconPatch.status 'patched' 'prepare patches the staged ui by default'
     Assert-Equal $p.fromVersion $s.OldVersion 'backup records the running version'
     Assert-Equal $p.oldExeSha $s.OldExeSha 'backup holds the old exe'
@@ -610,7 +614,9 @@ function Test-IconPatchUnit {
     $untouchedBefore = @(
         (Get-Sha256 -Path (Join-Path $uiDir 'new-only.js')),
         (Get-Sha256 -Path (Join-Path $uiDir 'css\a.css')),
-        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js'))
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\consumer-AAA111.js'))
     )
     # Preview (-DryRun) must not write anything.
     $preview = Invoke-UiIconPatch -UiDir $uiDir -DryRun $true
@@ -624,34 +630,54 @@ function Test-IconPatchUnit {
     Assert-Equal @($p.skippedOfficialItems).Count 0 'nothing skipped when upstream lacks all items'
     Assert-Equal $p.chunkOldName 'provider-icon-hj4hJZMK.js' 'old chunk name reported'
     Assert-True ($p.chunkNewName -like 'provider-icon-*.js' -and $p.chunkNewName -ne $p.chunkOldName) 'new hash chunk name generated'
-    Assert-True ($p.updatedRefCount -ge 1) 'referencing files updated'
+    Assert-Equal @($p.renamedChunks).Count 2 'two chunks renamed in closure (target + middle consumer)'
 
     $newChunkPath = Join-Path $uiDir ('islands\chunks\' + $p.chunkNewName)
-    Assert-True (Test-Path -LiteralPath $newChunkPath) 'new chunk exists'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js'))) 'old chunk removed'
+    Assert-True (Test-Path -LiteralPath $newChunkPath) 'new patched chunk exists'
+    # Old immutable chunks are preserved untouched on disk (no 404 for cached importers).
+    $oldHookPath = Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js'
+    $oldConsumerPath = Join-Path $uiDir 'islands\chunks\consumer-AAA111.js'
+    Assert-True (Test-Path -LiteralPath $oldHookPath) 'old icon chunk kept on disk'
+    Assert-True (Test-Path -LiteralPath $oldConsumerPath) 'old consumer chunk kept on disk'
+
     $newText = [IO.File]::ReadAllText($newChunkPath, [Text.Encoding]::UTF8)
     Assert-True ($newText.Contains('__a2aIconPick(n, e, b)')) 'fallback wrapper wired to upstream fallback value'
+    Assert-True ($newText.Contains('a2a-icon-patch-v2')) 'v2 patch marker present'
     Assert-True ($newText.Contains('assets/providers/trae.png')) 'trae-cn alias present'
     Assert-True ($newText.Contains('assets/providers/opencode-go.png')) 'opencode-go alias present'
     Assert-True ($newText.Contains('assets/agents/kimi-code.png')) 'kimi icon present'
 
+    # Entry chain: index.html -> new consumer chunk -> new patched chunk.
     $indexText = [IO.File]::ReadAllText((Join-Path $uiDir 'index.html'), [Text.Encoding]::UTF8)
-    Assert-True ($indexText.Contains($p.chunkNewName)) 'index.html points at new chunk'
-    Assert-True (-not $indexText.Contains('provider-icon-hj4hJZMK.js')) 'index.html has no stale chunk reference'
+    Assert-True (-not $indexText.Contains('consumer-AAA111.js')) 'index.html no longer references old consumer name'
+    $mCons = [regex]::Match($indexText, 'consumer-[A-Za-z0-9]+\.js')
+    Assert-True $mCons.Success 'index.html references a consumer chunk'
+    $newConsumerPath = Join-Path $uiDir ('islands\chunks\' + $mCons.Value)
+    Assert-True (Test-Path -LiteralPath $newConsumerPath) 'new consumer chunk exists on disk'
+    Assert-True ($mCons.Value -ne 'consumer-AAA111.js') 'middle consumer chunk got a new hashed name'
+    $newConsumerText = [IO.File]::ReadAllText($newConsumerPath, [Text.Encoding]::UTF8)
+    Assert-True ($newConsumerText.Contains($p.chunkNewName)) 'new consumer chunk imports new patched chunk'
 
-    # Untouched files keep identical bytes.
+    # Old chain still intact on disk too.
+    $oldConsumerText = [IO.File]::ReadAllText($oldConsumerPath, [Text.Encoding]::UTF8)
+    Assert-True ($oldConsumerText.Contains('provider-icon-hj4hJZMK.js')) 'old consumer chunk still points at old hook chunk'
+
+    # Untouched files and preserved old hashed chunks keep identical bytes.
     $untouchedAfter = @(
         (Get-Sha256 -Path (Join-Path $uiDir 'new-only.js')),
         (Get-Sha256 -Path (Join-Path $uiDir 'css\a.css')),
-        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js'))
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js')),
+        (Get-Sha256 -Path $oldHookPath),
+        (Get-Sha256 -Path $oldConsumerPath)
     )
-    Assert-Equal ($untouchedAfter -join ',') ($untouchedBefore -join ',') 'unrelated files untouched byte for byte'
+    Assert-Equal ($untouchedAfter -join ',') ($untouchedBefore -join ',') 'all original chunks and unrelated files unchanged byte for byte'
 }
 
 function Test-IconPatchIdempotent {
     Reset-Sandbox
     $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
     $first = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    $countBefore = @(Get-ChildItem -LiteralPath $uiDir -Recurse -File).Count
     $shaBefore = Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $first.chunkNewName))
     $second = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
     Assert-Equal $second.status 'already-patched' 'second run reports already-patched'
@@ -659,6 +685,71 @@ function Test-IconPatchIdempotent {
     Assert-Equal $second.written $false 'second run writes nothing'
     $shaAfter = Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $second.chunkNewName))
     Assert-Equal $shaAfter $shaBefore 'chunk bytes unchanged on second run'
+    Assert-Equal @(Get-ChildItem -LiteralPath $uiDir -Recurse -File).Count $countBefore 'file count unchanged on second run'
+}
+
+function Test-IconPatchCycleClosureAndOldPreserved {
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    $chunksDir = Join-Path $uiDir 'islands\chunks'
+    # Build a circular import pair where one side references the patched chunk.
+    Write-Utf8NoBom -Path (Join-Path $chunksDir 'cycle-a-AAAA.js') -Text 'import"./consumer-AAA111.js";import"./cycle-b-BBBB.js";export const a=1;'
+    Write-Utf8NoBom -Path (Join-Path $chunksDir 'cycle-b-BBBB.js') -Text 'import"./cycle-a-AAAA.js";export const b=2;'
+    $indexPath = Join-Path $uiDir 'index.html'
+    $idxOrig = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
+    Write-Utf8NoBom -Path $indexPath -Text ($idxOrig + '<script type="module" src="./islands/chunks/cycle-a-AAAA.js"></script>')
+
+    $origChunkHashes = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $chunksDir -File)) {
+        $origChunkHashes[$f.Name] = (Get-Sha256 -Path $f.FullName)
+    }
+
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $p.status 'patched' 'circular graph patch terminates and applies'
+
+    # Every original hashed chunk on disk keeps its exact original bytes.
+    foreach ($name in $origChunkHashes.Keys) {
+        $fp = Join-Path $chunksDir $name
+        Assert-True (Test-Path -LiteralPath $fp) ('original chunk still on disk: ' + $name)
+        Assert-Equal (Get-Sha256 -Path $fp) $origChunkHashes[$name] ('original chunk bytes unchanged: ' + $name)
+    }
+
+    # All members of the cycle that reached the renamed target were renamed.
+    $renamedOlds = @($p.renamedChunks | ForEach-Object { ($_ -split ' -> ')[0] })
+    Assert-True ($renamedOlds -contains 'consumer-AAA111.js') 'consumer renamed in closure'
+    Assert-True ($renamedOlds -contains 'cycle-a-AAAA.js') 'cycle-a renamed in closure'
+    Assert-True ($renamedOlds -contains 'cycle-b-BBBB.js') 'cycle-b renamed in closure (no infinite loop)'
+
+    # Walk the NEW graph starting from index.html: every referenced chunk exists on
+    # disk and we can reach the v2 patched chunk.
+    $newChunkDirFiles = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $chunksDir -File)) {
+        $newChunkDirFiles[$f.Name] = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+    }
+    $idxNew = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
+    $visited = @{}
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    foreach ($m in [regex]::Matches($idxNew, 'islands/chunks/([A-Za-z0-9_.-]+\.js)')) {
+        $stack.Push($m.Groups[1].Value)
+    }
+    $foundV2 = $false
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        if (-not $newChunkDirFiles.ContainsKey($cur)) {
+            throw ('closure reference missing on disk from index graph: ' + $cur)
+        }
+        if ($visited.ContainsKey($cur)) { continue }
+        $visited[$cur] = $true
+        if ($newChunkDirFiles[$cur].Contains('a2a-icon-patch-v2')) { $foundV2 = $true }
+        foreach ($m2 in [regex]::Matches($newChunkDirFiles[$cur], '(?:\./|chunks/)([A-Za-z0-9_.-]+\.js)')) {
+            $refName = $m2.Groups[1].Value
+            if (-not $newChunkDirFiles.ContainsKey($refName)) {
+                throw ('chunk imports missing chunk file: ' + $refName + ' from ' + $cur)
+            }
+            if (-not $visited.ContainsKey($refName)) { $stack.Push($refName) }
+        }
+    }
+    Assert-True $foundV2 'new graph reachable from index.html reaches v2 patched chunk'
 }
 
 function Test-IconPatchOfficialPartialAndFull {
@@ -726,7 +817,7 @@ function Test-PrepareIconPatchGuardAndSkip {
     $skip = Invoke-PrepareBody $skipCfg
     Assert-Equal $skip.ok $true ('prepare with iconPatch=false succeeds: ' + [string]$skip.error)
     Assert-Equal $skip.iconPatch.status 'disabled' 'iconPatch reported disabled'
-    Assert-Equal $skip.stagedUiCount 5 'staged ui count unchanged without patch'
+    Assert-Equal $skip.stagedUiCount 6 'staged ui count unchanged without patch'
 
     # Official complete upstream package: default prepare skips cleanly without aborting.
     Reset-Sandbox
@@ -737,7 +828,7 @@ function Test-PrepareIconPatchGuardAndSkip {
     $ok = Invoke-PrepareBody (New-TestPrepareConfig)
     Assert-Equal $ok.ok $true ('prepare succeeds on official complete package: ' + [string]$ok.error)
     Assert-Equal $ok.iconPatch.status 'official-already-complete' 'prepare reports official complete'
-    Assert-Equal $ok.stagedUiCount 5 'staged ui count stays 5 on official complete'
+    Assert-Equal $ok.stagedUiCount 6 'staged ui count stays 6 on official complete'
     Assert-True (Test-Path -LiteralPath (Join-Path $ok.stagedDir 'ui\islands\chunks\provider-icon-hj4hJZMK.js')) 'original chunk kept on official complete'
 }
 
@@ -764,8 +855,9 @@ function Test-PatchIconsApplyAndIdempotentSkip {
     Assert-Equal $s.StopCount 1 'stopped once for icon patch apply'
     Assert-Equal $s.StartCount 1 'started once for icon patch apply'
 
-    $liveChunk = Get-UiIconChunkFile -UiDir (Join-Path $s.AppDir 'ui')
-    Assert-Equal $liveChunk.Name $r.patch.chunkNewName 'live ui has patched chunk'
+    Assert-Equal (Get-UiIconPatchState -UiDir (Join-Path $s.AppDir 'ui')) 'v2' 'live ui is in v2 patch state'
+    Assert-True (Test-Path -LiteralPath (Join-Path $s.AppDir ('ui\islands\chunks\' + $r.patch.chunkNewName))) 'live ui has new patched chunk'
+    Assert-True (Test-Path -LiteralPath (Join-Path $s.AppDir 'ui\islands\chunks\provider-icon-hj4hJZMK.js')) 'old live hook chunk kept on disk'
     $leftoverDirs = @(Get-ChildItem -LiteralPath $s.AppDir -Directory | Where-Object { $_.Name -like 'ui-icon-*' })
     Assert-Equal $leftoverDirs.Count 0 'no parking directory left in app dir'
 
@@ -798,7 +890,7 @@ function Test-PatchIconsRollbackAndFailureRecovery {
     Assert-Equal $rb.patchPresent $false 'patch no longer present after rollback'
     Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'exe still original after icon patch rollback'
     Assert-Equal (Get-TestFileText (Join-Path $s.DataDir 'agent2api.db')) 'db-v1' 'db still original after icon patch rollback'
-    Assert-True ((Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')).Contains('provider-icon-hj4hJZMK.js')) 'original chunk reference restored'
+    Assert-True ((Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')).Contains('consumer-AAA111.js')) 'original consumer reference restored'
     Assert-Equal $rb.panelVersion $s.OldVersion 'version unchanged after rollback'
 
     # 2) Verification failure during apply moves the original ui back automatically.
@@ -820,6 +912,54 @@ function Test-PatchIconsRollbackAndFailureRecovery {
     Assert-Equal $leftoverDirs.Count 0 'no parking directory left after failure restore'
 }
 
+function Test-PatchIconsRebuildsLegacyV1FromOfficial {
+    Reset-Sandbox
+    $s = $script:SelfTest
+    # Simulate the broken legacy v1 in-place patch on live ui: old hook chunk deleted (404),
+    # consumer chunk edited in place under its old immutable filename.
+    $chunksDir = Join-Path $s.AppDir 'ui\islands\chunks'
+    $oldHookPath = Join-Path $chunksDir 'provider-icon-hj4hJZMK.js'
+    $legacyHookPath = Join-Path $chunksDir 'provider-icon-LEGACY1.js'
+    Write-Utf8NoBom -Path $legacyHookPath -Text '/*a2a-icon-patch-v1*/function __a2aIconPick(n){return n}function x(e,n=b[e]||""){const d=null;return w(d,__a2aIconPick(n))}export{x as u};'
+    Remove-Item -LiteralPath $oldHookPath -Force
+    $consumerPath = Join-Path $chunksDir 'consumer-AAA111.js'
+    $origConsumerText = [IO.File]::ReadAllText($consumerPath, [Text.Encoding]::UTF8)
+    Write-Utf8NoBom -Path $consumerPath -Text ($origConsumerText.Replace('provider-icon-hj4hJZMK.js', 'provider-icon-LEGACY1.js'))
+
+    # Preview detects v1 legacy rebuild and changes nothing.
+    $pre = Invoke-PatchBody (New-PatchBodyConfig -Apply $false -Rollback $false)
+    Assert-Equal $pre.ok $true 'legacy v1 preview ok'
+    Assert-Equal $pre.legacyRebuild $true 'preview flags legacyRebuild'
+    Assert-Equal $pre.patch.status 'rebuild-from-official' 'preview status is rebuild-from-official'
+    Assert-True (-not (Test-Path -LiteralPath $oldHookPath)) 'preview did not touch live chunks'
+    Assert-Equal $s.StopCount 0 'legacy preview never stops service'
+
+    # Apply rebuilds from official zip ui: original files restored AND v2 closure added.
+    $r = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $false)
+    Assert-Equal $r.ok $true ('legacy v1 rebuild apply ok: ' + [string]$r.error)
+    Assert-Equal $r.legacyRebuild $true 'apply reports legacyRebuild'
+    Assert-True (Test-Path -LiteralPath $oldHookPath) 'original official hook chunk restored (old cached URLs return 200)'
+    Assert-Equal ([IO.File]::ReadAllText($consumerPath, [Text.Encoding]::UTF8)) $origConsumerText 'original consumer bytes restored from official zip'
+    Assert-Equal (Get-UiIconPatchState -UiDir (Join-Path $s.AppDir 'ui')) 'v2' 'live ui now carries clean v2 patch state'
+
+    # Entry closure in live ui resolves every reference on disk.
+    $idxText = [IO.File]::ReadAllText((Join-Path $s.AppDir 'ui\index.html'), [Text.Encoding]::UTF8)
+    $mCons = [regex]::Match($idxText, 'consumer-[A-Za-z0-9]+\.js')
+    Assert-True $mCons.Success 'live index references consumer'
+    $consPath = Join-Path (Join-Path $s.AppDir 'ui\islands\chunks') $mCons.Value
+    Assert-True (Test-Path -LiteralPath $consPath) 'live referenced consumer chunk exists'
+    $consText = [IO.File]::ReadAllText($consPath, [Text.Encoding]::UTF8)
+    $mHook = [regex]::Match($consText, 'provider-icon-[A-Za-z0-9]+\.js')
+    Assert-True $mHook.Success 'live consumer references hook chunk'
+    Assert-True (Test-Path -LiteralPath (Join-Path $chunksDir $mHook.Value)) 'live referenced hook chunk exists'
+
+    Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'exe untouched by legacy rebuild'
+    Assert-Equal (Get-TestFileText (Join-Path $s.DataDir 'agent2api.db')) 'db-v1' 'db untouched by legacy rebuild'
+
+    # v1 marker must be completely gone from live ui (replaced whole ui from clean official base).
+    Assert-Equal (Get-UiIconPatchState -UiDir (Join-Path $s.AppDir 'ui')) 'v2' 'no legacy v1 marker remains'
+}
+
 $tests = @(
     'Test-Status',
     'Test-StatusReleaseWithoutChecksum',
@@ -836,9 +976,11 @@ $tests = @(
     'Test-RollbackLegacyBackup',
     'Test-IconPatchUnit',
     'Test-IconPatchIdempotent',
+    'Test-IconPatchCycleClosureAndOldPreserved',
     'Test-IconPatchOfficialPartialAndFull',
     'Test-PrepareIconPatchGuardAndSkip',
     'Test-PatchIconsApplyAndIdempotentSkip',
+    'Test-PatchIconsRebuildsLegacyV1FromOfficial',
     'Test-PatchIconsRollbackAndFailureRecovery'
 )
 $failed = 0

@@ -43,8 +43,7 @@ function Invoke-PrepareBody {
             $null = Assert-UnderRoot -Path $staged -Root $pkgs
             Remove-Item -LiteralPath $staged -Recurse -Force
         }
-        New-Item -ItemType Directory -Force -Path $staged | Out-Null
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $staged -Force
+        Expand-ZipArchiveSafe -ZipPath $zipPath -DestDir $staged
         $stagedExe = Join-Path $staged 'agent2api-server.exe'
         $stagedUi = Join-Path $staged 'ui'
         if (-not (Test-Path -LiteralPath $stagedExe)) { throw 'staged package has no agent2api-server.exe' }
@@ -72,6 +71,7 @@ function Invoke-PrepareBody {
                 skippedOfficialItems = @()
                 chunkOldName         = ''
                 chunkNewName         = ''
+                renamedChunks        = @()
                 updatedRefFiles      = @()
                 updatedRefCount      = 0
             }

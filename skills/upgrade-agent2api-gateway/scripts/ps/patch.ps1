@@ -71,8 +71,7 @@ function Invoke-PatchBody {
             if (-not [bool]$restore.healthOk) {
                 throw ('restored ui started but /health did not return ok; version=' + [string]$restore.version)
             }
-            $restoredChunk = Get-UiIconChunkFile -UiDir (Join-Path $appDir 'ui')
-            $restoredText = [IO.File]::ReadAllText($restoredChunk.FullName, [Text.Encoding]::UTF8)
+            $patchStateAfter = Get-UiIconPatchState -UiDir (Join-Path $appDir 'ui')
             return [PSCustomObject]@{
                 ok              = $true
                 dryRun          = $false
@@ -83,15 +82,44 @@ function Invoke-PatchBody {
                 panelVersion    = [string]$restore.version
                 listenPidAfter  = [int]$restore.listenPid
                 healthOk        = [bool]$restore.healthOk
-                patchPresent    = ($restoredText.Contains('a2a-icon-patch-v1'))
+                patchPresent    = ($patchStateAfter -ne 'none')
             }
         }
 
-        # Normal icon patch: always run the read-only check first.
+        # Normal icon patch: check live patch state first.
         $stage = 'check'
-        $check = Invoke-UiIconPatch -UiDir $liveUi -DryRun $true
+        $liveState = Get-UiIconPatchState -UiDir $liveUi
+        $legacyRebuild = ($liveState -eq 'v1' -or $liveState -eq 'mixed')
 
         if (-not $doApply) {
+            if ($legacyRebuild) {
+                $legacyPatch = [PSCustomObject]@{
+                    ok                   = $true
+                    status               = 'rebuild-from-official'
+                    plannedChange        = $true
+                    written              = $false
+                    alreadyPatched       = $false
+                    officialComplete     = $false
+                    appliedItems         = @()
+                    skippedOfficialItems = @()
+                    chunkOldName         = 'legacy-in-place-reference-patch'
+                    chunkNewName         = 'rebuilt-with-fresh-hashed-closure'
+                    renamedChunks        = @()
+                    updatedRefFiles      = @()
+                    updatedRefCount      = 0
+                }
+                return [PSCustomObject]@{
+                    ok             = $true
+                    dryRun         = $true
+                    mode           = 'patch'
+                    stage          = $stage
+                    currentVersion = $currentVersion
+                    skipped        = $false
+                    legacyRebuild  = $true
+                    patch          = $legacyPatch
+                }
+            }
+            $check = Invoke-UiIconPatch -UiDir $liveUi -DryRun $true
             return [PSCustomObject]@{
                 ok             = $true
                 dryRun         = $true
@@ -99,12 +127,14 @@ function Invoke-PatchBody {
                 stage          = $stage
                 currentVersion = $currentVersion
                 skipped        = ($check.plannedChange -eq $false)
+                legacyRebuild  = $false
                 patch          = $check
             }
         }
 
-        if ($check.plannedChange -eq $false) {
-            # Already patched or upstream already provides everything: never restart the service.
+        if ($liveState -eq 'v2') {
+            # Already on v2 closure patch: never restart the service.
+            $checkV2 = Invoke-UiIconPatch -UiDir $liveUi -DryRun $true
             return [PSCustomObject]@{
                 ok             = $true
                 dryRun         = $false
@@ -112,13 +142,17 @@ function Invoke-PatchBody {
                 stage          = $stage
                 currentVersion = $currentVersion
                 skipped        = $true
-                patch          = $check
+                legacyRebuild  = $false
+                patch          = $checkV2
             }
         }
 
         $key = Read-GatewayKey -KeyFile ([string]$a.keyFile) -KeyName ([string]$a.keyName)
         if ($key -eq '') { throw 'gateway key not found; plugins cannot be verified after restart' }
 
+        # Always build the patched ui from a CLEAN official release ui, never from
+        # the possibly modified live ui, so renamed-chunk hashes and preserved old
+        # chunks are exact.
         $stage = 'stage-copy'
         $pkgsDir = [string]$a.pkgsDir
         $stamp = Get-Date -Format 'yyyyMMddHHmmss'
@@ -129,14 +163,15 @@ function Invoke-PatchBody {
             $workDir = Join-Path $pkgsDir ('a2a-icon-patch-work-' + $stamp + '-' + [string]$suffix)
         }
         New-Item -ItemType Directory -Force -Path $workDir | Out-Null
-        $workUi = Join-Path $workDir 'ui'
-        Copy-Item -LiteralPath $liveUi -Destination $workUi -Recurse -Force
+
+        $stage = 'clean-base'
+        $cleanUi = Resolve-CleanBaseUiDir -PkgsDir $pkgsDir -BackupsRoot ([string]$a.backupsRoot) -ExtractRoot $workDir `
+            -AssetName ([string]$a.assetName) -ReleaseRepo ([string]$a.releaseRepo) -Version $currentVersion
+        $workUi = Join-Path $workDir 'ui-patched'
+        Copy-Item -LiteralPath $cleanUi -Destination $workUi -Recurse -Force
 
         $stage = 'patch-staged'
         $applied = Invoke-UiIconPatch -UiDir $workUi -DryRun $false
-        if ($applied.plannedChange -eq $false) {
-            throw 'staged copy unexpectedly reported no change after live check planned a change'
-        }
         $workUiCount = @(Get-ChildItem -LiteralPath $workUi -Recurse -File).Count
 
         $stage = 'backup-meta'
@@ -186,6 +221,7 @@ function Invoke-PatchBody {
             mode            = 'patch'
             stage           = 'done'
             skipped         = $false
+            legacyRebuild   = $legacyRebuild
             currentVersion  = $currentVersion
             panelVersion    = $switch.panelVersion
             listenPidBefore = $switch.listenPidBefore

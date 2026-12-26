@@ -431,13 +431,18 @@ function printIconPatchSummary(patch, indent) {
         console.log(`${pad}图标补丁：已按参数关闭（--no-icon-patch）`);
         return;
     }
+    if (statusText === 'rebuild-from-official') {
+        console.log(`${pad}图标补丁状态：rebuild-from-official（检测到旧版原地改引用补丁）`);
+        console.log(`${pad}处理方式：从当前版本官方原版 ui 重打级联新文件名补丁，旧 chunk 全部原样保留（旧缓存请求不再 404）`);
+        return;
+    }
     console.log(`${pad}图标补丁状态：${statusText}｜chunk ${patch.chunkOldName} → ${patch.chunkNewName}`);
     console.log(`${pad}本次补丁项：${formatIconItems(patch.appliedItems)}`);
     console.log(`${pad}官方已具备而跳过项：${formatIconItems(patch.skippedOfficialItems)}`);
     if (statusText === 'official-already-complete') {
         console.log(`${pad}官方已具备全部图标兜底，不改动任何 ui 文件。`);
     } else if (patch.plannedChange === true) {
-        console.log(`${pad}同步更新引用文件 ${patch.updatedRefCount} 个（新 hash 文件名，浏览器 F5 生效，无需清缓存）`);
+        console.log(`${pad}级联改名 chunk ${asArray(patch.renamedChunks).length} 个，写出新文件 / 更新固定入口共 ${patch.updatedRefCount} 个（旧 chunk 原样保留，普通 F5 生效）`);
     }
 }
 
@@ -589,7 +594,9 @@ async function runPatchIcons(opts) {
         ...baseConfig(opts),
         apply: opts.apply,
         rollback: opts.rollback,
-        backupName: opts.backupName
+        backupName: opts.backupName,
+        assetName: ASSET_NAME,
+        releaseRepo: RELEASE_REPO
     };
     const result = await runRemotePhase('patch', cfg, TIMEOUT_MS.patch);
 
@@ -641,6 +648,9 @@ async function runPatchIcons(opts) {
             console.log('  无需改动：不执行补丁、也不会重启服务。');
             return EXIT_OK;
         }
+        if (result.legacyRebuild === true) {
+            console.log('  ⚠ 检测到线上存在旧版原地改引用补丁：旧浏览器缓存的普通刷新会请求已删除的旧 chunk 而 404。');
+        }
         printIconPatchSummary(result.patch, '  ');
         console.log('  执行时只会短暂停服替换 ui（不换 exe、不动数据库），失败自动还原 ui。');
         console.log(`  确认后执行：node ${SELF} --patch-icons --apply`);
@@ -653,6 +663,9 @@ async function runPatchIcons(opts) {
         return EXIT_OK;
     }
     console.log('[单独图标补丁] 已打补丁并通过验收');
+    if (result.legacyRebuild === true) {
+        console.log('  已从当前版本官方原版 ui 重打为级联新文件名补丁（旧缓存引用不再 404）。');
+    }
     console.log(`  ${GATEWAY_PORT} 监听 PID：${result.listenPidBefore} → ${result.listenPidAfter}｜面板版本 ${result.panelVersion}（未换版本）｜/health ok`);
     console.log(`  插件：host.ready=${result.hostReady}，${result.packCount} 个全部就绪｜Router /healthz：${flagText(result.routerHealthOk, 'ok', '异常（Router 会退避重试）')}`);
     printIconPatchSummary(result.patch, '  ');

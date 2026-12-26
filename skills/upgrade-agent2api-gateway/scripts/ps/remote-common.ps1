@@ -449,6 +449,20 @@ function Restore-GatewayBackup {
 # is written. Pure ASCII for Windows PowerShell 5.1.
 # ----------------------------------------------------------------------------
 
+# Extract a zip archive using .NET System.IO.Compression.ZipFile instead of the
+# Expand-Archive cmdlet: on laptop WinRM sessions Microsoft.PowerShell.Archive
+# sometimes fails module auto-loading. Uses pure .NET assembly load, reliable
+# in PowerShell 5.1 remote runspaces.
+function Expand-ZipArchiveSafe {
+    param([string]$ZipPath, [string]$DestDir)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    if (Test-Path -LiteralPath $DestDir) {
+        $resolved = Assert-UnderRoot -Path $DestDir -Root (Split-Path -Parent $DestDir)
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $DestDir)
+}
+
 function Get-UiIconSha8 {
     param([string]$Text)
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -492,7 +506,7 @@ function Test-UiIconTableHasKey {
 function Build-UiIconHelperJs {
     param([string[]]$AppliedItems)
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add('/*a2a-icon-patch-v1*/')
+    $lines.Add('/*a2a-icon-patch-v2*/')
     $lines.Add('function __a2aIconPick(n, p, t) {')
     $lines.Add('  if (typeof n === "string") {')
     $lines.Add('    if (n !== "") return n;')
@@ -580,17 +594,56 @@ function Build-UiIconHelperJs {
 
 # Inspect a ui directory and optionally apply the icon fallback patch in place.
 # Returns a summary object; throws before writing any file when checks fail.
+# State of provider icon patch markers in a ui directory:
+# 'none' (clean official), 'v1' (legacy in-place edit patch), 'v2' (closure rename patch),
+# 'mixed' (more than one patch family present - caller must rebuild from official ui).
+function Get-UiIconPatchState {
+    param([string]$UiDir)
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    if (-not (Test-Path -LiteralPath $chunksDir)) { return 'none' }
+    $files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
+        ($_.Name -like 'provider-icon-*.js') -and ($_.Name -notlike 'provider-icons-*')
+    })
+    $hasV1 = $false
+    $hasV2 = $false
+    foreach ($f in $files) {
+        $t = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+        if ($t.Contains('a2a-icon-patch-v2')) { $hasV2 = $true }
+        elseif ($t.Contains('a2a-icon-patch-v1')) { $hasV1 = $true }
+    }
+    if ($hasV1 -and $hasV2) { return 'mixed' }
+    if ($hasV2) { return 'v2' }
+    if ($hasV1) { return 'v1' }
+    return 'none'
+}
+
+# Apply the provider icon fallback patch on a CLEAN official ui directory.
+#
+# Content-addressed closure rename, never in-place edit of hashed chunks:
+# - islands/chunks/*.js are served with `Cache-Control: immutable`. Existing
+#   files there are NEVER modified in place and NEVER deleted (so browsers
+#   holding older cached chunks keep getting HTTP 200 for their imports).
+# - We collect the reverse-reference closure of the patched provider-icon chunk
+#   FIRST, assign every changed chunk in that closure a brand-new unique name,
+#   then rewrite references in ONE regex pass. New names are disjoint from all
+#   old names, so a single pass is exact (even with circular imports).
+# - Non-chunks files (ui.js, *.html, etc. - served with no-cache) keep their
+#   filenames and are updated in place only when their text references changed.
+# - Post-write closure verification ensures every chunk reference resolves on disk.
 function Invoke-UiIconPatch {
     param([string]$UiDir, [bool]$DryRun = $false)
 
     if (-not (Test-Path -LiteralPath (Join-Path $UiDir 'index.html'))) {
         throw ('icon patch check failed: index.html not found under ' + $UiDir)
     }
-    $chunkFile = Get-UiIconChunkFile -UiDir $UiDir
-    $oldName = [string]$chunkFile.Name
-    $text = [IO.File]::ReadAllText($chunkFile.FullName, [Text.Encoding]::UTF8)
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    $patchState = Get-UiIconPatchState -UiDir $UiDir
 
-    if ($text.Contains('a2a-icon-patch-v1')) {
+    if ($patchState -eq 'v2') {
+        $v2Files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
+            ($_.Name -like 'provider-icon-*.js') -and ($_.Name -notlike 'provider-icons-*') -and ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8).Contains('a2a-icon-patch-v2'))
+        })
+        $v2Name = [string]$v2Files[0].Name
         return [PSCustomObject]@{
             ok                   = $true
             status               = 'already-patched'
@@ -600,16 +653,23 @@ function Invoke-UiIconPatch {
             officialComplete     = $false
             appliedItems         = @()
             skippedOfficialItems = @()
-            chunkOldName         = $oldName
-            chunkNewName         = $oldName
+            chunkOldName         = $v2Name
+            chunkNewName         = $v2Name
+            renamedChunks        = @()
             updatedRefFiles      = @()
             updatedRefCount      = 0
         }
     }
+    if ($patchState -ne 'none') {
+        throw ('icon patch check failed: ui contains legacy/mixed icon patch state (' + $patchState + '); rebuild from clean official ui instead')
+    }
+
+    $chunkFile = Get-UiIconChunkFile -UiDir $UiDir
+    $oldName = [string]$chunkFile.Name
+    $text = [IO.File]::ReadAllText($chunkFile.FullName, [Text.Encoding]::UTF8)
 
     # Official-fix inspection (item by item).
     $iconTableText = ''
-    $chunksDir = Join-Path $UiDir 'islands\chunks'
     $tableFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'provider-icons-*.js' })
     if ($tableFiles.Count -eq 1) {
         $iconTableText = [IO.File]::ReadAllText($tableFiles[0].FullName, [Text.Encoding]::UTF8)
@@ -660,6 +720,7 @@ function Invoke-UiIconPatch {
             skippedOfficialItems = @($skippedOfficial)
             chunkOldName         = $oldName
             chunkNewName         = $oldName
+            renamedChunks        = @()
             updatedRefFiles      = @()
             updatedRefCount      = 0
         }
@@ -697,54 +758,141 @@ function Invoke-UiIconPatch {
     $skippedArr = @($skippedOfficial)
     $helperJs = (Build-UiIconHelperJs -AppliedItems $appliedArr).Replace("`r`n", "`n")
     $replacementRet = 'return ' + $hookVar + '(' + $iconVar + ', __a2aIconPick(' + $fallbackParam + ', ' + $providerParam + ', ' + $tableVar + '))'
-    $newText = $text.Replace($retMatch.Value, $replacementRet) + "`n" + $helperJs + "`n"
+    $newHookText = $text.Replace($retMatch.Value, $replacementRet) + "`n" + $helperJs + "`n"
 
-    $hash8 = Get-UiIconSha8 -Text $newText
-    $baseName = [string]$chunkFile.BaseName
-    $dashIdx = $baseName.LastIndexOf('-')
-    if ($dashIdx -le 0) {
-        throw ('icon patch check failed: unexpected chunk base name format: ' + $baseName)
-    }
-    $prefix = $baseName.Substring(0, $dashIdx + 1)
-    $newName = $prefix + $hash8 + '.js'
-    if ($newName -eq $oldName) {
-        throw 'icon patch check failed: computed chunk name equals old name'
-    }
-
-    $refFiles = New-Object System.Collections.Generic.List[string]
-    $refPaths = New-Object System.Collections.Generic.List[string]
-    $allCodeFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
-        ($_.Extension -eq '.js' -or $_.Extension -eq '.html') -and ($_.FullName -ne $chunkFile.FullName)
+    # Preload all candidate code files (.js and .html) once.
+    $codeFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
+        $_.Extension -eq '.js' -or $_.Extension -eq '.html'
+    } | ForEach-Object {
+        [PSCustomObject]@{
+            FullName  = [string]$_.FullName
+            Name      = [string]$_.Name
+            BaseName  = [string]$_.BaseName
+            IsChunk   = ($_.DirectoryName -eq $chunksDir -and $_.Extension -eq '.js')
+            Text      = [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8)
+        }
     })
-    foreach ($f in $allCodeFiles) {
-        $content = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
-        if ($content.Contains($oldName)) {
-            $refPaths.Add([string]$f.FullName)
-            $rel = $f.FullName.Substring($UiDir.Length).TrimStart('\', '/')
-            $refFiles.Add($rel)
+
+    # Reserved name set: every existing chunk file name so new names never collide.
+    $reserved = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($cf in $codeFiles) { $null = $reserved.Add($cf.Name) }
+
+    $renameMap = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $pendingOldNames = New-Object System.Collections.Generic.List[string]
+
+    # Assign a brand-new name for the patched target chunk.
+    $hookBase = [string]$chunkFile.BaseName
+    $hookDash = $hookBase.LastIndexOf('-')
+    if ($hookDash -le 0) { throw ('icon patch check failed: unexpected chunk base name format: ' + $hookBase) }
+    $hookPrefix = $hookBase.Substring(0, $hookDash + 1)
+    $counter = 0
+    $hookNewName = ''
+    while ($true) {
+        $candidate = $hookPrefix + (Get-UiIconSha8 -Text ($newHookText + '|hook|' + [string]$counter)) + '.js'
+        if (-not $reserved.Contains($candidate)) { $hookNewName = $candidate; break }
+        $counter = $counter + 1
+    }
+    $null = $reserved.Add($hookNewName)
+    $renameMap[$oldName] = $hookNewName
+    $pendingOldNames.Add($oldName)
+
+    # Reverse-reference closure: find every hashed chunk that (transitively)
+    # references a renamed chunk and give it its own brand-new name up front.
+    $qIdx = 0
+    while ($qIdx -lt $pendingOldNames.Count) {
+        $curOld = $pendingOldNames[$qIdx]
+        $qIdx = $qIdx + 1
+        foreach ($cf in $codeFiles) {
+            if (-not $cf.IsChunk) { continue }
+            if ($cf.Name -eq $oldName) { continue }
+            if ($renameMap.ContainsKey($cf.Name)) { continue }
+            if ($cf.Text.Contains($curOld)) {
+                $base = [string]$cf.BaseName
+                $dash = $base.LastIndexOf('-')
+                $prefix = $base
+                if ($dash -gt 0) { $prefix = $base.Substring(0, $dash + 1) }
+                $c2 = 0
+                $assigned = ''
+                while ($true) {
+                    $cand = $prefix + (Get-UiIconSha8 -Text ('chunk-ref|' + $cf.Name + '|' + $renameMap[$curOld] + '|' + [string]$c2)) + '.js'
+                    if (-not $reserved.Contains($cand)) { $assigned = $cand; break }
+                    $c2 = $c2 + 1
+                }
+                $null = $reserved.Add($assigned)
+                $renameMap[$cf.Name] = $assigned
+                $pendingOldNames.Add($cf.Name)
+            }
         }
     }
+
+    # Single-pass regex replacement: new names never overlap any old name keys.
+    $sortedKeys = @($renameMap.Keys | Sort-Object { $_.Length } -Descending)
+    $pattern = ($sortedKeys | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{
+        param($m)
+        return $renameMap[$m.Value]
+    }
+
+    $writes = New-Object System.Collections.Generic.List[object]
+    $writePaths = New-Object System.Collections.Generic.List[string]
+    $relWriteFiles = New-Object System.Collections.Generic.List[string]
+    $renamedList = New-Object System.Collections.Generic.List[string]
+
+    foreach ($kv in $renameMap.GetEnumerator()) {
+        $renamedList.Add([string]$kv.Key + ' -> ' + [string]$kv.Value)
+    }
+
+    foreach ($cf in $codeFiles) {
+        if ($cf.FullName -eq $chunkFile.FullName) { continue }
+        $newContent = [regex]::Replace($cf.Text, $pattern, $evaluator)
+        if ($newContent -ne $cf.Text) {
+            if ($cf.IsChunk) {
+                if (-not $renameMap.ContainsKey($cf.Name)) {
+                    throw ('icon patch internal error: chunk changed but has no assigned new name: ' + $cf.Name)
+                }
+                $outPath = Join-Path $chunksDir $renameMap[$cf.Name]
+            } else {
+                $outPath = $cf.FullName
+            }
+            $writes.Add([PSCustomObject]@{ Path = $outPath; Text = $newContent })
+            $writePaths.Add($outPath)
+            $rel = $outPath.Substring($UiDir.Length).TrimStart('\', '/')
+            $relWriteFiles.Add($rel)
+        }
+    }
+    # Patched target chunk itself is written under its new unique name.
+    $hookOutPath = Join-Path $chunksDir $hookNewName
+    $writes.Add([PSCustomObject]@{ Path = $hookOutPath; Text = $newHookText })
+    $writePaths.Add($hookOutPath)
+    $relHook = $hookOutPath.Substring($UiDir.Length).TrimStart('\', '/')
+    $relWriteFiles.Add($relHook)
 
     if (-not $DryRun) {
-        $newPath = Join-Path $chunksDir $newName
-        Write-Utf8NoBom -Path $newPath -Text $newText
-        foreach ($path in $refPaths) {
-            $content = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
-            if ($content.Contains($oldName)) {
-                Write-Utf8NoBom -Path $path -Text ($content.Replace($oldName, $newName))
+        foreach ($w in $writes) {
+            if (Test-Path -LiteralPath $w.Path) {
+                # Only non-chunks fixed-name files may already exist on disk.
+                $existingDir = [IO.Path]::GetDirectoryName([string]$w.Path)
+                if ($existingDir -eq $chunksDir) {
+                    throw ('icon patch refused to overwrite existing immutable chunk on disk: ' + $w.Path)
+                }
+            }
+            Write-Utf8NoBom -Path $w.Path -Text $w.Text
+        }
+
+        # Closure check on the newly written chain: every new/updated file's relative .js
+        # references must resolve to an existing file inside $UiDir (old or new).
+        foreach ($w in $writes) {
+            $mRefs = [regex]::Matches([string]$w.Text, '[A-Za-z0-9_./-]*chunks/[A-Za-z0-9_.-]+\.js')
+            foreach ($mr in $mRefs) {
+                $refToken = $mr.Value
+                $chunksIdx = $refToken.LastIndexOf('chunks/')
+                $refRel = 'islands/' + $refToken.Substring($chunksIdx).Replace('/', '\')
+                $refFull = Join-Path $UiDir $refRel
+                if (-not (Test-Path -LiteralPath $refFull)) {
+                    throw ('icon patch closure check failed: missing referenced chunk ' + $refRel + ' from ' + $w.Path)
+                }
             }
         }
-        # Verify zero stale references remain before removing the old chunk.
-        $checkFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
-            ($_.Extension -eq '.js' -or $_.Extension -eq '.html') -and ($_.FullName -ne $newPath)
-        })
-        foreach ($f in $checkFiles) {
-            $content = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
-            if ($content.Contains($oldName)) {
-                throw ('icon patch post-write verification failed: stale reference in ' + $f.FullName)
-            }
-        }
-        Remove-Item -LiteralPath $chunkFile.FullName -Force
     }
 
     $statusText = 'patched'
@@ -759,10 +907,88 @@ function Invoke-UiIconPatch {
         appliedItems         = $appliedArr
         skippedOfficialItems = $skippedArr
         chunkOldName         = $oldName
-        chunkNewName         = $newName
-        updatedRefFiles      = $refFiles
-        updatedRefCount      = $refFiles.Count
+        chunkNewName         = $hookNewName
+        renamedChunks        = $renamedList
+        updatedRefFiles      = $relWriteFiles
+        updatedRefCount      = $relWriteFiles.Count
     }
+}
+
+# Extract a clean official `ui` directory from the official release zip for the
+# given running version (SHA-256 verified). Prefers a local zip in PkgsDir when
+# its hash matches the zipSha recorded by a previous upgrade's manifest.json;
+# otherwise fetches checksum metadata from GitHub via Get-ReleaseInfo. Extracts
+# into ExtractRoot so the caller cleans up with its temp directory.
+function Resolve-CleanBaseUiDir {
+    param(
+        [string]$PkgsDir,
+        [string]$BackupsRoot,
+        [string]$ExtractRoot,
+        [string]$AssetName,
+        [string]$ReleaseRepo,
+        [string]$Version
+    )
+    if ([string]$Version -eq '') { throw 'cannot resolve clean official ui: running panel version is empty' }
+    $assetBase = $AssetName -replace '\.zip$', ''
+    $zipPath = Join-Path $PkgsDir ($assetBase + '-' + $Version + '.zip')
+
+    $expectedSha = ''
+    $zipUrl = ''
+    if (Test-Path -LiteralPath $zipPath) {
+        # Look up the recorded official zipSha from a previous upgrade manifest for this target version.
+        if (Test-Path -LiteralPath $BackupsRoot) {
+            $dirs = @(Get-GatewayBackupDirs -BackupsRoot $BackupsRoot)
+            foreach ($d in $dirs) {
+                $m = Read-BackupManifest -BackupDir ([string]$d.FullName)
+                if ($null -ne $m) {
+                    if ([string]$m.toVersion -eq $Version -and [string]$m.zipSha -match '^[0-9a-fA-F]{64}$') {
+                        $expectedSha = ([string]$m.zipSha).ToLower()
+                        break
+                    }
+                }
+            }
+        }
+        if ($expectedSha -ne '') {
+            $localSha = (Get-Sha256 -Path $zipPath).ToLower()
+            if ($localSha -ne $expectedSha) { $expectedSha = '' }
+        }
+    }
+
+    if ($expectedSha -eq '') {
+        $rel = Get-ReleaseInfo -Repo $ReleaseRepo -AssetName $AssetName -WantVersion $Version
+        if ($rel.version -ne $Version) {
+            throw ('release version mismatch when fetching clean ui: wanted ' + $Version + ', got ' + [string]$rel.version)
+        }
+        $expectedSha = ([string]$rel.expectedSha).ToLower()
+        $zipUrl = [string]$rel.zipUrl
+    }
+
+    $needDownload = $true
+    if (Test-Path -LiteralPath $zipPath) {
+        if ((Get-Sha256 -Path $zipPath).ToLower() -eq $expectedSha) { $needDownload = $false }
+    }
+    if ($needDownload) {
+        if ($zipUrl -eq '') {
+            $rel2 = Get-ReleaseInfo -Repo $ReleaseRepo -AssetName $AssetName -WantVersion $Version
+            $zipUrl = [string]$rel2.zipUrl
+        }
+        if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+        Save-RemoteFile -Url $zipUrl -OutFile $zipPath -TimeoutSec 900
+    }
+    if ((Get-Sha256 -Path $zipPath).ToLower() -ne $expectedSha) {
+        throw ('official zip sha256 mismatch for clean ui base: ' + $zipPath)
+    }
+
+    $dest = Join-Path $ExtractRoot 'official'
+    Expand-ZipArchiveSafe -ZipPath $zipPath -DestDir $dest
+    $cleanUi = Join-Path $dest 'ui'
+    if (-not (Test-Path -LiteralPath (Join-Path $cleanUi 'index.html'))) {
+        throw ('official zip extracted without ui/index.html: ' + $zipPath)
+    }
+    if ((Get-UiIconPatchState -UiDir $cleanUi) -ne 'none') {
+        throw 'official zip ui unexpectedly contains icon patch markers'
+    }
+    return $cleanUi
 }
 
 # Backups made by the standalone icon patch are named ui-icon-patch-* so
