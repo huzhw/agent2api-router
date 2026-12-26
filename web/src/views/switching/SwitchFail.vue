@@ -24,7 +24,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                 <div class="plan-sw-head">
                     <div>
                         <div class="plan-sw-title"><span class="plan-sw-step">5</span>失败分级歇，重试重新选路</div>
-                        <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 失败另加 {{ eff.failLock }} 秒换号锁，同渠道不换号 · 歇完自动恢复</div>
+                        <div class="plan-sw-sub">号歇号、渠道歇渠道，互不牵连 · 惩罚类失败另加 {{ eff.failLock }} 秒换号锁（额度耗尽、纯客户端错误不加），同渠道不换号 · 歇完自动恢复</div>
                     </div>
                 </div>
                 <div class="plan-sw-legend">
@@ -53,13 +53,19 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>会罚渠道的失败（通用）</td>
                             <td>该渠道换号锁</td>
                             <td class="num">{{ eff.failLock }} 秒（独立于账号锁）</td>
-                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的。豁免（不加这把锁，见对应行）：400 / 404 这类纯客户端错误、403 区域限制、号×模型不可用、网关 503 限制器拦下</td>
+                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的。豁免（不加这把锁，见对应行）：额度耗尽类（429 / 402 / 403 / 400 的余额或积分耗尽）、400 / 404 这类纯客户端错误、403 区域限制、号×模型不可用、网关 503 限制器拦下、渠道参数 / 上下文不兼容、图片能力失败</td>
                         </tr>
                         <tr class="row-acct">
-                            <td>429（限流 / 额度不足）</td>
+                            <td>429 真限流（风控 / 频率限制，非额度耗尽）</td>
                             <td>{{ eff.lockScope === 'channelEgress' ? '该号 + 同渠道同出口' : '该号' }}</td>
-                            <td class="num">上游给了可信恢复时间（reset_at / retry_after，24 小时内）就按它冷却、只保 60 秒下限（网关对没给时间的 429 自己兜底 60 秒）；没给才 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道在最近 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次且涉及至少 {{ eff.escalateAccounts }} 个不同账号，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}；同一个号自己撞满 {{ eff.escalateSameAccountCount }} 次也升级（两项配 0 = 各自关闭；升级次数配 0 = 整条规则关闭）</td>
+                            <td class="num">上游给了可信恢复时间（reset_at / retry_after / Retry-After 响应头，24 小时内）就按它冷却、只保 60 秒下限（网关对没给时间的 429 自己兜底 60 秒）；没给才 {{ eff.acctCd }} 秒 ±20% 抖动；同一个渠道（族）在最近 {{ Math.round(eff.escalateWindow / 60) }} 分钟内累计撞满 {{ eff.escalateCount }} 次且涉及至少 {{ eff.escalateAccounts }} 个不同账号，升级成锁 {{ fmtDuration(eff.escalateBlock * 1000) }}；同一个号自己撞满 {{ eff.escalateSameAccountCount }} 次也升级（两项配 0 = 各自关闭；升级次数配 0 = 整条规则关闭；族内可服务号数少于账号门槛时门槛按实际可服务号数收敛）</td>
                             <td>{{ eff.lockScope === 'channelEgress' ? '锁「渠道 + 出口」：同一出口上的号一起歇，同渠道别的出口照常接单（上游按出口 IP 判风控，换个出口再试上游可能就放行）；' : '只锁该号；' }}失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内不换号，本单与后续请求只能换其他渠道；抖动避免多个号同一秒一起解禁；多个号一起撞说明上游结构性不够用（换号也只是换个号撞同一堵墙），才锁久一点；单个号偶发限流只按上游给的时间冷却</td>
+                        </tr>
+                        <tr class="row-acct">
+                            <td>额度耗尽（429 / 402 / 403 / 400 的余额或积分用尽，如 insufficient_quota、积分不足、额度不足；渠道专属规则优先）</td>
+                            <td>该号</td>
+                            <td class="num">上游给了可信恢复时间（reset_at / retry_after / Retry-After 响应头，24 小时内）就按它冷却、只保 60 秒下限（不抖动）；没给才 {{ eff.acctCd }} 秒 ±20% 抖动（402 同样保 60 秒下限）</td>
+                            <td>只冷却该号：<b>不加失败换号锁</b>、不退避渠道、<b>不计入 429 升级</b>（额度是号自己的账，同渠道其它号还有钱），本单换号 / 换渠道重试</td>
                         </tr>
                         <tr class="row-acct">
                             <td>403 永久失效（没有有效套餐 / 凭证无效 / 封禁）</td>
@@ -104,16 +110,16 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>锁该号，本单换渠道重试；错误体 credential_scope 为 provider / model（共享凭证）时，同时排除该「渠道 × 模型」条目 {{ eff.hardCd }} 秒，别让后续请求烧同渠道其他号；网关自身 Key 失效的 401 不重试，原样回客户端</td>
                         </tr>
                         <tr class="row-acct">
-                            <td>其他 403（被拒）</td>
+                            <td>其他 403（被拒，未命中上方额度 / 区域 / 特性 / 繁忙 / 号×模型等规则）</td>
                             <td>该号</td>
                             <td class="num">{{ eff.hardCd }} 秒</td>
                             <td>只锁该号，错误原样回客户端（不重试）；失败换号锁 {{ eff.failLock }} 秒照加，后续请求只能换其他渠道；命中渠道规则的 403（LobsterAI 40302 / CodeArts 内容审核拒答）按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-none">
-                            <td>400 / 404（未命中渠道规则）</td>
+                            <td>400 / 404（未命中渠道规则，且未命中额度耗尽码或文案）</td>
                             <td>—</td>
                             <td class="num">—</td>
-                            <td>不重试、不冷却账号，<b>也不加失败换号锁</b>（纯客户端错误不罚渠道），把上游状态码原样回给客户端；命中渠道规则（LobsterAI 40301 / loomy / tabbit / codearts）的 4xx 按「渠道专属失败」页处理</td>
+                            <td>不重试、不冷却账号，<b>也不加失败换号锁</b>（纯客户端错误不罚渠道），把上游状态码原样回给客户端；命中额度耗尽的 400 走上方「额度耗尽」行；命中渠道规则（LobsterAI 40301 / loomy / tabbit / codearts）的 4xx 按「渠道专属失败」页处理</td>
                         </tr>
                         <tr class="row-chan">
                             <td>route_empty 且能力未声明</td>
@@ -195,7 +201,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts / WorkBuddy2API 模型级限流）见「渠道专属失败」页；未命中渠道规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429（含 429 额度耗尽）/ 402 / 403·400 额度耗尽 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts / WorkBuddy2API 模型级限流）见「渠道专属失败」页；未命中渠道规则与额度规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
@@ -203,7 +209,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                         </tr>
                         <tr>
                             <td>同渠道失败</td>
-                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；上游过载（流式首帧错误帧）：整渠道短退避、不锁号，本单换渠道重试；429 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；号×模型不可用：不锁号只排除该「账号 × 模型」组合，也不加失败换号锁 —— 本单先在同渠道换号，号穷尽后选路自然换到别的渠道；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
+                            <td>5xx / 连不上 / 非 JSON：整渠道退避，本单必然换渠道；上游过载（流式首帧错误帧）：整渠道短退避、不锁号，本单换渠道重试；429 真限流 / 401 上游凭证失效：锁该号，失败换号锁 {{ eff.failLock }} 秒同时生效，锁期内同渠道不换号，本单重试与后续请求都换其他渠道（401 共享凭证还会排除条目）；额度耗尽类（429 / 402 / 403 / 400）：只冷却该号，<b>不加失败换号锁</b>、不退避渠道，本单换号 / 换渠道重试；403 特性限制：不锁号只打工具标记，失败换号锁照加，本单换渠道重试；号×模型不可用：不锁号只排除该「账号 × 模型」组合，也不加失败换号锁 —— 本单先在同渠道换号，号穷尽后选路自然换到别的渠道；未识别 403：锁该号但不重试，错误原样回客户端，后续请求换其他渠道</td>
                         </tr>
                         <tr>
                             <td>上游慢</td>
@@ -231,7 +237,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <span class="plan-sw-exit-label">出口</span>
                     <span class="sw-chip ok">成功 → 写回客户端（流式直通）</span>
                     <span class="sw-chip warn">失败 → 重新选路重试，最多 {{ eff.attempts }} 次转发</span>
-                    <span class="sw-chip info">失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道（号×模型不可用除外：那种先在同渠道换号）</span>
+                    <span class="sw-chip info">惩罚类失败渠道 → 换号锁 {{ eff.failLock }} 秒，只能换其他渠道（额度耗尽与纯客户端错误不加；号×模型不可用不加且先在同渠道换号）</span>
                     <span class="sw-chip muted">未命中渠道规则的不可重试错误 → 原样回客户端</span>
                     <span class="sw-chip danger">全失败 → 502</span>
                     <span class="sw-chip info">没渠道可接 → {{ overflowLine }}</span>

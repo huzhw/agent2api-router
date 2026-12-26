@@ -138,9 +138,14 @@ test('raccoon 积分不足 1000007：只冷却该号 30 分钟，本单换号重
     });
     assert.equal(byMessage.kind, 'quota');
 
-    // 别的渠道带同码 / 同文案不命中，仍按客户端错误透传
+    // 别的渠道带同码 / 同文案不命中 raccoon 专属规则（不用专属 1800 秒与含 1000007 的 reason），
+    // 但通用 400 额度兜底（03-02）会识别「积分余额不足」按通用额度冷却该号、换号重试
     const other = classifyFailure({ status: 400, bodyText: body, routing, provider: 'autoclaw' });
-    assert.equal(other.kind, 'badRequest');
+    assert.equal(other.kind, 'quota');
+    assert.equal(other.retryable, true);
+    assert.equal(other.punishChannel, false);
+    assert.ok(other.accountCooldownSec >= 240 && other.accountCooldownSec <= 360, `通用额度冷却 ${other.accountCooldownSec}`);
+    assert.doesNotMatch(other.reason, /1000007/);
 
     // 同渠道其它 400（既无业务码也无这句文案）仍按客户端错误透传
     const plain = classifyFailure({
@@ -182,10 +187,14 @@ test('meoo 积分不足 403：只冷却该号 30 分钟，本单换号重试', (
     });
     assert.equal(byMessage.kind, 'quota');
 
-    // 别的渠道带同码 / 同文案不命中，仍按通用 403 兜底（auth、不重试）
+    // 别的渠道带同码 / 同文案不命中 meoo 专属规则（不用 meooCreditLock 与含 QUOTA_EXCEEDED 的专属 reason），
+    // 通用 403 额度兜底（03-02）识别 QUOTA_EXCEEDED 按通用额度冷却重试，不再误当凭证失效透传
     const other = classifyFailure({ status: 403, bodyText: body, routing, provider: 'autoclaw' });
-    assert.equal(other.kind, 'auth');
-    assert.equal(other.retryable, false);
+    assert.equal(other.kind, 'quota');
+    assert.equal(other.retryable, true);
+    assert.equal(other.punishChannel, false);
+    assert.ok(other.accountCooldownSec >= 240 && other.accountCooldownSec <= 360, `通用额度冷却 ${other.accountCooldownSec}`);
+    assert.doesNotMatch(other.reason, /QUOTA_EXCEEDED/);
 
     // 同渠道其它 403（既无业务码也无这句文案）仍按通用 403 兜底
     const plain = classifyFailure({

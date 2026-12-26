@@ -452,43 +452,66 @@ export function isGatewayAuthFailure({ code = '', type = '', message = '', crede
 }
 
 /**
- * 上游给的恢复时间：优先 reset_at / resetAt / resets_at，其次 retry_after_secs / resets_in_seconds。
+ * 上游给的恢复时间：优先 reset_at / resetAt / resets_at，其次 retry_after_secs / retry_after / resets_in_seconds，
+ * 最后看 HTTP Retry-After 响应头（秒数或 HTTP 日期）。
  * 已经是过去时间或解析不出来就返回 null（交给配置值兜底）。
  *
- * 网关在错误体里透传了上游的恢复时间（见其 retry_after / error_policy_evidence 实现），
+ * 网关在错误体里透传了上游的恢复时间、在响应头里透传 Retry-After（见其 retry_after / error_policy_evidence 实现），
  * Router 只读不重算，避免两边口径分叉。
+ *
+ * @param {string} text 上游错误体原文
+ * @param {number} [now] 当前毫秒时间戳
+ * @param {string} [retryAfterHeader] 上游 HTTP Retry-After 响应头（可空）
  */
-export function upstreamRecoverAtMs(text, now = Date.now()) {
+export function upstreamRecoverAtMs(text, now = Date.now(), retryAfterHeader = '') {
     const parsed = parseErrorBody(text);
-    if (!parsed) {
-        return null;
-    }
     // 恢复时间的信任上限（24 小时）：恶意 / 异常上游给个远期 reset_at 就能把号锁到公元后
     // （2026-12-06 全项目审查实锤：超大秒数与远期时间戳都被照单全收）。超过上限按
     // 「上游没给时间」处理，走配置兜底 + 抖动。
     const RECOVER_TRUST_MAX_MS = FIXED_FAILURE_SEC.resetTrustMaxSec * 1000;
-    // 绝对时间：毫秒时间戳 / 秒级时间戳 / RFC3339 字符串
-    const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
-    for (const key of absoluteKeys) {
-        const raw = readKey(text, key);
-        if (raw === null) {
-            continue;
+    if (parsed) {
+        // 绝对时间：毫秒时间戳 / 秒级时间戳 / RFC3339 字符串
+        const absoluteKeys = ['reset_at', 'resetAt', 'resets_at', 'resetsAt'];
+        for (const key of absoluteKeys) {
+            const raw = readKey(text, key);
+            if (raw === null) {
+                continue;
+            }
+            const at = toTimestampMs(raw);
+            if (at !== null && at > now && at - now <= RECOVER_TRUST_MAX_MS) {
+                return at;
+            }
         }
-        const at = toTimestampMs(raw);
-        if (at !== null && at > now && at - now <= RECOVER_TRUST_MAX_MS) {
-            return at;
+        // 相对秒数（网关把上游 retry_after 放进 error.retry_after 或 retry_after_secs）
+        const relativeKeys = ['retry_after_secs', 'retryAfterSecs', 'resets_in_seconds', 'retryAfter', 'retry_after'];
+        for (const key of relativeKeys) {
+            const raw = readKey(text, key);
+            if (raw === null) {
+                continue;
+            }
+            const seconds = Number(raw);
+            if (Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= RECOVER_TRUST_MAX_MS) {
+                return now + Math.round(seconds * 1000);
+            }
         }
     }
-    // 相对秒数
-    const relativeKeys = ['retry_after_secs', 'retryAfterSecs', 'resets_in_seconds', 'retryAfter'];
-    for (const key of relativeKeys) {
-        const raw = readKey(text, key);
-        if (raw === null) {
-            continue;
-        }
-        const seconds = Number(raw);
-        if (Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= RECOVER_TRUST_MAX_MS) {
-            return now + Math.round(seconds * 1000);
+    // HTTP Retry-After 响应头：数字秒或 HTTP 日期；网关只在有 retry_after_secs 时写它，
+    // 这里作为错误体键都没解析到时的兜底，同样受 24 小时信任上限与「必须晚于当前时间」约束。
+    let headerText = '';
+    if (retryAfterHeader !== null && retryAfterHeader !== undefined) {
+        headerText = String(retryAfterHeader).trim();
+    }
+    if (headerText !== '') {
+        if (/^\d+(?:\.\d+)?$/.test(headerText)) {
+            const seconds = Number(headerText);
+            if (Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= RECOVER_TRUST_MAX_MS) {
+                return now + Math.round(seconds * 1000);
+            }
+        } else {
+            const at = Date.parse(headerText);
+            if (Number.isFinite(at) && at > now && at - now <= RECOVER_TRUST_MAX_MS) {
+                return at;
+            }
         }
     }
     return null;
@@ -581,9 +604,10 @@ export function withJitter(seconds, pct) {
  * @param {string} input.provider  当前尝试的渠道 id（按渠道生效的规则要用，如 LobsterAI 40302）
  * @param {boolean} input.needsImages 本轮请求是否带图：图片能力失败只在这类请求上判定
  * @param {number} input.contextTokens 本轮上下文估算（token）：参数不兼容时用来自学上下文上限
+ * @param {string} [input.retryAfterHeader] 上游 HTTP Retry-After 响应头（秒数或 HTTP 日期，可空）
  * @returns {object} 决策对象，字段见文件头
  */
-export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '', needsImages = false, contextTokens = 0, accessId = 'agent2api' }) {
+export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind = '', provider = '', needsImages = false, contextTokens = 0, accessId = 'agent2api', retryAfterHeader = '' }) {
     const now = Date.now();
     /**
      * 这次失败来自哪个接入：Agent2API 专属的判定（网关自身 Key 失效、route_empty、
@@ -616,9 +640,9 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         return jittered;
     }
 
-    /** 上游给了精确恢复时间就用它，否则用配置兜底 + 抖动。 */
+    /** 上游给了精确恢复时间（错误体或 Retry-After 响应头）就用它，否则用配置兜底 + 抖动。 */
     function cooldownSeconds(seconds) {
-        const recoverAt = upstreamRecoverAtMs(bodyText, now);
+        const recoverAt = upstreamRecoverAtMs(bodyText, now, retryAfterHeader);
         if (recoverAt !== null) {
             return Math.max(minSec, Math.ceil((recoverAt - now) / 1000));
         }
@@ -667,7 +691,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         if (input.accountModelExcludeFromReset === true) {
             delete input.accountModelExcludeFromReset;
             const fallbackSec = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
-            input.accountModelExcludeSec = Math.max(60, cooldownSeconds(fallbackSec));
+            input.accountModelExcludeSec = Math.max(FIXED_FAILURE_SEC.upstreamRecoverMinSec, cooldownSeconds(fallbackSec));
         }
         return decision(input);
     }
@@ -705,20 +729,23 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
     if (status === 429) {
         const configured = Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec);
         // 429 里的额度耗尽（没积分 / 套餐额度用尽）：不是风控限流，不能按升级规则锁号 + 退避渠道。
-        // 只冷却这个号（上游 reset 可信就采用，否则按配置值兜底 + 抖动），本单换号 / 换渠道重试。
+        // 只冷却这个号：上游给了恢复时间（reset_at / retry_after / Retry-After 头）就采信并保 60 秒下限，
+        // 没给才按配置值兜底 + 抖动；不加失败换号锁，本单换号 / 换渠道重试。
         // kind 用 quota 而不是 rateLimit：proxy 的 429 升级只认 rateLimit（proxy.js 的 noteRateLimit），
         // 所以这里不用改 proxy，额度 429 也不会被计进「窗口内第 N 次限流」。
         if (isQuotaExhausted({ code, message })) {
-            const quotaUpstreamSec = cooldownSeconds(configured);
-            const quotaSec = quotaUpstreamSec >= configured ? quotaUpstreamSec : fallbackCooldown(configured);
-            const quotaText = quotaSec >= 60 ? `${Math.round(quotaSec / 60)} 分钟` : `${quotaSec} 秒`;
+            const quotaSec = Math.max(cooldownSeconds(configured), FIXED_FAILURE_SEC.upstreamRecoverMinSec);
+            let quotaText = `${quotaSec} 秒`;
+            if (quotaSec >= 60) {
+                quotaText = `${Math.round(quotaSec / 60)} 分钟`;
+            }
             return decision({
                 kind: 'quota',
                 retryable: true,
                 accountCooldownSec: quotaSec,
                 channelBackoffSec: null,
                 punishChannel: false,
-                reason: `429 额度耗尽（非风控：该号冷却 ${quotaText}，本单换号重试）`
+                reason: `429 额度耗尽（非风控：该号冷却 ${quotaText}，不加失败换号锁，本单换号 / 换渠道重试）`
             });
         }
         // 上游给了可信恢复时间就直接采信（保 60 秒下限），没给走兜底值 + 抖动。
@@ -733,8 +760,7 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         // 采信值短于 60 秒的（极少数）按 60 秒歇。撞了也就是再记一次 429，1 小时窗口内满 2 次
         // 仍会走升级锁号兜底，损失可控。
         const upstreamSec = cooldownSeconds(configured);
-        const gatewayFallbackSec = 60;
-        const seconds = Math.max(upstreamSec, gatewayFallbackSec);
+        const seconds = Math.max(upstreamSec, FIXED_FAILURE_SEC.upstreamRecoverMinSec);
         return decision({
             kind: 'rateLimit',
             retryable: true,
@@ -742,14 +768,21 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
         });
     }
 
-    // 402（余额 / 积分耗尽）：上游给了恢复时间就直接采用（不套 429 那道「不足配置值就改按兜底」的
-    // 闸——402 的 reset_at 是真实配额恢复时刻，可能比兜底短），没给走兜底值（抖动 + 下限）。
-    // 不冷却的话对账间隙内 Router 会反复选中空号白费重试（dumate points_exceeded 实测带 reset_at）。
+    // 402（余额 / 积分耗尽）：只冷却该号，不加失败换号锁、不退避渠道（额度是号的问题，同渠道别的号还有钱）。
+    // 上游给了恢复时间就直接采用（reset_at / retry_after / Retry-After 头，保 60 秒下限，不抖动），
+    // 没给走兜底值（抖动 + 下限）。不冷却的话对账间隙内 Router 会反复选中空号白费重试。
     if (status === 402) {
+        let configured = ROUTING_DURATION_DEFAULTS.accountCooldownSec;
+        if (routing.accountCooldownSec !== undefined && routing.accountCooldownSec !== null) {
+            configured = Number(routing.accountCooldownSec);
+        }
         return decision({
             kind: 'quota',
             retryable: true,
-            accountCooldownSec: cooldownSeconds(Number(routing.accountCooldownSec ?? ROUTING_DURATION_DEFAULTS.accountCooldownSec))
+            accountCooldownSec: Math.max(cooldownSeconds(configured), FIXED_FAILURE_SEC.upstreamRecoverMinSec),
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: '402 额度耗尽（只冷却该号、不加失败换号锁，本单换号 / 换渠道重试）'
         });
     }
 
@@ -795,6 +828,30 @@ export function classifyFailure({ status = 0, bodyText = '', routing = {}, kind 
             retryable: true,
             accountModelExcludeSec: excludeSec,
             reason: `号×模型不可用（该号不用此模型 ${Math.round(excludeSec / 3600)} 小时，本单换渠道重试）`
+        });
+    }
+
+    // 403 / 400 额度兜底：部分上游不用 429 / 402，而把「积分 / 额度耗尽」塞进 403 或 400。
+    // 放在 providerRule / 号×模型不可用之后、通用 403 凭证失效与 400 纯客户端错误之前：
+    // 更具体的规则优先认领；没被认领但命中额度码 / 额度文案的按额度耗尽处置（只冷却该号、
+    // 不加失败换号锁、不退避渠道、不计 429 升级），冷却时长与 429 额度同口径。
+    if ((status === 403 || status === 400) && isQuotaExhausted({ code, message })) {
+        let configured = ROUTING_DURATION_DEFAULTS.accountCooldownSec;
+        if (routing.accountCooldownSec !== undefined && routing.accountCooldownSec !== null) {
+            configured = Number(routing.accountCooldownSec);
+        }
+        const quotaSec = Math.max(cooldownSeconds(configured), FIXED_FAILURE_SEC.upstreamRecoverMinSec);
+        let quotaText = `${quotaSec} 秒`;
+        if (quotaSec >= 60) {
+            quotaText = `${Math.round(quotaSec / 60)} 分钟`;
+        }
+        return decision({
+            kind: 'quota',
+            retryable: true,
+            accountCooldownSec: quotaSec,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `${status} 额度耗尽（非凭证失效 / 非参数错误：该号冷却 ${quotaText}，不加失败换号锁，本单换号 / 换渠道重试）`
         });
     }
 

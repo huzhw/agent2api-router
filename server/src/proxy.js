@@ -1632,7 +1632,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 统一交给失败策略：决定冷却谁、冷却多久、能不能换渠道重试。
             // provider 传裸渠道 id：渠道专属失败规则按裸渠道（含 -plugin / -cn 族后缀）命中；
             // 惩罚状态仍用复合 picked.provider 落到 channelState。
-            const decision = classifyFailure({ status, bodyText: text, routing, provider: rawChannelIdOf(picked.provider), needsImages, contextTokens: picked.contextTokens ?? 0, accessId: accessIdOf(picked.provider) || 'agent2api' });
+            // retryAfterHeader 传上游 HTTP Retry-After 响应头：错误体没带恢复时间字段时也能采信上游给的真实秒数。
+            const retryAfterHeader = response.headers.get('retry-after');
+            let headerValue = '';
+            if (retryAfterHeader !== null) {
+                headerValue = retryAfterHeader;
+            }
+            const decision = classifyFailure({ status, bodyText: text, routing, provider: rawChannelIdOf(picked.provider), needsImages, contextTokens: picked.contextTokens ?? 0, accessId: accessIdOf(picked.provider) || 'agent2api', retryAfterHeader: headerValue });
             // 接入专属失败语义覆盖通用分级（如 zcode2api 的 key 被拒 / 模型不可用）
             if (accessHub && typeof accessHub.classifyError === 'function') {
                 const override = accessHub.classifyError({

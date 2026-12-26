@@ -159,23 +159,29 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
     const inflightAccesses = [...new Set(EXTERNAL_INFLIGHT_TARGETS.map(target => String(target.access ?? ACCESS_AGENT2API)))];
     const inflightAccess = inflightAccesses.length === 1 ? inflightAccesses[0] : ACCESS_WILDCARD;
 
+    // accountCooldown 行的作用域与动作文案：按 lockScope 显式分支拼装，不写三元
+    let accountCooldownScope = '账号';
+    let accountCooldownAction = '冷却该号并换号重试，到期自动解冻；额度耗尽类只冷却该号，不加失败换号锁、不退避渠道、不计 429 升级';
+    let accountCooldownScopeLabel = '账号';
+    if (lockScope === 'channelEgress') {
+        accountCooldownScope = '账号；429 真限流时锁「渠道 + 出口」（同出口的号一起歇）';
+        accountCooldownAction = '429 真限流：同渠道同出口的号一起冷却，同渠道别的出口照常接单；额度耗尽 / 凭证类仍只锁该号。到期自动解冻';
+        accountCooldownScopeLabel = '渠道 + 出口（429 真限流）';
+    }
+
     return [
         {
             key: 'accountCooldown',
             access: ACCESS_WILDCARD,
             label: '账号冷却（限流 / 配额）',
-            trigger: '上游 429 限流；402 余额或积分耗尽',
-            scope: `账号${lockScope === 'channelEgress' ? '；429 限流时锁「渠道 + 出口」（同出口的号一起歇）' : ''}`,
-            action: lockScope === 'channelEgress'
-                ? '429 限流：同渠道同出口的号一起冷却，同渠道别的出口照常接单；402 / 凭证类仍只锁该号。到期自动解冻'
-                : '冷却该号并换号重试，到期自动解冻',
-            // 两个分支口径不同，文案必须分开写：429 上游带可信 reset_at（24h 信任上限内）就按它冷却、
-            // 只保 60 秒下限（网关兜底恰好也是 60 秒）；没带时间按兜底值 + 抖动。402 的 reset_at
-            // 是真实配额恢复时刻，直接采信（只保下限）。
+            trigger: '上游 429 真限流；429 / 402 / 403 / 400 额度耗尽（余额 / 积分 / 配额用尽）',
+            scope: accountCooldownScope,
+            action: accountCooldownAction,
+            // 上游带可信恢复时间（reset_at / retry_after / HTTP Retry-After 头，24h 信任上限内）就按它冷却、
+            // 只保 upstreamRecoverMinSec 下限（不抖动）；没带时间才按兜底值 + 抖动。
             current: `兜底 ${asDuration(accountCooldownSec)}，加 ±${jitterPct}% 抖动、不低于 ${asDuration(minSec)}；`
-                + `429 上游给了可信恢复时间就按它冷却（保 ${asDuration(60)} 下限，不抖动），没给时间才按兜底值；`
-                + '402 上游给了恢复时间就直接采用（不抖动，只保下限）；'
-                + `锁号作用域 ${lockScope === 'channelEgress' ? '渠道 + 出口（429 限流）' : '账号'}（参数页 lockScope）`,
+                + `上游给了可信恢复时间（reset_at / retry_after / Retry-After 响应头）就按它冷却（保 ${asDuration(FIXED_FAILURE_SEC.upstreamRecoverMinSec)} 下限，不抖动），没给时间才按兜底值；`
+                + `锁号作用域 ${accountCooldownScopeLabel}（参数页 lockScope）`,
             params: ['accountCooldownSec', 'accountCooldownJitterPct', 'accountCooldownMinSec', 'lockScope'],
             source: 'failurePolicy.js · rateLimit / quota'
         },
@@ -541,7 +547,7 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             scope: '账号 × 模型（只排除这个组合）',
             action: '不锁整号、不走出口连带、不退避渠道、不罚换号锁、不计 429 升级；'
                 + '只排除该号在该模型上的服务，同号其它模型和其它号照常，本单换号 / 换渠道重试',
-            current: '按上游 reset_at（24 小时信任上限，保 60 秒下限）；'
+            current: `按上游 reset_at（24 小时信任上限，保 ${FIXED_FAILURE_SEC.upstreamRecoverMinSec} 秒下限）；`
                 + '没给恢复时刻按通用 429 兜底冷却（accountCooldownSec + 抖动）',
             params: [],
             source: 'providerFailureRules.js · workbuddy-model-rate-limit'
@@ -653,7 +659,7 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'callFailSwitchLock',
             access: ACCESS_WILDCARD,
             label: '失败后换号锁',
-            trigger: '任意调用失败（客户端主动断开除外）',
+            trigger: '需要惩罚渠道的调用失败（纯客户端错误、额度耗尽类、区域限制、号×模型不可用、参数/上下文不兼容、图片能力失败、网关限制器拦截、客户端主动断开等不加）',
             scope: '渠道',
             action: '加一把独立的换号锁：锁期内同渠道不换号，本单与后续请求都换其他渠道；账号锁照原规则独立生效',
             current: asDuration(callFailSwitchLockSec),

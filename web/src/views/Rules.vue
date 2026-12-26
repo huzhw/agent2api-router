@@ -231,14 +231,14 @@ const modelRows = computed(() => {
                             </td>
                         </tr>
                         <tr :title="`账号要过 8 项检查才算可用，一项不过就出局：
-① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（429 额度 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒，上游时间更短不采信 / 401·未识别 403 长冷却 ${ROUTING_DURATION_DEFAULTS.accountHardBlockSec} 秒 / 403 上游繁忙软冷却 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒 / 上游慢 ${ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec} 秒）⑧ 没限流；
+① 账号存在 ② 启用 ③ 有凭证 ④ 没要重登 ⑤ 没过期 ⑥ 网关侧没冷却 ⑦ 本侧没冷却（额度耗尽 / 429 真限流：上游给了可信恢复时间 reset_at / retry_after / Retry-After 响应头就采信并保 ${FIXED_FAILURE_SEC.upstreamRecoverMinSec} 秒下限，没给才按 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒 + 抖动 / 401·未识别 403 长冷却 ${ROUTING_DURATION_DEFAULTS.accountHardBlockSec} 秒 / 403 上游繁忙软冷却 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒 / 上游慢 ${ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec} 秒）⑧ 没限流；
 再加第 9 项：这个「渠道×模型×账号」的单号组在网关侧已就绪（同步快照超 ${GROUP_SNAPSHOT_STALE_SEC / 60} 分钟则放行）。
 选号：优先沿用当前活跃号（换号档 0，不换号），没有才从游标位置轮换挑下一个。
 换号两段式：拿锁 → 换 → 再锁 ${ROUTING_DURATION_DEFAULTS.switchLockSec} 秒（同渠道两次换号至少隔这么久；首次激活同样上锁）；
 稳定锁会续期：每次沿用现有活跃号接请求，剩余锁窗不足 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec} 秒就补到 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec} 秒（只补不缩；渠道一直有活干就一直不换号）；
-同渠道失败不换号，换渠道重试（除纯客户端错误 400 / 404 / 413 / 422 外，失败后 → 该渠道另加换号锁 ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec} 秒，锁期内同渠道不换号；429 → 号冷却 ${ROUTING_DURATION_DEFAULTS.accountCooldownSec} 秒，上游时间更短不采信；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 ${ROUTING_DURATION_DEFAULTS.channelBackoffSec} 秒）。
+同渠道失败不换号，换渠道重试（惩罚类失败 → 该渠道另加换号锁 ${ROUTING_DURATION_DEFAULTS.callFailSwitchLockSec} 秒，锁期内同渠道不换号；额度耗尽类（429 / 402 / 403 / 400）、纯客户端错误 400 / 404 / 413 / 422、403 区域限制、号×模型不可用等豁免不加这把锁；额度耗尽只冷却该号、不计 429 升级；429 真限流 → 号冷却 + 换号锁并按规则判升级；403 上游繁忙 → 号冷却 + 换渠道重试；5xx → 渠道退避 ${ROUTING_DURATION_DEFAULTS.channelBackoffSec} 秒）。
 上游慢（超过 ${ROUTING_DURATION_DEFAULTS.slowFirstByteSec} 秒没首块 / 完整响应）→ 渠道退避 ${ROUTING_DURATION_DEFAULTS.slowChannelBackoffSec} 秒 + 号冷却 ${ROUTING_DURATION_DEFAULTS.slowAccountCooldownSec} 秒，换渠道重试；已开始输出的流不中断。
-400 / 404 / 413 / 422（没命中渠道专属规则的）→ 不冷却账号、不退避渠道、不加失败换号锁，上游状态码原样回客户端；唯一例外是 Agent2API 的 404 model_not_found（单号组在网关侧缺失）：按「单号组缺失」冷却该号 ${FIXED_FAILURE_SEC.noGroupCooldown} 秒 + 加换号锁并重拉对账。
+400 / 404 / 413 / 422（没命中渠道专属规则、也没命中额度耗尽码或文案的）→ 不冷却账号、不退避渠道、不加失败换号锁，上游状态码原样回客户端；例外：Agent2API 的 404 model_not_found（单号组在网关侧缺失）按「单号组缺失」冷却该号 ${FIXED_FAILURE_SEC.noGroupCooldown} 秒 + 加换号锁并重拉对账，命中额度耗尽的 400 按额度耗尽冷却该号。
 每项检查去哪看：账号自身状态（①–⑤、⑧）看「账号与余额」；冷却、进行中、换号锁看「实时状态」；单号组就绪看「模型网关通道」；「调度排名」页「可选账号」列看该渠道有多少号、展开看哪些号挂在本模型成员清单里（未挂到本模型的号调度不会选，未过检查项筛选）。`">
                             <td>
                                 <div class="rules-rule-name">

@@ -159,10 +159,15 @@ export const FIXED_FAILURE_SEC = {
      */
     workbuddyPoolEmptyBackoff: 10,
     /**
-     * 上游 reset_at 的信任上限（24 小时）：超过按「上游没给时间」处理，走配置兜底 + 抖动。
+     * 上游恢复时间的信任上限（24 小时）：超过按「上游没给时间」处理，走配置兜底 + 抖动。
      * 防异常 / 恶意上游给个远期 reset_at 把号锁到公元后。
      */
-    resetTrustMaxSec: 24 * 3600
+    resetTrustMaxSec: 24 * 3600,
+    /**
+     * 采信上游恢复时间时的冷却下限（秒）：429 真限流、429 / 402 / 403 / 400 额度耗尽与模型级恢复采信共用。
+     * 上游给 20 秒这类过短时间按 60 秒歇，避免刚冷却完立刻重撞上游。
+     */
+    upstreamRecoverMinSec: 60
 };
 
 /** 路由配置里各类时长的默认值（秒）；键名与 DEFAULTS.routing 一一对应 */
