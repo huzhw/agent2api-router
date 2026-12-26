@@ -1,5 +1,8 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { logLine, readGatewayKey } from './config.js';
 import { createGatewayClient } from './gatewayClient.js';
+import { enrichProviderIcons, readLocalIconFiles } from './providerIcons.js';
 import { createBalanceReader } from './balanceReader.js';
 import { ACCT_GROUP_PREFIX, applyGroupPlan, acctGroupIdOf, buildCapabilityMap, isAcctGroup, isPoolGroup, missingPoolAccounts, normalizePool, planGroupReconcile, rankPoolMembers, slug, USAGE_TIERS } from './groupReconciler.js';
 import { customModelEntriesOf, customModelPrunePayload, customModelReasoningPayload, customModelReasoningUpdates, isDeadCatalogState, memberCatalogState, pickAutoAddCandidates, pickJunkModels, pickReasoningUpdates, pruneStaleAliases } from './poolMaintenance.js';
@@ -17,6 +20,12 @@ import { normalizeBalance } from '../../shared/balanceView.js';
  * 任务行、失败台账、手动触发 key 都用它做命名空间。
  */
 export const REGISTRY_ACCESS_ID = 'agent2api';
+
+const REGISTRY_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_ICON_DIRS = [
+    path.resolve(REGISTRY_DIR, '..', '..', 'web', 'dist', 'provider-icons'),
+    path.resolve(REGISTRY_DIR, '..', '..', 'web', 'public', 'provider-icons')
+];
 
 /**
  * 任务行 / 手动触发的全局唯一键：`接入id::任务名`。
@@ -226,8 +235,17 @@ export function planTaskTrigger(keyOrLabel, { getRunner, isRunning, accessId = R
     return { reason: 'started', label, entry };
 }
 
-export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null, balanceGate = null } = {}) {
-    const client = createGatewayClient(config);
+export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null, balanceGate = null, iconDirs = null, client: injectedClient = null } = {}) {
+    let client = createGatewayClient(config);
+    if (injectedClient) {
+        client = injectedClient;
+    }
+    let resolvedIconDirs = DEFAULT_ICON_DIRS;
+    if (Array.isArray(iconDirs) && iconDirs.length > 0) {
+        resolvedIconDirs = iconDirs;
+    }
+    /** 网关 accountsIndex 原始图标缓存（渠道目录或族表刷新时用于重新做同族/本地补齐） */
+    let rawProviderIcons = {};
     const balanceReader = createBalanceReader(config);
 
     let labelMap = new Map();
@@ -404,6 +422,37 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * rebuild 后按当前渠道清单重算（同 channelState 的族表同源同规则）。
      */
     let familyMap = new Map();
+    /**
+     * 合并网关原始图标 + 同渠道族继承 + Router 本地 provider-icons 补齐：
+     * 在图标、渠道目录、账号族表任一同步完成后执行，消除开机并发同步的先后竞态。
+     */
+    function applyEnrichedIcons() {
+        const channelMap = new Map();
+        for (const channel of state.channels) {
+            if (channel && channel.id) {
+                channelMap.set(channel.id, { id: channel.id, label: channel.label });
+            }
+        }
+        for (const account of baseAccounts) {
+            if (account && account.provider && !channelMap.has(account.provider)) {
+                let label = account.provider;
+                const fromMap = labelMap.get(account.provider);
+                if (fromMap) {
+                    label = fromMap;
+                }
+                channelMap.set(account.provider, { id: account.provider, label });
+            }
+        }
+        const enriched = enrichProviderIcons({
+            rawIcons: rawProviderIcons,
+            presetsFromGateway: presetMap,
+            channels: [...channelMap.values()],
+            families: familyMap,
+            localIconFiles: readLocalIconFiles(resolvedIconDirs)
+        });
+        state.providerIcons = enriched.icons;
+        state.providerPresets = enriched.presets;
+    }
     function refreshFamilies() {
         const ids = new Set(baseAccounts.map(account => account.provider));
         const labels = new Map();
@@ -413,6 +462,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         }
         // 显示名桥接：插件 id 与主渠道命名不同构（doubao-work vs doubaowork）也归族
         familyMap = channelFamiliesOf([...ids], { labels });
+        applyEnrichedIcons();
     }
     /** 渠道 id → 族键（读侧统一入口） */
     function fam(provider) {
@@ -1613,14 +1663,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         try {
             client.setKey(readGatewayKey(config));
             const { providerIcons, accountFeatures } = await client.accountsIndex();
-            state.providerIcons = providerIcons;
+            rawProviderIcons = providerIcons;
             state.accountFeatures = accountFeatures;
-            // 自定义渠道：网关没有图标，用预置键映射到本地图标（页面侧拼 /provider-icons/<键>.png）
-            const presets = {};
-            for (const [provider, presetKey] of presetMap) {
-                presets[provider] = presetKey;
-            }
-            state.providerPresets = presets;
+            applyEnrichedIcons();
             lastIconsLoggedError = '';
         } catch (error) {
             if (error.message !== lastIconsLoggedError) {
@@ -3413,5 +3458,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         await syncPublicModels();
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch, limiterSnapshot };
+    async function fetchScriptIcon(filename) {
+        return client.fetchScriptIcon(filename);
+    }
+
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch, limiterSnapshot, fetchScriptIcon };
 }

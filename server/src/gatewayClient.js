@@ -1,12 +1,14 @@
 /**
  * 网关客户端：读接口 + 受限写。
  *
- * 读：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）。
+ * 读：账号清单、渠道目录、余额快照、连接数、账号索引（图标与能力位）、脚本插件图标。
  * 写：putGroup（单号组建 / 改 / 删、池组成员名单的加 / 移出）、
  * setModelState（模型启停）、setMappingReasoning（模型映射的推理等级）。
  * 池组的其他字段由调用方原样带回，不做任何改动。
  * 红线：不写 agent2api.db、不保存任何账号凭证。
  */
+import { MAX_SCRIPT_ICON_BYTES, isGatewayScriptIconPath, isSafeScriptIconFile } from './providerIcons.js';
+
 export function createGatewayClient(config) {
     const baseUrl = String(config.gateway.baseUrl ?? '').replace(/\/+$/, '');
     let apiKey = '';
@@ -274,8 +276,9 @@ export function createGatewayClient(config) {
         },
         /**
          * 拉账号索引视图（GET /api/accounts?view=index）：只取提供商图标与账号能力位。
-         * 图标有两种写法：base64 data URL，或网关静态路径 `/plugins/script-icons/<sha>.svg`。
-         * 相对路径在这里就补成网关绝对地址 —— 页面跑在 18796，不补会请求到自己身上 404。
+         * 图标有两种写法：base64 data URL，或网关静态路径 `/plugins/script-icons/<sha>.<ext>`。
+         * 脚本插件图标保留相对路径，由 Router 同源路由 `GET /plugins/script-icons/:file` 透传网关
+         * （避免把 127.0.0.1:18795 暴露给跨机浏览器导致裂图）；其余相对路径仍补绝对地址。
          */
         async accountsIndex() {
             const payload = await getJson('/api/accounts?view=index');
@@ -288,6 +291,8 @@ export function createGatewayClient(config) {
                 }
                 if (value.startsWith('data:')) {
                     providerIcons[provider] = value;
+                } else if (isGatewayScriptIconPath(value)) {
+                    providerIcons[provider] = value;
                 } else if (value.startsWith('/')) {
                     providerIcons[provider] = `${baseUrl}${value}`;
                 }
@@ -296,6 +301,39 @@ export function createGatewayClient(config) {
                 providerIcons,
                 accountFeatures: data.accountFeatures && typeof data.accountFeatures === 'object' ? data.accountFeatures : {}
             };
+        },
+        /**
+         * 只读拉取单个脚本插件静态图标（GET /plugins/script-icons/<file>）。
+         * 严格校验文件名白名单，且不带 Authorization 头（绝不借静态图路径越权传密钥）。
+         */
+        async fetchScriptIcon(filename, timeoutMs = 8000) {
+            if (!isSafeScriptIconFile(filename)) {
+                return { ok: false, status: 404, error: '非法图标文件名' };
+            }
+            const response = await fetch(`${baseUrl}/plugins/script-icons/${filename}`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(timeoutMs)
+            });
+            if (!response.ok) {
+                let status = 502;
+                if (response.status === 404) {
+                    status = 404;
+                }
+                return { ok: false, status, error: `网关返回 HTTP ${response.status}` };
+            }
+            const rawContentType = response.headers.get('content-type');
+            let contentType = '';
+            if (typeof rawContentType === 'string') {
+                contentType = rawContentType.split(';')[0].trim().toLowerCase();
+            }
+            if (!contentType.startsWith('image/')) {
+                return { ok: false, status: 502, error: '上游返回非图片内容' };
+            }
+            const buffer = Buffer.from(await response.arrayBuffer());
+            if (buffer.byteLength === 0 || buffer.byteLength > MAX_SCRIPT_ICON_BYTES) {
+                return { ok: false, status: 502, error: '上游图标体积超出上限' };
+            }
+            return { ok: true, contentType, body: buffer };
         },
         /** 拉自定义渠道记录（取 name 做显示名；插件目录里没有它们）。 */
         async customProviders() {

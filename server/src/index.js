@@ -9,6 +9,7 @@ import { initConfigHistory, recordConfigSnapshot, listConfigHistory, getConfigSn
 import { SCHEMA_BY_KEY } from './configSchema.js';
 import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
+import { isSafeScriptIconFile } from './providerIcons.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { createBalanceRange, validateBalanceRangeInput, TICK_MS as BALANCE_RANGE_TICK_MS } from './balanceRange.js';
@@ -2090,17 +2091,44 @@ app.post('/api/router/ledger/sync', async (request, reply) => {
 });
 
 /**
- * 提供商图标（base64 data URL，约 700KB）：低频拉取、单独下发，
+ * 提供商图标（base64 data URL 或同源 `/plugins/script-icons/...`）：低频拉取、单独下发，
  * 不随 15 秒的状态轮询搬运。页面拉一次即可，失败回落首字母头像。
- * `presets` 是「自定义渠道 → 预置图标键」的映射（网关不给自定义渠道图标，
- * 界面按这个键到本地 /provider-icons/<键>.png 找图）。
+ * `presets` 是「渠道 → 本地预置图标键/文件名」映射（自定义渠道与未带图标的插件渠道，
+ * 界面按这个键到本地 /provider-icons/ 找图）。
+ * 使用 no-cache（配合 ETag 协商）：图标未变走 304，新增或修好图标后刷新页面立刻生效。
  */
 app.get('/api/router/provider-icons', async (request, reply) => {
-    reply.header('Cache-Control', 'public, max-age=1800');
+    reply.header('Cache-Control', 'no-cache');
     return {
         icons: registry.state.providerIcons,
         presets: registry.state.providerPresets
     };
+});
+
+/**
+ * 网关脚本插件图标同源代理（GET /plugins/script-icons/:file）：
+ * 笔记本 Router 后端与网关走 127.0.0.1:18795，远程浏览器连不通 127.0.0.1；
+ * 由 Router 同源透传（严格文件名白名单 + 不带网关密钥 + 仅允许 image/*），跨机访问零裂图。
+ */
+app.get('/plugins/script-icons/:file', async (request, reply) => {
+    const file = String(request.params?.file ?? '');
+    if (!isSafeScriptIconFile(file)) {
+        reply.code(404).send({ error: 'Not found' });
+        return;
+    }
+    try {
+        const result = await registry.fetchScriptIcon(file);
+        if (!result.ok) {
+            reply.code(result.status).send({ error: result.error });
+            return;
+        }
+        reply.header('Content-Type', result.contentType);
+        reply.header('Cache-Control', 'public, max-age=86400, immutable');
+        reply.header('X-Content-Type-Options', 'nosniff');
+        return result.body;
+    } catch {
+        reply.code(502).send({ error: '拉取网关图标失败' });
+    }
 });
 
 app.get('/api/router/channels', async () => ({
