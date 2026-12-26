@@ -331,13 +331,15 @@ test('哈希种子：同一串文本稳定', () => {
     assert.equal(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-04|officeace'));
     assert.notEqual(hashSeed('2026-12-04|officeace'), hashSeed('2026-12-05|officeace'));
 });
-test('还原网关阈值：停用后逐号移除余额跳过组，自动禁用号与无规则号不动', async () => {
+test('还原网关阈值：停用后只还原自己写过且未改动的号，自动禁用号与无规则号不动', async () => {
     const stateFile = path.join(os.tmpdir(), `a2a-reserve-reset-${process.pid}-${Date.now()}.json`);
     const accounts = [
         { id: 'a1', provider: 'officeace', displayName: 'A1', limiterGroups: [balanceGroup(12), tokenGroup(5000)] },
         { id: 'a2', provider: 'officeace', displayName: 'A2', limiterGroups: [balanceGroup(3, 'disable')] },
         { id: 'a3', provider: 'officeace', displayName: 'A3', limiterGroups: [tokenGroup(5000)] }
     ];
+    // 预置保留积分写入底稿：a1 上次由保留积分写入了 12
+    fs.writeFileSync(stateFile, JSON.stringify({ date: '', finishedAt: 0, trigger: 'test', items: [], values: { a1: 12 }, applied: { a1: 12 } }), 'utf8');
     const writes = [];
     const client = {
         async accounts() {
@@ -415,6 +417,7 @@ test('还原网关阈值：缺省没有余额规则的渠道只写剩余组；�
         { id: 'b1', provider: 'zcode-plugin', displayName: 'B1', limiterGroups: [balanceGroup(12), tokenGroup(5000)] },
         { id: 'b2', provider: 'qwenwork', displayName: 'B2', limiterGroups: [balanceGroup(12)] }
     ];
+    fs.writeFileSync(stateFile, JSON.stringify({ date: '', finishedAt: 0, trigger: 'test', items: [], values: { b1: 12, b2: 12 }, applied: { b1: 12, b2: 12 } }), 'utf8');
     const writes = [];
     const client = {
         async accounts() {
@@ -449,6 +452,148 @@ test('还原网关阈值：缺省没有余额规则的渠道只写剩余组；�
     assert.equal(accounts[1].limiterGroups.length, 1);
     assert.equal(currentBalanceThreshold(accounts[1].limiterGroups), 12);
     assert.deepEqual(result.items.map(item => item.status).sort(), ['done', 'skipped']);
+    fs.rmSync(stateFile, { force: true });
+});
+
+/** 还原测试通用的假网关：记录成功写入的 id，断言绝不传空数组。 */
+function resetHarness(accounts, options = {}) {
+    const writes = [];
+    const client = {
+        async accounts() {
+            return { accounts: structuredClone(accounts) };
+        },
+        async updateAccountLimiterGroups(id, groups) {
+            assert.ok(Array.isArray(groups) && groups.length > 0, '绝不向网关写空 limiterGroups');
+            if (typeof options.beforeWrite === 'function') {
+                await options.beforeWrite(id);
+            }
+            const target = accounts.find(account => account.id === id);
+            target.limiterGroups = structuredClone(groups);
+            writes.push(id);
+            return { account: structuredClone(target) };
+        }
+    };
+    return { client, writes };
+}
+
+test('还原网关阈值：有 applied 时严格按 applied（不认 values 里跳过未写的号），且当前值被区间限制/人工改过的不动', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-own-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'own1', provider: 'officeace', displayName: '自有未改', limiterGroups: [balanceGroup(15), tokenGroup(5000)] },
+        { id: 'changed1', provider: 'officeace', displayName: '已被改', limiterGroups: [balanceGroup(40)] },
+        { id: 'rangeOnly', provider: 'officeace', displayName: '区间限制写的', limiterGroups: [balanceGroup(30)] },
+        { id: 'legacySkip', provider: 'officeace', displayName: '计划跳过未写', limiterGroups: [balanceGroup(18)] }
+    ];
+    fs.writeFileSync(stateFile, JSON.stringify({
+        date: '2026-12-26',
+        finishedAt: 1,
+        trigger: 'scheduled',
+        items: [],
+        // values 是计划表（含被跳过的号），applied 才是真正写到网关的清单
+        values: { own1: 15, changed1: 15, rangeOnly: 30, legacySkip: 18 },
+        applied: { own1: 15, changed1: 15 }
+    }), 'utf8');
+    const { client, writes } = resetHarness(accounts);
+    const reserve = createGatewayReserve({
+        config: { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: {} } } },
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        providerDefaultLimiters: () => ({ known: true, declared: null })
+    });
+    const result = await reserve.resetThresholds();
+    assert.equal(result.ok, true);
+    assert.deepEqual(writes, ['own1']);
+    assert.equal(currentBalanceThreshold(accounts[0].limiterGroups), 1);
+    assert.equal(currentBalanceThreshold(accounts[1].limiterGroups), 40, '被人工/区间改过的阈值不还原');
+    assert.equal(currentBalanceThreshold(accounts[2].limiterGroups), 30, '区间限制写的阈值不还原');
+    assert.equal(currentBalanceThreshold(accounts[3].limiterGroups), 18, '只在 values 计划里没写进 applied 的不还原');
+    assert.equal(result.done, 1);
+    assert.equal(result.skipped, 3);
+
+    // 还原后再点一次：所有权已清，任何号都不再写
+    const again = await reserve.resetThresholds();
+    assert.equal(again.done, 0);
+    assert.deepEqual(writes, ['own1']);
+    fs.rmSync(stateFile, { force: true });
+});
+
+test('还原网关阈值：旧进度文件无 applied 回退 values；缺省无余额规则且剩余组为空时不写空组', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-legacy-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'l1', provider: 'p-nodefault', displayName: '有剩余组', limiterGroups: [balanceGroup(12), tokenGroup(5000)] },
+        { id: 'l2', provider: 'p-nodefault', displayName: '只剩余额组', limiterGroups: [balanceGroup(12)] },
+        { id: 'l3', provider: 'p-def', displayName: '缺省含跳过', limiterGroups: [balanceGroup(12)] }
+    ];
+    // 只写 values（不带 applied 字段），模拟升级前落盘的进度文件
+    fs.writeFileSync(stateFile, JSON.stringify({ date: '2026-12-26', finishedAt: 1, trigger: 'scheduled', items: [], values: { l1: 12, l2: 12, l3: 12 } }), 'utf8');
+    const { client, writes } = resetHarness(accounts);
+    const reserve = createGatewayReserve({
+        config: { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: {} } } },
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        providerDefaultLimiters: (provider) => {
+            if (provider === 'p-nodefault') {
+                return { known: true, declared: [] };
+            }
+            return { known: true, declared: null };
+        }
+    });
+    const result = await reserve.resetThresholds();
+    assert.equal(result.ok, true);
+    // l2 只剩余额跳过组且缺省不含余额规则：移除后 rest 为空，必须跳过不写
+    assert.deepEqual(writes, ['l1', 'l3']);
+    assert.equal(accounts[0].limiterGroups.length, 1, 'l1 只保留 token 组');
+    assert.equal(currentBalanceThreshold(accounts[0].limiterGroups), null);
+    assert.equal(accounts[1].limiterGroups.length, 1, 'l2 原样未动');
+    assert.equal(currentBalanceThreshold(accounts[1].limiterGroups), 12);
+    assert.equal(currentBalanceThreshold(accounts[2].limiterGroups), 1, 'l3 补回缺省等价值 1');
+    assert.equal(result.done, 2);
+    assert.equal(result.skipped, 1);
+    assert.match(result.items.find(item => item.accountId === 'l2').message, /空组/);
+    fs.rmSync(stateFile, { force: true });
+});
+
+test('还原网关阈值：写失败的号保留所有权供下次重试，成功后清空 applied', async () => {
+    const stateFile = path.join(os.tmpdir(), `a2a-reserve-retry-${process.pid}-${Date.now()}.json`);
+    const accounts = [
+        { id: 'f1', provider: 'officeace', displayName: 'F1', limiterGroups: [balanceGroup(12)] },
+        { id: 'f2', provider: 'officeace', displayName: 'F2', limiterGroups: [balanceGroup(12)] }
+    ];
+    fs.writeFileSync(stateFile, JSON.stringify({ date: '', finishedAt: 0, trigger: 'test', items: [], values: { f1: 12, f2: 12 }, applied: { f1: 12, f2: 12 } }), 'utf8');
+    let failF1 = true;
+    const { client, writes } = resetHarness(accounts, {
+        beforeWrite: async (id) => {
+            if (id === 'f1' && failF1) {
+                throw new Error('模拟网关超时');
+            }
+        }
+    });
+    const reserve = createGatewayReserve({
+        config: { routing: { gatewayReserve: { enabled: false, dailyAt: '00:00', providers: {} } } },
+        client,
+        accounts: () => accounts,
+        logLine: () => {},
+        stateFile,
+        providerDefaultLimiters: () => ({ known: true, declared: null })
+    });
+    const first = await reserve.resetThresholds();
+    assert.equal(first.done, 1);
+    assert.equal(first.failed, 1);
+    assert.deepEqual(writes, ['f2']);
+    const savedFirst = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.deepEqual(savedFirst.applied, { f1: 12 }, '失败项保留所有权，成功项不再保留');
+
+    failF1 = false;
+    const second = await reserve.resetThresholds();
+    assert.equal(second.ok, true);
+    assert.equal(second.done, 1);
+    assert.deepEqual(writes, ['f2', 'f1'], '第二次只写上次失败的号');
+    const savedSecond = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.deepEqual(savedSecond.applied, {});
     fs.rmSync(stateFile, { force: true });
 });
 

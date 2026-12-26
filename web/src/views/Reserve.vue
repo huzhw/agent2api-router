@@ -492,19 +492,20 @@ async function toggleEnabled() {
 }
 
 /**
- * 还原网关阈值：逐号把保留积分写进网关的余额跳过组移除。只在停用状态下可用。
- * 逐号串行、写后回读；单号失败不中断，结果进 notice。
+ * 还原网关阈值：只把保留积分写过、且当前阈值仍等于写入值的账号余额跳过组还原为网关缺省。
+ * 区间限制 / 人工改过或无写入记录的号不动；移除后剩余条件组为空时不写（防写空关掉网关缺省）。
+ * 只在停用状态下可用。逐号串行、写后回读；单号失败不中断，结果进 notice。
  */
 const resetting = ref(false);
 async function resetGateway() {
     if (resetting.value) {
         return;
     }
-    // 二次确认：这个动作会对每个账号逐个写网关（移除余额跳过组），误点代价大
+    // 二次确认：这个动作会对符合条件的账号逐个写网关（还原余额跳过组），误点代价大
     const ok = await askConfirm({
         title: '还原网关阈值？',
-        text: '逐号移除保留积分写进网关的余额跳过组，账号回到网关自己的缺省。',
-        points: ['会按顺序对全部账号各写一次网关', '期间请勿关闭页面', '只在总开关关着时可用'],
+        text: '只还原「保留积分写入过、且当前阈值没被别人改过」的号：把它的余额跳过组还原回网关缺省。区间限制 / 人工写过、或没有保留积分写入记录的号一律不动。',
+        points: ['只写满足条件的号（不是全部账号都写），写前读当前组、写后回读核对', '缺省无余额规则且移除后条件组为空的号会跳过，绝不写空组', '期间请勿关闭页面；只在总开关关着时可用'],
         okText: '还原',
         tone: 'danger'
     });
@@ -516,9 +517,9 @@ async function resetGateway() {
     resetting.value = true;
     try {
         const result = await resetReserveThresholds();
-        notice.value = '还原完成：移除 ' + (result.done ?? 0) + ' 个号 · 本来没有 ' + (result.none ?? 0)
-            + ' · 跳过 ' + (result.skipped ?? 0)
-            + ((result.failed ?? 0) > 0 ? ' · 失败 ' + result.failed + ' 个（详情在逐号结果表，可再点一次重试失败项）' : ' · 无失败');
+        notice.value = '还原完成：还原 ' + (result.done ?? 0) + ' 个号 · 本来没有 ' + (result.none ?? 0)
+            + ' · 跳过（非保留积分写入 / 已被改动 / 保护空组等，明细见结果表）' + (result.skipped ?? 0)
+            + ((result.failed ?? 0) > 0 ? ' · 失败 ' + result.failed + ' 个（详情在逐号结果表，可再点一次只重试失败项）' : ' · 无失败');
         if ((result.failed ?? 0) > 0 || (result.done ?? 0) > 0) {
             await pull();
         }
@@ -688,7 +689,7 @@ onBeforeUnmount(() => {
                     <button
                         class="btn small danger-text"
                         :disabled="resetting || (status?.config?.enabled) === true"
-                        :title="(status?.config?.enabled) ? '停用后才能还原（开着会被轮换写回）' : '逐号移除保留积分写进网关的余额跳过组，账号回到网关自己的缺省（缺省含余额跳过的渠道补回「余额 < 1 → 跳过」）'"
+                        :title="(status?.config?.enabled) ? '停用后才能还原（开着会被轮换写回）' : '只还原保留积分写入过且当前阈值未被改动的号，账号回到网关缺省（缺省含余额跳过的补回「余额 < 1 → 跳过」）；区间限制/人工写过或无记录的不动，移除后条件组为空的不写'"
                         @click="resetGateway"
                     >{{ resetting ? '还原中…' : '还原网关阈值' }}</button>
                     <button

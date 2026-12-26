@@ -349,9 +349,9 @@ export function buildLimiterGroups(groups, threshold) {
     }];
 }
 
-/** 进度文件默认形状。 */
+/** 进度文件默认形状（applied：保留积分最近一次写入或确认一致的账号阈值，供还原判所有权）。 */
 function emptyState() {
-    return { date: '', finishedAt: 0, trigger: '', items: [], values: {} };
+    return { date: '', finishedAt: 0, trigger: '', items: [], values: {}, applied: {} };
 }
 
 /**
@@ -463,14 +463,27 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                 return emptyState();
             }
+            // applied 字段缺失（升级前的旧进度文件）记 null，还原时回退读 values 兼容存量；
+            // 字段存在（哪怕是空对象）就严格按 applied 判所有权，不把「跳过未写」的号当成保留积分写的。
+            let applied = null;
+            if (parsed.applied !== null && parsed.applied !== undefined) {
+                if (typeof parsed.applied === 'object' && !Array.isArray(parsed.applied)) {
+                    applied = parsed.applied;
+                }
+            }
+            let values = {};
+            if (parsed.values !== null && parsed.values !== undefined) {
+                if (typeof parsed.values === 'object' && !Array.isArray(parsed.values)) {
+                    values = parsed.values;
+                }
+            }
             return {
                 date: typeof parsed.date === 'string' ? parsed.date : '',
                 finishedAt: Number(parsed.finishedAt) || 0,
                 trigger: typeof parsed.trigger === 'string' ? parsed.trigger : '',
                 items: Array.isArray(parsed.items) ? parsed.items.slice(-MAX_ITEMS) : [],
-                values: parsed.values && typeof parsed.values === 'object' && !Array.isArray(parsed.values)
-                    ? parsed.values
-                    : {}
+                values,
+                applied
             };
         } catch {
             return emptyState();
@@ -615,12 +628,21 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                 values[accountId] = threshold;
             }
         }
+        // applied 只记「保留积分确实写到网关上、或网关当前值已与我们的计划一致」的账号阈值；
+        // 跳过（如自动禁用 / 阈值被人工改掉）与写失败的号不记进来，还原时只认这份清单（values 仍留给跨天防重复取值）。
+        const applied = {};
+        for (const item of items) {
+            if (item.status === 'done' || item.status === 'unchanged') {
+                applied[item.accountId] = item.threshold;
+            }
+        }
         state = {
             date: clock.date,
             finishedAt: Date.now(),
             trigger,
             items: items.slice(-MAX_ITEMS),
-            values
+            values,
+            applied
         };
         saveState();
         const done = items.filter(item => item.status === 'done').length;
@@ -632,17 +654,20 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
     }
 
     /**
-     * 还原网关阈值：把保留积分写进网关账号的「账号级 / 余额 / 小于 / 跳过」那一组移除，
-     * 账号回到没有保留积分时的原生状态 —— 也就是**网关自己的缺省**。
+     * 还原网关阈值：只把「保留积分写过且当前值仍等于写入值」的账号的
+     * 「账号级 / 余额 / 小于 / 跳过」那一组还原到网关自己的缺省。
+     *
+     * 所有权判据：进度文件 `applied` 里记了该号写入的阈值（`done` / `unchanged` 才记），
+     * 且网关当前阈值与记录一致；升级前旧进度文件没有 `applied` 字段时回退读 `values`。
+     * 以下账号一律不动（记 skipped）：
+     * - 没有写入记录、或当前阈值已被余额区间限制 / 人工改成别的值；
+     * - 用「余额不足自动禁用」的、本来就没有余额规则的（记 none）；
+     * - 读不到插件缺省声明的；
+     * - 缺省无余额规则且移除余额跳过组后剩余条件组为空的（写空组会永久关掉网关缺省，见 `01-06`）。
      *
      * 缺省含余额跳过的渠道（见 defaultHasBalanceSkip）移除后补一条与缺省等价的显式规则
-     * （余额 < 1 → 跳过）：网关只在记录没有任何显式限制器键时才推导缺省，写空组会把缺省
-     * 永久关掉，之后 0 余额的号也照常被派单。缺省本来就没有余额规则的渠道写剩余组即可。
-     *
-     * 只在功能停用（enabled=false）时允许：还开着的话下一轮轮换会立刻写回，白还原。
-     * 逐号串行、写后回读核对；单个号失败不影响其余（结果里逐号给原因，可重试）。
-     * 账号用「余额不足自动禁用」的不动它（那不是保留积分写的）；本来就没有余额规则的记「无需还原」；
-     * 读不到插件缺省声明时整号不动（判不出缺省就不能写，写错会把缺省关掉）。
+     * （余额 < 1 → 跳过）。只在功能停用（enabled=false）时允许；逐号串行、写后回读核对，
+     * 写失败的号保留所有权记录，方便再点一次只重试失败项。
      */
     async function resetThresholdsUnlocked() {
         const conf = settings();
@@ -657,7 +682,19 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
         try {
             const items = [];
             let { accounts: gatewayAccounts } = await client.accounts();
-            gatewayAccounts = Array.isArray(gatewayAccounts) ? gatewayAccounts : [];
+            if (!Array.isArray(gatewayAccounts)) {
+                gatewayAccounts = [];
+            }
+            // applied 为 null 说明是升级前的旧进度文件（没有该字段），回退用 values；非 null 严格按 applied。
+            let ownedMap = state.values;
+            if (state.applied !== null && state.applied !== undefined) {
+                if (typeof state.applied === 'object' && !Array.isArray(state.applied)) {
+                    ownedMap = state.applied;
+                }
+            }
+            if (ownedMap === null || ownedMap === undefined || typeof ownedMap !== 'object' || Array.isArray(ownedMap)) {
+                ownedMap = {};
+            }
             for (const account of gatewayAccounts) {
                 const accountId = String(account?.id ?? '');
                 if (!accountId) {
@@ -680,6 +717,15 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                     items.push({ ...base, status: 'none', message: '本来就没有余额跳过规则，无需还原' });
                     continue;
                 }
+                const rawOwned = ownedMap[accountId];
+                if (typeof rawOwned !== 'number' || !Number.isFinite(rawOwned)) {
+                    items.push({ ...base, status: 'skipped', previous: current, message: '没有保留积分写入该号的记录（可能是区间限制或人工写的），未改动' });
+                    continue;
+                }
+                if (Math.abs(current - rawOwned) > 1e-9) {
+                    items.push({ ...base, status: 'skipped', previous: current, message: `当前阈值 ${current} 已不是保留积分写入的 ${rawOwned}（已被区间限制或人工改动），未改动` });
+                    continue;
+                }
                 const defaultSkip = defaultSkipOf(base.provider);
                 if (defaultSkip === null) {
                     items.push({ ...base, status: 'skipped', previous: current, message: '读不到插件缺省声明（插件目录还没同步成功），未改动' });
@@ -687,15 +733,35 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
                 }
                 try {
                     const rest = groups.filter(group => !isBalanceSkipGroup(group));
-                    const next = defaultSkip ? buildLimiterGroups(rest, GATEWAY_DEFAULT_BALANCE_THRESHOLD) : rest;
-                    const expect = defaultSkip ? GATEWAY_DEFAULT_BALANCE_THRESHOLD : null;
+                    let next = rest;
+                    let expect = null;
+                    if (defaultSkip) {
+                        next = buildLimiterGroups(rest, GATEWAY_DEFAULT_BALANCE_THRESHOLD);
+                        expect = GATEWAY_DEFAULT_BALANCE_THRESHOLD;
+                    } else if (rest.length === 0) {
+                        // 缺省没有余额规则、且移除后没有任何剩余条件组：绝不写空数组（会物化 lowBalance:off 关掉缺省）。
+                        items.push({ ...base, status: 'skipped', previous: current, message: '移除后没有任何剩余条件组，写空组会关掉网关缺省，未改动' });
+                        await sleep(WRITE_GAP_MS);
+                        continue;
+                    }
                     const result = await client.updateAccountLimiterGroups(accountId, next);
                     const written = currentBalanceThreshold(result?.account?.limiterGroups ?? []);
-                    const mismatch = expect === null
-                        ? written !== null
-                        : (written === null || Math.abs(written - expect) > 1e-9);
+                    let mismatch = false;
+                    if (expect === null) {
+                        mismatch = written !== null;
+                    } else {
+                        mismatch = written === null || Math.abs(written - expect) > 1e-9;
+                    }
                     if (mismatch) {
-                        throw new Error(`回读不一致（期望 ${expect === null ? '已移除' : expect}，实际 ${written === null ? '没有余额规则' : written}）`);
+                        let expectText = '已移除';
+                        if (expect !== null) {
+                            expectText = String(expect);
+                        }
+                        let actualText = '没有余额规则';
+                        if (written !== null) {
+                            actualText = String(written);
+                        }
+                        throw new Error(`回读不一致（期望 ${expectText}，实际 ${actualText}）`);
                     }
                     items.push({ ...base, status: 'done', previous: current, restored: expect });
                 } catch (error) {
@@ -708,12 +774,20 @@ export function createGatewayReserve({ config, client, accounts, providerOrder, 
             const none = items.filter(item => item.status === 'none').length;
             const skipped = items.filter(item => item.status === 'skipped').length;
             const restored = items.filter(item => item.status === 'done' && item.restored !== null).length;
+            // 写失败的号还持有原阈值，保留它们的所有权供重试；其余账号不再算保留积分所有。
+            const remainingApplied = {};
+            for (const item of items) {
+                if (item.status === 'failed') {
+                    remainingApplied[item.accountId] = item.previous;
+                }
+            }
             state = {
                 date: beijingClock().date,
                 finishedAt: Date.now(),
                 trigger: 'reset',
                 items: items.slice(-MAX_ITEMS),
-                values: {}
+                values: {},
+                applied: remainingApplied
             };
             saveState();
             logLine('reserve', `保留积分还原：移除 ${done}（其中 ${restored} 个补回缺省余额规则）/ 本来没有 ${none} / 跳过 ${skipped} / 失败 ${failed}，用时 ${Date.now() - startedAt}ms`);

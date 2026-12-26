@@ -156,10 +156,13 @@ test('网关客户端：limiterGroups 不是数组时拒绝写入，绝不回落
         await assert.rejects(() => client.updateAccountLimiterGroups('acc-1', null), /必须是数组/);
         await assert.rejects(() => client.updateAccountLimiterGroups('acc-1', { groups: [] }), /必须是数组/);
         assert.equal(calls.length, 0, '类型不对时一个请求都不该发出去');
-        // 正常数组照旧发（空数组是调用方的显式意图，放行）
-        await client.updateAccountLimiterGroups('acc-1', []);
+        // 空数组也拒发（写空组会物化 lowBalance:off 永久关掉网关缺省余额规则，见 01-06）
+        await assert.rejects(() => client.updateAccountLimiterGroups('acc-1', []), /必须是数组/);
+        assert.equal(calls.length, 0, '空数组一个请求都不该发出去');
+        // 非空数组照旧发
+        await client.updateAccountLimiterGroups('acc-1', [{ action: 'skip', conditions: [] }]);
         assert.equal(calls.length, 1);
-        assert.equal(JSON.parse(calls[0].body).limiterGroups.length, 0);
+        assert.equal(JSON.parse(calls[0].body).limiterGroups.length, 1);
     } finally {
         globalThis.fetch = originalFetch;
     }
