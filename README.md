@@ -133,6 +133,8 @@ nssm start agent2api-router
 
 服务账号用运行网关的同一用户，确保能读 `~/.agent2api/agent2api.db`。
 
+**生产分发目录（非 git 部署）**：代码仓库、测试与构建在主力机仓库 `F:\idea-workspase-skills\agent2api-router`；生产 Router 部署在笔记本（`192.168.1.3`）`D:\ServerStack\router-app`，由笔记本上的 NSSM 服务 `agent2api-router` 托管（Node 钉 `D:\Users\Administrator\AppData\Local\nvm\v24.14.1\node.exe`）。该目录不是 git 工作副本，不做 `git pull`、不在本目录构建；代码更新统一由主力机仓库通过 `scripts/deploy-laptop.mjs` 按白名单推送。
+
 ## 配置
 
 `server/config.json` 从 `server/config.example.json` 复制，已 gitignore：
@@ -208,9 +210,11 @@ nssm start agent2api-router
 - 只改了 `CHANGELOG.md` 自己的记账提交（标题是「刷新更新日志」这类）不收录；同步了别的文件的照收。
 - 版本号按时间正序编，每个日期段一个版本；主版本由脚本里的分界常量决定。内容完全由提交记录决定，重跑幂等；Router 只读解析该文件，不写库、不起定时器。
 - 段内按「新功能 / 修复 / 其他」分小节：先认提交标题前缀（`feat:` / `fix:` / `docs:` …），没前缀按关键词归类（修复优先）；关键词表在 `scripts/gen-changelog.mjs` 顶部，误判了改表重跑即可。
-- 顶栏两种提示分开：页面加载后服务端叠了新版本 → 「有新版本 · 刷新」；上游仓库有新代码 → 「上游有新代码 · 拉取后重启」。
+- 顶栏两种提示分开：页面加载后服务端叠了新版本 → 「有新版本 · 刷新」；上游仓库有新代码 → 「上游有新代码 · 拉取后重启」（「上游有新代码」检测只对 git 克隆部署的工作副本启用；非 git 分发目录自动停用上游 git 检测，不显示该提示）。
 - 网关版本：每 30 分钟读一次网关 `GET /api/update/status`（只读网关缓存，不主动出网）；有新版时顶栏提示「网关有新版本」，点击去发布页。
-- 更新步骤：`git pull` → `cd web && npm install && npm run build` → 重启 Router（build 会先重新生成 `CHANGELOG.md`，有变化要随代码一起提交）。
+- 更新步骤分两种形态：
+  - 自部署（`git clone` 工作副本）：`git pull` → `cd web && npm install && npm run build` → 重启 Router（build 会先重新生成 `CHANGELOG.md`，有变化要随代码一起提交）。
+  - 本生产实例（笔记本分发部署目录 `D:\ServerStack\router-app`）：主力机仓库先 `cd server && npm test` 全量测试，前端有改动跑 `cd web && npm run build`；随后 `node scripts/deploy-laptop.mjs --dry-run` 核对差异，后端改动用 `node scripts/deploy-laptop.mjs --restart` 同步白名单并远程重启笔记本服务（硬标准 = 笔记本 18796 监听 PID 变化且笔记本本机 `/healthz` 返回 ok），前端-only 改动用不带重启参数的 `node scripts/deploy-laptop.mjs` 只同步 `web/dist/` 与根 `CHANGELOG.md`。白名单之外的笔记本 `server/config.json`、`server/gateway-api.key`、`server/node_modules/`、`server/data/` 一律不随发版改动；`--restart` 不作用于 `Stopped` 服务，未正式切为生产前笔记本服务保持停止。
 
 ## 接口
 
@@ -249,7 +253,7 @@ nssm start agent2api-router
   支持 `?access=<接入id>`（缺省 `agent2api`）：渠道清单与账号行按接入过滤；
   校准 / 还原只对 `agent2api` 有效，传别的接入回 409（其它接入没有网关阈值可写）
 - `GET /api/router/iterlog` / `version`：更新日志（只读解析仓库根 `CHANGELOG.md`）与当前版本号
-- `GET /api/router/update-check`：上游仓库是否有新代码（供其他部署实例更新提示）
+- `GET /api/router/update-check`：上游仓库是否有新代码（供 git 克隆部署的实例做更新提示；非 git 分发目录自动停用）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
 - `POST /api/router/tasks/run`：手动触发一个定时任务（body `{label}`，与「定时任务」页的行名一致）；
   同一任务正在跑回 409，结果照常记进任务台账
@@ -416,4 +420,4 @@ docs/     dev-spec/ 开发规范分册（内部口径）
 
 未指定。如需复用或分发，请先联系作者。
 
-最后修改：2026-12-24
+最后修改：2026-12-26

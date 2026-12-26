@@ -20,7 +20,7 @@
 **`02` 选路与门卫**
 - 调度器是**同步纯逻辑**不做 IO（外部读数靠后台刷成快照）；档位只做硬门槛、不参与排序；排序键顺序固定：尝试顺序 → 模型评分 → 实测健康分 → 官方性 →〔成本〕→ 粘性 → 处理中 → 最久没服务 → `02-01`～`02-03`
 - 账号过 9 道门卫（存在 / 启用 / 凭证 / 重登 / 过期 / 网关冷却 / 本侧冷却 / 限流 + 单号组就绪）才算可用，必须记下卡在哪道门；软门卫（号 × 工具、号 × 模型）只收窄、**不锁整号** → `02-04` / `02-05`
-- 选号策略只在首次激活 / 换号时生效，活跃号直连不主动换；换号两段式，沿用活跃号时续期、**只补不缩**；每渠道处理中 ≤ `maxInFlightPerChannel`（默认 2）；`select({ probe: true })` 只读探测（不推进游标 / 不选活跃号 / 不写锁），一条没中也要回原因；候选（第二梯队）与备选（第三梯队）是同一套门禁的普通渠道，不是特殊通道；**梯队内按名单顺序定优先级** → `02-06`～`02-11` / `02-14`
+- 选号策略只在首次激活 / 换号时生效，活跃号直连不主动换；换号两段式，沿用活跃号时续期、**只补不缩**；每渠道处理中 ≤ `maxInFlightPerChannel`（默认 2，渠道族可在 `routing.channelLimits` 单独覆盖）；`select({ probe: true })` 只读探测（不推进游标 / 不选活跃号 / 不写锁），一条没中也要回原因；候选（第二梯队）与备选（第三梯队）是同一套门禁的普通渠道，不是特殊通道；**梯队内按名单顺序定优先级** → `02-06`～`02-11` / `02-14`
 
 **`03` 失败与惩罚**
 - 失败分级按**错误码 + 文案**判，不按状态码；处置分歇号 / 歇条目 / 歇渠道 / 换号四档，按上游语义选 → `03-01` / `03-09`
@@ -47,12 +47,13 @@
 **`07` / `08` 数据与运维**
 - 路由策略真源只有 MySQL `router_*`；`config.json` 只做启动引导；同一份数据只有一个写入方，新增落点先在 `07-02` 的表登记 → `07-01` / `07-02`
 - 账本两层折叠、历史日行只增不减、汇率按同步当时冻结；明细归档按水位增量搬、留 3 天；渠道排序表是**展示**顺序唯一真源（调度选路不读它）；循环内禁止重复查库；Redis 挂掉要能纯内存照跑 → `07-05`～`07-08` / `07-11` / `07-12`
-- 改 `server/src/**` 后必须重启，**重启成功的唯一硬标准 = 18796 端口 PID 变了**（`/healthz` 返回 ok 不能证明）；改完跑 `cd server && npm test` 全量，前端改动只 `cd web && npm run build`（先重新生成 `CHANGELOG.md`）；行为 / 规则改动**必须同步管理台页面文案**；通用页写全称不写裸 id / 缩写，列宽写百分比不写死像素 → `08-02`～`08-08`
+- **生产发版只发笔记本**（`D:\ServerStack\router-app`，非 git 副本）：主力机仓库测试 `cd server && npm test` 全量 + 前端按需 `cd web && npm run build` → 统一用 `node scripts/deploy-laptop.mjs`（`--dry-run` 看差异；后端改动加 `--restart`，前端-only 不加）；改 `server/src/**` 或 `shared/**` 后重启**笔记本**服务，**重启成功唯一硬标准 = 笔记本 18796 监听端口 PID 变了**（`/healthz` 返回 ok 单独不能证明）；**严禁**用主力机本地 `nssm restart` / 主力机面板 `router-restart` 当发版；发版脚本只写白名单（`server/src`、`shared`、`web/dist` 镜像 + `package.json`、`package-lock.json`、根 `CHANGELOG.md`），**绝不碰**笔记本 `config.json`、`gateway-api.key`、`node_modules`、`server/data/` → `08-02`～`08-09`、`08-14`
+- 行为 / 规则改动**必须同步管理台页面文案**；通用页写全称不写裸 id / 缩写，列宽写百分比不写死像素 → `08-05`～`08-07`
 - 说明类文档只写现状与做法、不写变更叙事，修订时间只留文末一处；提交前先 `Skill("git-commit")`，逐文件 stage、中文标题、原子提交，禁 `git add .` → `08-13` / `08-14`
 
 ## 三、高频命令（细则看 `08` 册）
 
-- 查接口 `xh http://127.0.0.1:18796/healthz`（JSON 用 `jq`，别用 curl 手拼）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
-- 服务托管 NSSM `D:\tools\nssm-2.24-master\win64\nssm.exe`（不在 PATH，写全路径）；重启 Router：面板按钮 `POST http://127.0.0.1:18787/api/agent2api/router-restart`（Git Bash 无服务控制权限时）或提权 `nssm restart agent2api-router`；项目级技能 `router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，真身在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-12`
+- 查笔记本生产健康 `xh http://192.168.1.3:18796/healthz`（JSON 用 `jq`）；查笔记本 `/api/router/*` 要在笔记本本机（或经 WinRM）请求 `http://127.0.0.1:18796/api/...`（`/api/*` 有 Host 白名单，跨机用 `192.168.1.3` 会 403）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；主力机依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
+- 笔记本发版 / 重启：`node scripts/deploy-laptop.mjs --dry-run`（只读差异）/ `node scripts/deploy-laptop.mjs`（只同步不重启）/ `node scripts/deploy-laptop.mjs --restart`（同步并重启 Running 服务；Stopped 服务只在正式切换时显式 `--start`），走 WinRM 凭据 `C:\Users\Administrator\.laptop-ops-cred.xml`；笔记本 NSSM 路径 `D:\ServerStack\nssm\nssm.exe`；项目级技能 `router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，真身在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-08`～`08-12`
 
 最后修改：2026-12-26
