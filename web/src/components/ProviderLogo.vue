@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
-import { logoSource, presetMap } from '../icons.js';
+import { computed, onMounted, ref, watch } from 'vue';
+import { logoSource, presetMap, ensureIconsAuto } from '../icons.js';
 import { providerHue } from '../providerTint.js';
 
 /**
@@ -19,6 +19,14 @@ const props = defineProps({
 });
 
 const presets = presetMap();
+
+onMounted(() => {
+    // 图标自举：挂载时确保共享图标表已加载（内置单例 Promise 与失败冷却，同页多实例并发只发一次请求）
+    ensureIconsAuto().catch(() => {
+        // 图标拉取失败只落首字母占位，不影响页面主数据
+    });
+});
+
 /** 预置图标两轮尝试：先 png，缺图再试 svg；都失败才落首字母块 */
 const presetExt = ref('png');
 const failed = ref(false);

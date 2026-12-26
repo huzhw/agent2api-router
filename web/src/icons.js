@@ -14,6 +14,9 @@ import { fetchProviderIcons } from './api.js';
 const icons = ref({});
 const presets = ref({});
 let loading = null;
+/** 自动拉取失败后的冷却时长（毫秒）：防同页大量图标实例在失败窗口内轮流重试 */
+const AUTO_RETRY_COOLDOWN_MS = 60 * 1000;
+let lastAutoFailAt = 0;
 
 /**
  * 取全量图标表与预置键表（返回同一份 ref，页面直接模板绑定即可）。
@@ -39,6 +42,26 @@ export async function ensureIcons() {
     }
     await loading;
     return { icons: icons.value, presets: presets.value };
+}
+
+/**
+ * 供图标组件自举使用的幂等拉取入口：
+ * 已有缓存直接返回；并发调用复用 `ensureIcons` 的单例 Promise（只发一次请求）；
+ * 拉取失败后进入 60 秒冷却，冷却期内直接返回当前缓存不再自动重发请求。
+ *
+ * @returns {Promise<{icons: object, presets: object}>}
+ */
+export function ensureIconsAuto() {
+    if (Object.keys(icons.value).length > 0) {
+        return Promise.resolve({ icons: icons.value, presets: presets.value });
+    }
+    if (lastAutoFailAt > 0 && Date.now() - lastAutoFailAt < AUTO_RETRY_COOLDOWN_MS) {
+        return Promise.resolve({ icons: icons.value, presets: presets.value });
+    }
+    return ensureIcons().catch(error => {
+        lastAutoFailAt = Date.now();
+        throw error;
+    });
 }
 
 /** 当前图标表（只读）。 */
