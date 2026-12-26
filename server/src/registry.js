@@ -325,6 +325,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
      * 与条件组按位置一一对应；两份快照周期不同，对不上时页面只显示配置不显示读数。
      */
     let limiterStatesById = new Map();
+    /**
+     * accountId → 网关限制器来源清单（余额快照顶层 `quotaSources[账号 id]` 原样）。
+     * 与网关限制器下拉同源：含 `account`（总积分 / 账号主额度）与各窗口的精确来源 id。
+     */
+    let quotaSourcesById = new Map();
     /** accountId → 连接数 */
     let connectionsById = new Map();
     /** provider → 网关排序规则（credit / balance / added） */
@@ -1478,6 +1483,12 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     limiterStatesById.delete(id);
                 }
             }
+            // 来源清单同样按当前账号 id 清理已删除的号，避免内存快照越攒越大
+            for (const id of [...quotaSourcesById.keys()]) {
+                if (!nextLimiterGroups.has(id)) {
+                    quotaSourcesById.delete(id);
+                }
+            }
             state.gatewayOk = true;
             state.lastError = null;
             state.lastSyncAt = Date.now();
@@ -1513,7 +1524,25 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     async function syncUsage() {
         try {
             client.setKey(readGatewayKey(config));
-            const { results, at, limiterStates } = await client.usageSnapshot();
+            const snapshot = await client.usageSnapshot();
+            let results = [];
+            let at = 0;
+            let limiterStates = null;
+            let quotaSources = null;
+            if (snapshot && typeof snapshot === 'object') {
+                if (Array.isArray(snapshot.results)) {
+                    results = snapshot.results;
+                }
+                if (typeof snapshot.at === 'number') {
+                    at = snapshot.at;
+                }
+                if (snapshot.limiterStates) {
+                    limiterStates = snapshot.limiterStates;
+                }
+                if (snapshot.quotaSources) {
+                    quotaSources = snapshot.quotaSources;
+                }
+            }
             const next = new Map();
             for (const result of results) {
                 const id = String(result?.id ?? '');
@@ -1543,6 +1572,16 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                     }
                 }
                 limiterStatesById = nextStates;
+            }
+            // 网关限制器来源清单：null = 这轮没下发保留上一份，对象（含空对象）= 整表替换
+            if (quotaSources && typeof quotaSources === 'object') {
+                const nextSources = new Map();
+                for (const [id, rows] of Object.entries(quotaSources)) {
+                    if (Array.isArray(rows)) {
+                        nextSources.set(id, rows);
+                    }
+                }
+                quotaSourcesById = nextSources;
             }
             usageById = next;
             state.usageAt = at || Date.now();
@@ -2475,6 +2514,41 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             accountsAt: state.lastSyncAt,
             usageAt: state.usageAt
         };
+    }
+
+    /**
+     * 网关限制器来源清单（只读内存快照，不做 IO）。
+     * 返回该号在网关 `/api/accounts/usage/snapshot` 的 `quotaSources` 里的来源数组（含 `account` 总积分）；
+     * 快照还没同步到时返回空数组。
+     *
+     * @param {string} accountId 网关账号 id
+     * @returns {Array} 来源数组（只读，调用方不得修改元素）
+     */
+    function quotaSourcesOf(accountId) {
+        const rows = quotaSourcesById.get(String(accountId ?? ''));
+        if (Array.isArray(rows)) {
+            return rows;
+        }
+        return [];
+    }
+
+    /**
+     * 网关账号当前生效的 `limiterGroups`（只读内存快照，不做 IO）。
+     * 账号还没同步到或字段未下发时返回 null（与「明确空数组」区分开）。
+     *
+     * @param {string} accountId 网关账号 id
+     * @returns {Array|null}
+     */
+    function limiterGroupsOf(accountId) {
+        const id = String(accountId ?? '');
+        if (!limiterGroupsById.has(id)) {
+            return null;
+        }
+        const rows = limiterGroupsById.get(id);
+        if (Array.isArray(rows)) {
+            return rows;
+        }
+        return null;
     }
 
     /**
@@ -3479,5 +3553,5 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         return client.fetchScriptIcon(filename);
     }
 
-    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch, limiterSnapshot, fetchScriptIcon };
+    return { state, start, syncAccounts, syncModels, syncPlugins, syncRoutingGroups, syncUsage, syncConnections, syncIcons, syncPublicModels, forceRefresh, runTaskNow, getGroupPlan, getPools, isModelEnabled, entryPricing, catalogPricing, capabilityWarnings, isAccountRoutable, isAccountModelBlocked, providerDefaultLimiters, hasAcctGroup, applyGroups, cleanupExtraGroups, updatePoolModel, addPoolModelsBatch, limiterSnapshot, quotaSourcesOf, limiterGroupsOf, fetchScriptIcon };
 }

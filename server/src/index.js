@@ -12,7 +12,7 @@ import { createGatewayClient } from './gatewayClient.js';
 import { isSafeScriptIconFile } from './providerIcons.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
-import { createBalanceRange, validateBalanceRangeInput, TICK_MS as BALANCE_RANGE_TICK_MS } from './balanceRange.js';
+import { createBalanceRange, validateBalanceRangeInput } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
 import { buildAccessStateView, buildAccessCatalogView, buildAccessLimitersView, buildAccessAccountsView } from './accessView.js';
 import {
@@ -209,9 +209,11 @@ const persistence = createStatePersistence({ redis: config.redis, logLine });
 const channelState = createChannelState(config, persistence);
 // 渠道排序表：所有页面渠道先后的唯一真源，定时任务按消耗账本累计刷新（registry 只读它）
 const channelRank = createChannelRank({ pool: routingStore.pool, logLine });
-// 余额区间限制（迟滞开关）：Router 选路层按读数判断「攒分中 / 放量中」，
-// 网关侧的余额跳过阈值由它定期校准成下限 floor（见 balanceRange.js 模块头）
+// 余额区间限制（迟滞开关）：Router 选路层按来源读数判断「攒分中 / 放量中」，
+// 不自动写网关限制器（网关阈值只在页面手动点「同步到网关」时才写一次，见 balanceRange.js 模块头）
 const rangeClient = createGatewayClient(config);
+// 延迟引用 registry：createBalanceRange 先于 registry 创建，闭包在运行期才读，避免初始化期 TDZ
+let balanceRangeRegistryRef = null;
 const balanceRange = createBalanceRange({
     config,
     client: {
@@ -232,7 +234,25 @@ const balanceRange = createBalanceRange({
     // （`workbuddy2api::wb` 这类复合键归族）。同名渠道各归各的族，不互相顶掉配置。
     familyKeyOf: (provider) => balanceRangeFamilyKey(provider),
     // 还原到网关缺省口径时判断该渠道缺省有没有余额跳过规则（与保留积分同一份声明）
-    providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
+    providerDefaultLimiters: (provider) => {
+        if (!balanceRangeRegistryRef) {
+            return { known: false, declared: null };
+        }
+        return balanceRangeRegistryRef.providerDefaultLimiters(provider);
+    },
+    // 网关限制器来源清单与当前生效条件组：只读 registry 内存快照（选路与页面展示都不做额外 IO）
+    quotaSourcesOf: (accountId) => {
+        if (!balanceRangeRegistryRef) {
+            return [];
+        }
+        return balanceRangeRegistryRef.quotaSourcesOf(accountId);
+    },
+    limiterGroupsOf: (accountId) => {
+        if (!balanceRangeRegistryRef) {
+            return null;
+        }
+        return balanceRangeRegistryRef.limiterGroupsOf(accountId);
+    },
     logLine
 });
 // 单号日调用次数上限（在 accessHub 建好后立即实例化；下面两个门卫闭包在运行期才调用它）
@@ -296,6 +316,7 @@ const registry = createRegistry(config, {
         return dailyCallLimit.evaluateFor(account);
     }
 });
+balanceRangeRegistryRef = registry;
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
 
@@ -499,6 +520,121 @@ function balanceRangeFamilyKey(provider) {
         return familyKeyOf(id, accessHub.familyMap()) || id;
     }
     return familyKeyOf(id, agent2apiFamilyMap()) || id;
+}
+
+/** 收集一组账号在网关快照里出现的绝对余额来源（去重；排除 local 与百分比来源）。 */
+function collectBalanceRangeSourceMap(accountList) {
+    const sourceMap = new Map();
+    for (const account of accountList) {
+        const id = String(account?.id ?? '');
+        if (!id) {
+            continue;
+        }
+        const sources = registry.quotaSourcesOf(id);
+        for (const source of sources) {
+            if (!source || typeof source !== 'object' || source.localOnly === true) {
+                continue;
+            }
+            const sid = typeof source.id === 'string' ? source.id.trim() : '';
+            if (!sid || sid === 'local' || sourceMap.has(sid)) {
+                continue;
+            }
+            let unit = '';
+            if (typeof source.unit === 'string') {
+                unit = source.unit.trim();
+            }
+            if (unit === '%') {
+                continue;
+            }
+            let label = '';
+            if (typeof source.label === 'string') {
+                label = source.label.trim();
+            }
+            if (!label) {
+                label = sid;
+            }
+            // 每次新建独立对象：族键表与渠道键表不共享引用，避免标签后缀加工互相污染
+            sourceMap.set(sid, { value: sid, label, unit });
+        }
+    }
+    return sourceMap;
+}
+
+/** 把来源 Map 整理成下拉 / 展示候选数组（account 排第一，同名分片附尾缀区分）。 */
+function formatBalanceRangeSourceOptions(sourceMap) {
+    const ordered = [];
+    if (sourceMap.has('account')) {
+        ordered.push(sourceMap.get('account'));
+    }
+    for (const item of sourceMap.values()) {
+        if (item.value !== 'account') {
+            ordered.push(item);
+        }
+    }
+    const groupsByLabel = new Map();
+    for (const item of ordered) {
+        let list = groupsByLabel.get(item.label);
+        if (!list) {
+            list = [];
+            groupsByLabel.set(item.label, list);
+        }
+        list.push(item);
+    }
+    for (const list of groupsByLabel.values()) {
+        if (list.length <= 1) {
+            continue;
+        }
+        list.sort((left, right) => left.value.length - right.value.length);
+        const baseValue = list[0].value;
+        for (let index = 1; index < list.length; index += 1) {
+            const item = list[index];
+            let suffix = item.value.slice(baseValue.length);
+            if (!suffix || !item.value.startsWith(baseValue)) {
+                suffix = `（${item.value}）`;
+            }
+            item.label = `${item.label}${suffix}`;
+        }
+    }
+    return ordered;
+}
+
+/**
+ * 汇总「网关限制器来源下拉候选」（参数直接来自网关快照 `quotaSources`）。
+ *
+ * 同时给出两种键，页面按配置键取值都能拿到中文标签与对应候选：
+ * - **族键**（如 `trae`）：该族下全部账号来源的并集，供按族配置的老规则使用；
+ * - **具体渠道 id 键**（如 `trae-cn`、`autoclaw-intl`）：该具体渠道自己的来源列表，
+ *   供拆开后按子渠道单独配置的规则（如 `providers['trae-cn']`）使用。
+ */
+function buildBalanceRangeSourceOptions(accounts) {
+    const list = Array.isArray(accounts) ? accounts : [];
+    const byFamily = new Map();
+    const byProvider = new Map();
+    for (const account of list) {
+        const provider = typeof account?.provider === 'string' ? account.provider.trim() : '';
+        const family = balanceRangeFamilyKey(provider);
+        if (!byFamily.has(family)) {
+            byFamily.set(family, []);
+        }
+        byFamily.get(family).push(account);
+        if (provider) {
+            if (!byProvider.has(provider)) {
+                byProvider.set(provider, []);
+            }
+            byProvider.get(provider).push(account);
+        }
+    }
+    const result = {};
+    for (const [family, groupAccounts] of byFamily.entries()) {
+        result[family] = formatBalanceRangeSourceOptions(collectBalanceRangeSourceMap(groupAccounts));
+    }
+    for (const [provider, groupAccounts] of byProvider.entries()) {
+        if (Object.prototype.hasOwnProperty.call(result, provider)) {
+            continue;
+        }
+        result[provider] = formatBalanceRangeSourceOptions(collectBalanceRangeSourceMap(groupAccounts));
+    }
+    return result;
 }
 
 /**
@@ -843,8 +979,7 @@ checkinMakeup.start();
 balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
 gatewayReserve.start();
-// 余额区间限制：每 5 分钟校准一次网关侧的余额跳过阈值（开关关着则什么都不做）
-balanceRange.start();
+// 余额区间限制不再排定时写网关任务（网关阈值只在页面手动同步时写一次）
 aihotLeaderboard.start();
 // 更新日志：启动读一次 CHANGELOG.md 并记日志；之后每次读都按文件修改时间自动重载，不用重启
 iterLog.init();
@@ -1307,25 +1442,7 @@ async function hiddenTaskRows() {
         }, { accessId: 'agent2api' }));
     }
 
-    // 余额区间限制：打开后才展示（停用时不占任务页），每 5 分钟校准一次网关阈值
-    if (config.routing?.balanceRange?.enabled === true) {
-        rows.push(withTaskScope({
-            label: '余额区间限制',
-            desc: '把网关的余额跳过阈值校准成区间下限（floor）',
-            descDetail: '按渠道配置读取网关账号，找「余额跳过」条件组：阈值设成 floor、过期的来源 id 按当前额度源修正；'
-                + '整组带回只改这一组，逐号串行、写后回读核对。是否放量由 Router 侧迟滞状态判定（读数 ≥ ceil 才放行，回落到 ≤ floor 再拦）',
-            source: '网关 /api/accounts/{id}',
-            kind: '自动维护',
-            intervalSec: BALANCE_RANGE_TICK_MS / 1000,
-            lastAt: 0,
-            lastMs: null,
-            lastOk: null,
-            lastDetail: '',
-            nextAt: 0,
-            running: false,
-            runs: []
-        }, { accessId: 'agent2api' }));
-    }
+    // 余额区间限制没有定时写网关任务（只在页面手动点「同步到网关」时写一次），不在「定时任务」页占行
 
     // 实测健康分：常驻轮询网关库，没有手动入口
     const metricsInfo = metrics.info();
@@ -1604,26 +1721,6 @@ const MANUAL_TASK_RUNNERS = {
             ? '今天已经轮换过（要重跑请到「保留积分」页点「强制重跑今天」）'
             : '没配任何渠道区间';
         return { ok: false, reason: 'skipped', detail };
-    },
-    'agent2api::余额区间限制': async () => {
-        const result = await balanceRange.calibrate('manual');
-        if (result.reason === 'running') {
-            return { ok: false, reason: 'running', detail: '上一轮校准还没跑完' };
-        }
-        if (result.reason === 'disabled') {
-            return { ok: false, reason: 'disabled', detail: '余额区间限制没开' };
-        }
-        if (result.reason === 'empty') {
-            return { ok: false, reason: 'skipped', detail: '没有配置任何渠道区间' };
-        }
-        if (result.reason === 'accounts_failed') {
-            return { ok: false, reason: 'failed', detail: result.error || '读网关账号失败' };
-        }
-        const detail = `写入 ${result.done} / 已一致 ${result.unchanged} / 跳过 ${result.skipped} / 失败 ${result.failed}`;
-        if (result.failed > 0) {
-            return { ok: false, reason: 'failed', detail };
-        }
-        return { ok: true, reason: 'done', detail };
     }
 };
 
@@ -4691,10 +4788,15 @@ app.get('/api/router/balance-range', async (request) => {
         }));
         accounts = (snapshot?.accounts ?? []).filter(account => account.accessId === accessId);
     }
+    let sourceOptions = {};
+    if (accessId === 'agent2api') {
+        sourceOptions = buildBalanceRangeSourceOptions(accounts);
+    }
     return {
         ...balanceRange.status(accounts, labels),
         accessId,
         providers,
+        sourceOptions,
         db: routingStore.info(true)
     };
 });
@@ -4702,12 +4804,12 @@ app.get('/api/router/balance-range', async (request) => {
 /**
  * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
  *
- * 校验走严格口径（validateBalanceRangeInput）：空值 / 非有限数 / 超上限 / ceil ≤ floor /
- * 同族重复配置都直接 400 报错，不静默回落默认值 —— 否则页面把 floor 清空一保存就变 0，
- * 网关阈值也照着写 0，兜底几乎等于关掉。
+ * 校验走严格口径（validateBalanceRangeInput）：空值 / 非有限数 / 超上限 / ceil ≤ floor 直接 400 报错；
+ * 同一渠道族的不同子渠道（如 `trae` 与 `trae-cn`）允许分开配置。
  *
- * 停用功能或移除渠道时自动还原网关阈值：只留旧阈值的号会被网关按旧 floor 一直跳过，
- * Router 又已经不再拦它，两边口径不一致。
+ * 保存**只更新 Router 自己的选路配置**，绝不自动改网关 limiterGroups：
+ * 网关阈值只在用户主动点「同步到网关」时才写一次（遵守 04-09 解耦口径）。
+ * 例外：停用功能或移除渠道时仍触发还原（把本功能手动写过且未被人工改过的号交回原值）。
  */
 app.put('/api/router/balance-range', async (request, reply) => {
     const body = request.body ?? {};
@@ -4724,11 +4826,13 @@ app.put('/api/router/balance-range', async (request, reply) => {
         reply.code(400).send({ error: errors.join('；') });
         return;
     }
-    // 旧配置（保存前）：用来判断哪些渠道被停用 / 移除，需要还原网关阈值
+    // 旧配置（保存前）：按精确配置键判断哪些条目被停用 / 移除，需要还原网关阈值
     const previous = config.routing?.balanceRange ?? {};
-    const previousFamilies = new Set(Object.keys(previous.providers ?? {}).map(provider => (
-        balanceRangeFamilyKey(provider) || provider
-    )));
+    let previousProviders = {};
+    if (previous.providers && typeof previous.providers === 'object') {
+        previousProviders = previous.providers;
+    }
+    const previousKeys = new Set(Object.keys(previousProviders));
     const merged = { ...config.routing, balanceRange: patch };
     try {
         const saved = await routingStore.save(merged, body.revision);
@@ -4736,17 +4840,18 @@ app.put('/api/router/balance-range', async (request, reply) => {
         configSource = 'mysql';
         const range = saved.routing.balanceRange;
         logLine('config', `余额区间限制配置已保存（revision ${saved.revision}）：${range.enabled ? '开' : '关'} · ${Object.keys(range.providers).length} 个渠道`);
-        // 配置版本 +1：在跑的校准看到版本变了会停手，按新配置补跑
+        // 配置版本 +1：正在跑的手动同步看到版本变了会停手，不按旧 floor 继续写
         balanceRange.markConfigChanged();
-        let calibrateStarted = false;
         let restoreStarted = false;
-        // 停用功能 / 移除渠道：把网关上残留的旧阈值还原掉
-        const nextFamilies = new Set(Object.keys(range.providers ?? {}).map(provider => (
-            balanceRangeFamilyKey(provider) || provider
-        )));
-        const droppedFamilies = [...previousFamilies].filter(family => !nextFamilies.has(family));
-        if (!range.enabled || droppedFamilies.length > 0) {
-            const families = range.enabled ? droppedFamilies : null;
+        // 停用功能 / 移除渠道：把网关上残留的旧阈值还原掉（仅还原本功能写过且未被人工改过的号）
+        // restoreThresholds 内部同时按 famKey 与裸 provider 匹配，传被移除的精确配置键即可只还原对应渠道
+        const nextKeys = new Set(Object.keys(range.providers));
+        const droppedKeys = [...previousKeys].filter(key => !nextKeys.has(key));
+        if (!range.enabled || droppedKeys.length > 0) {
+            let families = null;
+            if (range.enabled) {
+                families = droppedKeys;
+            }
             balanceRange.restoreThresholds({ families }).then(result => {
                 if (result.ok === false && result.reason !== 'running') {
                     logLine('range', `保存后还原网关阈值未完成：${result.reason || `失败 ${result.failed} 个`}`);
@@ -4756,21 +4861,11 @@ app.put('/api/router/balance-range', async (request, reply) => {
             });
             restoreStarted = true;
         }
-        if (range.enabled) {
-            // 保存后后台校准网关阈值；并发时 calibrate 自己返回 running，会在收尾补跑
-            balanceRange.calibrate('save').then(result => {
-                if (result.ok === false && result.reason !== 'running' && result.reason !== 'disabled' && result.reason !== 'empty') {
-                    logLine('range', `保存后校准未完成：${result.reason || `失败 ${result.failed} 个`}`);
-                }
-            }).catch(error => {
-                logLine('range', `保存后校准异常：${error?.message || error}`);
-            });
-            calibrateStarted = true;
-        }
+        // 保存不再自动写网关阈值：网关限制器归用户管，需要一致时由用户手动点「同步到网关」
         return {
             ok: true,
             routing: publicRouting(),
-            calibrateStarted,
+            calibrateStarted: false,
             restoreStarted,
             source: configSource,
             db: routingStore.info(true)
@@ -4815,18 +4910,23 @@ app.post('/api/router/balance-range/restore', async (request, reply) => {
 });
 
 /**
- * 立即校准网关阈值：逐号串行写 limiterGroups（只改余额跳过组），写后回读核对。
- * 同步等结果返回，单号失败不影响其余（items 里逐号给原因）。
+ * 手动同步阈值到网关（只有用户在页面主动点按钮才触发，系统绝不定时调用）：
+ * 逐号串行写 limiterGroups，只改「与所选 sourceId 精确匹配」的余额跳过组的 threshold=floor，
+ * 不改来源 id，写后回读核对。同步等结果返回，单号失败不影响其余（items 里逐号给原因）。
  *
  * 只对 Agent2API 有意义（其它接入没有 limiterGroups 可写），传 access 非 agent2api 时 409。
  */
 app.post('/api/router/balance-range/calibrate', async (request, reply) => {
     const accessId = String(request.body?.access ?? request.query?.access ?? '').trim() || 'agent2api';
     if (accessId !== 'agent2api') {
-        reply.code(409).send({ error: '这家接入没有网关阈值可校准（只有 Agent2API 网关有 limiterGroups）' });
+        reply.code(409).send({ error: '这家接入没有网关限制器可同步（只有 Agent2API 网关有 limiterGroups）' });
         return;
     }
     const result = await balanceRange.calibrate('manual');
+    if (result.reason === 'manual_only') {
+        reply.code(403).send({ error: '网关阈值同步只允许手动触发，禁止自动写入' });
+        return;
+    }
     if (result.reason === 'disabled') {
         reply.code(409).send({ error: '余额区间限制没开：先在页面启用并配置渠道区间' });
         return;
@@ -4836,7 +4936,7 @@ app.post('/api/router/balance-range/calibrate', async (request, reply) => {
         return;
     }
     if (result.reason === 'running') {
-        reply.code(409).send({ error: '校准正在跑，请稍后再试' });
+        reply.code(409).send({ error: '手动同步正在跑，请稍后再试' });
         return;
     }
     if (result.reason === 'accounts_failed') {

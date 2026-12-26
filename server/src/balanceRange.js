@@ -19,22 +19,22 @@ import { isCompositeChannelKey, rawChannelIdOf } from '../../shared/accessKey.js
  * - 标记按账号持久化（server/data/balance-range.json），**不跨天清零**：
  *   同一天快用完时打上的标记跨天后继续有效，直到真的掉到 floor 以下。
  *
- * ── 两层配合 ───────────────────────────────────────────────────
- * ① Router 选路层（evaluate）：每次账号快照重建时按配置窗口读数评估迟滞状态，
+ * ── 两层解耦：Router 只管本侧选路，不自动改网关限制器 ──────────────────
+ * ① Router 选路层（evaluate）：每次账号快照重建时按配置来源读数评估迟滞状态，
  *    未放量的号给 blocked=true（registry 把它记成 limited / balanceRange），
  *    放量后只要高于 floor 就照常参与选路 —— 请求尽量留在同一个号上，缓存命中更高；
- * ② 网关层（calibrate）：把网关账号 limiterGroups 里「余额跳过」条件组的阈值
- *    校准成 floor，并顺手修正插件升级后过期的 sourceId（如 window:script-0 →
- *    window:script:Credits）。写法仍是整组带回、只改该组阈值与 sourceId，
- *    写后回读核对；逐号串行、不写网关库、不碰其它条件组。
- *    网关阈值只作兜底：Router 自己先按 floor 停选，网关在 ≤ floor 时也会跳过。
+ * ② 网关限制器完全独立：不排定时写网关任务、保存配置也不自动写网关，
+ *    用户在网关手工设的阈值永远不会被本功能定时刷掉。
+ *    只有页面主动点「同步到网关」（calibrate('manual')）才写一次：只改「与所选
+ *    sourceId 精确匹配」的余额跳过组的 `threshold`，整组带回、不改 sourceId、
+ *    不碰其它字段，写后回读核对；找不到对应来源的组只报告跳过、不擅自猜组或新建。
  *
  * ── 配置（routing.balanceRange）────────────────────────────────
  * - enabled：总开关，默认关；
  * - floor / ceil：新加渠道时的默认上下限；
- * - providers：{ <渠道键>: { floor, ceil, window } }，只有列在这里的渠道参与。
- *   window = 额度窗口名（如 Credits），空串 = 自动取第一个非 aside、非百分比、
- *   不是 24 小时内重置的窗口。api 侧另给 providers 列表供页面加渠道。
+ * - providers：{ <渠道键>: { floor, ceil, sourceId, window, note } }，只有列在这里的渠道参与。
+ *   sourceId = 网关限制器来源 id（如 `account` 总积分、`window:...` 额度来源），下拉选择；
+ *   window = 旧配置的窗口名标签（未配 sourceId 的存量规则继续按旧规则读数，保证行为不变）。
  *
  * ── 跨接入（2026-12-23 起）────────────────────────────────────────
  * 迟滞状态机原来只服务 Agent2API 网关（registry 在账号快照重建时调 evaluate）。
@@ -44,16 +44,17 @@ import { isCompositeChannelKey, rawChannelIdOf } from '../../shared/accessKey.js
  *   两边同名渠道（`raccoon`）各配各的，互不串。
  * - **状态键带接入前缀**：接入层的号用 `接入id::账号id`，Agent2API 的号继续用裸
  *   账号 id —— 现有 18 个号的放量标记不迁移、不重置。
- * - **网关阈值校准只对 Agent2API**：其它接入没有 limiterGroups 可写（红线：
- *   workbuddy2api 零网关写操作），校准 / 还原只遍历网关账号清单，接入层的号天然不在里面。
+ * - **网关写阈值只对 Agent2API**：其它接入没有 limiterGroups 可写（红线：
+ *   workbuddy2api 零网关写操作），手动同步 / 还原只遍历网关账号清单，接入层的号天然不在里面。
  *
- * 只读快照读数（Agent2API 走 registry 的 usage；接入层走适配器给的 usage）；
+ * 只读快照读数：配了 `sourceId` 的 Agent2API 规则读网关余额快照顶层 `quotaSources` 里
+ * 精确匹配该 id 的来源（`account` 即网关算好的总余额）；旧规则读 `usage.windows` / `usage.quotaSources`。
  * 有读数即按迟滞判定，不按读数距今天数判过期（攒分中的号 Router 不派单、积分只增不减，旧读数照判有效）；
  * 读不到有效读数 / 查询失败时判跳过（blocked=true），不拿 0 冒充读数、不清除原放量标记，刷到读数后按原状态恢复。
  */
 
-/** 校准节拍：5 分钟看一次网关阈值有没有被人改回去或 sourceId 过期 */
-export const TICK_MS = 5 * 60 * 1000;
+/** 网关限制器来源 id 最大长度（与网关 groups.rs 的 512 上限一致） */
+const MAX_SOURCE_ID_LENGTH = 512;
 /** 逐号写入间隔（毫秒） */
 const WRITE_GAP_MS = 60;
 /** 配置上限：渠道数 / 阈值上限 */
@@ -166,11 +167,15 @@ export function normalizeBalanceRange(input) {
         if (typeof rawRule.window === 'string') {
             window = rawRule.window.trim().slice(0, 64);
         }
+        let sourceId = '';
+        if (typeof rawRule.sourceId === 'string') {
+            sourceId = rawRule.sourceId.trim().slice(0, MAX_SOURCE_ID_LENGTH);
+        }
         let note = '';
         if (typeof rawRule.note === 'string') {
             note = rawRule.note.trim().slice(0, MAX_NOTE_LENGTH);
         }
-        providers[provider] = { floor: ruleFloor, ceil: ruleCeil, window, note };
+        providers[provider] = { floor: ruleFloor, ceil: ruleCeil, window, sourceId, note };
         count += 1;
     }
     return { enabled, floor, ceil, providers };
@@ -179,15 +184,15 @@ export function normalizeBalanceRange(input) {
 /**
  * 严格校验保存入参（只用于 PUT 保存；读库 / 旧配置仍走宽松 normalizeBalanceRange）。
  *
- * 与 normalize 的区别：空值、非有限数、超上限、ceil <= floor、同族重复配置、
+ * 与 normalize 的区别：空值、非有限数、超上限、ceil <= floor、
  * 渠道数超上限都明确报错，不静默回落默认值或丢弃条目 —— 否则页面清空 floor 一保存
- * 就变 0，或某渠道规则被悄悄删掉而网关旧阈值还留着。
+ * 就变 0。支持同一渠道族下的不同子渠道分开配置（如 `trae` 与 `trae-cn` 各配各的来源）。
  *
  * @param {object} input 请求体里的 balanceRange 配置
- * @param {{familyKeyOf?: Function}} [options] 族归并函数，用来拦同族重复配置
+ * @param {object} [_options] 保留入参兼容旧调用（不再按族拦截多条配置）
  * @returns {string[]} 错误文案列表（空数组 = 通过）
  */
-export function validateBalanceRangeInput(input, { familyKeyOf = null } = {}) {
+export function validateBalanceRangeInput(input, _options = {}) {
     const errors = [];
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         return ['配置格式不对：balanceRange 必须是对象'];
@@ -235,7 +240,6 @@ export function validateBalanceRangeInput(input, { familyKeyOf = null } = {}) {
     if (entries.length > MAX_PROVIDERS) {
         errors.push(`渠道数超过上限（最多 ${MAX_PROVIDERS} 个）`);
     }
-    const seenFamilies = new Map();
     for (const [rawKey, rawRule] of entries) {
         const provider = String(rawKey ?? '').trim();
         const label = provider || '（空渠道名）';
@@ -257,18 +261,22 @@ export function validateBalanceRangeInput(input, { familyKeyOf = null } = {}) {
         } else if (typeof rawRule.window === 'string' && rawRule.window.trim().length > 64) {
             errors.push(`${label}：窗口名最长 64 字`);
         }
+        if (rawRule.sourceId !== undefined && typeof rawRule.sourceId !== 'string') {
+            errors.push(`${label}：来源（sourceId）必须是字符串`);
+        } else if (typeof rawRule.sourceId === 'string') {
+            const sid = rawRule.sourceId.trim();
+            if (sid.length > MAX_SOURCE_ID_LENGTH) {
+                errors.push(`${label}：来源（sourceId）最长 ${MAX_SOURCE_ID_LENGTH} 字`);
+            }
+            // 本地用量保护是 token / 次数计数，不是余额积分，不能拿来比 floor / ceil
+            if (sid === 'local') {
+                errors.push(`${label}：「本地用量保护」不是余额来源，不能配区间限制`);
+            }
+        }
         if (rawRule.note !== undefined && typeof rawRule.note !== 'string') {
             errors.push(`${label}：备注必须是字符串`);
         } else if (typeof rawRule.note === 'string' && rawRule.note.trim().length > MAX_NOTE_LENGTH) {
             errors.push(`${label}：备注最长 ${MAX_NOTE_LENGTH} 字`);
-        }
-        if (typeof familyKeyOf === 'function') {
-            const family = familyKeyOf(provider) || provider;
-            if (seenFamilies.has(family)) {
-                errors.push(`${label} 与 ${seenFamilies.get(family)} 属于同一渠道族（${family}），只能配一条`);
-            } else {
-                seenFamilies.set(family, provider);
-            }
         }
     }
     return errors;
@@ -471,6 +479,189 @@ export function findBalanceSkipGroup(groups, windowName = '') {
 }
 
 /**
+ * 按网关限制器来源 id（`sourceId`）精确挑读数。
+ *
+ * 数据源是网关 `/api/accounts/usage/snapshot` 顶层的 `quotaSources[账号 id]`（网关 `rows_for` 结果），
+ * 与网关限制器计算 `sourceId` 口径一致：
+ * - `sourceId = 'account'` → 取 `id === 'account'` 那一行的 `remaining`（账号主余额 / 总积分）；
+ * - `sourceId = 'window:...'` → 只认 `source.id` 完全相等的那一行，绝不按 label 取第一片礼包；
+ * - `local` / `localOnly` / 百分比（`unit === '%'`）/ 无限额度来源一律不参与；
+ * - 找不到对应来源或 `remaining` 非有限数返回 null（缺读数按 `04-06` 判跳过，绝不拿 0 冒充）。
+ *
+ * @param {Array} sources 网关快照 `quotaSources[accountId]` 数组
+ * @param {string} sourceId 网关限制器来源 id
+ * @returns {{remaining:number, window:string, unit:string, sourceId:string}|null}
+ */
+export function pickSourceReadingBySourceId(sources, sourceId) {
+    let want = '';
+    if (typeof sourceId === 'string') {
+        want = sourceId.trim();
+    }
+    if (!want || want === 'local' || !Array.isArray(sources)) {
+        return null;
+    }
+    for (const source of sources) {
+        if (!source || typeof source !== 'object' || source.unlimited === true) {
+            continue;
+        }
+        if (source.localOnly === true) {
+            continue;
+        }
+        let id = '';
+        if (typeof source.id === 'string') {
+            id = source.id.trim();
+        }
+        if (id !== want) {
+            continue;
+        }
+        const unit = String(source.unit ?? '').trim();
+        if (unit === '%') {
+            continue;
+        }
+        const remaining = finiteNumberOrNull(source.remaining);
+        if (remaining === null) {
+            continue;
+        }
+        let label = '';
+        if (typeof source.label === 'string') {
+            label = source.label.trim();
+        }
+        if (!label) {
+            label = want;
+        }
+        return { remaining, window: label, unit, sourceId: want };
+    }
+    return null;
+}
+
+/**
+ * 收集一个账号在网关当前**实际生效的「余额低于阈值跳过」限制额度**（只读展示用，不受 Router 所选来源限制）。
+ *
+ * 只取 `enabled !== false` + `action === 'skip'` + 单条件 `metric=remaining` 且 `lt/lte` 的规则，
+ * 把阈值、比较符、来源 id 与来源中文名一起带出来，供页面如实标注「网关限制器的限制额度」——
+ * 即使 Router 区间选的来源与网关限制器来源不同，也照样把网关真实额度显示出来，不显示成「无规则」。
+ *
+ * @param {Array|null} groups 网关 limiterGroups（null = 快照未同步到）
+ * @param {Array} sources 网关 `quotaSources[accountId]`（用于把 sourceId 翻译成人话 label 和单位）
+ * @param {string} [fallbackUnit] 单位兜底（账号主额度单位）
+ * @returns {Array<{threshold:number, comparison:string, sourceId:string, label:string, unit:string}>}
+ */
+export function collectGatewayBalanceLimits(groups, sources, fallbackUnit = '') {
+    const out = [];
+    if (!Array.isArray(groups)) {
+        return out;
+    }
+    const sourceList = Array.isArray(sources) ? sources : [];
+    for (const group of groups) {
+        if (!group || typeof group !== 'object' || group.enabled === false) {
+            continue;
+        }
+        if (String(group.action ?? '') !== 'skip') {
+            continue;
+        }
+        const conditions = Array.isArray(group.conditions) ? group.conditions : [];
+        if (conditions.length !== 1) {
+            continue;
+        }
+        const condition = conditions[0];
+        if (!isBalanceRemainingCondition(condition)) {
+            continue;
+        }
+        const threshold = finiteNumberOrNull(condition.threshold);
+        if (threshold === null) {
+            continue;
+        }
+        let sourceId = String(condition.sourceId ?? '').trim();
+        let wantId = sourceId;
+        if (!wantId) {
+            wantId = 'account';
+        }
+        let label = '';
+        let unit = '';
+        for (const source of sourceList) {
+            if (!source || typeof source !== 'object') {
+                continue;
+            }
+            if (String(source.id ?? '').trim() === wantId) {
+                label = String(source.label ?? '').trim();
+                unit = String(source.unit ?? '').trim();
+                break;
+            }
+        }
+        if (!label) {
+            if (wantId === 'account') {
+                label = '总积分';
+            } else {
+                label = wantId;
+            }
+        }
+        if (!unit && wantId === 'account') {
+            unit = fallbackUnit;
+        }
+        out.push({
+            threshold,
+            comparison: String(condition.comparison ?? 'lte'),
+            sourceId: wantId,
+            label,
+            unit
+        });
+    }
+    return out;
+}
+
+/**
+ * 按网关来源 id 精确找「余额下限跳过」条件组（只认单条件、启用中、action=skip）。
+ *
+ * 与网关 `evaluate.rs` 一致：`sourceId` 为 `'account'` 时同时认条件上的 `'account'` 与空串 `''`
+ * （网关把空 `sourceId` 当主额度处理）；其余来源必须 `condition.sourceId === sourceId` 完全相等。
+ * 找不到返回 null，**绝不兜底抓第一个余额跳过组**（防止改错用户别的来源规则）。
+ *
+ * @param {Array} groups 网关账号原样的 limiterGroups
+ * @param {string} sourceId 网关来源 id
+ * @returns {{groupIndex:number, conditionIndex:number}|null}
+ */
+export function findBalanceSkipGroupBySourceId(groups, sourceId) {
+    if (!Array.isArray(groups)) {
+        return null;
+    }
+    let want = '';
+    if (typeof sourceId === 'string') {
+        want = sourceId.trim();
+    }
+    if (!want) {
+        return null;
+    }
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        const group = groups[groupIndex];
+        if (!group || typeof group !== 'object' || group.enabled === false) {
+            continue;
+        }
+        if (String(group.action ?? '') !== 'skip') {
+            continue;
+        }
+        const conditions = Array.isArray(group.conditions) ? group.conditions : [];
+        if (conditions.length !== 1) {
+            continue;
+        }
+        const condition = conditions[0];
+        if (!isBalanceRemainingCondition(condition)) {
+            continue;
+        }
+        const condSourceId = String(condition.sourceId ?? '').trim();
+        if (want === 'account') {
+            if (condSourceId === 'account' || condSourceId === '') {
+                return { groupIndex, conditionIndex: 0 };
+            }
+            continue;
+        }
+        if (condSourceId === want) {
+            return { groupIndex, conditionIndex: 0 };
+        }
+    }
+    return null;
+}
+
+/**
  * 按当前额度快照的 quotaSources 找出条件下标（如 Credits）此刻对应的来源 id。
  * 只按标签精确匹配；找不到返回空串（不猜、不改 sourceId）。
  */
@@ -554,6 +745,7 @@ function normalizeAccountEntry(raw) {
         floor: Number.isFinite(Number(raw.floor)) ? Number(raw.floor) : 0,
         ceil: Number.isFinite(Number(raw.ceil)) ? Number(raw.ceil) : 0,
         window: typeof raw.window === 'string' ? raw.window : '',
+        sourceId: typeof raw.sourceId === 'string' ? raw.sourceId : '',
         lastRemaining: raw.lastRemaining === null || raw.lastRemaining === undefined
             ? null
             : (Number.isFinite(Number(raw.lastRemaining)) ? Number(raw.lastRemaining) : null),
@@ -575,6 +767,8 @@ function normalizeAccountEntry(raw) {
  * @param {string} [options.stateFile] 状态文件（测试注入）
  * @param {Function} [options.familyKeyOf] 渠道 id → 族键
  * @param {Function} [options.providerDefaultLimiters] 渠道 id → 插件缺省限制器声明（还原到缺省口径用）
+ * @param {Function} [options.quotaSourcesOf] accountId → 网关限制器来源数组（registry 内存快照，只读）
+ * @param {Function} [options.limiterGroupsOf] accountId → 网关当前生效 limiterGroups（registry 内存快照，只读）
  */
 export function createBalanceRange({
     config,
@@ -582,15 +776,13 @@ export function createBalanceRange({
     logLine = () => {},
     stateFile = STATE_FILE,
     familyKeyOf = null,
-    providerDefaultLimiters = null
+    providerDefaultLimiters = null,
+    quotaSourcesOf = null,
+    limiterGroupsOf = null
 }) {
     let running = false;
     let restoring = false;
-    let pending = false;
-    let pendingTrigger = '';
     let generation = 0;
-    let timer = null;
-    let bootTimer = null;
     let lastSaveAt = 0;
     let state = loadState();
 
@@ -708,16 +900,116 @@ export function createBalanceRange({
         return normalizeBalanceRange(config.routing?.balanceRange);
     }
 
-    /** 配置按族归并：族键 → { floor, ceil, window }（同族多条时第一条赢）。 */
-    function rulesByFamily(conf) {
-        const map = new Map();
-        for (const [provider, rule] of Object.entries(conf?.providers ?? {})) {
-            const key = fam(provider);
-            if (!map.has(key)) {
-                map.set(key, rule);
-            }
+    /**
+     * 查找一个账号适用的区间规则：**精确渠道键优先，族键兜底**。
+     *
+     * 为什么支持精确渠道优先：同一个族下的子渠道在网关限制器里可能用不同来源
+     * （例如 `trae` 用 `credits_pool`、`trae-cn` 用 `window:script:Credits`），
+     * 允许分别配 `providers.trae` 与 `providers['trae-cn']` 后各吃各的来源与上下限。
+     * 只配了族键的老配置（如 `autoclaw` 覆盖 `autoclaw-intl`）走族键兜底，行为不变。
+     *
+     * @returns {{key:string, rule:object|null}} key 为命中的配置键（用于展示与汇总归属），未命中时 rule=null
+     */
+    function findRuleForAccount(conf, provider, configKey) {
+        let providers = {};
+        if (conf && conf.providers && typeof conf.providers === 'object') {
+            providers = conf.providers;
         }
-        return map;
+        if (configKey && Object.prototype.hasOwnProperty.call(providers, configKey)) {
+            return { key: configKey, rule: providers[configKey] };
+        }
+        if (provider && Object.prototype.hasOwnProperty.call(providers, provider)) {
+            return { key: provider, rule: providers[provider] };
+        }
+        const famKey = fam(configKey || provider);
+        if (famKey && Object.prototype.hasOwnProperty.call(providers, famKey)) {
+            return { key: famKey, rule: providers[famKey] };
+        }
+        return { key: '', rule: null };
+    }
+
+    /**
+     * 这条规则是否走「网关来源精确读数」：配了 sourceId 且属于 Agent2API 网关的号才走。
+     * 接入层（workbuddy2api 等）没有网关 quotaSources，继续走自己的 window 读数。
+     */
+    function useGatewaySourceId(account, rule) {
+        if (!rule.sourceId) {
+            return false;
+        }
+        const accessId = String(account?.accessId ?? '').trim();
+        if (accessId && accessId !== 'agent2api') {
+            return false;
+        }
+        return true;
+    }
+
+    /** 按规则读一次区间读数（纯内存快照，不做 IO）。 */
+    function ruleReading(account, usage, rule, now) {
+        if (useGatewaySourceId(account, rule)) {
+            if (usage && usage.error) {
+                return null;
+            }
+            let sources = [];
+            if (typeof quotaSourcesOf === 'function') {
+                const rows = quotaSourcesOf(String(account?.id ?? ''));
+                if (Array.isArray(rows)) {
+                    sources = rows;
+                }
+            }
+            return pickSourceReadingBySourceId(sources, rule.sourceId);
+        }
+        return pickRangeReading(usage, rule.window, now);
+    }
+
+    /** 取来源展示名（页面「来源」列展示用）：优先来源 label，退回 sourceId 或旧 window。 */
+    function ruleWindowLabel(account, rule) {
+        if (useGatewaySourceId(account, rule)) {
+            if (typeof quotaSourcesOf === 'function') {
+                const sources = quotaSourcesOf(String(account?.id ?? ''));
+                if (Array.isArray(sources)) {
+                    for (const source of sources) {
+                        if (source && String(source.id ?? '').trim() === rule.sourceId) {
+                            const label = String(source.label ?? '').trim();
+                            if (label) {
+                                return label;
+                            }
+                        }
+                    }
+                }
+            }
+            return rule.sourceId;
+        }
+        return rule.window;
+    }
+
+    /**
+     * 手动同步写网关时定位要改的组：只认明确指定的来源（sourceId 或旧 window 标签），
+     * 旧「自动」配置（两者皆空）不认组，防止抓错用户别的来源规则。
+     */
+    function findWritableGroup(groups, rule) {
+        if (rule.sourceId) {
+            return findBalanceSkipGroupBySourceId(groups, rule.sourceId);
+        }
+        if (rule.window) {
+            return findBalanceSkipGroup(groups, rule.window);
+        }
+        return null;
+    }
+
+    /** 取定位到的条件对象（带边界保护，找不到返回 null）。 */
+    function conditionAt(groups, found) {
+        if (!Array.isArray(groups) || !found) {
+            return null;
+        }
+        const group = groups[found.groupIndex];
+        if (!group || !Array.isArray(group.conditions)) {
+            return null;
+        }
+        const condition = group.conditions[found.conditionIndex];
+        if (!condition || typeof condition !== 'object') {
+            return null;
+        }
+        return condition;
     }
 
     /**
@@ -740,18 +1032,17 @@ export function createBalanceRange({
         if (!conf.enabled) {
             return null;
         }
-        const rules = rulesByFamily(conf);
         // 配置键：接入层用复合键（workbuddy2api::wb），Agent2API 用裸渠道 id
         const configKey = configKeyOf(account);
-        // 族键：配置键按族归并后的键（Agent2API 走裸族表，接入层走复合族表）
+        // 族键：配置键按族归并后的键（仅用于返回展示标识；规则查找走精确渠道键优先、族键兜底）
         const famKey = fam(configKey);
-        const rule = rules.get(famKey);
+        const rule = findRuleForAccount(conf, provider, configKey).rule;
         if (!rule) {
             return null;
         }
         // 状态键：接入层带接入前缀，Agent2API 保持裸账号 id
         const stateKey = stateKeyOf(account);
-        const reading = pickRangeReading(usage, rule.window, now);
+        const reading = ruleReading(account, usage, rule, now);
         const readingAtRaw = finiteNumberOrNull(usage?.at);
         let readingAt = 0;
         if (readingAtRaw !== null && readingAtRaw > 0) {
@@ -765,10 +1056,7 @@ export function createBalanceRange({
             if (usage && usage.error) {
                 queryError = true;
             }
-            let windowName = '';
-            if (rule.window) {
-                windowName = rule.window;
-            }
+            let windowName = ruleWindowLabel(account, rule);
             let unit = '';
             let note = '';
             let accessId = 'agent2api';
@@ -780,7 +1068,7 @@ export function createBalanceRange({
                 accessId = String(account.accessId);
             }
             if (existing) {
-                if (existing.window) {
+                if (!windowName && existing.window) {
                     windowName = existing.window;
                 }
                 if (existing.lastUnit) {
@@ -795,6 +1083,7 @@ export function createBalanceRange({
                 provider: famKey,
                 configKey,
                 accessId,
+                sourceId: rule.sourceId,
                 window: windowName,
                 remaining: null,
                 unit,
@@ -812,24 +1101,40 @@ export function createBalanceRange({
         }
         let entry = state.accounts[stateKey];
         if (!entry) {
-            entry = normalizeAccountEntry({ armed: false, floor: rule.floor, ceil: rule.ceil, window: rule.window });
+            entry = normalizeAccountEntry({
+                armed: false,
+                floor: rule.floor,
+                ceil: rule.ceil,
+                window: rule.window,
+                sourceId: rule.sourceId
+            });
             state.accounts[stateKey] = entry;
         }
         let changed = false;
         let fieldsChanged = false;
         const readingUnit = String(reading.unit ?? '');
-        // 读数窗口 / 单位变了（插件升级、窗口顺序变化）：旧放量标记不跨窗口沿用，重新评估
-        if (entry.lastAt > 0 && (entry.window !== reading.window
-            || (entry.lastUnit && readingUnit && entry.lastUnit !== readingUnit))) {
+        // 读数来源 / 窗口 / 单位变了（换选来源、插件升级、窗口顺序变化）：旧放量标记不跨来源沿用，重新评估
+        let sourceChanged = false;
+        if (useGatewaySourceId(account, rule)) {
+            sourceChanged = entry.sourceId !== rule.sourceId;
+        } else {
+            sourceChanged = entry.window !== reading.window;
+        }
+        let unitChanged = false;
+        if (entry.lastUnit && readingUnit && entry.lastUnit !== readingUnit) {
+            unitChanged = true;
+        }
+        if (entry.lastAt > 0 && (sourceChanged || unitChanged)) {
             const previousWindow = entry.window || '（空）';
             const previousUnit = entry.lastUnit || '（空）';
             if (entry.armed) {
                 entry.armed = false;
                 entry.disarmedAt = now;
                 changed = true;
-                logLine('range', `区间限制读数窗口变化（${previousWindow}/${previousUnit} → ${reading.window}/${readingUnit || '（空）'}），${provider} ${account.name ?? id} 重新评估`);
+                logLine('range', `区间限制读数来源变化（${previousWindow}/${previousUnit} → ${reading.window}/${readingUnit || '（空）'}），${provider} ${account.name ?? id} 重新评估`);
             }
             entry.window = reading.window;
+            entry.sourceId = rule.sourceId;
             entry.lastUnit = readingUnit;
             fieldsChanged = true;
         }
@@ -846,10 +1151,11 @@ export function createBalanceRange({
             logLine('range', `区间限制${transition.armed ? '放量' : '停选'}：${provider} ${account.name ?? id} 余额 ${reading.remaining}（区间 ${rule.floor}–${rule.ceil}）`);
         }
         if (entry.floor !== rule.floor || entry.ceil !== rule.ceil
-            || entry.window !== reading.window || entry.lastUnit !== readingUnit) {
+            || entry.window !== reading.window || entry.sourceId !== rule.sourceId || entry.lastUnit !== readingUnit) {
             entry.floor = rule.floor;
             entry.ceil = rule.ceil;
             entry.window = reading.window;
+            entry.sourceId = rule.sourceId;
             entry.lastUnit = readingUnit;
             fieldsChanged = true;
         }
@@ -869,6 +1175,7 @@ export function createBalanceRange({
             provider: famKey,
             configKey,
             accessId: String(account?.accessId ?? '') || 'agent2api',
+            sourceId: rule.sourceId,
             window: reading.window,
             remaining: reading.remaining,
             unit: reading.unit,
@@ -884,17 +1191,26 @@ export function createBalanceRange({
         };
     }
 
-    /** 把一个号的网关校准结果并入状态（供页面展示阈值与来源 id）。 */
+    /** 把一个号的手动同步记录并入状态（底稿供还原用；页面展示的网关当前值实时从快照读）。 */
     function setAccountGateway(accountId, rule, gateway) {
         let entry = state.accounts[accountId];
         if (!entry) {
-            entry = normalizeAccountEntry({ armed: false, floor: rule.floor, ceil: rule.ceil, window: rule.window });
+            entry = normalizeAccountEntry({
+                armed: false,
+                floor: rule.floor,
+                ceil: rule.ceil,
+                window: rule.window,
+                sourceId: rule.sourceId
+            });
             state.accounts[accountId] = entry;
         }
         entry.floor = rule.floor;
         entry.ceil = rule.ceil;
         // 配置窗口为空时保留 evaluate 记下的实际读数窗口，别被空串覆盖
-        entry.window = rule.window || entry.window || '';
+        if (rule.window) {
+            entry.window = rule.window;
+        }
+        entry.sourceId = rule.sourceId;
         entry.gateway = gateway;
     }
 
@@ -935,32 +1251,34 @@ export function createBalanceRange({
     }
 
     /**
-     * 校准网关阈值：读网关账号 → 对配置渠道的账号找余额跳过组 →
-     * 阈值设成 floor、过期 sourceId 按当前 quotaSources 修正 → 整组写回、回读核对。
-     * 逐号串行、写前先看是否已经一致（不制造无意义变更）。
+     * 手动同步阈值到网关（只有页面主动点「同步到网关」才允许执行）。
      *
-     * 并发与竞态口径：
-     * - 整轮放进限制器写入锁（与保留积分、手动还原串行），避免两边互相整组覆盖；
-     * - 每写一个号前检查配置版本（generation）与总开关：配置刚改过就停下，别按旧区间继续写；
-     * - 上一轮在跑时再来一轮 → 记 pending，跑完自动补跑最新配置。
+     * 铁律：
+     * - 非 `manual` 触发（定时 / 启动 / 保存配置等）一律拒绝写网关，直接回 `manual_only`；
+     * - 只改「与所选来源精确匹配」的余额跳过组的 `threshold = floor`，**绝不改 `sourceId` / `source`**，
+     *   也绝不改其它条件或条件组（遵守 `01-05` 白名单）；
+     * - 找不到对应来源的组只记 `skipped` 报告原因，不猜第一个组、不擅自新建；
+     * - 整组放回锁内串行（`limiterWriteLock`），与「保留积分」/ 还原互不踩踏；
+     * - 每写一个号前检查配置版本（generation）与总开关：配置刚改过就停下，不按旧区间继续写。
      */
-    async function calibrate(trigger = 'tick') {
+    async function calibrate(trigger = 'manual') {
+        if (trigger !== 'manual') {
+            return { ok: false, reason: 'manual_only', items: [] };
+        }
         const conf = settings();
         if (!conf.enabled) {
             return { ok: false, reason: 'disabled', items: [] };
         }
-        const rules = rulesByFamily(conf);
-        if (rules.size === 0) {
+        let providerCount = 0;
+        if (conf.providers && typeof conf.providers === 'object') {
+            providerCount = Object.keys(conf.providers).length;
+        }
+        if (providerCount === 0) {
             return { ok: false, reason: 'empty', items: [] };
         }
         if (running) {
-            pending = true;
-            pendingTrigger = trigger;
             return { ok: false, reason: 'running', items: [] };
         }
-        // 这一轮从最新配置开始跑：保存时标下的 pending 已经被本轮覆盖，不必再补跑一次
-        pending = false;
-        pendingTrigger = '';
         running = true;
         const startedAt = Date.now();
         const startGeneration = generation;
@@ -971,7 +1289,9 @@ export function createBalanceRange({
                 let gatewayAccounts = [];
                 try {
                     const payload = await client.accounts();
-                    gatewayAccounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+                    if (payload && Array.isArray(payload.accounts)) {
+                        gatewayAccounts = payload.accounts;
+                    }
                 } catch (error) {
                     const detail = `读网关账号失败：${error.message}`;
                     state.gateway = normalizeGatewayState({
@@ -983,24 +1303,8 @@ export function createBalanceRange({
                         items: []
                     });
                     saveState();
-                    logLine('range', `区间限制校准失败：${detail}`);
+                    logLine('range', `区间限制手动同步失败：${detail}`);
                     return { ok: false, reason: 'accounts_failed', error: error.message, items: [] };
-                }
-                // 额度快照只用来修 sourceId 与定位账号实际读数窗口；读不到不影响阈值校准
-                const usageById = new Map();
-                if (typeof client.usageSnapshot === 'function') {
-                    try {
-                        const snapshot = await client.usageSnapshot();
-                        const results = Array.isArray(snapshot?.results) ? snapshot.results : [];
-                        for (const result of results) {
-                            const id = String(result?.id ?? '');
-                            if (id) {
-                                usageById.set(id, result.usage ?? null);
-                            }
-                        }
-                    } catch {
-                        // 快照读不到：sourceId 照旧不修，阈值照常校准
-                    }
                 }
                 for (const account of gatewayAccounts) {
                     const accountId = String(account?.id ?? '');
@@ -1010,17 +1314,16 @@ export function createBalanceRange({
                     // 配置在跑的过程中改了 / 功能被停用：立刻停手，别按旧区间继续写网关
                     if (generation !== startGeneration) {
                         aborted = true;
-                        logLine('range', '区间限制配置在本轮校准期间变更，本轮停止写入（按新配置补跑）');
+                        logLine('range', '区间限制配置在手动同步期间变更，本轮停止写入');
                         break;
                     }
                     if (!settings().enabled) {
                         aborted = true;
-                        logLine('range', '区间限制在本轮校准期间被停用，本轮停止写入');
+                        logLine('range', '区间限制在手动同步期间被停用，本轮停止写入');
                         break;
                     }
                     const provider = String(account?.provider ?? '');
-                    const famKey = fam(provider);
-                    const rule = rules.get(famKey);
+                    const rule = findRuleForAccount(conf, provider, provider).rule;
                     if (!rule) {
                         continue;
                     }
@@ -1029,37 +1332,29 @@ export function createBalanceRange({
                         accountId,
                         provider,
                         name: String(account.displayName ?? account.name ?? accountId),
+                        sourceId: rule.sourceId,
                         threshold: rule.floor
                     };
-                    // 找余额跳过组：优先按账号此刻实际读数的窗口找，找不到再按配置窗口，最后回落到第一条
-                    const usage = usageById.get(accountId) ?? null;
-                    const reading = pickRangeReading(usage, rule.window, Date.now());
-                    let found = reading ? findBalanceSkipGroup(groups, reading.window) : null;
-                    let matchedBy = 'reading';
+                    const found = findWritableGroup(groups, rule);
                     if (!found) {
-                        found = findBalanceSkipGroup(groups, rule.window);
-                        matchedBy = 'config';
-                    }
-                    if (!found && !rule.window) {
-                        found = findBalanceSkipGroup(groups, '');
-                        matchedBy = 'first';
-                    }
-                    if (!found) {
-                        const message = rule.window
-                            ? `没有匹配「${rule.window}」的余额跳过组`
-                            : '没有余额跳过组';
+                        let message = '';
+                        if (!rule.sourceId && !rule.window) {
+                            message = '旧「自动」配置未指定来源，为避免误改其它规则，请先在编辑里选好来源再同步';
+                        } else if (rule.sourceId) {
+                            message = `网关没有来源为「${rule.sourceId}」的启用中余额跳过组，未写入（可在网关添加该来源规则）`;
+                        } else {
+                            message = `没有匹配「${rule.window}」的启用中余额跳过组，未写入`;
+                        }
                         items.push({ ...base, status: 'skipped', message });
                         continue;
                     }
-                    const condition = groups[found.groupIndex].conditions[found.conditionIndex];
-                    const previousThreshold = finiteNumberOrNull(condition.threshold);
-                    const previousSourceId = String(condition.sourceId ?? '');
-                    const expectedId = expectedSourceIdOf(usage, condition, rule.window || reading?.window || '');
-                    const sourceFixed = Boolean(expectedId) && expectedId !== previousSourceId;
+                    const condition = conditionAt(groups, found);
+                    const previousThreshold = finiteNumberOrNull(condition?.threshold);
+                    const previousSourceId = String(condition?.sourceId ?? '');
                     const thresholdChanged = previousThreshold === null
                         || Math.abs(previousThreshold - rule.floor) > 1e-9;
-                    if (!thresholdChanged && !sourceFixed) {
-                        items.push({ ...base, status: 'unchanged', previousThreshold, previousSourceId, sourceFixed: false, message: '已经一致，未写' });
+                    if (!thresholdChanged) {
+                        items.push({ ...base, status: 'unchanged', previousThreshold, previousSourceId, sourceId: previousSourceId, message: '已经一致，未写' });
                         setAccountGateway(accountId, rule, {
                             ok: true,
                             threshold: previousThreshold,
@@ -1075,47 +1370,36 @@ export function createBalanceRange({
                     try {
                         recordGatewayBase(accountId, rule, groups, found, condition);
                         const nextGroups = cloneGroups(groups);
-                        const nextCondition = nextGroups[found.groupIndex].conditions[found.conditionIndex];
+                        const nextCondition = conditionAt(nextGroups, found);
+                        // 只改 threshold 这一个字段：来源 id、比较符、模型范围等全部原样带回
                         nextCondition.threshold = rule.floor;
-                        if (sourceFixed) {
-                            nextCondition.sourceId = expectedId;
-                            if (nextCondition.source && typeof nextCondition.source === 'object') {
-                                nextCondition.source = { ...nextCondition.source, id: expectedId };
-                            }
-                        }
                         const result = await client.updateAccountLimiterGroups(accountId, nextGroups);
-                        const writtenGroups = Array.isArray(result?.account?.limiterGroups)
-                            ? result.account.limiterGroups
-                            : null;
-                        if (writtenGroups === null) {
+                        const writtenGroups = result?.account?.limiterGroups;
+                        if (!Array.isArray(writtenGroups)) {
                             throw new Error('写网关后没有回读到 limiterGroups');
                         }
-                        const writtenFound = findBalanceSkipGroup(writtenGroups, rule.window);
-                        if (!writtenFound) {
-                            throw new Error('回读找不到余额跳过组');
+                        const writtenCondition = conditionAt(writtenGroups, found);
+                        if (!writtenCondition) {
+                            throw new Error('回读找不到目标条件组');
                         }
-                        const writtenCondition = writtenGroups[writtenFound.groupIndex].conditions[writtenFound.conditionIndex];
                         const writtenThreshold = finiteNumberOrNull(writtenCondition.threshold);
                         if (writtenThreshold === null || Math.abs(writtenThreshold - rule.floor) > 1e-9) {
                             throw new Error(`回读阈值不一致（期望 ${rule.floor}，实际 ${writtenCondition.threshold}）`);
                         }
                         const writtenSourceId = String(writtenCondition.sourceId ?? '');
-                        if (sourceFixed && writtenSourceId !== expectedId) {
-                            throw new Error(`回读来源 id 不一致（期望 ${expectedId}，实际 ${writtenSourceId}）`);
-                        }
-                        items.push({ ...base, status: 'done', previousThreshold, previousSourceId, sourceFixed, sourceId: writtenSourceId, matchedBy });
+                        items.push({ ...base, status: 'done', previousThreshold, previousSourceId, sourceId: writtenSourceId });
                         setAccountGateway(accountId, rule, {
                             ok: true,
                             threshold: writtenThreshold,
                             sourceId: writtenSourceId,
-                            enabled: nextGroups[writtenFound.groupIndex].enabled !== false,
+                            enabled: nextGroups[found.groupIndex].enabled !== false,
                             at: Date.now(),
                             error: '',
                             written: true,
                             base: state.accounts[accountId]?.gateway?.base ?? null
                         });
                     } catch (error) {
-                        items.push({ ...base, status: 'failed', previousThreshold, previousSourceId, sourceFixed, message: error.message });
+                        items.push({ ...base, status: 'failed', previousThreshold, previousSourceId, message: error.message });
                         setAccountGateway(accountId, rule, {
                             ok: false,
                             threshold: previousThreshold,
@@ -1138,7 +1422,7 @@ export function createBalanceRange({
                     detail = '没有配置渠道下的账号';
                 }
                 if (aborted) {
-                    detail += '（配置变更，本轮提前停止，按新配置补跑）';
+                    detail += '（配置变更，本轮提前停止）';
                 }
                 state.gateway = normalizeGatewayState({
                     lastAt: Date.now(),
@@ -1149,21 +1433,11 @@ export function createBalanceRange({
                     items: items.slice(-MAX_ITEMS)
                 });
                 saveState();
-                if (done > 0 || failed > 0 || aborted || trigger === 'manual' || trigger === 'save') {
-                    logLine('range', `区间限制校准（${trigger}）：${detail}，用时 ${Date.now() - startedAt}ms`);
-                }
+                logLine('range', `区间限制手动同步网关阈值（${trigger}）：${detail}，用时 ${Date.now() - startedAt}ms`);
                 return { ok: failed === 0, done, unchanged, skipped, failed, aborted, items };
             });
         } finally {
             running = false;
-            if (pending) {
-                const nextTrigger = pendingTrigger || 'pending';
-                pending = false;
-                pendingTrigger = '';
-                setTimeout(() => {
-                    calibrate(nextTrigger).catch(error => logLine('range', `区间限制补跑校准异常：${error?.message || error}`));
-                }, 100);
-            }
         }
     }
 
@@ -1229,7 +1503,14 @@ export function createBalanceRange({
                         threshold: entry.gateway.threshold ?? null
                     };
                     const groups = Array.isArray(account.limiterGroups) ? account.limiterGroups : [];
-                    let found = findBalanceSkipGroup(groups, entry.gateway.window || entry.window || '');
+                    const entrySourceId = String(entry.gateway.sourceId ?? '').trim();
+                    let found = null;
+                    if (entrySourceId) {
+                        found = findBalanceSkipGroupBySourceId(groups, entrySourceId);
+                    }
+                    if (!found) {
+                        found = findBalanceSkipGroup(groups, entry.gateway.window || entry.window || '');
+                    }
                     if (!found) {
                         found = findBalanceSkipGroup(groups, '');
                     }
@@ -1305,12 +1586,12 @@ export function createBalanceRange({
                                 throw new Error('回读仍有余额跳过组');
                             }
                         } else {
-                            const writtenFound = findBalanceSkipGroup(writtenGroups, '');
-                            if (!writtenFound) {
+                            const writtenCondition = conditionAt(writtenGroups, found);
+                            if (!writtenCondition) {
                                 throw new Error('回读找不到余额跳过组');
                             }
                             if (expectThreshold !== null) {
-                                const writtenThreshold = finiteNumberOrNull(writtenGroups[writtenFound.groupIndex].conditions[0].threshold);
+                                const writtenThreshold = finiteNumberOrNull(writtenCondition.threshold);
                                 if (writtenThreshold === null || Math.abs(writtenThreshold - expectThreshold) > 1e-9) {
                                     throw new Error(`回读阈值不一致（期望 ${expectThreshold}，实际 ${writtenThreshold ?? '空'}）`);
                                 }
@@ -1374,7 +1655,6 @@ export function createBalanceRange({
      */
     function status(accounts = [], channelLabels = null) {
         const conf = settings();
-        const rules = rulesByFamily(conf);
         const now = Date.now();
         const labels = channelLabels instanceof Map
             ? channelLabels
@@ -1384,7 +1664,8 @@ export function createBalanceRange({
             const provider = String(account?.provider ?? '');
             const configKey = configKeyOf(account);
             const famKey = fam(configKey);
-            const rule = rules.get(famKey);
+            const matchedRule = findRuleForAccount(conf, provider, configKey);
+            const rule = matchedRule.rule;
             if (!rule) {
                 continue;
             }
@@ -1392,7 +1673,7 @@ export function createBalanceRange({
             const stateKey = stateKeyOf(account);
             const entry = state.accounts[stateKey] ?? null;
             const usage = account?.usage ?? null;
-            const reading = pickRangeReading(usage, rule.window, now);
+            const reading = ruleReading(account, usage, rule, now);
             const readingAtRaw = finiteNumberOrNull(usage?.at);
             let readingAt = 0;
             if (readingAtRaw !== null && readingAtRaw > 0) {
@@ -1416,25 +1697,87 @@ export function createBalanceRange({
                     windowName = reading.window;
                 }
             } else {
-                // 没有可用读数：只保留历史单位 / 窗口作参考，余额数字不显示（不拿旧值冒充此刻）
+                // 没有可用读数：只保留历史单位 / 来源名作参考，余额数字不显示（不拿旧值冒充此刻）
                 if (entry && entry.lastUnit) {
                     unit = entry.lastUnit;
                 } else if (account && account.balance && account.balance.unit) {
                     unit = account.balance.unit;
                 }
-                if (entry && entry.window) {
+                windowName = ruleWindowLabel(account, rule);
+                if (!windowName && entry && entry.window) {
                     windowName = entry.window;
-                } else if (rule.window) {
-                    windowName = rule.window;
                 }
             }
             const armed = entry?.armed === true;
-            // 底稿（原始条件组）只用于内部还原，不下发页面
-            const rowGateway = entry?.gateway && typeof entry.gateway === 'object'
-                ? { ...entry.gateway }
-                : null;
-            if (rowGateway) {
-                delete rowGateway.base;
+            // 最近一次手动同步写入记录（仅作参考，不当成网关当前值；底稿 base 不下发）
+            let lastWrite = null;
+            if (entry?.gateway && typeof entry.gateway === 'object') {
+                lastWrite = { ...entry.gateway };
+                delete lastWrite.base;
+            }
+            // 网关当前限制器：实时读 registry 同步来的 limiterGroups 快照，避免拿历史写入记录冒充当前值
+            const rowAccessId = String(account?.accessId ?? '').trim();
+            let liveGroups = null;
+            if ((!rowAccessId || rowAccessId === 'agent2api') && typeof limiterGroupsOf === 'function') {
+                const rows = limiterGroupsOf(id);
+                if (Array.isArray(rows)) {
+                    liveGroups = rows;
+                }
+            }
+            let rowGateway = null;
+            if (liveGroups) {
+                let liveFound = null;
+                if (rule.sourceId) {
+                    liveFound = findBalanceSkipGroupBySourceId(liveGroups, rule.sourceId);
+                } else if (rule.window) {
+                    liveFound = findBalanceSkipGroup(liveGroups, rule.window);
+                } else {
+                    let readingWindow = '';
+                    if (reading && reading.window) {
+                        readingWindow = reading.window;
+                    }
+                    liveFound = findBalanceSkipGroup(liveGroups, readingWindow);
+                    if (!liveFound) {
+                        liveFound = findBalanceSkipGroup(liveGroups, '');
+                    }
+                }
+                if (liveFound) {
+                    const liveCond = conditionAt(liveGroups, liveFound);
+                    let liveThreshold = null;
+                    if (liveCond) {
+                        liveThreshold = finiteNumberOrNull(liveCond.threshold);
+                    }
+                    rowGateway = {
+                        live: true,
+                        found: true,
+                        ok: true,
+                        threshold: liveThreshold,
+                        sourceId: liveCond ? String(liveCond.sourceId ?? '') : '',
+                        enabled: liveGroups[liveFound.groupIndex].enabled !== false,
+                        error: ''
+                    };
+                } else {
+                    rowGateway = {
+                        live: true,
+                        found: false,
+                        ok: null,
+                        threshold: null,
+                        sourceId: rule.sourceId,
+                        enabled: false,
+                        error: ''
+                    };
+                }
+            } else if (lastWrite) {
+                rowGateway = { ...lastWrite, live: false };
+            }
+            // 网关实际生效的限制额度（不论与区间所选来源是否一致，都如实列出；null 表示条件组快照未同步到）
+            let gatewayRules = null;
+            if (liveGroups) {
+                let fallbackUnit = unit;
+                if (!fallbackUnit && account?.balance && account.balance.unit) {
+                    fallbackUnit = account.balance.unit;
+                }
+                gatewayRules = collectGatewayBalanceLimits(liveGroups, quotaSourcesOf ? quotaSourcesOf(id) : [], fallbackUnit);
             }
             rows.push({
                 accountId: id,
@@ -1444,6 +1787,8 @@ export function createBalanceRange({
                 accessId: String(account?.accessId ?? '') || 'agent2api',
                 providerLabel: labels.get(provider) || labels.get(configKey) || labels.get(famKey) || account?.providerLabel || provider,
                 family: famKey,
+                ruleKey: matchedRule.key,
+                sourceId: rule.sourceId,
                 window: windowName,
                 unit,
                 remaining,
@@ -1460,7 +1805,9 @@ export function createBalanceRange({
                 armedAt: entry?.armedAt ?? 0,
                 disarmedAt: entry?.disarmedAt ?? 0,
                 lastAt: entry?.lastAt ?? 0,
-                gateway: rowGateway
+                gateway: rowGateway,
+                gatewayRules,
+                lastWrite
             });
         }
         return {
@@ -1471,38 +1818,22 @@ export function createBalanceRange({
         };
     }
 
-    /** 配置保存后调用：配置版本 +1，让在跑的校准停下并按新配置补跑。 */
+    /** 配置保存后调用：配置版本 +1，让正在跑的手动同步停下，不按旧区间继续写。 */
     function markConfigChanged() {
-        // 只改版本号：保存处理器随后会再调 calibrate；在跑的校准收尾时会看到 running=true
-        // 把它记成 pending 并补跑。这里不自行置 pending，避免重复排一轮。
         generation += 1;
     }
 
-    /** 定时校准：启动 5 秒后先补一拍，之后每 TICK_MS 一拍。 */
+    /**
+     * 兼容保留的空方法：本功能不再排任何定时写网关任务。
+     * 网关限制器归网关与用户自己管，只有页面手动点「同步到网关」才会写一次。
+     */
     function start() {
-        if (timer) {
-            return;
-        }
-        bootTimer = setTimeout(() => {
-            calibrate('boot').catch(error => logLine('range', `区间限制校准异常：${error?.message || error}`));
-        }, 5000);
-        bootTimer.unref();
-        timer = setInterval(() => {
-            calibrate('tick').catch(error => logLine('range', `区间限制校准异常：${error?.message || error}`));
-        }, TICK_MS);
-        timer.unref();
+        // 刻意不创建任何 timer：防止遗留定时逻辑在后台自动覆盖网关阈值
     }
 
-    /** 停掉定时器（测试 / 退出用）。 */
+    /** 兼容保留的停止方法（当前没有定时器可停）。 */
     function stop() {
-        if (bootTimer) {
-            clearTimeout(bootTimer);
-            bootTimer = null;
-        }
-        if (timer) {
-            clearInterval(timer);
-            timer = null;
-        }
+        // 无定时器资源需要释放
     }
 
     return {

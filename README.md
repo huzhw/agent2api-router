@@ -20,7 +20,7 @@
 - 消耗账本：自己的两层折叠账 + 明细归档，网关清库不缩小账本
 - 每日错峰补签：同渠道两个号间隔 10–20 分钟，避免网关批量补签同秒连打触发风控
 - 保留积分（已停用）：按渠道配一个区间，每天把网关「余额低于阈值跳过」换成新值写回账号；停用后「还原网关阈值」把账号放回网关自己的缺省，「补回网关缺省余额规则」把被写空的缺省补回来（先预览再写）
-- 余额区间限制（迟滞）：按渠道配「攒到上限才放量、一直用到下限再停下攒分」，标记按账号持久化、不跨天清零；网关的余额跳过阈值自动校准成下限（当前小浣熊 Credits 100–1000、trae 200–1000、AutoClaw 300–1500、LobsterAI 100–1000、QuWork 50–1000、Meoo 500–1500；windows 为空的渠道自动回退读 `quotaSources`；渠道可写备注）。**跨接入通用**：WorkBuddy2API Hub 接入的渠道也能配（配置键写复合键 `workbuddy2api::wb` 这类，与 Agent2API 的裸渠道键天然不撞；它没有网关阈值可写，只有 Router 侧选路这一层判定）。有读数就按迟滞照判（不按读数龄期判过期）；读数缺失 / 查询失败判跳过（页面标「读数缺失·跳过 / 查询失败·跳过」），不拿 0 冒充也不清放量标记
+- 余额区间限制（迟滞）：按渠道配「攒到上限才放量、一直用到下限再停下攒分」，标记按账号持久化、不跨天清零；来源下拉直接选**网关限制器来源参数** `sourceId`（`account` 总积分即账号总余额，或精确到某个 `window:...` 来源 id，旧 `window` 窗口标签配置继续兼容）。Router 只做本侧选路判定，**绝不定时或保存时改网关限制器**（你在网关设的阈值不会被覆盖）；需要网关阈值一致时手动点「同步 floor 到网关」（只改匹配来源组的 `threshold`、不改 `sourceId`）。**跨接入通用**：WorkBuddy2API Hub 接入的渠道也能配（配置键写复合键 `workbuddy2api::wb` 这类，与 Agent2API 的裸渠道键天然不撞；它没有网关限制器可写，只有 Router 侧选路这一层判定）。有读数就按迟滞照判（不按读数龄期判过期）；读数缺失 / 查询失败判跳过（页面标「读数缺失·跳过 / 查询失败·跳过」），不拿 0 冒充也不清放量标记
 - 单号日调用上限（默认关闭）：在「限制器配置」页右上角「单号日上限」弹窗按渠道族设每个号每天最多调用次数（1～100000 次整数），超限只跳过该号到北京时间次日 0 点自动恢复，不写网关限制器、不写冷却锁、不连坐其它号、不放宽换号锁；计数只在真实出站前累加，30 秒批量落盘并按北京时间跨天清零
 - 管理台：运行监控（默认首页）、账号余额、模型清单、请求 / 换号流水、每日签到、余额巡检、锁与冷却
 - 监控大屏（`/screen.html`）：一屏看今日用量 / 实时链路 / 签到 / 渠道实时，KPI 带含「可用渠道 `X / Y`」
@@ -249,10 +249,10 @@ nssm start agent2api-router
   保留积分状态、保存渠道区间、手动轮换（`force` 重跑今天）
 - `GET /api/router/balance-range` / `PUT /api/router/balance-range` / `POST /api/router/balance-range/calibrate` /
   `POST /api/router/balance-range/restore`：
-  余额区间限制状态（逐号攒分 / 放量）、保存渠道区间（严格校验：空值 / 越界 / 同族重复直接 400）、
-  立即校准网关阈值（逐号串行写余额跳过组 threshold=floor，写后回读核对）、还原网关阈值（写前记底稿，只还原仍等于本功能写入值的账号）。
+  余额区间限制状态（逐号攒分 / 放量、网关来源下拉候选 `sourceOptions`、网关当前限制器实时快照）、保存渠道区间（严格校验：空值 / 越界 / 同族重复 / `local` 来源直接 400；只改 Router 选路不写网关）、
+  手动同步 floor 到网关（用户点按钮这一次才写：逐号串行只改精确匹配来源的余额跳过组 `threshold=floor`，不改 `sourceId`、不猜兜底组，写后回读核对；非手动调用拒绝执行）、还原网关阈值（写前记底稿，只还原仍等于本功能写入值的账号）。
   支持 `?access=<接入id>`（缺省 `agent2api`）：渠道清单与账号行按接入过滤；
-  校准 / 还原只对 `agent2api` 有效，传别的接入回 409（其它接入没有网关阈值可写）
+  手动同步 / 还原只对 `agent2api` 有效，传别的接入回 409（其它接入没有网关限制器可写）
 - `GET /api/router/iterlog` / `version`：更新日志（只读解析仓库根 `CHANGELOG.md`）与当前版本号
 - `GET /api/router/update-check`：上游仓库是否有新代码（供 git 克隆部署的实例做更新提示；非 git 分发目录自动停用）
 - `GET /api/router/gateway-update`：网关软件版本（读网关自己的更新检查结果，不主动出网）
@@ -294,9 +294,13 @@ nssm start agent2api-router
 
 ### 余额区间限制（迟滞）
 
-适合「每天领一点、积分可累计」的渠道（先给小浣熊 `raccoon-plugin` 试）：每个号有「攒分中 / 放量中」两个状态。读数达到配置上限 `ceil`（小浣熊 1000）才放量；放量后一直可用，直到回落到下限 `floor`（小浣熊 100）才取消标记、重新攒分。标记按账号落 `server/data/balance-range.json`，重启与跨天都不清零；攒分中的号在选路时直接跳过（`limitedReason=balanceRange`、`blockedSource=range`），放量中的号照常参与选路。有有效读数即按迟滞判定，不按读数距今天数判过期；读数缺失 / 查询失败判跳过（`blocked: true, unknown: true`），保留原放量标记，不拿 0 冒充。窗口按渠道配（小浣熊 `Credits`；只认累计口径，不取 `Daily pool` 这类 `aside` 窗口或 24 小时内重置的窗口）；`windows` 为空的渠道（trae / AutoClaw）回退读 `quotaSources` 的第一条绝对额度（跳过百分比 / 无限额度）。网关侧的余额跳过阈值由独立任务每 5 分钟校准成 `floor`（整组带回只改余额跳过组的 `threshold`，顺手把插件升级后过期的 `sourceId` 修正为当前额度源，写后回读核对）。每个渠道可写 `note` 备注（≤200 字，页面渠道表的「备注」列编辑）。配置在管理台「余额区间限制」页改，保存即生效。
+适合「每天领一点、积分可累计」的渠道：每个号有「攒分中 / 放量中」两个状态。读数达到配置上限 `ceil` 才放量；放量后一直可用，直到回落到下限 `floor` 才取消标记、重新攒分。标记按账号落 `server/data/balance-range.json`，重启与跨天都不清零；攒分中的号在选路时直接跳过（`limitedReason=balanceRange`、`blockedSource=range`），放量中的号照常参与选路。有有效读数即按迟滞判定，不按读数距今天数判过期；读数缺失 / 查询失败判跳过（`blocked: true, unknown: true`），保留原放量标记，不拿 0 冒充。
 
-**跨接入**：接入层的渠道同样吃这套迟滞判定（WorkBuddy2API Hub 等）——配置键 Agent2API 用裸渠道 id、接入层用复合键（`workbuddy2api::wb`），同名渠道各配各的；接入层的读数由适配器造进 `usage.windows`（`credits.remain`/`total` → `Credits` 窗口，来自 `/v1/pool-accounts`，**不需要面板密码**）；网关阈值校准 / 还原只对 Agent2API 有效（其它接入没有 `limiterGroups` 可写），页面不显示那两个按钮，接口传非 `agent2api` 的 `access` 直接 409。
+来源按渠道下拉选择**网关限制器的来源参数**（`sourceId`：存进 `routing.balanceRange.providers.<族>.sourceId`，候选直接来自网关 `/api/accounts/usage/snapshot` 顶层 `quotaSources`，即网关 `rows_for` 那份来源表）：`account` 代表总积分 / 账号主额度（读该来源的 `remaining`，就是总余额），具体 `window:...` 来源 id 精确读对应那一项（不按标签取同名第一片礼包）；排除 `local` 本地用量与 `%` 百分比来源。未配 `sourceId` 的存量旧配置继续按 `window` 标签走原 `pickRangeReading`（优先 `windows`、回退 `quotaSources`，跳过 `aside` / 短周期 / 百分比），行为不变。来源切换会重置该号旧放量标记重新评估。
+
+**与网关限制器完全解耦（不自动覆盖）**：Router 只用上述来源做本侧选路迟滞，**绝不定时或保存时写网关 `limiterGroups`**（无定时器、无保存触发、不在「定时任务」页出现，你手改网关的值永远不会被刷回去）。页面只提供两个手动写入口：「同步 floor 到网关」（只改与所选 `sourceId` 精确匹配的启用中余额跳过组的 `threshold=floor`，整组带回、**不改 `sourceId`、不猜第一个组、不新建组**，找不到对应组只逐号报告跳过；与「保留积分」共用 `limiterWriteLock` 串行，写后回读核对）与「还原网关阈值」（只还原本功能手动写过且未被人工改过的号）；页面「网关当前阈值（只读）」列实时读快照显示网关真实值。每个渠道可写 `note` 备注（≤200 字）。配置在管理台「余额区间限制」页改，保存只改 Router 选路、立即生效。
+
+**跨接入**：接入层的渠道同样吃这套迟滞判定（WorkBuddy2API Hub 等）——配置键 Agent2API 用裸渠道 id、接入层用复合键（`workbuddy2api::wb`），同名渠道各配各的；接入层的读数由适配器造进 `usage.windows`（`credits.remain`/`total` → `Credits` 窗口，来自 `/v1/pool-accounts`，**不需要面板密码**）；网关限制器手动同步 / 还原只对 Agent2API 有效（其它接入没有 `limiterGroups` 可写），页面不显示那两个按钮，接口传非 `agent2api` 的 `access` 直接 409。
 
 ### 失败分级
 

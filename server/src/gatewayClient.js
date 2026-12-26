@@ -224,17 +224,36 @@ export function createGatewayClient(config) {
          * 拉余额快照（GET /api/accounts/usage/snapshot）。
          * 只读网关已经落好的查询记录，**不会触发任何上游查询**；
          * 从没查过余额的账号在这里就没有记录，页面显示「未查询」。
+         * 同时带回网关限制器来源清单 `quotaSources`（含 account 总积分与各来源精确 id）。
          */        async usageSnapshot() {
             const payload = await getJson('/api/accounts/usage/snapshot');
-            const data = payload?.data ?? {};
-            return {
-                results: Array.isArray(data.results) ? data.results : [],
-                at: Number(data.at ?? 0),
-                // 缺失（老版本 / 局部响应）与「空对象」要分开：null = 这次没给，同步侧保留上一份判定；
-                // {} = 明确没人被拦，可以清空。混成 {} 会把网关正在拦的号重新放回选路。
-                limiterStates: data.limiterStates && typeof data.limiterStates === 'object' ? data.limiterStates : null,
-                tokenUsage: data.tokenUsage && typeof data.tokenUsage === 'object' ? data.tokenUsage : {}
-            };
+            let data = {};
+            if (payload && payload.data && typeof payload.data === 'object') {
+                data = payload.data;
+            }
+            // 缺失（老版本 / 局部响应）与「空对象」要分开：null = 这次没给，同步侧保留上一份判定；
+            // {} = 明确空表，可以清空。混成 {} 会把网关正在拦的号重新放回选路。
+            let limiterStates = null;
+            if (data.limiterStates && typeof data.limiterStates === 'object') {
+                limiterStates = data.limiterStates;
+            }
+            let quotaSources = null;
+            if (data.quotaSources && typeof data.quotaSources === 'object' && !Array.isArray(data.quotaSources)) {
+                quotaSources = data.quotaSources;
+            }
+            let tokenUsage = {};
+            if (data.tokenUsage && typeof data.tokenUsage === 'object') {
+                tokenUsage = data.tokenUsage;
+            }
+            let results = [];
+            if (Array.isArray(data.results)) {
+                results = data.results;
+            }
+            let at = 0;
+            if (typeof data.at === 'number') {
+                at = data.at;
+            }
+            return { results, at, limiterStates, quotaSources, tokenUsage };
         },
         /**
          * 单号手动查余额（GET /api/accounts/usage?id=<id>）。

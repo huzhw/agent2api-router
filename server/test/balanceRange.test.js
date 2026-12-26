@@ -7,8 +7,11 @@ import {
     normalizeBalanceRange,
     validateBalanceRangeInput,
     pickRangeReading,
+    pickSourceReadingBySourceId,
     nextRangeState,
     findBalanceSkipGroup,
+    findBalanceSkipGroupBySourceId,
+    collectGatewayBalanceLimits,
     expectedSourceIdOf,
     createBalanceRange
 } from '../src/balanceRange.js';
@@ -87,13 +90,24 @@ test('normalizeBalanceRange 校验区间与渠道条目', () => {
     assert.equal(result.enabled, true);
     assert.equal(result.floor, 80);
     assert.equal(result.ceil, 900);
-    assert.deepEqual(result.providers['raccoon-plugin'], { floor: 100, ceil: 1000, window: 'Credits', note: 'Credits 累计；每单 2 分' });
+    assert.deepEqual(result.providers['raccoon-plugin'], { floor: 100, ceil: 1000, window: 'Credits', sourceId: '', note: 'Credits 累计；每单 2 分' });
     // ceil <= floor 的整条丢弃（不偷偷改数）
     assert.equal(result.providers['bad-order'], undefined);
     assert.equal(result.providers['bad-name'], undefined);
     assert.equal(result.providers[''], undefined);
     // 没填单条区间时回落顶层上下限
-    assert.deepEqual(result.providers['fallback-numbers'], { floor: 80, ceil: 900, window: 'Credits', note: '' });
+    assert.deepEqual(result.providers['fallback-numbers'], { floor: 80, ceil: 900, window: 'Credits', sourceId: '', note: '' });
+    // sourceId 去首尾空白保留；sourceId 长度限制与 local 校验
+    const withSource = normalizeBalanceRange({
+        providers: { meoo: { floor: 350, ceil: 1500, sourceId: ' account ', window: '旧的' } }
+    });
+    assert.equal(withSource.providers.meoo.sourceId, 'account');
+    assert.equal(validateBalanceRangeInput({
+        enabled: true,
+        floor: 50,
+        ceil: 1000,
+        providers: { meoo: { floor: 350, ceil: 1500, sourceId: 'local' } }
+    }).some(msg => msg.includes('本地用量保护')), true);
     // 备注超长截到 200 字，非字符串按空串
     const longNote = normalizeBalanceRange({
         providers: { 'p1': { floor: 1, ceil: 2, note: 'a'.repeat(260) }, 'p2': { floor: 1, ceil: 2, note: 123 } }
@@ -295,7 +309,7 @@ test('pickRangeReading 缺失 remaining 不当 0，百分比窗口不参与', ()
     assert.equal(pickRangeReading(blank, 'Q'), null);
 });
 
-test('validateBalanceRangeInput 拦住空值 / 越界 / 同族重复', () => {
+test('validateBalanceRangeInput 拦住空值 / 越界，允许同族不同子渠道分开配', () => {
     assert.deepEqual(validateBalanceRangeInput({
         enabled: true,
         floor: 100,
@@ -313,16 +327,73 @@ test('validateBalanceRangeInput 拦住空值 / 越界 / 同族重复', () => {
         providers: { raccoon: { floor: 1000, ceil: 100 } }
     });
     assert.equal(reversed.some(item => item.includes('上限 ceil 必须大于下限 floor')), true);
-    const duplicate = validateBalanceRangeInput({
+    const separateSubChannels = validateBalanceRangeInput({
         enabled: true,
         floor: 100,
         ceil: 1000,
         providers: {
-            raccoon: { floor: 100, ceil: 1000 },
-            'raccoon-plugin': { floor: 200, ceil: 1200 }
+            trae: { floor: 200, ceil: 1000, sourceId: 'credits_pool' },
+            'trae-cn': { floor: 200, ceil: 1000, sourceId: 'window:script:Credits' }
         }
-    }, { familyKeyOf: () => 'raccoon' });
-    assert.equal(duplicate.some(item => item.includes('同一渠道族')), true);
+    }, { familyKeyOf: () => 'trae' });
+    assert.deepEqual(separateSubChannels, [], '同族不同子渠道允许分开配来源');
+});
+
+test('精确渠道键优先、族键兜底：trae 与 trae-cn 分开各读各的来源，未单配的子渠道回退族规则', () => {
+    const { dir, file } = tempStateFile();
+    const config = {
+        routing: {
+            balanceRange: normalizeBalanceRange({
+                enabled: true,
+                floor: 100,
+                ceil: 1000,
+                providers: {
+                    trae: { floor: 200, ceil: 1000, sourceId: 'credits_pool', window: '' },
+                    'trae-cn': { floor: 180, ceil: 900, sourceId: 'window:script:Credits', window: '' },
+                    autoclaw: { floor: 300, ceil: 1500, sourceId: 'account', window: '' }
+                }
+            })
+        }
+    };
+    const sourcesByAccount = {
+        't1': [{ id: 'credits_pool', label: '积分池', unit: '积分', remaining: 379.45 }],
+        'tcn1': [{ id: 'window:script:Credits', label: 'Credits', unit: 'credits', remaining: 315.77 }],
+        'ac-intl-1': [{ id: 'account', label: '总积分', unit: '积分', remaining: 2129 }]
+    };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const familyKeyOf = (p) => (p === 'trae-cn' ? 'trae' : (p === 'autoclaw-intl' ? 'autoclaw' : p));
+    const range = createBalanceRange({
+        config,
+        client,
+        stateFile: file,
+        familyKeyOf,
+        quotaSourcesOf: (id) => sourcesByAccount[id] || []
+    });
+    const accounts = [
+        { id: 't1', provider: 'trae', accessId: 'agent2api', name: 'Trae号', usage: {} },
+        { id: 'tcn1', provider: 'trae-cn', accessId: 'agent2api', name: 'TraeCN号', usage: {} },
+        { id: 'ac-intl-1', provider: 'autoclaw-intl', accessId: 'agent2api', name: 'AutoClaw国际号', usage: {} }
+    ];
+    for (const a of accounts) {
+        range.evaluate(a, a.usage, 1000);
+    }
+    const snapshot = range.status(accounts, new Map());
+    assert.equal(snapshot.rows.length, 3);
+    const [tRow, tcRow, acRow] = snapshot.rows;
+    assert.equal(tRow.ruleKey, 'trae');
+    assert.equal(tRow.remaining, 379.45);
+    assert.equal(tRow.window, '积分池');
+    assert.equal(tRow.floor, 200);
+    assert.equal(tcRow.ruleKey, 'trae-cn');
+    assert.equal(tcRow.remaining, 315.77);
+    assert.equal(tcRow.window, 'Credits');
+    assert.equal(tcRow.floor, 180);
+    assert.equal(tcRow.ceil, 900);
+    // 未单独配 autoclaw-intl：回退吃 autoclaw 族规则（sourceId=account，floor 300）
+    assert.equal(acRow.ruleKey, 'autoclaw');
+    assert.equal(acRow.remaining, 2129);
+    assert.equal(acRow.floor, 300);
+    fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('evaluate 有读数（含隔夜超 6 小时旧读数 / usage.stale）照判迟滞，不按时间判过期', () => {
@@ -411,7 +482,7 @@ test('evaluate 读数缺失 / 查询失败判跳过但不改放量状态，恢�
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('calibrate 把阈值校准到 floor 并修复过期 sourceId，写后回读核对', async () => {
+test('手动同步只改 threshold 不改 sourceId；定时 / 启动 / 保存触发一律拒绝写网关', async () => {
     const { dir, file } = tempStateFile();
     const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
     const gatewayAccounts = [
@@ -422,20 +493,22 @@ test('calibrate 把阈值校准到 floor 并修复过期 sourceId，写后回读
     const writes = [];
     const client = {
         async accounts() { return { accounts: JSON.parse(JSON.stringify(gatewayAccounts)) }; },
-        async usageSnapshot() {
-            return {
-                results: [
-                    { id: 'acc-stale', usage: { quotaSources: [{ id: 'window:script:Credits', label: 'Credits' }] } },
-                    { id: 'acc-ok', usage: { quotaSources: [{ id: 'window:script:Credits', label: 'Credits' }] } }
-                ]
-            };
-        },
+        async usageSnapshot() { return { results: [] }; },
         async updateAccountLimiterGroups(id, limiterGroups) {
             writes.push({ id, limiterGroups });
             return { account: { id, limiterGroups: JSON.parse(JSON.stringify(limiterGroups)) } };
         }
     };
     const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    // 任何非 manual 触发都直接拒绝，不发一次网关写请求
+    for (const trigger of ['tick', 'boot', 'save', '']) {
+        const refused = await range.calibrate(trigger);
+        assert.equal(refused.reason, 'manual_only', `${trigger} 不得自动写网关`);
+        assert.equal(refused.ok, false);
+    }
+    range.start();
+    assert.equal(writes.length, 0, 'start 不得排任何自动写网关动作');
+
     const result = await range.calibrate('manual');
     assert.equal(result.ok, true);
     assert.equal(result.done, 1);
@@ -445,16 +518,154 @@ test('calibrate 把阈值校准到 floor 并修复过期 sourceId，写后回读
     assert.equal(writes[0].id, 'acc-stale');
     const writtenCond = writes[0].limiterGroups[0].conditions[0];
     assert.equal(writtenCond.threshold, 100);
-    assert.equal(writtenCond.sourceId, 'window:script:Credits');
-    assert.equal(writtenCond.source.id, 'window:script:Credits');
+    // 关键：来源 id 保持用户原来的 window:script-0，绝不顺手「修正」成别的来源
+    assert.equal(writtenCond.sourceId, 'window:script-0');
+    assert.equal(writtenCond.source.id, 'window:script-0');
     // 其它字段原样带回
     assert.equal(writtenCond.comparison, 'lte');
     assert.equal(writes[0].limiterGroups[0].target, 'models');
-    // 校准结果记进状态文件，重启后还能看到
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.accounts['acc-stale'].gateway.threshold, 100);
-    assert.equal(saved.accounts['acc-stale'].gateway.sourceId, 'window:script:Credits');
+    assert.equal(saved.accounts['acc-stale'].gateway.sourceId, 'window:script-0');
     assert.equal(saved.gateway.lastOk, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('pickSourceReadingBySourceId 与 findBalanceSkipGroupBySourceId 精确按来源 id 匹配（秒悟事故回归）', () => {
+    const gwSources = [
+        { id: 'account', label: '总积分', unit: '积分', remaining: 1475 },
+        { id: 'window:script:登录赠送（7天）', label: '登录赠送（7天）', unit: '积分', remaining: 500 },
+        { id: 'window:script:登录赠送（7天）-2', label: '登录赠送（7天）', unit: '积分', remaining: 500 },
+        { id: 'window:script:登录赠送（7天）-3', label: '登录赠送（7天）', unit: '积分', remaining: 475 },
+        { id: 'local', label: '本地用量保护', localOnly: true },
+        { id: 'window:pct', label: '百分比窗口', unit: '%', remaining: 80 },
+        { id: 'window:missing', label: '缺读数', unit: '积分', remaining: null }
+    ];
+    // 总积分读的是 account 行（1475），不是第一片礼包（500）
+    assert.deepEqual(pickSourceReadingBySourceId(gwSources, 'account'), {
+        remaining: 1475, window: '总积分', unit: '积分', sourceId: 'account'
+    });
+    // 同名片子按精确 id 取对应片，不抓第一行
+    assert.equal(pickSourceReadingBySourceId(gwSources, 'window:script:登录赠送（7天）-3').remaining, 475);
+    // local / 百分比 / 缺读数 / 不存在的来源一律返回 null，绝不拿 0 冒充
+    assert.equal(pickSourceReadingBySourceId(gwSources, 'local'), null);
+    assert.equal(pickSourceReadingBySourceId(gwSources, 'window:pct'), null);
+    assert.equal(pickSourceReadingBySourceId(gwSources, 'window:missing'), null);
+    assert.equal(pickSourceReadingBySourceId(gwSources, 'window:not-exist'), null);
+
+    // 用户手工建的 account 350 组 + 另一来源规则：配别的来源绝不能抓到 account 组！
+    const accountGroup = raccoonGroup(350, 'account', '');
+    accountGroup.conditions[0].source = null;
+    const groups = [accountGroup, raccoonGroup(20, 'window:script:Credits', 'Credits')];
+    assert.equal(findBalanceSkipGroupBySourceId(groups, 'account')?.groupIndex, 0);
+    assert.equal(findBalanceSkipGroupBySourceId(groups, 'window:script:登录赠送（7天）'), null);
+    // account 也认网关空 sourceId 形态
+    const emptySidGroup = raccoonGroup(1, '', '');
+    emptySidGroup.conditions[0].source = null;
+    assert.equal(findBalanceSkipGroupBySourceId([emptySidGroup], 'account')?.groupIndex, 0);
+});
+
+test('collectGatewayBalanceLimits 如实列出网关实际限制额度（与区间来源不同也照显示）', () => {
+    const groups = [
+        { action: 'skip', enabled: true, conditions: [{ metric: 'remaining', comparison: 'lt', models: [], sourceId: 'account', threshold: 150 }] },
+        { action: 'skip', enabled: false, conditions: [{ metric: 'remaining', comparison: 'lte', models: [], sourceId: 'account', threshold: 999 }] }
+    ];
+    const sources = [{ id: 'account', label: '总积分', unit: '积分' }];
+    const list = collectGatewayBalanceLimits(groups, sources, '积分');
+    assert.equal(list.length, 1, '停用的条件组不算生效额度');
+    assert.deepEqual(list[0], { threshold: 150, comparison: 'lt', sourceId: 'account', label: '总积分', unit: '积分' });
+    // 来源快照还没同步到时也如实给出 account 与兜底单位，不返回空
+    const fallback = collectGatewayBalanceLimits(groups, [], '积分');
+    assert.equal(fallback.length, 1);
+    assert.equal(fallback[0].threshold, 150);
+});
+
+test('meoo 场景：选 sourceId=account 按总积分判迟滞；配置别的来源无对应组时手动同步只跳过不写', async () => {
+    const { dir, file } = tempStateFile();
+    const config = {
+        routing: {
+            balanceRange: normalizeBalanceRange({
+                enabled: true,
+                floor: 350,
+                ceil: 1000,
+                providers: { meoo: { floor: 350, ceil: 1000, sourceId: 'account', window: '' } }
+            })
+        }
+    };
+    const accountGroup = raccoonGroup(350, 'account', '');
+    accountGroup.conditions[0].source = null;
+    const gwAccount = {
+        id: 'meoo-a1',
+        provider: 'meoo',
+        name: '19357273414',
+        limiterGroups: [accountGroup]
+    };
+    const writes = [];
+    const client = {
+        async accounts() { return { accounts: [JSON.parse(JSON.stringify(gwAccount))] }; },
+        async updateAccountLimiterGroups(id, limiterGroups) {
+            writes.push({ id, limiterGroups });
+            gwAccount.limiterGroups = JSON.parse(JSON.stringify(limiterGroups));
+            return { account: gwAccount };
+        }
+    };
+    const gwSources = [
+        { id: 'account', label: '总积分', unit: '积分', remaining: 500 },
+        { id: 'window:script:登录赠送（7天）', label: '登录赠送（7天）', unit: '积分', remaining: 500 }
+    ];
+    const quotaSourcesOf = (id) => (id === 'meoo-a1' ? gwSources : []);
+    const range = createBalanceRange({
+        config,
+        client,
+        stateFile: file,
+        familyKeyOf: (p) => p,
+        quotaSourcesOf,
+        limiterGroupsOf: () => gwAccount.limiterGroups
+    });
+    const account = { id: 'meoo-a1', provider: 'meoo', accessId: 'agent2api', name: '19357273414' };
+    // 总积分 500（旧窗口读数也是 500，先把总积分与礼包区分开：总积分 800、礼包 500）
+    gwSources[0].remaining = 800;
+    const eval800 = range.evaluate(account, { windows: [], quotaSources: [] }, 1000);
+    assert.equal(eval800.remaining, 800, '必须读 account 总积分 800，不能读礼包片 500');
+    assert.equal(eval800.blocked, true);
+    assert.equal(eval800.unknown, false);
+
+    // 手动同步：账号已有 account 组，把 threshold 对齐到 floor=350（已一致则 unchanged），sourceId 保持 account
+    const sync1 = await range.calibrate('manual');
+    assert.equal(sync1.done + sync1.unchanged, 1);
+    assert.equal(gwAccount.limiterGroups[0].conditions[0].sourceId, 'account');
+    // 网关只有 account 组，若配置成 window:script 来源（网关没这组），手动同步必须跳过、绝不改 account 组
+    config.routing.balanceRange = normalizeBalanceRange({
+        enabled: true,
+        floor: 500,
+        ceil: 1500,
+        providers: { meoo: { floor: 500, ceil: 1500, sourceId: 'window:script:登录赠送（7天）', window: '' } }
+    });
+    range.markConfigChanged();
+    const sync2 = await range.calibrate('manual');
+    assert.equal(sync2.skipped, 1);
+    assert.equal(sync2.done, 0);
+    assert.equal(gwAccount.limiterGroups[0].conditions[0].sourceId, 'account');
+    assert.equal(gwAccount.limiterGroups[0].conditions[0].threshold, 350, '人工设的 account 350 阈值绝不被改');
+
+    // 当前选的是「登录赠送」来源：Router 能读到该来源积分 500（读数存在），但网关限制器没有这组 → 独立展示 found=false，绝不拿 account 的 350 冒充
+    const st = range.status([{ ...account, usage: {} }], new Map([['meoo', '秒悟 Meoo']]));
+    assert.equal(st.rows[0].gateway.found, false);
+    assert.equal(st.rows[0].gateway.threshold, null);
+    assert.equal(st.rows[0].unknown, false);
+    assert.equal(st.rows[0].remaining, 500);
+    // 切回 sourceId=account：实时列读到网关真实的 350 / account（即使配置 floor 是 350 也不自动写）
+    config.routing.balanceRange = normalizeBalanceRange({
+        enabled: true,
+        floor: 500,
+        ceil: 1500,
+        providers: { meoo: { floor: 500, ceil: 1500, sourceId: 'account', window: '' } }
+    });
+    const st2 = range.status([{ ...account, usage: {} }], new Map([['meoo', '秒悟 Meoo']]));
+    assert.equal(st2.rows[0].gateway.live, true);
+    assert.equal(st2.rows[0].gateway.found, true);
+    assert.equal(st2.rows[0].gateway.threshold, 350, '必须显示网关实时的 350，即使它不等于 floor 500 也不改它');
+    assert.equal(st2.rows[0].gateway.sourceId, 'account');
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
