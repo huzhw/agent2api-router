@@ -12,7 +12,7 @@ import TierChip from '../components/TierChip.vue';
 
 /**
  * 实时状态页（大白话）：谁在干活 · 哪些号在歇着。
- * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「请求流水」页。
+ * 5 秒自动刷新；数据来自后台运行时状态，只读。请求明细在「全局请求流水」页。
  * 渠道显示名 / 顺位与账号短 id 走公共帮手（useChannelMeta / format），本页不再各抄一份。
  * 换号锁倒计时按秒自走（nowTick），不用等 5 秒轮询才跳一格。
  */
@@ -393,7 +393,7 @@ function coolingTitle(channel) {
 
             <div class="acct-footer">
                 <span class="footer-note">只读 · 每 5 秒自动刷新</span>
-                <span class="footer-note">请求明细去「请求流水」页看</span>
+                <span class="footer-note">请求明细去「全局请求流水」页看</span>
             </div>
         </section>
     </div>

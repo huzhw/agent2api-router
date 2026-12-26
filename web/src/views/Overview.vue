@@ -1119,15 +1119,15 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
             <div v-if="briefError" class="banner error acct-banner">{{ briefError }}</div>
             <div v-if="capabilityWarnings.length > 0" class="plan-notice danger">
                 有 {{ capabilityWarnings.length }} 个模型没声明工具调用能力（{{ capabilityWarningPreview }}），
-                带工具的请求会被网关直接跳过。去「模型清单明细」对应渠道里补上工具调用能力就能恢复。
+                带工具的请求会被网关直接跳过。去「模型清单」对应渠道里补上工具调用能力就能恢复。
             </div>
             <div v-if="rebindFailures.length > 0" class="plan-notice danger">
                 自动补挂失败（{{ rebindFailures.map(item => `${item.provider}/${item.model}：${item.error}`).join('；') }}），
-                每轮账号同步会自动重试；持续失败去「能力档位」把该模型移出再重新添加。
+                每轮账号同步会自动重试；持续失败去「池模型管理」把该模型移出再重新添加。
             </div>
             <div v-if="poolDeadMembers.length > 0" class="plan-notice danger">
                 有 {{ poolDeadMembers.length }} 个池成员已从渠道模型清单消失或已被停用（{{ poolDeadMembersPreview }}），
-                连续缺席到阈值会自动移出并清掉它的单号通道；已停用的把模型重新启用、查无的在「能力档位」重新加回，即取消倒计时。
+                连续缺席到阈值会自动移出并清掉它的单号通道；已停用的把模型重新启用、查无的在「池模型管理」重新加回，即取消倒计时。
             </div>
 
             <div class="ov-body">

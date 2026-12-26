@@ -101,9 +101,9 @@ const stats = computed(() => {
                     <div class="pools-title-line">
                         <span class="pools-title">模型池成员</span>
                         <span class="pools-total">{{ filteredPools.length }} / {{ pools.length }} 个模型池</span>
-                        <span class="pools-ro" title="只读：池成员增删去「能力档位」页">只读</span>
+                        <span class="pools-ro" title="只读：池成员增删去「池模型管理」页">只读</span>
                     </div>
-                    <p class="pools-sub">客户端直接使用的模型入口 · 只读：池成员的增删去「能力档位」页</p>
+                    <p class="pools-sub">客户端直接使用的模型入口 · 只读：池成员的增删去「池模型管理」页</p>
                 </div>
                 <div class="pools-head-actions">
                     <span class="refresh-note">每 60 秒自动刷新 · 更新于 {{ fmtClock(updatedAt) }}</span>
@@ -209,7 +209,7 @@ const stats = computed(() => {
 
             <div class="acct-footer pools-footer">
                 <span class="footer-note">模型池 {{ pools.length }} 个 · 可选账号 {{ stats.accounts }} 条</span>
-                <span class="footer-note">只读 · 改模型池成员去「能力档位」页</span>
+                <span class="footer-note">只读 · 改模型池成员去「池模型管理」页</span>
             </div>
         </section>
     </div>

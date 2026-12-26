@@ -127,7 +127,7 @@ onMounted(load);
             <header class="pa-head">
                 <div class="pa-head-main">
                     <div class="pa-title-line">
-                        <span class="pa-title">价格计算诊断</span>
+                        <span class="pa-title">价格诊断</span>
                         <span class="pa-ro" title="只读核对页，不改任何配置">只读</span>
                     </div>
                     <p class="pa-sub">账本金额怎么算出来的 · 哪些模型对不上价 · 口径与账本同步同一套计价器</p>

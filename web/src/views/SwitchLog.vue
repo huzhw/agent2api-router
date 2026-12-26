@@ -221,7 +221,7 @@ function tierTitle(event) {
     const cap = event.outputCap === null || event.outputCap === undefined ? '不封顶' : fmtInt(event.outputCap);
     return `上下文 ${context} · 本轮输出需求 ${need}`
         + `；需求 = min(声明 ${declared}，实测 P95×系数 ${estimate}，封顶 ${cap})，取最小的那个定档`
-        + `；声明值只是客户端允许的上限，不是实际吐出量，实际用量看「请求流水」页`;
+        + `；声明值只是客户端允许的上限，不是实际吐出量，实际用量看「全局请求流水」页`;
 }
 
 /** 换号档：0 活跃号直连 / 1 首次激活 / 2 换号。 */
@@ -752,7 +752,7 @@ onBeforeUnmount(() => {
                                 <span v-if="active.cooldownRemainingSec">旧号冷却剩 {{ fmtDuration(active.cooldownRemainingSec * 1000) }}</span>
                             </div>
                             <p class="sw-note">
-                                输出上限是客户端声明的 max_tokens（它决定落哪一档），不是实际吐出量；实际用了多少，在「请求流水」页按这个 requestId 查。
+                                输出上限是客户端声明的 max_tokens（它决定落哪一档），不是实际吐出量；实际用了多少，在「全局请求流水」页按这个 requestId 查。
                             </p>
                             <div v-if="active.failError" class="sw-fail">
                                 <button class="btn small" @click="toggleGroup('fail')">

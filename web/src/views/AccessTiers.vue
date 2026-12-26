@@ -406,7 +406,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="ax-foot">
-                <span>档位按模型能力自动算 · 人工指定档位只在 Agent2API 的「能力档位」页可改</span>
+                <span>档位按模型能力自动算 · 人工指定档位只在 Agent2API 的「池模型管理」页可改</span>
                 <span>够不上任何档的模型不参与选路</span>
             </div>
         </section>

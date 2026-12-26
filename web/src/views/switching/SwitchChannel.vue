@@ -57,7 +57,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         <tr class="row-entry">
                             <td><span class="gate-no">2</span></td>
                             <td>没停用</td>
-                            <td>「模型清单明细」里这个模型不是「已停用」（目录还没同步时放行）</td>
+                            <td>「模型清单」里这个模型不是「已停用」（目录还没同步时放行）</td>
                             <td>淘汰该模型条目</td>
                         </tr>
                         <tr class="row-entry">

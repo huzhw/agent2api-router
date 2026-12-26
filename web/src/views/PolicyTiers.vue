@@ -48,7 +48,7 @@ const controlTheme = { heightSmall: '30px' };
 const notice = ref('');
 
 /**
- * 已有多少模型在「能力档位」页人工指定了规格序号（后端存的是 1 起的数组下标）：
+ * 已有多少模型在「池模型管理」页人工指定了规格序号（后端存的是 1 起的数组下标）：
  * 上移 / 下移 / 删除会改变这些序号的指向，页面上要提醒先去核对。
  */
 const pinnedCount = computed(() => Object.keys(routing.value.modelTiers ?? {}).length);
@@ -79,7 +79,7 @@ async function removeTier(index) {
         const ok = await askConfirm({
             title: '删除这条规格？',
             text: `已有 ${pinnedCount.value} 个模型人工指定了规格序号，删掉「${tier?.name || `第 ${index + 1} 条`}」会让后面的序号整体前移。`,
-            points: ['保存后这些模型的指向会跟着变，需要回「能力档位」页核对', '删到越界时该指定退回自动'],
+            points: ['保存后这些模型的指向会跟着变，需要回「池模型管理」页核对', '删到越界时该指定退回自动'],
             okText: '删除',
             tone: 'danger'
         });
@@ -182,8 +182,8 @@ onMounted(reload);
             <div v-if="error" class="plan-notice danger">保存失败：{{ error }}</div>
             <div v-if="notice" class="plan-notice danger">{{ notice }}</div>
             <div v-if="pinnedCount > 0" class="plan-notice info">
-                已有 {{ pinnedCount }} 个模型在「能力档位」页人工指定了规格序号；上移 / 下移 / 删除规格会改变这些序号的指向
-                （删到越界时该指定退回自动），改完请回「能力档位」核对。
+                已有 {{ pinnedCount }} 个模型在「池模型管理」页人工指定了规格序号；上移 / 下移 / 删除规格会改变这些序号的指向
+                （删到越界时该指定退回自动），改完请回「池模型管理」核对。
             </div>
 
             <div class="pt-stats">

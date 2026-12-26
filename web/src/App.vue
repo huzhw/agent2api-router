@@ -115,7 +115,7 @@ const ACCESS_TASK_ITEM = {
 };
 const ACCESS_RULE_ITEM = {
     id: 'acc-rules',
-    label: '失败规则',
+    label: '渠道失败规则',
     icon: 'policy',
     hint: '这家接入的渠道专属失败：怎么认、歇谁、歇多久（通用分级在路由中心「失败重试」看）'
 };
@@ -141,7 +141,7 @@ const STATIC_BUSINESSES = [
                 title: '任务',
                 items: [
                     { id: 'tasks', label: '定时任务', icon: 'clock', hint: '全部后台任务：路由级一块 + 每家接入一块（按接入分组）' },
-                    { id: 'tasklogs', label: '定时任务日志', icon: 'list', hint: '定时任务失败记录：落库跨重启可查，可按接入筛选' }
+                    { id: 'tasklogs', label: '任务失败记录', icon: 'list', hint: '定时任务失败记录：落库跨重启可查，可按接入筛选' }
                 ]
             },
             {
@@ -153,7 +153,7 @@ const STATIC_BUSINESSES = [
             {
                 title: '日志',
                 items: [
-                    { id: 'requests', label: '请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
+                    { id: 'requests', label: '全局请求流水', icon: 'list', hint: '最近每个请求谁接的、花了多少 token' },
                     { id: 'iterlog', label: '更新日志', icon: 'list', hint: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' }
                 ]
             },
@@ -176,29 +176,29 @@ const STATIC_BUSINESSES = [
                 items: [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
-                    { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定（只读）；右上角「并发上限」可按渠道单独改' },
+                    { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '网关条件组与 Router 自有闸判定；右上角「并发上限」「单号日上限」可按需配置' },
                     { id: 'balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（按渠道配区间，网关阈值跟着校准）' },
-                    { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
-                    { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
+                    { id: 'a2a-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
+                    { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
                     { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Agent2API 自己的请求：谁接的、成没成功、首字与 token（只读）' }
                 ]
             },
             {
                 title: '模型',
                 items: [
-                    { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '能力档位（加模型 / 移出）· 模型网关通道 · 模型池成员 · 渠道族' }
+                    { id: 'modelstd', label: '模型配置中心', icon: 'policy', tab: 'mapping', hint: '池模型管理（加模型 / 移出）· 模型网关通道 · 模型池成员 · 渠道族' }
                 ]
             },
             {
                 title: '运营',
                 items: [
                     { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-                    { id: 'makeuplogs', label: '每日签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
+                    { id: 'makeuplogs', label: '签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
                     { id: 'balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Router 按渠道节拍逐号查余额（发现网关自动查询开着会自动关闭）' },
                     { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
-                    { id: 'a2a-auto', label: '自动链路', icon: 'flow', hint: 'Router 会自动写网关的几件事：什么条件、禁谁、写哪个接口、当前参数（只读）' },
+                    { id: 'a2a-auto', label: '自动行为说明', icon: 'flow', hint: 'Router 会自动写网关的几件事：什么条件、禁谁、写哪个接口、当前参数（只读）' },
                     ACCESS_TASK_ITEM,
-                    { id: 'changes', label: '变更记录', icon: 'list', hint: 'Agent2API 网关同步事件：账号状态变化 / 模型目录同步 / 首次同步' }
+                    { id: 'changes', label: '网关变更记录', icon: 'list', hint: 'Agent2API 网关同步事件：账号状态变化 / 模型目录同步 / 首次同步' }
                 ]
             },
             {
@@ -266,7 +266,7 @@ const GENERIC_ACCESS_BUSINESS = {
             title: '日志',
             items: [
                 { id: 'acc-requests', label: '请求日志', icon: 'list', hint: '这家接入自己的请求：谁接的、成没成功、首字与 token（只读）' },
-                { id: 'acc-tasklogs', label: '定时任务日志', icon: 'list', hint: '这家接入的定时任务失败记录（只读）' }
+                { id: 'acc-tasklogs', label: '任务失败记录', icon: 'list', hint: '这家接入的定时任务失败记录（只读）' }
             ]
         },
         {
@@ -295,15 +295,15 @@ const MAGPIE_BUSINESS = {
             items: [
                 { id: 'mp-accounts', label: '账号与余额', icon: 'channels', hint: 'Magpie 账号的余额 / 代理 / 状态 / 用量上限 / 积分到期（只读）' },
                 { id: 'mp-limiters', label: '限制器配置', icon: 'policy', hint: 'Magpie 账号用量上限（accountCaps / accountWindowCaps）与此刻判定（只读）' },
-                { id: 'mp-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（只读）' },
-                { id: 'mp-models', label: '模型清单明细', icon: 'models', hint: 'Magpie 各渠道模型、启停、能力位与计价（只读）' },
+                { id: 'mp-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（只读）' },
+                { id: 'mp-models', label: '模型清单', icon: 'models', hint: 'Magpie 各渠道模型、启停、能力位与计价（只读）' },
                 { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Magpie 自己的请求：谁接的、成没成功、首字与 token（只读）' }
             ]
         },
         {
             title: '模型与能力',
             items: [
-                { id: 'mp-mapping', label: '能力档位', icon: 'policy', hint: 'Magpie 模型落在第几档规格（按能力自动算 · 只读）' },
+                { id: 'mp-mapping', label: '模型档位', icon: 'policy', hint: 'Magpie 模型落在第几档规格（按能力自动算 · 只读）' },
                 { id: 'mp-channels', label: '模型网关通道', icon: 'groups', hint: 'Magpie 账号 pin / 出站模型前缀（只读）' },
                 { id: 'mp-pools', label: '模型池成员', icon: 'stack', hint: 'Router 为 Magpie 造的池成员（模型 × 账号，只读）' },
                 { id: 'mp-families', label: '渠道族', icon: 'groups', hint: 'Magpie provider 独立成族（只读）' }
@@ -313,9 +313,9 @@ const MAGPIE_BUSINESS = {
             title: '运营',
             items: [
                 { id: 'mp-makeup', label: '每日签到', icon: 'calendar', hint: 'Magpie 插件自动签到结果（只读）' },
-                { id: 'mp-makeuplogs', label: '每日签到日志', icon: 'list', hint: 'Magpie 插件签到逐渠道记录（只读）' },
+                { id: 'mp-makeuplogs', label: '签到日志', icon: 'list', hint: 'Magpie 插件签到逐渠道记录（只读）' },
                 { id: 'mp-balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Magpie 额度窗口与读取时刻（只读）' },
-                { id: 'mp-auto', label: '自动链路', icon: 'flow', hint: 'Router 对 Magpie 自动做了什么（零写接入）' },
+                { id: 'mp-auto', label: '自动行为说明', icon: 'flow', hint: 'Router 对 Magpie 自动做了什么（零写接入）' },
                 ACCESS_TASK_ITEM,
                 { id: 'mp-changes', label: '变更记录', icon: 'list', hint: '最近接入快照与同步状态（只读）' },
                 { id: 'acc-params', label: '接入参数', icon: 'settings', hint: 'Magpie 网关地址 / provider / 只读配置文件等参数（脱敏）' }
@@ -482,7 +482,7 @@ const SETTING_IDS = new Set([...SETTING_TABS.map((item) => item.id), ...SW_RULE_
  * 已挪到路由中心的「模型知识库」——它们按裸渠道 id 共享，跨所有接入。
  */
 const MODEL_STD_TABS = [
-    { id: 'mapping', label: '能力档位', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档（写网关池成员）' },
+    { id: 'mapping', label: '池模型管理', icon: 'policy', group: 'setting', hint: '设置项：先把模型加进来、定规格档（写网关池成员）' },
     { id: 'groups', label: '模型网关通道', icon: 'groups', group: 'readonly', hint: '只读：网关单号组待建 / 待改 / 失效引用' },
     { id: 'pools', label: '模型池成员', icon: 'stack', group: 'readonly', hint: '只读：各模型池的成员与可选账号' },
     { id: 'channelfamilies', label: '渠道族', icon: 'groups', group: 'readonly', hint: '只读：同家上游的插件条目归族共享调度状态（自动判定）' }
@@ -499,7 +499,7 @@ const KNOWLEDGE_TABS = [
     { id: 'tiers', label: '规格档位', icon: 'stack', group: 'setting', hint: '设置项：请求按上下文 / 输出规格档从小到大匹配；可增删、改名、调上下文与最大输出，保存写库' },
     { id: 'verdicts', label: '权重来源', icon: 'policy', group: 'readonly', hint: '只读：官转 / 官渠判定核对（跨接入）' },
     { id: 'leaderboard', label: 'AIHOT模型排行榜', icon: 'stack', group: 'readonly', hint: '只读：AIHOT 第三方实测聚合榜 + 官方价格，每天 12:00 同步落库' },
-    { id: 'priceaudit', label: '价格计算', icon: 'policy', group: 'readonly', hint: '只读：账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则' }
+    { id: 'priceaudit', label: '价格诊断', icon: 'policy', group: 'readonly', hint: '只读：账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则' }
 ];
 
 /** 二级导航段题：需要设置的排前面，只读查看的排最后。 */
@@ -628,26 +628,26 @@ const GENERIC_ACCESS_VIEW_IDS = new Set([
 
 const VIEW_META = {
     overview: { title: '运行监控', subtitle: '实时流量 · 成功率 · 今日趋势 · 换号链路 · 接入健康（数据来自 Router 自己的运行态与流水）' },
-    'a2a-overview': { title: '账与签到', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率' },
+    'a2a-overview': { title: '运行概览', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
     vision: { title: '能力补录', subtitle: '视觉 / 上下文 / 工具：默认（网关）· 自动（运行时）· 人工（可填）· 结论（跨接入；同名渠道共用一份标注）' },
-    requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
+    requests: { title: '全局请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号监控', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
-    limiters: { title: '限制器配置', subtitle: '账号条件组与此刻判定（只读）· 右上角「并发上限」可按渠道改' },
-    models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
+    limiters: { title: '限制器配置', subtitle: '账号条件组与此刻判定 · 右上角「并发上限」「单号日上限」可按需配置' },
+    models: { title: '模型清单', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     sync: { title: '同步与维护', subtitle: '同步周期 · 池自动维护 · 模型清理 · 账本与归档 · 外部并发闸（保存即生效，标「需重启」的除外）' },
     publicmodel: { title: '对外模型', subtitle: '客户端在 /v1/models 看到的那一条 · 名字与广告规格可改 · 选路不看它' },
     tiers: { title: '规格档位', subtitle: '按从小到大排列 · 每次请求优先用第一条够用的规格（跨接入共用一份）' },
-    mapping: { title: '能力档位', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
+    mapping: { title: '池模型管理', subtitle: '加模型 / 移出 / 失效换成 · 最高可服务规格按能力自动算 · 自定义不选就走默认' },
     score: { title: '排行榜补录', subtitle: '权威参考分 = AIHOT 编程分 + 自定义分 · 模型评分 = 自定义 ?? 权威 · 调度器按模型评分挑模型（按模型，跨接入共用）' },
     alias: { title: '模型归类', subtitle: '渠道 × 模型归到哪个模型家族 · 映射优先于知识库识别 · 改归属落草稿保存生效（跨接入；「移出池」只对 Agent2API 的行可用）' },
     ranking: { title: '调度排名', subtitle: '按模型分节的排序键明细 · 尝试顺序（1 起）=渠道内最小启用模型的规格档从小到大，同一渠道所有模型共用一个号（调度器真实选路按本单可服务条目取最小档）；行可展开账号挑选顺序' },
     verdicts: { title: '权重来源', subtitle: '按渠道 × 模型逐条判定官转 / 官渠 · 只列这两类，转售与无法确认不显示（跨接入）' },
     leaderboard: { title: 'AIHOT模型排行榜', subtitle: 'AIHOT 综合 + 编程 / 科研 / 办公 / 知识评分 + 官方价格 · 每天 12:00 同步落库 · 编程分是调度基础分的一档' },
-    priceaudit: { title: '价格计算诊断', subtitle: '账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则（只读）' },
+    priceaudit: { title: '价格诊断', subtitle: '账本金额怎么算出来的 · 哪些模型对不上价 · 别名与倍率兜底规则（只读）' },
     rules: { title: '路由规则', subtitle: '先选渠道 → 选账号 → 定规格 → 挑模型' },
     switching: { title: '换号规则', subtitle: '六个说明阶段：总览 · 定需求 · 渠道候选 · 挑模型排序 · 定号换号 · 失败重试' },
     'sw-demand': { title: '定需求', subtitle: '算清上下文与输出，落到哪条规格' },
@@ -661,14 +661,14 @@ const VIEW_META = {
     groups: { title: '模型网关通道', subtitle: '单账号通道 · 待建 / 待改 / 已存在 · 失效账号引用（只读核对 · 只有「清理多余账号通道」会写网关）' },
     pools: { title: '模型池成员', subtitle: '各模型池的成员与可选账号' },
     tasks: { title: '定时任务', subtitle: '全部后台任务：路由级一块 + 每家接入一块 · 下次预计 = 上次跑完 + 间隔' },
-    'a2a-auto': { title: '自动链路', subtitle: 'Router 会自动写 Agent2API 网关的几个任务：触发时机 · 判定规则 · 写的接口 · 当前参数 · 最近一次' },
-    tasklogs: { title: '定时任务日志', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
+    'a2a-auto': { title: '自动行为说明', subtitle: 'Router 会自动写 Agent2API 网关的几个任务：触发时机 · 判定规则 · 写的接口 · 当前参数 · 最近一次' },
+    tasklogs: { title: '任务失败记录', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
     balancepatrol: { title: '余额巡检', subtitle: 'Router 按渠道节拍逐号查余额 · 网关自动查询开着会被自动关闭（写不掉才暂停）' },
     balancerange: { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（标记不跨天清零 · 网关阈值校准成下限）' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
-    makeuplogs: { title: '每日签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
-    changes: { title: '变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
+    makeuplogs: { title: '签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
+    changes: { title: '网关变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' },
     cfghistory: { title: '配置变更历史', subtitle: '每次保存都留一份快照 · 可整份回滚到任意一版' },
@@ -681,21 +681,21 @@ const VIEW_META = {
     'acc-models': { title: '模型目录', subtitle: '通用读数：这家接入对外能接的模型、启停、能力位与计价（可勾选保存启用名单）' },
     'acc-params': { title: '接入参数', subtitle: '上游说明 · 连接参数（脱敏） · 能力位（只读）' },
     'acc-requests': { title: '请求日志', subtitle: '这家接入自己的请求流水：谁接的 · 成没成功 · 首字与 token（只读）' },
-    'acc-tasklogs': { title: '定时任务日志', subtitle: '这家接入的定时任务失败记录（只读）' },
+    'acc-tasklogs': { title: '任务失败记录', subtitle: '这家接入的定时任务失败记录（只读）' },
     'acc-tasks': { title: '定时任务', subtitle: '这家接入自己的后台任务 · 路由级任务在路由中心看' },
-    'acc-rules': { title: '渠道专属失败', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
+    'acc-rules': { title: '渠道失败规则', subtitle: '这家接入的专属失败规则 + 通用规则：怎么认、歇谁、歇多久' },
     'mp-accounts': { title: '账号与余额', subtitle: 'Magpie 账号与余额：按提供商分组，状态 / 限流 / 代理 / 余额 / 积分到期（只读快照）' },
     'mp-limiters': { title: '限制器配置', subtitle: 'Magpie providers.json 的用量上限（accountCaps / accountWindowCaps）+ 此刻判定（只读）' },
-    'mp-models': { title: '模型清单明细', subtitle: 'Magpie 渠道 × 模型清单：启用 / 停用、能力位、思考档位与计价（只读）' },
-    'mp-overview': { title: '账与签到', subtitle: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（Magpie 插件签到结果，只读）' },
-    'mp-mapping': { title: '能力档位', subtitle: 'Magpie 模型落在第几档规格 · 按模型能力自动算（只读）' },
+    'mp-models': { title: '模型清单', subtitle: 'Magpie 渠道 × 模型清单：启用 / 停用、能力位、思考档位与计价（只读）' },
+    'mp-overview': { title: '运行概览', subtitle: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（Magpie 插件签到结果，只读）' },
+    'mp-mapping': { title: '模型档位', subtitle: 'Magpie 模型落在第几档规格 · 按模型能力自动算（只读）' },
     'mp-channels': { title: '模型网关通道', subtitle: 'Magpie 账号 pin 与出站模型前缀（X-Magpie-Account 单号定向，只读）' },
     'mp-pools': { title: '模型池成员', subtitle: 'Router 为 Magpie 造的模型池成员与可路由账号（只读）' },
     'mp-families': { title: '渠道族', subtitle: 'Magpie provider 独立成族（只读）' },
     'mp-makeup': { title: '每日签到', subtitle: 'Magpie 插件自动签到结果（plugin-checkin.json，只读）' },
-    'mp-makeuplogs': { title: '每日签到日志', subtitle: 'Magpie 插件签到逐渠道记录（只读）' },
+    'mp-makeuplogs': { title: '签到日志', subtitle: 'Magpie 插件签到逐渠道记录（只读）' },
     'mp-balancepatrol': { title: '余额巡检', subtitle: 'Magpie 额度窗口与读取时刻（只读快照，不驱动 Magpie 查询）' },
-    'mp-auto': { title: '自动链路', subtitle: 'Router 对 Magpie 自动做了什么（只读同步 + 单号定向，零写接入）' },
+    'mp-auto': { title: '自动行为说明', subtitle: 'Router 对 Magpie 自动做了什么（只读同步 + 单号定向，零写接入）' },
     'mp-changes': { title: '变更记录', subtitle: 'Magpie 接入最近快照与同步状态（只读）' },
     'z2a-home': { title: '接入总览 · Zcode2API', subtitle: '18798 / 18799 健康 · 号池 · 按模型额度 · 开关' },
     'z2a-accounts': { title: '账号池 · Zcode2API', subtitle: '每个号的状态 / 能力 / 冷却 / 额度桶（只读）' },
@@ -1109,17 +1109,17 @@ for (const id of ['mp-accounts', 'mp-limiters', 'mp-models', 'mp-mapping', 'mp-o
 const NAV_COMMON = {
     route: [
         { title: '核心运行', ids: ['overview', 'live', 'locks', 'switchlog', 'ranking'] },
-        { title: '任务', ids: ['tasks', 'tasklogs'] }
-        // 「模型知识库」不再放常用页：第三套族的入口（NAV_SUBMENUS.route 的 knowledge）
-        // 已经承载它，两处都写会在左栏出现两个同名入口。
+        { title: '任务', ids: ['tasks', 'tasklogs'] },
+        { title: '日志', ids: ['requests', 'iterlog'] }
+        // 「模型知识库」「策略与设置」子页多，保留在底部族入口（NAV_SUBMENUS.route）承载，不重复铺到常显区
     ],
     agent2api: [
         // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
         { title: '核心运行', ids: ['accounts', 'limiters', 'balancerange', 'a2a-overview', 'models'] },
-        { title: '日志', ids: ['acc-requests'] },
+        { title: '签到与巡检', ids: ['makeup', 'makeuplogs', 'balancepatrol'] },
+        { title: '日志', ids: ['acc-requests', 'changes'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
-        { title: '任务与配额', ids: ['makeup', 'balancepatrol', 'acc-tasks', 'a2a-auto'] },
-        { title: '失败', ids: ['acc-rules'] }
+        { title: '任务与规则', ids: ['acc-tasks', 'a2a-auto', 'acc-rules'] }
     ],
     zcode2api: [
         { title: '核心运行', ids: ['z2a-accounts', 'z2a-quota', 'z2a-tiers', 'z2a-models', 'z2a-settings'] },
@@ -1129,9 +1129,9 @@ const NAV_COMMON = {
     ],
     magpie: [
         { title: '核心运行', ids: ['mp-accounts', 'mp-limiters', 'mp-overview', 'mp-models'] },
-        { title: '日志', ids: ['acc-requests'] },
-        { title: '任务与配额', ids: ['mp-makeup', 'mp-balancepatrol', 'acc-tasks', 'mp-auto'] },
-        { title: '失败', ids: ['acc-rules'] }
+        { title: '签到与巡检', ids: ['mp-makeup', 'mp-makeuplogs', 'mp-balancepatrol'] },
+        { title: '日志', ids: ['acc-requests', 'mp-changes'] },
+        { title: '任务与规则', ids: ['acc-tasks', 'mp-auto', 'acc-rules'] }
     ]
 };
 
@@ -1139,8 +1139,8 @@ const NAV_COMMON = {
 const GENERIC_NAV_COMMON = [
     { title: '核心运行', ids: ['acc-accounts', 'acc-balancerange'] },
     { title: '模型与配置', ids: ['acc-tiers', 'acc-models', 'acc-params'] },
-    { title: '日志', ids: ['acc-requests', 'acc-tasklogs'] },
-    { title: '任务', ids: ['acc-tasks'] },
+    { title: '日志', ids: ['acc-requests'] },
+    { title: '任务', ids: ['acc-tasks', 'acc-tasklogs'] },
     { title: '失败', ids: ['acc-rules'] }
 ];
 
@@ -1157,7 +1157,6 @@ function navCommonOf(key) {
 
 const NAV_SUBMENUS = {
     route: [
-        { key: 'logs', label: '日志与诊断', icon: 'list', ids: ['requests', 'iterlog'] },
         {
             key: 'knowledge',
             label: '模型知识库',
@@ -1182,26 +1181,24 @@ const NAV_SUBMENUS = {
     agent2api: [
         {
             key: 'models',
-            label: '模型与能力',
+            label: '模型池配置',
             icon: 'models',
             ids: MODEL_STD_TABS.map(tab => tab.id),
             groups: MODEL_STD_GROUPS.map(group => ({
                 title: group.label,
                 ids: MODEL_STD_TABS.filter(tab => tab.group === group.key).map(tab => tab.id)
             }))
-        },
-        { key: 'logs', label: '运行日志', icon: 'list', ids: ['makeuplogs', 'changes'] }
+        }
     ],
     zcode2api: [],
     magpie: [
         {
             key: 'models',
-            label: '模型与能力',
+            label: '模型池配置',
             icon: 'models',
             ids: ['mp-mapping', 'mp-channels', 'mp-pools', 'mp-families'],
             groups: [{ title: '模型配置', ids: ['mp-mapping', 'mp-channels', 'mp-pools', 'mp-families'] }]
-        },
-        { key: 'logs', label: '运行日志', icon: 'list', ids: ['mp-makeuplogs', 'mp-changes'] }
+        }
     ]
 };
 
@@ -1358,7 +1355,7 @@ function groupDotColor(index) {
 }
 
 /**
- * 面包屑第三段：当前页属于某个族时显示族名（策略与设置 / 日志与诊断 / 模型与能力 / 运行日志），
+ * 面包屑第二段：当前页属于某个族时显示族名（策略与设置 / 模型知识库 / 模型池配置），
  * 否则显示常用分区名。
  */
 const activeCommonGroup = computed(() => {

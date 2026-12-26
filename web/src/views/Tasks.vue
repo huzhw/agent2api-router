@@ -10,7 +10,7 @@ import SimplePager from '../components/SimplePager.vue';
 
 /**
  * 定时任务页：后台各定时任务跑得怎么样，也可以手动催一次。
- * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「定时任务日志」页。
+ * 运行台账在后端内存里（重启后从第一轮重新记）；失败历史独立到「任务失败记录」页。
  *
  * 多接入（2026-12-08）：Router 后面挂了多个反代网关，同一套定时任务每家各跑一份。
  * 每行带 accessId / scope / key 三个字段：
@@ -559,7 +559,7 @@ function fmtInterval(sec) {
 
             <div class="acct-footer">
                 <span class="footer-note">每 30 秒自动刷新 · 「立即跑」不等间隔，成败看本行结果</span>
-                <span class="footer-note">失败原话去「定时任务日志」页看</span>
+                <span class="footer-note">失败原话去「任务失败记录」页看</span>
             </div>
         </section>
     </div>

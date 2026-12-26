@@ -25,7 +25,7 @@ import { providerBaseKey } from '../../../shared/checkinScope.js';
  * 刻意不放的东西：
  *   - 时间轴/甘特条：主轮与复检在界面上会被画成重叠，实际后端 running 单例锁保证两轮串行，
  *     图比真相更误导，去掉；
- *   - 进度明细表：逐号明细在「每日签到日志」页有完整表格，这里只留汇总与渠道清单。
+ *   - 进度明细表：逐号明细在「签到日志」页有完整表格，这里只留汇总与渠道清单。
  *
  * 同渠道间隔按分钟输入（存库仍是秒），输入框旁实时换算成人话。
  */
@@ -795,7 +795,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
                 <div v-if="form" class="mk-card-foot">
-                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「每日签到日志」页看
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「签到日志」页看
                 </div>
                 <div v-else-if="loading" class="mk-skeleton" aria-hidden="true">
                     <div v-for="row in 5" :key="row" class="mk-skeleton-row">

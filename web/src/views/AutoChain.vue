@@ -119,7 +119,7 @@ function lastClass(card) {
             <header class="ac-head">
                 <div class="ac-head-main">
                     <div class="ac-title-line">
-                        <span class="ac-title">自动链路</span>
+                        <span class="ac-title">自动行为说明</span>
                         <span class="ac-ro" title="只读说明页：规则与阈值以代码为准，本页不发任何写请求">只读</span>
                         <span class="ac-count">{{ cards.length }} 个自动任务</span>
                     </div>
