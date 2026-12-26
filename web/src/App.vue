@@ -176,7 +176,7 @@ const STATIC_BUSINESSES = [
                 items: [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
-                    { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定（只读）；顶部可改按渠道并发上限' },
+                    { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '每个号的生效条件组与此刻判定（只读）；右上角「并发上限」可按渠道单独改' },
                     { id: 'balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（按渠道配区间，网关阈值跟着校准）' },
                     { id: 'a2a-overview', label: '账与签到', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
                     { id: 'models', label: '模型清单明细', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
@@ -635,7 +635,7 @@ const VIEW_META = {
     requests: { title: '请求流水', subtitle: '最近请求明细 · 谁接的活 · 首字多快 · 花了多少 token' },
     switchlog: { title: '换号监控', subtitle: '每次换号的原因与决策快照（候选排序键 + 淘汰原因）' },
     accounts: { title: '账号与余额', subtitle: '按提供商分组的账号与余额（只读快照）' },
-    limiters: { title: '限制器配置', subtitle: '账号条件组与此刻判定（只读）· 顶部「按渠道并发上限」可改' },
+    limiters: { title: '限制器配置', subtitle: '账号条件组与此刻判定（只读）· 右上角「并发上限」可按渠道改' },
     models: { title: '模型清单明细', subtitle: '按渠道分组的模型清单，含启用 / 停用状态' },
     params: { title: '运行参数', subtitle: '同时处理 · 换账号后锁定 · 暂停 · 排队 · 估算与换大规格' },
     sync: { title: '同步与维护', subtitle: '同步周期 · 池自动维护 · 模型清理 · 账本与归档 · 外部并发闸（保存即生效，标「需重启」的除外）' },

@@ -919,7 +919,7 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             trigger: '该渠道处理中请求已达上限',
             scope: '渠道',
             action: '本轮不再往这个渠道加请求（排队或选别的渠道）',
-            current: `默认每渠道最多 ${maxInFlight} 个处理中（maxInFlightPerChannel）；单渠道可在「限制器配置」页「按渠道并发上限」里单独覆盖，覆盖值优先`,
+            current: `默认每渠道最多 ${maxInFlight} 个处理中（maxInFlightPerChannel）；单渠道可在「限制器配置」页右上角「并发上限」弹窗里单独覆盖，覆盖值优先`,
             params: ['maxInFlightPerChannel', 'channelLimits'],
             source: 'scheduler.js · inFlightFull'
         },

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
 import ChannelRail from '../components/ChannelRail.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
@@ -9,6 +9,7 @@ import { fmtClock } from '../format.js';
 import { fmtNumber, isCreditUnit, usageUnitLabel } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { providerTint } from '../providerTint.js';
+import { splitChannelKey } from '../../../shared/accessKey.js';
 
 /**
  * 限制器配置页（只读）：每个账号在 Agent2API 网关里的生效条件组 + 此刻判定。
@@ -59,29 +60,26 @@ function limitersSubtitle() {
     if (props.accessId) {
         return 'Magpie providers.json 里的账号用量上限（accountCaps / accountWindowCaps / accountWindowAmounts）+ 此刻额度读数（跳过 = 到上限后自动恢复）。';
     }
-    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。顶部「按渠道并发上限」是路由侧设置（可改），下面的账号条件组仍只读。';
+    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。';
 }
 
 function readonlyFooter() {
     if (props.accessId) {
         return `只读页 · 不写任何配置 · 改用量上限请到 ${currentAccessLabel()}`;
     }
-    return '账号条件组只读 · 改限制器请到 Agent2API 网关；顶部「按渠道并发上限」可直接改';
+    return '只读页 · 改限制器请到 Agent2API 网关；按渠道并发上限点右上角「并发上限」或渠道卡右侧徽标修改';
 }
 
-/** 顶部「只读」角标在 Agent2API 页会误导：那块并发上限可写，角标跟着改口径。 */
+/** 页面本体只读；Agent2API 的按渠道并发上限收纳在右上角弹窗与渠道卡标题行 */
 function headBadgeText() {
-    if (props.accessId) {
-        return '只读';
-    }
-    return '条件组只读';
+    return '只读';
 }
 
 function headBadgeTitle() {
     if (props.accessId) {
         return readonlyTitle();
     }
-    return '账号条件组只读；顶部「按渠道并发上限」是路由侧设置，可直接改';
+    return '账号条件组只读（改限制器请到 Agent2API 网关）；按渠道并发上限在右上角「并发上限」弹窗修改';
 }
 
 const snapshot = ref(null);
@@ -102,12 +100,26 @@ let timer = null;
  * - 只对 Agent2API 显示（Magpie 复用的那页没有这概念）。
  */
 const channelLimitFamilies = ref([]);
+const channelIdToFamilyKey = ref({});
 const channelLimits = ref({});
 const configRevision = ref(null);
 const globalLimit = ref(2);
 const limitSavingKey = ref('');
 const limitError = ref('');
+const limitModalOpen = ref(false);
+const limitModalFilter = ref('all');
+const focusedLimitKey = ref('');
+const confirmResetAll = ref(false);
 const showChannelLimits = computed(() => !props.accessId);
+
+/** 剥掉接入前缀，供 ProviderLogo 按裸渠道 id 查图标 */
+function logoProviderOf(key) {
+    const parsed = splitChannelKey(String(key ?? ''));
+    if (parsed.channelId) {
+        return parsed.channelId;
+    }
+    return String(key ?? '');
+}
 
 /** 已配置但接入层清单里没有的族键（渠道已删 / 刚建还没同步）也列出来，标「列表外」。 */
 const channelLimitRows = computed(() => {
@@ -119,22 +131,80 @@ const channelLimitRows = computed(() => {
     const rows = [...keys].map(key => {
         const raw = Number(channelLimits.value[key]);
         const overridden = Number.isFinite(raw) && raw >= 1;
+        let choice = 0;
+        if (overridden) {
+            choice = Math.floor(raw);
+        }
+        let name = key;
+        const mappedName = names.get(key);
+        if (mappedName) {
+            name = mappedName;
+        } else if (channelLimits.value[key] !== undefined) {
+            name = `${key}（列表外）`;
+        }
+        let effective = globalLimit.value;
+        if (overridden) {
+            effective = choice;
+        }
         return {
             key,
-            name: names.get(key) || (channelLimits.value[key] !== undefined ? `${key}（列表外）` : key),
-            choice: overridden ? Math.floor(raw) : 0,
-            overridden
+            logoProvider: logoProviderOf(key),
+            name,
+            choice,
+            overridden,
+            effective
         };
     });
     // 单独设过的排前面，其余按族键排
     rows.sort((left, right) => {
         if (left.overridden !== right.overridden) {
-            return left.overridden ? -1 : 1;
+            if (left.overridden) {
+                return -1;
+            }
+            return 1;
         }
         return left.key.localeCompare(right.key);
     });
     return rows;
 });
+
+const overriddenLimitCount = computed(() => channelLimitRows.value.filter(row => row.overridden).length);
+
+const visibleLimitRows = computed(() => {
+    if (limitModalFilter.value === 'overridden') {
+        return channelLimitRows.value.filter(row => row.overridden);
+    }
+    return channelLimitRows.value;
+});
+
+/** 按渠道 id 查并发上限展示（供每张渠道卡标题行右侧徽标使用） */
+function channelLimitInfoOf(providerId) {
+    const id = String(providerId ?? '');
+    let familyKey = '';
+    const mapped = channelIdToFamilyKey.value[id];
+    if (mapped) {
+        familyKey = mapped;
+    } else {
+        familyKey = `agent2api::${id}`;
+    }
+    const raw = Number(channelLimits.value[familyKey]);
+    const overridden = Number.isFinite(raw) && raw >= 1;
+    let effective = globalLimit.value;
+    let choice = 0;
+    if (overridden) {
+        choice = Math.floor(raw);
+        effective = choice;
+    }
+    return { familyKey, overridden, effective, choice };
+}
+
+function channelLimitTip(providerId) {
+    const info = channelLimitInfoOf(providerId);
+    if (info.overridden) {
+        return `该渠道单独设了并发上限 ${info.effective} 个（全局默认 ${globalLimit.value} 个）；点击打开弹窗调整`;
+    }
+    return `跟随全局默认并发上限 ${globalLimit.value} 个；点击打开弹窗单独设置`;
+}
 
 /** 读一次配置与渠道清单：取并发上限草稿 / 全局值 / revision（乐观锁）。 */
 async function loadChannelLimits() {
@@ -153,36 +223,70 @@ async function loadChannelLimits() {
         }
         configRevision.value = config?.db?.revision ?? null;
         const families = new Map();
+        const idMap = {};
         for (const channel of accessChannels?.channels ?? []) {
             const key = String(channel?.familyKey ?? '').trim();
+            const channelId = String(channel?.channelId ?? '').trim();
             if (!key || String(channel?.accessId ?? '') !== 'agent2api') {
                 continue;
             }
+            if (channelId && !idMap[channelId]) {
+                idMap[channelId] = key;
+            }
             if (!families.has(key)) {
-                families.set(key, { key, name: String(channel?.label ?? channel?.channelId ?? key).trim() || key });
+                let label = key;
+                if (channel?.label) {
+                    label = String(channel.label).trim();
+                } else if (channelId) {
+                    label = channelId;
+                }
+                families.set(key, { key, name: label || key });
             }
         }
         channelLimitFamilies.value = [...families.values()];
+        channelIdToFamilyKey.value = idMap;
     } catch {
         // 读不到不阻断本页：并发块退化成只有已配项，账号条件组照常展示
     }
 }
 
-/**
- * 改一条渠道的并发上限：0 = 移除覆盖（跟随全局），其它 = 单独设值。
- * 乐观先改本地，失败回滚并提示（409 = 别处已改，刷新后重试）。
- */
-async function onLimitChange(key, value) {
-    const next = { ...channelLimits.value };
-    const num = Number(value);
-    if (!Number.isFinite(num) || num <= 0) {
-        delete next[key];
+/** 打开按渠道并发上限弹窗；传 focusKey 时切回全部视图并高亮定位该渠道行 */
+function openLimitModal(focusKey = '') {
+    confirmResetAll.value = false;
+    limitError.value = '';
+    if (focusKey) {
+        limitModalFilter.value = 'all';
+        focusedLimitKey.value = focusKey;
     } else {
-        next[key] = Math.floor(num);
+        focusedLimitKey.value = '';
     }
-    const before = { ...channelLimits.value };
+    limitModalOpen.value = true;
+    if (focusKey) {
+        nextTick(() => {
+            const target = document.querySelector(`[data-limit-row="${CSS.escape(focusKey)}"]`);
+            if (target && typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ block: 'nearest' });
+            }
+        });
+    }
+}
+
+function closeLimitModal() {
+    limitModalOpen.value = false;
+    focusedLimitKey.value = '';
+    confirmResetAll.value = false;
+}
+
+function onModalKeydown(event) {
+    if (event.key === 'Escape' && limitModalOpen.value) {
+        closeLimitModal();
+    }
+}
+
+/** 保存渠道并发上限表（带乐观锁 409 校验，失败自动回滚） */
+async function persistChannelLimits(next, rollback, savingKey) {
     channelLimits.value = next;
-    limitSavingKey.value = key;
+    limitSavingKey.value = savingKey;
     limitError.value = '';
     try {
         const payload = await saveConfig({ channelLimits: next }, configRevision.value);
@@ -193,13 +297,42 @@ async function onLimitChange(key, value) {
             globalLimit.value = Math.floor(global);
         }
     } catch (error) {
-        channelLimits.value = before;
-        limitError.value = error?.status === 409
-            ? '配置已被别处修改，刷新页面后再改'
-            : `保存失败：${error?.message || error}`;
+        channelLimits.value = rollback;
+        if (error?.status === 409) {
+            limitError.value = '配置已被别处修改，请点「重载配置」后再改';
+        } else {
+            limitError.value = `保存失败：${error?.message || error}`;
+        }
     } finally {
         limitSavingKey.value = '';
     }
+}
+
+/**
+ * 改一条渠道的并发上限：0 = 移除覆盖（跟随全局），其它 = 单独设值。
+ */
+async function onLimitChange(key, value) {
+    const next = { ...channelLimits.value };
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) {
+        delete next[key];
+    } else {
+        next[key] = Math.floor(num);
+    }
+    const before = { ...channelLimits.value };
+    confirmResetAll.value = false;
+    await persistChannelLimits(next, before, key);
+}
+
+/** 一键清空所有单独覆盖（全部恢复跟随全局默认；二次点击防误触） */
+async function resetAllChannelLimits() {
+    if (!confirmResetAll.value) {
+        confirmResetAll.value = true;
+        return;
+    }
+    confirmResetAll.value = false;
+    const before = { ...channelLimits.value };
+    await persistChannelLimits({}, before, '__all__');
 }
 
 /** 轮询与手动刷新会叠：只接受最新一轮的结果（与账号页同一套写法） */
@@ -246,12 +379,14 @@ onMounted(() => {
     // 按渠道并发上限：只有 Agent2API 页有这块（Magpie 复用页没有）；读不到不阻断本页
     loadChannelLimits();
     timer = setInterval(() => load(false), REFRESH_MS);
+    window.addEventListener('keydown', onModalKeydown);
 });
 
 onBeforeUnmount(() => {
     if (timer) {
         clearInterval(timer);
     }
+    window.removeEventListener('keydown', onModalKeydown);
 });
 
 const summary = computed(() => snapshot.value?.summary ?? {
@@ -516,40 +651,20 @@ function balanceText(row) {
                 </div>
                 <div class="lim-head-actions">
                     <span class="refresh-note">条件组更新于 {{ fmtClock(snapshot?.accountsAt) }} · 余额读数更新于 {{ fmtClock(snapshot?.usageAt) }}</span>
+                    <button
+                        v-if="showChannelLimits"
+                        type="button"
+                        class="btn small lim-limit-trigger"
+                        :title="`按渠道设置并发上限（已单独设 ${overriddenLimitCount} 个，全局默认 ${globalLimit} 个）`"
+                        @click="openLimitModal()"
+                    >
+                        <span>并发上限</span>
+                        <span v-if="overriddenLimitCount > 0" class="lim-limit-badge">{{ overriddenLimitCount }}</span>
+                    </button>
                     <button class="btn small" :disabled="loading" title="重读 Router 本地快照，不访问网关" @click="load(false)">刷新</button>
                     <button class="btn small" :disabled="loading" :title="syncButtonTitle()" @click="load(true)">同步</button>
                 </div>
             </header>
-
-            <!-- 按渠道并发上限（路由侧，可改）：跟账号条件组分开一块，别让「只读」口径误导 -->
-            <section v-if="showChannelLimits" class="lim-channel-limits">
-                <div class="lim-limit-head">
-                    <span class="lim-limit-title">按渠道并发上限</span>
-                    <span class="lim-limit-sub">路由侧设置 · 改动即时保存 · 没设的渠道跟随全局默认 {{ globalLimit }} 个</span>
-                    <span v-if="limitError" class="lim-limit-error" :title="limitError">{{ limitError }}</span>
-                </div>
-                <div class="lim-limit-rows">
-                    <div
-                        v-for="row in channelLimitRows"
-                        :key="row.key"
-                        class="lim-limit-row"
-                        :class="{ 'is-overridden': row.overridden }"
-                        :title="row.overridden ? `该渠道单独设了 ${row.choice} 个并发（全局默认 ${globalLimit}）` : `跟随全局默认 ${globalLimit} 个并发`"
-                    >
-                        <span class="lim-limit-name">{{ row.name }}</span>
-                        <span class="lim-limit-key">{{ row.key }}</span>
-                        <select
-                            class="lim-limit-select"
-                            :value="row.choice"
-                            :disabled="limitSavingKey === row.key"
-                            @change="onLimitChange(row.key, $event.target.value)"
-                        >
-                            <option :value="0">跟随默认（{{ globalLimit }}）</option>
-                            <option v-for="n in Math.max(8, row.choice || 0)" :key="n" :value="n">{{ n }} 个</option>
-                        </select>
-                    </div>
-                </div>
-            </section>
 
             <!-- 统计条：一屏看清规模与命中 -->
             <div class="lim-stats">
@@ -637,6 +752,19 @@ function balanceText(row) {
                                 {{ channel.accounts.length }} 个账号<template v-if="channel.hitCount"> · 命中 {{ channel.hitCount }}</template>
                             </span>
                             <span class="grp-spacer"></span>
+                            <button
+                                v-if="showChannelLimits"
+                                type="button"
+                                class="lim-inline-limit"
+                                :class="{ 'is-overridden': channelLimitInfoOf(channel.provider).overridden }"
+                                :title="channelLimitTip(channel.provider)"
+                                @click="openLimitModal(channelLimitInfoOf(channel.provider).familyKey)"
+                            >
+                                <span>并发上限</span>
+                                <b>{{ channelLimitInfoOf(channel.provider).effective }}</b>
+                                <span v-if="channelLimitInfoOf(channel.provider).overridden" class="lim-inline-tag">单独</span>
+                                <span v-else class="lim-inline-tag">默认</span>
+                            </button>
                         </div>
                     </div>
                     <table class="acct-table lim-table">
@@ -725,6 +853,98 @@ function balanceText(row) {
                 <span class="footer-note">{{ readonlyFooter() }}</span>
             </div>
         </section>
+
+        <!-- 按渠道并发上限弹窗（路由侧设置，改动即时保存；不占用限制器主视图首屏） -->
+        <div v-if="limitModalOpen" class="acct-modal-mask" @click.self="closeLimitModal">
+            <div class="acct-modal lim-limits-modal" role="dialog" aria-modal="true" aria-label="按渠道并发上限">
+                <div class="acct-modal-head lim-limits-head">
+                    <div class="lim-limits-head-text">
+                        <div class="acct-modal-title">按渠道并发上限</div>
+                        <div class="acct-modal-sub">
+                            路由侧设置 · 改动即时保存 · 没单独设的渠道跟随全局默认 {{ globalLimit }} 个（按渠道族生效）
+                        </div>
+                    </div>
+                    <div class="lim-limits-head-ops">
+                        <div class="seg">
+                            <button
+                                type="button"
+                                class="seg-btn"
+                                :class="{ active: limitModalFilter === 'all' }"
+                                @click="limitModalFilter = 'all'"
+                            >
+                                全部 <b class="seg-count">{{ channelLimitRows.length }}</b>
+                            </button>
+                            <button
+                                type="button"
+                                class="seg-btn"
+                                :class="{ active: limitModalFilter === 'overridden' }"
+                                @click="limitModalFilter = 'overridden'"
+                            >
+                                已单独设 <b class="seg-count">{{ overriddenLimitCount }}</b>
+                            </button>
+                        </div>
+                        <button type="button" class="btn small" @click="closeLimitModal">关闭</button>
+                    </div>
+                </div>
+
+                <div v-if="limitError" class="lim-limits-err">
+                    <span>{{ limitError }}</span>
+                    <button type="button" class="btn small" @click="loadChannelLimits">重载配置</button>
+                </div>
+
+                <div class="lim-limits-list">
+                    <div v-if="visibleLimitRows.length === 0" class="lim-limits-empty">
+                        当前筛选下没有渠道
+                    </div>
+                    <div
+                        v-for="row in visibleLimitRows"
+                        :key="row.key"
+                        :data-limit-row="row.key"
+                        class="lim-limits-item"
+                        :class="{ 'is-overridden': row.overridden, 'is-focused': focusedLimitKey === row.key }"
+                        :title="`${row.name}（${row.key}）`"
+                    >
+                        <div class="lim-limits-channel">
+                            <ProviderLogo :provider="row.logoProvider" :label="row.name" :size="18" :radius="5" />
+                            <div class="lim-limits-meta">
+                                <span class="lim-limits-name">{{ row.name }}</span>
+                                <span v-if="row.overridden" class="lim-limits-state is-overridden">已单独设 {{ row.choice }} 个</span>
+                                <span v-else class="lim-limits-state">跟随默认 {{ globalLimit }} 个</span>
+                            </div>
+                        </div>
+                        <select
+                            class="lim-limit-select"
+                            :value="row.choice"
+                            :disabled="limitSavingKey === row.key || limitSavingKey === '__all__'"
+                            @change="onLimitChange(row.key, $event.target.value)"
+                        >
+                            <option :value="0">跟随默认（{{ globalLimit }}）</option>
+                            <option v-for="n in Math.max(8, row.choice || 0)" :key="n" :value="n">{{ n }} 个</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="lim-limits-foot">
+                    <span class="lim-limits-foot-note">
+                        改动即时落库生效；已下架渠道的旧覆盖也可在这里改回「跟随默认」清理
+                    </span>
+                    <div class="lim-limits-foot-ops">
+                        <button
+                            v-if="overriddenLimitCount > 0"
+                            type="button"
+                            class="btn small"
+                            :class="{ danger: confirmResetAll }"
+                            :disabled="limitSavingKey === '__all__'"
+                            @click="resetAllChannelLimits"
+                        >
+                            <template v-if="confirmResetAll">确认全部恢复默认（{{ overriddenLimitCount }} 项）</template>
+                            <template v-else>全部恢复默认</template>
+                        </button>
+                        <button type="button" class="btn small primary" @click="closeLimitModal">完成</button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -797,73 +1017,79 @@ function balanceText(row) {
     min-width: 0;
 }
 
-/* 按渠道并发上限（路由侧设置，可改）：一行一个族，软底细边跟本页其它块一致 */
-.lim-channel-limits {
-    padding: 10px 16px 12px;
-    border-bottom: 1px solid var(--line);
-    background: #f7f9ff;
-}
-
-.lim-limit-head {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 8px;
-}
-
-.lim-limit-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
-}
-
-.lim-limit-sub {
-    font-size: 11px;
-    color: var(--muted);
-}
-
-.lim-limit-error {
-    font-size: 11px;
-    color: #b91c1c;
-}
-
-.lim-limit-rows {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-
-.lim-limit-row {
-    display: flex;
+/* 右上角并发上限弹窗触发按钮 + 渠道卡标题行右侧轻徽标 */
+.lim-limit-trigger {
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 8px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: #fff;
-    font-size: 11px;
-    color: var(--muted);
+    gap: 5px;
 }
 
-.lim-limit-name {
-    color: var(--text);
-    white-space: nowrap;
-}
-
-.lim-limit-key {
-    color: var(--faint);
+.lim-limit-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: #e0e7ff;
+    color: #1d4ed8;
     font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+.lim-inline-limit {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: #fff;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
     white-space: nowrap;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.lim-inline-limit:hover {
+    border-color: #93c5fd;
+    background: #f5f8ff;
+    color: var(--text);
+}
+
+.lim-inline-limit b {
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.lim-inline-limit.is-overridden {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.lim-inline-limit.is-overridden b {
+    color: #1d4ed8;
+}
+
+.lim-inline-tag {
+    font-size: 10px;
+    opacity: 0.8;
 }
 
 .lim-limit-select {
-    height: 24px;
-    padding: 0 4px;
+    height: 26px;
+    padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: #fff;
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text);
     cursor: pointer;
 }
@@ -873,15 +1099,142 @@ function balanceText(row) {
     cursor: progress;
 }
 
-/* 单独设过（不等于全局默认）的渠道描边强调 */
-.lim-limit-row.is-overridden {
-    border-color: #93c5fd;
-    background: #eff6ff;
+/* 按渠道并发上限弹窗 */
+.lim-limits-modal {
+    width: min(760px, calc(100vw - 32px));
+    max-height: min(82vh, 720px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
 }
 
-.lim-limit-row.is-overridden .lim-limit-select {
+.lim-limits-head {
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.lim-limits-head-text {
+    min-width: 0;
+}
+
+.lim-limits-head-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.lim-limits-err {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 11.5px;
+}
+
+.lim-limits-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 8px;
+    align-content: start;
+}
+
+.lim-limits-empty {
+    grid-column: 1 / -1;
+    padding: 28px 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.lim-limits-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.lim-limits-item.is-overridden {
+    border-color: #93c5fd;
+    background: #f5f9ff;
+}
+
+.lim-limits-item.is-overridden .lim-limit-select {
     border-color: #93c5fd;
     color: #1d4ed8;
+}
+
+.lim-limits-item.is-focused {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.14);
+}
+
+.lim-limits-channel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.lim-limits-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.lim-limits-name {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lim-limits-state {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.lim-limits-state.is-overridden {
+    color: #1d4ed8;
+}
+
+.lim-limits-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-top: 1px solid var(--line);
+    background: #fbfcff;
+}
+
+.lim-limits-foot-note {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.lim-limits-foot-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
 }
 
 /* 统计条：五格并排，命中 / 待同步两格用色区分 */
