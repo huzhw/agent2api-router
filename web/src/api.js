@@ -915,7 +915,7 @@ export async function appConfigReset(key) {
 }
 
 /**
- * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关阈值校准结果（只读）。
+ * 余额区间限制状态：配置 + 逐号迟滞状态（攒分中 / 放量中）+ 网关实时限制器来源参数（sourceOptions）。
  *
  * 接入维度：缺省 agent2api（网关那条线）；别的接入传接入 id，
  * 渠道清单与账号行都按接入过滤（同名渠道各看各的）。
@@ -930,7 +930,7 @@ export async function fetchBalanceRange(accessId) {
 
 /**
  * 保存余额区间限制配置（整块 balanceRange）：走 routingStore 全量重写 + 版本锁。
- * 启用后后端会后台校准一次网关阈值（只有 Agent2API 有网关阈值可校准）。
+ * 只更新 Router 侧选路判定，不自动改网关 limiterGroups（需要写网关时手动调 calibrate）。
  *
  * @param {object} balanceRange 区间限制配置
  * @param {string|number|null} [revision] 配置版本（乐观锁）
@@ -953,8 +953,8 @@ export async function saveBalanceRangeConfig(balanceRange, revision, accessId) {
 }
 
 /**
- * 立即校准网关阈值（逐号串行写 limiterGroups，写后回读核对）。
- * 只有 Agent2API 有网关阈值可校准；别的接入后端回 409。
+ * 手动同步 floor 到网关限制器（用户点按钮这一次才写：只改匹配来源的余额跳过组 threshold，不改来源 id）。
+ * 系统绝不定时调用；只有 Agent2API 有网关限制器可写，别的接入后端回 409。
  *
  * @param {string} [accessId] 接入 id（缺省 agent2api）
  */

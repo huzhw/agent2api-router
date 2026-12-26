@@ -67,7 +67,7 @@ function readonlyFooter() {
     if (props.accessId) {
         return `只读页 · 不写任何配置 · 改用量上限请到 ${currentAccessLabel()}`;
     }
-    return '网关条件组只读（改限制器请到 Agent2API 网关）；右上角「并发上限」「单号日上限」是 Router 侧设置，改动落库即生效';
+    return '网关条件组只读（改限制器请到 Agent2API 网关）；「区间限制（只读）」列展示 Router 区间的 floor–ceil（改区间请到「余额区间限制」页）；右上角「并发上限」「单号日上限」是 Router 侧设置';
 }
 
 /** 页面本体只读；Agent2API 的按渠道并发上限收纳在右上角弹窗与渠道卡标题行 */
@@ -880,8 +880,86 @@ function balanceText(row) {
     if (row.balanceRemaining === null || row.balanceRemaining === undefined) {
         return '未查询';
     }
-    const unit = row.unit ? usageUnitLabel(row.unit) : '';
-    return `${fmtNumber(row.balanceRemaining)}${unit ? ` ${unit}` : ''}`;
+    let unit = '';
+    if (row.unit) {
+        unit = usageUnitLabel(row.unit);
+    }
+    let text = fmtNumber(row.balanceRemaining);
+    if (unit) {
+        text = `${text} ${unit}`;
+    }
+    return text;
+}
+
+/** 该账号是否命中了生效中的余额区间规则（row.balanceRange 由后端 evaluate 给出，未配或停用为 null） */
+function hasRangeRule(row) {
+    const r = row ? row.balanceRange : null;
+    if (!r || typeof r !== 'object') {
+        return false;
+    }
+    if (r.enabled === false) {
+        return false;
+    }
+    return true;
+}
+
+/** 区间上下限数字文案（floor – ceil），未配区间显示 — */
+function rangeBoundsText(row) {
+    if (!hasRangeRule(row)) {
+        return '—';
+    }
+    const r = row.balanceRange;
+    return `${fmtNumber(r.floor)} – ${fmtNumber(r.ceil)}`;
+}
+
+/** 区间来源与当前区间读数（读不到不拿 0 冒充） */
+function rangeReadingText(row) {
+    if (!hasRangeRule(row)) {
+        return '';
+    }
+    const r = row.balanceRange;
+    let source = '';
+    if (typeof r.window === 'string') {
+        source = r.window.trim();
+    }
+    let amount = '无有效读数';
+    if (r.remaining !== null && r.remaining !== undefined) {
+        let unit = '';
+        if (r.unit) {
+            unit = usageUnitLabel(r.unit);
+        }
+        amount = fmtNumber(r.remaining);
+        if (unit) {
+            amount = `${amount} ${unit}`;
+        }
+    }
+    if (source) {
+        return `${source} · ${amount}`;
+    }
+    return amount;
+}
+
+/** 区间迟滞状态徽标文案与颜色类（纯展示，与网关条件组状态分开） */
+function rangeStatusInfo(row) {
+    if (!hasRangeRule(row)) {
+        return { text: '', cls: '', tip: '该渠道未配置余额区间限制（或区间总开关未启用）' };
+    }
+    const r = row.balanceRange;
+    let tip = `Router 区间限制（只读）：下限 floor ${fmtNumber(r.floor)}，上限 ceil ${fmtNumber(r.ceil)}，当前读数 ${rangeReadingText(row)}。`;
+    tip += '读数攒到上限才放量、回落到下限才停选；这是 Router 自己的选路闸，与网关限制器条件组互不干扰。改区间请到「余额区间限制」页。';
+    if (r.unknown === true) {
+        if (r.queryError === true) {
+            return { text: '查询失败·跳过', cls: 'warn', tip };
+        }
+        return { text: '读数缺失·跳过', cls: 'warn', tip };
+    }
+    if (r.blocked === true) {
+        return { text: '攒分中', cls: 'warn', tip };
+    }
+    if (r.armed === true) {
+        return { text: '放量中', cls: 'ok', tip };
+    }
+    return { text: '可用', cls: 'ok', tip };
 }
 </script>
 
@@ -1036,12 +1114,14 @@ function balanceText(row) {
                         <colgroup>
                             <col class="lim-col-account" />
                             <col class="lim-col-groups" />
+                            <col class="lim-col-range" />
                             <col class="lim-col-state" />
                         </colgroup>
                         <thead>
                             <tr>
                                 <th>账号</th>
                                 <th>条件组（来源 · 模型范围 · 条件）</th>
+                                <th class="ta-center" title="Router 余额区间限制的上下限 floor–ceil、来源与当前读数（只读展示，与左侧网关条件组各自独立）">区间限制（只读）</th>
                                 <th class="ta-center">状态</th>
                             </tr>
                         </thead>
@@ -1097,6 +1177,21 @@ function balanceText(row) {
                                             命中模型：{{ group.state.models.join('、') }}
                                         </div>
                                     </div>
+                                </td>
+                                <td class="lim-cell-range">
+                                    <div
+                                        class="lim-range-num"
+                                        :class="{ 'is-empty': !hasRangeRule(row) }"
+                                        :title="rangeStatusInfo(row).tip"
+                                    >{{ rangeBoundsText(row) }}</div>
+                                    <template v-if="hasRangeRule(row)">
+                                        <div class="lim-cell-note" :title="rangeStatusInfo(row).tip">{{ rangeReadingText(row) }}</div>
+                                        <div
+                                            class="lim-cell-note lim-range-state"
+                                            :class="rangeStatusInfo(row).cls"
+                                            :title="rangeStatusInfo(row).tip"
+                                        >{{ rangeStatusInfo(row).text }}</div>
+                                    </template>
                                 </td>
                                 <td class="lim-cell-state">
                                     <span class="chip status" :class="accountBadge(row).cls" :title="accountBadge(row).title">
@@ -1640,17 +1735,48 @@ function balanceText(row) {
     margin-bottom: 10px;
 }
 
-/* 三列百分比：账号 22% / 条件组 62% / 状态 16%（窄屏不出横向滚动条） */
+/* 四列百分比：账号 18% / 条件组 49% / 区间限制（只读） 18% / 状态 15%（窄屏不出横向滚动条） */
 .lim-col-account {
-    width: 22%;
+    width: 18%;
 }
 
 .lim-col-groups {
-    width: 62%;
+    width: 49%;
+}
+
+.lim-col-range {
+    width: 18%;
 }
 
 .lim-col-state {
-    width: 16%;
+    width: 15%;
+}
+
+.lim-cell-range {
+    text-align: center;
+    vertical-align: top;
+}
+
+.lim-range-num {
+    font-size: 13px;
+    font-weight: 600;
+    color: #1f2937;
+    font-variant-numeric: tabular-nums;
+}
+
+.lim-range-num.is-empty {
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.lim-range-state.warn {
+    color: #b45309;
+    font-weight: 500;
+}
+
+.lim-range-state.ok {
+    color: #047857;
+    font-weight: 500;
 }
 
 .lim-cell-account {

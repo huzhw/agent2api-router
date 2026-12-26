@@ -177,7 +177,7 @@ const STATIC_BUSINESSES = [
                     // 第一项放账号：进这块接入先看号，不看接入总览（总览仍可由页面头右上角进）
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
                     { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '网关条件组与 Router 自有闸判定；右上角「并发上限」「单号日上限」可按需配置' },
-                    { id: 'balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（按渠道配区间，网关阈值跟着校准）' },
+                    { id: 'balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（选网关来源配区间 · 不自动改网关限制器）' },
                     { id: 'a2a-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
                     { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
                     { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Agent2API 自己的请求：谁接的、成没成功、首字与 token（只读）' }
@@ -665,7 +665,7 @@ const VIEW_META = {
     tasklogs: { title: '任务失败记录', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
     balancepatrol: { title: '余额巡检', subtitle: 'Router 按渠道节拍逐号查余额 · 网关自动查询开着会被自动关闭（写不掉才暂停）' },
-    balancerange: { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（标记不跨天清零 · 网关阈值校准成下限）' },
+    balancerange: { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（标记不跨天清零 · Router 只管选路不改网关）' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
     makeuplogs: { title: '签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
     changes: { title: '网关变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
