@@ -239,7 +239,7 @@ export function shouldPunishChannel(decision) {
     return !(decision.retryable !== true && noPenalty);
 }
 
-export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null }) {
     const routing = config.routing ?? {};
 
     /**
@@ -1471,6 +1471,21 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 channelState.cooldownAccount(picked.provider, picked.accountId, FIXED_FAILURE_SEC.noGroupCooldown, '单号组缺失');
                 record({ status: 0, error: '单号组缺失' });
                 return { handled: false, error: '单号组缺失（还没对账）' };
+            }
+        }
+        // 单号日调用次数计数：只在真实出站前记一次（选路 / 只读探测不进来）；
+        // 计数器内部只做内存累加，抛错也绝不影响本次转发
+        if (typeof dailyCallCounter === 'function') {
+            try {
+                dailyCallCounter(picked.provider, picked.accountId);
+            } catch (error) {
+                let reason = '';
+                if (error && error.message) {
+                    reason = String(error.message);
+                } else {
+                    reason = String(error);
+                }
+                logLine('proxy', `日调用计数失败（不影响转发）：${reason}`);
             }
         }
         const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };

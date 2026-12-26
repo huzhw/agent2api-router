@@ -394,7 +394,8 @@ const ACCOUNT_BLOCK_TEXT = Object.freeze({
     expired: '凭证过期',
     gatewayCooling: '网关冷却中',
     localCooldown: '本侧冷却中',
-    missing: '账号不存在'
+    missing: '账号不存在',
+    dailyCallLimit: '达今日调用上限'
 });
 
 /**
@@ -420,6 +421,9 @@ function accountBlockText(account, blockCode, routable) {
     }
     if (limitedReason === 'balanceRange') {
         return '区间限制·攒分中';
+    }
+    if (limitedReason === 'dailyCallLimit') {
+        return '达今日调用上限';
     }
     if (limitedReason === 'cooldown') {
         return '冷却中';

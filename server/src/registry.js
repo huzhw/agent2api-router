@@ -235,7 +235,7 @@ export function planTaskTrigger(keyOrLabel, { getRunner, isRunning, accessId = R
     return { reason: 'started', label, entry };
 }
 
-export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null, balanceGate = null, iconDirs = null, client: injectedClient = null } = {}) {
+export function createRegistry(config, { routingStore = null, persistenceHooks = null, channelRank = null, readChannelTotals = null, extraCatalogProviders = null, balanceGate = null, dailyLimitGate = null, iconDirs = null, client: injectedClient = null } = {}) {
     let client = createGatewayClient(config);
     if (injectedClient) {
         client = injectedClient;
@@ -977,20 +977,32 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         // 攒分阶段（未放量）的号直接不选，放量后一直用到下限再拦（见 balanceRange.js 模块头）。
         const range = typeof balanceGate === 'function' ? balanceGate(account, usage) : null;
         const rangeBlocked = Boolean(range && range.blocked === true);
+        // 单号日调用次数上限：Router 自己的门卫闸（未启用 / 未配置该族时 active=false）
+        let daily = null;
+        if (typeof dailyLimitGate === 'function') {
+            daily = dailyLimitGate(account);
+        }
+        let dailyBlocked = false;
+        if (daily && daily.blocked === true) {
+            dailyBlocked = true;
+        }
         // 模型级受限：网关按模型拦下的组合（如 ZCode 的 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）。
         // 号本身没受限，所以不写进 limited，单独一个字段给页面显示「N 个模型受限」。
         const blockedModelSet = limiterBlockedModelsById.get(account.id);
         const limiterBlockedModels = blockedModelSet ? [...blockedModelSet] : [];
         // 受限原因分源给页面：zero = 余额读数已归零（Router 自己的硬闸，不依赖网关限制器）；
         // range = 余额区间限制处在攒分阶段（未到上限不放量）；
+        // dailyLimit = 单号达到今日调用次数上限（Router 自有闸，次日恢复）；
         // threshold 是保留积分写的阈值（低于它会说的「保留线」）；
         // limiter 是网关自己的限制器判定（额度真用光了 / Token 周期超限），文案不能混。
-        // 零额度排最前：remaining=0 时 threshold 分支的「不是真没额度」会误导。
+        // 零额度排最前：remaining=0 时其它分支的说明会误导。
         let blockedSource = '';
         if (zeroBlocked) {
             blockedSource = 'zero';
         } else if (rangeBlocked) {
             blockedSource = 'range';
+        } else if (dailyBlocked) {
+            blockedSource = 'dailyLimit';
         } else if (balanceShort) {
             blockedSource = 'threshold';
         } else if (limiterBlocked) {
@@ -1000,6 +1012,9 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (range) {
             signals.balanceRange = range;
         }
+        if (daily) {
+            signals.dailyLimit = daily;
+        }
         if (!blockedSource) {
             return signals;
         }
@@ -1007,6 +1022,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         if (!limitedReason) {
             if (blockedSource === 'range') {
                 limitedReason = 'balanceRange';
+            } else if (blockedSource === 'dailyLimit') {
+                limitedReason = 'dailyCallLimit';
             } else {
                 limitedReason = 'balance';
             }

@@ -574,10 +574,28 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     }
                     if (!registry.isAccountRoutable(account)) {
                         // 区间限制停选是余额周期状态，不是号坏了；标记出来供换号时放宽换号锁
-                        const balanceRangeBlocked = account?.balanceRange?.blocked === true
-                            || account?.lastError === 'balanceRange'
-                            || account?.limitedReason === 'balanceRange';
-                        blockedAccounts.push({ accountId, reason: 'notRoutable', balanceRangeBlocked });
+                        let balanceRangeBlocked = false;
+                        if (account) {
+                            if (account.balanceRange && account.balanceRange.blocked === true) {
+                                balanceRangeBlocked = true;
+                            } else if (account.lastError === 'balanceRange' || account.limitedReason === 'balanceRange') {
+                                balanceRangeBlocked = true;
+                            }
+                        }
+                        // 单号日调用次数上限：单独记原因码 dailyCallLimit，不混进 notRoutable（也不放宽换号锁）
+                        let dailyLimitBlocked = false;
+                        if (account) {
+                            if (account.dailyLimit && account.dailyLimit.blocked === true) {
+                                dailyLimitBlocked = true;
+                            } else if (account.limitedReason === 'dailyCallLimit') {
+                                dailyLimitBlocked = true;
+                            }
+                        }
+                        let accountReason = 'notRoutable';
+                        if (dailyLimitBlocked) {
+                            accountReason = 'dailyCallLimit';
+                        }
+                        blockedAccounts.push({ accountId, reason: accountReason, balanceRangeBlocked, dailyLimitBlocked });
                         continue;
                     }
                     if (registry.hasAcctGroup(member.provider, member.model, accountId)) {

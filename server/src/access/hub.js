@@ -26,9 +26,11 @@ import {
  * @param {Function} [options.balanceGate] 余额区间限制判定（跨接入通用）：
  *        (account, usage) => { blocked: boolean, ... } | null。
  *        适配器自己没给判定时由它现算（见 refresh 里合并账号那段）。
+ * @param {Function} [options.dailyLimitGate] 单号日调用次数上限判定（跨接入通用）：
+ *        (account) => { active, blocked, maxPerDay, count, ... } | null（纯内存读，不做 IO）。
  * @returns {object} hub 实例
  */
-export function createAccessHub({ logLine = () => {}, balanceGate = null } = {}) {
+export function createAccessHub({ logLine = () => {}, balanceGate = null, dailyLimitGate = null } = {}) {
     /** 接入 id → 适配器 */
     const adapters = new Map();
     /** 最近一次合并出的内核视图 */
@@ -222,6 +224,20 @@ export function createAccessHub({ logLine = () => {}, balanceGate = null } = {})
                         if (range.blocked === true) {
                             mergedAccount.limitedReason = 'balanceRange';
                             mergedAccount.limited = true;
+                        }
+                    }
+                }
+                // 单号日调用次数上限（跨接入通用）：Agent2API 已由 registry 挂好 dailyLimit 就原样带，
+                // 没挂的适配器由 dailyLimitGate 现算（内部只读内存计数，不做 IO）
+                if (!mergedAccount.dailyLimit) {
+                    if (typeof dailyLimitGate === 'function') {
+                        const daily = dailyLimitGate(mergedAccount);
+                        if (daily) {
+                            mergedAccount.dailyLimit = daily;
+                            if (daily.blocked === true) {
+                                mergedAccount.limited = true;
+                                mergedAccount.limitedReason = 'dailyCallLimit';
+                            }
                         }
                     }
                 }
@@ -471,6 +487,10 @@ export function createAccessHub({ logLine = () => {}, balanceGate = null } = {})
      * @returns {boolean} true = 可以选
      */
     function isAccountRoutable(account) {
+        // 日调用次数达上限：Router 自有闸，所有接入一视同仁跳过该号
+        if (account && account.dailyLimit && account.dailyLimit.blocked === true) {
+            return false;
+        }
         // 区间限制优先：攒分中的号不管适配器怎么说都不可选
         if (account?.balanceRange?.blocked === true) {
             return false;

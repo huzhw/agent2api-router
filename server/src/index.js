@@ -29,6 +29,7 @@ import {
 } from './accessPages.js';
 import { createGatewayCheckinSwitch, ENFORCE_INTERVAL_MS as GATEWAY_CHECKIN_GUARD_INTERVAL_MS } from './gatewayCheckinSwitch.js';
 import { createBalancePatrol, TICK_MS as BALANCE_PATROL_TICK_MS } from './balancePatrol.js';
+import { createDailyCallLimit, validateDailyCallLimitInput } from './dailyCallLimit.js';
 import { createAihotLeaderboard } from './aihotLeaderboard.js';
 import { createIterLog } from './iterLog.js';
 import { createUpdateCheck } from './updateCheck.js';
@@ -234,6 +235,8 @@ const balanceRange = createBalanceRange({
     providerDefaultLimiters: (provider) => registry.providerDefaultLimiters(provider),
     logLine
 });
+// 单号日调用次数上限（在 accessHub 建好后立即实例化；下面两个门卫闭包在运行期才调用它）
+let dailyCallLimit = null;
 const registry = createRegistry(config, {
     routingStore,
     channelRank,
@@ -284,7 +287,14 @@ const registry = createRegistry(config, {
     // 「这个渠道 / 模型属于别的接入」，避免只看 Agent2API 目录时误删跨接入共用的归类。
     extraCatalogProviders: () => collectExtraCatalogProviders(),
     // 余额区间限制：账号快照重建时按读数评估迟滞状态（没配 / 关了 / 读不到读数返回 null）
-    balanceGate: (account, usage) => balanceRange.evaluate(account, usage)
+    balanceGate: (account, usage) => balanceRange.evaluate(account, usage),
+    // 单号日调用次数上限：只读内存计数快照，选号 / 快照重建时不做 IO
+    dailyLimitGate: (account) => {
+        if (!dailyCallLimit) {
+            return null;
+        }
+        return dailyCallLimit.evaluateFor(account);
+    }
 });
 // 实测健康分：从网关请求流水增量算每条「渠道 × 模型」的首字延迟与成功率
 const metrics = createChannelMetrics(config);
@@ -297,8 +307,21 @@ const metrics = createChannelMetrics(config);
  */
 const accessHub = createAccessHub({
     logLine,
-    balanceGate: (account, usage) => balanceRange.evaluate(account, usage)
+    balanceGate: (account, usage) => balanceRange.evaluate(account, usage),
+    dailyLimitGate: (account) => {
+        if (!dailyCallLimit) {
+            return null;
+        }
+        return dailyCallLimit.evaluateFor(account);
+    }
 });
+
+dailyCallLimit = createDailyCallLimit({
+    config,
+    familyKeyOf: (provider) => balanceRangeFamilyKey(provider),
+    logLine
+});
+dailyCallLimit.start();
 
 /**
  * 其它接入（非 Agent2API）的「渠道 × 模型」目录：给 registry 的失效归类清理当跨接入对照。
@@ -2218,7 +2241,10 @@ app.get('/api/router/accounts', async () => ({
  *
  * 只读页，没有任何写入入口：改限制器仍回 Agent2API 网关。
  */
-app.get('/api/router/limiters', async () => buildLimiterSnapshot(registry.limiterSnapshot()));
+app.get('/api/router/limiters', async () => ({
+    ...buildLimiterSnapshot(registry.limiterSnapshot()),
+    dailyCallLimit: dailyCallLimit.status()
+}));
 
 /**
  * 手动刷新：强制把账号、模型、渠道目录、余额快照、连接数、图标从网关重拉一遍再返回。
@@ -2526,6 +2552,9 @@ app.get('/api/router/ranking', async () => {
                     return '区间限制·读数异常跳过';
                 }
                 return '区间限制·攒分中';
+            }
+            if (limitedReason === 'dailyCallLimit') {
+                return '达今日调用上限';
             }
             if (limitedReason === 'cooldown') {
                 return '冷却中';
@@ -2974,6 +3003,14 @@ app.put('/api/router/config', async (request, reply) => {
     }
 
     // 页面按分区提交，先与内存里的当前配置合并，避免把别的分区重置成默认值。
+    if (patch.dailyCallLimit !== undefined) {
+        const checkedDaily = validateDailyCallLimitInput(patch.dailyCallLimit);
+        if (!checkedDaily.ok) {
+            reply.code(400).send({ error: checkedDaily.error });
+            return;
+        }
+    }
+
     // access 只允许走 PUT /api/router/access 的开关入口：这里即使前端带了 access 也忽略，
     // 否则脱敏后的 access（没有密码文件路径）会把真配置覆盖回默认值。
     const merged = { ...config.routing, ...patch, access: config.routing.access };
@@ -4970,7 +5007,29 @@ app.get('/api/router/switches', async (request) => ({
 }));
 
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
-registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight, accessHub });
+app.addHook('onClose', async () => {
+    if (dailyCallLimit) {
+        dailyCallLimit.stop();
+    }
+});
+
+registerProxy({
+    app,
+    config,
+    registry,
+    scheduler,
+    channelState,
+    store,
+    switchLog,
+    waitQueue,
+    externalInflight,
+    accessHub,
+    dailyCallCounter: (provider, accountId) => {
+        if (dailyCallLimit) {
+            dailyCallLimit.record(accountId);
+        }
+    }
+});
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON。
 // 用 isApiPath（解码 + 绝对形式归一）：绝对形式请求的接口路径也回 404 JSON，不吐 index.html。

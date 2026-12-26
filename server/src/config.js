@@ -523,6 +523,16 @@ export const DEFAULTS = {
             providers: {}
         },
         /**
+         * 单号日调用次数上限（Router 自己的门卫闸，不写网关 limiterGroups，守 `01-05`）：
+         * - enabled 默认关；开启后只有 providers 里列了的渠道族受限；
+         * - providers 的键是渠道族键（与 balanceRange 同一族表口径），值 = 该族单号每天最多出站次数；
+         * - 达到次数只跳过该号到北京时间次日 00:00，不连坐渠道、不写冷却锁。
+         */
+        dailyCallLimit: {
+            enabled: false,
+            providers: {}
+        },
+        /**
          * 接入（接入层）开关与连接参数：Router 同时接多个「反代上游」，
          * 每个上游是一个独立的接入，各有自己的账号口径、额度算法与转发地址。
          *

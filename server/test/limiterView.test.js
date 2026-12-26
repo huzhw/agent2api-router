@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLimiterRow, buildLimiterSnapshot, normalizeGroup } from '../src/limiterView.js';
+import { buildLimiterRow, buildLimiterSnapshot, normalizeGroup, routerBlockLinesOf } from '../src/limiterView.js';
 
 /**
  * 限制器配置只读视图（2026-12-12）：样本按网关真实形状造。
@@ -252,5 +252,66 @@ test('整页快照：空输入返回完整空形状，不抛错', () => {
     assert.deepEqual(snapshot.channels, []);
     assert.equal(snapshot.summary.accounts, 0);
     assert.equal(snapshot.summary.hit, 0);
+    assert.equal(snapshot.summary.routerBlocked, 0);
     assert.equal(typeof snapshot.at, 'number');
+});
+
+test('routerBlockLinesOf：区间攒分 / 读数异常 / 日预算 / 零额度 / 保留线各自出中文说明，不写成网关限制器', () => {
+    const rangeLines = routerBlockLinesOf({
+        balanceRange: { blocked: true, unknown: false, remaining: 272, floor: 150, ceil: 600 },
+        blockedSource: 'range'
+    });
+    assert.equal(rangeLines.length, 1);
+    assert.equal(rangeLines[0].kind, 'range');
+    assert.match(rangeLines[0].text, /Router 区间闸/);
+    assert.ok(!rangeLines[0].text.includes('网关标记受限'));
+    assert.match(rangeLines[0].title, /272/);
+    assert.match(rangeLines[0].title, /600/);
+
+    const unknownLines = routerBlockLinesOf({
+        balanceRange: { blocked: true, unknown: true },
+        blockedSource: 'range'
+    });
+    assert.match(unknownLines[0].text, /读数异常跳过/);
+
+    const dailyLines = routerBlockLinesOf({
+        dailyLimit: { active: true, blocked: true, count: 100, maxPerDay: 100 },
+        blockedSource: 'dailyLimit'
+    });
+    assert.equal(dailyLines[0].kind, 'dailyLimit');
+    assert.match(dailyLines[0].text, /100/);
+
+    assert.equal(routerBlockLinesOf({ blockedSource: 'zero' })[0].kind, 'zero');
+    assert.equal(routerBlockLinesOf({ blockedSource: 'threshold' })[0].kind, 'threshold');
+    assert.deepEqual(routerBlockLinesOf({}), []);
+});
+
+test('限制器行与汇总：网关条件组未命中但 Router 区间闸拦住时，网关 hit=0 与 Router routerBlocked=1 分开统计', () => {
+    const account = {
+        id: 'wb-1',
+        provider: 'workbuddy',
+        name: '测试号',
+        enabled: true,
+        limited: true,
+        limitedReason: 'balanceRange',
+        blockedSource: 'range',
+        balanceRange: { blocked: true, unknown: false, remaining: 272, floor: 150, ceil: 600 },
+        balance: { remaining: 272, unit: '积分', unlimited: false }
+    };
+    const states = [{ hit: false, account: false, models: [], conditions: [{ known: true, value: 272, hit: false }] }];
+    const row = buildLimiterRow(account, [BALANCE_SKIP_GROUP], states);
+    assert.equal(row.anyHit, false, '网关条件组确实没命中');
+    assert.equal(row.limited, true);
+    assert.equal(row.routerBlocks.length, 1);
+    assert.equal(row.routerBlocks[0].kind, 'range');
+
+    const snap = buildLimiterSnapshot({
+        accounts: [account],
+        channels: [{ id: 'workbuddy', label: 'WorkBuddy', rank: 1 }],
+        groupsById: new Map([['wb-1', [BALANCE_SKIP_GROUP]]]),
+        statesById: new Map([['wb-1', states]])
+    });
+    assert.equal(snap.summary.hit, 0, '网关限制器命中计数不被 Router 区间闸污染');
+    assert.equal(snap.summary.accountHit, 0);
+    assert.equal(snap.summary.routerBlocked, 1, 'Router 自有闸单独计数');
 });

@@ -1,10 +1,10 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { NInput, NSelect } from 'naive-ui';
+import { NInput, NSelect, NSwitch } from 'naive-ui';
 import ChannelRail from '../components/ChannelRail.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import Icon from '../components/Icon.vue';
-import { fetchLimiters, forceRefresh, fetchAccessLimiters, refreshAccess, fetchConfig, saveConfig, fetchAccessChannels } from '../api.js';
+import { fetchLimiters, forceRefresh, fetchAccessLimiters, refreshAccess, fetchConfig, saveConfig, fetchAccessChannels, fetchBalanceRange } from '../api.js';
 import { fmtClock } from '../format.js';
 import { fmtNumber, isCreditUnit, usageUnitLabel } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -60,14 +60,14 @@ function limitersSubtitle() {
     if (props.accessId) {
         return 'Magpie providers.json 里的账号用量上限（accountCaps / accountWindowCaps / accountWindowAmounts）+ 此刻额度读数（跳过 = 到上限后自动恢复）。';
     }
-    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。';
+    return '上方条件组与「网关…」徽标只表示网关限制器（跳过 = 自动恢复，禁用 = 需手动启用）。下方「Router …闸」是 Router 自己判的拦截（区间攒分 / 零额度 / 日预算等），两边分开看、互不冒充。';
 }
 
 function readonlyFooter() {
     if (props.accessId) {
         return `只读页 · 不写任何配置 · 改用量上限请到 ${currentAccessLabel()}`;
     }
-    return '只读页 · 改限制器请到 Agent2API 网关；按渠道并发上限点右上角「并发上限」或渠道卡右侧徽标修改';
+    return '网关条件组只读（改限制器请到 Agent2API 网关）；右上角「并发上限」「单号日上限」是 Router 侧设置，改动落库即生效';
 }
 
 /** 页面本体只读；Agent2API 的按渠道并发上限收纳在右上角弹窗与渠道卡标题行 */
@@ -111,6 +111,93 @@ const limitModalFilter = ref('all');
 const focusedLimitKey = ref('');
 const confirmResetAll = ref(false);
 const showChannelLimits = computed(() => !props.accessId);
+
+/**
+ * 单号日调用次数上限（routing.dailyCallLimit）弹窗状态：
+ * 只在「限制器配置」页内加一个弹窗，不新建通用页 id（守 `06-11`）；保存走 `saveConfig` 版本锁。
+ */
+const dailyModalOpen = ref(false);
+const dailySaving = ref(false);
+const dailyError = ref('');
+const dailyForm = ref({ enabled: false, providers: {} });
+const dailyDraftInputs = ref({});
+const dailyFamilyOptions = ref([]);
+
+/** 已单独配了上限的渠道族数量（按钮角标用，显式循环计数不用短路兜底） */
+const dailyConfiguredCount = computed(() => {
+    const providers = dailyForm.value && dailyForm.value.providers;
+    if (!providers || typeof providers !== 'object') {
+        return 0;
+    }
+    let count = 0;
+    for (const value of Object.values(providers)) {
+        const num = Number(value);
+        if (Number.isInteger(num) && num >= 1) {
+            count += 1;
+        }
+    }
+    return count;
+});
+
+/** 转文本（null/undefined → 空串），不用 ?? 兜底 */
+function textOfInput(value) {
+    if (value === null || value === undefined) {
+        return '';
+    }
+    return String(value);
+}
+
+/** 候选列表里取第一个非空文本（显式判空循环，不用 || 链式兜底） */
+function firstNonEmpty(values) {
+    for (const v of values) {
+        const s = textOfInput(v).trim();
+        if (s) {
+            return s;
+        }
+    }
+    return '';
+}
+
+/** 弹窗行：已配置项排前面，其余按中文名排；列表外（已删渠道）的旧配置也列出来方便清理 */
+const dailyRows = computed(() => {
+    const names = new Map();
+    const logos = new Map();
+    for (const opt of dailyFamilyOptions.value) {
+        names.set(opt.family, opt.label);
+        logos.set(opt.family, opt.logoProvider);
+    }
+    const keys = new Set(Object.keys(dailyDraftInputs.value));
+    for (const opt of dailyFamilyOptions.value) {
+        keys.add(opt.family);
+    }
+    const rows = [];
+    for (const key of keys) {
+        let label = `${key}（列表外）`;
+        if (names.has(key)) {
+            label = names.get(key);
+        }
+        let logo = key;
+        if (logos.has(key)) {
+            logo = logos.get(key);
+        }
+        const raw = Number(dailyDraftInputs.value[key]);
+        let configured = false;
+        if (Number.isInteger(raw) && raw >= 1 && raw <= 100000) {
+            configured = true;
+        }
+        rows.push({ family: key, label, logoProvider: logo, configured });
+    }
+    rows.sort((left, right) => {
+        if (left.configured !== right.configured) {
+            if (left.configured) {
+                return -1;
+            }
+            return 1;
+        }
+        return left.label.localeCompare(right.label, 'zh-CN');
+    });
+    return rows;
+});
 
 /** 剥掉接入前缀，供 ProviderLogo 按裸渠道 id 查图标 */
 function logoProviderOf(key) {
@@ -212,9 +299,10 @@ async function loadChannelLimits() {
         return;
     }
     try {
-        const [config, accessChannels] = await Promise.all([
+        const [config, accessChannels, rangeInfo] = await Promise.all([
             fetchConfig(),
-            fetchAccessChannels().catch(() => null)
+            fetchAccessChannels().catch(() => null),
+            fetchBalanceRange().catch(() => null)
         ]);
         channelLimits.value = { ...(config?.routing?.channelLimits ?? {}) };
         const global = Number(config?.routing?.maxInFlightPerChannel);
@@ -222,6 +310,37 @@ async function loadChannelLimits() {
             globalLimit.value = Math.floor(global);
         }
         configRevision.value = config?.db?.revision ?? null;
+        // 单号日调用上限草稿与渠道族候选（族键与 balanceRange 同口径：裸族键如 dumate）
+        const dlRaw = config?.routing?.dailyCallLimit;
+        let dlEnabled = false;
+        const dlProviders = {};
+        if (dlRaw && typeof dlRaw === 'object') {
+            if (dlRaw.enabled === true) {
+                dlEnabled = true;
+            }
+            if (dlRaw.providers && typeof dlRaw.providers === 'object' && !Array.isArray(dlRaw.providers)) {
+                for (const [k, v] of Object.entries(dlRaw.providers)) {
+                    const key = String(k).trim().toLowerCase();
+                    const num = Number(v);
+                    if (key && Number.isInteger(num) && num >= 1) {
+                        dlProviders[key] = num;
+                    }
+                }
+            }
+        }
+        dailyForm.value = { enabled: dlEnabled, providers: dlProviders };
+        const famOpts = [];
+        if (rangeInfo && Array.isArray(rangeInfo.providers)) {
+            for (const item of rangeInfo.providers) {
+                const fam = firstNonEmpty([item?.family, item?.provider]).toLowerCase();
+                if (fam && !famOpts.some(opt => opt.family === fam)) {
+                    const label = firstNonEmpty([item?.label, item?.provider, fam]);
+                    const logo = firstNonEmpty([item?.provider, fam]);
+                    famOpts.push({ family: fam, label, logoProvider: logo });
+                }
+            }
+        }
+        dailyFamilyOptions.value = famOpts;
         const families = new Map();
         const idMap = {};
         for (const channel of accessChannels?.channels ?? []) {
@@ -280,6 +399,108 @@ function closeLimitModal() {
 function onModalKeydown(event) {
     if (event.key === 'Escape' && limitModalOpen.value) {
         closeLimitModal();
+    }
+    if (event.key === 'Escape' && dailyModalOpen.value && !dailySaving.value) {
+        closeDailyModal();
+    }
+}
+
+/** 打开单号日上限弹窗：从当前已保存配置重建输入草稿（空串 = 该渠道族不限） */
+function openDailyModal() {
+    dailyError.value = '';
+    const draft = {};
+    for (const opt of dailyFamilyOptions.value) {
+        draft[opt.family] = '';
+    }
+    const providers = dailyForm.value && dailyForm.value.providers;
+    if (providers && typeof providers === 'object') {
+        for (const [k, v] of Object.entries(providers)) {
+            draft[k] = String(v);
+        }
+    }
+    dailyDraftInputs.value = draft;
+    dailyModalOpen.value = true;
+}
+
+function closeDailyModal() {
+    if (dailySaving.value) {
+        return;
+    }
+    dailyModalOpen.value = false;
+    dailyError.value = '';
+}
+
+function onDailyInput(family, value) {
+    dailyDraftInputs.value = { ...dailyDraftInputs.value, [family]: textOfInput(value) };
+}
+
+function dailySaveButtonText() {
+    if (dailySaving.value) {
+        return '保存中…';
+    }
+    return '保存设置';
+}
+
+/** 一键清空全部渠道上限（只改草稿，点「保存」才落库） */
+function clearAllDailyDrafts() {
+    const next = {};
+    for (const key of Object.keys(dailyDraftInputs.value)) {
+        next[key] = '';
+    }
+    dailyDraftInputs.value = next;
+}
+
+/** 保存单号日上限（先本地逐条校验整数范围，再带 revision 走 PUT /api/router/config） */
+async function saveDailyLimit() {
+    const providers = {};
+    for (const [key, value] of Object.entries(dailyDraftInputs.value)) {
+        const raw = textOfInput(value).trim();
+        if (!raw) {
+            continue;
+        }
+        const num = Number(raw);
+        if (!Number.isInteger(num) || num < 1 || num > 100000) {
+            dailyError.value = `渠道「${key}」每天次数必须是 1～100000 的整数（留空 = 不限）`;
+            return;
+        }
+        providers[key] = num;
+    }
+    const enabled = dailyForm.value.enabled === true;
+    dailySaving.value = true;
+    dailyError.value = '';
+    try {
+        const payload = await saveConfig({ dailyCallLimit: { enabled, providers } }, configRevision.value);
+        const saved = payload?.routing?.dailyCallLimit;
+        if (saved && typeof saved === 'object' && saved.providers && typeof saved.providers === 'object') {
+            dailyForm.value = { enabled: saved.enabled === true, providers: { ...saved.providers } };
+        } else {
+            dailyForm.value = { enabled, providers };
+        }
+        if (payload?.db && Number.isFinite(Number(payload.db.revision))) {
+            configRevision.value = Number(payload.db.revision);
+        }
+        const nextDraft = {};
+        for (const opt of dailyFamilyOptions.value) {
+            nextDraft[opt.family] = '';
+        }
+        for (const [k, v] of Object.entries(dailyForm.value.providers)) {
+            nextDraft[k] = String(v);
+        }
+        dailyDraftInputs.value = nextDraft;
+        dailyModalOpen.value = false;
+        load(false);
+    } catch (error) {
+        if (error && Number(error.status) === 409) {
+            dailyError.value = '配置已被别处修改（版本冲突）：请关闭弹窗后点页面「刷新」，再重新打开保存';
+        } else {
+            let msg = '未知错误';
+            if (error && error.message) {
+                msg = error.message;
+            }
+            dailyError.value = `保存失败：${msg}`;
+        }
+    } finally {
+        dailySaving.value = false;
     }
 }
 
@@ -395,6 +616,7 @@ const summary = computed(() => snapshot.value?.summary ?? {
     withGroups: 0,
     hit: 0,
     accountHit: 0,
+    routerBlocked: 0,
     pendingReadings: 0
 });
 
@@ -606,19 +828,48 @@ function readingText(reading, condition, row) {
     return `${fmtNumber(reading.value)}${unit ? ` ${unit}` : ''}`;
 }
 
-/** 账号行的整体状态：整号被拦 / 按模型受限 / 正常 */
+/** 网关限制器条件组的命中徽标（只代表网关条件组，不代表 Router 自有闸） */
 function accountBadge(row) {
     if (row.anyHit) {
         const accountHit = row.groups.some(group => group.state?.hit === true && group.state?.account === true);
         if (accountHit) {
-            return { text: '整号被跳过', cls: 'danger', title: '有整号级条件组此刻命中：网关转发时会跳过这个号' };
+            return { text: '网关整号跳过', cls: 'danger', title: '网关限制器条件组：有整号级条件组此刻命中，网关转发时会跳过这个号' };
         }
-        return { text: '按模型受限', cls: 'warn', title: '有带模型限定的条件组命中：这些模型被跳过，同号其它模型照常' };
+        return { text: '网关按模型受限', cls: 'warn', title: '网关限制器条件组：带模型限定的条件组命中，这些模型被跳过，同号其它模型照常' };
     }
     if (row.groupCount > 0 && !row.readingsMatched) {
-        return { text: '读数待同步', cls: 'info', title: '条件组与余额快照还没对齐，这一轮看不出是否命中' };
+        return { text: '读数待同步', cls: 'info', title: '网关条件组与余额快照还没对齐，这一轮看不出网关是否命中' };
     }
-    return { text: '未触发', cls: 'ok', title: '当前没有任何条件组命中' };
+    return { text: '网关未触发', cls: 'ok', title: '网关限制器条件组：当前没有任何条件组命中（下方若另有「Router …闸」，那是 Router 本地拦的）' };
+}
+
+/** Router 自有闸说明数组（后端 limiterView 已算好，纯前端兜底成数组） */
+function routerBlocksOf(row) {
+    if (!row || !Array.isArray(row.routerBlocks)) {
+        return [];
+    }
+    return row.routerBlocks;
+}
+
+/** 日调用计数展示：只在「本族已启用日上限」时显示「今日调用 X / Y 次」 */
+function dailyUsageText(row) {
+    const d = row && row.dailyLimit;
+    if (!d || d.active !== true) {
+        return '';
+    }
+    let text = `今日调用 ${fmtNumber(d.count)} / ${fmtNumber(d.maxPerDay)} 次`;
+    if (d.blocked === true) {
+        text = `${text}（已封顶）`;
+    }
+    return text;
+}
+
+function dailyUsageTip(row) {
+    const d = row && row.dailyLimit;
+    if (!d || d.active !== true) {
+        return '';
+    }
+    return `单号日调用次数上限（Router 自有闸）：到 ${d.maxPerDay} 次今天不再选这个号，北京时间次日 0 点自动恢复（不锁号、不影响其它号）。计数按真实发去上游的请求次数计（含重试）。`;
 }
 
 /** 账号余额读数：未查询不拿 0 冒充 */
@@ -661,6 +912,16 @@ function balanceText(row) {
                         <span>并发上限</span>
                         <span v-if="overriddenLimitCount > 0" class="lim-limit-badge">{{ overriddenLimitCount }}</span>
                     </button>
+                    <button
+                        v-if="showChannelLimits"
+                        type="button"
+                        class="btn small lim-limit-trigger"
+                        title="按渠道设置单号每天最多调用次数（Router 自有闸，不写网关限制器；达到后只跳过该号到次日 0 点）"
+                        @click="openDailyModal()"
+                    >
+                        <span>单号日上限</span>
+                        <span v-if="dailyConfiguredCount > 0" class="lim-limit-badge">{{ dailyConfiguredCount }}</span>
+                    </button>
                     <button class="btn small" :disabled="loading" title="重读 Router 本地快照，不访问网关" @click="load(false)">刷新</button>
                     <button class="btn small" :disabled="loading" :title="syncButtonTitle()" @click="load(true)">同步</button>
                 </div>
@@ -676,13 +937,17 @@ function balanceText(row) {
                     <b>{{ summary.withGroups }}</b>
                     <span>带条件组</span>
                 </div>
-                <div class="lim-stat hit">
+                <div class="lim-stat hit" title="网关限制器条件组此刻命中的账号数">
                     <b>{{ summary.hit }}</b>
-                    <span>此刻命中</span>
+                    <span>网关限制器命中</span>
                 </div>
-                <div class="lim-stat hit">
+                <div class="lim-stat hit" title="网关整号级条件组命中的账号数">
                     <b>{{ summary.accountHit }}</b>
-                    <span>整号被跳过</span>
+                    <span>网关整号跳过</span>
+                </div>
+                <div v-if="!props.accessId" class="lim-stat" title="被 Router 自己的区间限制 / 零额度硬闸 / 日预算闸拦着的账号数（与网关条件组命中分开统计）">
+                    <b>{{ summary.routerBlocked }}</b>
+                    <span>Router 自有闸拦截</span>
                 </div>
                 <div class="lim-stat pending">
                     <b>{{ summary.pendingReadings }}</b>
@@ -712,8 +977,8 @@ function balanceText(row) {
                         <button class="seg-btn" :class="{ active: !onlyHit }" @click="onlyHit = false">
                             全部 <b class="seg-count">{{ summary.accounts }}</b>
                         </button>
-                        <button class="seg-btn" :class="{ active: onlyHit }" @click="onlyHit = true">
-                            只看已触发 <b class="seg-count">{{ summary.hit }}</b>
+                        <button class="seg-btn" :class="{ active: onlyHit }" @click="onlyHit = true" title="只筛网关限制器条件组此刻命中的账号（不含仅被 Router 区间闸拦住的号）">
+                            只看网关命中 <b class="seg-count">{{ summary.hit }}</b>
                         </button>
                     </div>
                 </div>
@@ -838,7 +1103,21 @@ function balanceText(row) {
                                         <i class="chip-dot"></i>{{ accountBadge(row).text }}
                                     </span>
                                     <div v-if="!row.enabled" class="lim-cell-note">账号已停用</div>
-                                    <div v-else-if="row.limited && !row.anyHit" class="lim-cell-note">网关标记受限</div>
+                                    <div
+                                        v-for="b in routerBlocksOf(row)"
+                                        :key="b.kind"
+                                        class="lim-cell-note lim-router-block"
+                                        :title="b.title"
+                                    >{{ b.text }}</div>
+                                    <div
+                                        v-if="routerBlocksOf(row).length === 0 && row.limited && !row.anyHit"
+                                        class="lim-cell-note"
+                                    >受限（非本页条件组命中）</div>
+                                    <div
+                                        v-if="dailyUsageText(row)"
+                                        class="lim-cell-note lim-daily-count"
+                                        :title="dailyUsageTip(row)"
+                                    >{{ dailyUsageText(row) }}</div>
                                 </td>
                             </tr>
                         </tbody>
@@ -848,7 +1127,7 @@ function balanceText(row) {
 
             <div class="acct-footer">
                 <span class="footer-note">
-                    共 {{ summary.accounts }} 个账号 · {{ summary.withGroups }} 个带条件组 · 此刻命中 {{ summary.hit }} 个（整号 {{ summary.accountHit }} 个）
+                    共 {{ summary.accounts }} 个账号 · 网关条件组命中 {{ summary.hit }} 个（整号 {{ summary.accountHit }} 个）<template v-if="!props.accessId"> · Router 自有闸拦截 {{ summary.routerBlocked }} 个</template>
                 </span>
                 <span class="footer-note">{{ readonlyFooter() }}</span>
             </div>
@@ -941,6 +1220,79 @@ function balanceText(row) {
                             <template v-else>全部恢复默认</template>
                         </button>
                         <button type="button" class="btn small primary" @click="closeLimitModal">完成</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 单号日调用次数上限弹窗（Router 选号门卫，不写网关 limiterGroups） -->
+        <div v-if="dailyModalOpen" class="acct-modal-mask" @click.self="closeDailyModal">
+            <div class="acct-modal lim-limits-modal lim-daily-modal" role="dialog" aria-modal="true" aria-label="单号日调用次数上限">
+                <div class="acct-modal-head lim-limits-head">
+                    <div class="lim-limits-head-text">
+                        <div class="acct-modal-title">单号日调用次数上限</div>
+                        <div class="acct-modal-sub">
+                            Router 选号门卫闸 · 保存即生效 · 达到上限只跳过该号到次日 0 点，不锁号、不连坐渠道、不写网关限制器
+                        </div>
+                    </div>
+                    <button type="button" class="btn small" :disabled="dailySaving" @click="closeDailyModal">关闭</button>
+                </div>
+
+                <div class="lim-daily-switch-row">
+                    <span class="lim-daily-switch-label">启用单号日调用上限</span>
+                    <n-switch
+                        :value="dailyForm.enabled"
+                        size="small"
+                        @update:value="(v) => { dailyForm = { enabled: v === true, providers: dailyForm.providers }; }"
+                    />
+                    <span class="lim-daily-switch-hint">
+                        开关与渠道次数都要保存后才生效；只给填了次数的渠道设限，留空的渠道不限
+                    </span>
+                </div>
+
+                <div v-if="dailyError" class="lim-limits-err">{{ dailyError }}</div>
+
+                <div class="lim-limits-list">
+                    <div v-if="dailyRows.length === 0" class="lim-limits-empty">还没读到渠道清单，请关闭弹窗刷新页面后重试</div>
+                    <div
+                        v-for="row in dailyRows"
+                        :key="row.family"
+                        class="lim-limits-item lim-daily-item"
+                        :class="{ 'is-overridden': row.configured }"
+                    >
+                        <div class="lim-limits-channel">
+                            <ProviderLogo :provider="row.logoProvider" :label="row.label" :size="18" :radius="5" />
+                            <div class="lim-limits-meta">
+                                <span class="lim-limits-name">{{ row.label }}</span>
+                                <span class="lim-limits-state">族键 {{ row.family }} · 留空不限</span>
+                            </div>
+                        </div>
+                        <div class="lim-daily-input-wrap">
+                            <input
+                                type="number"
+                                class="lim-daily-input"
+                                min="1"
+                                max="100000"
+                                step="1"
+                                placeholder="不限"
+                                :value="dailyDraftInputs[row.family]"
+                                :disabled="dailySaving"
+                                @input="onDailyInput(row.family, $event.target.value)"
+                            />
+                            <span class="lim-daily-unit">次 / 天</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="lim-limits-foot">
+                    <span class="lim-limits-foot-note">
+                        按「真实发给上游的请求次数」计（含本单重试，选路与探测不计）；计数落盘重启不丢，跨北京时间 0 点自动清零
+                    </span>
+                    <div class="lim-limits-foot-ops">
+                        <button type="button" class="btn small" :disabled="dailySaving" @click="clearAllDailyDrafts">清空全部次数</button>
+                        <button type="button" class="btn small primary" :disabled="dailySaving" @click="saveDailyLimit">
+                            {{ dailySaveButtonText() }}
+                        </button>
                     </div>
                 </div>
             </div>
@@ -1318,6 +1670,69 @@ function balanceText(row) {
     margin-top: 4px;
     font-size: 10.5px;
     color: var(--muted);
+}
+
+/* Router 自有闸说明：用琥珀色与网关限制器的红色命中徽标区分开，鼠标悬停看完整原因 */
+.lim-router-block {
+    color: #b45309;
+    font-weight: 500;
+    line-height: 1.35;
+}
+
+.lim-daily-count {
+    color: var(--muted);
+}
+
+.lim-daily-modal {
+    max-width: 720px;
+}
+
+.lim-daily-switch-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.lim-daily-switch-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.lim-daily-switch-hint {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.lim-daily-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.lim-daily-input {
+    width: 96px;
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 12px;
+    text-align: right;
+    background: var(--card, #fff);
+    color: var(--text);
+}
+
+.lim-daily-input:focus {
+    outline: none;
+    border-color: var(--primary, #2563eb);
+}
+
+.lim-daily-unit {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
 }
 
 .lim-none {

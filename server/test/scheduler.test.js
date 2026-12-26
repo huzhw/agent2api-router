@@ -711,6 +711,79 @@ test('区间限制停选：活跃号因 balanceRange 不可用时不等换号锁
     assert.equal(otherPick, null, '其它原因（余额受限等）仍按原口径等换号锁');
 });
 
+test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dailyCallLimit，且不混同区间限制放宽换号锁', () => {
+    const makeScheduler = (switchLockSec) => {
+        const config = { routing: routingOf({ switchLockSec }) };
+        const channelState = createChannelState(config);
+        const registry = {
+            isModelEnabled: () => true,
+            isAccountRoutable: (account) => {
+                if (account.dailyLimit && account.dailyLimit.blocked === true) {
+                    return false;
+                }
+                return true;
+            },
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null })
+        };
+        return { scheduler: createScheduler({ config, channelState, registry }), channelState };
+    };
+    const dailyBlockedAcc = {
+        ...accountOf('a', 'acc1'),
+        limitedReason: 'dailyCallLimit',
+        dailyLimit: { active: true, blocked: true, count: 100, maxPerDay: 100 }
+    };
+
+    // 1. 渠道 a 唯一号达日上限，渠道 b 可接：换到 b，且 trace.droppedMembers 里记到 acc1 的 dailyCallLimit
+    const first = makeScheduler(0);
+    const memberA = memberOf('a', 'm1', 'acc1');
+    memberA.accounts = ['acc1'];
+    const memberB = memberOf('b', 'm1', 'acc2');
+    memberB.accounts = ['acc2'];
+    const pickedB = first.scheduler.select({
+        pools: [poolOf('p1', [memberA]), poolOf('p2', [memberB])],
+        accounts: [dailyBlockedAcc, accountOf('b', 'acc2')],
+        body: bodyOf()
+    });
+    assert.ok(pickedB, 'a 达日上限后 b 应能接上');
+    assert.equal(pickedB.provider, 'b');
+    const traceDrops = pickedB.trace ? pickedB.trace.droppedMembers : [];
+    const memberDrop = traceDrops.find(item => item.provider === 'a' && item.reason === 'noUsableAccount');
+    assert.ok(memberDrop, 'a 的唯一条目应因 noUsableAccount 进 droppedMembers');
+    const blockHit = (memberDrop.blocks || []).find(b => b.accountId === 'acc1');
+    assert.ok(blockHit, 'blocks 里必须带 acc1');
+    assert.equal(blockHit.reason, 'dailyCallLimit');
+    assert.equal(blockHit.dailyLimitBlocked, true);
+    assert.equal(blockHit.balanceRangeBlocked, false, '日预算不能标成区间限制');
+
+    // 2. 活跃号 acc1 达日上限、同渠道还有 acc2：换号锁 900 秒时不像区间限制那样放宽换号锁
+    const locked = makeScheduler(900);
+    const memberBoth = memberOf('a', 'm1', 'acc1');
+    memberBoth.accounts = ['acc1', 'acc2'];
+    const accountsBoth = [dailyBlockedAcc, accountOf('a', 'acc2')];
+    locked.channelState.activate('a', 'acc1');
+    const lockedPick = locked.scheduler.select({
+        pools: [poolOf('p1', [memberBoth])],
+        accounts: accountsBoth,
+        body: bodyOf()
+    });
+    assert.equal(lockedPick, null, '日预算到顶不放宽换号锁，锁期内不直接换号');
+
+    // 3. 换号锁到期（0 秒）后换到 acc2，换号原因记 dailyCallLimit 且 switchBypassLock 为 false
+    const unlocked = makeScheduler(0);
+    unlocked.channelState.activate('a', 'acc1');
+    const switchPick = unlocked.scheduler.select({
+        pools: [poolOf('p1', [memberBoth])],
+        accounts: accountsBoth,
+        body: bodyOf()
+    });
+    assert.ok(switchPick);
+    assert.equal(switchPick.accountId, 'acc2');
+    assert.equal(switchPick.switchBypassLock, false);
+    assert.equal(switchPick.switchInfo && switchPick.switchInfo.reason, 'dailyCallLimit');
+});
+
 test('限制器按模型拦下：只跳过该组合，同号其他模型照常', () => {
     // ZCode 形状：同一渠道同一号，GLM-5.3-Flash 额度用尽被网关拦，GLM-5.4 照常
     const blocked = new Map([['acc1', new Set(['m1'])]]);

@@ -20,6 +20,7 @@ export const BLOCK_REASONS = {
     // 换号流水 / 决策快照会带这个码，页面要能翻成人话（原来落到原始英文码）
     excludedThisRequest: '本单已在此号上被网关限制器拦下（本单换号，不锁号）',
     notRoutable: '账号受限（网关标记不可取用）',
+    dailyCallLimit: '达今日调用次数上限（Router 单号日预算，次日 0 点恢复）',
     noGroup: '单号组未就绪',
     featureBlocked: '账号不支持工具调用（上游限制）',
     accountModelExcluded: '该号没这个模型的权限（上游限制，同号其他模型照常）',

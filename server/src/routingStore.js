@@ -2,6 +2,7 @@ import { DEFAULTS } from './config.js';
 import { createDb } from './db.js';
 import { normalizeGatewayReserve } from './gatewayReserve.js';
 import { normalizeBalanceRange } from './balanceRange.js';
+import { normalizeDailyCallLimit } from './dailyCallLimit.js';
 import { normalizeAccess } from './access.js';
 import { normalizeModelId } from '../../shared/modelMeta.js';
 import { normalizeTierList } from '../../shared/channelTier.js';
@@ -102,7 +103,7 @@ export function taskFailRowOf(row) {
  * 整块 JSON 参数键：与标量分开存 router_setting 的独立一行（免改表结构）。
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
-const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'balanceRange', 'visionDisabledProviders', 'visionEnabledProviders',
+const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'balanceRange', 'dailyCallLimit', 'visionDisabledProviders', 'visionEnabledProviders',
     'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders', 'backupProviders'];
 
 /**
@@ -381,6 +382,7 @@ export function normalizeRouting(input) {
     routing.contextLimits = normalizeContextLimits(source.contextLimits);
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.balanceRange = normalizeBalanceRange(source.balanceRange);
+    routing.dailyCallLimit = normalizeDailyCallLimit(source.dailyCallLimit);
     routing.access = normalizeAccess(source.access);
     // 按族并发上限覆盖（真源：router_channel_limit 表）：没配 = 空表 = 跟随全局值
     routing.channelLimits = normalizeChannelLimits(source.channelLimits);
@@ -920,6 +922,7 @@ export function createRoutingStore(config) {
         // 保留积分配置同理：老库没有这行 / 手工改过形状，都收回到稳定形状
         routing.gatewayReserve = normalizeGatewayReserve(routing.gatewayReserve);
         routing.balanceRange = normalizeBalanceRange(routing.balanceRange);
+        routing.dailyCallLimit = normalizeDailyCallLimit(routing.dailyCallLimit);
         // 候选渠道旧键迁移：老库只有 fallbackProviders（旧兜底语义），新键缺失时沿用旧名单。
         // 语义已改成「正常渠道繁忙时接的第二梯队」，名单本身不用改；保存后旧键不再写入。
         if (!Array.isArray(routing.candidateProviders) || routing.candidateProviders.length === 0) {

@@ -154,6 +154,80 @@ export function normalizeGroup(raw, readings = null) {
     };
 }
 
+/** 数字转展示文本（非有限数写「—」，绝不拿 0 冒充未知）。 */
+function numText(value) {
+    const n = Number(value);
+    if (value === null || value === undefined || value === '' || !Number.isFinite(n)) {
+        return '—';
+    }
+    return String(n);
+}
+
+/**
+ * Router 自有闸拦截原因清单（与「网关限制器条件组命中」彻底分开）。
+ *
+ * 为什么单独列：限制器页的 `limited` 字段是 Router 合并判出来的（区间限制攒分、零额度硬闸、
+ * 保留积分线、单号日预算都会让 `limited=true`），而 `anyHit` 只代表网关条件组此刻命中。
+ * 以前页面在 `limited && !anyHit` 时写「网关标记受限」，把 Router 的闸赖到网关头上。
+ *
+ * @param {object} input { balanceRange, dailyLimit, blockedSource }
+ * @returns {Array<{kind: string, text: string, title: string}>}
+ */
+export function routerBlockLinesOf({ balanceRange = null, dailyLimit = null, blockedSource = '' } = {}) {
+    const lines = [];
+    let rangeBlocked = false;
+    if (balanceRange && balanceRange.blocked === true) {
+        rangeBlocked = true;
+    } else if (!balanceRange && blockedSource === 'range') {
+        rangeBlocked = true;
+    }
+    if (rangeBlocked) {
+        if (balanceRange && balanceRange.unknown === true) {
+            lines.push({
+                kind: 'range',
+                text: 'Router 区间闸：读数异常跳过',
+                title: '余额读数缺失或查询失败，按区间限制规则跳过。这是 Router 自己的区间闸判的，与网关条件组是否命中无关。'
+            });
+        } else {
+            let remain = '—';
+            let floor = '—';
+            let ceil = '—';
+            if (balanceRange) {
+                remain = numText(balanceRange.remaining);
+                floor = numText(balanceRange.floor);
+                ceil = numText(balanceRange.ceil);
+            }
+            lines.push({
+                kind: 'range',
+                text: 'Router 区间闸：攒分中（未达放量上限）',
+                title: `区间限制还在攒分阶段（读数 ${remain}，下限 ${floor}，放量上限 ${ceil}）。攒到上限才放量，这是 Router 的迟滞闸，与网关条件组是否命中无关。`
+            });
+        }
+    }
+    if (dailyLimit && dailyLimit.blocked === true) {
+        lines.push({
+            kind: 'dailyLimit',
+            text: `Router 日预算闸：今日已调 ${numText(dailyLimit.count)} 次（上限 ${numText(dailyLimit.maxPerDay)}）`,
+            title: '达到单号每日调用次数上限，Router 今天不再给这个号派单（不写网关限制器、不写冷却锁、不影响其它号），北京时间次日 0 点自动恢复。'
+        });
+    }
+    if (blockedSource === 'zero') {
+        lines.push({
+            kind: 'zero',
+            text: 'Router 零额度硬闸：余额 ≤ 0',
+            title: '余额读数小于等于 0 触发 Router 零额度硬闸。这是 Router 本地判的，网关条件组不一定命中。'
+        });
+    }
+    if (blockedSource === 'threshold') {
+        lines.push({
+            kind: 'threshold',
+            text: 'Router 保留积分线：低于保留阈值',
+            title: '账号余额低于保留积分阈值（balanceThreshold），Router 本地跳过，不是网关条件组命中。'
+        });
+    }
+    return lines;
+}
+
 /**
  * 一个账号的限制器行：条件组 + 当前判定。
  *
@@ -188,6 +262,15 @@ export function buildLimiterRow(account, rawGroups, rawStates) {
     // 与原来手工逐字段判的类型口径一致（非数字 → null=未查询，unlimited 只认 true）；
     // 输入不是对象时 normalizeBalance 给 null，与原判 `account?.balance && typeof ... === 'object'` 等价
     const balance = normalizeBalance(account?.balance);
+    let balanceRange = null;
+    if (account && account.balanceRange && typeof account.balanceRange === 'object') {
+        balanceRange = { ...account.balanceRange };
+    }
+    let dailyLimit = null;
+    if (account && account.dailyLimit && typeof account.dailyLimit === 'object') {
+        dailyLimit = { ...account.dailyLimit };
+    }
+    const blockedSource = textOf(account && account.blockedSource);
     return {
         accountId: textOf(account?.id),
         provider: textOf(account?.provider),
@@ -198,6 +281,11 @@ export function buildLimiterRow(account, rawGroups, rawStates) {
         status: textOf(account?.status),
         limited: account?.limited === true,
         limitedReason: textOf(account?.limitedReason),
+        blockedSource,
+        balanceRange,
+        dailyLimit,
+        /** Router 自有闸的拦截说明（与上方网关条件组命中拆开显示） */
+        routerBlocks: routerBlockLinesOf({ balanceRange, dailyLimit, blockedSource }),
         /** 余额读数单位（条件阈值同单位）：读不到为空串，页面写「—」 */
         unit: balance && typeof balance.unit === 'string' ? balance.unit : '',
         balanceRemaining: balance ? numberOrNull(balance.remaining) : null,
@@ -282,6 +370,8 @@ export function buildLimiterSnapshot({ accounts = [], channels = [], groupsById 
         hit: rows.filter(row => row.anyHit).length,
         /** 整号被拦（跳过 / 禁用整号） */
         accountHit: rows.filter(row => row.groups.some(group => group.state?.hit === true && group.state?.account === true)).length,
+        /** 此刻被 Router 自有闸拦着的号（区间攒分 / 零额度 / 日预算等，与网关限制器命中分开统计） */
+        routerBlocked: rows.filter(row => Array.isArray(row.routerBlocks) && row.routerBlocks.length > 0).length,
         /** 读数没挂上的号（两路快照对不上，页面提示等下一轮） */
         pendingReadings: rows.filter(row => !row.readingsMatched && row.groupCount > 0).length
     };

@@ -251,6 +251,10 @@ function mapAccount(account, context) {
     const status = statusOf(account, context.now);
     const enabled = status !== 'disabled';
     const balance = balanceOf(account);
+    let dailyLimit = null;
+    if (account && account.dailyLimit && typeof account.dailyLimit === 'object') {
+        dailyLimit = { ...account.dailyLimit };
+    }
     return {
         id: textOf(account?.id),
         channelId: textOf(account?.provider),
@@ -279,6 +283,8 @@ function mapAccount(account, context) {
         balanceRange: account?.balanceRange && typeof account.balanceRange === 'object'
             ? { ...account.balanceRange }
             : null,
+        /** 单号日调用次数上限判定（Router 自有闸）：原样透传给内核门卫 */
+        dailyLimit,
         // 余额明细（逐份积分包 / 额度窗口，含到期）：调度器「到期优先」与排名页账号子表要读
         usage: account?.usage && typeof account.usage === 'object' ? account.usage : null,
         meta: accountMetaOf(account)
