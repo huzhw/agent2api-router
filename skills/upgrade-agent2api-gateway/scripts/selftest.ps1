@@ -24,6 +24,7 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'ps\prepare.ps1')
 . (Join-Path $PSScriptRoot 'ps\switch.ps1')
 . (Join-Path $PSScriptRoot 'ps\rollback.ps1')
+. (Join-Path $PSScriptRoot 'ps\patch.ps1')
 
 # ==============================================================================
 # Mocks. Defined after the dot-sourcing so they replace the real helpers.
@@ -201,6 +202,44 @@ function Get-TestFileText {
 
 # Build a fresh sandbox: an "old" installed program, a "new" release zip, a data
 # directory with a database, and the mock state of a running gateway.
+# Write the two simulated minified icon chunks with the same code shape as
+# upstream v3.7.6, plus an index.html that references the provider-icon chunk.
+function Write-TestIconChunks {
+    param([string]$UiDir, [string]$TableExtra = '', [string]$HookTopJs = '')
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    New-Item -ItemType Directory -Force -Path $chunksDir | Out-Null
+    $tableJs = 'const d={workbuddy:"assets/providers/workbuddy.png",zcode:"assets/providers/zcode.png",trae:"assets/providers/trae.png"' + $TableExtra + '};function n(s,e){return s?String(s[e]||""):""}export{d as B,n as p};'
+    Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icons-Cy9kZJCC.js') -Text $tableJs
+    $hookJs = $HookTopJs + 'function x(e,n=b[e]||""){const d=null;return w(d,n)}export{x as u};'
+    Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icon-hj4hJZMK.js') -Text $hookJs
+}
+
+function Rebuild-TestZip {
+    $s = $script:SelfTest
+    if (Test-Path -LiteralPath $s.ZipPath) { Remove-Item -LiteralPath $s.ZipPath -Force }
+    Compress-Archive -Path (Join-Path $s.NewPkg '*') -DestinationPath $s.ZipPath
+    $s.ExpectedSha = Get-Sha256 -Path $s.ZipPath
+}
+
+function New-TestPrepareConfig {
+    $s = $script:SelfTest
+    $cfg = New-TestConfig
+    $cfg.targetVersion = $s.TargetVersion
+    $cfg.zipUrl = 'https://example.invalid/release.zip'
+    $cfg.zipSize = (Get-Item -LiteralPath $s.ZipPath).Length
+    $cfg.expectedSha = $s.ExpectedSha
+    return $cfg
+}
+
+function New-PatchBodyConfig {
+    param([bool]$Apply, [bool]$Rollback, [string]$BackupName = '')
+    $cfg = New-TestConfig
+    $cfg.apply = $Apply
+    $cfg.rollback = $Rollback
+    $cfg.backupName = $BackupName
+    return $cfg
+}
+
 function Reset-Sandbox {
     $root = Join-Path ([IO.Path]::GetTempPath()) ('a2a-upgrade-selftest-' + [guid]::NewGuid().ToString('N'))
     $s = @{
@@ -232,13 +271,15 @@ function Reset-Sandbox {
     }
     # The "executables" are plain text files: only their bytes have to differ.
     Set-Content -LiteralPath (Join-Path $s.AppDir 'agent2api-server.exe') -Value 'old-program'
-    Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\index.html') -Value '<html>old</html>'
+    Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\index.html') -Value '<html>old<script type="module" src="./islands/chunks/provider-icon-hj4hJZMK.js"></script></html>'
     Set-Content -LiteralPath (Join-Path $s.AppDir 'ui\old-only.js') -Value 'old'
     Set-Content -LiteralPath (Join-Path $s.AppDir 'install-service.ps1') -Value '# old installer'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'agent2api-server.exe') -Value 'new-program'
-    Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\index.html') -Value '<html>new</html>'
+    Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\index.html') -Value '<html>new<script type="module" src="./islands/chunks/provider-icon-hj4hJZMK.js"></script></html>'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\new-only.js') -Value 'new'
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'ui\css\a.css') -Value 'a {}'
+    Write-TestIconChunks -UiDir (Join-Path $s.AppDir 'ui')
+    Write-TestIconChunks -UiDir (Join-Path $s.NewPkg 'ui')
     Set-Content -LiteralPath (Join-Path $s.NewPkg 'install-service.ps1') -Value '# new installer'
     $s.ZipPath = Join-Path $root 'release.zip'
     Compress-Archive -Path (Join-Path $s.NewPkg '*') -DestinationPath $s.ZipPath
@@ -335,7 +376,8 @@ function Test-Prepare {
     Assert-True ($p.reused -eq $false) 'first prepare downloads'
     Assert-Equal (Get-Sha256 -Path $p.zipPath) $s.ExpectedSha 'zip downloaded and verified'
     Assert-Equal $p.stagedExeSha $s.NewExeSha 'staged exe is the new program'
-    Assert-Equal $p.stagedUiCount 3 'staged ui file count'
+    Assert-Equal $p.stagedUiCount 5 'staged ui file count'
+    Assert-Equal $p.iconPatch.status 'patched' 'prepare patches the staged ui by default'
     Assert-Equal $p.fromVersion $s.OldVersion 'backup records the running version'
     Assert-Equal $p.oldExeSha $s.OldExeSha 'backup holds the old exe'
     Assert-True (Test-Path -LiteralPath (Join-Path $p.backupDir 'manifest.json')) 'manifest written'
@@ -562,6 +604,222 @@ function Test-RollbackLegacyBackup {
 # ==============================================================================
 
 $script:SelfTestRoots = @()
+function Test-IconPatchUnit {
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    $untouchedBefore = @(
+        (Get-Sha256 -Path (Join-Path $uiDir 'new-only.js')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'css\a.css')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js'))
+    )
+    # Preview (-DryRun) must not write anything.
+    $preview = Invoke-UiIconPatch -UiDir $uiDir -DryRun $true
+    Assert-Equal $preview.status 'would-patch' 'dry run reports would-patch'
+    Assert-True (Test-Path -LiteralPath (Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js')) 'dry run leaves old chunk in place'
+
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $p.status 'patched' 'patch applied'
+    Assert-Equal $p.written $true 'patch written'
+    Assert-Equal @($p.appliedItems).Count 6 'all six items applied when upstream lacks them'
+    Assert-Equal @($p.skippedOfficialItems).Count 0 'nothing skipped when upstream lacks all items'
+    Assert-Equal $p.chunkOldName 'provider-icon-hj4hJZMK.js' 'old chunk name reported'
+    Assert-True ($p.chunkNewName -like 'provider-icon-*.js' -and $p.chunkNewName -ne $p.chunkOldName) 'new hash chunk name generated'
+    Assert-True ($p.updatedRefCount -ge 1) 'referencing files updated'
+
+    $newChunkPath = Join-Path $uiDir ('islands\chunks\' + $p.chunkNewName)
+    Assert-True (Test-Path -LiteralPath $newChunkPath) 'new chunk exists'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js'))) 'old chunk removed'
+    $newText = [IO.File]::ReadAllText($newChunkPath, [Text.Encoding]::UTF8)
+    Assert-True ($newText.Contains('__a2aIconPick(n, e, b)')) 'fallback wrapper wired to upstream fallback value'
+    Assert-True ($newText.Contains('assets/providers/trae.png')) 'trae-cn alias present'
+    Assert-True ($newText.Contains('assets/providers/opencode-go.png')) 'opencode-go alias present'
+    Assert-True ($newText.Contains('assets/agents/kimi-code.png')) 'kimi icon present'
+
+    $indexText = [IO.File]::ReadAllText((Join-Path $uiDir 'index.html'), [Text.Encoding]::UTF8)
+    Assert-True ($indexText.Contains($p.chunkNewName)) 'index.html points at new chunk'
+    Assert-True (-not $indexText.Contains('provider-icon-hj4hJZMK.js')) 'index.html has no stale chunk reference'
+
+    # Untouched files keep identical bytes.
+    $untouchedAfter = @(
+        (Get-Sha256 -Path (Join-Path $uiDir 'new-only.js')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'css\a.css')),
+        (Get-Sha256 -Path (Join-Path $uiDir 'islands\chunks\provider-icons-Cy9kZJCC.js'))
+    )
+    Assert-Equal ($untouchedAfter -join ',') ($untouchedBefore -join ',') 'unrelated files untouched byte for byte'
+}
+
+function Test-IconPatchIdempotent {
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    $first = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    $shaBefore = Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $first.chunkNewName))
+    $second = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $second.status 'already-patched' 'second run reports already-patched'
+    Assert-Equal $second.plannedChange $false 'second run plans no change'
+    Assert-Equal $second.written $false 'second run writes nothing'
+    $shaAfter = Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $second.chunkNewName))
+    Assert-Equal $shaAfter $shaBefore 'chunk bytes unchanged on second run'
+}
+
+function Test-IconPatchOfficialPartialAndFull {
+    # A) Official already added trae-cn to the table and native -plugin handling:
+    # only those two items are skipped, and their branches are not injected.
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    Write-TestIconChunks -UiDir $uiDir -TableExtra ',"trae-cn":"assets/providers/trae.png"' -HookTopJs 'var a1="-plugin";'
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-True ($p.skippedOfficialItems -contains 'alias-trae-cn') 'official trae-cn skipped'
+    Assert-True ($p.skippedOfficialItems -contains 'plugin-suffix') 'official -plugin handling skipped'
+    Assert-True (-not ($p.appliedItems -contains 'alias-trae-cn')) 'trae-cn not in applied items'
+    Assert-True (-not ($p.appliedItems -contains 'plugin-suffix')) 'plugin-suffix not in applied items'
+    Assert-True ($p.appliedItems -contains 'custom-preset') 'custom-preset still applied'
+    $text = [IO.File]::ReadAllText((Join-Path $uiDir ('islands\chunks\' + $p.chunkNewName)), [Text.Encoding]::UTF8)
+    Assert-True (-not $text.Contains('if (p === "trae-cn")')) 'skipped trae-cn branch not injected'
+    Assert-True ($text.Contains('__a2aNormBase')) 'custom preset helper still injected'
+
+    # B) Official already handles custom presets: custom-preset skipped and its helper not emitted.
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    Write-TestIconChunks -UiDir $uiDir -HookTopJs 'var b1="wbPresetProviders";'
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-True ($p.skippedOfficialItems -contains 'custom-preset') 'official custom preset skipped'
+    Assert-True (-not ($p.appliedItems -contains 'custom-preset')) 'custom-preset not applied'
+    $text = [IO.File]::ReadAllText((Join-Path $uiDir ('islands\chunks\' + $p.chunkNewName)), [Text.Encoding]::UTF8)
+    Assert-True (-not $text.Contains('__a2aNormBase')) 'preset key helper not injected when skipped'
+    Assert-True ($text.Contains('kimi-code.png')) 'kimi fallback still injected'
+
+    # C) Official ships everything: patch skips entirely and touches zero files.
+    Reset-Sandbox
+    $uiDir = Join-Path $script:SelfTest.NewPkg 'ui'
+    $extra = ',"trae-cn":"assets/providers/trae.png","trae-global":"assets/providers/trae.png","opencode-go":"assets/providers/opencode-go.png"'
+    $hookPrefix = 'var a1="-plugin",b1="wbPresetProviders",c1="kimi-code";'
+    Write-TestIconChunks -UiDir $uiDir -TableExtra $extra -HookTopJs $hookPrefix
+    $hookPath = Join-Path $uiDir 'islands\chunks\provider-icon-hj4hJZMK.js'
+    $shaBefore = Get-Sha256 -Path $hookPath
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $p.status 'official-already-complete' 'all six official features detected'
+    Assert-Equal $p.officialComplete $true 'officialComplete flag set'
+    Assert-Equal $p.plannedChange $false 'no change planned when official complete'
+    Assert-Equal $p.written $false 'nothing written when official complete'
+    Assert-Equal $p.appliedItems.Count 0 'nothing applied when official complete'
+    Assert-Equal (Get-Sha256 -Path $hookPath) $shaBefore 'hook chunk bytes identical when official complete'
+    Assert-True (Test-Path -LiteralPath $hookPath) 'original chunk name kept when official complete'
+}
+
+function Test-PrepareIconPatchGuardAndSkip {
+    # Anchor mismatch must abort prepare BEFORE the service is touched.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    Write-Utf8NoBom -Path (Join-Path $s.NewPkg 'ui\islands\chunks\provider-icon-hj4hJZMK.js') -Text 'function broken(){return 1}'
+    Rebuild-TestZip
+    $cfg = New-TestPrepareConfig
+    $r = Invoke-PrepareBody $cfg
+    Assert-Equal $r.ok $false 'prepare fails when icon anchor missing'
+    Assert-Equal $r.stage 'icon-patch' 'prepare fails at icon-patch stage'
+    Assert-Equal $s.StopCount 0 'service never stopped on icon patch check failure'
+    Assert-Equal (Get-TestFileText (Join-Path $s.AppDir 'ui\old-only.js')) 'old' 'live ui untouched on icon patch failure'
+    Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'live exe untouched on icon patch failure'
+
+    # Explicit opt-out (--no-icon-patch -> iconPatch = $false) bypasses the broken anchor.
+    $skipCfg = New-TestPrepareConfig
+    $skipCfg.iconPatch = $false
+    $skip = Invoke-PrepareBody $skipCfg
+    Assert-Equal $skip.ok $true ('prepare with iconPatch=false succeeds: ' + [string]$skip.error)
+    Assert-Equal $skip.iconPatch.status 'disabled' 'iconPatch reported disabled'
+    Assert-Equal $skip.stagedUiCount 5 'staged ui count unchanged without patch'
+
+    # Official complete upstream package: default prepare skips cleanly without aborting.
+    Reset-Sandbox
+    $extra = ',"trae-cn":"assets/providers/trae.png","trae-global":"assets/providers/trae.png","opencode-go":"assets/providers/opencode-go.png"'
+    $hookPrefix = 'var a1="-plugin",b1="wbPresetProviders",c1="kimi-code";'
+    Write-TestIconChunks -UiDir (Join-Path $script:SelfTest.NewPkg 'ui') -TableExtra $extra -HookTopJs $hookPrefix
+    Rebuild-TestZip
+    $ok = Invoke-PrepareBody (New-TestPrepareConfig)
+    Assert-Equal $ok.ok $true ('prepare succeeds on official complete package: ' + [string]$ok.error)
+    Assert-Equal $ok.iconPatch.status 'official-already-complete' 'prepare reports official complete'
+    Assert-Equal $ok.stagedUiCount 5 'staged ui count stays 5 on official complete'
+    Assert-True (Test-Path -LiteralPath (Join-Path $ok.stagedDir 'ui\islands\chunks\provider-icon-hj4hJZMK.js')) 'original chunk kept on official complete'
+}
+
+function Test-PatchIconsApplyAndIdempotentSkip {
+    Reset-Sandbox
+    $s = $script:SelfTest
+    # Preview without apply.
+    $preview = Invoke-PatchBody (New-PatchBodyConfig -Apply $false -Rollback $false)
+    Assert-Equal $preview.ok $true ('patch preview ok: ' + [string]$preview.error)
+    Assert-Equal $preview.dryRun $true 'patch preview is dry run'
+    Assert-Equal $preview.skipped $false 'preview sees a needed patch'
+    Assert-Equal $s.StopCount 0 'preview never stops the service'
+    Assert-True (Test-Path -LiteralPath (Join-Path $s.AppDir 'ui\islands\chunks\provider-icon-hj4hJZMK.js')) 'preview leaves live chunk untouched'
+
+    # Apply without changing exe or db.
+    $liveIndexBefore = Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')
+    $r = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $false)
+    Assert-Equal $r.ok $true ('patch apply ok: ' + [string]$r.error)
+    Assert-Equal $r.stage 'done' 'patch apply reaches done'
+    Assert-True ($r.listenPidAfter -ne $r.listenPidBefore) 'patch apply restarted gateway pid'
+    Assert-Equal $r.panelVersion $s.OldVersion 'panel version unchanged'
+    Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'exe not replaced by icon patch'
+    Assert-Equal (Get-TestFileText (Join-Path $s.DataDir 'agent2api.db')) 'db-v1' 'database not touched by icon patch'
+    Assert-Equal $s.StopCount 1 'stopped once for icon patch apply'
+    Assert-Equal $s.StartCount 1 'started once for icon patch apply'
+
+    $liveChunk = Get-UiIconChunkFile -UiDir (Join-Path $s.AppDir 'ui')
+    Assert-Equal $liveChunk.Name $r.patch.chunkNewName 'live ui has patched chunk'
+    $leftoverDirs = @(Get-ChildItem -LiteralPath $s.AppDir -Directory | Where-Object { $_.Name -like 'ui-icon-*' })
+    Assert-Equal $leftoverDirs.Count 0 'no parking directory left in app dir'
+
+    # Backup is invisible to gateway --rollback and restorable by icon patch rollback.
+    Assert-Equal @(Get-GatewayBackupDirs -BackupsRoot $s.Backups).Count 0 'icon patch backup not picked by gateway rollback'
+    Assert-Equal @(Get-UiIconPatchBackupDirs -BackupsRoot $s.Backups).Count 1 'icon patch backup listed by its own finder'
+    Assert-True (Test-Path -LiteralPath (Join-Path $r.backupDir 'ui-old\index.html')) 'original ui moved into ui-icon-patch backup'
+    Assert-Equal (Get-TestFileText (Join-Path $r.backupDir 'ui-old\index.html')) $liveIndexBefore 'backup holds the exact original live index.html'
+
+    # Re-applying on an already patched live ui must skip WITHOUT restarting.
+    $again = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $false)
+    Assert-Equal $again.ok $true 'second icon patch apply ok'
+    Assert-Equal $again.skipped $true 'second icon patch apply skipped'
+    Assert-Equal $s.StopCount 1 'idempotent re-run does not restart the service'
+}
+
+function Test-PatchIconsRollbackAndFailureRecovery {
+    # 1) Explicit --patch-icons --rollback restores only ui and keeps exe and db.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $apply = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $false)
+    Assert-Equal $apply.ok $true 'initial patch applied before rollback test'
+    $pre = Invoke-PatchBody (New-PatchBodyConfig -Apply $false -Rollback $true)
+    Assert-Equal $pre.ok $true 'rollback preview ok'
+    Assert-Equal $pre.dryRun $true 'rollback preview is dry run'
+    Assert-Equal $s.StopCount 1 'rollback preview does not stop service'
+
+    $rb = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $true)
+    Assert-Equal $rb.ok $true ('icon patch rollback ok: ' + [string]$rb.error)
+    Assert-Equal $rb.patchPresent $false 'patch no longer present after rollback'
+    Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'exe still original after icon patch rollback'
+    Assert-Equal (Get-TestFileText (Join-Path $s.DataDir 'agent2api.db')) 'db-v1' 'db still original after icon patch rollback'
+    Assert-True ((Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')).Contains('provider-icon-hj4hJZMK.js')) 'original chunk reference restored'
+    Assert-Equal $rb.panelVersion $s.OldVersion 'version unchanged after rollback'
+
+    # 2) Verification failure during apply moves the original ui back automatically.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $originalIndex = Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')
+    $s.FailAt = 'health'
+    $bad = Invoke-PatchBody (New-PatchBodyConfig -Apply $true -Rollback $false)
+    Assert-Equal $bad.ok $false 'patch apply fails when health verification fails'
+    Assert-Equal $bad.stage 'health' 'failure reported at health stage'
+    Assert-Equal $bad.rolledBack $true ('original ui restored on failure: ' + [string]$bad.rollbackError)
+    Assert-Equal (Get-TestFileText (Join-Path $s.AppDir 'ui\index.html')) $originalIndex 'original ui content restored byte for byte'
+    Assert-True (Test-Path -LiteralPath (Join-Path $s.AppDir 'ui\old-only.js')) 'old ui files back after failure restore'
+    Assert-Equal (Get-Sha256 -Path (Join-Path $s.AppDir 'agent2api-server.exe')) $s.OldExeSha 'exe untouched after failure restore'
+    Assert-Equal (Get-TestFileText (Join-Path $s.DataDir 'agent2api.db')) 'db-v1' 'db untouched after failure restore'
+    Assert-Equal $s.ServiceState 'Running' 'service running again after failure restore'
+    Assert-True ((Get-ListenPid -Port 1) -gt 0) 'port listening again after failure restore'
+    $leftoverDirs = @(Get-ChildItem -LiteralPath $s.AppDir -Directory | Where-Object { $_.Name -like 'ui-icon-*' })
+    Assert-Equal $leftoverDirs.Count 0 'no parking directory left after failure restore'
+}
+
 $tests = @(
     'Test-Status',
     'Test-StatusReleaseWithoutChecksum',
@@ -575,7 +833,13 @@ $tests = @(
     'Test-RollbackProgramOnly',
     'Test-RollbackWithDb',
     'Test-RollbackPicksLatest',
-    'Test-RollbackLegacyBackup'
+    'Test-RollbackLegacyBackup',
+    'Test-IconPatchUnit',
+    'Test-IconPatchIdempotent',
+    'Test-IconPatchOfficialPartialAndFull',
+    'Test-PrepareIconPatchGuardAndSkip',
+    'Test-PatchIconsApplyAndIdempotentSkip',
+    'Test-PatchIconsRollbackAndFailureRecovery'
 )
 $failed = 0
 try {

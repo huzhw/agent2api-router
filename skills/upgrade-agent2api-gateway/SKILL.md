@@ -1,6 +1,6 @@
 ---
 name: upgrade-agent2api-gateway
-description: 升级笔记本（192.168.1.3）上的 Agent2API 网关（NSSM 服务 Agent2API-Gateway，18795）：查当前版本与最新正式版、下载校验官方服务端包、备份程序与数据库、停服替换、起服验收、失败自动还原、按备份回滚。凡是涉及「升级 / 更新 / 重装笔记本网关」「网关有新版本怎么上」「网关升级失败了怎么退回」时使用；不带参数一律只看不改，--apply 才动生产；改代码或配置仍按仓库规则先出方案等确认。
+description: 升级笔记本（192.168.1.3）上的 Agent2API 网关（NSSM 服务 Agent2API-Gateway，18795）：查当前版本与最新正式版、下载校验官方服务端包、自动打渠道图标兜底补丁、备份程序与数据库、停服替换、起服验收、失败自动还原、按备份回滚；支持单独给当前线上 ui 打图标补丁 / 回滚补丁（不换 exe、不动数据库）。凡是涉及「升级 / 更新 / 重装笔记本网关」「网关有新版本怎么上」「网关升级失败了怎么退回」「渠道图标缺失补丁」时使用；不带参数一律只看不改，--apply 才动生产；改代码或配置仍按仓库规则先出方案等确认。
 ---
 
 # 笔记本 Agent2API 网关升级
@@ -9,9 +9,9 @@ description: 升级笔记本（192.168.1.3）上的 Agent2API 网关（NSSM 服�
 
 ## 这个技能干什么
 
-笔记本生产网关（`Agent2API-Gateway`）的面板一键更新不可用、官方安装脚本也不能跑，升级只能**手工换包**。本技能把整套动作收进一个脚本：查版本 → 下载校验 → 备份 → 停服替换 → 起服验收 → 失败自动还原 → 按备份回滚。
+笔记本生产网关（`Agent2API-Gateway`）的面板一键更新不可用、官方安装脚本也不能跑，升级只能**手工换包**。本技能把整套动作收进一个脚本：查版本 → 下载校验 → 打图标补丁（可关） → 备份 → 停服替换 → 起服验收 → 失败自动还原 → 按备份回滚；也能在不升级版本的前提下给当前线上的 `ui` 单独打 / 回滚渠道图标兜底补丁。
 
-**它不判断「该不该升」**：新版本与现有数据、插件、Router 的兼容性要人先核对（第五节清单），核对无误才 `--apply`。
+**它不判断「该不该升」**：新版本与现有数据、插件、Router 的兼容性要人先核对（第四节清单），核对无误才 `--apply`。
 
 ## 一、部署形态（为什么只能手工换包）
 
@@ -44,33 +44,45 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --apply
 # 升（或退）到指定版本；--rollback 同理可加 --backup=<目录名> 指定备份
 node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --apply --version=3.7.6
 
+# 升级但不打渠道图标补丁（显式跳过，仅在确认上游写法变化或不需要补丁时用）
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --apply --no-icon-patch
+
+# 单独给当前线上 ui 打图标补丁（不换 exe、不动数据库；当前已是目标版本时用这个）
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --patch-icons                     # 只读预演检查报告
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --patch-icons --apply             # 执行（失败自动还原 ui）
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --patch-icons --rollback          # 预演回滚单独补丁的 ui
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --patch-icons --rollback --apply  # 还原最近一份 ui-icon-patch-* 备份的 ui
+node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --patch-icons --rollback --apply --backup=ui-icon-patch-<时间戳>
+
 # 回滚：不带 --apply 只预演（会还原哪份备份、动不动数据库）
 node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback
 node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --apply            # 只还原 exe + ui，数据库不动
 node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --apply --with-db  # 连数据库还原到备份时刻
 ```
 
-可选参数：`--backup=<目录名>` 指定备份、`--cred=<路径>` 换 WinRM 凭据文件（默认 `C:\Users\Administrator\.laptop-ops-cred.xml`）。
+可选参数：`--backup=<目录名>` 指定备份（普通回滚用 `gateway-*`，单独补丁回滚用 `ui-icon-patch-*`）、`--cred=<路径>` 换 WinRM 凭据文件（默认 `C:\Users\Administrator\.laptop-ops-cred.xml`）。`--no-icon-patch` 只用于升级；`--patch-icons` 不能与 `--version` / `--with-db` / `--no-icon-patch` 同用。
 
-**退出码**：`0` 成功；`1` 失败（未改动，或自动还原也失败需人工处理——脚本会打印手工恢复命令）；`2` 失败且已自动还原旧版本。任何失败先不带参数重跑一遍，看版本与 PID 确认现场。
+**退出码**：`0` 成功；`1` 失败（未改动，或自动还原也失败需人工处理——脚本会打印手工恢复命令）；`2` 失败且已自动还原旧版本（或自动还原原 `ui`）。任何失败先不带参数重跑一遍，看版本与 PID 确认现场。
 
 **脚本的边界**：
 
-- 只动程序目录（exe + ui）与备份目录，绝不碰数据目录里的账号 / 插件 / 配置，不碰 NSSM 服务定义与环境变量，不碰 Router；
+- 升级只动程序目录（exe + ui）与备份目录，绝不碰数据目录里的账号 / 插件 / 配置，不碰 NSSM 服务定义与环境变量，不碰 Router；
+- 单独 `--patch-icons` 只替换 `ui` 目录：不换 `agent2api-server.exe`、不备份也不还原数据库，版本号保持不变；备份存为 `_deploy-backups\ui-icon-patch-<时间戳>\`（不以 `gateway-` 开头，普通 `--rollback` 不会选中它）；
 - 只用官方包 `agent2api-server-windows-amd64.zip`，SHA-256 与 GitHub Release 的 `.sha256` 不一致在停服前就中止；已下载且校验通过的包会复用；
-- 停服 → 备份数据库 → 替换 → 起服 → 验收在同一次远程调用里完成（WinRM 断线不会留下半升级状态），验收项见第四节；
-- 停服窗口约 1～2 分钟，期间经 Router 的请求会失败重试（Router 有 10s→20s→40s→60s 退避，不用管）。
+- 停服 → 备份数据库 → 替换 → 起服 → 验收在同一次远程调用里完成（WinRM 断线不会留下半升级状态），验收项见第三节；单独补丁的 `ui` 切换与失败还原也在同一次远程调用里完成；
+- 升级停服窗口约 1～2 分钟；单独补丁只换 `ui`，停服窗口约十几秒，期间经 Router 的请求会失败重试（Router 有 10s→20s→40s→60s 退避，不用管）。
 
-## 三、脚本流程（四个阶段）
+## 三、脚本流程（五个阶段）
 
 | 阶段 | 做什么 | 失败时 |
 |---|---|---|
 | status（只读） | 服务状态、PID、当前版本、账号数、插件就绪数、最新正式版与官方校验值、备份清单 | 只报错，不动任何东西 |
-| prepare | 下载官方包并校验 SHA-256 → 解压到 `_pkgs\a2a-extract-<版本>` → 备份 exe + ui 到 `_deploy-backups\gateway-<旧版本>-<时间戳>\`（含 `manifest.json`） | 网关全程不受影响 |
+| prepare | 下载官方包并校验 SHA-256 → 解压到 `_pkgs\a2a-extract-<版本>` → **打图标补丁（停服前，可关）** → 备份 exe + ui 到 `_deploy-backups\gateway-<旧版本>-<时间戳>\`（含 `manifest.json`，记录补丁结果） | 网关全程不受影响（补丁锚点检查失败也在此阶段中止，未停服） |
 | switch | 停服（等进程退出，不硬杀）→ 备份数据库三件（db / wal / shm）→ 替换 exe 与 ui → 起服 → 逐项验收 | **验收不过就地还原 exe + ui + 数据库并起回旧版** |
-| rollback | 从备份还原（默认只还原程序；`--with-db` 才连库） | 还原前自动停服；带 `--with-db` 而备份里没有库时拒绝执行 |
+| patch（`--patch-icons`） | 预演直接只读检查线上 `ui`；执行时先把线上 `ui` 复制到临时目录打补丁 → 短暂停服 → 只替换 `ui` → 起服验收 | 检查失败在停服前中止、线上不动；验收不过**自动把原 `ui` 移回并起回服务**（`rolledBack=true`，退出码 2） |
+| rollback（`--rollback`） | 从 `gateway-*` 备份还原程序（`--with-db` 才连库）；`--patch-icons --rollback` 则从 `ui-icon-patch-*` 备份只还原 `ui` | 还原前自动停服；带 `--with-db` 而备份里没有库时拒绝执行 |
 
-验收硬标准（switch 内部逐项检查，全过才算成功）：
+升级 / 回滚验收硬标准（switch 内部逐项检查，全过才算成功）：
 
 1. 18795 监听 PID 变了（`/health` 返回 ok 单独不算数，旧进程也返回 ok）；
 2. `/health` 返回 `status=ok`；
@@ -78,7 +90,20 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 4. `/api/panel/status` 的版本 = 目标版本；
 5. 账号数不比升级前少。
 
-备份目录布局：`agent2api-server.exe` + `ui\`（被替换下来的旧 ui 放在 `ui-old\`）+ `install-service.ps1` + `db\agent2api.db*` + `manifest.json`（记录 fromVersion / toVersion / 各文件哈希；旧备份没有 manifest 时按目录名解析版本、ui 取 `ui\`）。
+单独 `patch` 阶段的验收硬标准：PID 变了 + `/health` ok + 插件全部 `ready` + 面板版本**保持为当前版本不变**（非空且可读）+ 线上文件数与打好补丁的副本一致且补丁 chunk 文件存在；**不检查账号数变化也不还原数据库**。
+
+### 渠道图标兜底补丁规则（`remote-common.ps1` 的 `Invoke-UiIconPatch`）
+
+只改 `ui/islands/chunks/` 下的 `provider-icon-*.js`（`useProviderIcon` 所在 chunk）**一个 chunk**（`provider-icons-*.js` 映射表只读不改）：
+
+1. **先检查官方修没修（6 个独立子项）**：内置表 `provider-icons-*.js` 是否已收 `trae-cn` / `trae-global` / `opencode-go`；`useProviderIcon` chunk 是否已含 `-plugin` 处理、`wbPresetProviders`/`presetKey`/`customList` 自定义预设兜底、`kimi-code`/`api.kimi.com` 兜底。**官方已具备的子项跳过不注入**（报告中列在 `skippedOfficialItems`）；**6 项官方全具备时整体跳过（`official-already-complete`），零文件改动、单独补丁连停服都不停**；已含补丁标记 `a2a-icon-patch-v1` 时幂等跳过（`already-patched`）。
+2. **官方结果优先**：包裹 `return useImageFallback(icon, fallback)` 的最终 fallback 值（注入 `__a2aIconPick`）——只要官方算出的 fallback 非空就原样返回官方结果；**只有官方算出空串**时才按本次未跳过子项的顺序补：内置别名映射（`trae-cn` / `trae-global` → `assets/providers/trae.png`，`opencode-go` → `assets/providers/opencode-go.png`）→ 剥 `-plugin` 后缀查内置表（`zcode-plugin` → `zcode.png`）→ 自定义渠道按 `presetKey`（或规范化 `baseUrl` 同项）取 `wbPresetProviders.iconOf` → `api.kimi.com` 域名返回 `assets/agents/kimi-code.png` → 仍空则返回空串（保持原首字母占位）。全部 `if/else` 写法，不 import 任何新模块。
+3. **唯一锚点校验，不过绝不硬打**：必须恰好匹配到 1 个 `provider-icon-*.js`（排除 `provider-icons-*`）、1 处 `function fn(p, fb = table[p] || "")` 函数签名（且 `table` 的下标变量名必须等于 `p`）和 1 处 `return hook(icon, fb)` 调用，同时不能与已有标识符重名；任一不满足**在写文件前直接抛错中止**。
+4. **换新文件名 + 同步改引用**：改完内容重算 SHA256 前 8 位生成 `provider-icon-<新hash>.js`，只把含旧文件名的 `.js` / `.html` 文件里的引用替换为新名，校验全目录无旧名残留后才删旧 chunk；`ui` 文件总数不变，未引用旧名的文件字节不动；新文件名避开 `immutable` 缓存，浏览器普通 F5 即生效。图标图片本身用网关自带的 `ui/assets/providers/` 与 `ui/assets/agents/` 资源，不往包里加图片。
+
+网关升级备份目录布局：`agent2api-server.exe` + `ui\`（`prepare` 备份的升级前原 ui）+ `ui-old\`（switch 时被替换下来的线上 ui，升级前若线上已打过补丁它也在里面）+ `install-service.ps1` + `db\agent2api.db*` + `manifest.json`（记录 fromVersion / toVersion / 各文件哈希与 `iconPatch` 摘要；旧备份没有 manifest 时按目录名解析版本、ui 取 `ui\`）。
+
+单独图标补丁备份目录布局（`_deploy-backups\ui-icon-patch-<时间戳>\`）：`ui-old\`（打补丁前的线上原 `ui` 完整目录）+ `manifest.json`（`kind = ui-icon-patch`、版本与补丁摘要）。回滚它只用 `--patch-icons --rollback [--apply]`，不要用普通 `--rollback`。
 
 ## 四、升级前核对清单（`--apply` 之前必须过一遍）
 
@@ -96,16 +121,19 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 
 ## 五、坑
 
-- **ps/ 下的脚本必须纯 ASCII**：Windows PowerShell 5.1 对无 BOM 文件按系统 ANSI 代码页解析，一个中文字符就能把引号配错、报「缺少右}」。`upgrade-gateway.mjs` 每次运行都会检查这一点。
+- **ps/ 下的脚本必须纯 ASCII**：Windows PowerShell 5.1 对无 BOM 文件按系统 ANSI 代码页解析，一个中文字符就能把引号配错、报「缺少右}」。`upgrade-gateway.mjs` 每次运行都会检查这一点（含 `patch.ps1`），新增/修改阶段脚本后同时检查 `selftest.ps1` 纯 ASCII。
+- **带 hash 的静态 chunk 响应头是 `max-age=31536000, immutable`**：禁止同名覆盖改内容（浏览器正常打开页面根本不会再请求旧文件名）；必须重算新 hash 文件名、替换所有 `.js` / `.html` 引用并确认无旧名残留后再删旧文件。固定入口 `islands/ui.js` 是 `no-cache, must-revalidate`，会指向新 chunk。
 - **PowerShell 变量名不区分大小写**：循环里写 `$assetName` 会直接覆盖参数 `$AssetName`，同名匹配永远失败；局部变量避开参数名的其他大小写变体。
 - **`nssm get` 输出是 UTF-16**：读出来要 `-replace "`0", ''` 清洗，否则字符串比较、`Test-Path` 全部落空。
 - **网关环境变量在 NSSM 的 `Parameters\AppEnvironmentExtra`**，不在服务注册表的 `Environment` 多字符串里；升级只换文件，这两处都不碰。
 - **数据迁移不自动回退**：新版本首次启动可能迁移 SQLite 且不会迁回来。所以切换失败时脚本把数据库连同程序一起还原；手工 `--rollback` 不带 `--with-db` 只还原程序时，要清楚库还停在新版结构上。
-- **`--with-db` 会丢数据**：还原到备份时刻，升级之后产生的请求流水一并回退。默认不还原库正是为此。
-- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、GitHub 网络层），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
+- **`--with-db` 会丢数据**：还原到备份时刻，升级之后产生的请求流水一并回退。默认不还原库正是为此；单独 `--patch-icons` 不碰数据库也不提供连库回滚。
+- **单独补丁备份目录绝不叫 `gateway-*`**：`Get-GatewayBackupDirs` 按 `gateway-*` 挑最新备份做普通回滚，若把只含 `ui` 的备份起成 `gateway-` 前缀，会让 `--rollback` 误选它并因缺 `exe` 失败。
+- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、GitHub 网络层，覆盖升级、回滚、补丁检查、官方部分/全部修好让位、单独补丁失败自动还原等 19 个场景），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
 
 ## 六、维护提示
 
 - 换服务名 / 端口 / 目录 / 凭据路径 → 同步改 `scripts/upgrade-gateway.mjs` 顶部常量、`SKILL.md` 第一节表格与 `docs/dev-spec` `08-15`。
 - 上游改了发布资产名（不再是 `agent2api-server-windows-amd64.zip`）→ 改 `ASSET_NAME` 常量与本文第二节。
+- 上游重构了 `useProviderIcon` 代码形态导致补丁在 `icon-patch` 检查阶段报错 → 只改 `remote-common.ps1` 里 `Invoke-UiIconPatch` 的检查规则 / 锚点正则 / helper 生成，同步补 `selftest.ps1` 场景并跑通；不要在没核对的情况下用 `--no-icon-patch` 掩盖问题。官方将来原生修复了对应子项 → 补丁会自动识别跳过，无需手工改代码；确认全部原生修复后可走升级观察报告里的 `official-already-complete` 结果。
 - 网关将来支持了一键更新（服务改回官方 `install-service.ps1` 形态）→ 本技能整体重写，`08-15` 同步。

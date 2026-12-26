@@ -435,3 +435,541 @@ function Restore-GatewayBackup {
         exeSha     = (Get-Sha256 -Path $liveExe)
     }
 }
+
+# ----------------------------------------------------------------------------
+# Provider icon fallback patch (ui only).
+#
+# Before touching a file it checks, item by item, what the upstream build
+# already provides (BUILTIN_PROVIDER_ICONS keys, native -plugin handling,
+# native custom preset fallback, native kimi fallback). Items already shipped
+# by upstream are skipped; when all items exist upstream it changes nothing.
+# At runtime the wrapper returns upstream's own non-empty fallback unchanged
+# and only computes a fallback when upstream produced an empty string.
+# Every anchor must match exactly once, otherwise it throws BEFORE any file
+# is written. Pure ASCII for Windows PowerShell 5.1.
+# ----------------------------------------------------------------------------
+
+function Get-UiIconSha8 {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        $hash = $sha.ComputeHash($bytes)
+        $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+        return $hex.Substring(0, 8)
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+# Find the single provider-icon chunk (the hook chunk, not provider-icons).
+function Get-UiIconChunkFile {
+    param([string]$UiDir)
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    if (-not (Test-Path -LiteralPath $chunksDir)) {
+        throw ('icon patch check failed: chunks directory missing: ' + $chunksDir)
+    }
+    $files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
+        ($_.Name -like 'provider-icon-*.js') -and ($_.Name -notlike 'provider-icons-*')
+    })
+    if ($files.Count -ne 1) {
+        throw ('icon patch check failed: expected exactly 1 provider-icon-*.js chunk, found ' + [string]$files.Count)
+    }
+    return $files[0]
+}
+
+# Official-fix detector for one builtin alias key: is the key already in the upstream icon table?
+function Test-UiIconTableHasKey {
+    param([string]$IconTableText, [string]$Key)
+    if ($IconTableText -eq '') { return $false }
+    $pattern = "[,{]\s*[`"']?" + $Key + "[`"']?\s*:"
+    return [regex]::IsMatch($IconTableText, $pattern)
+}
+
+# Build the self-contained JS helper injected at the end of the provider-icon chunk.
+# Only branches for items in $AppliedItems are emitted; skipped upstream items
+# never appear in the injected code. Plain if/else, no ternary, no || defaults.
+function Build-UiIconHelperJs {
+    param([string[]]$AppliedItems)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('/*a2a-icon-patch-v1*/')
+    $lines.Add('function __a2aIconPick(n, p, t) {')
+    $lines.Add('  if (typeof n === "string") {')
+    $lines.Add('    if (n !== "") return n;')
+    $lines.Add('  }')
+    $lines.Add('  return __a2aIconFb(p, t);')
+    $lines.Add('}')
+    $lines.Add('function __a2aIconFb(p, t) {')
+    $lines.Add('  if (typeof p !== "string") return "";')
+    $lines.Add('  if (p === "") return "";')
+    if ($AppliedItems -contains 'alias-trae-cn') {
+        $lines.Add('  if (p === "trae-cn") return "assets/providers/trae.png";')
+    }
+    if ($AppliedItems -contains 'alias-trae-global') {
+        $lines.Add('  if (p === "trae-global") return "assets/providers/trae.png";')
+    }
+    if ($AppliedItems -contains 'alias-opencode-go') {
+        $lines.Add('  if (p === "opencode-go") return "assets/providers/opencode-go.png";')
+    }
+    if ($AppliedItems -contains 'plugin-suffix') {
+        $lines.Add('  var rest = p;')
+        $lines.Add('  while (rest.length > 7) {')
+        $lines.Add('    if (rest.lastIndexOf("-plugin") !== rest.length - 7) break;')
+        $lines.Add('    rest = rest.slice(0, rest.length - 7);')
+        $lines.Add('    if (t) {')
+        $lines.Add('      if (typeof t[rest] === "string" && t[rest] !== "") return t[rest];')
+        $lines.Add('    }')
+        $lines.Add('  }')
+    }
+    $needCustom = ($AppliedItems -contains 'custom-preset') -or ($AppliedItems -contains 'kimi')
+    if ($needCustom) {
+        $lines.Add('  return __a2aCustomIconFb(p);')
+    }
+    $lines.Add('  return "";')
+    $lines.Add('}')
+    if ($needCustom) {
+        if ($AppliedItems -contains 'custom-preset') {
+            $lines.Add('function __a2aNormBase(u) {')
+            $lines.Add('  var s = u.replace(/^\s+|\s+$/g, "");')
+            $lines.Add('  while (s.length > 0 && s.charAt(s.length - 1) === "/") { s = s.slice(0, s.length - 1); }')
+            $lines.Add('  return s;')
+            $lines.Add('}')
+        }
+        $lines.Add('function __a2aCustomIconFb(p) {')
+        $lines.Add('  if (typeof window === "undefined") return "";')
+        $lines.Add('  var wp = window.wbProviders;')
+        $lines.Add('  if (!wp || typeof wp.customList !== "function") return "";')
+        $lines.Add('  var list = wp.customList();')
+        $lines.Add('  if (!Array.isArray(list)) return "";')
+        $lines.Add('  var rec = null;')
+        $lines.Add('  for (var i = 0; i < list.length; i++) {')
+        $lines.Add('    if (list[i] && list[i].id === p) { rec = list[i]; break; }')
+        $lines.Add('  }')
+        $lines.Add('  if (!rec) return "";')
+        if ($AppliedItems -contains 'custom-preset') {
+            $lines.Add('  var presets = window.wbPresetProviders;')
+            $lines.Add('  if (typeof rec.presetKey === "string" && rec.presetKey !== "") {')
+            $lines.Add('    if (presets && typeof presets.iconOf === "function") {')
+            $lines.Add('      var ik = presets.iconOf(rec.presetKey);')
+            $lines.Add('      if (typeof ik === "string" && ik !== "") return ik;')
+            $lines.Add('    }')
+            $lines.Add('  }')
+            $lines.Add('  if (typeof rec.baseUrl === "string" && rec.baseUrl !== "") {')
+            $lines.Add('    if (presets && Array.isArray(presets.list) && typeof presets.iconOf === "function") {')
+            $lines.Add('      var target = __a2aNormBase(rec.baseUrl);')
+            $lines.Add('      for (var j = 0; j < presets.list.length; j++) {')
+            $lines.Add('        var pr = presets.list[j];')
+            $lines.Add('        if (!pr || typeof pr.baseUrl !== "string") continue;')
+            $lines.Add('        if (__a2aNormBase(pr.baseUrl) !== target) continue;')
+            $lines.Add('        var iu = presets.iconOf(pr.key);')
+            $lines.Add('        if (typeof iu === "string" && iu !== "") return iu;')
+            $lines.Add('      }')
+            $lines.Add('    }')
+            $lines.Add('  }')
+        }
+        if ($AppliedItems -contains 'kimi') {
+            $lines.Add('  if (typeof rec.baseUrl === "string") {')
+            $lines.Add('    if (/^https?:\/\/([^/?#]+\.)?kimi\.com([/:?#]|$)/i.test(rec.baseUrl)) return "assets/agents/kimi-code.png";')
+            $lines.Add('  }')
+        }
+        $lines.Add('  return "";')
+        $lines.Add('}')
+    }
+    return ($lines -join "`n")
+}
+
+# Inspect a ui directory and optionally apply the icon fallback patch in place.
+# Returns a summary object; throws before writing any file when checks fail.
+function Invoke-UiIconPatch {
+    param([string]$UiDir, [bool]$DryRun = $false)
+
+    if (-not (Test-Path -LiteralPath (Join-Path $UiDir 'index.html'))) {
+        throw ('icon patch check failed: index.html not found under ' + $UiDir)
+    }
+    $chunkFile = Get-UiIconChunkFile -UiDir $UiDir
+    $oldName = [string]$chunkFile.Name
+    $text = [IO.File]::ReadAllText($chunkFile.FullName, [Text.Encoding]::UTF8)
+
+    if ($text.Contains('a2a-icon-patch-v1')) {
+        return [PSCustomObject]@{
+            ok                   = $true
+            status               = 'already-patched'
+            plannedChange        = $false
+            written              = $false
+            alreadyPatched       = $true
+            officialComplete     = $false
+            appliedItems         = @()
+            skippedOfficialItems = @()
+            chunkOldName         = $oldName
+            chunkNewName         = $oldName
+            updatedRefFiles      = @()
+            updatedRefCount      = 0
+        }
+    }
+
+    # Official-fix inspection (item by item).
+    $iconTableText = ''
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    $tableFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'provider-icons-*.js' })
+    if ($tableFiles.Count -eq 1) {
+        $iconTableText = [IO.File]::ReadAllText($tableFiles[0].FullName, [Text.Encoding]::UTF8)
+    }
+
+    $skippedOfficial = New-Object System.Collections.Generic.List[string]
+    $applied = New-Object System.Collections.Generic.List[string]
+    $aliasKeys = @(
+        @{ id = 'alias-trae-cn'; key = 'trae-cn' },
+        @{ id = 'alias-trae-global'; key = 'trae-global' },
+        @{ id = 'alias-opencode-go'; key = 'opencode-go' }
+    )
+    foreach ($item in $aliasKeys) {
+        if (Test-UiIconTableHasKey -IconTableText $iconTableText -Key ([string]$item.key)) {
+            $skippedOfficial.Add([string]$item.id)
+        } else {
+            $applied.Add([string]$item.id)
+        }
+    }
+
+    if ($text.Contains('"-plugin"') -or $text.Contains("'-plugin'")) {
+        $skippedOfficial.Add('plugin-suffix')
+    } else {
+        $applied.Add('plugin-suffix')
+    }
+
+    if ($text.Contains('wbPresetProviders') -or $text.Contains('presetKey') -or $text.Contains('customList')) {
+        $skippedOfficial.Add('custom-preset')
+    } else {
+        $applied.Add('custom-preset')
+    }
+
+    if ($text.Contains('kimi-code') -or $text.Contains('api.kimi.com')) {
+        $skippedOfficial.Add('kimi')
+    } else {
+        $applied.Add('kimi')
+    }
+
+    if ($applied.Count -eq 0) {
+        return [PSCustomObject]@{
+            ok                   = $true
+            status               = 'official-already-complete'
+            plannedChange        = $false
+            written              = $false
+            alreadyPatched       = $false
+            officialComplete     = $true
+            appliedItems         = @()
+            skippedOfficialItems = @($skippedOfficial)
+            chunkOldName         = $oldName
+            chunkNewName         = $oldName
+            updatedRefFiles      = @()
+            updatedRefCount      = 0
+        }
+    }
+
+    # Anchor 1: useProviderIcon signature `function fn(p, fb = table[p]||"")`.
+    $sigPattern = 'function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*\|\|\s*""\s*\)'
+    $sigMatches = [regex]::Matches($text, $sigPattern)
+    if ($sigMatches.Count -ne 1) {
+        throw ('icon patch check failed: useProviderIcon signature anchor matched ' + [string]$sigMatches.Count + ' times (expected 1); upstream shape changed, upgrade with -NoIconPatch or update the patch')
+    }
+    $sig = $sigMatches[0]
+    $providerParam = $sig.Groups[2].Value
+    $fallbackParam = $sig.Groups[3].Value
+    $tableVar = $sig.Groups[4].Value
+    $indexParam = $sig.Groups[5].Value
+    if ($providerParam -ne $indexParam) {
+        throw 'icon patch check failed: signature table index does not equal provider parameter; refusing to patch'
+    }
+    if ($text.Contains('__a2aIconPick')) {
+        throw 'icon patch check failed: identifier __a2aIconPick already exists without patch marker; refusing to patch'
+    }
+
+    # Anchor 2: final `return hook(icon, fallback)` so upstream's own result always wins.
+    $retPattern = 'return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*' + [regex]::Escape($fallbackParam) + '\s*\)'
+    $retMatches = [regex]::Matches($text, $retPattern)
+    if ($retMatches.Count -ne 1) {
+        throw ('icon patch check failed: useProviderIcon return hook(icon, fallback) anchor matched ' + [string]$retMatches.Count + ' times (expected 1)')
+    }
+    $retMatch = $retMatches[0]
+    $hookVar = $retMatch.Groups[1].Value
+    $iconVar = $retMatch.Groups[2].Value
+
+    $appliedArr = @($applied)
+    $skippedArr = @($skippedOfficial)
+    $helperJs = (Build-UiIconHelperJs -AppliedItems $appliedArr).Replace("`r`n", "`n")
+    $replacementRet = 'return ' + $hookVar + '(' + $iconVar + ', __a2aIconPick(' + $fallbackParam + ', ' + $providerParam + ', ' + $tableVar + '))'
+    $newText = $text.Replace($retMatch.Value, $replacementRet) + "`n" + $helperJs + "`n"
+
+    $hash8 = Get-UiIconSha8 -Text $newText
+    $baseName = [string]$chunkFile.BaseName
+    $dashIdx = $baseName.LastIndexOf('-')
+    if ($dashIdx -le 0) {
+        throw ('icon patch check failed: unexpected chunk base name format: ' + $baseName)
+    }
+    $prefix = $baseName.Substring(0, $dashIdx + 1)
+    $newName = $prefix + $hash8 + '.js'
+    if ($newName -eq $oldName) {
+        throw 'icon patch check failed: computed chunk name equals old name'
+    }
+
+    $refFiles = New-Object System.Collections.Generic.List[string]
+    $refPaths = New-Object System.Collections.Generic.List[string]
+    $allCodeFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
+        ($_.Extension -eq '.js' -or $_.Extension -eq '.html') -and ($_.FullName -ne $chunkFile.FullName)
+    })
+    foreach ($f in $allCodeFiles) {
+        $content = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+        if ($content.Contains($oldName)) {
+            $refPaths.Add([string]$f.FullName)
+            $rel = $f.FullName.Substring($UiDir.Length).TrimStart('\', '/')
+            $refFiles.Add($rel)
+        }
+    }
+
+    if (-not $DryRun) {
+        $newPath = Join-Path $chunksDir $newName
+        Write-Utf8NoBom -Path $newPath -Text $newText
+        foreach ($path in $refPaths) {
+            $content = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+            if ($content.Contains($oldName)) {
+                Write-Utf8NoBom -Path $path -Text ($content.Replace($oldName, $newName))
+            }
+        }
+        # Verify zero stale references remain before removing the old chunk.
+        $checkFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
+            ($_.Extension -eq '.js' -or $_.Extension -eq '.html') -and ($_.FullName -ne $newPath)
+        })
+        foreach ($f in $checkFiles) {
+            $content = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+            if ($content.Contains($oldName)) {
+                throw ('icon patch post-write verification failed: stale reference in ' + $f.FullName)
+            }
+        }
+        Remove-Item -LiteralPath $chunkFile.FullName -Force
+    }
+
+    $statusText = 'patched'
+    if ($DryRun) { $statusText = 'would-patch' }
+    return [PSCustomObject]@{
+        ok                   = $true
+        status               = $statusText
+        plannedChange        = $true
+        written              = (-not $DryRun)
+        alreadyPatched       = $false
+        officialComplete     = $false
+        appliedItems         = $appliedArr
+        skippedOfficialItems = $skippedArr
+        chunkOldName         = $oldName
+        chunkNewName         = $newName
+        updatedRefFiles      = $refFiles
+        updatedRefCount      = $refFiles.Count
+    }
+}
+
+# Backups made by the standalone icon patch are named ui-icon-patch-* so
+# Get-GatewayBackupDirs (gateway-*) and --rollback never pick them by mistake.
+function Get-UiIconPatchBackupDirs {
+    param([string]$BackupsRoot)
+    if (-not (Test-Path -LiteralPath $BackupsRoot)) { return @() }
+    return @(Get-ChildItem -LiteralPath $BackupsRoot -Directory |
+        Where-Object { $_.Name -like 'ui-icon-patch-*' } |
+        Sort-Object CreationTime -Descending)
+}
+
+# Restore ONLY the ui directory from a ui-icon-patch backup (never exe, never db),
+# then start the service again. Used by --patch-icons --rollback --apply.
+function Restore-UiIconPatchBackup {
+    param(
+        [string]$Service,
+        [int]$Port,
+        [string]$AppDir,
+        [string]$BackupDir
+    )
+    $uiBackup = Join-Path $BackupDir 'ui-old'
+    if (-not (Test-Path -LiteralPath (Join-Path $uiBackup 'index.html'))) {
+        $uiBackup = Join-Path $BackupDir 'ui'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $uiBackup 'index.html'))) {
+        throw ('backup has no ui directory: ' + $BackupDir)
+    }
+    $status = [string](Get-Service -Name $Service -ErrorAction Stop).Status
+    if ($status -eq 'Running') {
+        Stop-Service -Name $Service -ErrorAction Stop
+        $status = 'Stopped'
+    }
+    if ($status -ne 'Stopped') {
+        Wait-ServiceState -Service $Service -State 'Stopped' -TimeoutSec 90
+    }
+    $deadline = (Get-Date).AddSeconds(30)
+    while (((Get-Date) -lt $deadline) -and ((Get-ListenPid -Port $Port) -gt 0)) { Start-Sleep -Seconds 1 }
+    if ((Get-ListenPid -Port $Port) -gt 0) { throw 'gateway port is still listening; cannot restore ui' }
+
+    $liveUi = Assert-UnderRoot -Path (Join-Path $AppDir 'ui') -Root $AppDir
+    $staging = Join-Path $AppDir ('ui-restore-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+    $suffix = 0
+    while (Test-Path -LiteralPath $staging) {
+        $suffix = $suffix + 1
+        $staging = Join-Path $AppDir ('ui-restore-' + (Get-Date -Format 'yyyyMMddHHmmss') + '-' + [string]$suffix)
+    }
+    Copy-Item -LiteralPath $uiBackup -Destination $staging -Recurse -Force
+    if (Test-Path -LiteralPath $liveUi) { Remove-Item -LiteralPath $liveUi -Recurse -Force }
+    Move-Item -LiteralPath $staging -Destination $liveUi
+
+    Start-Service -Name $Service -ErrorAction Stop
+    Wait-ServiceState -Service $Service -State 'Running' -TimeoutSec 120
+    $listenPid = Wait-ListenPid -Port $Port -TimeoutSec 90
+    $healthOk = Wait-HealthOk -Port $Port -TimeoutSec 90
+    $version = ''
+    try { $version = Get-PanelVersion -Port $Port } catch { $version = '' }
+    return [PSCustomObject]@{
+        listenPid = $listenPid
+        healthOk  = $healthOk
+        version   = $version
+    }
+}
+
+# Swap only the ui directory to the already-patched $WorkUi and verify. On any
+# failure after the stop, move the parked original ui back and restart the service.
+# Never touches the exe and never touches or backs up the database.
+function Invoke-UiIconSwitch {
+    param(
+        [string]$Service,
+        [int]$Port,
+        [int]$RouterPort,
+        [string]$AppDir,
+        [string]$WorkUi,
+        [int]$ExpectedUiCount,
+        [string]$ExpectedChunkName,
+        [string]$BackupDir,
+        [string]$Key
+    )
+    $stage = 'preflight'
+    $serviceTouched = $false
+    $liveUiMoved = $false
+    $listenPidBefore = 0
+    $listenPidAfter = 0
+    $parking = ''
+    $startedAt = Get-Date
+    try {
+        $svc = Get-Service -Name $Service -ErrorAction Stop
+        if ([string]$svc.Status -ne 'Running') { throw ('service is ' + [string]$svc.Status + '; icon patch requires Running') }
+        $listenPidBefore = Get-ListenPid -Port $Port
+        if ($listenPidBefore -le 0) { throw 'nothing listens on the gateway port before icon patch' }
+
+        $stage = 'stop'
+        $serviceTouched = $true
+        Stop-Service -Name $Service -ErrorAction Stop
+        Wait-ServiceState -Service $Service -State 'Stopped' -TimeoutSec 90
+        $oldProcess = Get-Process -Id $listenPidBefore -ErrorAction SilentlyContinue
+        if ($null -ne $oldProcess) {
+            if (-not $oldProcess.WaitForExit(30000)) { throw 'old gateway process is still alive after the service stopped' }
+        }
+        if ((Get-ListenPid -Port $Port) -gt 0) { throw 'gateway port is still listening after the service stopped' }
+
+        $stage = 'replace-ui'
+        $liveUi = Assert-UnderRoot -Path (Join-Path $AppDir 'ui') -Root $AppDir
+        $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+        $parking = Join-Path $AppDir ('ui-icon-old-' + $stamp)
+        $suffix = 0
+        while (Test-Path -LiteralPath $parking) {
+            $suffix = $suffix + 1
+            $parking = Join-Path $AppDir ('ui-icon-old-' + $stamp + '-' + [string]$suffix)
+        }
+        Move-Item -LiteralPath $liveUi -Destination $parking
+        $liveUiMoved = $true
+        Copy-Item -LiteralPath $WorkUi -Destination $liveUi -Recurse -Force
+
+        $liveUiCount = @(Get-ChildItem -LiteralPath $liveUi -Recurse -File).Count
+        if ($liveUiCount -ne $ExpectedUiCount) {
+            throw ('live ui file count ' + [string]$liveUiCount + ' differs from expected ' + [string]$ExpectedUiCount)
+        }
+        $chunkRel = Join-Path 'islands\chunks' $ExpectedChunkName
+        if (-not (Test-Path -LiteralPath (Join-Path $liveUi $chunkRel))) {
+            throw ('patched chunk missing in live ui: ' + $ExpectedChunkName)
+        }
+
+        $stage = 'start'
+        Start-Service -Name $Service -ErrorAction Stop
+        Wait-ServiceState -Service $Service -State 'Running' -TimeoutSec 120
+        $listenPidAfter = Wait-ListenPid -Port $Port -TimeoutSec 90
+        if ($listenPidAfter -le 0) { throw 'gateway port is not listening after start' }
+        if ($listenPidAfter -eq $listenPidBefore) { throw 'listen pid did not change; the old process is still serving' }
+
+        $stage = 'health'
+        if (-not (Wait-HealthOk -Port $Port -TimeoutSec 90)) { throw 'health endpoint did not return status=ok' }
+
+        $stage = 'plugins'
+        $plugins = Wait-PluginsReady -Port $Port -Key $Key -TimeoutSec 150
+        if (-not [bool]$plugins.ready) {
+            throw ('plugins not ready after icon patch: pending=' + (@($plugins.pending) -join ','))
+        }
+
+        $stage = 'version'
+        $panelVersion = Get-PanelVersion -Port $Port
+        if ([string]$panelVersion -eq '') { throw 'panel version is empty after icon patch' }
+
+        # Success: keep the replaced original ui inside the backup directory for rollback.
+        $backupUiSlot = Join-Path $BackupDir 'ui-old'
+        if (-not (Test-Path -LiteralPath $backupUiSlot)) {
+            Move-Item -LiteralPath $parking -Destination $backupUiSlot
+        }
+        $liveUiMoved = $false
+
+        return [PSCustomObject]@{
+            ok              = $true
+            stage           = $stage
+            error           = ''
+            serviceTouched  = $serviceTouched
+            rolledBack      = $false
+            rollbackError   = ''
+            listenPidBefore = $listenPidBefore
+            listenPidAfter  = $listenPidAfter
+            panelVersion    = [string]$panelVersion
+            hostReady       = [bool]$plugins.hostReady
+            packCount       = [int]$plugins.packCount
+            routerHealthOk  = (Get-RouterHealthOk -Port $RouterPort)
+            seconds         = [Math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
+        }
+    } catch {
+        $failure = [string]$_.Exception.Message
+        $failedStage = $stage
+        $rolledBack = $false
+        $rollbackError = ''
+        if ($serviceTouched) {
+            try {
+                if ($liveUiMoved -and (Test-Path -LiteralPath $parking)) {
+                    $liveUi = Assert-UnderRoot -Path (Join-Path $AppDir 'ui') -Root $AppDir
+                    if (Test-Path -LiteralPath $liveUi) {
+                        Remove-Item -LiteralPath $liveUi -Recurse -Force
+                    }
+                    Move-Item -LiteralPath $parking -Destination $liveUi
+                }
+                $svcNow = [string](Get-Service -Name $Service).Status
+                if ($svcNow -ne 'Running') {
+                    Start-Service -Name $Service -ErrorAction Stop
+                    Wait-ServiceState -Service $Service -State 'Running' -TimeoutSec 120
+                    $listenPidAfter = Wait-ListenPid -Port $Port -TimeoutSec 90
+                } else {
+                    $listenPidAfter = Get-ListenPid -Port $Port
+                }
+                $rolledBack = $true
+            } catch {
+                $rollbackError = [string]$_.Exception.Message
+            }
+        }
+        return [PSCustomObject]@{
+            ok              = $false
+            stage           = $failedStage
+            error           = $failure
+            serviceTouched  = $serviceTouched
+            rolledBack      = $rolledBack
+            rollbackError   = $rollbackError
+            listenPidBefore = $listenPidBefore
+            listenPidAfter  = $listenPidAfter
+            panelVersion    = ''
+            hostReady       = $false
+            packCount       = 0
+            routerHealthOk  = (Get-RouterHealthOk -Port $RouterPort)
+            seconds         = [Math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
+        }
+    }
+}

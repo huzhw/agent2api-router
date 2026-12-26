@@ -51,6 +51,31 @@ function Invoke-PrepareBody {
         if (-not (Test-Path -LiteralPath (Join-Path $stagedUi 'index.html'))) { throw 'staged package has no ui/index.html' }
         $stagedExeSha = Get-Sha256 -Path $stagedExe
         $stagedExeSize = (Get-Item -LiteralPath $stagedExe).Length
+
+        # Apply the provider icon fallback patch to the STAGED ui only, long
+        # before the stop window. When official anchors are missing this throws
+        # and aborts prepare while the running gateway stays untouched.
+        # Pass iconPatch = $false (CLI --no-icon-patch) to skip it explicitly.
+        $stage = 'icon-patch'
+        $iconPatchEnabled = ($a.iconPatch -ne $false)
+        if ($iconPatchEnabled) {
+            $iconPatchResult = Invoke-UiIconPatch -UiDir $stagedUi -DryRun $false
+        } else {
+            $iconPatchResult = [PSCustomObject]@{
+                ok                   = $true
+                status               = 'disabled'
+                plannedChange        = $false
+                written              = $false
+                alreadyPatched       = $false
+                officialComplete     = $false
+                appliedItems         = @()
+                skippedOfficialItems = @()
+                chunkOldName         = ''
+                chunkNewName         = ''
+                updatedRefFiles      = @()
+                updatedRefCount      = 0
+            }
+        }
         $stagedUiCount = @(Get-ChildItem -LiteralPath $stagedUi -Recurse -File).Count
 
         # Program files are static while the service runs, so they are copied now,
@@ -82,24 +107,27 @@ function Invoke-PrepareBody {
             zipSha      = $zipSha
             exeSha      = $oldExeSha
             uiFileCount = $oldUiCount
+            iconPatch   = $iconPatchResult
         }
-        Write-Utf8NoBom -Path (Join-Path $backupDir 'manifest.json') -Text ($manifest | ConvertTo-Json -Compress)
+        Write-Utf8NoBom -Path (Join-Path $backupDir 'manifest.json') -Text ($manifest | ConvertTo-Json -Compress -Depth 6)
 
         return [PSCustomObject]@{
-            ok             = $true
-            stage          = $stage
-            zipPath        = $zipPath
-            zipSha         = $zipSha
-            zipSize        = $zipSize
-            reused         = $reused
-            stagedDir      = $staged
-            stagedExeSha   = $stagedExeSha
-            stagedExeSize  = $stagedExeSize
-            stagedUiCount  = $stagedUiCount
-            backupDir      = $backupDir
-            fromVersion    = $fromVersion
-            oldExeSha      = $oldExeSha
-            oldUiCount     = $oldUiCount
+            ok               = $true
+            stage            = $stage
+            zipPath          = $zipPath
+            zipSha           = $zipSha
+            zipSize          = $zipSize
+            reused           = $reused
+            stagedDir        = $staged
+            stagedExeSha     = $stagedExeSha
+            stagedExeSize    = $stagedExeSize
+            stagedUiCount    = $stagedUiCount
+            backupDir        = $backupDir
+            fromVersion      = $fromVersion
+            oldExeSha        = $oldExeSha
+            oldUiCount       = $oldUiCount
+            iconPatchEnabled = $iconPatchEnabled
+            iconPatch        = $iconPatchResult
         }
     } catch {
         return [PSCustomObject]@{ ok = $false; stage = $stage; error = [string]$_.Exception.Message }
