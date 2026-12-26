@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { migratePublicModelId, normalizeRouting, parseSettingValue } from '../src/routingStore.js';
+import { migratePublicModelId, normalizeRouting, parseSettingValue, normalizeChannelLimits } from '../src/routingStore.js';
 
 /**
  * 配置归一化回归（2026-12-01）：
@@ -161,4 +161,40 @@ test('候选 / 备选名单：归一化保留顺序（顺序 = 梯队内优先�
 test('备选名单：缺失或非数组回落空数组（不启用备选梯队）', () => {
     assert.deepEqual(normalizeRouting({}).backupProviders, [], '没配 = 不启用备选梯队');
     assert.deepEqual(normalizeRouting({ backupProviders: 'not-an-array' }).backupProviders, [], '非数组回落空');
+});
+
+test('按族并发上限：归一化只留正整数、键小写去空白、非法值整条丢弃', () => {
+    assert.deepEqual(
+        normalizeChannelLimits({
+            workbuddy: 1,
+            ' Agent2API::ZWORK ': 3,
+            'bad-zero': 0,
+            'bad-too-big': 201,
+            'bad-string': 'abc',
+            'bad-float': 1.5,
+            '': 2,
+            'bad-null': null
+        }),
+        { workbuddy: 1, 'agent2api::zwork': 3 },
+        '只留 [1,200] 内的整数；键小写去空白；空键 / 非法值丢弃'
+    );
+    // 非对象输入一律当空表（没配 = 跟随全局值）
+    assert.deepEqual(normalizeChannelLimits(null), {});
+    assert.deepEqual(normalizeChannelLimits('workbuddy:1'), {});
+    assert.deepEqual(normalizeChannelLimits([1, 2]), {});
+});
+
+test('按族并发上限：normalizeRouting 保留合法覆盖，缺失时为空表', () => {
+    assert.deepEqual(
+        normalizeRouting({ channelLimits: { workbuddy: 1 } }).channelLimits,
+        { workbuddy: 1 },
+        '合法覆盖保留'
+    );
+    assert.deepEqual(
+        normalizeRouting({}).channelLimits,
+        {},
+        '没配 = 空表 = 跟随全局 maxInFlightPerChannel'
+    );
+    // 全局值仍然独立归一（不因为新增覆盖键而失效）
+    assert.equal(normalizeRouting({ maxInFlightPerChannel: 4, channelLimits: { workbuddy: 1 } }).maxInFlightPerChannel, 4);
 });

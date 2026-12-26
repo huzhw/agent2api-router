@@ -705,3 +705,41 @@ test('换号中止：beginSwitch 后 abortSwitch 必须把 switching 清掉（�
     assert.equal(state.isSwitchLocked('p', now + 999999), false, '换号锁已到期');
     assert.equal(state.isSwitching('p'), true, '但 switching 仍卡住 → 调度器永久拒绝该渠道（本次修复的漏洞）');
 });
+
+test('按族并发上限：单渠道覆盖优先，没配的族跟随全局值', () => {
+    // 族表键是复合键（接入id::渠道id）：配置表按族键存，与 channelState 的 familyKey 同一形态
+    const families = new Map([
+        ['agent2api::raccoon', ['agent2api::raccoon', 'agent2api::raccoon-plugin']],
+        ['agent2api::trae', ['agent2api::trae']]
+    ]);
+    const state = createChannelState({
+        routing: { maxInFlightPerChannel: 2, channelLimits: { 'agent2api::raccoon': 1 } }
+    });
+    state.setFamilyMap(families);
+
+    // 没配覆盖的族：跟随全局值
+    assert.equal(state.maxInFlightOf('agent2api::trae'), 2, '没配 = 全局值');
+
+    // 配了覆盖的族：覆盖值生效（族成员按族键命中同一份）
+    assert.equal(state.maxInFlightOf('agent2api::raccoon'), 1, '族键命中覆盖');
+    assert.equal(state.maxInFlightOf('agent2api::raccoon-plugin'), 1, '族成员也命中同一个覆盖');
+
+    // 非法值防御：0 / 非数字一律当没配（走全局）
+    const broken = createChannelState({
+        routing: { maxInFlightPerChannel: 3, channelLimits: { 'agent2api::raccoon': 0, 'agent2api::trae': 'abc' } }
+    });
+    broken.setFamilyMap(families);
+    assert.equal(broken.maxInFlightOf('agent2api::raccoon'), 3, '0 不当「不限制」，回落全局');
+    assert.equal(broken.maxInFlightOf('agent2api::trae'), 3, '非数字回落全局');
+});
+
+test('按族并发上限：同族成员共享一个覆盖（防止各配一份，实际并发翻倍）', () => {
+    const families = new Map([['agent2api::raccoon', ['agent2api::raccoon', 'agent2api::raccoon-plugin']]]);
+    const state = createChannelState({
+        routing: { maxInFlightPerChannel: 2, channelLimits: { 'agent2api::raccoon': 1 } }
+    });
+    state.setFamilyMap(families);
+    // 并发计数按族共享：两个成员加起来只能抢到 1 个位置
+    assert.equal(state.tryAcquire('agent2api::raccoon', state.maxInFlightOf('agent2api::raccoon')), true);
+    assert.equal(state.tryAcquire('agent2api::raccoon-plugin', state.maxInFlightOf('agent2api::raccoon-plugin')), false, '同族合计只允许 1 个处理中');
+});

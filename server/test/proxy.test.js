@@ -350,6 +350,7 @@ test('SSE 背压：客户端读不动时暂停读上游，等 drain 再续', asy
         const channelState = {
             stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
             tryAcquire: () => true,
+            maxInFlightOf: () => 2,
             release: () => {},
             isSwitching: () => false,
             isChannelCooling: () => false,
@@ -496,6 +497,7 @@ function fakeChannelState() {
         state: {
             stateOf: () => ({ activeAccountId: 'acc1', inFlight: 0, lastServedAt: 0, switching: false, switchLockUntil: 0 }),
             tryAcquire: () => true,
+            maxInFlightOf: () => 2,
             release: () => {},
             isSwitching: () => false,
             isChannelCooling: () => false,
