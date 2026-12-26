@@ -48,12 +48,13 @@
 - 路由策略真源只有 MySQL `router_*`；`config.json` 只做启动引导；同一份数据只有一个写入方，新增落点先在 `07-02` 的表登记 → `07-01` / `07-02`
 - 账本两层折叠、历史日行只增不减、汇率按同步当时冻结；明细归档按水位增量搬、留 3 天；渠道排序表是**展示**顺序唯一真源（调度选路不读它）；循环内禁止重复查库；Redis 挂掉要能纯内存照跑 → `07-05`～`07-08` / `07-11` / `07-12`
 - **生产发版只发笔记本**（`D:\ServerStack\router-app`，非 git 副本）：主力机仓库测试 `cd server && npm test` 全量 + 前端按需 `cd web && npm run build` → 统一用 `node scripts/deploy-laptop.mjs`（`--dry-run` 看差异；后端改动加 `--restart`，前端-only 不加）；改 `server/src/**` 或 `shared/**` 后重启**笔记本**服务，**重启成功唯一硬标准 = 笔记本 18796 监听端口 PID 变了**（`/healthz` 返回 ok 单独不能证明）；**严禁**用主力机本地 `nssm restart` / 主力机面板 `router-restart` 当发版；发版脚本只写白名单（`server/src`、`shared`、`web/dist` 镜像 + `package.json`、`package-lock.json`、根 `CHANGELOG.md`），**绝不碰**笔记本 `config.json`、`gateway-api.key`、`node_modules`、`server/data/` → `08-02`～`08-09`、`08-14`
+- **笔记本网关（`Agent2API-Gateway`，18795）只走手工换包**：升级 / 回滚统一用 `node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs`（不带参数只看，`--apply` 才动生产）；**禁跑**包里的 `install-service.ps1`（会另建空数据目录、端口 3065 的第二个服务），面板「一键更新」不可用；升级前先核对两版建表文件 / 插件协议 / Router 依赖接口（用本地仓库 diff，不用 GitHub compare 接口）→ `08-15` / `08-09`
 - 行为 / 规则改动**必须同步管理台页面文案**；通用页写全称不写裸 id / 缩写，列宽写百分比不写死像素 → `08-05`～`08-07`
 - 说明类文档只写现状与做法、不写变更叙事，修订时间只留文末一处；提交前先 `Skill("git-commit")`，逐文件 stage、中文标题、原子提交，禁 `git add .` → `08-13` / `08-14`
 
 ## 三、高频命令（细则看 `08` 册）
 
 - 查笔记本生产健康 `xh http://192.168.1.3:18796/healthz`（JSON 用 `jq`）；查笔记本 `/api/router/*` 要在笔记本本机（或经 WinRM）请求 `http://127.0.0.1:18796/api/...`（`/api/*` 有 Host 白名单，跨机用 `192.168.1.3` 会 403）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；主力机依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
-- 笔记本发版 / 重启：`node scripts/deploy-laptop.mjs --dry-run`（只读差异）/ `node scripts/deploy-laptop.mjs`（只同步不重启）/ `node scripts/deploy-laptop.mjs --restart`（同步并重启 Running 服务；Stopped 服务只在正式切换时显式 `--start`），走 WinRM 凭据 `C:\Users\Administrator\.laptop-ops-cred.xml`；笔记本 NSSM 路径 `D:\ServerStack\nssm\nssm.exe`；项目级技能 `router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，真身在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-08`～`08-12`
+- 笔记本发版 / 重启：`node scripts/deploy-laptop.mjs --dry-run`（只读差异）/ `node scripts/deploy-laptop.mjs`（只同步不重启）/ `node scripts/deploy-laptop.mjs --restart`（同步并重启 Running 服务；Stopped 服务只在正式切换时显式 `--start`），走 WinRM 凭据 `C:\Users\Administrator\.laptop-ops-cred.xml`；笔记本 NSSM 路径 `D:\ServerStack\nssm\nssm.exe`；项目级技能：`router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，`upgrade-agent2api-gateway`（笔记本网关升级 / 回滚）= `node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs`，真身都在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-08`～`08-12`、`08-15`
 
 最后修改：2026-12-26
