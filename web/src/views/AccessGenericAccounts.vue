@@ -409,17 +409,17 @@ function rangeOf(account) {
     return range;
 }
 
-/** 区间徽章文案：攒分中 / 放量中 / 读数缺失 / 读数过期 */
+/** 区间徽章文案：攒分中 / 放量中 / 查询失败·跳过 / 读数缺失·跳过 */
 function rangeText(account) {
     const range = rangeOf(account);
     if (!range) {
         return '—';
     }
     if (range.unknown === true) {
-        if (range.readingMissing === true) {
-            return '读数缺失';
+        if (range.queryError === true) {
+            return '查询失败·跳过';
         }
-        return '读数过期';
+        return '读数缺失·跳过';
     }
     if (range.blocked === true) {
         return '攒分中';
@@ -430,7 +430,7 @@ function rangeText(account) {
     return '—';
 }
 
-/** 区间徽章配色：放量中 ok / 攒分中 warn / 读数未知 warn / 未配置 muted */
+/** 区间徽章配色：放量中 ok / 攒分中 warn / 读数异常跳过 warn / 未配置 muted */
 function rangeClass(account) {
     const range = rangeOf(account);
     if (!range) {
@@ -464,7 +464,11 @@ function rangeTitle(account) {
         parts.push(`当前余额 ${left}`);
     }
     if (range.unknown === true) {
-        parts.push('读数缺失或过期：Router 不拦这个号');
+        if (range.queryError === true) {
+            parts.push('查询余额报错、无有效读数：Router 选路跳过此号，刷到有效读数后自动恢复');
+        } else {
+            parts.push('读数缺失：Router 选路跳过此号（不按 0 处理），刷到有效读数后自动恢复');
+        }
     } else if (range.blocked === true) {
         parts.push('攒分中（读数没到上限）：Router 选路时跳过这个号');
     } else if (range.armed === true) {
@@ -1057,7 +1061,7 @@ onBeforeUnmount(() => {
                             <th>冷却</th>
                             <th class="ta-right">余额</th>
                             <th class="ta-right" title="该号最快到期的那笔有余额积分包（读上游积分快照）；没有到期读数写 —">积分到期</th>
-                            <th title="余额区间限制（迟滞）：攒分中的号 Router 选路时直接跳过；没配置该渠道写 —">区间</th>
+                            <th title="余额区间限制（迟滞）：攒分中或读数异常的号 Router 选路时直接跳过；没配置该渠道写 —">区间</th>
                             <th>按模型额度与限流</th>
                         </tr>
                     </thead>

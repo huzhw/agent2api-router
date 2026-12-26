@@ -31,7 +31,7 @@
 
 **`04` 余额与额度**
 - 余额读数走三级回落（账号清单 → 快照额度窗口 → 只读库），**绝不拿 0 冒充未知**；限制器判定只认账号级命中、读数过期照用（别放行网关正在拦的号）；零额度硬闸按读数来源判新鲜度，库记录不参与 → `04-01`～`04-04`
-- **没有证据不罚号**：读数缺失 / 过期按放行，页面标「读数缺失 / 过期」→ `04-06`
+- **区间限制读数**：有读数照判迟滞（不按 6 小时 / `stale` 判过期放行），读数缺失 / 查询失败判跳过、**绝不拿 0 冒充**、不清放量标记 → `04-06`
 - 余额区间限制是**迟滞**：读数 ≥ `ceil` 才放量，掉到 `floor` 才重新攒分；标记按账号持久化、**不跨天清零**；网关阈值校准只对 agent2api 生效，与保留积分共用 `limiterWriteLock` 串行 → `04-07` / `04-09`
 
 **`05` 签到与余额巡检**
@@ -55,4 +55,4 @@
 - 查接口 `xh http://127.0.0.1:18796/healthz`（JSON 用 `jq`，别用 curl 手拼）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
 - 服务托管 NSSM `D:\tools\nssm-2.24-master\win64\nssm.exe`（不在 PATH，写全路径）；重启 Router：面板按钮 `POST http://127.0.0.1:18787/api/agent2api/router-restart`（Git Bash 无服务控制权限时）或提权 `nssm restart agent2api-router`；项目级技能 `router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，真身在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-12`
 
-最后修改：2026-12-24
+最后修改：2026-12-26

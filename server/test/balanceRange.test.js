@@ -249,7 +249,7 @@ test('evaluate 迟滞状态跨重启保留、跨天不清零', () => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('evaluate 未配置渠道返回 null / 读不到读数标 unknown 但不拦', () => {
+test('evaluate 未配置渠道返回 null / 读不到读数标 unknown 且判跳过（不当 0）', () => {
     const { dir, file } = tempStateFile();
     const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
     const client = { async accounts() { return { accounts: [] }; } };
@@ -257,12 +257,15 @@ test('evaluate 未配置渠道返回 null / 读不到读数标 unknown 但不拦
     assert.equal(range.evaluate({ id: 'acc-1', provider: 'trae' }, raccoonUsage(100), 1), null);
     const errorReading = range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, { error: '读取失败' }, 1);
     assert.equal(errorReading.unknown, true);
-    assert.equal(errorReading.blocked, false);
+    assert.equal(errorReading.blocked, true);
+    assert.equal(errorReading.queryError, true);
     assert.equal(errorReading.remaining, null);
     const missing = range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin' }, null, 1);
     assert.equal(missing.unknown, true);
+    assert.equal(missing.queryError, false);
     assert.equal(missing.readingMissing, true);
-    assert.equal(missing.blocked, false);
+    assert.equal(missing.blocked, true);
+    assert.equal(missing.remaining, null);
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -322,7 +325,47 @@ test('validateBalanceRangeInput 拦住空值 / 越界 / 同族重复', () => {
     assert.equal(duplicate.some(item => item.includes('同一渠道族')), true);
 });
 
-test('evaluate 读数缺失 / 过期不改放量状态，窗口变化才重置', () => {
+test('evaluate 有读数（含隔夜超 6 小时旧读数 / usage.stale）照判迟滞，不按时间判过期', () => {
+    const { dir, file } = tempStateFile();
+    const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
+    const client = { async accounts() { return { accounts: [] }; } };
+    const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
+    const now = 1000 + 9 * 60 * 60 * 1000;
+    // 未放量号：昨晚读数 500 在 floor(100)–ceil(1000) 之间，隔夜超 6 小时 + stale 标记也必须判攒分跳过，不能放行去消耗
+    const overnightLow = raccoonUsage(500);
+    overnightLow.at = 1000;
+    overnightLow.stale = true;
+    const lowResult = range.evaluate({ id: 'acc-low', provider: 'raccoon-plugin' }, overnightLow, now);
+    assert.equal(lowResult.unknown, false);
+    assert.equal('stale' in lowResult, false);
+    assert.equal(lowResult.armed, false);
+    assert.equal(lowResult.blocked, true);
+    assert.equal(lowResult.remaining, 500);
+    // 未放量号：昨晚读数 1200 ≥ ceil(1000)，隔夜照判放量
+    const overnightHigh = raccoonUsage(1200);
+    overnightHigh.at = 1000;
+    const highResult = range.evaluate({ id: 'acc-high', provider: 'raccoon-plugin' }, overnightHigh, now);
+    assert.equal(highResult.unknown, false);
+    assert.equal(highResult.armed, true);
+    assert.equal(highResult.blocked, false);
+    // 已放量号：读数回落到 500（floor 100 以上）保持放量；掉到 90（≤ floor 100）才停选
+    const stillArmedHigh = range.evaluate({ id: 'acc-high', provider: 'raccoon-plugin' }, overnightLow, now + 1000);
+    assert.equal(stillArmedHigh.armed, true);
+    assert.equal(stillArmedHigh.blocked, false);
+    const stoppedHigh = range.evaluate({ id: 'acc-high', provider: 'raccoon-plugin' }, raccoonUsage(90), now + 1500);
+    assert.equal(stoppedHigh.armed, false);
+    assert.equal(stoppedHigh.blocked, true);
+    range.evaluate({ id: 'acc-armed', provider: 'raccoon-plugin' }, overnightHigh, now);
+    const stillArmed = range.evaluate({ id: 'acc-armed', provider: 'raccoon-plugin' }, raccoonUsage(150), now + 1000);
+    assert.equal(stillArmed.armed, true);
+    assert.equal(stillArmed.blocked, false);
+    const disarmed = range.evaluate({ id: 'acc-armed', provider: 'raccoon-plugin' }, raccoonUsage(90), now + 2000);
+    assert.equal(disarmed.armed, false);
+    assert.equal(disarmed.blocked, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('evaluate 读数缺失 / 查询失败判跳过但不改放量状态，恢复读数后按原标记恢复，窗口变化才重置', () => {
     const { dir, file } = tempStateFile();
     const autoConfig = {
         enabled: true,
@@ -338,19 +381,30 @@ test('evaluate 读数缺失 / 过期不改放量状态，窗口变化才重置',
     armedUsage.at = 1000;
     const armed = range.evaluate(account, armedUsage, 1000);
     assert.equal(armed.armed, true);
-    // 读数过期（超过 6 小时）：不放量也不拦，状态保持 armed 但标 unknown
-    const stale = range.evaluate(account, armedUsage, 1000 + 7 * 60 * 60 * 1000);
-    assert.equal(stale.unknown, true);
-    assert.equal(stale.stale, true);
-    assert.equal(stale.blocked, false);
-    assert.equal(stale.armed, true);
+    // 读数缺失：判跳过，但原 armed 标记保留、不当 0
+    const missing = range.evaluate(account, null, 2000);
+    assert.equal(missing.unknown, true);
+    assert.equal(missing.blocked, true);
+    assert.equal(missing.armed, true);
+    assert.equal(missing.remaining, null);
+    // 查询报错导致快照无读数：同样判跳过、标 queryError、保留 armed
+    const failed = range.evaluate(account, { error: '上游 401', at: 3000 }, 4000);
+    assert.equal(failed.unknown, true);
+    assert.equal(failed.blocked, true);
+    assert.equal(failed.queryError, true);
+    assert.equal(failed.armed, true);
+    // 刷到有效读数：按保留的 armed 标记恢复（余额仍在 floor–ceil 之间也不重新攒分）
+    const resumed = range.evaluate(account, raccoonUsage(800), 5000);
+    assert.equal(resumed.unknown, false);
+    assert.equal(resumed.armed, true);
+    assert.equal(resumed.blocked, false);
     // 换到另一个窗口、读数在 floor 与 ceil 之间：旧的放量标记不能沿用
     const otherWindow = {
         windows: [{ window: 'Other', label: 'Other', unit: 'credits', aside: false, remaining: 500 }],
         quotaSources: [],
-        at: 2000
+        at: 6000
     };
-    const changed = range.evaluate(account, otherWindow, 2000);
+    const changed = range.evaluate(account, otherWindow, 7000);
     assert.equal(changed.window, 'Other');
     assert.equal(changed.armed, false);
     assert.equal(changed.blocked, true);
@@ -584,23 +638,47 @@ test('restoreThresholds 没有底稿时按网关缺省口径还原', async () =>
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('status 与调度同口径：读数缺失时标 unknown，不显示攒分中', () => {
+test('status 与调度同口径：读数缺失标 unknown 且判跳过（不显示攒分中），有隔夜读数照常判', () => {
     const { dir, file } = tempStateFile();
     const config = { routing: { balanceRange: normalizeBalanceRange(RACCOON_CONFIG) } };
     const client = { async accounts() { return { accounts: [] }; } };
     const range = createBalanceRange({ config, client, stateFile: file, familyKeyOf: (p) => p });
-    // 先评估一次记下状态，再在读数缺失的情况下看状态页
-    range.evaluate({ id: 'acc-1', provider: 'raccoon-plugin', name: 'A' }, raccoonUsage(500), 1);
-    const snapshot = range.status([{
+    const account = { id: 'acc-1', provider: 'raccoon-plugin', name: 'A' };
+    // 先评估一次记下未放量状态（500 在 floor 100 ~ ceil 1000 之间）
+    range.evaluate(account, raccoonUsage(500), 1);
+    const missingSnapshot = range.status([{
         id: 'acc-1',
         provider: 'raccoon-plugin',
         name: 'A',
         usage: null
     }]);
-    assert.equal(snapshot.rows[0].unknown, true);
-    assert.equal(snapshot.rows[0].readingMissing, true);
-    assert.equal(snapshot.rows[0].blocked, false, '缺读数时调度不拦，页面也不能显示攒分中');
-    assert.equal(snapshot.rows[0].remaining, null);
+    assert.equal(missingSnapshot.rows[0].unknown, true);
+    assert.equal(missingSnapshot.rows[0].readingMissing, true);
+    assert.equal(missingSnapshot.rows[0].queryError, false);
+    assert.equal(missingSnapshot.rows[0].blocked, true, '缺读数时调度判跳过，页面也标跳过而非攒分中');
+    assert.equal(missingSnapshot.rows[0].remaining, null);
+    // 查询报错导致快照无读数：标 queryError 且判跳过
+    const errorSnapshot = range.status([{
+        id: 'acc-1',
+        provider: 'raccoon-plugin',
+        name: 'A',
+        usage: { error: '上游 401' }
+    }]);
+    assert.equal(errorSnapshot.rows[0].unknown, true);
+    assert.equal(errorSnapshot.rows[0].queryError, true);
+    assert.equal(errorSnapshot.rows[0].blocked, true);
+    // 隔夜旧读数（超 6 小时 + stale）：照常按读数判攒分，status 与 evaluate 一致
+    const overnightUsage = raccoonUsage(500);
+    overnightUsage.at = 1000;
+    overnightUsage.stale = true;
+    const overnightAccount = { ...account, usage: overnightUsage };
+    const overnightEval = range.evaluate(overnightAccount, overnightUsage, 1000 + 8 * 60 * 60 * 1000);
+    const overnightSnapshot = range.status([overnightAccount]);
+    assert.equal(overnightEval.unknown, false);
+    assert.equal(overnightEval.blocked, true);
+    assert.equal(overnightSnapshot.rows[0].unknown, false);
+    assert.equal(overnightSnapshot.rows[0].blocked, overnightEval.blocked);
+    assert.equal(overnightSnapshot.rows[0].remaining, 500);
     fs.rmSync(dir, { recursive: true, force: true });
 });
 

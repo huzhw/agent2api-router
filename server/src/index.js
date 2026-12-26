@@ -2494,6 +2494,9 @@ app.get('/api/router/ranking', async () => {
                 return '余额受限';
             }
             if (limitedReason === 'balanceRange') {
+                if (account.balanceRange && account.balanceRange.unknown === true) {
+                    return '区间限制·读数异常跳过';
+                }
                 return '区间限制·攒分中';
             }
             if (limitedReason === 'cooldown') {
@@ -3943,7 +3946,7 @@ app.get('/api/router/locks', async () => {
                 provider: account.provider,
                 accountId: account.id,
                 until: account.coolingUntil && account.coolingUntil > now ? account.coolingUntil : null,
-                reason: gatewayLimitedReason(account.limitedReason),
+                reason: gatewayLimitedReason(account.limitedReason, account.balanceRange),
                 inferred: false,
                 accountName: account.name
             });
@@ -4257,8 +4260,8 @@ function inferChannelCause(remainingMs) {
     return '5xx / 连不上退避（推断）';
 }
 
-/** 网关侧受限原因的人话文案。 */
-function gatewayLimitedReason(reason) {
+/** 网关侧受限原因的人话文案（range 传账号的 balanceRange 判定，用于区分攒分与读数异常跳过）。 */
+function gatewayLimitedReason(reason, range = null) {
     if (reason === 'cooldown') {
         return '网关侧冷却';
     }
@@ -4266,6 +4269,9 @@ function gatewayLimitedReason(reason) {
         return '余额低于阈值（网关跳过）';
     }
     if (reason === 'balanceRange') {
+        if (range && range.unknown === true) {
+            return '余额区间限制（读数异常跳过）';
+        }
         return '余额区间限制（攒分中）';
     }
     if (reason === 'gateway') {

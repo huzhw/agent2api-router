@@ -457,14 +457,19 @@ function rangeMeta(account) {
     if (remaining !== null) {
         detail = `${bounds} · 余 ${fmtNumber(remaining)}${unit ? ` ${unit}` : ''}`;
     }
-    // 读不到读数 / 读数过期：Router 不拿旧读数判定（不拦这个号），页面标未知而不是攒分中
+    // 读不到有效读数 / 查询失败：Router 判跳过（不选这个号），页面如实标跳过而不是攒分中
     if (range.unknown === true) {
-        const reason = range.readingMissing === true ? '读不到额度读数' : '读数超过 6 小时没更新';
+        let reason = '读不到额度读数';
+        let text = '读数缺失·跳过';
+        if (range.queryError === true) {
+            reason = '查询余额报错、无有效读数';
+            text = '查询失败·跳过';
+        }
         return {
-            text: '读数未知',
+            text,
             cls: 'warn',
             detail,
-            title: `余额区间限制：${reason}，此刻不判定放量 / 停选，Router 不会因为区间限制跳过这个号`
+            title: `余额区间限制：${reason}，已跳过此号（不参与选路、不按 0 处理）；巡检刷到有效读数后自动恢复原区间判定`
         };
     }
     let text = '攒分中';
@@ -474,6 +479,10 @@ function rangeMeta(account) {
         text = '放量中';
         cls = 'ok';
         title = `余额区间限制：放量中（${bounds}${unit ? ` ${unit}` : ''}）；读数达到上限 ceil 后一直可用，回落到下限 floor 才停下攒分`;
+    }
+    // 悬停附上读数查询时间，方便核对读数新旧（新旧不影响迟滞判定）
+    if (Number(range.readingAt) > 0) {
+        title = `${title}｜读数时间 ${fmtFullTime(Number(range.readingAt))}`;
     }
     const note = typeof range.note === 'string' ? range.note.trim() : '';
     if (note) {
@@ -493,6 +502,17 @@ function limitMeta(account) {
     }
     if (account.limitedReason === 'balanceRange') {
         const range = account.balanceRange ?? null;
+        if (range && range.unknown === true) {
+            let skipText = '区间限制·读数缺失跳过';
+            if (range.queryError === true) {
+                skipText = '区间限制·查询失败跳过';
+            }
+            return {
+                text: skipText,
+                cls: 'warn',
+                title: '余额区间限制：读数缺失或查询失败，Router 已跳过此号（不按 0 处理）；巡检刷到有效读数后自动恢复原区间判定'
+            };
+        }
         const left = strictNumber(range?.remaining ?? account.balance?.remaining);
         const unit = usageUnitLabel(String(range?.unit || account.balance?.unit || '')).trim();
         const floorText = range ? `${fmtNumber(range.floor)}${unit ? ` ${unit}` : ''}` : '';

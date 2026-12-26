@@ -214,7 +214,7 @@ export function createAccessHub({ logLine = () => {}, balanceGate = null } = {})
                 };
                 // 余额区间限制（迟滞，跨接入通用）：
                 // 适配器自己给了判定（Agent2API 由 registry 在快照重建时算）就原样带；
-                // 没给的（其它接入）由 balanceGate 现算 —— 攒分中的号直接不参与选路。
+                // 没给的（其它接入）由 balanceGate 现算 —— 攒分中或读数异常的号直接不参与选路。
                 if (!mergedAccount.balanceRange && typeof balanceGate === 'function') {
                     const range = balanceGate(mergedAccount, mergedAccount.usage);
                     if (range) {

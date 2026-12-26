@@ -48,7 +48,8 @@ import { isCompositeChannelKey, rawChannelIdOf } from '../../shared/accessKey.js
  *   workbuddy2api 零网关写操作），校准 / 还原只遍历网关账号清单，接入层的号天然不在里面。
  *
  * 只读快照读数（Agent2API 走 registry 的 usage；接入层走适配器给的 usage）；
- * 读不到读数时不拦（没有证据不罚号）。
+ * 有读数即按迟滞判定，不按读数距今天数判过期（攒分中的号 Router 不派单、积分只增不减，旧读数照判有效）；
+ * 读不到有效读数 / 查询失败时判跳过（blocked=true），不拿 0 冒充读数、不清除原放量标记，刷到读数后按原状态恢复。
  */
 
 /** 校准节拍：5 分钟看一次网关阈值有没有被人改回去或 sourceId 过期 */
@@ -66,8 +67,6 @@ const MAX_ITEMS = 100;
 const SAVE_MIN_INTERVAL_MS = 10000;
 /** 自动挑窗口时视为「短周期」的窗口时长上限（24 小时） */
 const SHORT_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** 读数超过这么久没更新视为过期（不参与迟滞判定，页面标「读数过期」） */
-const MAX_READING_AGE_MS = 6 * 60 * 60 * 1000;
 /** 进度与迟滞标记文件（按账号 id 记，重启恢复） */
 const STATE_FILE = path.join(DATA_DIR, 'balance-range.json');
 
@@ -754,29 +753,60 @@ export function createBalanceRange({
         const stateKey = stateKeyOf(account);
         const reading = pickRangeReading(usage, rule.window, now);
         const readingAtRaw = finiteNumberOrNull(usage?.at);
-        const readingAt = readingAtRaw !== null && readingAtRaw > 0 ? readingAtRaw : 0;
-        const stale = usage?.stale === true
-            || (readingAt > 0 && now - readingAt > MAX_READING_AGE_MS);
-        // 读不到读数 / 读数过期：按现有设计不拦（没有证据不罚号），但标记 unknown，
-        // 让页面显示「读数缺失 / 过期」而不是沿用旧读数假装「攒分中」。
-        if (!reading || stale) {
+        let readingAt = 0;
+        if (readingAtRaw !== null && readingAtRaw > 0) {
+            readingAt = readingAtRaw;
+        }
+        // 只有「读不到有效读数」（含查询失败导致快照无读数）才算 unknown 并判跳过；
+        // 不按读数距今天数判过期 —— 每晚关机必超 6 小时，且攒分号不派单、积分只增不减，旧读数照判有效
+        if (!reading) {
             const existing = state.accounts[stateKey] ?? null;
+            let queryError = false;
+            if (usage && usage.error) {
+                queryError = true;
+            }
+            let windowName = '';
+            if (rule.window) {
+                windowName = rule.window;
+            }
+            let unit = '';
+            let note = '';
+            let accessId = 'agent2api';
+            let armed = false;
+            if (rule.note) {
+                note = rule.note;
+            }
+            if (account && account.accessId) {
+                accessId = String(account.accessId);
+            }
+            if (existing) {
+                if (existing.window) {
+                    windowName = existing.window;
+                }
+                if (existing.lastUnit) {
+                    unit = existing.lastUnit;
+                }
+                if (existing.armed === true) {
+                    armed = true;
+                }
+            }
             return {
                 enabled: true,
                 provider: famKey,
                 configKey,
-                accessId: String(account?.accessId ?? '') || 'agent2api',
-                window: existing?.window || rule.window || '',
+                accessId,
+                window: windowName,
                 remaining: null,
-                unit: existing?.lastUnit || '',
+                unit,
                 floor: rule.floor,
                 ceil: rule.ceil,
-                note: rule.note || '',
-                armed: existing?.armed === true,
-                blocked: false,
+                note,
+                // 保留原放量标记但暂跳过：不拿 0 冒充读数，刷到有效读数后按原标记继续迟滞
+                armed,
+                blocked: true,
                 unknown: true,
-                readingMissing: !reading,
-                stale,
+                queryError,
+                readingMissing: true,
                 readingAt
             };
         }
@@ -848,8 +878,8 @@ export function createBalanceRange({
             armed: transition.armed,
             blocked: !transition.armed,
             unknown: false,
+            queryError: false,
             readingMissing: false,
-            stale: false,
             readingAt
         };
     }
@@ -1333,8 +1363,8 @@ export function createBalanceRange({
     /**
      * 页面状态：配置 + 账号逐行区间状态 + 最近一次校准结果。
      *
-     * 口径与调度一致：读不到读数 / 读数过期 → 显示「读数缺失 / 过期」，不显示「攒分中」。
-     * 页面不拿旧读数推状态（旧读数只是历史，不代表此刻的判定）。
+     * 口径与调度一致：有读数按迟滞判（攒分 / 放量，不按时间判过期）；
+     * 读不到读数 / 查询失败 → 判跳过（blocked=true）并标 unknown，页面显示读数异常跳过、不显示成「攒分中」。
      *
      * 跨接入：账号可以来自 Agent2API 的 registry（裸渠道 id）或接入层合并视图
      * （复合渠道键 + accessId）。配置键按接入命名空间取，同名渠道各配各的。
@@ -1364,18 +1394,39 @@ export function createBalanceRange({
             const usage = account?.usage ?? null;
             const reading = pickRangeReading(usage, rule.window, now);
             const readingAtRaw = finiteNumberOrNull(usage?.at);
-            const readingAt = readingAtRaw !== null && readingAtRaw > 0 ? readingAtRaw : 0;
-            const stale = usage?.stale === true
-                || (readingAt > 0 && now - readingAt > MAX_READING_AGE_MS);
-            const unknown = !reading || stale;
-            // 读数缺失 / 过期时不展示旧余额数字（与 evaluate 的 remaining=null 同口径）
-            let remaining = unknown ? null : reading.remaining;
-            let unit = reading ? reading.unit : '';
-            let windowName = reading ? reading.window : '';
-            if (!reading) {
+            let readingAt = 0;
+            if (readingAtRaw !== null && readingAtRaw > 0) {
+                readingAt = readingAtRaw;
+            }
+            const unknown = !reading;
+            let queryError = false;
+            if (usage && usage.error) {
+                queryError = true;
+            }
+            // 读数缺失 / 查询失败时不展示旧余额数字（与 evaluate 的 remaining=null 同口径）；有读数（含旧读数）直接展示
+            let remaining = null;
+            let unit = '';
+            let windowName = '';
+            if (reading) {
+                remaining = reading.remaining;
+                if (reading.unit) {
+                    unit = reading.unit;
+                }
+                if (reading.window) {
+                    windowName = reading.window;
+                }
+            } else {
                 // 没有可用读数：只保留历史单位 / 窗口作参考，余额数字不显示（不拿旧值冒充此刻）
-                unit = entry?.lastUnit || account?.balance?.unit || '';
-                windowName = entry?.window || rule.window || '';
+                if (entry && entry.lastUnit) {
+                    unit = entry.lastUnit;
+                } else if (account && account.balance && account.balance.unit) {
+                    unit = account.balance.unit;
+                }
+                if (entry && entry.window) {
+                    windowName = entry.window;
+                } else if (rule.window) {
+                    windowName = rule.window;
+                }
             }
             const armed = entry?.armed === true;
             // 底稿（原始条件组）只用于内部还原，不下发页面
@@ -1400,11 +1451,11 @@ export function createBalanceRange({
                 ceil: rule.ceil,
                 note: rule.note || '',
                 armed,
-                // 只有「有读数 + 没放量」才是攒分中；读数缺失 / 过期时 Router 不拦这个号
-                blocked: conf.enabled && !armed && !unknown,
+                // 攒分中（有读数未放量）或读数异常（读数缺失 / 查询失败）都跳过；只有放量且读数可用才不拦
+                blocked: conf.enabled === true && (unknown || !armed),
                 unknown,
-                readingMissing: !reading,
-                stale,
+                queryError,
+                readingMissing: unknown,
                 readingAt,
                 armedAt: entry?.armedAt ?? 0,
                 disarmedAt: entry?.disarmedAt ?? 0,

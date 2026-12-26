@@ -405,7 +405,7 @@ const ruleRows = computed(() => Object.keys(rules.value)
 
 const rows = computed(() => (Array.isArray(status.value?.rows) ? status.value.rows : []));
 const armedCount = computed(() => rows.value.filter(row => row.armed).length);
-const blockedCount = computed(() => rows.value.filter(row => row.blocked).length);
+const blockedCount = computed(() => rows.value.filter(row => row.blocked && !row.unknown).length);
 const unknownCount = computed(() => rows.value.filter(row => row.unknown).length);
 const gatewayInfo = computed(() => {
     const info = status.value?.gateway ?? {};
@@ -512,7 +512,7 @@ onBeforeUnmount(() => {
                 <span class="br-bar-divider"></span>
                 <span class="br-stat">放量中 <b>{{ armedCount }}</b></span>
                 <span class="br-stat">攒分中 <b>{{ blockedCount }}</b></span>
-                <span v-if="unknownCount > 0" class="br-stat">读数未知 <b>{{ unknownCount }}</b></span>
+                <span v-if="unknownCount > 0" class="br-stat">读数异常跳过 <b>{{ unknownCount }}</b></span>
                 <span class="br-stat">渠道 <b>{{ ruleRows.length }}</b></span>
             </div>
             <div class="br-bar-right">
@@ -533,7 +533,7 @@ onBeforeUnmount(() => {
             读数达到上限 ceil 才放量（打上标记），之后一直可以用，直到余额回落到下限 floor 才重新攒分。
             标记按账号持久化、不跨天清零。<template v-if="hasGatewayThreshold">网关的余额跳过阈值会被校准成 floor 作为兜底；</template>
             优先读额度窗口（如小浣熊的 Credits），没有 windows 的渠道（trae / AutoClaw）自动回退读 quotaSources 的第一项绝对额度。
-            读不到读数或读数超过 6 小时没更新时按「没有证据不罚号」放行，页面标「读数缺失 / 过期」，不显示成攒分中。
+            有读数即按区间迟滞判定（不按读数时间判过期，攒分中的号不派单、积分只增不减）；读数缺失或查询失败时直接跳过该号（不当 0 处理），刷到有效读数后按原放量标记自动恢复。
             <template v-if="hasGatewayThreshold">停用功能或移除渠道会自动还原网关阈值。</template>
             <template v-else>这家接入没有网关阈值可写（不做 limiterGroups 校准），只有 Router 侧选路这一层判定。</template>
         </div>
@@ -656,8 +656,8 @@ onBeforeUnmount(() => {
                             <td class="num">{{ balanceText(row) }}</td>
                             <td class="num">{{ rangeText(row) }}</td>
                             <td>
-                                <span v-if="row.unknown" class="br-chip is-warn" :title="row.readingMissing ? '读不到这个号的额度读数：Router 不拦它，页面只展示历史状态' : `读数超过 6 小时没更新（最后 ${fmtFullTime(row.readingAt)}）：Router 不拿旧读数判定，页面标为过期`">
-                                    {{ row.readingMissing ? '读数缺失' : '读数过期' }}
+                                <span v-if="row.unknown" class="br-chip is-warn" :title="row.queryError ? '查询余额报错、无有效读数：Router 已跳过此号，刷到有效读数后按原放量标记恢复' : '读不到这个号的有效额度读数：Router 已跳过此号（不按 0 处理），刷到有效读数后按原放量标记恢复'">
+                                    {{ row.queryError ? '查询失败·跳过' : '读数缺失·跳过' }}
                                 </span>
                                 <span v-else-if="row.blocked" class="br-chip is-warn">攒分中</span>
                                 <span v-else-if="row.armed" class="br-chip is-ok">放量中</span>
