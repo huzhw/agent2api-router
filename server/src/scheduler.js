@@ -928,15 +928,26 @@ export function createScheduler({ config, channelState, registry, metrics = null
         // 选中渠道所在族「此刻可服务号数」：同族（含插件条目）所有可服务条目的账号并集。
         // 给 429 升级判账号门槛用：族里只剩 1 个能接单的号时，按配置的「≥2 个号」永远升不了级
         // （channelState.noteRateLimit 按它把门槛收敛到实际号数）。
-        const pickedFamily = picked ? channelState.familyKeyOf(picked.provider) : '';
+        let pickedFamily = '';
+        if (picked) {
+            pickedFamily = channelState.familyKeyOf(picked.provider);
+        }
         const familyAccounts = new Set();
         if (picked) {
-            for (const item of scored) {
-                if (channelState.familyKeyOf(item.provider) !== pickedFamily) {
+            // 必须遍历 byProvider（同族全部可服务条目），不能只遍历 scored（每家只有代表条目 ranked[0]）：
+            // 同族不同模型条目各挂不同号时，只看代表条目会漏算其它条目的号，把多号族误判成单号族。
+            for (const [provider, entries] of byProvider) {
+                if (channelState.familyKeyOf(provider) !== pickedFamily) {
                     continue;
                 }
-                for (const accountId of item.entry.accounts ?? []) {
-                    familyAccounts.add(accountId);
+                for (const entry of entries) {
+                    let entryAccounts = [];
+                    if (Array.isArray(entry.accounts)) {
+                        entryAccounts = entry.accounts;
+                    }
+                    for (const accountId of entryAccounts) {
+                        familyAccounts.add(accountId);
+                    }
                 }
             }
         }

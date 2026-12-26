@@ -1111,3 +1111,44 @@ test('429 账号门槛：选路结果带族内可服务号数（同族条目账�
     assert.equal(onlyIntl?.provider, 'autoclaw-intl');
     assert.equal(onlyIntl?.familyAccountCount, 1, '族内只剩 1 个可服务号时按 1 个号算');
 });
+
+test('429 账号门槛：同一 provider 下多个可服务模型条目各挂不同号时，familyAccountCount 算全部条目并集', () => {
+    // scored 每家只放代表条目 ranked[0]，若只遍历 scored 会把 2 个号漏成 1 个号
+    const m1 = memberOf('trae', 'm1', 'u1');
+    const m2 = memberOf('trae', 'm2', 'u2');
+    const { scheduler, channelState, pools } = setup({ members: [m1, m2] });
+    const accounts = [accountOf('trae', 'u1'), accountOf('trae', 'u2')];
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.provider, 'trae');
+    assert.equal(picked.familyAccountCount, 2, '同渠道两个可服务条目的号都要算进族可服务号数');
+
+    // 传给 noteRateLimit 后：账号门槛保持配置的 2（不收敛成 1），同一个号 u1 在窗口内连撞 3 次不升级
+    const now = Date.now();
+    const first = channelState.noteRateLimit('trae', 'u1', now, { accountPoolSize: picked.familyAccountCount });
+    const second = channelState.noteRateLimit('trae', 'u1', now + 61000, { accountPoolSize: picked.familyAccountCount });
+    const third = channelState.noteRateLimit('trae', 'u1', now + 122000, { accountPoolSize: picked.familyAccountCount });
+    assert.equal(first.accountThreshold, 2, '池子有 2 个号，账号门槛不收敛');
+    assert.equal(first.escalated, false);
+    assert.equal(second.escalated, false);
+    assert.equal(third.escalated, false, '多号族里单号撞 3 次不应误触发多号同撞升级');
+});
+
+test('429 账号门槛：单条目单号时 familyAccountCount 为 1，账号门槛仍按 1 收敛', () => {
+    const { scheduler, pools } = setup({ members: [memberOf('solo', 'm1', 'only1')] });
+    const accounts = [accountOf('solo', 'only1')];
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.familyAccountCount, 1);
+});
+
+test('429 账号门槛：同族跨 provider 且跨模型条目的账号取并集去重', () => {
+    const members = [
+        memberOf('raccoon', 'm1', 'u1'),
+        memberOf('raccoon', 'm2', 'u2'),
+        memberOf('raccoon-plugin', 'm3', 'u2', { accounts: ['u2', 'u3'] })
+    ];
+    const { scheduler, channelState, pools } = setup({ members });
+    channelState.setFamilyMap(new Map([['raccoon', ['raccoon', 'raccoon-plugin']]]));
+    const accounts = [accountOf('raccoon', 'u1'), accountOf('raccoon', 'u2'), accountOf('raccoon-plugin', 'u3')];
+    const picked = scheduler.select({ pools, accounts, body: bodyOf() });
+    assert.equal(picked?.familyAccountCount, 3, 'u1/u2/u3 去重并集是 3 个号（共享的 u2 不重复计）');
+});
