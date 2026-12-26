@@ -106,11 +106,54 @@ const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balanceP
     'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders', 'backupProviders'];
 
 /**
+ * 按族并发上限的下限 / 上限（与全局 maxInFlightPerChannel 同一档）。
+ * 0 不是「不限制」而是「一个都不接」，所以下限 1；上限 200 防手滑。
+ */
+const CHANNEL_LIMIT_MIN = 1;
+const CHANNEL_LIMIT_MAX = 200;
+
+/**
+ * 按族并发上限的归一化（纯函数，导出给测试）。
+ *
+ * 形状：`{ 族键: 上限 }`。
+ * - 键：小写去空白去重（与名单归一同一口径）；空键丢弃。
+ * - 值：必须是整数且在 [1, 200] 内；非法值**整条丢弃**（不留半拉子配置）。
+ * - 非对象 / 数组 / null 一律当空表（没配 = 跟随全局）。
+ *
+ * 为什么键按**族**而不是裸渠道 id：处理中计数按族记（channelState 的 familyKey），
+ * 同族两个渠道各配一份的话实际并发 = 各份之和，配置会骗人。
+ *
+ * @param {unknown} input 族键 → 上限 的对象
+ * @returns {Object<string, number>} 归一化后的覆盖表
+ */
+export function normalizeChannelLimits(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return {};
+    }
+    const result = {};
+    for (const [rawKey, rawValue] of Object.entries(input)) {
+        const key = String(rawKey ?? '').trim().toLowerCase();
+        if (!key || key.length > 64) {
+            continue;
+        }
+        const value = Number(rawValue);
+        if (!Number.isFinite(value) || !Number.isInteger(value)) {
+            continue;
+        }
+        if (value < CHANNEL_LIMIT_MIN || value > CHANNEL_LIMIT_MAX) {
+            continue;
+        }
+        result[key] = value;
+    }
+    return result;
+}
+
+/**
  * 标量参数键：routing 里除「单独存表的规格档位 / 模型档位」与上面那些整块 JSON 键之外的全部键。
  * 必须从 JSON_KEYS 派生排除 —— 两边都写会导致同一行被插两次（Duplicate entry）。
  */
 const SCALAR_KEYS = Object.keys(DEFAULTS.routing)
-    .filter(key => key !== 'tiers' && key !== 'modelTiers' && !JSON_KEYS.includes(key));
+    .filter(key => key !== 'tiers' && key !== 'modelTiers' && key !== 'channelLimits' && !JSON_KEYS.includes(key));
 
 /** 补签配置默认值（与 config.js 的 DEFAULTS.routing.checkinMakeup 同源）。 */
 const MAKEUP_DEFAULTS = DEFAULTS.routing.checkinMakeup;
@@ -339,6 +382,8 @@ export function normalizeRouting(input) {
     routing.gatewayReserve = normalizeGatewayReserve(source.gatewayReserve);
     routing.balanceRange = normalizeBalanceRange(source.balanceRange);
     routing.access = normalizeAccess(source.access);
+    // 按族并发上限覆盖（真源：router_channel_limit 表）：没配 = 空表 = 跟随全局值
+    routing.channelLimits = normalizeChannelLimits(source.channelLimits);
     // 候选渠道名单（第二梯队）：渠道族键（小写去空白去重，**保序**）。正常渠道能接时它们不参与；
     // 正常渠道繁忙 / 排队 / 换号锁拿不到时立刻接单。旧键 fallbackProviders 只做读取兼容，
     // 保存后统一写成 candidateProviders。
@@ -795,6 +840,14 @@ export function createRoutingStore(config) {
                 [key, JSON.stringify(routing[key])]
             );
         }
+        // 按族并发上限：存独立表 router_channel_limit（一行一族）
+        for (const [channelKey, maxInFlight] of Object.entries(routing.channelLimits ?? {})) {
+            await conn.query(
+                `INSERT INTO router_channel_limit (channel_key, max_in_flight, updated_at)
+                 VALUES (?, ?, NOW())`,
+                [channelKey, maxInFlight]
+            );
+        }
     }
 
     /** 首次启动灌种子：meta 没有记录时，把当前文件配置原样写进四张表。 */
@@ -826,6 +879,9 @@ export function createRoutingStore(config) {
         );
         const [modelRows] = await db.pool.query(
             'SELECT provider, model, tier_no FROM router_model_tier'
+        );
+        const [channelLimitRows] = await db.pool.query(
+            'SELECT channel_key, max_in_flight FROM router_channel_limit'
         );
         const [metaRows] = await db.pool.query(
             `SELECT revision, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') AS updated_at
@@ -878,6 +934,13 @@ export function createRoutingStore(config) {
         // 候选 / 备选名单保序归一：顺序 = 梯队内优先级，老库可能手工改过形状
         routing.candidateProviders = normalizeTierList(routing.candidateProviders);
         routing.backupProviders = normalizeTierList(routing.backupProviders);
+
+        // 按族并发上限：从独立表拼回 routing.channelLimits（一行一族）
+        const channelLimits = {};
+        for (const row of channelLimitRows) {
+            channelLimits[String(row.channel_key)] = Number(row.max_in_flight);
+        }
+        routing.channelLimits = normalizeChannelLimits(channelLimits);
 
         if (tierRows.length > 0) {
             routing.tiers = tierRows.map(row => ({
@@ -980,6 +1043,7 @@ export function createRoutingStore(config) {
             await conn.query('DELETE FROM router_setting');
             await conn.query('DELETE FROM router_tier');
             await conn.query('DELETE FROM router_model_tier');
+            await conn.query('DELETE FROM router_channel_limit');
             await writeRoutingTables(conn, routing);
 
             await conn.commit();

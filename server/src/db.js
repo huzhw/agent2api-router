@@ -42,6 +42,16 @@ const TABLE_DDL = [
         updated_at DATETIME NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
+    // 按渠道（族）的并发上限覆盖：一行一个族键，max_in_flight = 该族同时处理几个请求。
+    // 键存**族键**（不是裸渠道 id）：处理中计数按族记（channelState 的 familyKey），
+    // 按裸渠道 id 存会让同族两个渠道各配一份，实际并发 = 各份之和，配置会骗人。
+    // 没配的族回落全局 routing.maxInFlightPerChannel（老行为不变）。
+    `CREATE TABLE IF NOT EXISTS router_channel_limit (
+        channel_key VARCHAR(64) NOT NULL PRIMARY KEY COMMENT '族键（如 workbuddy）',
+        max_in_flight INT NOT NULL COMMENT '该族同时处理的请求数上限',
+        updated_at DATETIME NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
     // 任务失败台账：一行一个故障事件，按接入（access_id）+ 任务（task）区分。
     // 多接入之后同名任务会各有一份，access_id 就是区分维度；NULL 只可能是加列之前的历史行，
     // 读侧按 Agent2API 兜底（只读，不回写）。

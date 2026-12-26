@@ -158,7 +158,17 @@ export const DEFAULTS = {
      */
     metricsSnapshotFile: 'metrics-snapshot.json',
     routing: {
+        /**
+         * 每渠道（按族）同时处理的请求数上限：全局兜底值。
+         * 单个族要单独调时写 channelLimits（键 = 族键），覆盖这里的全局值。
+         */
         maxInFlightPerChannel: 2,
+        /**
+         * 按族（渠道族）单独配的并发上限覆盖：键 = 族键，值 = 该族同时处理几个请求。
+         * 没配的族跟随上面的全局值。真源是 MySQL `router_channel_limit` 表，
+         * 这里只是形状声明 + 数据库不可用时的空表兜底。
+         */
+        channelLimits: {},
         /**
          * 美元兑人民币汇率：消耗账本与报表卡的 cost_usd → cost_cny 折算用。
          * 历史日行在同步当时折算并冻结，之后改这里不重算历史；默认 7.1。

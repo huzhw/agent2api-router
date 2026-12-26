@@ -707,7 +707,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
             // 知识库是公共的：zcode2api 反代的就是智谱官方客户端，渠道来源照知识库判。
             const channelId = rawChannelIdOf(provider);
             const state = channelState.stateOf(provider);
-            const maxInFlight = Number(routing.maxInFlightPerChannel ?? 2);
+            // 并发上限：按渠道单独配的覆盖优先，没配跟随全局值（取法与 proxy 抢位置同一份）
+            const maxInFlight = channelState.maxInFlightOf(provider);
             if (state.inFlight >= maxInFlight) {
                 rejectProvider(provider, 'inFlightFull', `处理中 ${state.inFlight} / 上限 ${maxInFlight}`);
                 continue;

@@ -947,7 +947,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     channelState.completeSwitch(picked.provider, picked.accountId);
                     switchingBegun = false;
                 }
-                if (!channelState.tryAcquire(picked.provider, intOr(routing.maxInFlightPerChannel, 2))) {
+                // 并发上限：按渠道单独配的覆盖优先，没配跟随全局值（取法与选路淘汰同一份）
+                if (!channelState.tryAcquire(picked.provider, channelState.maxInFlightOf(picked.provider))) {
                     return { ok: false, reason: 'inFlight' };
                 }
             } finally {

@@ -935,6 +935,32 @@ export function createChannelState(config, persistence = null) {
         return true;
     }
 
+    /**
+     * 该渠道当前生效的「同时处理」上限：
+     * 先按**族键**查 `routing.channelLimits`（按渠道单独配的覆盖表），没配就回落全局
+     * `maxInFlightPerChannel`。调度选路的「并发满」判断与 proxy 抢位置都调这里，
+     * 保证两处口径一致（漏一处会出现「选路放行、抢不到位置」的假并发）。
+     *
+     * @param {string} provider 真渠道 id 或复合键（内部按族归一）
+     * @returns {number} 正整数上限
+     */
+    function maxInFlightOf(provider) {
+        const key = familyKey(provider);
+        const limits = routing.channelLimits;
+        let limit = Number.NaN;
+        if (limits && typeof limits === 'object' && !Array.isArray(limits)) {
+            limit = Number(limits[key]);
+        }
+        if (Number.isFinite(limit) && limit >= 1) {
+            return Math.floor(limit);
+        }
+        const fallback = Number(routing.maxInFlightPerChannel ?? DEFAULTS.routing.maxInFlightPerChannel);
+        if (Number.isFinite(fallback) && fallback >= 1) {
+            return Math.floor(fallback);
+        }
+        return DEFAULTS.routing.maxInFlightPerChannel;
+    }
+
     /** 处理中 -1（下限 0），同时记录最近服务时刻（同分排序用）。 */
     function release(provider) {
         const state = stateOf(provider);
@@ -1352,6 +1378,7 @@ export function createChannelState(config, persistence = null) {
         lockSwitch,
         refreshSwitchLock,
         tryAcquire,
+        maxInFlightOf,
         release,
         nextCursor,
         peekCursor,
