@@ -45,7 +45,8 @@ import { egressOf } from '../../shared/egress.js';
  *   下一次仍判定成「有新流量」；
  * - 同族 20 秒渠道锁：短档与长档共用，任何两次查询至少隔 20 秒；
  * - 全局间隔：查询结束后抽一次并固定到到期，期间不重抽，避免不同渠道撞同一秒；
- * - 一次只发一个查询（串行），失败记一笔、该号照常按间隔排下一次，不重打。
+ * - 一次只发一个查询（串行）；查询成功按档位正常排下一次，查询失败进退避（`05-17`：
+ *   至少 5 分钟起、随连续失败次数翻倍、封顶 60 分钟，成功一次即恢复；退避期间不拉前、不锁号）。
  *
  * ── 互斥（网关自动查询必须关掉）────────────────────────────────
  * 巡检开跑前校验：网关账号里只要还有号 `usageQuery` 没关（`enabled=true`，
@@ -92,6 +93,48 @@ const ACCOUNTS_KEEP = 500;
  * 一分钟内直接按「仍开着」暂停，避免把网关写接口打热。
  */
 const AUTO_CLOSE_RETRY_MS = 60 * 1000;
+/** 查询失败退避下限（秒）：首次失败也要至少歇 5 分钟，不再按活跃档 60～90 秒连戳 */
+export const BACKOFF_MIN_SEC = 5 * 60;
+/** 查询失败退避上限（秒）：无论连续失败多少次，最长 60 分钟一定会再试一次 */
+export const BACKOFF_MAX_SEC = 60 * 60;
+
+/**
+ * 从 book 里读连续失败次数（纯函数，非负整数）。
+ * @param {object|null} book state.accounts[id]
+ */
+function failStreakOf(book) {
+    const raw = book && Number(book.failStreak);
+    if (Number.isFinite(raw) && raw >= 1) {
+        return Math.floor(raw);
+    }
+    return 0;
+}
+
+/**
+ * 失败退避间隔（秒）：取 `max(该档正常间隔, 5 分钟)` × `2^(连续失败次数-1)`，再封顶 60 分钟。
+ * - 正常间隔本身比退避长（例如长档轮转 20 分钟）时不缩短原有间隔；
+ * - 成功一次后调用方把 `failStreak` 归 0，下一次即按正常档位间隔排。
+ *
+ * @param {number} baseIntervalSec 该档位本次正常间隔（秒）
+ * @param {number} failStreak 本次失败后的连续失败次数（从 1 起）
+ * @returns {number} 退避后多少秒再查（秒）
+ */
+export function backoffIntervalSec(baseIntervalSec, failStreak) {
+    const baseRaw = Number(baseIntervalSec);
+    let base = 0;
+    if (Number.isFinite(baseRaw) && baseRaw > 0) {
+        base = baseRaw;
+    }
+    const floorSec = Math.max(base, BACKOFF_MIN_SEC);
+    const streak = failStreakOf({ failStreak });
+    let power = Math.pow(2, Math.max(0, streak - 1));
+    if (streak > 6) {
+        // 连错超过 6 次时 2^6=64 倍早已超过 60 分钟封顶，直接封顶防溢出
+        power = 64;
+    }
+    const scaled = floorSec * power;
+    return Math.min(BACKOFF_MAX_SEC, scaled);
+}
 
 /** 缺省值：与 config.js 的 DEFAULTS.routing.balancePatrol 同值，防调用方没给全 */
 const DEFAULT_IDLE_RANGE = [900, 1500];
@@ -687,7 +730,8 @@ export function createBalancePatrol({
                     name: accountNameOf(account),
                     provider: String(account.provider ?? ''),
                     nextAt: now + rank * (Number(idleRange[0]) || 0) * 1000,
-                    lane: String(previous.lane ?? '')
+                    lane: String(previous.lane ?? ''),
+                    failStreak: failStreakOf(previous)
                 };
                 dirty = true;
             });
@@ -716,10 +760,11 @@ export function createBalancePatrol({
                 let nextAt = Number(book.nextAt) || 0;
                 let lane = String(book.lane ?? '');
                 const isActive = Boolean(activeId) && id === activeId;
+                const failStreak = failStreakOf(book);
                 // 活跃号：上次查它之后又有新请求（at 记的是查询开始时刻，查询期间到达的也算）；
                 // 有在途请求也算有新流量（release 前 lastServedAt 还没前进）
                 const fresh = isActive && (servedAt > at || inFlight > 0);
-                // 短档到期却没有新请求：不补查，直接降回长档
+                // 短档到期却没有新请求：不补查，直接降回长档（failStreak 保留到真正查成功才清）
                 if (lane === 'active' && !fresh && nextAt <= now) {
                     nextAt = now + pickRangeValue(idleRange, random) * cycleCount * 1000;
                     state.accounts[id].nextAt = nextAt;
@@ -727,10 +772,12 @@ export function createBalancePatrol({
                     lane = 'default';
                     dirty = true;
                 }
-                // 活跃号且有新流量：长档的号被拉回短档（至少隔一个活跃号最短间隔）
-                const dueAt = fresh && lane !== 'active'
-                    ? Math.min(nextAt, at + activeMinGapMs)
-                    : nextAt;
+                // 活跃号且有新流量：长档的号被拉回短档（至少隔一个活跃号最短间隔）；
+                // 但处于失败退避中（failStreak > 0）时不准拉前，必须等退避到 nextAt 才查
+                let dueAt = nextAt;
+                if (fresh && lane !== 'active' && failStreak === 0) {
+                    dueAt = Math.min(nextAt, at + activeMinGapMs);
+                }
                 rows.push({
                     groupKey,
                     family,
@@ -743,6 +790,7 @@ export function createBalancePatrol({
                     dueAt,
                     isActive,
                     fresh,
+                    failStreak,
                     cycleCount,
                     activeRange,
                     idleRange
@@ -796,16 +844,28 @@ export function createBalancePatrol({
             }
         } catch (error) {
             queryOk = false;
-            queryError = String(error?.message ?? error);
+            if (error && error.message) {
+                queryError = String(error.message);
+            } else {
+                queryError = String(error);
+            }
         }
         const finishedAt = Date.now();
 
-        // 排下一次：活跃号走短档，其它号走长档
+        // 排下一次：成功按档位正常间隔；失败按 failStreak 翻倍退避（不锁号、不影响选路）
         const lane = isActive ? 'active' : 'default';
-        const intervalSec = lane === 'active'
-            ? pickRangeValue(activeRange, random)
-            : pickRangeValue(idleRange, random) * cycleCount;
-        const nextAt = finishedAt + intervalSec * 1000;
+        let baseIntervalSec = pickRangeValue(idleRange, random) * cycleCount;
+        if (lane === 'active') {
+            baseIntervalSec = pickRangeValue(activeRange, random);
+        }
+        const prevFailStreak = failStreakOf(state.accounts[id]);
+        let failStreak = 0;
+        let nextIntervalSec = baseIntervalSec;
+        if (!queryOk) {
+            failStreak = prevFailStreak + 1;
+            nextIntervalSec = backoffIntervalSec(baseIntervalSec, failStreak);
+        }
+        const nextAt = finishedAt + nextIntervalSec * 1000;
         state.accounts[id] = {
             at: startedAt,
             ok: queryOk,
@@ -813,7 +873,8 @@ export function createBalancePatrol({
             name: accountNameOf(account),
             provider: String(account.provider ?? ''),
             nextAt,
-            lane
+            lane,
+            failStreak
         };
         // 每号结果只留最近 ACCOUNTS_KEEP 条（按最近查询时刻裁掉最旧的）
         const ids = Object.keys(state.accounts);
@@ -845,12 +906,22 @@ export function createBalancePatrol({
         persist();
         lastTickAt = Date.now();
         lastError = '';
-        const laneText = lane === 'active' ? '活跃号（接单触发）' : '默认轮转';
-        const nextText = lane === 'active'
-            ? `${Math.round(intervalSec)} 秒后下一次`
-            : `${Math.round(intervalSec / 60)} 分钟后下一次`;
+        let laneText = '默认轮转';
+        if (lane === 'active') {
+            laneText = '活跃号（接单触发）';
+        }
+        let nextText = `${Math.round(nextIntervalSec / 60)} 分钟后下一次`;
+        if (lane === 'active' && queryOk) {
+            nextText = `${Math.round(nextIntervalSec)} 秒后下一次`;
+        }
+        let resultText = '成功';
+        if (!queryOk) {
+            resultText = `失败：${queryError}（余额查询失败不影响对话选路，连续第 ${failStreak} 次失败进入退避）`;
+        } else if (prevFailStreak > 0) {
+            resultText = `成功（连续失败 ${prevFailStreak} 次后已恢复，回到正常档位）`;
+        }
         // 日志带组键：egress 模式下同一个渠道会按出口拆成几行，只看渠道分不清是哪个出口
-        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${groupKey}）${queryOk ? '成功' : `失败：${queryError}`}，${nextText}`);
+        logLine('balance-patrol', `已查${laneText} ${accountNameOf(account)}（${groupKey}）${resultText}，${nextText}`);
         return { queried: true, skipped: '' };
     }
 
@@ -1141,6 +1212,7 @@ export function createBalancePatrol({
                     ? activeBook.ok === true
                     : null,
                 activeLastError: activeBook ? String(activeBook.error ?? '') : '',
+                activeFailStreak: failStreakOf(activeBook),
                 /** 默认轮转：除活跃号外 nextAt 最小的那个号 */
                 defaultCount: defaultRows.length,
                 nextAccountId: defaultNext ? defaultNext.id : '',
@@ -1201,7 +1273,8 @@ export function createBalancePatrol({
                 dueAt: row ? row.dueAt : 0,
                 lastAt: Number(book?.at) || 0,
                 lastOk: book && book.ok !== null && book.ok !== undefined ? book.ok === true : null,
-                lastError: String(book?.error ?? '')
+                lastError: String(book?.error ?? ''),
+                failStreak: failStreakOf(book)
             };
         }).sort((left, right) => left.groupKey.localeCompare(right.groupKey) || left.name.localeCompare(right.name));
 
@@ -1222,6 +1295,8 @@ export function createBalancePatrol({
             nextAt,
             /** 手动「立即巡检」进度：active / total / done / current / stopped / startedAt / finishedAt */
             runProgress: { ...manualRun },
+            backoffMinSec: BACKOFF_MIN_SEC,
+            backoffMaxSec: BACKOFF_MAX_SEC,
             channels,
             accounts: accountsRows
         };

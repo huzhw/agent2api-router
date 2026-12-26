@@ -617,7 +617,37 @@ function fmtAgo(ms) {
     return `${Math.round(diff / 86400000)} 天前`;
 }
 
-/** 账号结果文案：未查过 / 成功 / 失败原因 / — */
+/**
+ * 卡片「上次」短标签：成功 / 查询失败（不影响对话选路；连续失败说明正在退避）。
+ * 具体上游报错原文放悬停提示里，表格里不再铺一长串英文连接错误。
+ */
+function resultShortLabel(lastOk, failStreak) {
+    if (lastOk === true) {
+        return '成功';
+    }
+    const n = Number(failStreak);
+    if (Number.isFinite(n) && n >= 2) {
+        return `余额查询失败（不影响对话，连错 ${Math.floor(n)} 次退避中）`;
+    }
+    return '余额查询失败（不影响对话）';
+}
+
+/** 悬停提示：连续失败次数 + 退避说明 + 原始报错原文 */
+function resultTipText(lastError, failStreak) {
+    const n = Number(failStreak);
+    const parts = [];
+    if (Number.isFinite(n) && n >= 1) {
+        parts.push(`连续失败 ${Math.floor(n)} 次，已按失败退避拉长下次查询间隔（只拉长查余额间隔，不锁账号、不影响对话选路）`);
+    }
+    if (lastError) {
+        parts.push(String(lastError));
+    } else {
+        parts.push('无报错详情');
+    }
+    return parts.join('：');
+}
+
+/** 账号结果文案：未查过 / 成功 / 失败原因（含退避） / — */
 function accountResultText(row) {
     if (!row.lastAt) {
         return '未查过';
@@ -626,7 +656,11 @@ function accountResultText(row) {
         return '成功';
     }
     if (row.lastOk === false) {
-        return `失败：${row.lastError || '未知错误'}`;
+        const base = resultShortLabel(false, row.failStreak);
+        if (row.lastError) {
+            return `${base}：${row.lastError}`;
+        }
+        return base;
     }
     return '—';
 }
@@ -866,7 +900,8 @@ const plainSummary = computed(() => {
         + (egress
             ? '按「渠道 + 出口代理」分组：同一渠道走不同出口的号各算一组，同组 20 秒内只查一个号。'
             : '同渠道 20 秒内只查一个号（要按出口拆组可在下方「分组方式」切到「按渠道 + 出口」）。')
-        + '某分组不查余额：点该分组卡的「单独设置」打开「不查余额」并保存。';
+        + '某分组不查余额：点该分组卡的「单独设置」打开「不查余额」并保存。'
+        + '查询失败只影响余额读数刷新、不影响对话选路：失败后下次查询至少隔 5 分钟，连续失败逐次翻倍、最长 60 分钟，查成功一次即恢复正常间隔（手动「立即巡检」可立即唤醒）。';
 });
 
 /** 折叠态的一行参数摘要。 */
@@ -1229,8 +1264,8 @@ onBeforeUnmount(() => {
                         <span
                             class="bp-ch-meta"
                             :class="row.activeLastOk ? 'bp-ok' : 'bp-err'"
-                            :title="row.activeLastError || ''"
-                        >{{ row.activeLastOk ? '成功' : `失败${row.activeLastError ? `：${row.activeLastError}` : ''}` }}</span>
+                            :title="row.activeLastOk ? '余额查询成功' : resultTipText(row.activeLastError, row.activeFailStreak)"
+                        >{{ resultShortLabel(row.activeLastOk, row.activeFailStreak) }}</span>
                     </div>
                     <div v-else class="bp-ch-subline">
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
@@ -1322,8 +1357,8 @@ onBeforeUnmount(() => {
                         <span
                             class="bp-ch-meta"
                             :class="row.lastOk ? 'bp-ok' : 'bp-err'"
-                            :title="row.lastError || ''"
-                        >{{ row.lastOk ? '成功' : `失败${row.lastError ? `：${row.lastError}` : ''}` }}</span>
+                            :title="row.lastOk ? '余额查询成功' : resultTipText(row.lastError, row.failStreak)"
+                        >{{ resultShortLabel(row.lastOk, row.failStreak) }}</span>
                     </div>
                     <div v-else class="bp-ch-subline">
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
@@ -1414,8 +1449,8 @@ onBeforeUnmount(() => {
                         <span
                             class="bp-ch-meta"
                             :class="row.lastOk ? 'bp-ok' : 'bp-err'"
-                            :title="row.lastError || ''"
-                        >{{ row.lastOk ? '成功' : `失败${row.lastError ? `：${row.lastError}` : ''}` }}</span>
+                            :title="row.lastOk ? '余额查询成功' : resultTipText(row.lastError, row.failStreak)"
+                        >{{ resultShortLabel(row.lastOk, row.failStreak) }}</span>
                     </div>
                     <div v-else class="bp-ch-subline">
                         <span class="bp-ch-meta bp-muted">上次：还没查过</span>
@@ -1516,7 +1551,7 @@ onBeforeUnmount(() => {
                                     <span
                                         v-else-if="row.lastOk === false"
                                         class="bp-err bp-result-ellipsis"
-                                        :title="row.lastError || ''"
+                                        :title="resultTipText(row.lastError, row.failStreak)"
                                     >{{ accountResultText(row) }}</span>
                                     <span v-else class="bp-muted">—</span>
                                 </td>

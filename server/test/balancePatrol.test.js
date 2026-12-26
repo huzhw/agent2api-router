@@ -10,7 +10,8 @@ import {
     effectiveSkip,
     egressOf,
     groupKeyOf,
-    createBalancePatrol
+    createBalancePatrol,
+    backoffIntervalSec
 } from '../src/balancePatrol.js';
 import { normalizeBalancePatrol } from '../src/routingStore.js';
 import { DEFAULTS } from '../src/config.js';
@@ -855,4 +856,79 @@ test('没登记余额查询方案的自定义渠道：不排期、不查询，�
     assert.equal(restored.accounts.find(row => row.id === 'g1').skipped, false);
     await patrol.tick();
     assert.equal(client.calls.includes('g1'), true, '补方案后重新排队查询');
+});
+
+test('backoffIntervalSec：至少 5 分钟起、逐次翻倍、封顶 60 分钟；正常间隔更长时不缩短', () => {
+    assert.equal(backoffIntervalSec(60, 1), 300);
+    assert.equal(backoffIntervalSec(60, 2), 600);
+    assert.equal(backoffIntervalSec(60, 3), 1200);
+    assert.equal(backoffIntervalSec(60, 4), 2400);
+    assert.equal(backoffIntervalSec(60, 5), 3600);
+    assert.equal(backoffIntervalSec(60, 12), 3600);
+    assert.equal(backoffIntervalSec(1200, 1), 1200, '正常间隔已是 20 分钟，首次失败不缩成 5 分钟');
+    assert.equal(backoffIntervalSec(1200, 2), 2400);
+    assert.equal(backoffIntervalSec(1200, 3), 3600);
+});
+
+/** 造一份预置 failStreak 的状态文件并让 client.accountUsage 按 succeed 返回成功或失败 */
+function seedPatrolFailure({ prevStreak, succeed, lane = 'active', config = {} }) {
+    const stateFile = tempStateFile();
+    const now = Date.now();
+    fs.writeFileSync(stateFile, JSON.stringify({
+        channels: {},
+        accounts: {
+            a1: { at: now - 120000, nextAt: now - 1000, lane, ok: false, error: 'prev fail', failStreak: prevStreak }
+        }
+    }));
+    const accounts = [{ id: 'a1', provider: 'dumate', name: '搭子号', enabled: true, usageQuery: { enabled: false } }];
+    const { patrol, client } = makePatrol({
+        accounts,
+        stateFile,
+        config: { activeRangeSec: [60, 60], idleRangeSec: [900, 900], gapRangeSec: [0, 0], ...config },
+        activeAccountOf: () => 'a1',
+        channelActivityOf: () => ({ inFlight: 1, lastServedAt: Date.now() })
+    });
+    client.accountUsage = async (id) => {
+        client.calls.push(id);
+        if (succeed) {
+            return { id, usage: { remaining: 10 }, error: null };
+        }
+        return { id, error: '百度搭子返回 502：上游未提供具体原因' };
+    };
+    patrol.start();
+    patrol.stop();
+    return { patrol, client };
+}
+
+test('巡检失败退避：活跃号查询 502 时不按 60 秒活跃档重戳，首次失败退避到 5 分钟且不被新流量拉前', async () => {
+    const { patrol } = seedPatrolFailure({ prevStreak: 0, succeed: false });
+    const before = Date.now();
+    const r = await patrol.tick();
+    assert.equal(r.queried, 1);
+    const st = await patrol.status();
+    const row = st.accounts.find(item => item.id === 'a1');
+    assert.equal(row.failStreak, 1);
+    assert.equal(row.lastOk, false);
+    // dueAt = nextAt（即使 fresh=true 有在途请求也不拉前）
+    assert.equal(row.dueAt, row.nextAt, '退避中不被新请求 / 在途请求提前拉前');
+    const deltaMs = row.nextAt - before;
+    assert.ok(deltaMs >= 295000 && deltaMs <= 305000, `首次失败应在约 300 秒后重查，实际 ${deltaMs}ms`);
+});
+
+test('巡检失败退避：第 2、3 次连续失败逐次翻倍；查成功一次立刻恢复活跃档并清零 failStreak', async () => {
+    const p2 = seedPatrolFailure({ prevStreak: 1, succeed: false });
+    await p2.patrol.tick();
+    const r2 = (await p2.patrol.status()).accounts.find(item => item.id === 'a1');
+    assert.equal(r2.failStreak, 2);
+    const d2 = r2.nextAt - r2.lastAt;
+    assert.ok(d2 >= 595000 && d2 <= 615000, `第 2 次失败约 600 秒，实际 ${d2}ms`);
+
+    const p3 = seedPatrolFailure({ prevStreak: 4, succeed: true, lane: 'active' });
+    await p3.patrol.tick();
+    const row = (await p3.patrol.status()).accounts.find(item => item.id === 'a1');
+    assert.equal(row.failStreak, 0, '查成功一次立即清零连续失败');
+    assert.equal(row.lastOk, true);
+    assert.equal(row.lane, 'active', '成功恢复活跃号正常档位');
+    const dOk = row.nextAt - row.lastAt;
+    assert.ok(dOk >= 59000 && dOk <= 65000, `恢复后回到活跃档 60 秒，实际 ${dOk}ms`);
 });
