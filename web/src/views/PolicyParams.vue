@@ -16,7 +16,7 @@ const GROUPS = [
         title: '同时处理与换账号',
         hint: '一个渠道同时处理多少请求 · 换账号后锁定多久',
         fields: [
-            { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '达到上限就换下一个渠道', min: 1, step: 1 },
+            { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '全局默认值；单渠道可在「限制器配置」页单独覆盖，没覆盖的跟随这里', min: 1, step: 1 },
             { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: `同渠道两次换号至少隔这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockSec / 60} 分钟）；锁期内这个渠道不再换号，但照常接请求`, min: 0, step: 1 },
             { key: 'switchLockRefreshWithinSec', label: '稳定锁剩多少秒内补锁', hint: `用现有活跃号接请求时看一眼剩余锁窗，不足这么多秒就补一次锁（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec / 60} 分钟）；0 = 不续期，锁只在激活 / 换号 / 失败时写`, min: 0, step: 10 },
             { key: 'switchLockRefreshToSec', label: '补锁补到多少秒', hint: `从本次请求时刻起算，把稳定锁补到这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec / 60} 分钟）；只补不缩，剩余锁窗更长时不动`, min: 0, step: 10 },
@@ -465,7 +465,7 @@ function addBackupKey() {
 /** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
 const stats = computed(() => ([
     { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' },
-    { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '个请求 / 渠道' },
+    { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '全局默认值；单渠道在「限制器配置」页单独覆盖' },
     { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—',
         hint: `秒 · ${fmtSecondsHuman(routing.value.accountCooldownSec).replace('= ', '≈ ')}` },
     { label: '换大规格门槛', value: routing.value.tierUpgradeContext ?? '—', hint: 'token' }

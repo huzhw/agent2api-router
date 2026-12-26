@@ -154,7 +154,7 @@ const switchLockSec = computed(() => {
     return Number.isFinite(value) && value > 0 ? value : null;
 });
 
-/** 单渠道并发上限（运行参数 maxInFlightPerChannel）：页面文案跟配置走，不写死 2。 */
+/** 单渠道并发上限（运行参数 maxInFlightPerChannel）：全局默认值，单渠道可在「限制器配置」页单独覆盖；页面文案跟配置走，不写死 2。 */
 const maxInFlight = computed(() => {
     const value = Number(routing.value?.maxInFlightPerChannel);
     return Number.isFinite(value) && value > 0 ? value : null;
@@ -234,7 +234,7 @@ function coolingTitle(channel) {
         <section class="acct-panel">
             <div class="acct-toolbar live-toolbar">
                 <span class="acct-toolbar-note">
-                    每个渠道同时只用一个账号、最多处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求；账号出错会暂停一会儿再恢复
+                    每个渠道同时只用一个账号、默认最多处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可在「限制器配置」页单独调）；账号出错会暂停一会儿再恢复
                 </span>
                 <!-- 接入筛选：两家以上接入都有忙渠道时才出现 -->
                 <div v-if="accessOptions.length > 1" class="acct-field">
@@ -318,7 +318,7 @@ function coolingTitle(channel) {
                     <div class="live-section-head">
                         <div class="live-section-title-wrap">
                             <span class="live-section-title">活跃渠道</span>
-                            <span class="live-section-sub">一个渠道一个账号 · 最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求 · 换号锁只挡换号，不挡请求</span>
+                            <span class="live-section-sub">一个渠道一个账号 · 默认最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可单独调） · 换号锁只挡换号，不挡请求</span>
                         </div>
                         <span class="live-count">{{ busyChannels.length }} 个渠道</span>
                     </div>

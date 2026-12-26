@@ -296,7 +296,7 @@ const detailTiers = computed(() => {
     return tiers;
 });
 
-/** 并发与锁：六个最关键的运行参数（其余细节看原始 JSON）。 */
+/** 并发与锁：六个最关键的运行参数 + 按渠道单独配的并发上限（其余细节看原始 JSON）。 */
 const detailLocks = computed(() => {
     const routing = detailRouting.value;
     const fields = [
@@ -307,13 +307,23 @@ const detailLocks = computed(() => {
         { key: 'callFailSwitchLockSec', label: '失败后换号锁（秒）' },
         { key: 'queueMaxDepthPerChannel', label: '每渠道队列上限' }
     ];
-    return fields.map(field => {
+    const rows = fields.map(field => {
         const raw = routing[field.key];
         if (raw === undefined || raw === null || raw === '') {
             return { label: field.label, value: '—' };
         }
         return { label: field.label, value: String(raw) };
     });
+    // 按渠道单独配的并发上限：族键 → 上限
+    const limits = routing.channelLimits && typeof routing.channelLimits === 'object' ? routing.channelLimits : {};
+    const limitEntries = Object.entries(limits);
+    rows.push({
+        label: '按渠道并发上限',
+        value: limitEntries.length === 0
+            ? '—'
+            : limitEntries.map(([key, value]) => `${key} ${value}`).join(' · ')
+    });
+    return rows;
 });
 
 /** 对象键数：模型档位 / 模型评分 / 归类映射三块条数。 */

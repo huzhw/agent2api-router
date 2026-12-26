@@ -4,7 +4,7 @@ import { NInput, NSelect } from 'naive-ui';
 import ChannelRail from '../components/ChannelRail.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import Icon from '../components/Icon.vue';
-import { fetchLimiters, forceRefresh, fetchAccessLimiters, refreshAccess } from '../api.js';
+import { fetchLimiters, forceRefresh, fetchAccessLimiters, refreshAccess, fetchConfig, saveConfig, fetchAccessChannels } from '../api.js';
 import { fmtClock } from '../format.js';
 import { fmtNumber, isCreditUnit, usageUnitLabel } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -59,14 +59,29 @@ function limitersSubtitle() {
     if (props.accessId) {
         return 'Magpie providers.json 里的账号用量上限（accountCaps / accountWindowCaps / accountWindowAmounts）+ 此刻额度读数（跳过 = 到上限后自动恢复）。';
     }
-    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。';
+    return '网关算好的生效条件组 + 此刻判定（跳过 = 自动恢复，禁用 = 需手动启用）。没手工配过的号也会有一组：网关按旧版配置与渠道缺省推导，不代表都改过。顶部「按渠道并发上限」是路由侧设置（可改），下面的账号条件组仍只读。';
 }
 
 function readonlyFooter() {
     if (props.accessId) {
         return `只读页 · 不写任何配置 · 改用量上限请到 ${currentAccessLabel()}`;
     }
-    return '只读页 · 不写任何网关配置 · 改限制器请到 Agent2API 网关';
+    return '账号条件组只读 · 改限制器请到 Agent2API 网关；顶部「按渠道并发上限」可直接改';
+}
+
+/** 顶部「只读」角标在 Agent2API 页会误导：那块并发上限可写，角标跟着改口径。 */
+function headBadgeText() {
+    if (props.accessId) {
+        return '只读';
+    }
+    return '条件组只读';
+}
+
+function headBadgeTitle() {
+    if (props.accessId) {
+        return readonlyTitle();
+    }
+    return '账号条件组只读；顶部「按渠道并发上限」是路由侧设置，可直接改';
 }
 
 const snapshot = ref(null);
@@ -78,6 +93,114 @@ const keyword = ref('');
 /** 只看此刻命中（整号或按模型）的号 */
 const onlyHit = ref(false);
 let timer = null;
+
+/**
+ * 按渠道并发上限（routing.channelLimits，真源 MySQL `router_channel_limit`）：
+ * - 键 = 族键（如 agent2api::workbuddy），值 = 该族同时处理几个请求；
+ * - 没配的族跟随全局 `maxInFlightPerChannel`（老行为不变）；
+ * - 这块是**可写**的，页面其余部分（账号条件组）仍只读；
+ * - 只对 Agent2API 显示（Magpie 复用的那页没有这概念）。
+ */
+const channelLimitFamilies = ref([]);
+const channelLimits = ref({});
+const configRevision = ref(null);
+const globalLimit = ref(2);
+const limitSavingKey = ref('');
+const limitError = ref('');
+const showChannelLimits = computed(() => !props.accessId);
+
+/** 已配置但接入层清单里没有的族键（渠道已删 / 刚建还没同步）也列出来，标「列表外」。 */
+const channelLimitRows = computed(() => {
+    const names = new Map(channelLimitFamilies.value.map(item => [item.key, item.name]));
+    const keys = new Set(channelLimitFamilies.value.map(item => item.key));
+    for (const key of Object.keys(channelLimits.value)) {
+        keys.add(key);
+    }
+    const rows = [...keys].map(key => {
+        const raw = Number(channelLimits.value[key]);
+        const overridden = Number.isFinite(raw) && raw >= 1;
+        return {
+            key,
+            name: names.get(key) || (channelLimits.value[key] !== undefined ? `${key}（列表外）` : key),
+            choice: overridden ? Math.floor(raw) : 0,
+            overridden
+        };
+    });
+    // 单独设过的排前面，其余按族键排
+    rows.sort((left, right) => {
+        if (left.overridden !== right.overridden) {
+            return left.overridden ? -1 : 1;
+        }
+        return left.key.localeCompare(right.key);
+    });
+    return rows;
+});
+
+/** 读一次配置与渠道清单：取并发上限草稿 / 全局值 / revision（乐观锁）。 */
+async function loadChannelLimits() {
+    if (props.accessId) {
+        return;
+    }
+    try {
+        const [config, accessChannels] = await Promise.all([
+            fetchConfig(),
+            fetchAccessChannels().catch(() => null)
+        ]);
+        channelLimits.value = { ...(config?.routing?.channelLimits ?? {}) };
+        const global = Number(config?.routing?.maxInFlightPerChannel);
+        if (Number.isFinite(global) && global >= 1) {
+            globalLimit.value = Math.floor(global);
+        }
+        configRevision.value = config?.db?.revision ?? null;
+        const families = new Map();
+        for (const channel of accessChannels?.channels ?? []) {
+            const key = String(channel?.familyKey ?? '').trim();
+            if (!key || String(channel?.accessId ?? '') !== 'agent2api') {
+                continue;
+            }
+            if (!families.has(key)) {
+                families.set(key, { key, name: String(channel?.label ?? channel?.channelId ?? key).trim() || key });
+            }
+        }
+        channelLimitFamilies.value = [...families.values()];
+    } catch {
+        // 读不到不阻断本页：并发块退化成只有已配项，账号条件组照常展示
+    }
+}
+
+/**
+ * 改一条渠道的并发上限：0 = 移除覆盖（跟随全局），其它 = 单独设值。
+ * 乐观先改本地，失败回滚并提示（409 = 别处已改，刷新后重试）。
+ */
+async function onLimitChange(key, value) {
+    const next = { ...channelLimits.value };
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) {
+        delete next[key];
+    } else {
+        next[key] = Math.floor(num);
+    }
+    const before = { ...channelLimits.value };
+    channelLimits.value = next;
+    limitSavingKey.value = key;
+    limitError.value = '';
+    try {
+        const payload = await saveConfig({ channelLimits: next }, configRevision.value);
+        channelLimits.value = { ...(payload?.routing?.channelLimits ?? {}) };
+        configRevision.value = payload?.db?.revision ?? configRevision.value;
+        const global = Number(payload?.routing?.maxInFlightPerChannel);
+        if (Number.isFinite(global) && global >= 1) {
+            globalLimit.value = Math.floor(global);
+        }
+    } catch (error) {
+        channelLimits.value = before;
+        limitError.value = error?.status === 409
+            ? '配置已被别处修改，刷新页面后再改'
+            : `保存失败：${error?.message || error}`;
+    } finally {
+        limitSavingKey.value = '';
+    }
+}
 
 /** 轮询与手动刷新会叠：只接受最新一轮的结果（与账号页同一套写法） */
 let requestSeq = 0;
@@ -120,6 +243,8 @@ async function load(force = false) {
 
 onMounted(() => {
     load();
+    // 按渠道并发上限：只有 Agent2API 页有这块（Magpie 复用页没有）；读不到不阻断本页
+    loadChannelLimits();
     timer = setInterval(() => load(false), REFRESH_MS);
 });
 
@@ -383,7 +508,7 @@ function balanceText(row) {
                     <div class="lim-title-line">
                         <span class="lim-title">限制器配置</span>
                         <span class="lim-total">共 {{ summary.accounts }} 个账号 · {{ summary.channels }} 个渠道</span>
-                        <span class="lim-ro" :title="readonlyTitle()">只读</span>
+                        <span class="lim-ro" :title="headBadgeTitle()">{{ headBadgeText() }}</span>
                     </div>
                     <p class="lim-sub">
                         {{ limitersSubtitle() }}
@@ -395,6 +520,36 @@ function balanceText(row) {
                     <button class="btn small" :disabled="loading" :title="syncButtonTitle()" @click="load(true)">同步</button>
                 </div>
             </header>
+
+            <!-- 按渠道并发上限（路由侧，可改）：跟账号条件组分开一块，别让「只读」口径误导 -->
+            <section v-if="showChannelLimits" class="lim-channel-limits">
+                <div class="lim-limit-head">
+                    <span class="lim-limit-title">按渠道并发上限</span>
+                    <span class="lim-limit-sub">路由侧设置 · 改动即时保存 · 没设的渠道跟随全局默认 {{ globalLimit }} 个</span>
+                    <span v-if="limitError" class="lim-limit-error" :title="limitError">{{ limitError }}</span>
+                </div>
+                <div class="lim-limit-rows">
+                    <div
+                        v-for="row in channelLimitRows"
+                        :key="row.key"
+                        class="lim-limit-row"
+                        :class="{ 'is-overridden': row.overridden }"
+                        :title="row.overridden ? `该渠道单独设了 ${row.choice} 个并发（全局默认 ${globalLimit}）` : `跟随全局默认 ${globalLimit} 个并发`"
+                    >
+                        <span class="lim-limit-name">{{ row.name }}</span>
+                        <span class="lim-limit-key">{{ row.key }}</span>
+                        <select
+                            class="lim-limit-select"
+                            :value="row.choice"
+                            :disabled="limitSavingKey === row.key"
+                            @change="onLimitChange(row.key, $event.target.value)"
+                        >
+                            <option :value="0">跟随默认（{{ globalLimit }}）</option>
+                            <option v-for="n in Math.max(8, row.choice || 0)" :key="n" :value="n">{{ n }} 个</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
 
             <!-- 统计条：一屏看清规模与命中 -->
             <div class="lim-stats">
@@ -640,6 +795,93 @@ function balanceText(row) {
     gap: 8px;
     flex-wrap: wrap;
     min-width: 0;
+}
+
+/* 按渠道并发上限（路由侧设置，可改）：一行一个族，软底细边跟本页其它块一致 */
+.lim-channel-limits {
+    padding: 10px 16px 12px;
+    border-bottom: 1px solid var(--line);
+    background: #f7f9ff;
+}
+
+.lim-limit-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.lim-limit-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.lim-limit-sub {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.lim-limit-error {
+    font-size: 11px;
+    color: #b91c1c;
+}
+
+.lim-limit-rows {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.lim-limit-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.lim-limit-name {
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.lim-limit-key {
+    color: var(--faint);
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+
+.lim-limit-select {
+    height: 24px;
+    padding: 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    font-size: 11px;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.lim-limit-select:disabled {
+    opacity: 0.55;
+    cursor: progress;
+}
+
+/* 单独设过（不等于全局默认）的渠道描边强调 */
+.lim-limit-row.is-overridden {
+    border-color: #93c5fd;
+    background: #eff6ff;
+}
+
+.lim-limit-row.is-overridden .lim-limit-select {
+    border-color: #93c5fd;
+    color: #1d4ed8;
 }
 
 /* 统计条：五格并排，命中 / 待同步两格用色区分 */
