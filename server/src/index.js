@@ -2131,6 +2131,13 @@ app.get('/api/router/ledger/monthly', async (request) => {
 });
 
 /**
+ * 月度消耗统计（按渠道 × 月份）：统计页下拉切月、展开模型明细用。
+ * 数据源是两层折叠账（更早月份读月行 / 上月读日行 / 本月读日行 + 今天活水）；
+ * 只读，不写任何东西；`month` 传 YYYY-MM，缺省 = 当月。
+ */
+app.get('/api/router/ledger/by-channel', async (request) => ledger.readMonthlyByChannel(request.query?.month));
+
+/**
  * 账号稳定性：按号聚合近 N 天成败与延迟（窗口 = 归档表保留期内，默认 3 天；
  * 明细只留这么久，更早的没有逐条成败）。日报管家挂件用它把不稳定 / 证据不足的号
  * 从「可用余额」里剔掉。只读，不写任何东西。

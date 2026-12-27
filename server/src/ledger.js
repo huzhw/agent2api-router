@@ -1350,6 +1350,346 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     }
 
     /**
+     * 按「月份 × 渠道」读月度消耗账（统计页专用，只读）。
+     *
+     * 数据源与两层折叠账的切点严格对齐：
+     * - 更早月份（上月 1 号之前）：读 period='month' 的月行（stat_date = 当月 1 号，永久保留）；
+     * - 上月：读 period='day' 的日行（折叠切点是上月 1 号，上月还没折）；
+     * - 本月：读 period='day' 的日行（1 号到昨天）+ 网关库今天活水（今天那行同步快照
+     *   在活水读到数据时丢弃，避免同一天算两遍 —— 与「消耗小账」「月度汇总」同一口径）。
+     *
+     * 返回按渠道聚合，每个渠道带自己的模型明细（页面点行展开用）。
+     * 整月账本行一次查询读出，分组聚合全在内存做（循环内不查库）。
+     *
+     * @param {string} month 目标月份 YYYY-MM（也收 YYYY-MM-DD；非法值回落当月）
+     * @returns {object} { ok, month, source, liveError, aliasError, rate, totals, channels, months }
+     */
+    async function readMonthlyByChannel(month) {
+        await ensureLedgerTable();
+        const rate = usdCnyRate(config);
+        const today = fmtDate(new Date());
+        const currentMonth = today.slice(0, 7);
+        // 参数规整：只认 YYYY-MM / YYYY-MM-DD，其余一律回落当月（页面下拉只会发合法值，这里防手改 URL）
+        const raw = String(month ?? '').trim();
+        let targetMonth = '';
+        if (/^\d{4}-\d{2}$/.test(raw)) {
+            targetMonth = raw;
+        } else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+            targetMonth = raw.slice(0, 7);
+        }
+        // 月份范围校验：00 / 13 这类非法月份同样回落当月
+        if (targetMonth) {
+            const checkMonthNo = Number(targetMonth.slice(5, 7));
+            if (checkMonthNo < 1 || checkMonthNo > 12) {
+                targetMonth = '';
+            }
+        }
+        if (!targetMonth) {
+            targetMonth = currentMonth;
+        }
+        const monthStart = `${targetMonth}-01`;
+        // 下月 1 号（月份 +1 的跨年处理不靠三方库，手算清楚）
+        const yearNo = Number(targetMonth.slice(0, 4));
+        const monthNo = Number(targetMonth.slice(5, 7));
+        let nextYearNo = yearNo;
+        let nextMonthNo = monthNo + 1;
+        if (nextMonthNo > 12) {
+            nextMonthNo = 1;
+            nextYearNo += 1;
+        }
+        const nextMonthStart = `${nextYearNo}-${String(nextMonthNo).padStart(2, '0')}-01`;
+
+        /** 数值兜底：NaN / 空 / 非数字一律 0（账本列本身 NOT NULL，这里是防驱动返回字符串） */
+        function num(value) {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed)) {
+                return parsed;
+            }
+            return 0;
+        }
+
+        /** 空桶：渠道与模型两层共用的计数器 */
+        function emptyBucket() {
+            return {
+                requests: 0, okc: 0, promptTokens: 0, completionTokens: 0,
+                cachedTokens: 0, totalTokens: 0, credit: 0,
+                costUsd: 0, costCny: 0, costCnyGateway: 0, unpriced: 0
+            };
+        }
+
+        /** 把一行账累加到目标桶 */
+        function addInto(target, values) {
+            target.requests += values.requests;
+            target.okc += values.okc;
+            target.promptTokens += values.promptTokens;
+            target.completionTokens += values.completionTokens;
+            target.cachedTokens += values.cachedTokens;
+            target.totalTokens += values.totalTokens;
+            target.credit += values.credit;
+            target.costUsd += values.costUsd;
+            target.costCny += values.costCny;
+            target.costCnyGateway += values.costCnyGateway;
+            target.unpriced += values.unpriced;
+        }
+
+        // 月行优先：更早月份已折成月行；有月行就不再读日行（否则会与月行重复计）。
+        const monthSql = `SELECT provider, upstream_model, requests, ok_count,
+      prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit,
+      cost_usd, cost_cny, cost_cny_aihot, unpriced_count
+    FROM agent2api_usage_daily WHERE period = 'month' AND stat_date = ?`;
+        let ledgerRows = await q(monthSql, [monthStart]);
+        let source = 'month';
+        if (ledgerRows.length === 0) {
+            source = 'day';
+            const daySql = `SELECT stat_date, provider, upstream_model, requests, ok_count,
+      prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit,
+      cost_usd, cost_cny, cost_cny_aihot, unpriced_count
+    FROM agent2api_usage_daily WHERE period = 'day' AND stat_date >= ? AND stat_date < ?`;
+            ledgerRows = await q(daySql, [monthStart, nextMonthStart]);
+        }
+
+        // 本月才读今天活水：账本今天的快照行最多滞后一个同步周期，统计页的「本月」要准实时。
+        // 活水读不到就保留今天账本快照行（下面按 liveTotalRequests 判断），绝不把今天抠掉。
+        let liveRows = null;
+        let liveError = null;
+        let liveTotalRequests = 0;
+        if (targetMonth === currentMonth) {
+            try {
+                const dayStart = dayStartMs(new Date());
+                liveRows = gateway.withDb((db) => db.prepare(`SELECT COALESCE(provider, '') provider,
+          COALESCE(upstream_model, '') upstream_model,
+          COUNT(*) requests,
+          SUM(CASE WHEN ${OK_COND} THEN 1 ELSE 0 END) okc,
+          SUM(prompt_tokens) promptTokens, SUM(completion_tokens) completionTokens,
+          SUM(cache_read_tokens) cachedTokens, SUM(total_tokens) totalTokens,
+          SUM(credit) credit, SUM(cost_usd) costUsd,
+          SUM(CASE WHEN ${PEAK_COND} THEN prompt_tokens ELSE 0 END) promptPeak,
+          SUM(CASE WHEN ${PEAK_COND} THEN completion_tokens ELSE 0 END) completionPeak,
+          SUM(CASE WHEN ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) cachePeak
+        FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
+        GROUP BY provider, upstream_model`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
+                for (const row of liveRows) {
+                    liveTotalRequests += num(row.requests);
+                }
+            } catch (error) {
+                liveRows = null;
+                liveTotalRequests = 0;
+                liveError = error?.message || String(error);
+            }
+        }
+
+        // 渠道 → { 汇总桶…, models: Map<上游模型, 桶> }
+        const channelMap = new Map();
+        function channelOf(provider) {
+            const key = String(provider ?? '');
+            let item = channelMap.get(key);
+            if (!item) {
+                item = { ...emptyBucket(), provider: key, models: new Map() };
+                channelMap.set(key, item);
+            }
+            return item;
+        }
+        function modelOf(channel, model) {
+            const key = String(model ?? '');
+            let item = channel.models.get(key);
+            if (!item) {
+                item = { ...emptyBucket(), model: key };
+                channel.models.set(key, item);
+            }
+            return item;
+        }
+
+        // 账本行（月行 / 日行）落桶。成本口径与消耗小账一致：
+        // costCny = AIHOT 官方价（入账冻结，页面「折合官方价值」），
+        // costCnyGateway = 网关自己按美元记的成本折人民币（页面「实际成本」）。
+        for (const row of ledgerRows) {
+            if (source === 'day' && liveTotalRequests > 0 && fmtDate(row.stat_date) === today) {
+                // 今天那行是同步快照：活水读到了数据就由活水顶上，否则会重复计
+                continue;
+            }
+            const provider = String(row.provider ?? '');
+            const model = String(row.upstream_model ?? '');
+            const values = {
+                requests: num(row.requests),
+                okc: num(row.ok_count),
+                promptTokens: num(row.prompt_tokens),
+                completionTokens: num(row.completion_tokens),
+                cachedTokens: num(row.cached_tokens),
+                totalTokens: num(row.total_tokens),
+                credit: num(row.credit),
+                costUsd: num(row.cost_usd),
+                costCny: num(row.cost_cny_aihot),
+                costCnyGateway: num(row.cost_cny),
+                unpriced: num(row.unpriced_count)
+            };
+            const channel = channelOf(provider);
+            addInto(channel, values);
+            const modelBucket = modelOf(channel, model);
+            addInto(modelBucket, values);
+        }
+
+        // 今天活水落桶（按渠道 × 上游模型）：成本按模型分组现算 AIHOT 官方价，算不出记 unpriced，不拿 0 冒充。
+        if (liveRows !== null) {
+            for (const row of liveRows) {
+                const promptTokens = num(row.promptTokens);
+                const completionTokens = num(row.completionTokens);
+                const cachedTokens = num(row.cachedTokens);
+                const promptPeak = num(row.promptPeak);
+                const completionPeak = num(row.completionPeak);
+                const cachePeak = num(row.cachePeak);
+                let costCny = 0;
+                let unpriced = 0;
+                let cost = null;
+                try {
+                    cost = await aihot.costOfSplit(
+                        String(row.upstream_model || ''),
+                        { prompt_tokens: promptPeak, completion_tokens: completionPeak, cached_tokens: cachePeak },
+                        {
+                            prompt_tokens: Math.max(0, promptTokens - promptPeak),
+                            completion_tokens: Math.max(0, completionTokens - completionPeak),
+                            cached_tokens: Math.max(0, cachedTokens - cachePeak)
+                        },
+                        String(row.provider || '')
+                    );
+                } catch {
+                    cost = null;
+                }
+                if (cost) {
+                    costCny = cost.cny;
+                } else {
+                    unpriced = num(row.requests);
+                }
+                const gatewayCny = toCny(num(row.costUsd), rate);
+                let gatewayCnyValue = 0;
+                if (gatewayCny !== null && gatewayCny !== undefined) {
+                    gatewayCnyValue = gatewayCny;
+                }
+                const values = {
+                    requests: num(row.requests),
+                    okc: num(row.okc),
+                    promptTokens,
+                    completionTokens,
+                    cachedTokens,
+                    totalTokens: num(row.totalTokens),
+                    credit: num(row.credit),
+                    costUsd: num(row.costUsd),
+                    costCny,
+                    costCnyGateway: gatewayCnyValue,
+                    unpriced
+                };
+                const channel = channelOf(row.provider);
+                addInto(channel, values);
+                const modelBucket = modelOf(channel, row.upstream_model);
+                addInto(modelBucket, values);
+            }
+        }
+
+        // 历史渠道归并：同一家上游删了主条目、只剩插件条目后，账本历史仍挂在旧 id 上；
+        // 统计页是长期报表，不归并会让同一家上游按月份断成两截（与消耗小账同一口径）。
+        let aliasError = null;
+        try {
+            const liveProviders = gateway.withDb((db) => db.prepare(
+                'SELECT DISTINCT provider FROM accounts'
+            ).all().map((row) => String(row.provider ?? '')).filter(Boolean));
+            const aliases = resolveProviderAliases(liveProviders, [...channelMap.keys()]);
+            for (const pair of aliases) {
+                const fromProvider = pair[0];
+                const toProvider = pair[1];
+                const sourceItem = channelMap.get(fromProvider);
+                if (!sourceItem) {
+                    continue;
+                }
+                const targetItem = channelOf(toProvider);
+                addInto(targetItem, sourceItem);
+                for (const [model, bucket] of sourceItem.models) {
+                    addInto(modelOf(targetItem, model), bucket);
+                }
+                channelMap.delete(fromProvider);
+            }
+        } catch (error) {
+            // 账号表读不到就不归并：宁可同一家显示两行，也不猜归属
+            aliasError = error?.message || String(error);
+        }
+
+        // 合计（含没带 provider 的行：它们也是真实消耗，不能从总数里消失）
+        const totals = emptyBucket();
+        for (const item of channelMap.values()) {
+            addInto(totals, item);
+        }
+        // 渠道列表：token 降序；空渠道（没带 provider 的行）排最后，页面标「未记录渠道」
+        const channels = [...channelMap.values()].map((item) => {
+            const models = [...item.models.values()].sort((left, right) => right.totalTokens - left.totalTokens)
+                .map((bucket) => {
+                    const out = { ...bucket };
+                    if (totals.totalTokens > 0) {
+                        out.share = Math.round((bucket.totalTokens / totals.totalTokens) * 1000) / 10;
+                    } else {
+                        out.share = 0;
+                    }
+                    return out;
+                });
+            const out = {
+                provider: item.provider,
+                requests: item.requests,
+                okc: item.okc,
+                promptTokens: item.promptTokens,
+                completionTokens: item.completionTokens,
+                cachedTokens: item.cachedTokens,
+                totalTokens: item.totalTokens,
+                credit: item.credit,
+                costUsd: item.costUsd,
+                costCny: item.costCny,
+                costCnyGateway: item.costCnyGateway,
+                unpriced: item.unpriced,
+                models
+            };
+            if (totals.totalTokens > 0) {
+                out.share = Math.round((item.totalTokens / totals.totalTokens) * 1000) / 10;
+            } else {
+                out.share = 0;
+            }
+            return out;
+        }).sort((left, right) => {
+            if (left.provider === '') {
+                return 1;
+            }
+            if (right.provider === '') {
+                return -1;
+            }
+            return right.totalTokens - left.totalTokens;
+        });
+
+        // 可供下拉选择的月份：账本里出现过的所有月份 + 当月（当月可能还没有任何调用）
+        const monthList = await q(`SELECT DISTINCT DATE_FORMAT(stat_date, '%Y-%m') AS m
+      FROM agent2api_usage_daily ORDER BY m DESC`);
+        const months = [];
+        for (const row of monthList) {
+            const key = String(row.m ?? '');
+            if (key) {
+                months.push(key);
+            }
+        }
+        if (!months.includes(currentMonth)) {
+            months.unshift(currentMonth);
+        }
+
+        return {
+            ok: true,
+            month: targetMonth,
+            monthStart,
+            source,
+            live: targetMonth === currentMonth,
+            liveError,
+            aliasError,
+            rate,
+            totals,
+            channels,
+            months,
+            generatedAt: Date.now()
+        };
+    }
+
+    /**
      * 模型归类：认得出的行用官方家族名展示，并记下合并了哪些原名（悬浮用）；
      * 认不出的维持原名 —— 与路由台「模型能力」页同一个 resolveModelGroup 口径。
      *
@@ -1384,5 +1724,5 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         return folded;
     }
 
-    return { ensureLedgerTable, syncNow, foldMonthly, foldMonthlyLocked, tryBeginFold, endFold, ledgerBrief, listArchivedProviders, readMonthlyMerged, start, stop, status };
+    return { ensureLedgerTable, syncNow, foldMonthly, foldMonthlyLocked, tryBeginFold, endFold, ledgerBrief, listArchivedProviders, readMonthlyMerged, readMonthlyByChannel, start, stop, status };
 }
