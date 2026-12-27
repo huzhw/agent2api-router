@@ -144,6 +144,24 @@ export async function fetchOverviewBrief(force = false) {
 }
 
 /**
+ * 月度消耗统计（按渠道 × 月份）：统计页的月度表与展开模型明细用。
+ * 后端只读账本（更早月份读月行 / 上月读日行 / 本月读日行 + 今天活水），不写任何东西。
+ *
+ * @param {string} month 目标月份 YYYY-MM；空串 = 当月
+ */
+export async function fetchLedgerByChannel(month) {
+    let path = '/api/router/ledger/by-channel';
+    let raw = '';
+    if (typeof month === 'string') {
+        raw = month.trim();
+    }
+    if (raw) {
+        path += `?month=${encodeURIComponent(raw)}`;
+    }
+    return requestJson(path);
+}
+
+/**
  * 总览渠道卡签到进度：网关签到中心每渠道的「已签 / 应签」，后端 60 秒缓存。
  *
  * @param {boolean} force 是否跳过后端缓存（手动刷新时用）

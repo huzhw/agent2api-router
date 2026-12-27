@@ -5,8 +5,6 @@ import AccessChip from '../components/AccessChip.vue';
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
-import ReportListCard from '../components/ReportListCard.vue';
-import CacheRateCard from '../components/CacheRateCard.vue';
 import { ensureIcons } from '../icons.js';
 import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh, fetchAccessBrief, refreshAccess } from '../api.js';
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
@@ -16,7 +14,7 @@ import { providerLabel, ensureChannelMeta } from '../composables/useChannelMeta.
 
 /**
  * 总览页（一屏版）：第一排三卡 = 健康度（含四类细分数字）/ 今日签到 / 消耗小账，
- * 第二排四卡 = Top 提供商 / Top 账号 / 模型用量（各前 4 名）+ 缓存命中率（四窗），渠道卡铺满剩余高度。
+ * 渠道卡铺满剩余高度（Top 报表与缓存命中率已移到「统计」页）。
  * 整页锁视口高度（App.vue 的 main-fit + 本页 overview-fit），内容按 1fr 分配，不出页面滚动条。
  * 本页独立刷新：每 30 秒自动拉一次状态与今日读数，也可手动点刷新。
  *
@@ -846,20 +844,7 @@ function barSegments(counts) {
 }
 
 /**
- * 榜单前 4 名合计占比：回答「榜外还剩多少」。
- * 没读到（为空）时不写，卡头留空，不拿 0% 冒充。
- */
-function topShareOf(list) {
-    const rows = Array.isArray(list) ? list.slice(0, 4) : [];
-    if (rows.length === 0) {
-        return '';
-    }
-    const share = rows.reduce((total, item) => total + (Number(item.share) || 0), 0);
-    return `前 ${rows.length} 占 ${share.toFixed(1)}%`;
-}
-
-/**
- * 实时处理中数按渠道索引：真渠道 id → /api/router/status 里的渠道状态。
+ * 渠道卡片数据：渠道本体 + 右上角余额读数。
  * status 的行键是族键（同族共享一把状态），每行带 members：把族键行摊回成员渠道，
  * 插件条目卡片（raccoon-plugin）才能查到同族主渠道的活跃号与处理中；读不到时是空表。
  */
@@ -966,33 +951,6 @@ const channelCards = computed(() => state.value.channels.map(channel => {
     };
 }));
 
-/** 报表卡：网关 request_daily 的累计（提供商 / 账号 / 模型，照客户端「报表」页口径） */
-const report = computed(() => brief.value?.report ?? null);
-
-/** 账期副题：全部有账以来 + 起始日 + 有账天数 */
-const reportSub = computed(() => {
-    const data = report.value;
-    if (!data || !data.since) {
-        return '全部有账以来';
-    }
-    return `全部 · ${data.since.slice(5)} 起 · ${data.days} 天`;
-});
-
-/** 账期合计：提供商卡头右侧一行（三张榜单同账期，总量只写一次） */
-const reportTotalText = computed(() => {
-    const data = report.value;
-    if (!data) {
-        return '';
-    }
-    return `合计 ${fmtAmount(data.totalTokens)} tok · ${fmtInt(data.totalRequests)} 次`;
-});
-
-/** Top 账号卡头：前 4 名覆盖的 token 占比 */
-const accountTopShare = computed(() => topShareOf(report.value?.accounts));
-
-/** 模型用量卡头：前 4 名覆盖的 token 占比 */
-const modelTopShare = computed(() => topShareOf(report.value?.models));
-
 /** 元 → 两位小数 + 千分位；没读到写「—」 */
 function fmtCny(value) {
     const number = Number(value);
@@ -1001,101 +959,6 @@ function fmtCny(value) {
     }
     return number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
-
-/** 占比条宽度：以卡面第一名为满格，其余线性折算 */
-function shareBar(share, max) {
-    const value = Number(share) || 0;
-    const base = Number(max) || 0;
-    if (base <= 0 || value <= 0) {
-        return '0%';
-    }
-    return `${((value / base) * 100).toFixed(2)}%`;
-}
-
-/** Top 提供商：前 4 行，名称用渠道显示名，meta 是调用次数 */
-const providerRows = computed(() => {
-    const list = report.value?.providers ?? [];
-    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 4).map(item => {
-        const label = providerLabels.value.get(item.provider) || item.provider;
-        return {
-            key: item.provider,
-            label,
-            meta: `${fmtInt(item.requests)} 次`,
-            value: `${fmtAmount(item.tokens)} tok`,
-            pct: `${item.share}%`,
-            bar: shareBar(item.share, max),
-            tip: `${label}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
-        };
-    });
-});
-
-/** Top 账号：前 4 行，副题是所属渠道（账号名与悬停文案都走脱敏） */
-const accountRows = computed(() => {
-    const list = report.value?.accounts ?? [];
-    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 4).map(item => {
-        // 老账行可能没带 provider，这时只显示账号名，不硬编渠道
-        const provider = item.provider
-            ? (providerLabels.value.get(item.provider) || item.provider)
-            : '';
-        const label = maskAccountName(item.accountName || '未命名账号');
-        return {
-            key: item.accountId,
-            label,
-            meta: provider,
-            value: `${fmtAmount(item.tokens)} tok`,
-            pct: `${item.share}%`,
-            bar: shareBar(item.share, max),
-            tip: `${label}${provider ? `（${provider}）` : ''}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
-        };
-    });
-});
-
-/** 模型用量：前 4 行，按家族归并后的官方名（名字长，卡面不挂次数，悬停看） */
-const modelRows = computed(() => {
-    const list = report.value?.models ?? [];
-    const max = Math.max(0, ...list.map(item => Number(item.share) || 0));
-    return list.slice(0, 4).map(item => ({
-        key: item.model,
-        label: item.model,
-        value: `${fmtAmount(item.tokens)} tok`,
-        pct: `${item.share}%`,
-        bar: shareBar(item.share, max),
-        tip: `${item.model}：token ${fmtInt(item.tokens)} · 调用 ${fmtInt(item.requests)} 次 · ≈¥${fmtCny(item.costCny)}`
-            + (Array.isArray(item.aliases) && item.aliases.length ? `\n并入上游名：${item.aliases.join('、')}` : '')
-    }));
-});
-
-/** 报表整卡悬停：总量 + 前 5 名逐条（卡面 4 行，悬停补第 5 名、合计与口径） */
-function reportTipOf(kind) {
-    const data = report.value;
-    if (!data) {
-        return '报表没读到（网关 request_daily 不可用），显示「—」不是 0。';
-    }
-    const lines = (data[kind] ?? []).map((item, index) => {
-        let name = '';
-        if (kind === 'providers') {
-            name = providerLabels.value.get(item.provider) || item.provider;
-        } else if (kind === 'accounts') {
-            const provider = item.provider
-                ? (providerLabels.value.get(item.provider) || item.provider)
-                : '';
-            const account = maskAccountName(item.accountName || '未命名账号');
-            name = provider ? `${account}（${provider}）` : account;
-        } else {
-            name = item.model;
-        }
-        return `${index + 1}. ${name} · ${fmtInt(item.tokens)} tok · ≈¥${fmtCny(item.costCny)}（${item.share}%）`;
-    });
-    return `全部有账以来（${data.since} 起 · ${data.days} 天）：token ${fmtInt(data.totalTokens)} · 调用 ${fmtInt(data.totalRequests)} 次 · ≈¥${fmtCny(data.totalCostCny)}\n`
-        + lines.join('\n')
-        + (kind === 'providers' ? '\n同上游历史渠道 id 已归并（主条目删了只剩插件条目时，旧账并到当前渠道）' : '');
-}
-
-const providerTip = computed(() => reportTipOf('providers'));
-const accountTip = computed(() => reportTipOf('accounts'));
-const modelUsageTip = computed(() => reportTipOf('models'));
 
 /** 最近变化：一行横条最多挂 3 条，完整清单在悬停里 */
 const changePreview = computed(() => (state.value.recentChanges ?? []).slice(0, 3));
@@ -1266,40 +1129,6 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                         :stale="brief?.ledger?.stale === true"
                         :error="brief?.ledger?.ok === false ? brief.ledger.error : ''"
                     />
-                </div>
-
-                <div class="overview-stats">
-                    <ReportListCard
-                        title="Top 提供商"
-                        :sub="reportSub"
-                        :extra="reportTotalText"
-                        tone="indigo"
-                        :rows="providerRows"
-                        :tip="providerTip"
-                        empty-text="报表没读到"
-                    />
-
-                    <ReportListCard
-                        title="Top 账号"
-                        :sub="reportSub"
-                        :extra="accountTopShare"
-                        tone="teal"
-                        :rows="accountRows"
-                        :tip="accountTip"
-                        empty-text="报表没读到"
-                    />
-
-                    <ReportListCard
-                        title="模型用量"
-                        :sub="reportSub"
-                        :extra="modelTopShare"
-                        tone="violet"
-                        :rows="modelRows"
-                        :tip="modelUsageTip"
-                        empty-text="报表没读到"
-                    />
-
-                    <CacheRateCard :rates="brief?.cacheRates ?? null" />
                 </div>
 
                 <!-- 渠道概览标题行：右侧挂路由版本与网关版本两枚胶囊（数据来自外壳的同一次轮询） -->
@@ -1661,36 +1490,6 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     font-size: 13px;
 }
 
-/* ── 第二区：三张榜单 + 缓存命中率 ── */
-.overview-fit .ov-body .overview-stats {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    flex-shrink: 0;
-}
-
-/* 第二排榜单：白面渐变 + 12px 圆角 + 两层阴影，比第一排主卡更「贴地」 */
-.overview-fit .ov-body .overview-stats :deep(.report-card),
-.overview-fit .ov-body .overview-stats :deep(.cache-card) {
-    background: var(--vr-surface-grad);
-    border: 1px solid var(--vr-card-border);
-    border-left: 1px solid var(--vr-card-border);
-    border-radius: var(--radius);
-    box-shadow: var(--vr-card-shadow);
-}
-
-.overview-fit .ov-body .overview-stats :deep(.report-name),
-.overview-fit .ov-body .overview-stats :deep(.cache-name) {
-    font-size: 13px;
-    font-weight: 600;
-}
-
-@media (min-width: 1680px) {
-    .overview-fit .ov-body .overview-stats {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-}
-
 /* ── 第三区：渠道概览 ── */
 .section-title-wrap {
     display: flex;
@@ -2007,8 +1806,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 @media (max-width: 860px) {
-    .overview-fit .ov-body .hero-grid,
-    .overview-fit .ov-body .overview-stats {
+    .overview-fit .ov-body .hero-grid {
         grid-template-columns: minmax(0, 1fr);
     }
 }

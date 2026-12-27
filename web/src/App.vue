@@ -5,6 +5,7 @@ import Icon from './components/Icon.vue';
 // 全站唯一的二次确认弹窗（页面通过 confirm.js 的 askConfirm 调起，App 只挂这一个实例）
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import Overview from './views/Overview.vue';
+import Stats from './views/Stats.vue';
 import RouterOverview from './views/RouterOverview.vue';
 import Live from './views/Live.vue';
 import Locks from './views/Locks.vue';
@@ -178,7 +179,8 @@ const STATIC_BUSINESSES = [
                     { id: 'accounts', label: '账号与余额', icon: 'channels', hint: '各渠道号的余额 / 凭证到期 / 积分到期 / 状态（只读）' },
                     { id: 'limiters', label: '限制器配置', icon: 'policy', hint: '网关条件组与 Router 自有闸判定；右上角「并发上限」「单号日上限」可按需配置' },
                     { id: 'balancerange', label: '余额区间限制', icon: 'sliders', hint: '积分攒到上限才放量、一直用到下限停下攒分（选网关来源配区间 · 不自动改网关限制器）' },
-                    { id: 'a2a-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（都是 Agent2API 自己的）' },
+                    { id: 'a2a-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · 渠道概览（都是 Agent2API 自己的）' },
+                    { id: 'a2a-stats', label: '统计', icon: 'stack', hint: '按月 × 渠道的消耗统计（调用 / token / 积分 / 折合价值）· Top 报表 · 缓存命中率（只读）' },
                     { id: 'models', label: '模型清单', icon: 'models', hint: '各渠道有哪些模型、启停与计价（只读）' },
                     { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Agent2API 自己的请求：谁接的、成没成功、首字与 token（只读）' }
                 ]
@@ -295,7 +297,8 @@ const MAGPIE_BUSINESS = {
             items: [
                 { id: 'mp-accounts', label: '账号与余额', icon: 'channels', hint: 'Magpie 账号的余额 / 代理 / 状态 / 用量上限 / 积分到期（只读）' },
                 { id: 'mp-limiters', label: '限制器配置', icon: 'policy', hint: 'Magpie 账号用量上限（accountCaps / accountWindowCaps）与此刻判定（只读）' },
-                { id: 'mp-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（只读）' },
+                { id: 'mp-overview', label: '运行概览', icon: 'stack', hint: '账号健康 · 今日签到 · 消耗小账 · 渠道概览（只读）' },
+                { id: 'mp-stats', label: '统计', icon: 'stack', hint: '该接入的 Top 报表与缓存命中率（只读）' },
                 { id: 'mp-models', label: '模型清单', icon: 'models', hint: 'Magpie 各渠道模型、启停、能力位与计价（只读）' },
                 { id: 'acc-requests', label: '请求日志', icon: 'list', hint: 'Magpie 自己的请求：谁接的、成没成功、首字与 token（只读）' }
             ]
@@ -571,6 +574,7 @@ const VIEWS = {
     cfghistory: ConfigHistory,
     'a2a-home': A2aHome,
     'a2a-overview': Overview,
+    'a2a-stats': Stats,
     'access-registry': AccessRegistry,
     'acc-home': AccessGenericHome,
     'acc-accounts': AccessGenericAccounts,
@@ -588,6 +592,7 @@ const VIEWS = {
     'mp-models': Models,
     'mp-mapping': AccessTiers,
     'mp-overview': Overview,
+    'mp-stats': Stats,
     'mp-makeup': Makeup,
     'mp-makeuplogs': MakeupLogs,
     'mp-balancepatrol': BalancePatrol,
@@ -628,7 +633,8 @@ const GENERIC_ACCESS_VIEW_IDS = new Set([
 
 const VIEW_META = {
     overview: { title: '运行监控', subtitle: '实时流量 · 成功率 · 今日趋势 · 换号链路 · 接入健康（数据来自 Router 自己的运行态与流水）' },
-    'a2a-overview': { title: '运行概览', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率' },
+    'a2a-overview': { title: '运行概览', subtitle: 'Agent2API 自己的：账号健康 · 今日签到 · 消耗小账 · 渠道概览' },
+    'a2a-stats': { title: '统计', subtitle: '按月 × 渠道的消耗统计：调用 / token / 积分 / 折合价值 · Top 报表 · 缓存命中率（只读）' },
     live: { title: '实时状态', subtitle: '哪些渠道在处理请求 · 哪些账号在暂停' },
     locks: { title: '锁与冷却', subtitle: '被锁的号 / 渠道 / 模型条目：哪类锁、原因推断、解锁倒计时' },
     vision: { title: '能力补录', subtitle: '视觉 / 上下文 / 工具：默认（网关）· 自动（运行时）· 人工（可填）· 结论（跨接入；同名渠道共用一份标注）' },
@@ -687,7 +693,8 @@ const VIEW_META = {
     'mp-accounts': { title: '账号与余额', subtitle: 'Magpie 账号与余额：按提供商分组，状态 / 限流 / 代理 / 余额 / 积分到期（只读快照）' },
     'mp-limiters': { title: '限制器配置', subtitle: 'Magpie providers.json 的用量上限（accountCaps / accountWindowCaps）+ 此刻判定（只读）' },
     'mp-models': { title: '模型清单', subtitle: 'Magpie 渠道 × 模型清单：启用 / 停用、能力位、思考档位与计价（只读）' },
-    'mp-overview': { title: '运行概览', subtitle: '账号健康 · 今日签到 · 消耗小账 · Top 报表 · 缓存命中率（Magpie 插件签到结果，只读）' },
+    'mp-overview': { title: '运行概览', subtitle: '账号健康 · 今日签到 · 消耗小账 · 渠道概览（Magpie 插件签到结果，只读）' },
+    'mp-stats': { title: '统计', subtitle: '该接入的 Top 报表与缓存命中率（只读）' },
     'mp-mapping': { title: '模型档位', subtitle: 'Magpie 模型落在第几档规格 · 按模型能力自动算（只读）' },
     'mp-channels': { title: '模型网关通道', subtitle: 'Magpie 账号 pin 与出站模型前缀（X-Magpie-Account 单号定向，只读）' },
     'mp-pools': { title: '模型池成员', subtitle: 'Router 为 Magpie 造的模型池成员与可路由账号（只读）' },
@@ -789,6 +796,7 @@ const VIEW_PROPS = {
     'mp-models': { accessId: 'magpie' },
     'mp-mapping': { accessId: 'magpie' },
     'mp-overview': { accessId: 'magpie' },
+    'mp-stats': { accessId: 'magpie' },
     'mp-makeup': { accessId: 'magpie' },
     'mp-makeuplogs': { accessId: 'magpie' },
     'mp-balancepatrol': { accessId: 'magpie' },
@@ -1096,7 +1104,7 @@ VIEW_BUSINESS.set('z2a-home', 'zcode2api');
 VIEW_BUSINESS.set('z2a-tiers', 'zcode2api');
 VIEW_BUSINESS.set('z2a-settings', 'zcode2api');
 // Magpie 专属页固定归 Magpie 子系统（深链直进也落对）
-for (const id of ['mp-accounts', 'mp-limiters', 'mp-models', 'mp-mapping', 'mp-overview', 'mp-makeup', 'mp-makeuplogs', 'mp-balancepatrol', 'mp-auto', 'mp-channels', 'mp-pools', 'mp-families', 'mp-changes']) {
+for (const id of ['mp-accounts', 'mp-limiters', 'mp-models', 'mp-mapping', 'mp-overview', 'mp-stats', 'mp-makeup', 'mp-makeuplogs', 'mp-balancepatrol', 'mp-auto', 'mp-channels', 'mp-pools', 'mp-families', 'mp-changes']) {
     VIEW_BUSINESS.set(id, 'magpie');
 }
 
@@ -1115,7 +1123,7 @@ const NAV_COMMON = {
     ],
     agent2api: [
         // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
-        { title: '核心运行', ids: ['accounts', 'limiters', 'balancerange', 'a2a-overview', 'models'] },
+        { title: '核心运行', ids: ['accounts', 'limiters', 'balancerange', 'a2a-overview', 'a2a-stats', 'models'] },
         { title: '签到与巡检', ids: ['makeup', 'makeuplogs', 'balancepatrol'] },
         { title: '日志', ids: ['acc-requests', 'changes'] },
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
@@ -1128,7 +1136,7 @@ const NAV_COMMON = {
         { title: '失败', ids: ['acc-rules'] }
     ],
     magpie: [
-        { title: '核心运行', ids: ['mp-accounts', 'mp-limiters', 'mp-overview', 'mp-models'] },
+        { title: '核心运行', ids: ['mp-accounts', 'mp-limiters', 'mp-overview', 'mp-stats', 'mp-models'] },
         { title: '签到与巡检', ids: ['mp-makeup', 'mp-makeuplogs', 'mp-balancepatrol'] },
         { title: '日志', ids: ['acc-requests', 'mp-changes'] },
         { title: '任务与规则', ids: ['acc-tasks', 'mp-auto', 'acc-rules'] }
