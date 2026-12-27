@@ -679,9 +679,9 @@ test('本单排除：活跃号被拦时按换号处理（score=2），不是死�
     assert.equal(picked?.switchInfo?.reason, 'excludedThisRequest', '换号原因要能回放');
 });
 
-test('区间限制停选：活跃号因 balanceRange 不可用时不等换号锁，其它原因仍等锁', () => {
-    const config = { routing: routingOf({ switchLockSec: 900 }) };
-    const make = (lastError) => {
+test('换号锁优先级最高（02-15）：区间限制停选也不等锁以外的任何例外，锁期内一律不换号', () => {
+    const make = (lastError, switchLockSec, extraAccountFields = {}) => {
+        const config = { routing: routingOf({ switchLockSec }) };
         const channelState = createChannelState(config);
         const registry = {
             isModelEnabled: () => true,
@@ -695,23 +695,63 @@ test('区间限制停选：活跃号因 balanceRange 不可用时不等换号锁
         member.accounts = ['acc1', 'acc2'];
         const pools = [poolOf('p1', [member])];
         const accounts = [
-            { ...accountOf('a', 'acc1'), lastError },
+            { ...accountOf('a', 'acc1'), lastError, ...extraAccountFields },
             accountOf('a', 'acc2')
         ];
         channelState.activate('a', 'acc1');
-        return scheduler.select({ pools, accounts, body: bodyOf() });
+        return { scheduler, pools, accounts, channelState };
     };
-    const rangePick = make('balanceRange');
-    assert.equal(rangePick?.provider, 'a', '区间限制时换号锁不该把渠道挡死');
-    assert.equal(rangePick?.accountId, 'acc2');
-    assert.equal(rangePick?.score, 2);
-    assert.equal(rangePick?.switchBypassLock, true, '只对区间限制原因放行换号锁');
 
-    const otherPick = make('balance');
-    assert.equal(otherPick, null, '其它原因（余额受限等）仍按原口径等换号锁');
+    // 1. 区间限制停选（balanceRange.blocked）+ 换号锁 900 秒未到期：不换号，本渠道按 switchLocked 淘汰
+    const lockedRange = make('balanceRange', 900, {
+        limitedReason: 'balanceRange',
+        balanceRange: { blocked: true, armed: false }
+    });
+    assert.equal(
+        lockedRange.scheduler.select({ pools: lockedRange.pools, accounts: lockedRange.accounts, body: bodyOf() }),
+        null,
+        '区间停选在换号锁期内同样不换号'
+    );
+    assert.equal(lockedRange.channelState.stateOf('a').activeAccountId, 'acc1', '活跃号保持原号不被切走');
+
+    // 2. 只读探测与真实选路同一口径：锁期内同样判 switchLocked，且不改活跃号与锁
+    const probeResult = lockedRange.scheduler.select({
+        pools: lockedRange.pools,
+        accounts: lockedRange.accounts,
+        body: bodyOf(),
+        probe: true
+    });
+    assert.equal(probeResult.available, 0, '探测模式下锁期内同样选不中该渠道');
+    assert.ok(probeResult.rejected.some(item => item.reason === 'switchLocked'), '探测淘汰原因应含 switchLocked');
+    assert.equal(lockedRange.channelState.stateOf('a').activeAccountId, 'acc1', '探测不得改动活跃号');
+
+    // 3. 其它受限原因（余额受限等）在锁期内一样不换号
+    const lockedOther = make('balance', 900);
+    assert.equal(
+        lockedOther.scheduler.select({ pools: lockedOther.pools, accounts: lockedOther.accounts, body: bodyOf() }),
+        null,
+        '其它原因（余额受限等）同样按原口径等换号锁'
+    );
+
+    // 4. 换号锁到期（0 秒）后：区间停选正常换到 acc2，原因记 notRoutable
+    const unlockedRange = make('balanceRange', 0, {
+        limitedReason: 'balanceRange',
+        balanceRange: { blocked: true, armed: false }
+    });
+    const rangePick = unlockedRange.scheduler.select({
+        pools: unlockedRange.pools,
+        accounts: unlockedRange.accounts,
+        body: bodyOf()
+    });
+    assert.ok(rangePick);
+    assert.equal(rangePick.provider, 'a');
+    assert.equal(rangePick.accountId, 'acc2');
+    assert.equal(rangePick.score, 2);
+    assert.ok(rangePick.switchInfo, '换号结果应带 switchInfo');
+    assert.equal(rangePick.switchInfo.reason, 'notRoutable');
 });
 
-test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dailyCallLimit，且不混同区间限制放宽换号锁', () => {
+test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dailyCallLimit，且不放宽换号锁', () => {
     const makeScheduler = (switchLockSec) => {
         const config = { routing: routingOf({ switchLockSec }) };
         const channelState = createChannelState(config);
@@ -757,7 +797,7 @@ test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dail
     assert.equal(blockHit.dailyLimitBlocked, true);
     assert.equal(blockHit.balanceRangeBlocked, false, '日预算不能标成区间限制');
 
-    // 2. 活跃号 acc1 达日上限、同渠道还有 acc2：换号锁 900 秒时不像区间限制那样放宽换号锁
+    // 2. 活跃号 acc1 达日上限、同渠道还有 acc2：换号锁 900 秒时同样严格等锁（02-15）
     const locked = makeScheduler(900);
     const memberBoth = memberOf('a', 'm1', 'acc1');
     memberBoth.accounts = ['acc1', 'acc2'];
@@ -770,7 +810,7 @@ test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dail
     });
     assert.equal(lockedPick, null, '日预算到顶不放宽换号锁，锁期内不直接换号');
 
-    // 3. 换号锁到期（0 秒）后换到 acc2，换号原因记 dailyCallLimit 且 switchBypassLock 为 false
+    // 3. 换号锁到期（0 秒）后换到 acc2，换号原因记 dailyCallLimit
     const unlocked = makeScheduler(0);
     unlocked.channelState.activate('a', 'acc1');
     const switchPick = unlocked.scheduler.select({
@@ -780,7 +820,7 @@ test('单号日调用上限门卫：被 dailyLimit 拦下的号记原因码 dail
     });
     assert.ok(switchPick);
     assert.equal(switchPick.accountId, 'acc2');
-    assert.equal(switchPick.switchBypassLock, false);
+    assert.equal('switchBypassLock' in switchPick, false, '选路结果不再携带任何绕锁字段');
     assert.equal(switchPick.switchInfo && switchPick.switchInfo.reason, 'dailyCallLimit');
 });
 

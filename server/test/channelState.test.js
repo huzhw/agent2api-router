@@ -132,6 +132,20 @@ test('换号状态机：要先清空在飞才能换，换完带锁', () => {
     assert.equal(state.isSwitchLocked('p', later + 1000), true);
 });
 
+test('换号锁优先级最高（02-15）：beginSwitch 不接收绕锁参数，锁期内塞 bypassLock 也不放行', () => {
+    const state = createChannelState({ routing: { switchLockSec: 900 } });
+    const now = Date.now();
+    state.activate('p', 'a1', now);
+    const lockUntil = state.stateOf('p').switchLockUntil;
+    // 故意传第三个参数尝试绕锁：函数签名不收 options，锁期内一律拒绝
+    assert.equal(state.beginSwitch('p', now + 1000, { bypassLock: true }), false, '锁期内传 bypassLock 也换不了号');
+    assert.equal(state.stateOf('p').switching, false, '被拒后不能残留换号进行中标记');
+    assert.equal(state.stateOf('p').switchLockUntil, lockUntil, '锁到期时间不被改动');
+    assert.equal(state.stateOf('p').activeAccountId, 'a1');
+    // 锁到期后正常放行
+    assert.equal(state.beginSwitch('p', lockUntil + 1, { bypassLock: false }), true, '锁到期后正常拿锁换号');
+});
+
 test('在飞计数：钳位、抢不到返回 false', () => {
     const state = createChannelState(config);
     assert.equal(state.tryAcquire('p', 2), true);

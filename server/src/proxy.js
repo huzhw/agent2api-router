@@ -941,9 +941,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         function acquirePick(picked) {
             let switchingBegun = false;
             if (picked.score === 2) {
-                if (!channelState.beginSwitch(picked.provider, Date.now(), {
-                    bypassLock: picked.switchBypassLock === true
-                })) {
+                // 换号锁优先级最高（`02-15`）：beginSwitch 无绕锁参数，锁未释放一律抢不到
+                if (!channelState.beginSwitch(picked.provider, Date.now())) {
                     return { ok: false, reason: 'switchLock' };
                 }
                 switchingBegun = true;
