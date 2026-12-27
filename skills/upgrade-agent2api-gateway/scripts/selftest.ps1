@@ -30,6 +30,10 @@ $ProgressPreference = 'SilentlyContinue'
 # Mocks. Defined after the dot-sourcing so they replace the real helpers.
 # ==============================================================================
 
+# Keep a handle on the real Save-RemoteFile so the scenario that exercises its
+# scratch file handling can call it while the mock is installed.
+$script:SelfTestRealSaveRemoteFile = ${function:Save-RemoteFile}
+
 # True while the sandbox app directory holds the "new" program.
 function Get-LiveIsNew {
     $live = Get-Sha256 -Path (Join-Path $script:SelfTest.AppDir 'agent2api-server.exe')
@@ -152,11 +156,44 @@ function Wait-PluginsReady {
 
 # Only the network layer of the release lookup is mocked, so the real
 # Get-ReleaseInfo (asset matching, checksum parsing) runs in the self-test.
+#
+# The CDN feed is mocked too, because it is the primary path now: the mock
+# answers the feed URL with the same shape as the real feed (a releases array
+# whose assets carry a sha256 digest) and every GitHub URL with the GitHub
+# release shape. Switching CdnFeedEnabled off exercises the GitHub fallback.
 function Invoke-RestMethod {
     [CmdletBinding()]
     param([string]$Uri, $Headers, [int]$TimeoutSec = 30)
     $tagVersion = [string]$script:SelfTest.TargetVersion
     if ($Uri -match '/releases/tags/v([^/]+)$') { $tagVersion = $Matches[1] }
+
+    # CDN feed: the same release list the upstream feed publishes.
+    if ($Uri -match 'cdn\.agent2api\.dev/agent2api/feeds/updates/releases\.json') {
+        if (-not $script:SelfTest.CdnFeedEnabled) {
+            throw 'CDN feed disabled in this scenario (mock refuses the request)'
+        }
+        $cdnAssets = @(
+            [PSCustomObject]@{ name = 'agent2api-server-windows-amd64.zip'; size = (Get-Item -LiteralPath $script:SelfTest.ZipPath).Length; browser_download_url = 'https://cdn.example.invalid/release.zip'; digest = ('sha256:' + [string]$script:SelfTest.ExpectedSha) }
+        )
+        if ($script:SelfTest.CdnDigestMissing) {
+            $cdnAssets = @(
+                [PSCustomObject]@{ name = 'agent2api-server-windows-amd64.zip'; size = (Get-Item -LiteralPath $script:SelfTest.ZipPath).Length; browser_download_url = 'https://cdn.example.invalid/release.zip' }
+            )
+        }
+        $cdnRelease = [PSCustomObject]@{
+            tag_name     = ('v' + $tagVersion)
+            prerelease   = $false
+            draft        = $false
+            published_at = '2026-01-01T00:00:00Z'
+            assets       = $cdnAssets
+        }
+        return [PSCustomObject]@{
+            schemaVersion = 1
+            updatedAt     = '2026-01-01T00:00:00Z'
+            releases      = @($cdnRelease)
+        }
+    }
+
     $assets = @(
         [PSCustomObject]@{ name = 'Agent2API-1.1.0.apk'; size = 1; browser_download_url = 'https://example.invalid/app.apk' },
         [PSCustomObject]@{ name = 'agent2api-server-windows-amd64.zip'; size = (Get-Item -LiteralPath $script:SelfTest.ZipPath).Length; browser_download_url = 'https://example.invalid/release.zip' }
@@ -172,6 +209,22 @@ function Invoke-RestMethod {
     }
 }
 
+# The real Save-RemoteFile is exercised against a mocked Invoke-WebRequest:
+# the scratch file handling (unique .part name, cleanup) is the part worth
+# testing, and it must not depend on a real download.
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [int]$TimeoutSec = 600)
+    if ($Uri.EndsWith('.sha256')) {
+        Set-Content -LiteralPath $OutFile -Value ($script:SelfTest.ExpectedSha + '  agent2api-server-windows-amd64.zip')
+        return
+    }
+    Copy-Item -LiteralPath $script:SelfTest.ZipPath -Destination $OutFile -Force
+}
+
+# The .sha256 sidecar lookup is the only download the real helper performs
+# outside the package fetch, so the mocked one answers it and leaves the
+# package fetch to the real implementation.
 function Save-RemoteFile {
     param([string]$Url, [string]$OutFile, [int]$TimeoutSec = 600)
     if ($Url.EndsWith('.sha256')) {
@@ -265,6 +318,8 @@ function Reset-Sandbox {
         AccountsBefore = 10
         AccountsAfter  = 10
         ReleaseWithoutSha = $false
+        CdnFeedEnabled  = $true
+        CdnDigestMissing = $false
     }
     $dirs = @(
         $s.AppDir, (Join-Path $s.AppDir 'ui'), $s.DataDir, $s.Pkgs, $s.Backups,
@@ -362,7 +417,10 @@ function Test-Status {
 
 function Test-StatusReleaseWithoutChecksum {
     # A release without the checksum asset must be reported, never guessed.
+    # The CDN is switched off on purpose: this scenario is about the GitHub
+    # fallback, where the checksum can only come from the sidecar asset.
     Reset-Sandbox
+    $script:SelfTest.CdnFeedEnabled = $false
     $script:SelfTest.ReleaseWithoutSha = $true
     $cfg = New-TestConfig
     $cfg.wantVersion = ''
@@ -370,6 +428,81 @@ function Test-StatusReleaseWithoutChecksum {
     Assert-True ($r.ok -eq $true) 'status itself still succeeds'
     Assert-True ($r.release -eq $null) 'release is null without a checksum asset'
     Assert-True ([string]$r.releaseError -like '*no checksum asset*') ('release error explains why: ' + [string]$r.releaseError)
+}
+
+function Test-StatusUsesCdnFeed {
+    # The CDN feed is the primary lookup: the asset URL and the checksum both
+    # come from there, and no .sha256 sidecar has to be downloaded.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $cfg = New-TestConfig
+    $cfg.wantVersion = ''
+    $r = Invoke-StatusBody $cfg
+    Assert-True ($r.ok -eq $true) 'status ok'
+    Assert-True ($r.release -ne $null) 'release resolved from the CDN feed'
+    Assert-Equal $r.release.version $s.TargetVersion 'CDN feed resolves the version'
+    Assert-Equal $r.release.expectedSha $s.ExpectedSha 'CDN digest is the expected checksum'
+    Assert-Equal $r.release.zipUrl 'https://cdn.example.invalid/release.zip' 'asset URL comes from the CDN feed'
+    Assert-Equal $r.release.zipSize (Get-Item -LiteralPath $s.ZipPath).Length 'asset size comes from the CDN feed'
+    Assert-Equal $r.release.shaUrl '' 'no checksum sidecar is fetched from the CDN path'
+}
+
+function Test-StatusCdnFallbackToGitHub {
+    # When the CDN cannot answer, the GitHub API is used instead and the
+    # checksum sidecar is downloaded as before.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $script:SelfTest.CdnFeedEnabled = $false
+    $cfg = New-TestConfig
+    $cfg.wantVersion = ''
+    $r = Invoke-StatusBody $cfg
+    Assert-True ($r.ok -eq $true) 'status ok'
+    Assert-True ($r.release -ne $null) 'release resolved through the GitHub fallback'
+    Assert-Equal $r.release.version $s.TargetVersion 'fallback resolves the version'
+    Assert-Equal $r.release.expectedSha $s.ExpectedSha 'fallback carries the published checksum'
+    Assert-Equal $r.release.zipUrl 'https://example.invalid/release.zip' 'asset URL comes from GitHub'
+    Assert-True ($r.release.shaUrl -like '*.sha256') 'fallback fetches the checksum sidecar'
+}
+
+function Test-StatusCdnDigestMissingFallsBack {
+    # A CDN asset without a usable digest must not be trusted: the lookup
+    # falls back to GitHub, which downloads the published sidecar.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $script:SelfTest.CdnDigestMissing = $true
+    $cfg = New-TestConfig
+    $cfg.wantVersion = ''
+    $r = Invoke-StatusBody $cfg
+    Assert-True ($r.ok -eq $true) 'status ok'
+    Assert-True ($r.release -ne $null) 'release resolved through the GitHub fallback'
+    Assert-Equal $r.release.expectedSha $s.ExpectedSha 'fallback carries the published checksum'
+    Assert-Equal $r.release.zipUrl 'https://example.invalid/release.zip' 'asset URL comes from GitHub'
+}
+
+function Test-DownloadIgnoresLockedScratchFile {
+    # An interrupted download can leave a .part file locked for a long time
+    # (the handle outlives the writer). A later run must not be blocked by it:
+    # the scratch file name is unique per attempt.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $target = Join-Path $s.Pkgs 'agent2api-server-windows-amd64-3.7.7.zip'
+    $stale = $target + '.part'
+    Set-Content -LiteralPath $stale -Value 'stale'
+    $lock = $null
+    try {
+        $lock = [IO.File]::Open($stale, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        # The real helper must succeed while the stale file stays locked.
+        & $script:SelfTestRealSaveRemoteFile -Url 'https://example.invalid/release.zip' -OutFile $target -TimeoutSec 60
+        Assert-True (Test-Path -LiteralPath $target) 'download produced the target file'
+        Assert-Equal (Get-Sha256 -Path $target) $s.ExpectedSha 'downloaded file has the expected hash'
+        # The stale file is still there (we cannot delete a locked file) and the
+        # new run must not have reused its name.
+        Assert-True (Test-Path -LiteralPath $stale) 'stale scratch file is left untouched'
+        $leftovers = @(Get-ChildItem $s.Pkgs -Filter '*.part-*' -ErrorAction SilentlyContinue)
+        Assert-Equal $leftovers.Count 0 'no scratch file with the new naming is left behind'
+    } finally {
+        if ($null -ne $lock) { $lock.Close(); $lock.Dispose() }
+    }
 }
 
 function Test-Prepare {
@@ -974,6 +1107,10 @@ $tests = @(
     'Test-RollbackWithDb',
     'Test-RollbackPicksLatest',
     'Test-RollbackLegacyBackup',
+    'Test-StatusUsesCdnFeed',
+    'Test-StatusCdnFallbackToGitHub',
+    'Test-StatusCdnDigestMissingFallsBack',
+    'Test-DownloadIgnoresLockedScratchFile',
     'Test-IconPatchUnit',
     'Test-IconPatchIdempotent',
     'Test-IconPatchCycleClosureAndOldPreserved',

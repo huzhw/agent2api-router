@@ -5,7 +5,7 @@ description: 升级笔记本（192.168.1.3）上的 Agent2API 网关（NSSM 服�
 
 # 笔记本 Agent2API 网关升级
 
-最后修改：2026-12-26
+最后修改：2026-12-27
 
 ## 这个技能干什么
 
@@ -68,7 +68,8 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 
 - 升级只动程序目录（exe + ui）与备份目录，绝不碰数据目录里的账号 / 插件 / 配置，不碰 NSSM 服务定义与环境变量，不碰 Router；
 - 单独 `--patch-icons` 只替换 `ui` 目录：不换 `agent2api-server.exe`、不备份也不还原数据库，版本号保持不变；备份存为 `_deploy-backups\ui-icon-patch-<时间戳>\`（不以 `gateway-` 开头，普通 `--rollback` 不会选中它）；
-- 只用官方包 `agent2api-server-windows-amd64.zip`，SHA-256 与 GitHub Release 的 `.sha256` 不一致在停服前就中止；已下载且校验通过的包会复用；
+- 只用官方包 `agent2api-server-windows-amd64.zip`，SHA-256 与官方发布值不一致在停服前就中止；已下载且校验通过的包会复用；
+- **包从官方 CDN 取**（`cdn.agent2api.dev`），不走 GitHub Release 直链——后者在笔记本上只有约 10 KB/s，30MB 要跑近一小时；CDN 实测笔记本约 124 KB/s、主力机约 694 KB/s；CDN 取不到时自动回落 GitHub API，两条路都以实际下载到的文件重算 SHA-256 为准；
 - 停服 → 备份数据库 → 替换 → 起服 → 验收在同一次远程调用里完成（WinRM 断线不会留下半升级状态），验收项见第三节；单独补丁的 `ui` 切换与失败还原也在同一次远程调用里完成；
 - 升级停服窗口约 1～2 分钟；单独补丁只换 `ui`，停服窗口约十几秒，期间经 Router 的请求会失败重试（Router 有 10s→20s→40s→60s 退避，不用管）。
 
@@ -83,6 +84,9 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 | rollback（`--rollback`） | 从 `gateway-*` 备份还原程序（`--with-db` 才连库）；`--patch-icons --rollback` 则从 `ui-icon-patch-*` 备份只还原 `ui` | 还原前自动停服；带 `--with-db` 而备份里没有库时拒绝执行 |
 
 升级 / 回滚验收硬标准（switch 内部逐项检查，全过才算成功）：
+
+**官方包从哪来**：发布元数据与安装包优先取官方 CDN `cdn.agent2api.dev`。清单接口 `https://cdn.agent2api.dev/agent2api/feeds/updates/releases.json` 列出全部正式版，字段与 GitHub Release API 同构（`tag_name` / `prerelease` / `published_at` / `assets[].browser_download_url` / `assets[].digest`）；资产直链形如 `cdn.agent2api.dev/agent2api/installers/<仓库>/<tag>/<该资产 sha256>/<资产名>`，URL 里自带该资产的 sha256。CDN 取不到（feed 不可达、没有该版本、资产缺 `digest`）时自动回落 GitHub API 并下载 `.sha256` 边车文件核对。两条路径都以**实际下载到的文件重算 SHA-256** 为准，哈希不符在停服前中止。已下载且校验通过的包按 `<资产名>-<版本>.zip` 存在 `_pkgs\` 时直接复用。
+
 
 1. 18795 监听 PID 变了（`/health` 返回 ok 单独不算数，旧进程也返回 ok）；
 2. `/health` 返回 `status=ok`；
@@ -127,15 +131,19 @@ node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs --rollback --a
 - **`islands/chunks/` 下所有 `.js` 的响应头都是 `max-age=31536000, immutable`**（服务端 `is_hashed_chunk_path` 只按目录与扩展名判定，**不看文件名里有没有 hash**）：禁止原地改其中任何既有文件的内容（哪怕它只改了 import 文件名也不行），也禁止删旧文件让旧缓存 404；被引用链改动到的 chunk 必须**全部换新文件名落盘并保留旧文件**，只让 `ui.js` / `.html` 这类 `no-cache` 固定入口改指新文件名。
 - **PowerShell 变量名不区分大小写**：循环里写 `$assetName` 会直接覆盖参数 `$AssetName`，同名匹配永远失败；局部变量避开参数名的其他大小写变体。
 - **`nssm get` 输出是 UTF-16**：读出来要 `-replace "`0", ''` 清洗，否则字符串比较、`Test-Path` 全部落空。
+- **`nssm get` 在重定向管道里会挂死**：`& $nssm get ... 2>&1 | ForEach-Object` 这种写法会把整个远程会话卡住（进程只能强杀）。要读网关服务的环境变量，直接读注册表更快更稳：`(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Agent2API-Gateway\Parameters').AppEnvironmentExtra`（REG_MULTI_SZ，末位是空串终止符）。
+- **GitHub Release 下载慢到等不起**：笔记本直连 GitHub 约 10 KB/s、主力机约 32 KB/s，30MB 的包要 16～50 分钟，`prepare` 阶段会一直卡在那儿（表现为 node 进程 CPU 不动、笔记本 `_pkgs` 里既无 `.part` 也无成品）。走官方 CDN 直链（见第三节）就快得多；实在要人工下包，按 `<资产名>-<版本>.zip` 放进笔记本 `_pkgs\` 再重跑 `--apply`，脚本命中哈希会直接复用。
+- **下载中断留下的 `.part` 可能长期被锁**：写它的进程被强杀后，文件句柄仍留在 WinRM 会话里，`Remove-Item` 报「正由另一进程使用」且不会自行释放。所以下载用的临时文件名带唯一后缀（`.part-<8位随机>`），旧文件锁着也绕得开；清理临时文件是尽力而为，删不掉不算失败。
 - **网关环境变量在 NSSM 的 `Parameters\AppEnvironmentExtra`**，不在服务注册表的 `Environment` 多字符串里；升级只换文件，这两处都不碰。
 - **数据迁移不自动回退**：新版本首次启动可能迁移 SQLite 且不会迁回来。所以切换失败时脚本把数据库连同程序一起还原；手工 `--rollback` 不带 `--with-db` 只还原程序时，要清楚库还停在新版结构上。
 - **`--with-db` 会丢数据**：还原到备份时刻，升级之后产生的请求流水一并回退。默认不还原库正是为此；单独 `--patch-icons` 不碰数据库也不提供连库回滚。
 - **单独补丁备份目录绝不叫 `gateway-*`**：`Get-GatewayBackupDirs` 按 `gateway-*` 挑最新备份做普通回滚，若把只含 `ui` 的备份起成 `gateway-` 前缀，会让 `--rollback` 误选它并因缺 `exe` 失败。
-- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、GitHub 网络层，覆盖升级、回滚、补丁检查、官方部分/全部修好让位、循环引用闭包改名与旧文件保留、v1 原地污染重打自愈、单独补丁失败自动还原等 21 个场景），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
+- **离线自测只保证阶段逻辑**：`scripts/selftest.ps1` 在主力机沙箱里跑全部场景（只 mock 服务控制、端口、网关接口、发布元数据网络层，覆盖升级、回滚、补丁检查、官方部分/全部修好让位、循环引用闭包改名与旧文件保留、v1 原地污染重打自愈、单独补丁失败自动还原、CDN 优先取元数据与回落 GitHub、下载绕开被锁的旧临时文件等 25 个场景），改 ps/ 脚本后必须跑它；但它不能发现「真实网关 / 真实 GitHub」上的差异，首次对真实环境跑新阶段时，先用只看模式与 `--rollback` 预演。
 
 ## 六、维护提示
 
 - 换服务名 / 端口 / 目录 / 凭据路径 → 同步改 `scripts/upgrade-gateway.mjs` 顶部常量、`SKILL.md` 第一节表格与 `docs/dev-spec` `08-15`。
 - 上游改了发布资产名（不再是 `agent2api-server-windows-amd64.zip`）→ 改 `ASSET_NAME` 常量与本文第二节。
+- 上游改了 CDN 发布源（feed 地址、清单字段名、资产直链形态）→ 只改 `remote-common.ps1` 里 `Get-CdnReleaseInfo`；取不到时它会自动回落 GitHub，所以改坏了不会让升级彻底不可用，但会让下载退回慢速路径 —— 改完必须跑 `selftest.ps1` 的 CDN 场景并用只看模式确认元数据仍取得到。
 - 上游重构了 `useProviderIcon` 代码形态导致补丁在 `icon-patch` 检查阶段报错 → 只改 `remote-common.ps1` 里 `Invoke-UiIconPatch` 的检查规则 / 锚点正则 / helper 生成，同步补 `selftest.ps1` 场景并跑通；不要在没核对的情况下用 `--no-icon-patch` 掩盖问题。官方将来原生修复了对应子项 → 补丁会自动识别跳过，无需手工改代码；确认全部原生修复后可走升级观察报告里的 `official-already-complete` 结果。
 - 网关将来支持了一键更新（服务改回官方 `install-service.ps1` 形态）→ 本技能整体重写，`08-15` 同步。

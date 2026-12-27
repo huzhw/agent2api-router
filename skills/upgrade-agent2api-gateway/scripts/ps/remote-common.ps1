@@ -118,37 +118,141 @@ function Remove-WithRetry {
 
 # Download a URL into a file through a .part file. When the direct download
 # fails, retry once through the ghproxy mirror; the caller verifies the hash.
+#
+# The mirror only applies to GitHub URLs: prefixing a CDN URL with the mirror
+# host would produce a nonsense address, so those fail fast instead.
+#
+# The scratch file name carries a unique suffix. A .part file left behind by an
+# interrupted download can stay locked for a long time (the handle survives the
+# death of the writer), and reusing that exact name would make every later run
+# fail before it even starts downloading.
 function Save-RemoteFile {
     param([string]$Url, [string]$OutFile, [int]$TimeoutSec = 600)
     $dir = Split-Path -Parent $OutFile
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    $part = $OutFile + '.part'
-    Remove-WithRetry -Path $part -Attempts 1
+    $part = $OutFile + '.part-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
-    } catch {
-        $directError = [string]$_.Exception.Message
-        Remove-WithRetry -Path $part -Attempts 1
-        $mirror = 'https://ghproxy.net/' + $Url
         try {
-            Invoke-WebRequest -Uri $mirror -OutFile $part -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+            Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
         } catch {
-            throw ('download failed. direct: ' + $directError + ' | mirror: ' + [string]$_.Exception.Message)
+            $directError = [string]$_.Exception.Message
+            if ($Url -notmatch '^https://github\.com/') {
+                throw ('download failed (no mirror applies to this host): ' + $directError)
+            }
+            $mirror = 'https://ghproxy.net/' + $Url
+            try {
+                Invoke-WebRequest -Uri $mirror -OutFile $part -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+            } catch {
+                throw ('download failed. direct: ' + $directError + ' | mirror: ' + [string]$_.Exception.Message)
+            }
         }
+        Move-Item -LiteralPath $part -Destination $OutFile -Force
+    } finally {
+        # Best effort cleanup: a scratch file that cannot be removed must not
+        # turn a successful download into a failure.
+        try {
+            Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        } catch { }
     }
-    Move-Item -LiteralPath $part -Destination $OutFile -Force
 }
 
 # ==============================================================================
 # Release metadata
 # ==============================================================================
 
+# The upstream CDN feed lists every published release with its assets.
+#
+# It is the fast path: the asset URLs point at the CDN (measured ~700 KB/s from
+# the laptop) while the GitHub release download path runs at ~10 KB/s there,
+# which makes a 30 MB package take the better part of an hour.
+#
+# The feed mirrors the GitHub release API shape (tag_name / prerelease /
+# published_at / assets[].browser_download_url / assets[].digest), so the
+# returned object is interchangeable with the GitHub one.
+#
+# Returns $null when the CDN cannot answer (unreachable, malformed feed, tag
+# or asset missing) so the caller can fall back to GitHub. Never throws.
+function Get-CdnReleaseInfo {
+    param([string]$AssetName, [string]$WantVersion = '')
+    try {
+        $feedUrl = 'https://cdn.agent2api.dev/agent2api/feeds/updates/releases.json'
+        $feed = Invoke-RestMethod -Uri $feedUrl -TimeoutSec 30 -ErrorAction Stop
+        if ($null -eq $feed) { return $null }
+        $releases = @($feed.releases)
+        if ($releases.Count -eq 0) { return $null }
+
+        $release = $null
+        if ($WantVersion -ne '') {
+            $wantTag = 'v' + $WantVersion.TrimStart('v')
+            foreach ($candidate in $releases) {
+                if ([string]$candidate.tag_name -eq $wantTag) { $release = $candidate; break }
+            }
+            if ($null -eq $release) { return $null }
+        } else {
+            # The feed is ordered newest first; take the first published stable
+            # release (draft and prerelease are skipped, like the GitHub
+            # "latest" endpoint does).
+            foreach ($candidate in $releases) {
+                if ([bool]$candidate.draft) { continue }
+                if ([bool]$candidate.prerelease) { continue }
+                $release = $candidate
+                break
+            }
+            if ($null -eq $release) { return $null }
+        }
+
+        $zipAsset = $null
+        foreach ($asset in @($release.assets)) {
+            if ([string]$asset.name -eq $AssetName) { $zipAsset = $asset }
+        }
+        if ($null -eq $zipAsset) { return $null }
+
+        $zipUrl = [string]$zipAsset.browser_download_url
+        if ($zipUrl -eq '') { return $null }
+
+        # The feed carries the sha256 of the asset itself. Only a well formed
+        # digest is accepted; anything else falls back to GitHub, which
+        # downloads the published .sha256 sidecar instead.
+        $expected = ''
+        $digest = [string]$zipAsset.digest
+        if ($digest -match '^sha256:([0-9a-fA-F]{64})$') {
+            $expected = $Matches[1].ToLower()
+        }
+        if ($expected -eq '') { return $null }
+
+        $tag = [string]$release.tag_name
+        return [PSCustomObject]@{
+            tag         = $tag
+            version     = $tag.TrimStart('v')
+            prerelease  = [bool]$release.prerelease
+            publishedAt = [string]$release.published_at
+            zipUrl      = $zipUrl
+            zipSize     = [long]$zipAsset.size
+            shaUrl      = ''
+            expectedSha = $expected
+        }
+    } catch {
+        return $null
+    }
+}
+
 # Latest stable release of the upstream repository (or one explicit tag) with
 # the Windows server asset and its published checksum. Throws when GitHub or
 # the checksum asset cannot be reached.
+#
+# The CDN feed is consulted first because it is far faster to download from;
+# the GitHub API stays the fallback for anything the CDN cannot answer.
 function Get-ReleaseInfo {
+    param([string]$Repo, [string]$AssetName, [string]$WantVersion = '')
+    $cdn = Get-CdnReleaseInfo -AssetName $AssetName -WantVersion $WantVersion
+    if ($null -ne $cdn) { return $cdn }
+    return Get-GitHubReleaseInfo -Repo $Repo -AssetName $AssetName -WantVersion $WantVersion
+}
+
+# GitHub release metadata: the original lookup, kept as the fallback path.
+function Get-GitHubReleaseInfo {
     param([string]$Repo, [string]$AssetName, [string]$WantVersion = '')
     $headers = @{ 'User-Agent' = 'agent2api-router-gateway-upgrade'; 'Accept' = 'application/vnd.github+json' }
     $api = 'https://api.github.com/repos/' + $Repo + '/releases/latest'
