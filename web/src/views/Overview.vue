@@ -1245,7 +1245,8 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
    不使用渐变与装饰性彩条，颜色只表达状态。 */
 
 .ov-toolbar {
-    padding: 10px 16px;
+    /* 压缩一屏：工具栏 10px 收到 5px，整条从 48 压到约 38 */
+    padding: 5px 16px;
     background: var(--vr-surface-head);
 }
 
@@ -1263,8 +1264,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 14px 16px 16px;
+    /* 压缩一屏：外层间距 12/14/16 收到 8/10/10 */
+    gap: 8px;
+    padding: 10px 16px 10px;
     overflow-x: hidden;
     overflow-y: auto;
 }
@@ -1273,7 +1275,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .overview-fit .ov-body .hero-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1fr);
-    gap: 10px;
+    gap: 8px;
     align-items: stretch;
     flex-shrink: 0;
 }
@@ -1286,8 +1288,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    padding: 12px 14px;
+    gap: 4px;
+    /* 压缩一屏：卡内边距 12/14 收到 7/12 */
+    padding: 7px 12px;
     /* 第一排是主卡：浅色渐变面 + 顶部内高光 + 两层阴影，比第二排更「浮」 */
     background:
         radial-gradient(520px 180px at 0% -30%, rgba(79, 70, 229, 0.055) 0%, rgba(79, 70, 229, 0) 70%),
@@ -1300,26 +1303,27 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .hero-top {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
     min-width: 0;
 }
 
 .overview-fit .ov-body .donut-wrap,
 .overview-fit .ov-body .donut {
-    width: 88px;
-    height: 88px;
-    flex-basis: 88px;
+    /* 压缩一屏：环形图 88 → 64，健康度卡的上半段随之收矮 */
+    width: 64px;
+    height: 64px;
+    flex-basis: 64px;
 }
 
 .overview-fit .ov-body .donut-value {
-    font-size: 21px;
+    font-size: 17px;
     letter-spacing: -0.5px;
     font-variant-numeric: tabular-nums;
 }
 
 .overview-fit .ov-body .donut-label {
-    margin-top: 2px;
-    font-size: 10px;
+    margin-top: 1px;
+    font-size: 9.5px;
     letter-spacing: 0.4px;
     color: var(--muted);
 }
@@ -1330,31 +1334,32 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .hero-sub {
-    margin-top: 2px;
-    font-size: 11.5px;
+    margin-top: 1px;
+    font-size: 11px;
     color: var(--muted);
 }
 
 .overview-fit .ov-body .hero-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 6px;
-    margin-top: 6px;
+    /* 压缩一屏：四类细分格从 2×2 并成一行，健康度卡再省一整行 */
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px 5px;
+    margin-top: 4px;
 }
 
 /* 四类细分读数改成软底小格：数字 − 语义点 − 标签一眼扫全，白卡上不再是一串散字 */
 .overview-fit .ov-body .hero-fact {
-    padding: 2px 8px;
+    padding: 1px 7px;
     border: 1px solid #e8edf6;
     border-radius: 8px;
     background: linear-gradient(180deg, #fbfcff 0%, #f6f9fe 100%);
 }
 
 .overview-fit .ov-body .hero-fact em {
-    font-size: 10.5px;
+    font-size: 10px;
 }
 
 .overview-fit .ov-body .hero-fact b {
-    font-size: 14px;
+    font-size: 13px;
     letter-spacing: -0.2px;
 }
 
@@ -1378,8 +1383,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .hero-bottom {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
-    gap: 12px;
-    padding-top: 8px;
+    gap: 10px;
+    /* 压缩一屏：上分隔 8 收到 5，行高也跟着收紧 */
+    padding-top: 5px;
     border-top: 1px solid var(--line);
     min-width: 0;
 }
@@ -1391,7 +1397,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     padding-left: 0;
     align-self: auto;
     justify-content: flex-start;
-    gap: 4px;
+    gap: 3px;
     min-width: 0;
 }
 
@@ -1400,12 +1406,12 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     border-left: 1px dashed var(--line);
     padding-left: 12px;
     justify-content: flex-start;
-    gap: 4px;
+    gap: 3px;
 }
 
 .hero-attn-title,
 .hero-live-title {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
     color: var(--text-soft);
 }
@@ -1415,7 +1421,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .hero-live-main > b {
-    font-size: 18px;
+    font-size: 16px;
     letter-spacing: -0.3px;
 }
 
@@ -1442,11 +1448,12 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .today-sub {
-    font-size: 11.5px;
+    font-size: 11px;
 }
 
 .overview-fit .ov-body .today-hero b {
-    font-size: 26px;
+    /* 压缩一屏：主数字 26 → 20 */
+    font-size: 20px;
     letter-spacing: -0.6px;
     color: var(--text);
 }
@@ -1456,7 +1463,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .overview-fit .ov-body .today-hero em {
-    font-size: 11px;
+    font-size: 10.5px;
 }
 
 /* 领取额度 chip：软底细边，数量加粗；与实时块品牌胶囊同一套语言 */
@@ -1483,11 +1490,22 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     border-left: 3px solid #c7cdf7;
     border-radius: 14px;
     box-shadow: var(--vr-card-shadow);
-    padding: 12px 14px;
+    /* 压缩一屏：卡内边距 12/14 收到 7/12、行距 5 → 4，跟另两张卡同一节奏 */
+    padding: 7px 12px;
+    gap: 4px;
 }
 
 .overview-fit .ov-body .hero-grid :deep(.ledger-name) {
     font-size: 13px;
+}
+
+/* 压缩一屏：小账主数字 26 → 20，今日调用 16 → 14，与签到卡同排对齐 */
+.overview-fit .ov-body .hero-grid :deep(.ledger-main b) {
+    font-size: 20px;
+}
+
+.overview-fit .ov-body .hero-grid :deep(.ledger-side b) {
+    font-size: 14px;
 }
 
 /* ── 第三区：渠道概览 ── */
@@ -1525,8 +1543,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     text-overflow: ellipsis;
 }
 
+/* 压缩一屏：版本胶囊 3/8 收到 2/7，分区标题行整体更矮 */
 .overview-fit .ov-body .version-chip {
-    padding: 3px 8px;
+    padding: 2px 7px;
     font-size: 10.5px;
 }
 
@@ -1543,7 +1562,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
     grid-auto-rows: auto;
     align-content: start;
-    gap: 10px;
+    gap: 8px;
     flex: none;
     min-height: 0;
     overflow: visible;
@@ -1554,8 +1573,9 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
-    gap: 4px;
-    padding: 10px 12px;
+    gap: 3px;
+    /* 压缩一屏：卡内边距 10/12 收到 7/10、行距 4 → 3，行高约 155 → 135 */
+    padding: 7px 10px;
     /* 可交互卡：白面渐变 + 12px 圆角 + 两层阴影；hover 上浮 1px 呼应全局 */
     background: var(--vr-surface-grad);
     border: 1px solid var(--vr-card-border);
@@ -1634,9 +1654,10 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .channel-foot {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin-top: 2px;
-    padding-top: 6px;
+    gap: 3px;
+    margin-top: 1px;
+    /* 压缩一屏：上分隔 6 收到 4 */
+    padding-top: 4px;
     border-top: 1px solid var(--line);
     min-width: 0;
 }
@@ -1655,7 +1676,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 }
 
 .channel-balance b {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     letter-spacing: -0.3px;
     color: var(--text);
@@ -1673,7 +1694,8 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .overview-fit .ov-body .channel-counts {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    /* 压缩一屏：胶囊行距 4 → 3，六枚胶囊折行时也不撑高 */
+    gap: 3px;
     min-width: 0;
 }
 
@@ -1684,7 +1706,8 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     border-radius: 999px;
     background: linear-gradient(180deg, #fafcff 0%, #f4f7fc 100%);
     font-size: 10px;
-    line-height: 16px;
+    /* 压缩一屏：胶囊行高 16 → 15，给折行留余量 */
+    line-height: 15px;
     white-space: nowrap;
     color: var(--muted);
 }
@@ -1724,7 +1747,8 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
     border-radius: 999px;
     background: linear-gradient(180deg, #fafcff 0%, #f4f7fc 100%);
     font-size: 10px;
-    line-height: 16px;
+    /* 压缩一屏：与状态胶囊同高 15 */
+    line-height: 15px;
     color: var(--faint);
 }
 
@@ -1744,7 +1768,7 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 .overview-fit .ov-body .channel-bar {
     display: flex;
     height: 3px;
-    margin: 2px 0 0;
+    margin: 1px 0 0;
     border-radius: 999px;
     overflow: hidden;
     background: var(--surface-2);
