@@ -117,6 +117,20 @@ export const MEOO_CREDIT_CODE = 'QUOTA_EXCEEDED';
 export const MEOO_CREDIT_WORD = '积分余额不足';
 
 /**
+ * meoo 项目不可用文案：上游模型网关回 403，正文只有中文「项目不存在或未处于可用状态」，
+ * 网关与插件均未透出独立业务码（笔记本网关 requests / attempt_details 实测），故按短文案识别。
+ * 项目 AK 是账号级凭证（同号所有模型共用），失效后同号换模型仍撞：按整号冷却、本单换号重试。
+ */
+export const MEOO_PROJECT_INVALID_WORD = '项目不存在';
+
+/**
+ * meoo 无项目 AK 文案：插件在发请求前本地抛错，网关包成 502 透传
+ * （原文「Meoo 账号还没有项目 AK（模型网关凭证）；请用 meoo-cli 或控制台开通项目后在「粘贴」方式里补 projectAk」）。
+ * 属单个号未拿到项目 AK，不是上游 5xx 故障，不能退避整条渠道。
+ */
+export const MEOO_NO_PROJECT_AK_WORD = 'Meoo 账号还没有项目 AK';
+
+/**
  * minimax-code 上游 1008：账号对当前模型的可用额度不足。
  * 回执原文「usage limit reached: insufficient balance (1008)」，type=rate_limit_exceeded，
  * reset_at 是尝试后 10 分钟（连撞翻倍 20 / 40 分钟）。实测 2026-12-07 起 MiniMax-M4 在
@@ -350,6 +364,45 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `meoo 账号积分不足 ${MEOO_CREDIT_CODE}（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.meooCreditLock)}，本单换号重试）`
+        }
+    },
+    {
+        id: 'meoo-project-invalid-403',
+        access: ACCESS_AGENT2API,
+        provider: 'meoo',
+        label: 'meoo 项目不可用（403 项目不存在 / 未处于可用状态）',
+        match: {
+            statuses: [403],
+            // 上游 403 只透出这句中文文案、无独立业务码：按文案认，取短子串兼容「未/不处于」写法差异。
+            messageIncludes: [MEOO_PROJECT_INVALID_WORD]
+        },
+        decision: {
+            // 独立 kind：不用 'quota'（它在条目熔断计数名单 FUSE_COUNTED_KINDS 里，会把好模型条目熔断 / 自动停用），
+            // 也不加 modelExcludeSec：项目 AK 是整号级凭证，同号换模型仍会撞，按整号冷却。
+            kind: 'meooProjectInvalid',
+            retryable: true,
+            accountCooldownSec: FIXED_FAILURE_SEC.meooProjectInvalidLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `meoo 项目不可用（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.meooProjectInvalidLock)}，本单换号重试；重新登录或换可用项目后恢复）`
+        }
+    },
+    {
+        id: 'meoo-no-project-ak-502',
+        access: ACCESS_AGENT2API,
+        provider: 'meoo',
+        label: 'meoo 账号无项目 AK（502 插件缺项目凭证）',
+        match: {
+            statuses: [502],
+            messageIncludes: [MEOO_NO_PROJECT_AK_WORD]
+        },
+        decision: {
+            kind: 'meooNoProjectAk',
+            retryable: true,
+            accountCooldownSec: FIXED_FAILURE_SEC.meooNoProjectAkLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `meoo 账号无项目 AK（该号冷却 ${asMinutes(FIXED_FAILURE_SEC.meooNoProjectAkLock)}，本单换号重试；开通项目云服务或补 projectAk 后恢复）`
         }
     },
     {

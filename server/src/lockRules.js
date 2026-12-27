@@ -39,6 +39,8 @@ import {
     CODEARTS_BARE_400_MESSAGE,
     RACCOON_CREDIT_CODE,
     RACCOON_CREDIT_WORD,
+    MEOO_PROJECT_INVALID_WORD,
+    MEOO_NO_PROJECT_AK_WORD,
     QWENWORK_REFUSED_CODE,
     OFFICEACE_AUTH_INVALID_MARKER,
     OFFICEACE_AUTH_INVALID_WORDS,
@@ -427,6 +429,28 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.codeartsBare400Lock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · codearts-bare-400'
+        },
+        {
+            key: 'meooProjectInvalid',
+            access: ACCESS_AGENT2API,
+            label: 'Meoo 项目不可用冷却（403 项目不存在 / 未处于可用状态）',
+            trigger: `Meoo（秒悟）返回 403，正文含「${MEOO_PROJECT_INVALID_WORD}」（该号绑定的项目被冻结 / 删除或项目 AK 失效）`,
+            scope: '账号',
+            action: '只冷却该号，本单换号重试（不把 403 透传给客户端）；不退避渠道、不罚渠道换号锁、不触发条目熔断。重新登录或换可用项目后恢复',
+            current: `${asDuration(FIXED_FAILURE_SEC.meooProjectInvalidLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · meoo-project-invalid-403'
+        },
+        {
+            key: 'meooNoProjectAk',
+            access: ACCESS_AGENT2API,
+            label: 'Meoo 账号无项目 AK 冷却（502 缺模型网关凭证）',
+            trigger: `Meoo（秒悟）返回 502，正文含「${MEOO_NO_PROJECT_AK_WORD}」（插件发请求前发现该号没有项目 AK）`,
+            scope: '账号',
+            action: '只冷却该号，本单换号重试；不退避整条渠道、不罚渠道换号锁。开通项目云服务或补项目 AK 后恢复',
+            current: `${asDuration(FIXED_FAILURE_SEC.meooNoProjectAkLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · meoo-no-project-ak-502'
         },
         {
             key: 'qwenworkUpstreamRefused',

@@ -37,6 +37,17 @@ export const FIXED_FAILURE_SEC = {
      * 这 30 分钟补「读数还没刷到」的空窗，避免同一单连续重撞同一个空号。
      */
     meooCreditLock: 1800,
+    /**
+     * meoo 项目不可用（403，文案「项目不存在」/「项目不存在或未处于可用状态」）：该号冷却 30 分钟。
+     * 调模型用的是项目 AK，项目被冻结 / 删除或 AK 失效后，凭证里缓存的旧 projectAk 不会自己变有效；
+     * 冷却整号让同渠道其它号先接，用户在 Meoo 侧换好项目（重登 / 粘贴新 AK）后最迟 30 分钟自动恢复。
+     */
+    meooProjectInvalidLock: 1800,
+    /**
+     * meoo 无项目 AK（502，插件 loader 本地报错「Meoo 账号还没有项目 AK」）：该号冷却 30 分钟。
+     * 这是单个号没拿到项目 AK，不是整条渠道故障：不能按通用 5xx 退避渠道或罚渠道换号锁。
+     */
+    meooNoProjectAkLock: 1800,
     /** Loomy 上游 4xx：该号锁 2 小时 */
     loomyAccountLock: 2 * 3600,
     /** Loomy 上游 4xx：整条渠道退避 1 小时 */

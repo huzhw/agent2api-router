@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDER_FAILURE_RULES, matchProviderRule } from '../src/providerFailureRules.js';
 import { classifyFailure } from '../src/failurePolicy.js';
+import { FUSE_COUNTED_KINDS } from '../src/entryFuse.js';
+import { buildLockRules } from '../src/lockRules.js';
 import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 
 /** 测试用路由参数：与默认值一致，改这里不影响线上 */
@@ -25,14 +27,14 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 一条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + workbuddy 六条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + workbuddy 六条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
     // workbuddy 六条挂在裸渠道 id 'workbuddy' 上：会话吊销 + 模型级限流 + 额度用尽 + 号该模型不可用 + 号不可用 + 号池抽干
     // （外加一条并发闸 inflight-limit-wb，它由 shared/externalInflight.js 的闸目标生成）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -205,6 +207,98 @@ test('meoo 积分不足 403：只冷却该号 30 分钟，本单换号重试', (
     });
     assert.equal(plain.kind, 'auth');
     assert.equal(plain.retryable, false);
+});
+
+test('meoo 项目不可用 403：只冷却整号 30 分钟、本单换号重试，不退避渠道也不触发条目熔断', () => {
+    // 网关实测上游 403 只透出这句中文文案（项目不存在或未处于可用状态），未透出独立业务码
+    const body = bodyOf({ message: '项目不存在或未处于可用状态' });
+    const decision = classifyFailure({
+        status: 403,
+        bodyText: body,
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(decision.kind, 'meooProjectInvalid');
+    assert.equal(decision.retryable, true, '必须换号重试，不能把 403 回给客户端');
+    assert.equal(decision.passthrough, false);
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.meooProjectInvalidLock, '只冷却该号 30 分钟');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁：本单立刻换到同渠道其它可用号');
+    assert.equal(decision.modelExcludeSec, null, '整号问题不做条目排除');
+    assert.equal(decision.accountModelExcludeSec, null, '项目 AK 全模型共用，不做号×模型排除');
+    assert.ok(!FUSE_COUNTED_KINDS.includes(decision.kind), 'kind 不得进入条目熔断计数名单');
+
+    // 带网关壳码但保留原文文案时同样命中
+    const withShellCode = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ code: 'meoo_upstream', message: '项目不存在或未处于可用状态' }),
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(withShellCode.kind, 'meooProjectInvalid');
+
+    // 同族插件条目（meoo-plugin）同样命中
+    const familyPlugin = classifyFailure({
+        status: 403,
+        bodyText: body,
+        routing,
+        provider: 'meoo-plugin'
+    });
+    assert.equal(familyPlugin.kind, 'meooProjectInvalid');
+
+    // 别的渠道同文案不命中 meoo 专属规则（仍按通用 403 凭证分支处理）
+    const other = classifyFailure({ status: 403, bodyText: body, routing, provider: 'autoclaw' });
+    assert.notEqual(other.kind, 'meooProjectInvalid');
+    assert.equal(other.kind, 'auth');
+
+    // meoo 的积分不足 403 仍由排在前面的积分规则认领，不被本条抢走
+    const credit = classifyFailure({
+        status: 403,
+        bodyText: bodyOf({ code: 'QUOTA_EXCEEDED', message: '积分余额不足' }),
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(credit.kind, 'quota');
+});
+
+test('meoo 无项目 AK 502：只冷却该号 30 分钟、本单换号重试，不把整条渠道按 5xx 退避', () => {
+    // 插件 loader 本地抛错被网关包成 502 透传的原文（attempt_details 实测）
+    const body = bodyOf({
+        message: 'Meoo 账号还没有项目 AK（模型网关凭证）；请用 meoo-cli 或控制台开通项目后在「粘贴」方式里补 projectAk'
+    });
+    const decision = classifyFailure({
+        status: 502,
+        bodyText: body,
+        routing,
+        provider: 'meoo'
+    });
+    assert.equal(decision.kind, 'meooNoProjectAk');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.passthrough, false);
+    assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.meooNoProjectAkLock, '只冷却该号 30 分钟');
+    assert.equal(decision.channelBackoffSec, null, '单号缺 AK 不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不加渠道换号锁');
+    assert.ok(!FUSE_COUNTED_KINDS.includes(decision.kind), 'kind 不得进入条目熔断计数名单');
+
+    // 别的渠道同文案不命中 meoo 专属规则
+    const other = classifyFailure({ status: 502, bodyText: body, routing, provider: 'autoclaw' });
+    assert.notEqual(other.kind, 'meooNoProjectAk');
+});
+
+test('锁规则目录：meoo 项目不可用与无项目 AK 两条只对 Agent2API 出', () => {
+    const payload = buildLockRules(routing, { accessId: 'agent2api' });
+    const penalty = payload.groups.find(group => group.key === 'penalty');
+    assert.ok(penalty, '必须有惩罚型锁分组');
+    const keys = penalty.rules.map(rule => rule.key);
+    assert.ok(keys.includes('meooProjectInvalid'), '锁规则目录漏了 meoo 项目不可用冷却');
+    assert.ok(keys.includes('meooNoProjectAk'), '锁规则目录漏了 meoo 无项目 AK 冷却');
+
+    const z2a = buildLockRules(routing, { accessId: 'zcode2api' });
+    const z2aPenalty = z2a.groups.find(group => group.key === 'penalty');
+    assert.ok(z2aPenalty, 'zcode2api 必须有惩罚型锁分组');
+    const z2aKeys = z2aPenalty.rules.map(rule => rule.key);
+    assert.equal(z2aKeys.includes('meooProjectInvalid'), false);
+    assert.equal(z2aKeys.includes('meooNoProjectAk'), false);
 });
 
 test('tabbit 工具预算：换渠道 + 大请求记上下文上限', () => {
