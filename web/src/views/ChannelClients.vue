@@ -57,9 +57,9 @@ function channelLabel(row) {
                     <div class="cc-title-line">
                         <span class="cc-title">渠道客户端身份参考</span>
                         <span class="cc-total">在用 {{ activeCount }} / {{ CLIENT_UA_REFERENCE.length }} 家</span>
-                        <span class="cc-ro" title="纯参考页：只透传调用方的头，本页不做任何配置与写入">只读参考</span>
+                        <span class="cc-ro" title="纯参考页：本页不做任何配置与写入，路由出站请求头规则见下方说明">只读参考</span>
                     </div>
-                    <p class="cc-sub">各中转站官方客户端发什么 UA，一页看全 · 转发端只透传调用方的头，本页只做参考、不做配置</p>
+                    <p class="cc-sub">各中转站官方客户端发什么 UA，一页看全 · 路由出站带哪些头见下方说明，本页只做参考、不做配置</p>
                 </div>
                 <div class="cc-head-actions">
                     <span class="refresh-note">在用状态取自网关同步 · 更新于 {{ updatedAt ? fmtClock(updatedAt) : '—' }}</span>
@@ -69,7 +69,8 @@ function channelLabel(row) {
 
             <div class="cc-notice">
                 数据来源：网关已部署的提供商插件实测（2026-11-30）+ 插件源码 / 预置卡核对，上游改版会过时；
-                真正对上游报什么身份由<b>网关的账号级设置</b>决定。标「待补」的条目等插件源码核对后回填。
+                真正对上游报什么身份由<b>网关的账号级设置</b>决定。标「待补」的条目等插件源码核对后回填。<br>
+                路由出站请求头规则：只透传调用方的 User-Agent；对 Agent2API 接入额外带上按目标账号换算的会话头（session-id / thread-id，同账号同对话恒定、换账号即变，客户端没带就不加），客户端原始会话值与客户端身份头（如 x-client-type、x-title、originator）一律不透传；其它接入不透传会话头。
             </div>
 
             <!-- 首轮加载：骨架卡 -->

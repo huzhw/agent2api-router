@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
 
@@ -657,6 +658,138 @@ test('接入层出站：URL / 密钥 / 上游模型 / 附加头都来自 hub 目
     } finally {
         globalThis.fetch = originalFetch;
     }
+});
+
+/**
+ * 发一次非流式请求并截取出站 fetch 的 headers / body（测试出站会话头规则专用）。
+ * 每次独立替换 globalThis.fetch 并在 finally 恢复，不污染其它用例。
+ */
+async function captureOutboundRequest({ accessId, accountId, headers = {}, body = null, targetHeaders = {} }) {
+    const fetchCalls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+        fetchCalls.push({ url, options });
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async json() {
+                return { id: 'x', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+            },
+            async text() {
+                return '';
+            }
+        };
+    };
+    try {
+        const channelId = 'test-ch';
+        const provider = `${accessId}::${channelId}`;
+        const { handlers } = await registerTestProxy({
+            provider,
+            scheduler: { select: () => ({ ...pickedOf(provider), accountId }) },
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId,
+                    channelId,
+                    baseUrl: 'http://a2a.local:18795',
+                    apiKey: 'test-gateway-key',
+                    outboundModel: 'acct-test',
+                    headers: targetHeaders
+                })
+            }
+        });
+        let payload = { model: 'pool-model', messages: [], stream: false };
+        if (body) {
+            payload = body;
+        }
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions']({ body: payload, headers }, reply);
+        assert.equal(fetchCalls.length, 1, '成功转发只应打一次出站 fetch');
+        return {
+            headers: fetchCalls[0].options.headers,
+            body: JSON.parse(fetchCalls[0].options.body),
+            statusCode: reply.statusCode
+        };
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+}
+
+test('Agent2API 会话头出站：按目标账号加盐写 session-id / thread-id，身份头与原始会话值不外泄', async () => {
+    const out = await captureOutboundRequest({
+        accessId: 'agent2api',
+        accountId: 'acc-a',
+        headers: {
+            'user-agent': 'ZCode/1.0',
+            'x-session-id': '  sess-abc-123  ',
+            'x-client-type': 'zcode',
+            'x-title': 'zcode',
+            'x-agent2api-client': 'zcode'
+        }
+    });
+    const expected = createHash('sha256').update('acc-a\nsess-abc-123').digest('hex').slice(0, 32);
+    assert.equal(out.statusCode, 200);
+    assert.equal(out.headers['session-id'], expected, 'session-id 应是账号+去空白会话号的加盐摘要');
+    assert.equal(out.headers['thread-id'], expected, 'thread-id 与 session-id 同值');
+    assert.equal(out.headers['user-agent'], 'ZCode/1.0', 'UA 照常透传');
+    assert.equal(out.headers['x-client-type'], undefined, '客户端身份头不透传');
+    assert.equal(out.headers['x-title'], undefined, '客户端身份头不透传');
+    assert.equal(out.headers['x-agent2api-client'], undefined, '客户端身份头不透传');
+    assert.equal(JSON.stringify(out.headers).includes('sess-abc-123'), false, '原始会话号不能出现在出站头里');
+});
+
+test('Agent2API 会话头出站：同账号同会话恒定、换账号必不同', async () => {
+    const requestHeaders = { 'x-session-id': 'sess-stable-1' };
+    const first = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-a', headers: requestHeaders });
+    const second = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-a', headers: requestHeaders });
+    const switched = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-b', headers: requestHeaders });
+    assert.equal(first.headers['session-id'], second.headers['session-id'], '同账号同对话多次请求摘要必须一致');
+    assert.notEqual(first.headers['session-id'], switched.headers['session-id'], '换账号后摘要必须不同，杜绝跨号关联');
+});
+
+test('Agent2API 会话头出站：脏值 / 超长 / 非 ASCII 整条丢弃，备选头名与 body 缓存键保留', async () => {
+    const invalidValues = ['bad\nheader', 'bad\rvalue', 'bad\0nul', '中文会话', 'with space', '   ', 'a'.repeat(257)];
+    for (const value of invalidValues) {
+        const out = await captureOutboundRequest({
+            accessId: 'agent2api',
+            accountId: 'acc-a',
+            headers: { 'x-session-id': value }
+        });
+        assert.equal(out.headers['session-id'], undefined, `非法会话头应整条丢弃：${JSON.stringify(value)}`);
+        assert.equal(out.headers['thread-id'], undefined, `非法会话头应整条丢弃 thread-id：${JSON.stringify(value)}`);
+    }
+    // 边界 256 字符放行
+    const boundary = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-a', headers: { 'x-session-id': 'x'.repeat(256) } });
+    assert.match(boundary.headers['session-id'], /^[0-9a-f]{32}$/);
+    // 入站来源优先级：x-session-id > session-id > session_id
+    const viaSessionId = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-a', headers: { 'session-id': 'sess-via-1' } });
+    assert.equal(viaSessionId.headers['session-id'], createHash('sha256').update('acc-a\nsess-via-1').digest('hex').slice(0, 32));
+    const viaSessionIdUnder = await captureOutboundRequest({ accessId: 'agent2api', accountId: 'acc-a', headers: { 'session_id': 'sess-via-2' } });
+    assert.equal(viaSessionIdUnder.headers['session-id'], createHash('sha256').update('acc-a\nsess-via-2').digest('hex').slice(0, 32));
+    // body 自带 prompt_cache_key 不改动，由网关自己优先采用
+    const withBodyKey = await captureOutboundRequest({
+        accessId: 'agent2api',
+        accountId: 'acc-a',
+        headers: { 'x-session-id': 'sess-abc' },
+        body: { model: 'pool-model', messages: [], stream: false, prompt_cache_key: 'body-pck-keep' }
+    });
+    assert.equal(withBodyKey.body.prompt_cache_key, 'body-pck-keep', 'body 里的 prompt_cache_key 原样保留');
+});
+
+test('非 Agent2API 接入会话头出站：不透传客户端会话头，适配器附加头照常合并', async () => {
+    const out = await captureOutboundRequest({
+        accessId: 'workbuddy2api',
+        accountId: 'uid-1',
+        headers: { 'x-session-id': 'sess-no-forward', 'session-id': 'sess-no-forward-2', 'user-agent': 'TestUA/1.0' },
+        targetHeaders: { 'X-Realm': 'cn' }
+    });
+    assert.equal(out.headers['session-id'], undefined, '非 Agent2API 接入不透传 session-id');
+    assert.equal(out.headers['thread-id'], undefined, '非 Agent2API 接入不透传 thread-id');
+    assert.equal(out.headers['X-Realm'], 'cn', '适配器附加头照常合并');
+    assert.equal(out.headers['user-agent'], 'TestUA/1.0', 'UA 照常透传');
 });
 
 test('稳定锁续期：沿用现有活跃号（档 0）时每个请求都补一次锁', async () => {

@@ -13,6 +13,7 @@ import { entryFuse } from './entryFuse.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
 import { buildPublicModelIdentity, FALLBACK_PUBLIC_MODEL_ID } from './publicModelIdentity.js';
+import { createHash } from 'node:crypto';
 import { Agent as UndiciAgent } from 'undici';
 
 /**
@@ -43,6 +44,11 @@ const FORWARD_DISPATCHER = new UndiciAgent({
 /** 对外统一模型上报规格的出厂默认值（页面可改，存 routing.publicModelMaxInputTokens / ...OutputTokens）。选路仍按成员能力与档位，不看这两个数。 */
 const PUBLIC_MAX_INPUT_TOKENS_DEFAULT = 1000000;
 const PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT = 300000;
+
+/** Agent2API 出站会话头的入站来源头名（Fastify 已把入站头名转小写），按数组顺序取第一个非空值。 */
+const AGENT2API_SESSION_INPUT_HEADERS = ['x-session-id', 'session-id', 'session_id'];
+/** 入站会话头最大长度（字符数）：超出整条丢弃不截断，避免不同会话前 256 字符相同而撞摘要。 */
+const AGENT2API_SESSION_INPUT_MAX_LEN = 256;
 
 /**
  * SSE 首块之后的流空闲上限（毫秒）：上游超过这么久没有新块就 abort，给客户端补一条 SSE 错误事件。
@@ -1361,6 +1367,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 会与网关按账号配的客户端身份混在一起串到上游，触发风控。
      * 只透传不补默认：调用方没发 UA 就不加；头值带控制字符（\r\n\0）会令
      * fetch 抛错，直接丢弃。
+     * Agent2API 的会话摘要头由 agent2ApiSessionHeaders 单独拼装，不走这里。
      */
     function forwardHeaders(request) {
         const headers = {};
@@ -1369,6 +1376,68 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             headers['user-agent'] = userAgent.trim();
         }
         return headers;
+    }
+
+    /**
+     * Agent2API 出站的会话头：把客户端会话头按目标账号做加盐摘要，以 session-id 与
+     * thread-id 两个头同值下发（与 Agent2API 的 Codex / ChatGPT 上游写头口径一致，
+     * 网关的显式会话识别与插件 session 参数也会读取 session-id 头）。
+     *
+     * 为什么不原样透传客户端会话头：
+     * 同一段对话中途换号时，原值会同时出现在两个上游账号的请求里，形成跨账号关联标识；
+     * 按 accountId 加盐后，同账号同对话恒定、换账号必不同，客户端原始会话值不出站。
+     * 客户端 body 自带的 prompt_cache_key 不改动，网关侧仍优先采用 body 原值。
+     *
+     * 只透传不补默认：客户端没带会话头、头值超 256 字符、或含可见 ASCII 以外的字符
+     * （控制字符、空格、中文等）一律整条不带——不截断，避免长前缀相同的两个会话撞车。
+     *
+     * @param {object} request Fastify 请求
+     * @param {string} accountId 本次选中的目标账号 id
+     * @returns {object} 含 session-id / thread-id 的头对象；不满足条件时为空对象
+     */
+    function agent2ApiSessionHeaders(request, accountId) {
+        if (typeof accountId !== 'string') {
+            return {};
+        }
+        const cleanAccountId = accountId.trim();
+        if (!cleanAccountId) {
+            return {};
+        }
+        let requestHeaders = null;
+        if (request) {
+            if (request.headers && typeof request.headers === 'object') {
+                requestHeaders = request.headers;
+            }
+        }
+        let source = '';
+        if (requestHeaders) {
+            for (const key of AGENT2API_SESSION_INPUT_HEADERS) {
+                const value = requestHeaders[key];
+                if (typeof value === 'string') {
+                    const text = value.trim();
+                    if (text) {
+                        source = text;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!source) {
+            return {};
+        }
+        if (source.length > AGENT2API_SESSION_INPUT_MAX_LEN) {
+            return {};
+        }
+        // 只放行可见 ASCII 非空白字符（0x21–0x7E）：挡住换行 / NUL / 制表符与中文字符，
+        // 既防头注入，也防 fetch 组头时因非 ByteString 字符抛错
+        if (!/^[\x21-\x7e]+$/.test(source)) {
+            return {};
+        }
+        const digest = createHash('sha256').update(`${cleanAccountId}\n${source}`).digest('hex').slice(0, 32);
+        return {
+            'session-id': digest,
+            'thread-id': digest
+        };
     }
 
     /**
@@ -1555,6 +1624,20 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 老路径才读本机网关 Key：接入层目标自带鉴权，读不到配置时也不该被拖垮
             authorization = `Bearer ${readGatewayKey(config)}`;
         }
+        // 会话头只发给 Agent2API（target 为空 = 无 hub 的 Agent2API 直连老路径）；其它接入一律不带
+        let isAgent2ApiTarget = false;
+        if (!target) {
+            // 无 hub 老路径的出站地址与模型就是 Agent2API 单号组
+            isAgent2ApiTarget = true;
+        } else if (target.accessId === 'agent2api') {
+            // 接入层分派目标是 Agent2API
+            isAgent2ApiTarget = true;
+        }
+        let sessionHeaders = {};
+        if (isAgent2ApiTarget) {
+            // 只对 Agent2API 生成按目标账号加盐的会话头；客户端没带或值非法时为空对象
+            sessionHeaders = agent2ApiSessionHeaders(request, picked.accountId);
+        }
         armSlowTimer();
         try {
             response = await fetch(url, {
@@ -1563,7 +1646,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                     'Content-Type': 'application/json',
                     ...targetHeaders,
                     'Authorization': authorization,
-                    ...forwardHeaders(request)
+                    ...forwardHeaders(request),
+                    ...sessionHeaders
                 },
                 body: JSON.stringify(payload),
                 signal: controller.signal,
