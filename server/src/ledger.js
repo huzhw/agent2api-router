@@ -1,5 +1,6 @@
 import { createGatewayDb, PROD_COND, OK_COND, GEN_MS_SQL, GEN_COMP_SQL, PEAK_COND, usdCnyRate, toCny, sumSpeed } from './gatewayDb.js';
 import { resolveModelGroup } from '../../shared/modelMeta.js';
+import { wbVersionedModel, remapGatewayDailyRows } from './wbModelVersion.js';
 import { resolveProviderAliases } from './channelHistory.js';
 import { logLine as defaultLogLine } from './config.js';
 import { createAihotCost } from './aihotCost.js';
@@ -199,7 +200,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
                 const now = new Date();
                 return new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
             })();
-        return gateway.withDb((db) => db.prepare(`SELECT date(ts/1000,'unixepoch','localtime') d,
+        const rows = gateway.withDb((db) => db.prepare(`SELECT date(ts/1000,'unixepoch','localtime') d,
       provider, COALESCE(upstream_model, '') AS upstream_model,
       COUNT(*) rawRequests, SUM(total_tokens) rawTokens,
       SUM(CASE WHEN ${PROD_COND} THEN 1 ELSE 0 END) requests,
@@ -216,6 +217,8 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
     FROM requests
     WHERE ts >= ?
     GROUP BY d, provider, upstream_model ORDER BY d`).all(since));
+        // WorkBuddy 的 deepseek-v4.1-flash 按发版日补版本名（2026-12-28），撞键的行合并成一行
+        return remapGatewayDailyRows(rows);
     }
 
     /**
@@ -828,6 +831,10 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
           SUM(CASE WHEN credit > 0 AND ${PEAK_COND} THEN cache_read_tokens ELSE 0 END) creditCachePeak
         FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
         GROUP BY provider, upstream_model`).all(dayStart, dayEnd));
+                // WorkBuddy 今天的活水按发版日补版本名，与历史账本口径一致（2026-12-28）
+                for (const row of liveModelRows) {
+                    row.upstream_model = wbVersionedModel(row.provider, row.upstream_model, today);
+                }
                 liveAihot = 0;
                 for (const row of liveModelRows) {
                     // DeepSeek 按峰/谷两组 token 分别算（峰价、谷价）；其余模型两组按同一基准价
@@ -1469,6 +1476,7 @@ export function createLedger({ config, pool, logLine = defaultLogLine }) {
         FROM requests WHERE ts >= ? AND ts < ? AND ${PROD_COND}
         GROUP BY provider, upstream_model`).all(dayStart, dayStart + 24 * 60 * 60 * 1000));
                 for (const row of liveRows) {
+                    row.upstream_model = wbVersionedModel(row.provider, row.upstream_model, today);
                     liveTotalRequests += num(row.requests);
                 }
             } catch (error) {

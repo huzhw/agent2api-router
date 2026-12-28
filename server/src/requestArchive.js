@@ -4,6 +4,7 @@ import { logLine as defaultLogLine } from './config.js';
 import { createAihotCost } from './aihotCost.js';
 import { ensureTableColumns, queryRows, execSql } from './db.js';
 import { fmtDate, fmtDateTime } from './timeUtil.js';
+import { wbVersionedModel } from './wbModelVersion.js';
 
 /**
  * Agent2API 明细归档（Router 自有明细账）。
@@ -472,12 +473,15 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
             // 原来先查「这天有没有任何日行」再决定折不折 —— 判断粒度是「天」：
             // 账本那天只要有任意一格（比如只有 A 渠道），缺的 B 渠道就不会补，
             // 随后明细被删掉，B 那部分调用就从账上消失。按格 IGNORE 补才不漏。
+            // WorkBuddy 的 deepseek-v4.1-flash 折叠进日账时按发版日换版本名（2026-12-28，与 ledger.js 同一口径）
+            const wbModel = wbVersionedModel('workbuddy', 'deepseek-v4.1-flash', d);
+            const modelExpr = `CASE WHEN provider = 'workbuddy' AND COALESCE(upstream_model, '') = 'deepseek-v4.1-flash' THEN ? ELSE COALESCE(upstream_model, '') END`;
             const inserted = await x(`INSERT IGNORE INTO agent2api_usage_daily
         (period, stat_date, provider, upstream_model, requests, ok_count, cost_missing_count,
          prompt_tokens, completion_tokens, cached_tokens, total_tokens, credit, cost_usd, cost_cny,
          cost_cny_aihot, unpriced_count,
          gen_ms_sum, gen_completion, first_at, last_at, stat_days)
-        SELECT 'day', ?, provider, COALESCE(upstream_model, ''),
+        SELECT 'day', ?, provider, ${modelExpr},
           COUNT(*),
           SUM(CASE WHEN ${ARCHIVE_OK} THEN 1 ELSE 0 END),
           SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END),
@@ -495,8 +499,8 @@ export function createRequestArchive({ config, pool, ledger, logLine = defaultLo
           MIN(at), MAX(at), 1
         FROM agent2api_usage_row
         WHERE stat_date = ? AND status != 0 AND is_test = 0
-        GROUP BY provider, COALESCE(upstream_model, '')`,
-                [d, rate, d]);
+        GROUP BY provider, ${modelExpr}`,
+                [d, wbModel, rate, d, wbModel]);
             foldedCells += Number(inserted.affectedRows) || 0;
             const del = await x('DELETE FROM agent2api_usage_row WHERE stat_date = ?', [d]);
             deleted += del.affectedRows || 0;
