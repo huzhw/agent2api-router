@@ -516,6 +516,63 @@ test('失败分级：网络抖动等其余文案照旧重试', () => {
     }
 });
 
+test('失败分级：「今天领不到」判为 ineligible（当天不再重试，次日重新分级）', () => {
+    // 这几条文案都是拿网关库里 132 种真实回执逐条核过的：命中当天之后，
+    // 该账号当天再没签成过（laterSuccessDays = 0），重试只是白挨同一条拒绝。
+    for (const message of [
+        '当前账号暂不满足领取条件',
+        '当前为免费版（Free）账号，官方自 2026-11-19 起已停止免费版每日 Credits 领取（仅试用或付费订阅可用）',
+        '当前为免费版（Free）账号，官方自 2026-11-19 起已停止免费版每日积分领取（仅试用或付费订阅可用）',
+        '今日登录初始化已提交，但暂未观测到新增积分（可能今日已领过，或当前账号不再发放每日登录奖励）；后续仅回查积分，不重复初始化',
+        '这个账号没有已开通的套餐（OfficeAce.11020604 未订购套餐），所以不能签到。请先在果办（OfficeAce）客户端的套餐页免费开通「个人体验版」（¥0），再回到 magpie 点「立即签到」。',
+        'no ZCode gift plan to claim'
+    ]) {
+        assert.equal(classifyCheckinFailure(message).policy, 'ineligible', message);
+    }
+});
+
+test('失败分级：当天晚些时候本来能签成的回执不被误判成 ineligible', () => {
+    // 反例锁死：下面几条在网关流水里「当天后来签成过」，误判成当天领不到等于白丢积分
+    // （raccoon 19 次里 7 组当天后来签成；dumate 8 组里 1 组；trae 6 组全部）。
+    for (const message of [
+        '今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）',
+        '百度搭子返回错误码 410105：您当前版本无法参加此活动，请更新成最新版本',
+        'Trae 本日签到已暂停自动重试，可手动重新发起',
+        'Trae 当前参与人数过多或临时拒绝本次请求（9074），请稍后重试'
+    ]) {
+        const policy = classifyCheckinFailure(message).policy;
+        assert.notEqual(policy, 'ineligible', message);
+    }
+    // 各自的归属没变（各自该走的档位不能串）
+    assert.equal(classifyCheckinFailure('今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）').policy, 'retry');
+    assert.equal(classifyCheckinFailure('百度搭子返回错误码 410105：您当前版本无法参加此活动，请更新成最新版本').policy, 'retry');
+    assert.equal(classifyCheckinFailure('Trae 本日签到已暂停自动重试，可手动重新发起').policy, 'retry');
+    // Trae「暂时拒绝、请稍后手动重试」这一类仍归 manualOnly（晚场轮专给它翻案）
+    assert.equal(classifyCheckinFailure('Trae 暂时拒绝本次请求，请稍后手动重试').policy, 'manualOnly');
+});
+
+test('重试预算：ineligible 的号当天自动轮不再打，手动轮照旧放行', () => {
+    const prior = { status: 'failed', attempts: 1, retryPolicy: 'ineligible' };
+    // 自动轮（主轮 / 复检）跳过：再打也是同一条拒绝
+    assert.equal(shouldRetryAccount(prior, { trigger: 'boot', maxAttempts: 3 }), false);
+    assert.equal(shouldRetryAccount(prior, { trigger: 'makeup', maxAttempts: 3 }), false);
+    // 晚场轮也跳过：晚场只补 Trae 的 manualOnly，不接手 ineligible
+    assert.equal(shouldRetryAccount(prior, { trigger: 'evening', maxAttempts: 3 }), false);
+    // 手动轮是人工意图：放行，让人自己决定要不要再试一次
+    assert.equal(shouldRetryAccount(prior, { trigger: 'manual', maxAttempts: 3 }), true);
+});
+
+test('重试预算：ineligible 与 permanent 不一样 —— 次日会重新分级', () => {
+    // permanent = 永远不行；ineligible = 今天不行。
+    // 两者当天都不自动重试，但进度文件每天换天重置，明天 ineligible 的号会重新进队，
+    // 而 permanent 的号每天都会重新分级（明天可能拿到新回执）。
+    // 这里锁的是「两者都不进 automatic 队列」这一条：
+    for (const retryPolicy of ['ineligible', 'permanent']) {
+        const prior = { status: 'failed', attempts: 0, retryPolicy };
+        assert.equal(shouldRetryAccount(prior, { trigger: 'boot', maxAttempts: 3 }), false, retryPolicy);
+    }
+});
+
 test('重试预算：已签上的号任何轮次都不再进队', () => {
     assert.equal(shouldRetryAccount({ status: 'done' }, { trigger: 'boot', maxAttempts: 3 }), false);
     assert.equal(shouldRetryAccount({ status: 'done' }, { trigger: 'manual', maxAttempts: 3 }), false);

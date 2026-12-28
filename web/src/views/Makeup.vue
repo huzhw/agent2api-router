@@ -795,7 +795,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
                 <div v-if="form" class="mk-card-foot">
-                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题当天不再自动打，「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「签到日志」页看
+                    同一渠道两个号按「各自记上次时刻」排队，排不下的留给复检与次日；资格问题与「今天领不到」的号当天不再自动打（后者次日重新分级），「请稍后手动重试」的 Trae 号由晚场限次翻案，逐号明细去「签到日志」页看
                 </div>
                 <div v-else-if="loading" class="mk-skeleton" aria-hidden="true">
                     <div v-for="row in 5" :key="row" class="mk-skeleton-row">

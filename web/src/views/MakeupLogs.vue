@@ -132,6 +132,11 @@ function rowMeta(item) {
         return { cls: 'muted', label: '不参与' };
     }
     if (item.status === 'failed') {
+        if (item.retryPolicy === 'ineligible') {
+            // 「今天领不到」：上游说这个号今天没有可领的 —— 不是出错，是今天没份。
+            // 明天重新分级，所以文案跟 permanent 的「不再重试」区分开。
+            return { cls: 'warn', label: '今天领不到' };
+        }
         if (item.retryPolicy === 'manualOnly') {
             if (isTraeFamily(item.provider)) {
                 return { cls: 'warn', label: '待晚场' };

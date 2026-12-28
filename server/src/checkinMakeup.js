@@ -23,8 +23,9 @@ import { pad2 } from './timeUtil.js';
  * - 间隔：跨渠道随机 gapSecMin–gapSecMax 秒；同渠道随机 sameChannelGapMinSec–
  *   sameChannelGapMaxSec 秒（两个同渠道的号之间一定等够这个数）；
  * - 执行：逐个 POST /api/accounts/checkin {id}，一次一个号、串行，绝不走批量；
- * - 失败：每个号最多再来 maxAttempts 次、间隔 retryGapMin 分钟；重排时同样遵守
- *   同渠道间隔；
+ * - 失败：按回执分级（见 classifyCheckinFailure）—— 资格问题、上游要求人工、
+ *   「今天这个号没有可领的」当天都不再自动打；网络抖动等才按 maxAttempts 重试，
+ *   间隔 retryGapMin 分钟，重排时同样遵守同渠道间隔；
  * - 最早可签：取 max(平台自带窗口, 账号 dailyCheckin.until)。平台自带窗口只认
  *   `providerTimes` 显式覆盖与 `providerRows.builtin`（Qoder 10:01、Codar 00:10
  *   这类）；条目默认 `time` 是网关主轮自己的起跑时刻，不当渠道下限 —— 否则 08:00
@@ -71,19 +72,40 @@ const MANUAL_RESUME_FIRST_DELAY_MS = 60 * 1000;
 /**
  * 失败回执分级：决定这个号今天还要不要再打上游。
  *
- * 上游的拒绝分三种，混在一起按「重试 N 次」处理只会白打上游、还容易招风控
+ * 上游的拒绝分五种，混在一起按「重试 N 次」处理只会白打上游、还容易招风控
  * （2026-12-03 实测：lobsterai 一天被同一个资格问题打了 17 次，trae 回了 10 次
- * 「请稍后手动重试」还在自动重试）：
+ * 「请稍后手动重试」还在自动重试；2026-12-27 实测：loomy 一个号被「当前账号暂不满足
+ * 领取条件」连打 4 次，当天一次也没领到）：
  *
  * - `permanent`：账号资格 / 未授权 —— 今天再打多少次都是同一个结果，直接停手；
  * - `manualOnly`：上游明确要求「稍后手动重试」/ 限流 —— 自动轮不再打，留给人工判断；
  * - `verify`：回执说「没看到入账」—— 多半已经签上、只是核对不到，按已签处理不重打；
+ * - `ineligible`：上游说「今天这个号没有可领的」—— 当天领不到，当天不再自动重试，
+ *   次日重新分级（不是永久失败：明天资格可能就变了）；
  * - `retry`：其余（网络抖动、超时、插件暂不可用）才算真能重试。
  *
  * 判据只认明确文案，不猜；没命中一律照旧重试，避免把临时故障误判成永久失败。
  *
+ * ── `ineligible` 的文案清单是怎么定的 ─────────────────────────
+ * 拿网关库里 137 种签到回执的真实历史逐条核过（按「账号 + 天」分组，看当天后来
+ * 有没有签成过），只有「当天后来签成 0 次」的那几类才归 `ineligible`：
+ *
+ * | 文案 | 渠道 | 命中 | 当天后来签成 |
+ * |---|---|---|---|
+ * | 当前账号暂不满足领取条件 | loomy | 7 | 0 |
+ * | 已停止免费版每日 Credits / 积分领取 | qoder | 33 | 0 |
+ * | 今日登录初始化已提交…不重复初始化 | astudio | 18 | 0 |
+ * | 没有已开通的套餐…不能签到 | officeace | 1 | 0 |
+ * | no ZCode gift plan to claim | zcode-plugin | 6 | 0 |
+ *
+ * 反过来，下面三类**故意不归** `ineligible` —— 它们当天晚些时候是真能签成的，
+ * 误判成「当天领不到」等于白丢积分：
+ * - 「今日每日积分未入账…没有今天的每日发放」（raccoon，19 次里 7 组当天后来签成）→ 仍走 `verify`；
+ * - 「您当前版本无法参加此活动」（dumate，8 组里 1 组当天后来签成）→ 仍走 `retry`；
+ * - 「本日签到已暂停自动重试」（trae，6 组全部当天后来签成）→ 仍走 `manualOnly`（晚场翻案）。
+ *
  * @param {string} message 上游回执 / 异常文案
- * @returns {{policy: 'permanent'|'manualOnly'|'verify'|'retry', label: string}}
+ * @returns {{policy: 'permanent'|'manualOnly'|'verify'|'ineligible'|'retry', label: string}}
  */
 export function classifyCheckinFailure(message) {
     const text = String(message ?? '');
@@ -96,19 +118,27 @@ export function classifyCheckinFailure(message) {
     if (/未见积分入账|尚未确认领取|未能核对|未确认到账/.test(text)) {
         return { policy: 'verify', label: '未见入账，按已签处理不重打' };
     }
+    // 「今天没有可领的」：当天不再自动重试，次日重新分级。
+    // 只认上面表里那几类「当天后来签成 0 次」的文案 —— 放宽一个关键字就会误伤
+    // 当天晚些时候本来能签成的号（raccoon / dumate / trae 都不在清单里）。
+    if (/不满足领取条件|不满足.{0,6}条件|已停止免费版每日|不重复初始化|没有已开通的套餐|no\s*zc?ode\s*gift\s*plan/i.test(text)) {
+        return { policy: 'ineligible', label: '今天领不到，今天不再重试' };
+    }
     return { policy: 'retry', label: '' };
 }
 
 /**
  * 这个号本轮还要不要进队。
  *
- * 四条停手理由，任一命中就不再打上游：
+ * 五条停手理由，任一命中就不再打上游：
  * 1. 今天已经签上了（done）；
  * 2. 上次回执判为永久失败（retryPolicy 为 permanent）；
- * 3. 自动轮且当天重试次数已用满（attempts 跨轮累计，不随轮清零）；
- * 4. 上次回执判为 manualOnly —— 但晚场轮（trigger === 'evening'）例外：
+ * 3. 上次回执判为 manualOnly —— 但晚场轮（trigger === 'evening'）例外：
  *    晚场就是专门给 manualOnly 的号翻案的风控错峰补试（只补 Trae，见模块头），
- *    其他轮一律跳过。
+ *    其他轮一律跳过；
+ * 4. 上次回执判为 ineligible（今天领不到）—— 自动轮不再打，但**次日重新分级**：
+ *    今天的进度文件每天换天重置，明天这个号会按新回执重新判一遍；
+ * 5. 自动轮且当天重试次数已用满（attempts 跨轮累计，不随轮清零）。
  *
  * 手动轮是人工意图：只跳过已签上的号，其余都再试一次 —— 用户点按钮就是想让它们再跑一遍。
  *
@@ -129,6 +159,12 @@ export function shouldRetryAccount(prior, { trigger, maxAttempts } = {}) {
         return true;
     }
     if (prior.retryPolicy === 'permanent') {
+        return false;
+    }
+    if (prior.retryPolicy === 'ineligible') {
+        // 「今天领不到」：当天自动轮不再打上游（重试只是白挨同一条拒绝）。
+        // 不是 permanent —— 明天的资格可能就变了，进度文件每天换天重置，
+        // 明天主轮会按新回执重新分级。
         return false;
     }
     if (prior.retryPolicy === 'manualOnly') {
@@ -1446,8 +1482,13 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                     ? Number(item.eveningAttempts ?? 0)
                     : Number(item.attempts ?? 0);
                 const attemptLimit = isEvening ? EVENING_MAX_ATTEMPTS : current.maxAttempts;
-                if (verdict.policy === 'permanent' || (!isEvening && verdict.policy === 'manualOnly') || verdict.policy === 'verify') {
+                if (verdict.policy === 'permanent'
+                    || verdict.policy === 'ineligible'
+                    || (!isEvening && verdict.policy === 'manualOnly')
+                    || verdict.policy === 'verify') {
                     // verify：多半已经签上了、只是核对不到，按已签收尾，别重打
+                    // ineligible：今天领不到（上游说这个号今天没有可领的），当天不再重试；
+                    //   次日进度重置后重新分级，不是永久失败
                     item.status = verdict.policy === 'verify' ? 'done' : 'failed';
                     item.message = verdict.label ? `${outcome.message}（${verdict.label}）` : outcome.message;
                     logLine('makeup', `${label}${verdict.policy === 'verify' ? '按已签收尾' : '停止重试'}：${item.name || item.id}（${item.provider}）· ${outcome.message}`);
