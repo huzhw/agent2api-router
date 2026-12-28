@@ -244,6 +244,9 @@ function todayAddedTitle(account) {
         lines.push(`其中签到所得 ${fmtAmount(row.checkin_credit)} ${row.unit ?? '积分'}`);
     }
     lines.push('口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值');
+    if (row.added_kind === 'fixed') {
+        lines.push('Trae CN · Magpie 不写余额采样，当日新增跟 Trae 当天一致（值转借）');
+    }
     return lines.join('\n');
 }
 

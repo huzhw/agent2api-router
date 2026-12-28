@@ -9,7 +9,10 @@ import {
     parseClaimAmount,
     summarizeByDay,
     summarizeByDayProvider,
-    CREDIT_ADDED_CURVE
+    resolveBorrowedAdded,
+    CREDIT_ADDED_CURVE,
+    CREDIT_ADDED_FIXED,
+    TRAE_CN_PROVIDER
 } from '../../shared/creditDaily.js';
 
 /**
@@ -31,9 +34,11 @@ import {
  * 只写 `router_credit_daily`；**绝不写网关库**（01-01 红线）。
  * `daily_panel.a2a_balance_snap` 是 daily-report-panel 写的，本模块不碰。
  *
- * ── 口径三档（判据在 shared/creditDaily.js，前后端同一份）──────────────
+ * ── 口径四档（判据在 shared/creditDaily.js，前后端同一份）──────────────
  * - `curve`：曲线值（余额上涨累计）> 0 —— 主口径；
  * - `settled`：曲线为 0 但结算值 > 0（余额被刷回固定值，当天确实动过额度）；
+ * - `fixed`：跟 Trae 一致 —— trae-cn 不写余额采样，当天签到成功且自己没有
+ *   曲线时，当日新增取 trae 当天的值（值转借，不冒充实测曲线）；
  * - 缺采样 / 缺结算 → 不落行（页面写「—」，不拿 0 冒充）。
  *
  * ── 已知的数据源限制（写清楚，别让人对不上账）──────────────────────
@@ -67,6 +72,9 @@ const MAX_SAMPLES = 20000;
 
 /** 余额采样钱包类型：只认这一个（其余是上游的 meter 口径，与余额不同源）。 */
 const BALANCE_WALLET = 'balance:remaining';
+
+/** 值转借的来源渠道：trae（trae-cn 当天签到成功时，当日新增跟它一致）。 */
+const TRAE_PROVIDER = 'trae';
 
 /**
  * 取非空字符串。
@@ -145,7 +153,7 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
   account_name  VARCHAR(160) NOT NULL DEFAULT '' COMMENT '账号显示名(脱敏后写)',
   unit          VARCHAR(16) NOT NULL DEFAULT '积分' COMMENT '单位(积分/credits/魔粒;不跨渠道相加)',
   added         DECIMAL(20,4) NULL COMMENT '当日新增(余额涨的部分;NULL=算不出,不落 0)',
-  added_kind    VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'exact=已结算精确;estimate=曲线估算;empty=算不出',
+  added_kind    VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'curve=余额曲线;settled=网关结算;fixed=跟Trae一致',
   used          DECIMAL(20,4) NULL COMMENT '当日已用(网关结算值)',
   balance_start DECIMAL(20,4) NULL COMMENT '当日首笔采样余额',
   balance_end   DECIMAL(20,4) NULL COMMENT '当日末笔采样余额',
@@ -269,15 +277,17 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
     }
 
     /**
-     * 读签到回执：账号 id + 日 → { credit, streak, source }。
+     * 读签到回执：账号 id + 日 → { credit, streak, source, ok }。
      *
      * 优先用 Router 自己签到时记下的结构化 `claim.credit`（精确），
      * 没有就退回回执原文解析（`receipt`），再没有就是 null（页面写「—」）。
+     * `ok` = 当天任意一条回执成功（ok=1）；同一天先失败后成功也算签到成功。
      *
      * @param {object} options
      * @param {Map<string, {credit: number|null, streak: number|null}>} options.structured
      *   Router 自己签到时记下的结构化结果（账号 id → 结果）
-     * @returns {Map<string, {credit:number|null, streak:number|null, source:string}>} 键 = `账号id|日`
+     * @returns {Map<string, {credit:number|null, streak:number|null, source:string, ok:boolean}>}
+     *   键 = `账号id|日`
      */
     function readCheckinClaims({ structured }) {
         const rows = gateway.withDb(db => db.prepare(
@@ -286,24 +296,32 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
         ).all());
         // 同号同天取最后一条（与 overviewBrief.summarizeCheckin 的去重口径一致）
         const lastByKey = new Map();
+        // 当天任意一条 ok=1 就算签到成功（先失败后重试成功的日子不能算没签）
+        const okByKey = new Map();
         for (const row of Array.isArray(rows) ? rows : []) {
             const accountId = textOf(row?.account_id);
             const date = textOf(row?.date);
             if (!accountId || !date) {
                 continue;
             }
-            lastByKey.set(`${accountId}|${date}`, row);
+            const key = `${accountId}|${date}`;
+            lastByKey.set(key, row);
+            if (Number(row?.ok) === 1) {
+                okByKey.set(key, true);
+            }
         }
         const claims = new Map();
         for (const [key, row] of lastByKey.entries()) {
             const accountId = textOf(row.account_id);
             const date = textOf(row.date);
+            const ok = okByKey.get(key) === true;
             const fromStruct = structured.get(accountId);
             if (fromStruct && (fromStruct.credit !== null || fromStruct.streak !== null)) {
                 claims.set(key, {
                     credit: fromStruct.credit,
                     streak: fromStruct.streak,
-                    source: 'claim'
+                    source: 'claim',
+                    ok
                 });
                 continue;
             }
@@ -311,10 +329,107 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
             claims.set(key, {
                 credit: parsed ? parsed.amount : null,
                 streak: null,
-                source: parsed ? 'receipt' : 'none'
+                source: parsed ? 'receipt' : 'none',
+                ok
             });
         }
         return claims;
+    }
+
+    /**
+     * 给 trae-cn 补「跟 Trae 一致」的台账行。
+     *
+     * 网关不为 script 插件渠道写余额采样，trae-cn 自己算不出曲线；
+     * 当天签到成功、且没有自测结果的号，当日新增取 trae 当天的值（档位 fixed）。
+     * 多个 trae 号取当天最大值 —— 正常各号一样，取最大避免某个号当天没涨把值带成 0。
+     *
+     * @param {object} input
+     * @param {Map<string, {provider: string, name: string}>} input.accounts 账号索引
+     * @param {Array<object>} input.rows 本轮已算出的台账行（含 trae）
+     * @param {Map<string, {credit:number|null, streak:number|null, source:string, ok:boolean}>} input.checkins 签到结果
+     * @param {string[]} input.days 目标日
+     * @param {Map<string, string>} input.units 账号单位
+     * @returns {Array<object>} 补出来的台账行
+     */
+    function buildBorrowedRows({ accounts, rows, checkins, days, units }) {
+        const traeByDay = new Map();
+        for (const row of rows) {
+            if (row.provider !== TRAE_PROVIDER) {
+                continue;
+            }
+            if (row.added === null || row.added === undefined) {
+                continue;
+            }
+            const value = Number(row.added);
+            if (!Number.isFinite(value)) {
+                continue;
+            }
+            const existing = traeByDay.get(row.stat_date);
+            if (!existing || value > existing.added) {
+                traeByDay.set(row.stat_date, { added: value, unit: row.unit });
+            }
+        }
+        const ownKeys = new Set();
+        for (const row of rows) {
+            ownKeys.add(`${row.stat_date}|${row.account_id}`);
+        }
+        const borrowed = [];
+        for (const [accountId, account] of accounts.entries()) {
+            if (account.provider !== TRAE_CN_PROVIDER) {
+                continue;
+            }
+            for (const day of days) {
+                const claim = checkins.get(`${accountId}|${day}`) ?? null;
+                const source = traeByDay.get(day) ?? null;
+                let sourceAdded = null;
+                if (source) {
+                    sourceAdded = source.added;
+                }
+                let checkinOk = false;
+                if (claim && claim.ok === true) {
+                    checkinOk = true;
+                }
+                const result = resolveBorrowedAdded({
+                    provider: account.provider,
+                    hasOwnResult: ownKeys.has(`${day}|${accountId}`),
+                    checkinOk,
+                    sourceAdded
+                });
+                if (!result) {
+                    continue;
+                }
+                let unit = '';
+                if (source && source.unit) {
+                    unit = source.unit;
+                }
+                if (!unit) {
+                    const own = units.get(accountId);
+                    if (own) {
+                        unit = own;
+                    }
+                }
+                if (!unit) {
+                    unit = '积分';
+                }
+                borrowed.push({
+                    stat_date: day,
+                    provider: account.provider,
+                    account_id: accountId,
+                    account_name: account.name,
+                    unit,
+                    added: result.added,
+                    added_kind: result.kind,
+                    used: null,
+                    balance_start: null,
+                    balance_end: null,
+                    samples: 0,
+                    checkin_credit: claim?.credit ?? null,
+                    streak: claim?.streak ?? null,
+                    checkin_source: claim?.source ?? 'none'
+                });
+            }
+        }
+        return borrowed;
     }
 
     /**
@@ -395,6 +510,12 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
                         checkin_source: claim?.source ?? 'none'
                     });
                 }
+            }
+            // trae-cn 没有余额采样（script 插件渠道）→ 上面那轮不会产行；
+            // 当天签到成功且没有自测结果的号，当日新增取 trae 当天的值（档位 fixed）
+            const borrowed = buildBorrowedRows({ accounts, rows, checkins, days: targetDays, units });
+            for (const row of borrowed) {
+                rows.push(row);
             }
             await writeRows(rows);
             lastSync = { at: Date.now(), ok: true, error: '', trigger: 'collect' };
@@ -477,6 +598,11 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
                         checkin_source: claim?.source ?? 'none'
                     });
                 }
+            }
+            // 历史日同样补 trae-cn 的「跟 Trae 一致」行（幂等，upsert 覆盖）
+            const borrowed = buildBorrowedRows({ accounts, rows, checkins, days: historyDays, units });
+            for (const row of borrowed) {
+                rows.push(row);
             }
             await writeRows(rows);
             logLine('credit-daily', `每日积分台账补齐历史：${historyDays.length} 天 / ${rows.length} 行`);
@@ -722,6 +848,7 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
         KEEP_DAYS,
         SETTLE_HOUR,
         SETTLE_MINUTE,
-        CREDIT_ADDED_CURVE
+        CREDIT_ADDED_CURVE,
+        CREDIT_ADDED_FIXED
     };
 }
