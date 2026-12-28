@@ -36,6 +36,7 @@ import AutoChain from './views/AutoChain.vue';
 import TaskLogs from './views/TaskLogs.vue';
 import Makeup from './views/Makeup.vue';
 import MakeupLogs from './views/MakeupLogs.vue';
+import CreditDaily from './views/CreditDaily.vue';
 import Reserve from './views/Reserve.vue';
 import BalancePatrol from './views/BalancePatrol.vue';
 import BalanceRange from './views/BalanceRange.vue';
@@ -195,7 +196,8 @@ const STATIC_BUSINESSES = [
                 title: '运营',
                 items: [
                     { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-                    { id: 'makeuplogs', label: '签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试' },
+                    { id: 'makeuplogs', label: '签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试 / 本次所得' },
+                    { id: 'creditdaily', label: '每日积分', icon: 'stack', hint: '每个号每天多了多少积分、其中多少是签到得的（按天 / 按渠道 / 逐号，只读）' },
                     { id: 'balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Router 按渠道节拍逐号查余额（发现网关自动查询开着会自动关闭）' },
                     { id: 'reserve', label: '保留积分', icon: 'sliders', hint: '按渠道每天轮换网关的余额跳过阈值，新号自动生效' },
                     { id: 'a2a-auto', label: '自动行为说明', icon: 'flow', hint: 'Router 会自动写网关的几件事：什么条件、禁谁、写哪个接口、当前参数（只读）' },
@@ -565,6 +567,7 @@ const VIEWS = {
     'a2a-auto': AutoChain,
     makeup: Makeup,
     makeuplogs: MakeupLogs,
+    creditdaily: CreditDaily,
     reserve: Reserve,
     balancepatrol: BalancePatrol,
     balancerange: BalanceRange,
@@ -673,7 +676,8 @@ const VIEW_META = {
     balancepatrol: { title: '余额巡检', subtitle: 'Router 按渠道节拍逐号查余额 · 网关自动查询开着会被自动关闭（写不掉才暂停）' },
     balancerange: { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（标记不跨天清零 · Router 只管选路不改网关）' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },
-    makeuplogs: { title: '签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数' },
+    makeuplogs: { title: '签到日志', subtitle: '今天 Router 签到的逐号明细 · 计划时刻 / 状态 / 已试次数 / 本次所得积分' },
+    creditdaily: { title: '每日积分', subtitle: '每个号每天多了多少积分 · 其中多少是签到得的 · 按天 / 按渠道 / 逐号（只读）' },
     changes: { title: '网关变更记录', subtitle: 'Agent2API 网关同步事件流水 · 新的在前 · 内存保留最近 20 条' },
     iterlog: { title: '更新日志', subtitle: '版本记录来自仓库 CHANGELOG.md · 构建时由 git 提交记录自动生成 · 上游有新代码会提示拉取' },
     settings: { title: '服务设置', subtitle: '配置来源 · 数据库状态 · 网关与同步频率' },

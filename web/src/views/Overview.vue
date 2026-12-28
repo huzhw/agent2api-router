@@ -6,7 +6,7 @@ import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import LedgerCard from '../components/LedgerCard.vue';
 import { ensureIcons } from '../icons.js';
-import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh, fetchAccessBrief, refreshAccess } from '../api.js';
+import { emptyState, fetchCheckinCenter, fetchMakeupStatus, fetchOverviewBrief, fetchState, fetchStatus, forceRefresh, fetchAccessBrief, refreshAccess, fetchCreditDaily } from '../api.js';
 import { fmtAmount, fmtClock, fmtDateTime, fmtInt, toMillis } from '../format.js';
 import { balanceAggregateView } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
@@ -49,6 +49,8 @@ const centerError = ref('');
 const makeup = ref(null);
 /** 实时使用状态：/api/router/status 的 channels + queueDepth；没读到为 null */
 const live = ref(null);
+/** 今日新增积分台账：{ days:[…], rows:[…] }；没读到为 null（页面写「—」） */
+const creditDaily = ref(null);
 const errorText = ref('');
 const loading = ref(false);
 const updatedAt = ref(0);
@@ -114,12 +116,14 @@ async function load(force = false) {
             return;
         }
         // 状态、今日读数、签到进度、补签状态、实时使用各拉各的：一个失败不拖垮另一个
-        const [stateResult, briefResult, centerResult, makeupResult, liveResult] = await Promise.allSettled([
+        const [stateResult, briefResult, centerResult, makeupResult, liveResult, creditResult] = await Promise.allSettled([
             fetchState(),
             fetchOverviewBrief(force),
             fetchCheckinCenter(force),
             fetchMakeupStatus(),
-            fetchStatus()
+            fetchStatus(),
+            // 今日新增积分（只读台账）：只给 Agent2API 专属页用
+            isAccess.value ? Promise.resolve(null) : fetchCreditDaily(2)
         ]);
         // 序号不对 = 已经有更新的一轮在跑（或本轮已被更新的一轮取代）→ 丢弃本轮结果
         if (seq !== requestSeq) {
@@ -158,6 +162,8 @@ async function load(force = false) {
         makeup.value = makeupResult.status === 'fulfilled' ? makeupResult.value : null;
         // 实时使用读不到就整块写「—」，不拿旧数冒充
         live.value = liveResult.status === 'fulfilled' ? liveResult.value : null;
+        // 今日新增积分：读不到就整块写「—」（拿 0 冒充「今天没涨」是错的）
+        creditDaily.value = creditResult.status === 'fulfilled' ? creditResult.value : null;
     } finally {
         loading.value = false;
         pullInFlight = false;
@@ -271,6 +277,46 @@ const checkin = computed(() => brief.value?.checkin ?? null);
 
 /** 今日用量：{ today:{requests,costCny,…}, providers:[…] }；网关库读不到为 null */
 const usage = computed(() => brief.value?.usage ?? null);
+
+/**
+ * 今日新增积分：按单位分列的一行。
+ *
+ * 口径：当日新增 = 余额涨的那部分（含签到 / 赠送 / 充值），**不等于**签到所得。
+ * 单位不同不相加 —— 积分 / credits / 魔粒各算各的，分开列。
+ * 台账读不到返回 null（页面写「—」，不拿 0 冒充「今天没涨」）。
+ *
+ * @returns {{units: Array<{unit: string, amount: number}>, accounts: number}|null}
+ */
+const todayAdded = computed(() => {
+    const list = creditDaily.value?.days;
+    if (!Array.isArray(list) || list.length === 0) {
+        return null;
+    }
+    // 台账按日期倒序返回，第一行就是今天
+    const today = list[0];
+    const units = Array.isArray(today?.units) ? today.units : [];
+    if (units.length === 0) {
+        return null;
+    }
+    return { units, accounts: Number(today?.accounts) || 0 };
+});
+
+/**
+ * 今日新增积分的悬浮说明：写清口径与限制。
+ *
+ * @returns {string} 悬浮说明
+ */
+const todayAddedTip = computed(() => {
+    if (!todayAdded.value) {
+        return '今日新增积分读不到（台账还没采到今天的采样）——不是「今天没涨」';
+    }
+    return [
+        `今日新增：${todayAdded.value.units.map(item => `${fmtClaimNumber(item.amount)} ${item.unit}`).join(' / ')}`,
+        `涉及 ${todayAdded.value.accounts} 个号`,
+        '口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值，不等于签到所得',
+        '单位不同不相加；多钱包渠道（网关采样只覆盖一个钱包）这类渠道会偏小'
+    ].join('\n');
+});
 
 /** 渠道 id → 显示名（签到 chip 与渠道卡用同一份名字） */
 const providerLabels = computed(() => {
@@ -1121,6 +1167,18 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
                             </template>
                             <span class="today-note">额度取自回执原文 · 各单位不同</span>
                         </div>
+                        <!-- 今日新增积分：余额涨的那部分（含签到 / 赠送 / 充值），与上面的签到回执额度不是一回事 -->
+                        <div v-if="!isAccess" class="today-added" :title="todayAddedTip">
+                            <span class="today-added-label">今日新增</span>
+                            <template v-if="todayAdded">
+                                <span
+                                    v-for="item in todayAdded.units"
+                                    :key="item.unit"
+                                    class="today-added-value"
+                                >{{ fmtClaimNumber(item.amount) }} {{ item.unit }}</span>
+                            </template>
+                            <span v-else class="today-muted">—</span>
+                        </div>
                     </div>
 
                     <LedgerCard
@@ -1481,6 +1539,28 @@ const changeTitle = computed(() => (state.value.recentChanges ?? [])
 
 .overview-fit .ov-body .today-foot {
     font-size: 10.5px;
+}
+
+/* 今日新增积分：卡底一行（与「签到回执额度」不是一回事，口径见悬浮说明） */
+.overview-fit .ov-body .today-added {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+    color: var(--text-soft);
+    border-top: 1px dashed var(--line);
+    padding-top: 4px;
+}
+
+.overview-fit .ov-body .today-added-label {
+    color: var(--muted);
+}
+
+.overview-fit .ov-body .today-added-value {
+    font-weight: 700;
+    color: #15803d;
+    font-variant-numeric: tabular-nums;
 }
 
 /* 消耗小账：与第一排同高的渐变面 + 品牌左侧色条（组件自带的 3px 强调边，不被压成 1px） */

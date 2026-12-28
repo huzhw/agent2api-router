@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import SimplePager from '../components/SimplePager.vue';
 import { fetchMakeupStatus, fetchAccessOverview } from '../api.js';
-import { fmtClock, fmtFullTime } from '../format.js';
+import { fmtClock, fmtFullTime, fmtAmount } from '../format.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { providerBaseKey } from '../../../shared/checkinScope.js';
 
@@ -311,6 +311,8 @@ watch(keyword, () => {
                             <col class="c-time" />
                             <col class="c-status" />
                             <col class="c-note" />
+                            <col class="c-credit" />
+                            <col class="c-streak" />
                             <col class="c-attempts" />
                         </colgroup>
                         <thead>
@@ -321,6 +323,8 @@ watch(keyword, () => {
                                 <th>计划时刻</th>
                                 <th>状态</th>
                                 <th>说明</th>
+                                <th class="ta-right" title="本次签到领到的积分（网关返回的结构化字段；插件没给就是 —）">本次所得</th>
+                                <th class="ta-center" title="连签天数（网关返回；读不到就是 —）">连签</th>
                                 <th class="ta-right">已试</th>
                             </tr>
                         </thead>
@@ -348,6 +352,14 @@ watch(keyword, () => {
                                 </td>
                                 <td class="ml-note">
                                     <span v-if="item.message" class="ml-ellipsis" :title="item.message">{{ item.message }}</span>
+                                    <span v-else class="ml-message-none">—</span>
+                                </td>
+                                <td class="ml-credit">
+                                    <span v-if="item.credit !== null && item.credit !== undefined">{{ fmtAmount(item.credit) }}</span>
+                                    <span v-else class="ml-message-none">—</span>
+                                </td>
+                                <td class="ml-streak">
+                                    <span v-if="item.streak !== null && item.streak !== undefined">{{ item.streak }} 天</span>
                                     <span v-else class="ml-message-none">—</span>
                                 </td>
                                 <td class="ml-attempts" :class="{ hot: item.attempts > 0 }">{{ item.attempts }} 次</td>
@@ -537,11 +549,33 @@ watch(keyword, () => {
 }
 
 .ml-table col.c-note {
-    width: 40%;
+    width: 28%;
+}
+
+/* 本次所得（网关结构化字段）：窄列，读不到写 — */
+.ml-table col.c-credit {
+    width: 8%;
+}
+
+/* 连签天数：更窄 */
+.ml-table col.c-streak {
+    width: 6%;
 }
 
 .ml-table col.c-attempts {
     width: 8%;
+}
+
+/* 本次所得 / 连签：右对齐或居中的数字格 */
+.ml-table td.ml-credit {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.ml-table td.ml-streak {
+    text-align: center;
+    font-variant-numeric: tabular-nums;
 }
 
 .ml-table th {

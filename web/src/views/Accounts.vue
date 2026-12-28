@@ -7,7 +7,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess } from '../api.js';
+import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess, fetchCreditDaily } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { soonestCreditExpiry } from '../../../shared/creditExpiry.js';
@@ -77,6 +77,13 @@ const updatedAt = ref(0);
 const detailAccount = ref(null);
 /** 渠道模型清单：provider → 模型数组。账号权限未上报时用它的条数当模型数。 */
 const providerModels = ref(new Map());
+/**
+ * 今日新增积分：账号 id → 当日台账行。
+ *
+ * 只给 Agent2API 专属页用（台账只覆盖 Agent2API 那条线）。读的是 Router 自己的
+ * 台账表，读不到就不显示徽章 —— 不影响本页其它读数。
+ */
+const todayCredits = ref(new Map());
 let timer = null;
 
 /**
@@ -158,9 +165,92 @@ async function loadModelCatalog() {
     }
 }
 
+/**
+ * 读一次今日新增积分台账（Agent2API 专属页用）。
+ *
+ * 台账只覆盖 Agent2API 那条线；别的接入（props.accessId 有值）不读 ——
+ * 那些渠道的余额口径不一样，硬套会显示错的数。
+ * 读失败保持空表：余额格照常显示，只是不带「今日新增」徽章。
+ */
+async function loadTodayCredits() {
+    if (props.accessId) {
+        return;
+    }
+    try {
+        const payload = await fetchCreditDaily(2);
+        const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+        const map = new Map();
+        // 台账按日期倒序返回；同号多行时取最新那天（今天）
+        for (const row of rows) {
+            const id = String(row?.account_id ?? '');
+            if (!id) {
+                continue;
+            }
+            if (!map.has(id)) {
+                map.set(id, row);
+            }
+        }
+        todayCredits.value = map;
+    } catch {
+        // 台账读不到不阻断账号页
+    }
+}
+
+/**
+ * 今日新增徽章：这个号今天多了多少积分。
+ *
+ * 读不到（没台账 / 算不出）返回空串 —— 不显示徽章，也不写 0。
+ * **涨了 0 也不显示**：与本页「今天 N」徽章同一惯例 —— 徽章是给「有变化」用的，
+ * 每天都显示「+0」是噪音（页面上几十个号全挂 +0，等于没信息）。
+ * 口径：当日新增 = 余额涨的那部分（含签到 / 赠送 / 充值），不等于签到所得。
+ *
+ * @param {object} account 账号行
+ * @returns {string} 徽章文案；无读数返回空串
+ */
+function todayAddedBadge(account) {
+    const row = todayCredits.value.get(String(account?.id ?? ''));
+    if (!row) {
+        return '';
+    }
+    const added = row.added;
+    if (added === null || added === undefined) {
+        return '';
+    }
+    if (!(Number(added) > 0)) {
+        return '';
+    }
+    const unit = String(row.unit ?? '积分');
+    return `今日 +${fmtAmount(added)} ${unit}`;
+}
+
+/**
+ * 今日新增的悬浮说明：新增多少、其中签到得了多少、口径是什么。
+ *
+ * @param {object} account 账号行
+ * @returns {string} 悬浮说明
+ */
+function todayAddedTitle(account) {
+    const row = todayCredits.value.get(String(account?.id ?? ''));
+    if (!row) {
+        return '';
+    }
+    const lines = [];
+    if (row.added === null || row.added === undefined) {
+        lines.push('今日新增算不出来（网关余额采样缺数据）——不是「今天没涨」');
+    } else {
+        lines.push(`今日新增 ${fmtAmount(row.added)} ${row.unit ?? '积分'}`);
+    }
+    if (row.checkin_credit !== null && row.checkin_credit !== undefined) {
+        lines.push(`其中签到所得 ${fmtAmount(row.checkin_credit)} ${row.unit ?? '积分'}`);
+    }
+    lines.push('口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值');
+    return lines.join('\n');
+}
+
 onMounted(() => {
     load();
     loadModelCatalog();
+    loadTodayCredits();
     loadFamilies();
     window.addEventListener('keydown', onKeydown);
     // 定时器先于 ensureIcons 启动：图标请求慢、组件中途卸载时也不会留下「卸载后才创建」的野轮询
@@ -1122,6 +1212,10 @@ function detailRows(account) {
                                                 </div>
                                             </template>
                                         </div>
+                                        <!-- 今日新增积分（余额涨的那部分，含签到 / 赠送 / 充值；读不到不显示） -->
+                                        <div v-if="todayAddedBadge(account)" class="usage-added" :title="todayAddedTitle(account)">
+                                            {{ todayAddedBadge(account) }}
+                                        </div>
                                     </td>
                                     <td class="cell-range" :title="rangeMeta(account)?.title || '该渠道未配置余额区间限制'">
                                         <template v-if="rangeMeta(account)">
@@ -1489,6 +1583,18 @@ function detailRows(account) {
     padding: 0 5px;
     border-radius: 99px;
     background: rgba(220, 38, 38, 0.08);
+}
+
+/* 今日新增积分：余额格下方的一行小字（绿 = 涨了；读不到不显示，不写 0） */
+.usage-added {
+    margin-top: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #16a34a;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .usage-box .usage-window-view {

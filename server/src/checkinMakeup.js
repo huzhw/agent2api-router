@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 import { resolveSkipFamilies, isProviderSkipped } from '../../shared/checkinScope.js';
+import { normalizeClaimCredit } from '../../shared/creditDaily.js';
 import { pad2 } from './timeUtil.js';
 
 /**
@@ -964,10 +965,47 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                     /** 失败分级：permanent / manualOnly / verify / retry；空 = 没失败过 */
                     retryPolicy: item.retryPolicy ?? '',
                     round: item.round ?? '',
-                    message: item.message ?? ''
+                    message: item.message ?? '',
+                    /** 本次签到所得（网关 claim.credit）：null = 插件没给或读不到 */
+                    credit: item.credit === null || item.credit === undefined
+                        ? null
+                        : Number(item.credit),
+                    /** 连签天数（网关 claim.streak）：null = 读不到 */
+                    streak: item.streak === null || item.streak === undefined
+                        ? null
+                        : Number(item.streak)
                 }))
             }
         };
+    }
+
+    /**
+     * 今天已签到各号的结构化结果：账号 id → { credit, streak }。
+     *
+     * 给「每日积分」台账用：拿到网关的结构化 `claim.credit` 时，
+     * 「签到所得」是精确值；拿不到就退回收执原文解析（口径见 shared/creditDaily.js）。
+     *
+     * @returns {Map<string, {credit: number|null, streak: number|null}>} 账号 id → 结果
+     */
+    function structuredClaims() {
+        const claims = new Map();
+        for (const item of state.items) {
+            const id = String(item?.id ?? '');
+            if (!id) {
+                continue;
+            }
+            const credit = item.credit === null || item.credit === undefined
+                ? null
+                : Number(item.credit);
+            const streak = item.streak === null || item.streak === undefined
+                ? null
+                : Number(item.streak);
+            if (credit === null && streak === null) {
+                continue;
+            }
+            claims.set(id, { credit, streak });
+        }
+        return claims;
     }
 
     /**
@@ -1133,7 +1171,16 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
 
     /**
      * 签一个号：只调网关单号接口，从返回里判「真签上了没有」。
-     * 返回 { ok, message }；异常一律记成失败（由上层决定要不要重试）。
+     *
+     * 返回 { ok, message, credit, streak }：
+     * - `credit` / `streak` 取网关 claim 里的结构化字段（`credit` = 本次领到的积分，
+     *   `streak` = 连签天数）。网关插件协议 `CheckinReport` 带这两个字段；
+     *   插件没给就是 null（读不到，页面写「—」，不补 0）；
+     * - `message` 仍是回执原文（各家文案不统一，失败分级靠它判）。
+     * 异常一律记成失败（由上层决定要不要重试）。
+     *
+     * @param {object} item 签到条目
+     * @returns {Promise<{ok:boolean, message:string, credit:number|null, streak:number|null}>}
      */
     async function checkOne(item) {
         try {
@@ -1150,17 +1197,23 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
             // outcome 只认 claimed / done 两个枚举（与网关同源）；inactive / ineligible
             // 这类「此刻没得领」不算成功，交上层按失败分级处理（可能判 retry 稍后再试）。
             const outcome = String(claim?.outcome ?? '');
+            const gained = normalizeClaimCredit(claim);
             if (Number(result?.succeeded ?? 0) > 0
                 || claim?.success === true
                 || claim?.alreadyCompleted === true
                 || outcome === 'claimed'
                 || outcome === 'done') {
-                return { ok: true, message: claim?.msg ?? row?.message ?? '' };
+                return {
+                    ok: true,
+                    message: claim?.msg ?? row?.message ?? '',
+                    credit: gained.credit,
+                    streak: gained.streak
+                };
             }
             const message = row?.error || claim?.msg || (Array.isArray(result?.failed) ? result.failed[0] : '') || '未领取';
-            return { ok: false, message: String(message).slice(0, 160) };
+            return { ok: false, message: String(message).slice(0, 160), credit: null, streak: null };
         } catch (error) {
-            return { ok: false, message: String(error?.message ?? error).slice(0, 160) };
+            return { ok: false, message: String(error?.message ?? error).slice(0, 160), credit: null, streak: null };
         }
     }
 
@@ -1368,6 +1421,12 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
                 item.status = 'done';
                 item.retryPolicy = '';
                 item.message = outcome.message;
+                // 本次签到所得（网关 claim.credit）与连签天数（claim.streak）：
+                // 结构化字段，插件没给就留 null（读不到，页面写「—」，不补 0）。
+                // 「已签过 / 重复领取」这种 outcome=done 的号 credit 可能是 0 或 null ——
+                // 那是「今天没有新到账」，不是「亏了」。
+                item.credit = outcome.credit;
+                item.streak = outcome.streak;
                 logLine('makeup', `${label}成功：${item.name || item.id}（${item.provider}）${outcome.message ? ` · ${outcome.message}` : ''}`);
             } else {
                 // 先分级再看要不要重试：资格问题 / 上游要求人工的号，再打多少次都是同一个
@@ -1633,5 +1692,5 @@ export function createCheckinMakeup({ config, client, logLine, familyKeyOf = nul
         };
     }
 
-    return { start, stop, status, runNow, resumeTick, resumeStatus };
+    return { start, stop, status, runNow, resumeTick, resumeStatus, structuredClaims };
 }

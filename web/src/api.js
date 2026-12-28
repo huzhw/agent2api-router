@@ -593,6 +593,40 @@ export async function fetchProviderIcons() {
 }
 
 /**
+ * 每日积分台账：近 N 天按天汇总 + 按天 × 渠道矩阵 + 逐号明细。
+ * 只读 Router 自己的台账表（router_credit_daily），不写任何东西。
+ *
+ * @param {number} days 近多少天（默认 30）
+ */
+export async function fetchCreditDaily(days = 30) {
+    return requestJson(`/api/router/credit/daily?days=${encodeURIComponent(String(days))}`);
+}
+
+/**
+ * 某个号的逐日积分曲线：近 N 天每天的新增 / 签到所得 / 余额。
+ *
+ * @param {string} accountId 账号 id
+ * @param {number} days 近多少天（默认 30）
+ */
+export async function fetchCreditSeries(accountId, days = 30) {
+    const id = String(accountId ?? '').trim();
+    if (!id) {
+        return { at: Date.now(), accountId: '', rows: [] };
+    }
+    return requestJson(
+        `/api/router/credit/series?accountId=${encodeURIComponent(id)}&days=${encodeURIComponent(String(days))}`
+    );
+}
+
+/**
+ * 手动重算每日积分台账（POST）：现采一轮网关采样并落库。
+ * 走 POST 是因为 GET 可被跨站 <img> 触发，会真打网关库。
+ */
+export async function refreshCreditDaily() {
+    return requestJson('/api/router/credit/daily/refresh', { method: 'POST' });
+}
+
+/**
  * 每日签到状态：生效配置 + 今天一轮的进度（待补 / 已补 / 失败 / 明细）。
  */
 export async function fetchMakeupStatus() {

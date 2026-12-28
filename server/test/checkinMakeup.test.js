@@ -22,6 +22,7 @@ import {
 } from '../src/checkinMakeup.js';
 import { normalizeCheckinMakeup } from '../src/routingStore.js';
 import { DEFAULTS } from '../src/config.js';
+import { normalizeClaimCredit, parseClaimAmount } from '../../shared/creditDaily.js';
 
 /**
  * 每日补签：时刻换算、计划排序与配置校验。
@@ -660,4 +661,27 @@ test('手动轮续跑：功能停用或已有轮在跑时不重复拉起', () =>
 
 test('手动轮续跑：间隔常量 30 分钟（改值必须连测试一起改）', () => {
     assert.equal(MANUAL_RESUME_INTERVAL_SEC, 1800);
+});
+
+// ── 签到所得：读网关 claim 的结构化字段（05-18）────────────────────
+// 背景：网关插件协议 CheckinReport 带 credit（本次领到的积分）与 streak（连签天数），
+// 原来 Router 只读 outcome / success / msg，于是「得了多少」只能抠回执文案
+// （实测 2363 条历史签到里只有约 1/4 的成功回执写了数量）。
+
+test('签到所得：结构化字段由 normalizeClaimCredit 归一', () => {
+    assert.deepEqual(normalizeClaimCredit({ credit: 50, streak: 3 }), { credit: 50, streak: 3, unit: '' });
+    // 读不到 → null（页面写「—」，不补 0）
+    assert.deepEqual(normalizeClaimCredit({ credit: null, streak: null }), { credit: null, streak: null, unit: '' });
+    assert.deepEqual(normalizeClaimCredit(null), { credit: null, streak: null, unit: '' });
+    // credit = 0 → 「今天没有新到账」，归成 null 而不是「本次所得 0 积分」
+    assert.equal(normalizeClaimCredit({ credit: 0 }).credit, null);
+    // 连签天数允许 0（刚签第一天）
+    assert.equal(normalizeClaimCredit({ credit: 10, streak: 0 }).streak, 0);
+});
+
+test('签到所得：回执文案只作兜底，认不出数量就是 null', () => {
+    assert.deepEqual(parseClaimAmount('签到已确认，获得 100 积分'), { amount: 100, unit: '积分' });
+    assert.deepEqual(parseClaimAmount('+50 积分'), { amount: 50, unit: '积分' });
+    assert.equal(parseClaimAmount('签到成功'), null);
+    assert.equal(parseClaimAmount('每日赠送积分已刷新（当前 5000）'), null);
 });

@@ -43,6 +43,7 @@ import { buildPriceAudit } from './priceAudit.js';
 import { resolveProviderAliases, historyMembersByFamily } from './channelHistory.js';
 import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
+import { createCreditDaily } from './creditDaily.js';
 import { createChannelState } from './channelState.js';
 import { createStatePersistence } from './statePersistence.js';
 import { buildPublicModelIdentity } from './publicModelIdentity.js';
@@ -840,6 +841,17 @@ const overviewBrief = createOverviewBrief({ config, pool: routingStore.pool });
 // 只读网关库，写只写 daily_panel 库自己的三张表（同库不同表，不碰面板的表）。
 const ledger = createLedger({ config, pool: routingStore.pool });
 const requestArchive = createRequestArchive({ config, pool: routingStore.pool, ledger });
+// 每日积分台账：只读网关库的余额采样与签到回执，写只写 Router 自己的 router_credit_daily。
+// 回答「这个号今天多了多少积分」「这次签到得了多少」—— 两件事口径不同，页面分开显示。
+const creditDaily = createCreditDaily({
+    config,
+    pool: routingStore.pool,
+    // 账号显示名与渠道从 registry 拿（网关库里 accounts.data 是加密的，读不到明文名）
+    registry,
+    // 签到所得优先用 Router 自己签到时拿到的网关结构化字段（精确），
+    // 拿不到再退回收执原文解析（口径见 shared/creditDaily.js）
+    claimsProvider: () => checkinMakeup.structuredClaims()
+});
 // zcode2api 自己一本账（读它自己的 usage_log，没计价）：与 Agent2API 那本完全分开
 const ledgerZcode2api = createLedgerZcode2api({ config, pool: routingStore.pool });
 // 价格计算诊断（只读）：账本金额来自 AIHOT 官方价表，模型名是渠道自己写的，
@@ -989,6 +1001,8 @@ gatewayUpdate.start();
 ledger.start();
 // 明细归档：每 10 分钟搬一轮增量 + 每天 04:10 折叠清理；启动 15 秒后先补一轮
 requestArchive.start();
+// 每日积分台账：只读网关采样，每 10 分钟补今天 + 每天 04:20 结算昨天 + 启动 15 秒后先补一轮
+creditDaily.start();
 // zcode2api 账本：开机一轮 + 每 10 分钟一轮（它用量小，不需要每小时）
 ledgerZcode2api.start();
 
@@ -2136,6 +2150,69 @@ app.get('/api/router/ledger/monthly', async (request) => {
  * 只读，不写任何东西；`month` 传 YYYY-MM，缺省 = 当月。
  */
 app.get('/api/router/ledger/by-channel', async (request) => ledger.readMonthlyByChannel(request.query?.month));
+
+/**
+ * 每日积分台账（只读）：近 N 天按天汇总 + 按天 × 渠道矩阵 + 逐号明细。
+ *
+ * 数据来自 Router 自己的 `router_credit_daily`（只读网关采样后落的表）。
+ * 口径（判据在 shared/creditDaily.js，前后端同一份）：
+ * - 「当日新增」= 余额涨的那部分，含签到 / 赠送 / 充值；
+ * - `exact` = 网关已结算当日已用，数值精确；`estimate` = 只有采样曲线，页面标「（估）」；
+ * - 算不出（缺采样 / 缺结算）返回 null，页面写「—」，绝不拿 0 冒充；
+ * - 单位不跨渠道相加（积分 / credits / 魔粒各算各的）。
+ *
+ * @query days 近多少天（默认 30，上限 400）
+ */
+app.get('/api/router/credit/daily', async (request) => {
+    const days = Number(request.query?.days) || 30;
+    const summary = await creditDaily.summarize({ days });
+    return {
+        at: Date.now(),
+        days: summary.days,
+        cells: summary.cells,
+        rows: summary.rows,
+        status: creditDaily.status()
+    };
+});
+
+/**
+ * 某个号的逐日积分曲线（只读）：近 N 天每天的新增 / 签到所得 / 余额。
+ *
+ * @query accountId 账号 id（必填）
+ * @query days 近多少天（默认 30）
+ */
+app.get('/api/router/credit/series', async (request) => {
+    const accountId = String(request.query?.accountId ?? '').trim();
+    if (!accountId) {
+        return { at: Date.now(), accountId: '', rows: [] };
+    }
+    const rows = await creditDaily.readRows({
+        accountId,
+        days: Number(request.query?.days) || 30
+    });
+    return { at: Date.now(), accountId, rows };
+});
+
+/**
+ * 手动重算每日积分台账（POST）：现采一轮网关采样并落库。
+ *
+ * 写请求（POST）才带 force：GET 可被跨站 <img> 触发（CSRF 钩子对 GET 放行），
+ * 带 force 会每次现查网关库 —— 恶意页面挂个 img 就能无限打网关库。
+ */
+app.post('/api/router/credit/daily/refresh', async () => {
+    // 先补历史（网关仍留着的那些天），再采今天 —— 两步都幂等
+    const backfill = await creditDaily.backfill();
+    const result = await creditDaily.collect({
+        structured: checkinMakeup.structuredClaims()
+    });
+    return {
+        ok: result.ok,
+        rows: result.rows + backfill.rows,
+        days: result.days,
+        backfillRows: backfill.rows,
+        error: result.error ?? backfill.error ?? ''
+    };
+});
 
 /**
  * 账号稳定性：按号聚合近 N 天成败与延迟（窗口 = 归档表保留期内，默认 3 天；
