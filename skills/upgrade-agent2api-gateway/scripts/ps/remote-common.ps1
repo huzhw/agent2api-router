@@ -696,6 +696,265 @@ function Build-UiIconHelperJs {
     return ($lines -join "`n")
 }
 
+# Build the self-contained JS helper injected at the end of the plugins-page chunk.
+# Used only when the official plugin card artwork is empty. Plain if/else only.
+#
+# The provider -> asset mapping is NOT hardcoded here: the helper reads the
+# table the upstream provider-icons module already exports, so a provider that
+# upstream adds later is covered without touching this patch.
+#
+# The fallback path is root-relative ("/assets/providers/x.png") on purpose: the
+# upstream resolver returns an absolute URL, so mixing the two shapes would
+# break the <img> tag. A root-relative URL resolves against the gateway origin,
+# which is where the ui assets live, and needs no access to the page base.
+function Build-UiPluginIconHelperJs {
+    param([string]$TableAlias)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('/*a2a-plugin-icon-patch-v1*/')
+    $lines.Add('function __a2aPluginIcon(current, item) {')
+    $lines.Add('  if (typeof current === "string" && current !== "") return current;')
+    $lines.Add('  var hit = __a2aPluginIconOf(item);')
+    $lines.Add('  if (hit === "") return current;')
+    $lines.Add('  return hit;')
+    $lines.Add('}')
+    $lines.Add('function __a2aPluginIconOf(item) {')
+    $lines.Add('  if (!item || typeof item !== "object") return "";')
+    $lines.Add('  var list = item.providers;')
+    $lines.Add('  if (!Array.isArray(list)) return "";')
+    $lines.Add('  for (var i = 0; i < list.length; i++) {')
+    $lines.Add('    var raw = list[i];')
+    $lines.Add('    var id = "";')
+    $lines.Add('    if (typeof raw === "string") { id = raw; }')
+    $lines.Add('    else if (raw && typeof raw.id === "string") { id = raw.id; }')
+    $lines.Add('    if (id === "") continue;')
+    $lines.Add('    var hit = __a2aProviderIcon(id);')
+    $lines.Add('    if (hit !== "") return hit;')
+    $lines.Add('  }')
+    $lines.Add('  return "";')
+    $lines.Add('}')
+    $lines.Add('function __a2aProviderIcon(id) {')
+    $lines.Add('  var table = ' + $TableAlias + ';')
+    $lines.Add('  if (!table || typeof table !== "object") return "";')
+    $lines.Add('  var hit = __a2aTableIcon(table, id);')
+    $lines.Add('  if (hit !== "") return hit;')
+    $lines.Add('  if (id.length > 7 && id.lastIndexOf("-plugin") === id.length - 7) {')
+    $lines.Add('    hit = __a2aTableIcon(table, id.slice(0, id.length - 7));')
+    $lines.Add('    if (hit !== "") return hit;')
+    $lines.Add('  }')
+    $lines.Add('  if (id.length > 3 && id.lastIndexOf("-ai") === id.length - 3) {')
+    $lines.Add('    hit = __a2aTableIcon(table, id.slice(0, id.length - 3));')
+    $lines.Add('    if (hit !== "") return hit;')
+    $lines.Add('  }')
+    $lines.Add('  if (id === "trae-cn" || id === "trae-global") {')
+    $lines.Add('    hit = __a2aTableIcon(table, "trae");')
+    $lines.Add('    if (hit !== "") return hit;')
+    $lines.Add('  }')
+    $lines.Add('  return "";')
+    $lines.Add('}')
+    $lines.Add('function __a2aTableIcon(table, key) {')
+    $lines.Add('  var value = table[key];')
+    $lines.Add('  if (typeof value !== "string" || value === "") return "";')
+    $lines.Add('  if (value.charAt(0) === "/") return value;')
+    $lines.Add('  return "/" + value;')
+    $lines.Add('}')
+    return ($lines -join "`n")
+}
+
+# State of the plugin-card icon patch in a ui directory:
+# 'absent' (no plugins-page chunk; older ui shapes), 'none' (chunk present, no patch),
+# 'v1' (patch marker present).
+function Get-UiPluginIconPatchState {
+    param([string]$UiDir)
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    if (-not (Test-Path -LiteralPath $chunksDir)) { return 'absent' }
+    $files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'plugins-page-*.js' })
+    if ($files.Count -eq 0) { return 'absent' }
+    foreach ($f in $files) {
+        $t = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+        if ($t.Contains('a2a-plugin-icon-patch-v1')) { return 'v1' }
+    }
+    return 'none'
+}
+
+# Locate the plugin-page chunk and the icon resolver chain it uses.
+#
+# The resolver is found by SEMANTICS, never by minified identifier: the chunk
+# that owns the 'script-icons' path pattern (the provider-icons module) exports
+# it under some alias; the plugin page chunk imports that alias and wraps it in
+# a useCallback; the page calls the wrapper with the plugin's icon field.
+# Locating it by meaning keeps the patch working across upstream minifier
+# renames.
+#
+# The same module also exports the provider -> asset table; the patch imports
+# that table under a fixed local alias so the fallback follows upstream data
+# instead of a hardcoded copy.
+#
+# Returns a PSCustomObject:
+#   PageChunkFile   the plugins-page chunk file
+#   ResolverLocal   the local alias of the resolver inside the page chunk
+#   WrapperLocal    the local alias of the wrapper used on the icon field
+#   TableAlias      the local alias of the provider -> asset table
+#   TableImported   $true when the page chunk already imported the table
+#   ImportStatement the provider-icons import statement to rewrite
+#   Sites           how many icon call sites reference that wrapper
+#   SitePattern     the regex that matches those call sites
+function Get-UiPluginIconResolver {
+    param([string]$UiDir)
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    if (-not (Test-Path -LiteralPath $chunksDir)) {
+        throw ('plugin icon patch check failed: chunks directory missing: ' + $chunksDir)
+    }
+    $pageFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'plugins-page-*.js' })
+    if ($pageFiles.Count -ne 1) {
+        throw ('plugin icon patch check failed: expected exactly 1 plugins-page-*.js chunk, found ' + [string]$pageFiles.Count)
+    }
+    $pageFile = $pageFiles[0]
+    $pageText = [IO.File]::ReadAllText($pageFile.FullName, [Text.Encoding]::UTF8)
+    if (-not $pageText.Contains('/api/plugins/scripts/change')) {
+        throw 'plugin icon patch check failed: plugins-page chunk does not look like the plugin page module'
+    }
+    if ($pageText.Contains('__a2aPluginIcon')) {
+        throw 'icon patch check failed: identifier __a2aPluginIcon already exists without patch marker; refusing to patch'
+    }
+
+    # The module that owns the script-icon path pattern exports the resolver
+    # and the provider -> asset table.
+    $exportedResolver = ''
+    $exportedTable = ''
+    $tableFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'provider-icons-*.js' })
+    if ($tableFiles.Count -ne 1) {
+        throw ('plugin icon patch check failed: expected exactly 1 provider-icons-*.js chunk, found ' + [string]$tableFiles.Count)
+    }
+    $tableText = [IO.File]::ReadAllText($tableFiles[0].FullName, [Text.Encoding]::UTF8)
+    $exportMatches = [regex]::Matches($tableText, 'export\s*\{([^}]*)\}')
+    if ($exportMatches.Count -lt 1) {
+        throw 'plugin icon patch check failed: provider-icons chunk has no export block'
+    }
+    foreach ($em in $exportMatches) {
+        $entries = $em.Groups[1].Value -split ','
+        foreach ($entry in $entries) {
+            $parts = $entry -split '\s+as\s+'
+            if ($parts.Count -ne 2) { continue }
+            $localName = $parts[0].Trim()
+            $exportName = $parts[1].Trim()
+            if ($localName -notmatch '^[A-Za-z_$][A-Za-z0-9_$]*$') { continue }
+            if ($exportName -notmatch '^[A-Za-z_$][A-Za-z0-9_$]*$') { continue }
+            if ($exportedResolver -ne '' -and $exportedTable -ne '') { break }
+            # Minified code escapes the slashes ("\/plugins\/script-icons\/"), so
+            # the marker is matched as plain text. The owner of a marker is the
+            # declaration that most closely precedes it, which keeps two
+            # exported values in the same module apart.
+            $declPattern = '(?:function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\()|(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=)'
+            foreach ($needle in @('script-icons', 'assets/providers/')) {
+                if ($needle -eq 'script-icons' -and $exportedResolver -ne '') { continue }
+                if ($needle -eq 'assets/providers/' -and $exportedTable -ne '') { continue }
+                $at = $tableText.IndexOf($needle)
+                while ($at -ge 0) {
+                    $before = $tableText.Substring(0, $at)
+                    $decls = [regex]::Matches($before, $declPattern)
+                    if ($decls.Count -gt 0) {
+                        $last = $decls[$decls.Count - 1]
+                        $owner = ''
+                        if ($last.Groups[1].Success) { $owner = $last.Groups[1].Value }
+                        if ($last.Groups[2].Success) { $owner = $last.Groups[2].Value }
+                        if ($owner -eq $localName) {
+                            if ($needle -eq 'script-icons') { $exportedResolver = $exportName }
+                            if ($needle -eq 'assets/providers/') { $exportedTable = $exportName }
+                            break
+                        }
+                    }
+                    $at = $tableText.IndexOf($needle, $at + 1)
+                }
+            }
+        }
+    }
+    if ($exportedResolver -eq '') {
+        throw 'plugin icon patch check failed: no exported resolver filters the script-icons path'
+    }
+    if ($exportedTable -eq '') {
+        throw 'plugin icon patch check failed: no exported provider -> asset table in the provider-icons chunk'
+    }
+
+    # The page chunk imports that module.
+    $importMatches = [regex]::Matches($pageText, 'import\s*\{([^}]*)\}\s*from\s*"(\./provider-icons-[^"]*)"')
+    if ($importMatches.Count -lt 1) {
+        throw 'plugin icon patch check failed: plugins-page chunk does not import the provider-icons module'
+    }
+    $resolverLocal = ''
+    $tableAlias = ''
+    $importBraces = ''
+    $importPath = ''
+    foreach ($im in $importMatches) {
+        $entries = $im.Groups[1].Value -split ','
+        foreach ($entry in $entries) {
+            $parts = $entry -split '\s+as\s+'
+            if ($parts.Count -ne 2) { continue }
+            $importedName = $parts[0].Trim()
+            $localAlias = $parts[1].Trim()
+            if ($localAlias -notmatch '^[A-Za-z_$][A-Za-z0-9_$]*$') { continue }
+            if ($importedName -eq $exportedResolver -and $resolverLocal -eq '') {
+                $resolverLocal = $localAlias
+            }
+            if ($importedName -eq $exportedTable -and $tableAlias -eq '') {
+                $tableAlias = $localAlias
+            }
+        }
+        if ($resolverLocal -ne '' -and $importBraces -eq '') {
+            $importBraces = $im.Groups[1].Value
+            $importPath = $im.Groups[2].Value
+        }
+    }
+    if ($resolverLocal -eq '') {
+        throw ('plugin icon patch check failed: plugins-page chunk does not import the script-icon resolver (' + $exportedResolver + ')')
+    }
+    if ($importBraces -eq '') {
+        throw 'plugin icon patch check failed: provider-icons import statement not found in the plugins-page chunk'
+    }
+    $tableImported = ($tableAlias -ne '')
+    if (-not $tableImported) {
+        $tableAlias = '__a2aProviderTable'
+    }
+
+    # The page wraps the resolver in a useCallback; find that wrapper.
+    $wrapperPattern = '([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*[A-Za-z_$][A-Za-z0-9_$]*\.useCallback\('
+    $wrapperMatches = [regex]::Matches($pageText, $wrapperPattern)
+    $wrapperLocal = ''
+    $wrapperCount = 0
+    foreach ($wm in $wrapperMatches) {
+        $bodyStart = $wm.Index + $wm.Length
+        $body = $pageText.Substring($bodyStart, [Math]::Min(400, $pageText.Length - $bodyStart))
+        if (-not [regex]::IsMatch($body, '(?<![A-Za-z0-9_$])' + [regex]::Escape($resolverLocal) + '\s*\(')) { continue }
+        $candidate = $wm.Groups[1].Value
+        $siteCount = [regex]::Matches($pageText, 'icon:' + [regex]::Escape($candidate) + '\(').Count
+        if ($siteCount -gt $wrapperCount) {
+            $wrapperCount = $siteCount
+            $wrapperLocal = $candidate
+        }
+    }
+    if ($wrapperLocal -eq '') {
+        throw ('plugin icon patch check failed: no useCallback wrapper around the script-icon resolver (' + $resolverLocal + ')')
+    }
+
+    # The wrapper is called on the plugin icon field of the card / detail views.
+    $callPattern = 'icon:' + [regex]::Escape($wrapperLocal) + '\(([A-Za-z_$][A-Za-z0-9_$]*)\.icon\)'
+    $siteMatches = [regex]::Matches($pageText, $callPattern)
+    if ($siteMatches.Count -lt 4) {
+        throw ('plugin icon patch check failed: plugin page icon call sites matched ' + [string]$siteMatches.Count + ' times (expected at least 4); upstream shape changed, update the patch')
+    }
+    return [PSCustomObject]@{
+        PageChunkFile   = $pageFile
+        ResolverLocal   = $resolverLocal
+        WrapperLocal    = $wrapperLocal
+        TableAlias      = $tableAlias
+        TableImported   = $tableImported
+        TableExportName = $exportedTable
+        ImportBraces    = $importBraces
+        ImportPath      = $importPath
+        Sites           = $siteMatches.Count
+        SitePattern     = $callPattern
+    }
+}
+
 # Inspect a ui directory and optionally apply the icon fallback patch in place.
 # Returns a summary object; throws before writing any file when checks fail.
 # State of provider icon patch markers in a ui directory:
@@ -742,127 +1001,197 @@ function Invoke-UiIconPatch {
     }
     $chunksDir = Join-Path $UiDir 'islands\chunks'
     $patchState = Get-UiIconPatchState -UiDir $UiDir
+    $pluginState = Get-UiPluginIconPatchState -UiDir $UiDir
 
-    if ($patchState -eq 'v2') {
-        $v2Files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
-            ($_.Name -like 'provider-icon-*.js') -and ($_.Name -notlike 'provider-icons-*') -and ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8).Contains('a2a-icon-patch-v2'))
-        })
-        $v2Name = [string]$v2Files[0].Name
-        return [PSCustomObject]@{
-            ok                   = $true
-            status               = 'already-patched'
-            plannedChange        = $false
-            written              = $false
-            alreadyPatched       = $true
-            officialComplete     = $false
-            appliedItems         = @()
-            skippedOfficialItems = @()
-            chunkOldName         = $v2Name
-            chunkNewName         = $v2Name
-            renamedChunks        = @()
-            updatedRefFiles      = @()
-            updatedRefCount      = 0
-        }
-    }
-    if ($patchState -ne 'none') {
+    if ($patchState -ne 'none' -and $patchState -ne 'v2') {
         throw ('icon patch check failed: ui contains legacy/mixed icon patch state (' + $patchState + '); rebuild from clean official ui instead')
     }
 
-    $chunkFile = Get-UiIconChunkFile -UiDir $UiDir
-    $oldName = [string]$chunkFile.Name
-    $text = [IO.File]::ReadAllText($chunkFile.FullName, [Text.Encoding]::UTF8)
+    $targets = New-Object System.Collections.Generic.List[object]
+    $providerApplied = @()
+    $providerSkipped = @()
+    $providerOldName = ''
+    $providerNewName = ''
 
-    # Official-fix inspection (item by item).
-    $iconTableText = ''
-    $tableFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'provider-icons-*.js' })
-    if ($tableFiles.Count -eq 1) {
-        $iconTableText = [IO.File]::ReadAllText($tableFiles[0].FullName, [Text.Encoding]::UTF8)
-    }
+    # ---------- target 1: provider icon fallback (account / channel icons) ----------
+    if ($patchState -eq 'none') {
+        $chunkFile = Get-UiIconChunkFile -UiDir $UiDir
+        $oldName = [string]$chunkFile.Name
+        $text = [IO.File]::ReadAllText($chunkFile.FullName, [Text.Encoding]::UTF8)
 
-    $skippedOfficial = New-Object System.Collections.Generic.List[string]
-    $applied = New-Object System.Collections.Generic.List[string]
-    $aliasKeys = @(
-        @{ id = 'alias-trae-cn'; key = 'trae-cn' },
-        @{ id = 'alias-trae-global'; key = 'trae-global' },
-        @{ id = 'alias-opencode-go'; key = 'opencode-go' }
-    )
-    foreach ($item in $aliasKeys) {
-        if (Test-UiIconTableHasKey -IconTableText $iconTableText -Key ([string]$item.key)) {
-            $skippedOfficial.Add([string]$item.id)
-        } else {
-            $applied.Add([string]$item.id)
+        # Official-fix inspection (item by item).
+        $iconTableText = ''
+        $tableFiles = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object { $_.Name -like 'provider-icons-*.js' })
+        if ($tableFiles.Count -eq 1) {
+            $iconTableText = [IO.File]::ReadAllText($tableFiles[0].FullName, [Text.Encoding]::UTF8)
         }
-    }
 
-    if ($text.Contains('"-plugin"') -or $text.Contains("'-plugin'")) {
-        $skippedOfficial.Add('plugin-suffix')
+        $skippedOfficial = New-Object System.Collections.Generic.List[string]
+        $applied = New-Object System.Collections.Generic.List[string]
+        $aliasKeys = @(
+            @{ id = 'alias-trae-cn'; key = 'trae-cn' },
+            @{ id = 'alias-trae-global'; key = 'trae-global' },
+            @{ id = 'alias-opencode-go'; key = 'opencode-go' }
+        )
+        foreach ($item in $aliasKeys) {
+            if (Test-UiIconTableHasKey -IconTableText $iconTableText -Key ([string]$item.key)) {
+                $skippedOfficial.Add([string]$item.id)
+            } else {
+                $applied.Add([string]$item.id)
+            }
+        }
+
+        if ($text.Contains('"-plugin"') -or $text.Contains("'-plugin'")) {
+            $skippedOfficial.Add('plugin-suffix')
+        } else {
+            $applied.Add('plugin-suffix')
+        }
+
+        if ($text.Contains('wbPresetProviders') -or $text.Contains('presetKey') -or $text.Contains('customList')) {
+            $skippedOfficial.Add('custom-preset')
+        } else {
+            $applied.Add('custom-preset')
+        }
+
+        if ($text.Contains('kimi-code') -or $text.Contains('api.kimi.com')) {
+            $skippedOfficial.Add('kimi')
+        } else {
+            $applied.Add('kimi')
+        }
+
+        $providerApplied = @($applied)
+        $providerSkipped = @($skippedOfficial)
+
+        if ($applied.Count -eq 0) {
+            # Upstream ships every provider fallback: nothing to inject here.
+            $providerOldName = $oldName
+            $providerNewName = $oldName
+        } else {
+            $providerOldName = $oldName
+            # Anchor 1: useProviderIcon signature `function fn(p, fb = table[p]||"")`.
+            $sigPattern = 'function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*\|\|\s*""\s*\)'
+            $sigMatches = [regex]::Matches($text, $sigPattern)
+            if ($sigMatches.Count -ne 1) {
+                throw ('icon patch check failed: useProviderIcon signature anchor matched ' + [string]$sigMatches.Count + ' times (expected 1); upstream shape changed, upgrade with -NoIconPatch or update the patch')
+            }
+            $sig = $sigMatches[0]
+            $providerParam = $sig.Groups[2].Value
+            $fallbackParam = $sig.Groups[3].Value
+            $tableVar = $sig.Groups[4].Value
+            $indexParam = $sig.Groups[5].Value
+            if ($providerParam -ne $indexParam) {
+                throw 'icon patch check failed: signature table index does not equal provider parameter; refusing to patch'
+            }
+            if ($text.Contains('__a2aIconPick')) {
+                throw 'icon patch check failed: identifier __a2aIconPick already exists without patch marker; refusing to patch'
+            }
+
+            # Anchor 2: final `return hook(icon, fallback)` so upstream's own result always wins.
+            $retPattern = 'return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*' + [regex]::Escape($fallbackParam) + '\s*\)'
+            $retMatches = [regex]::Matches($text, $retPattern)
+            if ($retMatches.Count -ne 1) {
+                throw ('icon patch check failed: useProviderIcon return hook(icon, fallback) anchor matched ' + [string]$retMatches.Count + ' times (expected 1)')
+            }
+            $retMatch = $retMatches[0]
+            $hookVar = $retMatch.Groups[1].Value
+            $iconVar = $retMatch.Groups[2].Value
+
+            $appliedArr = @($applied)
+            $skippedArr = @($skippedOfficial)
+            $helperJs = (Build-UiIconHelperJs -AppliedItems $appliedArr).Replace("`r`n", "`n")
+            $replacementRet = 'return ' + $hookVar + '(' + $iconVar + ', __a2aIconPick(' + $fallbackParam + ', ' + $providerParam + ', ' + $tableVar + '))'
+            $newHookText = $text.Replace($retMatch.Value, $replacementRet) + "`n" + $helperJs + "`n"
+            $targets.Add([PSCustomObject]@{
+                Kind    = 'provider'
+                OldName = $oldName
+                NewText = $newHookText
+                Salt    = 'hook'
+            })
+        }
     } else {
-        $applied.Add('plugin-suffix')
+        $v2Files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
+            ($_.Name -like 'provider-icon-*.js') -and ($_.Name -notlike 'provider-icons-*') -and ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8).Contains('a2a-icon-patch-v2'))
+        })
+        if ($v2Files.Count -lt 1) { throw 'icon patch check failed: v2 provider patch marker not found' }
+        $providerOldName = [string]$v2Files[0].Name
+        $providerNewName = $providerOldName
     }
 
-    if ($text.Contains('wbPresetProviders') -or $text.Contains('presetKey') -or $text.Contains('customList')) {
-        $skippedOfficial.Add('custom-preset')
+    # ---------- target 2: plugin card icon fallback (Magpie script plugins) ----------
+    $pluginSiteCount = 0
+    $pluginOldName = ''
+    $pluginNewName = ''
+    $pluginStatus = 'already-patched'
+    if ($pluginState -eq 'absent') {
+        # Older ui shapes have no plugins page chunk: nothing to patch.
+        $pluginStatus = 'skipped-no-chunk'
+    } elseif ($pluginState -eq 'none') {
+        $resolver = Get-UiPluginIconResolver -UiDir $UiDir
+        $pageFile = $resolver.PageChunkFile
+        $pageText = [IO.File]::ReadAllText($pageFile.FullName, [Text.Encoding]::UTF8)
+        $wrapperLocal = [string]$resolver.WrapperLocal
+        $siteEvaluator = [System.Text.RegularExpressions.MatchEvaluator]{
+            param($m)
+            return 'icon:__a2aPluginIcon(' + $wrapperLocal + '(' + $m.Groups[1].Value + '.icon),' + $m.Groups[1].Value + ')'
+        }
+        $newPageText = [regex]::Replace($pageText, [string]$resolver.SitePattern, $siteEvaluator)
+        # The provider -> asset table may not be imported by the page chunk yet;
+        # add it to the existing provider-icons import when it is missing.
+        if (-not [bool]$resolver.TableImported) {
+            $newBraces = [string]$resolver.ImportBraces
+            if ($newBraces.Trim() -ne '') { $newBraces = $newBraces + ',' }
+            $newBraces = $newBraces + [string]$resolver.TableExportName + ' as ' + [string]$resolver.TableAlias
+            $oldImport = 'import{' + [string]$resolver.ImportBraces + '}from"' + [string]$resolver.ImportPath + '"'
+            $newImport = 'import{' + $newBraces + '}from"' + [string]$resolver.ImportPath + '"'
+            if (-not $newPageText.Contains($oldImport)) {
+                throw 'icon patch check failed: provider-icons import statement changed while patching'
+            }
+            $newPageText = $newPageText.Replace($oldImport, $newImport)
+        }
+        $newPageText = $newPageText + "`n" + (Build-UiPluginIconHelperJs -TableAlias ([string]$resolver.TableAlias)).Replace("`r`n", "`n") + "`n"
+        $targets.Add([PSCustomObject]@{
+            Kind    = 'plugin'
+            OldName = [string]$pageFile.Name
+            NewText = $newPageText
+            Salt    = 'plugin'
+        })
+        $pluginStatus = 'patched'
+        $pluginSiteCount = [int]$resolver.Sites
+        $pluginOldName = [string]$pageFile.Name
     } else {
-        $applied.Add('custom-preset')
+        $v1Files = @(Get-ChildItem -LiteralPath $chunksDir -File | Where-Object {
+            ($_.Name -like 'plugins-page-*.js') -and ([IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8).Contains('a2a-plugin-icon-patch-v1'))
+        })
+        if ($v1Files.Count -lt 1) { throw 'icon patch check failed: plugin patch marker not found' }
+        $pluginOldName = [string]$v1Files[0].Name
+        $pluginNewName = $pluginOldName
     }
 
-    if ($text.Contains('kimi-code') -or $text.Contains('api.kimi.com')) {
-        $skippedOfficial.Add('kimi')
-    } else {
-        $applied.Add('kimi')
-    }
-
-    if ($applied.Count -eq 0) {
+    if ($targets.Count -eq 0) {
+        $statusText = 'already-patched'
+        if ($providerApplied.Count -eq 0 -and $providerSkipped.Count -gt 0 -and $pluginStatus -ne 'patched') {
+            $statusText = 'official-already-complete'
+        }
         return [PSCustomObject]@{
             ok                   = $true
-            status               = 'official-already-complete'
+            status               = $statusText
             plannedChange        = $false
             written              = $false
-            alreadyPatched       = $false
-            officialComplete     = $true
+            alreadyPatched       = ($statusText -eq 'already-patched')
+            officialComplete     = ($statusText -eq 'official-already-complete')
             appliedItems         = @()
-            skippedOfficialItems = @($skippedOfficial)
-            chunkOldName         = $oldName
-            chunkNewName         = $oldName
+            skippedOfficialItems = @($providerSkipped)
+            chunkOldName         = $providerOldName
+            chunkNewName         = $providerNewName
             renamedChunks        = @()
             updatedRefFiles      = @()
             updatedRefCount      = 0
+            pluginPatchStatus    = $pluginStatus
+            pluginChunkOldName   = $pluginOldName
+            pluginChunkNewName   = $pluginNewName
+            pluginPatchSiteCount = $pluginSiteCount
         }
     }
-
-    # Anchor 1: useProviderIcon signature `function fn(p, fb = table[p]||"")`.
-    $sigPattern = 'function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*\|\|\s*""\s*\)'
-    $sigMatches = [regex]::Matches($text, $sigPattern)
-    if ($sigMatches.Count -ne 1) {
-        throw ('icon patch check failed: useProviderIcon signature anchor matched ' + [string]$sigMatches.Count + ' times (expected 1); upstream shape changed, upgrade with -NoIconPatch or update the patch')
-    }
-    $sig = $sigMatches[0]
-    $providerParam = $sig.Groups[2].Value
-    $fallbackParam = $sig.Groups[3].Value
-    $tableVar = $sig.Groups[4].Value
-    $indexParam = $sig.Groups[5].Value
-    if ($providerParam -ne $indexParam) {
-        throw 'icon patch check failed: signature table index does not equal provider parameter; refusing to patch'
-    }
-    if ($text.Contains('__a2aIconPick')) {
-        throw 'icon patch check failed: identifier __a2aIconPick already exists without patch marker; refusing to patch'
-    }
-
-    # Anchor 2: final `return hook(icon, fallback)` so upstream's own result always wins.
-    $retPattern = 'return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*' + [regex]::Escape($fallbackParam) + '\s*\)'
-    $retMatches = [regex]::Matches($text, $retPattern)
-    if ($retMatches.Count -ne 1) {
-        throw ('icon patch check failed: useProviderIcon return hook(icon, fallback) anchor matched ' + [string]$retMatches.Count + ' times (expected 1)')
-    }
-    $retMatch = $retMatches[0]
-    $hookVar = $retMatch.Groups[1].Value
-    $iconVar = $retMatch.Groups[2].Value
-
-    $appliedArr = @($applied)
-    $skippedArr = @($skippedOfficial)
-    $helperJs = (Build-UiIconHelperJs -AppliedItems $appliedArr).Replace("`r`n", "`n")
-    $replacementRet = 'return ' + $hookVar + '(' + $iconVar + ', __a2aIconPick(' + $fallbackParam + ', ' + $providerParam + ', ' + $tableVar + '))'
-    $newHookText = $text.Replace($retMatch.Value, $replacementRet) + "`n" + $helperJs + "`n"
 
     # Preload all candidate code files (.js and .html) once.
     $codeFiles = @(Get-ChildItem -LiteralPath $UiDir -Recurse -File | Where-Object {
@@ -883,22 +1212,31 @@ function Invoke-UiIconPatch {
 
     $renameMap = New-Object 'System.Collections.Generic.Dictionary[string,string]'
     $pendingOldNames = New-Object System.Collections.Generic.List[string]
+    $targetOldNames = New-Object System.Collections.Generic.List[string]
 
-    # Assign a brand-new name for the patched target chunk.
-    $hookBase = [string]$chunkFile.BaseName
-    $hookDash = $hookBase.LastIndexOf('-')
-    if ($hookDash -le 0) { throw ('icon patch check failed: unexpected chunk base name format: ' + $hookBase) }
-    $hookPrefix = $hookBase.Substring(0, $hookDash + 1)
-    $counter = 0
-    $hookNewName = ''
-    while ($true) {
-        $candidate = $hookPrefix + (Get-UiIconSha8 -Text ($newHookText + '|hook|' + [string]$counter)) + '.js'
-        if (-not $reserved.Contains($candidate)) { $hookNewName = $candidate; break }
-        $counter = $counter + 1
+    # Assign a brand-new name for every patched target chunk. The name only
+    # depends on the new content and a fixed salt, so rebuilding the same
+    # official ui always yields the same names and previously published chunk
+    # names stay valid for browsers that cached them.
+    foreach ($target in $targets) {
+        $base = [string]([IO.Path]::GetFileNameWithoutExtension([string]$target.OldName))
+        $dash = $base.LastIndexOf('-')
+        $prefix = $base
+        if ($dash -gt 0) { $prefix = $base.Substring(0, $dash + 1) }
+        $counter = 0
+        $assigned = ''
+        while ($true) {
+            $candidate = $prefix + (Get-UiIconSha8 -Text ([string]$target.NewText + '|' + [string]$target.Salt + '|' + [string]$counter)) + '.js'
+            if (-not $reserved.Contains($candidate)) { $assigned = $candidate; break }
+            $counter = $counter + 1
+        }
+        $null = $reserved.Add($assigned)
+        $renameMap[[string]$target.OldName] = $assigned
+        $pendingOldNames.Add([string]$target.OldName)
+        $targetOldNames.Add([string]$target.OldName)
+        if ([string]$target.Kind -eq 'provider') { $providerNewName = $assigned }
+        if ([string]$target.Kind -eq 'plugin') { $pluginNewName = $assigned }
     }
-    $null = $reserved.Add($hookNewName)
-    $renameMap[$oldName] = $hookNewName
-    $pendingOldNames.Add($oldName)
 
     # Reverse-reference closure: find every hashed chunk that (transitively)
     # references a renamed chunk and give it its own brand-new name up front.
@@ -908,7 +1246,7 @@ function Invoke-UiIconPatch {
         $qIdx = $qIdx + 1
         foreach ($cf in $codeFiles) {
             if (-not $cf.IsChunk) { continue }
-            if ($cf.Name -eq $oldName) { continue }
+            if ($targetOldNames -contains $cf.Name) { continue }
             if ($renameMap.ContainsKey($cf.Name)) { continue }
             if ($cf.Text.Contains($curOld)) {
                 $base = [string]$cf.BaseName
@@ -947,7 +1285,7 @@ function Invoke-UiIconPatch {
     }
 
     foreach ($cf in $codeFiles) {
-        if ($cf.FullName -eq $chunkFile.FullName) { continue }
+        if ($targetOldNames -contains $cf.Name) { continue }
         $newContent = [regex]::Replace($cf.Text, $pattern, $evaluator)
         if ($newContent -ne $cf.Text) {
             if ($cf.IsChunk) {
@@ -964,12 +1302,14 @@ function Invoke-UiIconPatch {
             $relWriteFiles.Add($rel)
         }
     }
-    # Patched target chunk itself is written under its new unique name.
-    $hookOutPath = Join-Path $chunksDir $hookNewName
-    $writes.Add([PSCustomObject]@{ Path = $hookOutPath; Text = $newHookText })
-    $writePaths.Add($hookOutPath)
-    $relHook = $hookOutPath.Substring($UiDir.Length).TrimStart('\', '/')
-    $relWriteFiles.Add($relHook)
+    # Patched target chunks themselves are written under their new unique names.
+    foreach ($target in $targets) {
+        $outPath = Join-Path $chunksDir $renameMap[[string]$target.OldName]
+        $writes.Add([PSCustomObject]@{ Path = $outPath; Text = [string]$target.NewText })
+        $writePaths.Add($outPath)
+        $rel = $outPath.Substring($UiDir.Length).TrimStart('\', '/')
+        $relWriteFiles.Add($rel)
+    }
 
     if (-not $DryRun) {
         foreach ($w in $writes) {
@@ -1008,13 +1348,17 @@ function Invoke-UiIconPatch {
         written              = (-not $DryRun)
         alreadyPatched       = $false
         officialComplete     = $false
-        appliedItems         = $appliedArr
-        skippedOfficialItems = $skippedArr
-        chunkOldName         = $oldName
-        chunkNewName         = $hookNewName
+        appliedItems         = @($providerApplied)
+        skippedOfficialItems = @($providerSkipped)
+        chunkOldName         = $providerOldName
+        chunkNewName         = $providerNewName
         renamedChunks        = $renamedList
         updatedRefFiles      = $relWriteFiles
         updatedRefCount      = $relWriteFiles.Count
+        pluginPatchStatus    = $pluginStatus
+        pluginChunkOldName   = $pluginOldName
+        pluginChunkNewName   = $pluginNewName
+        pluginPatchSiteCount = $pluginSiteCount
     }
 }
 
@@ -1091,6 +1435,9 @@ function Resolve-CleanBaseUiDir {
     }
     if ((Get-UiIconPatchState -UiDir $cleanUi) -ne 'none') {
         throw 'official zip ui unexpectedly contains icon patch markers'
+    }
+    if ((Get-UiPluginIconPatchState -UiDir $cleanUi) -eq 'v1') {
+        throw 'official zip ui unexpectedly contains plugin icon patch markers'
     }
     return $cleanUi
 }
@@ -1169,6 +1516,7 @@ function Invoke-UiIconSwitch {
         [string]$WorkUi,
         [int]$ExpectedUiCount,
         [string]$ExpectedChunkName,
+        [string]$ExpectedPluginChunkName = '',
         [string]$BackupDir,
         [string]$Key
     )
@@ -1215,6 +1563,12 @@ function Invoke-UiIconSwitch {
         $chunkRel = Join-Path 'islands\chunks' $ExpectedChunkName
         if (-not (Test-Path -LiteralPath (Join-Path $liveUi $chunkRel))) {
             throw ('patched chunk missing in live ui: ' + $ExpectedChunkName)
+        }
+        if ($ExpectedPluginChunkName -ne '') {
+            $pluginChunkRel = Join-Path 'islands\chunks' $ExpectedPluginChunkName
+            if (-not (Test-Path -LiteralPath (Join-Path $liveUi $pluginChunkRel))) {
+                throw ('patched plugin chunk missing in live ui: ' + $ExpectedPluginChunkName)
+            }
         }
 
         $stage = 'start'

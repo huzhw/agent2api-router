@@ -74,6 +74,10 @@ function Invoke-PrepareBody {
                 renamedChunks        = @()
                 updatedRefFiles      = @()
                 updatedRefCount      = 0
+                pluginPatchStatus    = 'disabled'
+                pluginChunkOldName   = ''
+                pluginChunkNewName   = ''
+                pluginPatchSiteCount = 0
             }
         }
         $stagedUiCount = @(Get-ChildItem -LiteralPath $stagedUi -Recurse -File).Count

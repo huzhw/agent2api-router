@@ -263,12 +263,33 @@ function Write-TestIconChunks {
     param([string]$UiDir, [string]$TableExtra = '', [string]$HookTopJs = '')
     $chunksDir = Join-Path $UiDir 'islands\chunks'
     New-Item -ItemType Directory -Force -Path $chunksDir | Out-Null
-    $tableJs = 'const d={workbuddy:"assets/providers/workbuddy.png",zcode:"assets/providers/zcode.png",trae:"assets/providers/trae.png"' + $TableExtra + '};function n(s,e){return s?String(s[e]||""):""}export{d as B,n as p};'
+    # The provider-icons module owns the provider -> asset table and the
+    # script-icon path filter; both are exported under minified aliases.
+    $tableJs = 'const d={workbuddy:"assets/providers/workbuddy.png",zcode:"assets/providers/zcode.png",trae:"assets/providers/trae.png"' + $TableExtra + '};function t(s){return typeof s=="string"&&/^\/plugins\/script-icons\/[a-f0-9]{64}\.(png|jpg|gif|webp|ico|svg)$/.test(s)?s:""}function n(s,e){return s?String(s[e]||""):""}export{d as B,t as c,n as p};'
     Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icons-Cy9kZJCC.js') -Text $tableJs
     $hookJs = $HookTopJs + 'function x(e,n=b[e]||""){const d=null;return w(d,n)}export{x as u};'
     Write-Utf8NoBom -Path (Join-Path $chunksDir 'provider-icon-hj4hJZMK.js') -Text $hookJs
     # Middle hashed chunk referencing the icon hook, simulating page chunks under immutable cache.
     Write-Utf8NoBom -Path (Join-Path $chunksDir 'consumer-AAA111.js') -Text 'import{x as u}from"./provider-icon-hj4hJZMK.js";export const c=u;'
+}
+
+# Write a simulated plugins-page chunk with the same code shape as upstream
+# v3.7.7: it imports the script-icon resolver from the provider-icons module,
+# wraps it in a useCallback and calls that wrapper on four icon fields.
+function Write-TestPluginPageChunk {
+    param([string]$UiDir, [string]$ChunkName = 'plugins-page-7OBBYKSh.js')
+    $chunksDir = Join-Path $UiDir 'islands\chunks'
+    New-Item -ItemType Directory -Force -Path $chunksDir | Out-Null
+    $pageJs = 'import{c as Ki,r as bt}from"./provider-icons-Cy9kZJCC.js";' +
+        'const act="/api/plugins/scripts/change";' +
+        'function S(){const t=r.useCallback(z=>{const q=Ki(z);return q?bt(q):void 0},[]);' +
+        'return e.jsx(o,{icon:t(a.icon)}),e.jsx(o,{icon:t(b.icon)}),e.jsx(o,{icon:t(c.icon)}),e.jsx(o,{icon:t(d.icon)})}' +
+        'export{S as p};'
+    Write-Utf8NoBom -Path (Join-Path $chunksDir $ChunkName) -Text $pageJs
+    # The fixed entry points reference the page chunk.
+    $indexPath = Join-Path $UiDir 'index.html'
+    $indexText = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
+    Write-Utf8NoBom -Path $indexPath -Text ($indexText + '<script type="module" src="./islands/chunks/' + $ChunkName + '"></script>')
 }
 
 function Rebuild-TestZip {
@@ -930,6 +951,99 @@ function Test-IconPatchOfficialPartialAndFull {
     Assert-True (Test-Path -LiteralPath $hookPath) 'original chunk name kept when official complete'
 }
 
+function Test-PluginIconPatchUnit {
+    # The plugin card fallback is injected into the plugins-page chunk, found by
+    # semantics (script-icon resolver -> useCallback wrapper -> icon call sites).
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $uiDir = Join-Path $s.NewPkg 'ui'
+    Write-TestPluginPageChunk -UiDir $uiDir
+    Assert-Equal (Get-UiPluginIconPatchState -UiDir $uiDir) 'none' 'clean ui reports no plugin patch'
+
+    $preview = Invoke-UiIconPatch -UiDir $uiDir -DryRun $true
+    Assert-Equal $preview.status 'would-patch' 'dry run reports would-patch'
+    Assert-Equal $preview.pluginPatchStatus 'patched' 'dry run plans the plugin patch'
+    Assert-Equal $preview.pluginPatchSiteCount 4 'four plugin icon call sites found'
+    Assert-True (Test-Path -LiteralPath (Join-Path $uiDir 'islands\chunks\plugins-page-7OBBYKSh.js')) 'dry run leaves the old page chunk in place'
+
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $p.status 'patched' 'plugin patch applied'
+    Assert-Equal $p.pluginPatchStatus 'patched' 'plugin patch reported as patched'
+    Assert-True ($p.pluginChunkNewName -like 'plugins-page-*.js') 'new plugin chunk name generated'
+    Assert-True ($p.pluginChunkNewName -ne 'plugins-page-7OBBYKSh.js') 'plugin chunk got a new hashed name'
+    Assert-True ($p.renamedChunks -contains ('plugins-page-7OBBYKSh.js -> ' + $p.pluginChunkNewName)) 'page chunk listed in the renamed closure'
+
+    $newPage = Join-Path $uiDir ('islands\chunks\' + $p.pluginChunkNewName)
+    Assert-True (Test-Path -LiteralPath $newPage) 'new plugin chunk exists on disk'
+    # The old immutable chunk stays on disk so cached importers keep working.
+    Assert-True (Test-Path -LiteralPath (Join-Path $uiDir 'islands\chunks\plugins-page-7OBBYKSh.js')) 'old plugin chunk kept on disk'
+
+    $text = [IO.File]::ReadAllText($newPage, [Text.Encoding]::UTF8)
+    Assert-True ($text.Contains('a2a-plugin-icon-patch-v1')) 'plugin patch marker present'
+    Assert-True ($text.Contains('icon:__a2aPluginIcon(t(a.icon),a)')) 'icon call site wrapped with the fallback'
+    Assert-True ($text.Contains('__a2aProviderTable')) 'helper reads the upstream provider table'
+    Assert-True ($text.Contains('B as __a2aProviderTable')) 'provider table added to the page import'
+    Assert-True ($text.Contains('"-plugin"')) 'plugin suffix fallback present'
+    Assert-True ($text.Contains('"trae-cn"')) 'trae alias fallback present'
+    Assert-True ($text.Contains('return "/" + value;')) 'table paths are made root relative'
+
+    # The fixed entry points now point at the new chunk name.
+    $indexText = [IO.File]::ReadAllText((Join-Path $uiDir 'index.html'), [Text.Encoding]::UTF8)
+    Assert-True ($indexText.Contains($p.pluginChunkNewName)) 'index.html references the new plugin chunk'
+    Assert-True (-not ($indexText.Contains('plugins-page-7OBBYKSh.js'))) 'index.html no longer references the old plugin chunk'
+}
+
+function Test-PluginIconPatchIdempotentAndAbsent {
+    # A) Re-running the patch on an already patched ui changes nothing.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $uiDir = Join-Path $s.NewPkg 'ui'
+    Write-TestPluginPageChunk -UiDir $uiDir
+    $first = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    $countBefore = @(Get-ChildItem -LiteralPath $uiDir -Recurse -File).Count
+    $shaBefore = Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $first.pluginChunkNewName))
+    $second = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $second.status 'already-patched' 'second run reports already-patched'
+    Assert-Equal $second.plannedChange $false 'second run plans no change'
+    Assert-Equal $second.written $false 'second run writes nothing'
+    Assert-Equal $second.pluginPatchStatus 'already-patched' 'plugin patch reported as already applied'
+    Assert-Equal (Get-Sha256 -Path (Join-Path $uiDir ('islands\chunks\' + $second.pluginChunkNewName))) $shaBefore 'plugin chunk bytes unchanged on second run'
+    Assert-Equal @(Get-ChildItem -LiteralPath $uiDir -Recurse -File).Count $countBefore 'file count unchanged on second run'
+
+    # B) A ui without a plugins page chunk is skipped instead of failing.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $uiDir = Join-Path $s.NewPkg 'ui'
+    Assert-Equal (Get-UiPluginIconPatchState -UiDir $uiDir) 'absent' 'ui without a page chunk reports absent'
+    $p = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    Assert-Equal $p.pluginPatchStatus 'skipped-no-chunk' 'plugin patch skipped when the page chunk is missing'
+    Assert-Equal $p.status 'patched' 'provider patch still applied without a page chunk'
+}
+
+function Test-PluginIconPatchAnchorMismatch {
+    # An upstream reshuffle of the plugin page must abort before any file is
+    # written, never produce a half-patched ui.
+    Reset-Sandbox
+    $s = $script:SelfTest
+    $uiDir = Join-Path $s.NewPkg 'ui'
+    Write-TestPluginPageChunk -UiDir $uiDir
+    # Drop two of the four icon call sites: the anchor no longer matches.
+    $pagePath = Join-Path $uiDir 'islands\chunks\plugins-page-7OBBYKSh.js'
+    $text = [IO.File]::ReadAllText($pagePath, [Text.Encoding]::UTF8)
+    $text = $text.Replace('e.jsx(o,{icon:t(c.icon)}),e.jsx(o,{icon:t(d.icon)})', '')
+    Write-Utf8NoBom -Path $pagePath -Text $text
+    $shaBefore = Get-Sha256 -Path $pagePath
+    $failed = $false
+    try {
+        $null = Invoke-UiIconPatch -UiDir $uiDir -DryRun $false
+    } catch {
+        $failed = $true
+    }
+    Assert-True $failed 'patch refuses to run when the plugin page anchors changed'
+    Assert-Equal (Get-Sha256 -Path $pagePath) $shaBefore 'page chunk untouched when the anchors do not match'
+    Assert-Equal (Get-UiPluginIconPatchState -UiDir $uiDir) 'none' 'no plugin patch marker written on failure'
+}
+
 function Test-PrepareIconPatchGuardAndSkip {
     # Anchor mismatch must abort prepare BEFORE the service is touched.
     Reset-Sandbox
@@ -1115,6 +1229,9 @@ $tests = @(
     'Test-IconPatchIdempotent',
     'Test-IconPatchCycleClosureAndOldPreserved',
     'Test-IconPatchOfficialPartialAndFull',
+    'Test-PluginIconPatchUnit',
+    'Test-PluginIconPatchIdempotentAndAbsent',
+    'Test-PluginIconPatchAnchorMismatch',
     'Test-PrepareIconPatchGuardAndSkip',
     'Test-PatchIconsApplyAndIdempotentSkip',
     'Test-PatchIconsRebuildsLegacyV1FromOfficial',

@@ -107,6 +107,10 @@ function Invoke-PatchBody {
                     renamedChunks        = @()
                     updatedRefFiles      = @()
                     updatedRefCount      = 0
+                    pluginPatchStatus    = 'rebuild-from-official'
+                    pluginChunkOldName   = 'legacy-in-place-reference-patch'
+                    pluginChunkNewName   = 'rebuilt-with-fresh-hashed-closure'
+                    pluginPatchSiteCount = 0
                 }
                 return [PSCustomObject]@{
                     ok             = $true
@@ -132,8 +136,15 @@ function Invoke-PatchBody {
             }
         }
 
-        if ($liveState -eq 'v2') {
-            # Already on v2 closure patch: never restart the service.
+        # Both patch targets must already be in place before the run is skipped:
+        # the provider icon fallback and the plugin card icon fallback are
+        # independent, so a live ui that only carries the provider patch still
+        # needs the plugin card patch. A ui without a plugins page chunk has
+        # nothing to patch for that target.
+        $livePluginState = Get-UiPluginIconPatchState -UiDir $liveUi
+        $pluginTargetDone = ($livePluginState -eq 'v1' -or $livePluginState -eq 'absent')
+        if ($liveState -eq 'v2' -and $pluginTargetDone) {
+            # Already patched on both targets: never restart the service.
             $checkV2 = Invoke-UiIconPatch -UiDir $liveUi -DryRun $true
             return [PSCustomObject]@{
                 ok             = $true
@@ -196,6 +207,7 @@ function Invoke-PatchBody {
         $stage = 'switch'
         $switch = Invoke-UiIconSwitch -Service ([string]$a.service) -Port $port -RouterPort ([int]$a.routerPort) `
             -AppDir $appDir -WorkUi $workUi -ExpectedUiCount $workUiCount -ExpectedChunkName $applied.chunkNewName `
+            -ExpectedPluginChunkName ([string]$applied.pluginChunkNewName) `
             -BackupDir $backupDir -Key $key
 
         if (-not [bool]$switch.ok) {

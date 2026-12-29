@@ -420,6 +420,14 @@ function formatIconItems(items) {
     return labels.join('；');
 }
 
+/** 插件卡片图标补丁状态的中文说明 */
+const PLUGIN_ICON_LABELS = {
+    patched: '插件卡片图标兜底已注入（官方图标优先，缺失时按渠道 id 回退内置图标）',
+    'already-patched': '插件卡片图标兜底已存在（幂等跳过）',
+    'skipped-no-chunk': '本次 ui 没有插件页 chunk，跳过插件卡片图标兜底',
+    'official-already-complete': '官方已具备全部图标兜底，不改动任何 ui 文件'
+};
+
 /** 打印一次图标补丁检查 / 执行摘要 */
 function printIconPatchSummary(patch, indent) {
     if (patch === null || patch === undefined) {
@@ -439,6 +447,17 @@ function printIconPatchSummary(patch, indent) {
     console.log(`${pad}图标补丁状态：${statusText}｜chunk ${patch.chunkOldName} → ${patch.chunkNewName}`);
     console.log(`${pad}本次补丁项：${formatIconItems(patch.appliedItems)}`);
     console.log(`${pad}官方已具备而跳过项：${formatIconItems(patch.skippedOfficialItems)}`);
+    const pluginStatus = String(patch.pluginPatchStatus ?? '');
+    if (pluginStatus !== '') {
+        const pluginLabel = PLUGIN_ICON_LABELS[pluginStatus] ?? pluginStatus;
+        const pluginChunk = String(patch.pluginChunkOldName ?? '');
+        const pluginNew = String(patch.pluginChunkNewName ?? '');
+        if (pluginStatus === 'patched') {
+            console.log(`${pad}插件卡片图标兜底：${pluginLabel}｜chunk ${pluginChunk} → ${pluginNew}｜命中 ${String(patch.pluginPatchSiteCount ?? 0)} 处图标字段`);
+        } else {
+            console.log(`${pad}插件卡片图标兜底：${pluginLabel}`);
+        }
+    }
     if (statusText === 'official-already-complete') {
         console.log(`${pad}官方已具备全部图标兜底，不改动任何 ui 文件。`);
     } else if (patch.plannedChange === true) {
