@@ -20,6 +20,8 @@ export const BLOCK_REASONS = {
     // 换号流水 / 决策快照会带这个码，页面要能翻成人话（原来落到原始英文码）
     excludedThisRequest: '本单已在此号上被网关限制器拦下（本单换号，不锁号）',
     notRoutable: '账号受限（网关标记不可取用）',
+    zeroBalance: '账号余额 / 积分归零（Router 零额度硬闸）',
+    limiterBlocked: '该号被网关限制器拦下（账号级额度 / Token 周期）',
     dailyCallLimit: '达今日调用次数上限（Router 单号日预算，次日 0 点恢复）',
     noGroup: '单号组未就绪',
     featureBlocked: '账号不支持工具调用（上游限制）',
@@ -66,6 +68,13 @@ export const EVENT_CAUSES = {
     failureSwitch: '上游失败，旧号被冷却',
     unknown: '原因不明'
 };
+
+/**
+ * 换号锁需要加长到至少 1 小时的换号原因码（`02-16`）：
+ * 旧活跃号因零额度硬闸、网关限制器账号级 / 模型级命中而不可用时，
+ * 换到新号后换号锁至少保持 `FIXED_FAILURE_SEC.blockedSwitchLockSec`。
+ */
+export const LONG_SWITCH_LOCK_REASONS = ['zeroBalance', 'limiterBlocked', 'limiterModelBlocked'];
 
 /**
  * 原因码 → 人话说明。查不到就原样返回码本身（不吞信息）。

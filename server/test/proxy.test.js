@@ -1137,3 +1137,107 @@ test('/v1/models：对外模型 id 与广告规格按 routing 现读，留空按
     const flagship = await build({ publicModelIncludeFlagship: true })();
     assert.equal(flagship.data[0].id, 'A2A-glm5.3f-pool');
 });
+
+/**
+ * 零额度 / 限制器拦下的换号锁至少 1 小时（`02-16`）：
+ * ① 网关 503 限制器拦截：不锁号、不退避渠道，但加 1 小时换号锁；
+ * ② 选路因零额度 / 限制器命中换号：换到新号后补 1 小时换号锁，其它原因不加。
+ */
+test('网关 503 限制器拦下：不锁号不退避渠道，但换号锁至少 1 小时', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: false,
+        status: 503,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return {};
+        },
+        async text() {
+            return JSON.stringify({ error: { message: '所有启用中的账号都被限制器拦下' } });
+        }
+    });
+    try {
+        const channelState = fakeChannelState();
+        const { handlers } = await registerTestProxy({
+            provider: 'agent2api::zcode',
+            channelState,
+            accessHub: {
+                getPools: () => [],
+                snapshot: () => ({ accounts: [] }),
+                resolveTarget: () => ({
+                    ok: true,
+                    accessId: 'agent2api',
+                    channelId: 'zcode',
+                    baseUrl: 'http://limiter.local:13001',
+                    apiKey: 'k',
+                    outboundModel: 'glm-5.3-flash',
+                    headers: {}
+                })
+            }
+        });
+        const reply = await fakeReply();
+        await handlers['POST /v1/chat/completions'](
+            { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+            reply
+        );
+        const hit = channelState.calls.lockSwitch.find(item => item.seconds === 3600);
+        assert.ok(hit, `应给渠道加 3600 秒换号锁，实际 lockSwitch：${JSON.stringify(channelState.calls.lockSwitch)}`);
+        assert.equal(channelState.calls.cooldown.length, 0, '限制器 503 不锁号');
+        assert.equal(channelState.calls.backoff.length, 0, '限制器 503 不退避渠道');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('换号原因带 1 小时锁：零额度 / 限制器原因换号后补 1 小时，普通原因不补', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+            return { id: 'x', usage: {} };
+        },
+        async text() {
+            return '';
+        }
+    });
+    try {
+        for (const reason of ['zeroBalance', 'limiterBlocked', 'limiterModelBlocked', 'localCooldown']) {
+            const channelState = fakeChannelState();
+            const picked = { ...pickedOf('agent2api::zcode'), score: 2 };
+            picked.switchInfo = { fromAccount: 'acc0', toAccount: 'acc1', reason };
+            const { handlers } = await registerTestProxy({
+                provider: 'agent2api::zcode',
+                channelState,
+                scheduler: { select: () => picked },
+                accessHub: {
+                    getPools: () => [],
+                    snapshot: () => ({ accounts: [] }),
+                    resolveTarget: () => ({
+                        ok: true,
+                        accessId: 'agent2api',
+                        channelId: 'zcode',
+                        baseUrl: 'http://switch.local:13001',
+                        apiKey: 'k',
+                        outboundModel: 'glm-5.3-flash',
+                        headers: {}
+                    })
+                }
+            });
+            const reply = await fakeReply();
+            await handlers['POST /v1/chat/completions'](
+                { body: { model: 'pool-model', messages: [], stream: false }, headers: {} },
+                reply
+            );
+            const special = channelState.calls.lockSwitch.filter(item => item.seconds === 3600);
+            if (reason === 'localCooldown') {
+                assert.equal(special.length, 0, '普通冷却换号不加 1 小时特殊锁');
+            } else {
+                assert.equal(special.length, 1, `${reason} 换号应补一把 3600 秒换号锁`);
+            }
+        }
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});

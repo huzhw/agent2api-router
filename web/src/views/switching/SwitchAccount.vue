@@ -57,11 +57,11 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                             <td><span class="plan-tier">2</span></td>
                             <td>换号（最后手段）</td>
                             <td>活跃号接不了这个请求，且渠道进行中清零、换号锁空闲</td>
-                            <td>换完上锁 {{ eff.lock }} 秒</td>
+                            <td>换完上锁 {{ eff.lock }} 秒；零额度 / 限制器拦下导致的换号锁至少 1 小时</td>
                         </tr>
                     </tbody>
                 </table>
-                <div class="plan-sw-cap">换号两段式（最后手段才走）：拿锁 → 换 → 再锁，全程互斥，防两个请求同时换。<b>换号锁优先级最高</b>：余额区间限制、单号日上限、限制器拦截等任何原因都不绕锁；锁期内旧号不可用则本渠道暂不接单、请求走其它可用渠道，锁到期才换号</div>
+                <div class="plan-sw-cap">换号两段式（最后手段才走）：拿锁 → 换 → 再锁，全程互斥，防两个请求同时换。<b>换号锁优先级最高</b>：余额区间限制、单号日上限、限制器拦截等任何原因都不绕锁；锁期内旧号不可用则本渠道暂不接单、请求走其它可用渠道，锁到期才换号。零额度（余额 / 积分归 0）或网关限制器拦下导致的换号，换号锁至少 1 小时（配置更长时不缩短）</div>
                 <table class="plan-table plan-switch-table">
                     <colgroup>
                         <col class="c-case" />
@@ -84,7 +84,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>③ 再锁</td>
-                            <td>换完再锁 {{ eff.lock }} 秒，这个渠道短时间内不再换号；首次激活也上同样的锁；之后每接一次请求，剩余锁窗不足 {{ eff.lockRefreshWithin }} 秒就补到 {{ eff.lockRefreshTo }} 秒</td>
+                            <td>换完再锁 {{ eff.lock }} 秒（零额度 / 网关限制器拦下导致的换号锁至少 1 小时），这个渠道短时间内不再换号；首次激活上同样的锁；之后每接一次请求，剩余锁窗不足 {{ eff.lockRefreshWithin }} 秒就补到 {{ eff.lockRefreshTo }} 秒</td>
                         </tr>
                     </tbody>
                 </table>

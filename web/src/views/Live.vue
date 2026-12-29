@@ -177,9 +177,9 @@ function lockCountdown(until) {
 /** 锁读数文案：带时长说清楚「锁多久」，读不到参数就笼统说。 */
 const switchLockHint = computed(() => {
     if (switchLockSec.value === null) {
-        return '换到新号后一段时间内不再换号';
+        return '换到新号后一段时间内不再换号；零额度 / 限制器换号至少 1 小时';
     }
-    return `换到新号后 ${fmtDuration(switchLockSec.value * 1000)}内不再换号`;
+    return `换到新号后 ${fmtDuration(switchLockSec.value * 1000)}内不再换号（零额度 / 限制器换号至少 1 小时）`;
 });
 
 function coolingText(channel) {
@@ -372,7 +372,7 @@ function coolingTitle(channel) {
                                         <span
                                             v-if="channel.switchLocked"
                                             class="live-state is-warn"
-                                            :title="`解冻于 ${fmtFullTime(channel.switchLockUntil)}，锁 ${switchLockSec === null ? '一段时间' : fmtDuration(switchLockSec * 1000)}，只挡换号不挡请求`"
+                                            :title="`解冻于 ${fmtFullTime(channel.switchLockUntil)}，剩余 ${fmtDuration(lockRemainingMs(channel.switchLockUntil))}（零额度 / 限制器拦下换号至少 1 小时），只挡换号不挡请求`"
                                         >
                                             <i class="live-dot"></i>{{ lockCountdown(channel.switchLockUntil) }}
                                         </span>

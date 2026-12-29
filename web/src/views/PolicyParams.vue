@@ -5,7 +5,7 @@ import { useRoutingConfig } from '../composables/useRoutingConfig.js';
 import { ensureChannelMeta, providerLabel, useChannelMeta } from '../composables/useChannelMeta.js';
 import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
-import { ROUTING_DURATION_DEFAULTS } from '../../../shared/failureDurations.js';
+import { ROUTING_DURATION_DEFAULTS, FIXED_FAILURE_SEC } from '../../../shared/failureDurations.js';
 
 /**
  * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
@@ -17,7 +17,7 @@ const GROUPS = [
         hint: '一个渠道同时处理多少请求 · 换账号后锁定多久',
         fields: [
             { key: 'maxInFlightPerChannel', label: '一个渠道最多同时处理几个请求', hint: '全局默认值；单渠道可在「限制器配置」页单独覆盖，没覆盖的跟随这里', min: 1, step: 1 },
-            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: `同渠道两次换号至少隔这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockSec / 60} 分钟）；锁期内这个渠道不再换号，但照常接请求`, min: 0, step: 1 },
+            { key: 'switchLockSec', label: '换账号后锁定多少秒', hint: `同渠道两次换号至少隔这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockSec / 60} 分钟）；锁期内这个渠道不再换号，但照常接请求。零额度（积分/余额归 0）或网关限制器拦下导致的换号，锁至少 ${FIXED_FAILURE_SEC.blockedSwitchLockSec} 秒（1 小时，配置更长时不缩短）`, min: 0, step: 1 },
             { key: 'switchLockRefreshWithinSec', label: '稳定锁剩多少秒内补锁', hint: `用现有活跃号接请求时看一眼剩余锁窗，不足这么多秒就补一次锁（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec / 60} 分钟）；0 = 不续期，锁只在激活 / 换号 / 失败时写`, min: 0, step: 10 },
             { key: 'switchLockRefreshToSec', label: '补锁补到多少秒', hint: `从本次请求时刻起算，把稳定锁补到这么久（默认 ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec} 秒 = ${ROUTING_DURATION_DEFAULTS.switchLockRefreshToSec / 60} 分钟）；只补不缩，剩余锁窗更长时不动`, min: 0, step: 10 },
             { key: 'groupApplyDelayMs', label: '批量创建账号通道的间隔（毫秒）', hint: '批量写单账号通道时每组之间的停顿', min: 0, step: 10 }

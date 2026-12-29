@@ -402,7 +402,7 @@ test('route_empty 其它原因：可重试并排除条目', () => {
     assert.equal(decision.modelExcludeSec, 60);
 });
 
-test('网关 503「所有启用中的账号都被限制器拦下」：不锁号、不退避渠道、不排除条目，本单换渠道重试', () => {
+test('网关 503「所有启用中的账号都被限制器拦下」：不锁号、不退避渠道、不排除条目、不加失败换号锁（1 小时换号锁在 proxy 加）', () => {
     const decision = classifyFailure({
         status: 503,
         bodyText: '{"error":{"message":"所有启用中的账号都被限制器拦下（已跳过 1 个账号），无账号可转发：请检查余额读数与 Token 周期用量，或到账号设置的「限制器」里调整规则"}}',

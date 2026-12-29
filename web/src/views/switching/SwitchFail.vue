@@ -53,7 +53,7 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>会罚渠道的失败（通用）</td>
                             <td>该渠道换号锁</td>
                             <td class="num">{{ eff.failLock }} 秒（独立于账号锁）</td>
-                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的。豁免（不加这把锁，见对应行）：额度耗尽类（429 / 402 / 403 / 400 的余额或积分耗尽）、400 / 404 这类纯客户端错误、403 区域限制、号×模型不可用、网关 503 限制器拦下、渠道参数 / 上下文不兼容、图片能力失败</td>
+                            <td>锁期内同渠道不换号，本单重试与后续请求都换其他渠道；账号锁照原规则各管各的。豁免（不加这把失败换号锁，见对应行）：额度耗尽类（429 / 402 / 403 / 400 的余额或积分耗尽）、400 / 404 这类纯客户端错误、403 区域限制、号×模型不可用、网关 503 限制器拦下（不加这把，另加固定 1 小时换号锁）、渠道参数 / 上下文不兼容、图片能力失败</td>
                         </tr>
                         <tr class="row-acct">
                             <td>429 真限流（风控 / 频率限制，非额度耗尽）</td>
@@ -133,11 +133,11 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td class="num">{{ fmtDuration(eff.routeEmptyRetry * 1000) }}</td>
                             <td>只挡这一条，同渠道其它模型照常；本单换渠道重试</td>
                         </tr>
-                        <tr class="row-none">
+                        <tr class="row-chan">
                             <td>网关 503「所有启用中的账号都被限制器拦下」</td>
-                            <td>—</td>
-                            <td class="num">—</td>
-                            <td>网关限制器把组内账号全跳过了（余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁，本单换渠道重试</td>
+                            <td>换号锁（不锁号）</td>
+                            <td class="num">至少 {{ fmtDuration(FIXED_FAILURE_SEC.blockedSwitchLockSec * 1000) }}（固定）</td>
+                            <td>网关限制器把组内账号全跳过了（余额不足 / Token 周期用量超限）：不锁号、不退避整条渠道、不排除条目、不加失败换号锁；换号锁至少 1 小时（只加不缩），本单换渠道重试</td>
                         </tr>
                         <tr class="row-acct">
                             <td>单号组还没对账出来</td>

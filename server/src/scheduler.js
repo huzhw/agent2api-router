@@ -53,6 +53,43 @@ export function channelAccountKey(provider, accountId) {
 }
 
 /**
+ * 受限账号的门卫原因码细分（纯函数）：把「零额度硬闸」与「网关限制器账号级命中」
+ * 从统一的 `notRoutable` 里分出来，供换号流水审计与「零额度 / 限制器拦下换号锁至少 1 小时」
+ * 规则识别（`02-16`）。
+ *
+ * 判据只认明确信号，区间攒分 / 保留积分线等仍归 `notRoutable`：
+ * - `blockedSource`（接入契约放在 `meta.blockedSource`，直连注册表放在顶层）为 `zero` / `limiter`；
+ * - 接入适配器不产 `blockedSource` 时，账号已被判 `routable=false` 且余额读数 ≤ 0（非无限额度）按零额度认。
+ *
+ * @param {object} account 归一账号
+ * @returns {string} 原因码
+ */
+export function accountLimitedBlockReason(account) {
+    if (!account) {
+        return 'notRoutable';
+    }
+    let blockedSource = '';
+    if (typeof account.blockedSource === 'string' && account.blockedSource !== '') {
+        blockedSource = account.blockedSource;
+    } else if (account.meta && typeof account.meta.blockedSource === 'string') {
+        blockedSource = account.meta.blockedSource;
+    }
+    if (blockedSource === 'zero') {
+        return 'zeroBalance';
+    }
+    if (blockedSource === 'limiter') {
+        return 'limiterBlocked';
+    }
+    const balance = account.balance;
+    if (account.routable === false && balance && balance.unlimited !== true
+        && balance.remaining !== null && balance.remaining !== undefined && balance.remaining !== ''
+        && Number.isFinite(Number(balance.remaining)) && Number(balance.remaining) <= 0) {
+        return 'zeroBalance';
+    }
+    return 'notRoutable';
+}
+
+/**
  * 候选账号的挑选顺序（纯函数，导出给单测）：
  * - cursor：从轮换游标位置起按原顺序（现状）；
  * - expiry：积分最快到期且读数新鲜的排前面（升序），没有到期读数的按游标顺序垫后。
@@ -589,8 +626,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
                                 dailyLimitBlocked = true;
                             }
                         }
-                        // 原因码：日上限单独记 dailyCallLimit，区间停选等其余受限统一记 notRoutable
-                        let accountReason = 'notRoutable';
+                        // 原因码：日上限单独记 dailyCallLimit；零额度 / 网关限制器单独记原因码（供 1 小时换号锁识别），
+                        // 区间攒分、保留积分线等其余受限统一记 notRoutable
+                        let accountReason = accountLimitedBlockReason(account);
                         if (dailyLimitBlocked) {
                             accountReason = 'dailyCallLimit';
                         }

@@ -649,11 +649,12 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             label: '网关限制器拦下（503）',
             trigger: `网关返回 503 且文案含「${GATEWAY_LIMITER_BLOCKED_MARKER}」`
                 + '（组内账号全被限制器跳过：余额不足 / Token 周期用量超限）',
-            scope: '不锁号 / 不退避渠道',
-            action: '不锁号、不退避整条渠道、不排除条目、不加失败换号锁；本单换渠道重试',
-            current: '无时长（不落任何锁）',
+            scope: '渠道（只加换号锁）',
+            action: '不锁号、不退避整条渠道、不排除条目、不加失败换号锁（callFailSwitchLockSec）；'
+                + '但给该渠道加换号锁至少 1 小时，本单换渠道重试',
+            current: `换号锁至少 ${asDuration(FIXED_FAILURE_SEC.blockedSwitchLockSec)}（固定值）`,
             params: [],
-            source: 'failurePolicy.js · gatewayLimiterBlocked'
+            source: 'proxy.js · applyFailureDecision(gatewayLimiterBlocked)'
         },
         {
             key: 'noGroup',
@@ -670,12 +671,12 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'switchLock',
             access: ACCESS_WILDCARD,
             label: '换号锁',
-            trigger: '换号 / 渠道首次激活完成后；每次沿用现有活跃号接请求时续期',
+            trigger: '换号 / 渠道首次激活完成后；每次沿用现有活跃号接请求时续期（零额度 / 网关限制器拦下导致换号时另按 1 小时下限）',
             scope: '渠道',
             action: `同渠道两次换号至少隔这么久；只挡换号，不挡请求。`
                 + `续期：剩余锁窗不足 ${asDuration(switchLockRefreshWithinSec)}就补到 ${asDuration(switchLockRefreshToSec)}`
-                + `（0 秒 = 不续期；渠道一直有活干就一直不换号）`,
-            current: asDuration(switchLockSec),
+                + `（0 秒 = 不续期；渠道一直有活干就一直不换号）；零额度或限制器拦下导致的换号，锁至少 1 小时（只加不缩）`,
+            current: `${asDuration(switchLockSec)}；零额度 / 限制器拦下换号至少 ${asDuration(FIXED_FAILURE_SEC.blockedSwitchLockSec)}`,
             params: ['switchLockSec', 'switchLockRefreshWithinSec', 'switchLockRefreshToSec'],
             source: 'channelState.js · switchLockSec / refreshSwitchLock'
         },

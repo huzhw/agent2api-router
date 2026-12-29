@@ -14,7 +14,7 @@
 export const LOCK_TYPES = [
     { key: 'accountCooldown', label: '账号冷却', tone: 'danger', hint: '失败策略歇号：429 / 401 / 403 / 风控 / 额度 / 慢超时' },
     { key: 'channelBackoff', label: '渠道退避', tone: 'warn', hint: '整条渠道歇：5xx / 连不上 / 超时 / 40302 冻结' },
-    { key: 'switchLock', label: '换号锁', tone: 'muted', hint: '换号后的稳定锁，只挡换号不挡请求' },
+    { key: 'switchLock', label: '换号锁', tone: 'muted', hint: '换号后的稳定锁，只挡换号不挡请求；零额度 / 限制器拦下导致换号时至少 1 小时' },
     { key: 'featureBlock', label: '特性限制', tone: 'info', hint: '该号不带工具照常用，带工具的请求跳过它；撞上的那单换渠道重试' },
     { key: 'modelExclusion', label: '条目排除', tone: 'info', hint: '「渠道 × 模型」临时排除，同渠道其它模型照常' },
     { key: 'accountModelExclusion', label: '号×模型排除', tone: 'info', hint: '这个号没这个模型的权限：只跳过该组合，同号其它模型照常' },

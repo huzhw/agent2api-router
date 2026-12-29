@@ -1,6 +1,6 @@
 import { DEFAULTS, readGatewayKey, logLine } from './config.js';
 import { externalModelId } from './groupReconciler.js';
-import { describeReason } from '../../shared/switchReasons.js';
+import { describeReason, LONG_SWITCH_LOCK_REASONS } from '../../shared/switchReasons.js';
 import { classifyFailure, classifyStreamFrameFailure, createRetryBudget, parseErrorBody } from './failurePolicy.js';
 import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
@@ -510,6 +510,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 '调用失败锁换号'
             );
         }
+        // 网关限制器把组内账号拦下（503）：不锁号、不退避渠道、不加失败换号锁，但换号锁至少 1 小时（`02-16`）。
+        // 只挡换号不挡现有活跃号接单；lockSwitch 只取更晚到期时间，不会缩短已有更长的锁。
+        if (decision.kind === 'gatewayLimiterBlocked') {
+            channelState.lockSwitch(
+                picked.provider,
+                FIXED_FAILURE_SEC.blockedSwitchLockSec,
+                '网关限制器拦下：换号锁至少 1 小时'
+            );
+        }
         // 出口级锁只对「上游按 IP 判」的限流生效（429 真限流）。
         // 额度耗尽（402）、凭证失效（401）、特性限制都是账号自身状态，跟出口无关 ——
         // 按出口锁会误伤同出口上额度正常 / 凭证完好的兄弟号。
@@ -951,6 +960,19 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (switchingBegun) {
                     channelState.completeSwitch(picked.provider, picked.accountId);
                     switchingBegun = false;
+                    // 零额度 / 限制器拦下导致的换号：换到新号后换号锁至少 1 小时（`02-16`）。
+                    // 走 lockSwitch 只补不缩：配置 switchLockSec 比 1 小时长时不缩短，也不绕 beginSwitch 的锁。
+                    let switchReason = '';
+                    if (picked.switchInfo && typeof picked.switchInfo.reason === 'string') {
+                        switchReason = picked.switchInfo.reason;
+                    }
+                    if (LONG_SWITCH_LOCK_REASONS.includes(switchReason)) {
+                        channelState.lockSwitch(
+                            picked.provider,
+                            FIXED_FAILURE_SEC.blockedSwitchLockSec,
+                            `旧号${describeReason(switchReason)}，换号锁至少 1 小时`
+                        );
+                    }
                 }
                 // 并发上限：按渠道单独配的覆盖优先，没配跟随全局值（取法与选路淘汰同一份）
                 if (!channelState.tryAcquire(picked.provider, channelState.maxInFlightOf(picked.provider))) {

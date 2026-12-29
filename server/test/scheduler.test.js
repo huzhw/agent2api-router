@@ -873,6 +873,75 @@ test('限制器按模型拦下：registry 没这个方法时照常放行（向�
 });
 
 /**
+ * 零额度 / 限制器拦下换号原因码（`02-16`）：
+ * 这两种原因要能从统一 notRoutable 里分出来，proxy 据此把换号锁加到至少 1 小时；
+ * 区间攒分、保留积分线不能误标。
+ */
+test('换号原因细分：零额度与限制器命中单独记码，区间 / 保留线仍记 notRoutable', () => {
+    const make = ({ accountExtra = {}, modelBlocked = null, switchLockSec = 0 }) => {
+        const config = { routing: routingOf({ switchLockSec }) };
+        const channelState = createChannelState(config);
+        const registry = {
+            isModelEnabled: () => true,
+            isAccountRoutable: (account) => {
+                if (account.id === 'acc1' && !modelBlocked) {
+                    return false;
+                }
+                return true;
+            },
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+            isAccountModelBlocked: (accountId) => modelBlocked !== null && accountId === modelBlocked
+        };
+        const member = memberOf('a', 'm1', 'acc1');
+        member.accounts = ['acc1', 'acc2'];
+        const pools = [poolOf('p1', [member])];
+        const accounts = [
+            { ...accountOf('a', 'acc1'), ...accountExtra },
+            accountOf('a', 'acc2')
+        ];
+        channelState.activate('a', 'acc1');
+        return { scheduler: createScheduler({ config, channelState, registry }), pools, accounts, channelState };
+    };
+
+    const zeroBySignal = make({ accountExtra: { blockedSource: 'zero' } });
+    const zeroPick = zeroBySignal.scheduler.select({ pools: zeroBySignal.pools, accounts: zeroBySignal.accounts, body: bodyOf() });
+    assert.equal(zeroPick?.accountId, 'acc2');
+    assert.equal(zeroPick?.switchInfo?.reason, 'zeroBalance');
+
+    // 接入适配器形状：没有 blockedSource，但 routable=false 且余额读数为 0
+    const zeroByBalance = make({
+        accountExtra: { routable: false, status: 'active', balance: { remaining: 0, unlimited: false } }
+    });
+    const zeroBalancePick = zeroByBalance.scheduler.select({ pools: zeroByBalance.pools, accounts: zeroByBalance.accounts, body: bodyOf() });
+    assert.equal(zeroBalancePick?.switchInfo?.reason, 'zeroBalance');
+
+    // 接入契约把 blockedSource 放在 meta 里也要认
+    const limiterByMeta = make({ accountExtra: { meta: { blockedSource: 'limiter' } } });
+    const limiterPick = limiterByMeta.scheduler.select({ pools: limiterByMeta.pools, accounts: limiterByMeta.accounts, body: bodyOf() });
+    assert.equal(limiterPick?.switchInfo?.reason, 'limiterBlocked');
+
+    const limiterModel = make({ modelBlocked: 'acc1' });
+    const limiterModelPick = limiterModel.scheduler.select({ pools: limiterModel.pools, accounts: limiterModel.accounts, body: bodyOf() });
+    assert.equal(limiterModelPick?.switchInfo?.reason, 'limiterModelBlocked');
+
+    const threshold = make({
+        accountExtra: { blockedSource: 'threshold', limitedReason: 'balance', balance: { remaining: 20, unlimited: false } }
+    });
+    const thresholdPick = threshold.scheduler.select({ pools: threshold.pools, accounts: threshold.accounts, body: bodyOf() });
+    assert.equal(thresholdPick?.switchInfo?.reason, 'notRoutable', '保留积分线不属于零额度，不标 zeroBalance');
+
+    // 锁期内（02-15）零额度同样不许换号
+    const lockedZero = make({ accountExtra: { blockedSource: 'zero' }, switchLockSec: 900 });
+    assert.equal(
+        lockedZero.scheduler.select({ pools: lockedZero.pools, accounts: lockedZero.accounts, body: bodyOf() }),
+        null,
+        '零额度在换号锁期内同样严格等锁'
+    );
+});
+
+/**
  * 复合键（接入层）：hub 给的成员 provider 是 `接入id::渠道id`。
  * 调度状态（活跃号 / 在飞 / 冷却 / 换号锁）必须落在复合键上；
  * 模型评分、实测健康分、官方性、模型归类、人工名单、上下文上限按裸渠道 id 查
