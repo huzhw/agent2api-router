@@ -160,8 +160,9 @@ function shortRequestId(id) {
  *
  * 同一 sessionId 归一条链路；没有 sessionId 的请求按 requestId 各自算一条匿名链路。
  * 统计口径：请求数按 requestId 去重（重试多次只算一次），尝试数按流水行数；
- * 模型 / 渠道 / Token 只取每个请求最后一次尝试（重试中间行不重复计数），
- * 模型按知识库家族合并后全部展示；渠道按出现次数倒序后全部展示（放不下自动换行）。
+ * Token 与「渠道 × 模型」组合只取每个请求最后一次尝试（重试中间行不重复计数），
+ * 组合以「模型家族 + 渠道」为键累计次数并全部展示（放不下自动换行），
+ * 最近一次请求落到的组合标为最新（页面高亮）。
  * 换号次数优先取 monitor.switches.bySession（后端按当天完整流水算），monitor 未到时写「—」。
  */
 const chainList = computed(() => {
@@ -242,59 +243,90 @@ const chainList = computed(() => {
 
     const list = [];
     for (const group of groups.values()) {
-        /** 按请求最后一次尝试累计：模型 / 渠道次数、Token、最近活动与结果 */
-        const modelCounts = new Map();
-        const providerCounts = new Map();
+        /**
+         * 按请求最后一次尝试累计：
+         * pairMap 键 = 模型家族 + 渠道，累计该组合的次数；latestPairKey 记最近一次请求落的组合。
+         */
+        const pairMap = new Map();
         let tokens = 0;
         let lastAt = 0;
         let ok = true;
+        let latestPairKey = '';
         for (const finalRow of group.rowsByRequest.values()) {
             tokens += numOf(finalRow.totalTokens);
             const model = textOf(finalRow.upstreamModel);
-            if (model) {
-                let count = modelCounts.get(model);
-                if (count === undefined) {
-                    count = 0;
-                }
-                modelCounts.set(model, count + 1);
-            }
             const provider = textOf(finalRow.provider);
-            if (provider) {
-                let count = providerCounts.get(provider);
-                if (count === undefined) {
-                    count = 0;
+            let familyKey = model;
+            let modelLabel = model;
+            if (model) {
+                const resolved = resolveModelGroup('', model);
+                if (resolved && resolved.key) {
+                    familyKey = resolved.key;
                 }
-                providerCounts.set(provider, count + 1);
+                if (resolved && resolved.meta && resolved.meta.version) {
+                    modelLabel = resolved.meta.version;
+                }
+            }
+            if (!modelLabel) {
+                modelLabel = '—';
+            }
+            const pairKey = `${familyKey}\u0000${provider}`;
+            let pair = pairMap.get(pairKey);
+            if (!pair) {
+                pair = {
+                    key: pairKey,
+                    provider,
+                    providerLabel: channelLabelOf(provider),
+                    modelLabel,
+                    members: [],
+                    count: 0
+                };
+                pairMap.set(pairKey, pair);
+            }
+            pair.count += 1;
+            if (model && pair.members.indexOf(model) < 0) {
+                pair.members.push(model);
             }
             const ts = numOf(finalRow.ts);
             if (ts >= lastAt) {
                 lastAt = ts;
                 ok = isOkRow(finalRow);
+                latestPairKey = pairKey;
             }
         }
-        const families = new Map();
-        for (const entry of modelCounts) {
-            const model = entry[0];
-            const count = entry[1];
-            const resolved = resolveModelGroup('', model);
-            let familyKey = model;
-            if (resolved && resolved.key) {
-                familyKey = resolved.key;
+        const pairList = [...pairMap.values()].sort((left, right) => {
+            const diff = right.count - left.count;
+            if (diff !== 0) {
+                return diff;
             }
-            let label = model;
-            if (resolved && resolved.meta && resolved.meta.version) {
-                label = resolved.meta.version;
+            if (left.key === latestPairKey && right.key !== latestPairKey) {
+                return -1;
             }
-            let bucket = families.get(familyKey);
-            if (!bucket) {
-                bucket = { key: familyKey, label, count: 0, members: [] };
-                families.set(familyKey, bucket);
+            if (right.key === latestPairKey && left.key !== latestPairKey) {
+                return 1;
             }
-            bucket.count += count;
-            bucket.members.push(model);
+            return 0;
+        });
+        const pairs = [];
+        for (const pair of pairList) {
+            let tip = `${pair.providerLabel} · ${pair.modelLabel}`;
+            if (pair.members.length > 1) {
+                tip = `${tip}（${pair.members.join(' / ')}）`;
+            }
+            let isLatest = false;
+            if (pair.key === latestPairKey) {
+                isLatest = true;
+            }
+            pairs.push({
+                key: pair.key,
+                provider: pair.provider,
+                providerLabel: pair.providerLabel,
+                modelLabel: pair.modelLabel,
+                count: pair.count,
+                isLatest,
+                tip
+            });
         }
-        const modelList = [...families.values()].sort((left, right) => right.count - left.count);
-        const providerEntries = [...providerCounts.entries()].sort((left, right) => right[1] - left[1]);
 
         let title = '匿名';
         if (group.sessionId) {
@@ -324,23 +356,6 @@ const chainList = computed(() => {
             resultText = '成功';
         }
 
-        const models = [];
-        for (const item of modelList) {
-            models.push({
-                key: item.key,
-                label: item.label,
-                count: item.count,
-                title: item.members.join(' / ')
-            });
-        }
-        const channels = [];
-        for (const item of providerEntries) {
-            channels.push({
-                id: item[0],
-                label: channelLabelOf(item[0]),
-                count: item[1]
-            });
-        }
         list.push({
             key: group.key,
             sessionId: group.sessionId,
@@ -349,8 +364,7 @@ const chainList = computed(() => {
             full: group.sessionId ? group.sessionId : group.requestId,
             requests: requestCount,
             attempts: group.attempts,
-            models,
-            channels,
+            pairs,
             switchCount: switches,
             switchCountText: switchCountTextOf(switches),
             tokens,
@@ -1118,36 +1132,24 @@ onBeforeUnmount(() => {
                                 <small>Token</small>
                             </span>
                         </span>
-                        <span class="cs-chain-stack">
-                            <span class="cs-chain-row">
-                                <span class="cs-chain-row-label is-model">模型</span>
-                                <span class="cs-chain-models">
-                                    <span
-                                        v-for="model in row.models"
-                                        :key="model.key"
-                                        class="cs-model-chip"
-                                        :title="model.title"
-                                    >
-                                        <em>{{ model.label }}</em>
-                                        <b v-if="model.count > 1">×{{ model.count }}</b>
-                                    </span>
-                                    <span v-if="row.models.length === 0" class="cs-more-chip">—</span>
+                        <span class="cs-chain-pairs">
+                            <span
+                                v-for="pair in row.pairs"
+                                :key="pair.key"
+                                class="cs-pair-chip"
+                                :class="{ 'is-latest': pair.isLatest }"
+                                :title="pair.tip"
+                            >
+                                <span class="cs-pair-channel">
+                                    <ProviderLogo :provider="pair.provider" :label="pair.providerLabel" :size="13" :radius="3" />
+                                    <em>{{ pair.providerLabel }}</em>
                                 </span>
+                                <span class="cs-pair-sep">·</span>
+                                <span class="cs-pair-model">{{ pair.modelLabel }}</span>
+                                <b v-if="pair.count > 1" class="cs-pair-count">×{{ pair.count }}</b>
+                                <span v-if="pair.isLatest" class="cs-pair-latest">最近</span>
                             </span>
-                            <span class="cs-chain-row">
-                                <span class="cs-chain-row-label is-channel">渠道</span>
-                                <span class="cs-chain-channels">
-                                    <span
-                                        v-for="channel in row.channels"
-                                        :key="channel.id"
-                                        class="cs-channel-chip"
-                                        :title="channel.id"
-                                    >
-                                        <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
-                                        <em>{{ channel.label }}</em>
-                                    </span>
-                                </span>
-                            </span>
+                            <span v-if="row.pairs.length === 0" class="cs-more-chip">—</span>
                         </span>
                         <span class="cs-chain-side">
                             <span class="cs-switch-badge" :class="{ 'is-zero': row.switchCount === 0 }">
@@ -1886,98 +1888,89 @@ onBeforeUnmount(() => {
     color: var(--cs-muted);
 }
 
-.cs-chain-stack {
+/* 组合芯片：渠道与模型绑在一起展示，最近一次请求落的组合加高亮 */
+.cs-chain-pairs {
     display: flex;
-    flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-}
-
-/* 每行固定一个「模型 / 渠道」标签列，展开再多芯片也分得清哪行是什么 */
-.cs-chain-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    min-width: 0;
-}
-
-.cs-chain-row-label {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-    width: 34px;
-    padding: 2px 0;
-    border-radius: 6px;
-    font-size: clamp(9px, 0.64vw, 11px);
-    font-weight: 650;
-    line-height: 1.35;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-}
-
-.cs-chain-row-label.is-model {
-    background: rgba(79, 70, 229, 0.12);
-    color: #4338ca;
-}
-
-.cs-chain-row-label.is-channel {
-    background: rgba(14, 165, 233, 0.12);
-    color: #0369a1;
-}
-
-.cs-chain-models,
-.cs-chain-channels {
-    display: flex;
-    flex: 1 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     min-width: 0;
 }
 
-.cs-model-chip,
-.cs-channel-chip,
-.cs-more-chip {
+.cs-pair-chip {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 2px 7px;
-    border-radius: 7px;
+    max-width: 100%;
+    padding: 3px 8px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.78);
     font-size: clamp(9.5px, 0.68vw, 11.5px);
-    line-height: 1.35;
+    line-height: 1.4;
     white-space: nowrap;
+    transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 
-.cs-model-chip {
-    background: rgba(79, 70, 229, 0.08);
-    color: #4338ca;
+.cs-pair-chip.is-latest {
+    border-color: rgba(234, 88, 12, 0.48);
+    background: linear-gradient(135deg, rgba(255, 247, 237, 0.98), rgba(255, 237, 213, 0.92));
+    box-shadow: 0 0 0 2px rgba(251, 146, 60, 0.16), 0 8px 16px -12px rgba(234, 88, 12, 0.55);
 }
 
-.cs-model-chip em {
-    font-style: normal;
-    font-weight: 600;
-}
-
-.cs-model-chip b {
-    color: rgba(67, 56, 202, 0.62);
-    font-weight: 500;
-}
-
-.cs-channel-chip {
-    background: rgba(14, 165, 233, 0.08);
+.cs-pair-channel {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     color: #0369a1;
+    font-weight: 650;
 }
 
-.cs-channel-chip em {
+.cs-pair-channel em {
     font-style: normal;
+}
+
+.cs-pair-sep {
+    color: var(--cs-faint);
+    font-weight: 700;
+}
+
+.cs-pair-model {
+    overflow: hidden;
+    min-width: 0;
+    color: #4338ca;
     font-weight: 600;
+    text-overflow: ellipsis;
+}
+
+.cs-pair-count {
+    color: var(--cs-muted);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-pair-latest {
+    padding: 0 5px;
+    border-radius: 5px;
+    background: #ea580c;
+    color: #ffffff;
+    font-size: clamp(8.5px, 0.6vw, 10px);
+    font-weight: 650;
+    line-height: 1.5;
 }
 
 .cs-more-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 9px;
     background: rgba(100, 116, 139, 0.1);
     color: var(--cs-muted);
     font-family: var(--font-mono);
+    font-size: clamp(9.5px, 0.68vw, 11.5px);
+    line-height: 1.4;
+    white-space: nowrap;
 }
 
 .cs-chain-side {
@@ -2773,7 +2766,7 @@ onBeforeUnmount(() => {
         row-gap: 8px;
     }
 
-    .cs-chain-stack {
+    .cs-chain-pairs {
         grid-column: 1 / -1;
         order: 3;
     }
