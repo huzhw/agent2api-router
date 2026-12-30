@@ -11,6 +11,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { isSafeScriptIconFile } from './providerIcons.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
+import { createCustomCheckin } from './customCheckin/index.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { createBalanceRange, validateBalanceRangeInput } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
@@ -752,6 +753,18 @@ const checkinMakeup = createCheckinMakeup({
     },
     logLine
 });
+
+// 自定义签到（05-19）：独立于每日签到，处理官方需手动点领 + 滑块验证的积分（当前为小浣熊）
+const customCheckinClient = createGatewayClient(config);
+const customCheckinGatewayDb = createGatewayDb({ config });
+const customCheckin = createCustomCheckin({
+    dataDir: DATA_DIR,
+    logLine,
+    gatewayClient: customCheckinClient,
+    withGatewayDb: (fn) => customCheckinGatewayDb.withDb(fn),
+    readKey: () => readGatewayKey(config)
+});
+
 // 保留积分（网关层）：每天把「余额低于阈值跳过」限制器的阈值换成当天随机值写回网关账号
 const reserveClient = createGatewayClient(config);
 const gatewayReserve = createGatewayReserve({
@@ -987,6 +1000,7 @@ scheduleConfigRecovery();
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
+customCheckin.start();
 // 余额巡检：按渠道排节拍逐号查余额（网关自动查询需先关闭，巡检每拍开跑前会再核对）
 balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
@@ -4548,6 +4562,71 @@ app.get('/api/router/makeup/status', async () => ({
     ...(await checkinMakeup.status()),
     db: routingStore.info(true)
 }));
+
+// ---- 自定义签到（05-19，与上方每日签到完全独立）----
+// GET 只读本地状态与脱敏密钥摘要（不打网关、不开浏览器，防跨站 <img> 触发外部动作）
+app.get('/api/router/custom-checkin/status', async () => customCheckin.status());
+
+// 手动刷新网关侧账号昵称、代理出口绑定与 needsRelogin（POST 只读网关，不写网关不领取）
+app.post('/api/router/custom-checkin/refresh', async (request, reply) => {
+    const result = await customCheckin.refreshSnapshot();
+    if (!result.ok) {
+        reply.code(502).send({ error: result.message });
+        return;
+    }
+    return result.status;
+});
+
+app.post('/api/router/custom-checkin/config', async (request, reply) => {
+    try {
+        const body = request.body ? request.body : {};
+        return customCheckin.saveConfig(body);
+    } catch (err) {
+        if (err && err.isValidation) {
+            reply.code(400).send({ error: String(err.message) });
+            return;
+        }
+        throw err;
+    }
+});
+
+// 密钥只写不回显：传了非空 token / 密码才覆盖，返回脱敏后的完整状态
+app.post('/api/router/custom-checkin/secrets', async (request, reply) => {
+    const body = request.body ? request.body : {};
+    const result = customCheckin.saveSecretsInput(body);
+    if (!result.ok) {
+        reply.code(400).send({ error: result.message });
+        return;
+    }
+    return result.status;
+});
+
+app.post('/api/router/custom-checkin/run', async (request, reply) => {
+    const body = request.body ? request.body : {};
+    const result = customCheckin.runNow({ tails: body.tails });
+    if (!result.ok) {
+        if (result.reason === 'running') {
+            reply.code(409).send({ error: result.message });
+            return;
+        }
+        reply.code(400).send({ error: result.message });
+        return;
+    }
+    return result;
+});
+
+app.post('/api/router/custom-checkin/selftest', async (request, reply) => {
+    const result = customCheckin.runSelfTestNow();
+    if (!result.ok) {
+        if (result.reason === 'running') {
+            reply.code(409).send({ error: result.message });
+            return;
+        }
+        reply.code(400).send({ error: result.message });
+        return;
+    }
+    return result;
+});
 
 /**
  * 网关补签开关读数（签到条目的 retryTime）：网关侧补签轮开着就会同秒连打触发风控。
