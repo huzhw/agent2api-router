@@ -50,7 +50,7 @@ import { createStatePersistence } from './statePersistence.js';
 import { buildPublicModelIdentity } from './publicModelIdentity.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
-import { collectMonitor } from './monitorStats.js';
+import { collectMonitor, collectSessionSwitches } from './monitorStats.js';
 import { createScheduler, orderAccountsForPick } from './scheduler.js';
 import { buildAvailabilityRows, summarizeTiers } from './availabilityRows.js';
 import { createExternalInflight } from './externalInflight.js';
@@ -5264,10 +5264,23 @@ app.get('/api/router/requests', async (request) => ({
 /**
  * 换号流水尾部（内存环形 + data/switches-YYYYMMDD.jsonl）。
  * 每条带决策快照：候选渠道排序键 + 淘汰原因 + 换号原因。
+ *
+ * 带 `sessionId` 或 `requestId` 时改查当天流水的该会话全部换号明细（大屏点击链路用）：
+ * 换号流水只有 requestId，服务端从请求流水映射到会话，并去掉庞大的 decision 快照。
  */
-app.get('/api/router/switches', async (request) => ({
-    switches: switchLog.recentSwitches(Number(request.query?.limit ?? 50))
-}));
+app.get('/api/router/switches', async (request) => {
+    const sessionId = String(request.query?.sessionId ?? '').trim();
+    const requestId = String(request.query?.requestId ?? '').trim();
+    if (sessionId || requestId) {
+        return collectSessionSwitches({
+            dataDir: DATA_DIR,
+            sessionId,
+            requestId,
+            now: Date.now()
+        });
+    }
+    return { switches: switchLog.recentSwitches(Number(request.query?.limit ?? 50)) };
+});
 
 // 对外 OpenAI 兼容接口（/v1/models、/v1/chat/completions，SSE 直通）
 app.addHook('onClose', async () => {

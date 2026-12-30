@@ -153,6 +153,110 @@ function percentile(values, p) {
 }
 
 /**
+ * 会话换号明细（按需查询，大屏点击链路时用）。
+ *
+ * 换号流水本身不带 sessionId，先读当天请求流水建「requestId → sessionId」映射，
+ * 再筛出该会话命中的换号事件；也支持直接按 requestId 查匿名链路（无 sessionId 的请求）。
+ * 返回前去掉体积很大的 `decision` 决策快照，只留页面展示需要的字段。
+ *
+ * @param {object} options 参数
+ * @param {string} options.dataDir 流水目录（server/data）
+ * @param {string} [options.sessionId] 会话 id（空串表示不按会话筛）
+ * @param {string} [options.requestId] 请求 id（空串表示不按单请求筛）
+ * @param {number} [options.now] 当前时刻（毫秒），测试可注入
+ * @param {number} [options.maxFileBytes] 单份文件读取上限
+ * @returns {{switches: object[], total: number, partial: boolean}} 该会话 / 请求的换号事件（新 → 旧）与完整度标记
+ */
+export function collectSessionSwitches({
+    dataDir,
+    sessionId = '',
+    requestId = '',
+    now = Date.now(),
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES
+} = {}) {
+    const sid = String(sessionId ?? '').trim();
+    const rid = String(requestId ?? '').trim();
+    if (!sid && !rid) {
+        return { switches: [], total: 0, partial: false };
+    }
+    const today = new Date(now);
+    const stamp = dayStampOf(today);
+    const requestsRead = readJsonl(path.join(dataDir, `requests-${stamp}.jsonl`), maxFileBytes);
+    const switchesRead = readJsonl(path.join(dataDir, `switches-${stamp}.jsonl`), maxFileBytes);
+
+    /** 该会话 / 请求命中的 requestId 集合：换号流水只有 requestId，靠它和请求流水对齐 */
+    const matchedRequestIds = new Set();
+    if (rid) {
+        matchedRequestIds.add(rid);
+    }
+    if (sid) {
+        for (const line of requestsRead.lines) {
+            const text = line.trim();
+            if (!text) {
+                continue;
+            }
+            let row = null;
+            try {
+                row = JSON.parse(text);
+            } catch {
+                continue;
+            }
+            if (!row || typeof row !== 'object') {
+                continue;
+            }
+            if (String(row.sessionId ?? '') !== sid) {
+                continue;
+            }
+            const id = String(row.requestId ?? '');
+            if (id) {
+                matchedRequestIds.add(id);
+            }
+        }
+    }
+
+    const matches = [];
+    for (const line of switchesRead.lines) {
+        const text = line.trim();
+        if (!text) {
+            continue;
+        }
+        let row = null;
+        try {
+            row = JSON.parse(text);
+        } catch {
+            continue;
+        }
+        if (!row || typeof row !== 'object') {
+            continue;
+        }
+        const rowRequestId = String(row.requestId ?? '');
+        let hit = false;
+        if (rid && rowRequestId === rid) {
+            hit = true;
+        }
+        if (!hit && sid) {
+            if (String(row.sessionId ?? '') === sid) {
+                hit = true;
+            } else if (matchedRequestIds.has(rowRequestId)) {
+                hit = true;
+            }
+        }
+        if (!hit) {
+            continue;
+        }
+        // 决策快照体积大（单条约 16KB），列表页只展示换号事实，去掉它避免响应膨胀
+        const { decision, ...rest } = row;
+        matches.push(rest);
+    }
+    matches.sort((left, right) => Number(right?.ts ?? 0) - Number(left?.ts ?? 0));
+    return {
+        switches: matches,
+        total: matches.length,
+        partial: requestsRead.truncated || switchesRead.truncated
+    };
+}
+
+/**
  * 汇总监控读数。
  *
  * @param {object} options 参数

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { collectMonitor } from '../src/monitorStats.js';
+import { collectMonitor, collectSessionSwitches } from '../src/monitorStats.js';
 
 /**
  * 监控统计口径测试：按 requestId 归并、按完成时刻落桶、换号汇总。
@@ -203,6 +203,57 @@ test('Top 模型家族榜：按知识库归类并行，byModel 仍保留原始�
     const unknown = data.byModelFamily.find(row => row.key === 'unknown-model-x');
     assert.equal(unknown.model, 'unknown-model-x');
     assert.equal(unknown.fail, 1);
+});
+
+test('会话换号明细：按当天请求流水映射到会话，去掉决策快照并按时间倒序', () => {
+    const dir = makeDir();
+    const now = new Date(2026, 11, 10, 10, 30, 0).getTime();
+    writeJsonl(dir, 'requests', new Date(now), [
+        { ts: new Date(2026, 11, 10, 10, 20, 0).getTime(), requestId: 'req-a', status: 500, sessionId: 'sess-1' },
+        { ts: new Date(2026, 11, 10, 10, 20, 5).getTime(), requestId: 'req-b', status: 200, sessionId: 'sess-1' },
+        { ts: new Date(2026, 11, 10, 10, 21, 0).getTime(), requestId: 'req-c', status: 200, sessionId: 'sess-2' }
+    ]);
+    writeJsonl(dir, 'switches', new Date(now), [
+        {
+            ts: new Date(2026, 11, 10, 10, 20, 1).getTime(),
+            requestId: 'req-a', attempt: 2, cause: 'failure', reason: 'channelSwitch',
+            fromProvider: 'agent2api::p1', fromAccount: 'acct-a', provider: 'agent2api::p2', toAccount: 'acct-b',
+            decision: { candidates: [{ provider: 'agent2api::p2' }] }
+        },
+        {
+            ts: new Date(2026, 11, 10, 10, 20, 4).getTime(),
+            requestId: 'req-b', attempt: 1, cause: 'switch', reason: 'limiterBlocked',
+            fromProvider: 'agent2api::p2', fromAccount: 'acct-b', provider: 'agent2api::p2', toAccount: 'acct-c',
+            decision: { candidates: [] }
+        },
+        {
+            ts: new Date(2026, 11, 10, 10, 21, 1).getTime(),
+            requestId: 'req-c', attempt: 1, cause: 'activate', reason: 'firstActivate',
+            provider: 'agent2api::p3', toAccount: 'acct-d'
+        }
+    ]);
+
+    const sessionData = collectSessionSwitches({ dataDir: dir, sessionId: 'sess-1', now });
+    assert.equal(sessionData.total, 2);
+    assert.equal(sessionData.partial, false);
+    // 新 → 旧
+    assert.deepEqual(sessionData.switches.map(row => row.requestId), ['req-b', 'req-a']);
+    // 决策快照已剥离，换号事实字段保留
+    assert.equal(sessionData.switches[0].decision, undefined);
+    assert.equal(sessionData.switches[1].toAccount, 'acct-b');
+    assert.equal(sessionData.switches[1].reason, 'channelSwitch');
+
+    // 单个请求（匿名链路）只回它自己的换号
+    const requestData = collectSessionSwitches({ dataDir: dir, requestId: 'req-c', now });
+    assert.equal(requestData.total, 1);
+    assert.equal(requestData.switches[0].toAccount, 'acct-d');
+
+    // 都没有传：空结果，不扫文件
+    assert.deepEqual(collectSessionSwitches({ dataDir: dir, now }), { switches: [], total: 0, partial: false });
+
+    // 文件超限：标 partial，不假装完整
+    const partialData = collectSessionSwitches({ dataDir: dir, sessionId: 'sess-1', now, maxFileBytes: 10 });
+    assert.equal(partialData.partial, true);
 });
 
 test('Top 模型家族榜：架构师归类映射优先于知识库猜法', () => {
