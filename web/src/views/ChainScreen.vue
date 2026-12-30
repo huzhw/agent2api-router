@@ -295,15 +295,16 @@ const chainList = computed(() => {
             }
         }
         const pairList = [...pairMap.values()].sort((left, right) => {
-            const diff = right.count - left.count;
-            if (diff !== 0) {
-                return diff;
-            }
+            // 最近在用的组合排最前，其余按次数从多到少
             if (left.key === latestPairKey && right.key !== latestPairKey) {
                 return -1;
             }
             if (right.key === latestPairKey && left.key !== latestPairKey) {
                 return 1;
+            }
+            const diff = right.count - left.count;
+            if (diff !== 0) {
+                return diff;
             }
             return 0;
         });
