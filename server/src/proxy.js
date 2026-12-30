@@ -11,6 +11,7 @@ import { TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTi
 import { egressScopeOf } from './egressScope.js';
 import { channelAccountKey } from './scheduler.js';
 import { entryFuse } from './entryFuse.js';
+import { createSessionBinding } from './sessionBinding.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
 import { buildPublicModelIdentity, FALLBACK_PUBLIC_MODEL_ID } from './publicModelIdentity.js';
@@ -286,8 +287,40 @@ export function normalizeDuplicateReasoning(body) {
     return next;
 }
 
-export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null, sessionBinding = null }) {
     const routing = config.routing ?? {};
+    // 会话 → 渠道绑定锁（02-17）：没注入就自己建一份（进程内共享，重启后第一单重绑）
+    let bindingStore = sessionBinding;
+    if (!bindingStore) {
+        bindingStore = createSessionBinding();
+    }
+    /** 会话锁定渠道「此刻忙」的未命中原因：排队等位（不释放绑定）；其余原因按不可用释放改绑 */
+    const SESSION_BIND_BUSY_REASONS = new Set(['inFlightFull', 'externalInflightFull', 'switching', 'activeBusy']);
+
+    /** 渠道族键：与 channelState 同口径（测试桩没有该方法时退回 provider 本身） */
+    function sessionFamilyOf(provider) {
+        if (channelState && typeof channelState.familyKeyOf === 'function') {
+            const key = channelState.familyKeyOf(provider);
+            if (typeof key === 'string' && key !== '') {
+                return key;
+            }
+        }
+        if (provider === null || provider === undefined) {
+            return '';
+        }
+        return String(provider);
+    }
+
+    /** 该渠道的会话锁位上限：按渠道并发上限算（与选路 tryAcquire 同口径） */
+    function sessionSlotLimitOf(provider) {
+        if (channelState && typeof channelState.maxInFlightOf === 'function') {
+            const limit = Number(channelState.maxInFlightOf(provider));
+            if (Number.isFinite(limit) && limit >= 1) {
+                return Math.floor(limit);
+            }
+        }
+        return 1;
+    }
 
     /**
      * 整数参数取值：库不可用降级到 config.json 时可能是手填的非数字。
@@ -964,6 +997,13 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const backupList = Array.isArray(routing.backupProviders) ? routing.backupProviders : [];
         const backupEnabled = backupList.length > 0;
         const requestId = newRequestId();
+        // 会话标识：整个请求只解析一次，会话锁（02-17）与请求流水共用同一份
+        const sessionId = sessionIdOf(request, body);
+        // 新会话选路的渠道会话锁位门卫：渠道已绑定的会话数 >= 并发上限时本轮不出票
+        let sessionHeldGate = null;
+        if (sessionId) {
+            sessionHeldGate = (provider) => bindingStore.heldOf(sessionFamilyOf(provider));
+        }
         let attempt = 0;
         let lastError = null;
         // 上一轮尝试的现场：用来判「这次换号是不是上一轮失败带出来的」
@@ -1031,7 +1071,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 沿用现有活跃号：顺手续稳定锁，渠道一直有活干就一直不换号
                 channelState.refreshSwitchLock(picked.provider);
             }
+            // 会话锁（02-17）：每次请求都续期 / 新会话绑定到刚选中的渠道；同渠道内换账号不改绑
+            if (sessionId) {
+                bindingStore.bind(sessionId, picked.provider, picked.model, {
+                    familyKey: sessionFamilyOf(picked.provider),
+                    maxSessions: sessionSlotLimitOf(picked.provider)
+                });
+            }
             return { ok: true, reason: '' };
+        }
+
+        /** 这个会话当前是否已绑定渠道：绑定期间排队 / 自旋不许改走候选、备选梯队 */
+        function sessionIsBound() {
+            if (!sessionId) {
+                return false;
+            }
+            return bindingStore.lookup(sessionId) !== null;
         }
 
         /**
@@ -1051,7 +1106,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 body,
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
-                channelTier: TIER_CANDIDATE
+                channelTier: TIER_CANDIDATE,
+                sessionHeldOf: sessionHeldGate
             });
             if (!picked) {
                 return null;
@@ -1080,7 +1136,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 body,
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
-                channelTier: TIER_BACKUP
+                channelTier: TIER_BACKUP,
+                sessionHeldOf: sessionHeldGate
             });
             if (!picked) {
                 return null;
@@ -1100,13 +1157,50 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
          * @returns {{picked: object|null, reason: string}} reason 供换号锁自旋判断
          */
         function selectAndAcquire() {
+            // 1) 会话已绑定渠道（02-17）：只走锁定渠道 + 模型；渠道忙就排队等位，不切别的渠道；
+            //    锁定渠道真不可用（退避 / 冷却 / 换号锁 / 没可用号 / 条目不可服务）才解绑并重新选路。
+            if (sessionId) {
+                const bound = bindingStore.lookup(sessionId);
+                if (bound) {
+                    const pinOut = {};
+                    const pinned = scheduler.select({
+                        pools: poolsOf(),
+                        accounts: accountsOf(),
+                        body,
+                        exclude: limiterBlockedKeys,
+                        excludeEntries: excludedEntries,
+                        channelTier: TIER_NORMAL,
+                        sessionPin: { provider: bound.provider, model: bound.model },
+                        pinOut
+                    });
+                    if (pinned) {
+                        const acquired = acquirePick(pinned);
+                        if (acquired.ok) {
+                            return { picked: pinned, reason: '' };
+                        }
+                        if (acquired.reason === 'inFlight') {
+                            return { picked: null, reason: 'sessionBusy' };
+                        }
+                        return { picked: null, reason: acquired.reason };
+                    }
+                    let missReason = '';
+                    if (typeof pinOut.reason === 'string') {
+                        missReason = pinOut.reason;
+                    }
+                    if (SESSION_BIND_BUSY_REASONS.has(missReason)) {
+                        return { picked: null, reason: 'sessionBusy' };
+                    }
+                    bindingStore.release(sessionId);
+                }
+            }
             const normal = scheduler.select({
                 pools: poolsOf(),
                 accounts: accountsOf(),
                 body,
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
-                channelTier: TIER_NORMAL
+                channelTier: TIER_NORMAL,
+                sessionHeldOf: sessionHeldGate
             });
             if (normal) {
                 const acquired = acquirePick(normal);
@@ -1124,7 +1218,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }
                 return { picked: null, reason: acquired.reason };
             }
-            // 正常梯队没有可服务候选（并发满 / 冷却 / 换号中 / 没号）：直接交给候选梯队
+            // 正常梯队没有可服务候选（并发满 / 冷却 / 换号中 / 没号 / 会话锁位满）：直接交给候选梯队
             const candidate = pickCandidateTier();
             if (candidate) {
                 return { picked: candidate, reason: '' };
@@ -1143,7 +1237,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             let picked = null;
             // 1) 队列里还有人等：先试候选梯队（第二梯队），再试备选梯队（第三梯队），都接不住才排队。
             //    候选与备选渠道就是给「正常渠道繁忙」准备的：不等队列满 20 个、也不等排队 45 秒超时。
-            if (!wokeOnce && String(routing.overflowPolicy ?? 'queue') === 'queue' && waitQueue.depth() > 0) {
+            //    会话已绑定渠道（02-17）时不走这一分支：会话只等自己锁定的渠道，不让别的渠道抢走。
+            if (!wokeOnce && String(routing.overflowPolicy ?? 'queue') === 'queue' && waitQueue.depth() > 0 && !sessionIsBound()) {
                 picked = pickCandidateTier();
                 if (!picked) {
                     picked = pickBackupTier();
@@ -1209,7 +1304,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 const attemptStarted = Date.now();
                 let outcome;
                 try {
-                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, candidate: candidateAttempt, backup: backupAttempt });
+                    outcome = await forwardOnce({ body, picked, request, reply, attempt, requestId, switchEvent: event, needsImages, candidate: candidateAttempt, backup: backupAttempt, sessionId });
                 } catch (error) {
                     // 转发里的未预期异常（适配器解析、凭据读取、序列化等）不能裸抛给 Fastify：
                     // 默认错误处理会把原始 message 回给客户端，里面可能带本机路径（如凭据文件 ENOENT）。
@@ -1224,6 +1319,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         error: '转发异常（详见服务日志）',
                         requestId,
                         switchEvent: event,
+                        ...(sessionId ? { sessionId } : {}),
                         ...(candidateAttempt ? { candidate: true } : {}),
                         ...(backupAttempt ? { backup: true } : {})
                     }));
@@ -1269,6 +1365,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         return;
                     }
                     break;
+                }
+                // 本单失败、准备换渠道重试：释放会话绑定，下一轮重新选路并改绑到新渠道（02-17）
+                if (sessionId) {
+                    bindingStore.release(sessionId);
                 }
             } finally {
                 channelState.release(picked.provider);
@@ -1553,10 +1653,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
      * 转发一次。handled=true 表示响应已经写回（成功 / 客户端断开 / 重试耗尽由外层兜底）；
      * handled=false 表示这次尝试失败，外层换渠道重试。
      */
-    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, candidate = false, backup = false }) {
+    async function forwardOnce({ body, picked, request, reply, attempt, requestId = null, switchEvent = null, needsImages = false, candidate = false, backup = false, sessionId = '' }) {
         const started = Date.now();
-        /** 会话标识：客户端带来的会话 / 对话 id；没有就是空串，不猜 */
-        const sessionId = sessionIdOf(request, body);
         /**
          * 记一次尝试：请求 ID 与换号现场一并带上（请求流水能和换号流水对上）。
          */

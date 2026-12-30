@@ -333,8 +333,25 @@ export function createScheduler({ config, channelState, registry, metrics = null
      *        ③ 一条都没选中时也返回结果（带 candidates / rejected），而不是 null —— 调用方要的是
      *           「为什么是 0」，不是「0」。
      *        探测结果只用于读数展示，绝不能当选路结果转发。
+     * @param {object|null} [options.sessionPin] 会话锁定的渠道 `{ provider, model }`（`02-17`）：
+     *        给了就只在这条渠道的这条模型里选，其它渠道不参与（不按梯队门拦，会话绑到候选 / 备选渠道也照用）；
+     *        它被淘汰时原因写进 `pinOut.reason`，由 proxy 区分「忙（排队等位）」与「不可用（解绑重选）」。
+     * @param {object|null} [options.pinOut] 接收 `sessionPin` 未命中原因的对象 `{ reason, detail }`（由本函数写）。
+     * @param {function|null} [options.sessionHeldOf] 新会话选路的渠道会话锁位占用数 `(provider) => number`：
+     *        与渠道并发上限比较，`held >= maxInFlight` 的渠道本轮不出票，避免多个会话挤到同一条渠道。
      */
-    function select({ pools, accounts, body, exclude = null, excludeEntries = null, channelTier = TIER_NORMAL, probe = false }) {
+    function select({
+        pools,
+        accounts,
+        body,
+        exclude = null,
+        excludeEntries = null,
+        channelTier = TIER_NORMAL,
+        probe = false,
+        sessionPin = null,
+        pinOut = null,
+        sessionHeldOf = null
+    }) {
         const now = Date.now();
         const contextTokens = estimateContextTokens(body);
         const outputPlan = outputNeed(body, pools);
@@ -433,8 +450,27 @@ export function createScheduler({ config, channelState, registry, metrics = null
         // 旧号为何不可用：门卫挡住（精确）+ 条目被淘汰（粗）两张表，取用时门卫优先
         const activeGateBlocks = new Map();
         const activeEntryDrops = new Map();
+        // 会话锁（02-17）：已绑定渠道时只让锁定渠道的那条模型参与本轮选路
+        let pinnedProvider = '';
+        let pinnedModel = '';
+        if (sessionPin && typeof sessionPin === 'object') {
+            if (typeof sessionPin.provider === 'string') {
+                pinnedProvider = sessionPin.provider;
+            }
+            if (typeof sessionPin.model === 'string') {
+                pinnedModel = sessionPin.model;
+            }
+        }
         for (const pool of pools ?? []) {
             for (const member of pool.members ?? []) {
+                if (pinnedProvider) {
+                    if (member.provider !== pinnedProvider) {
+                        continue;
+                    }
+                    if (pinnedModel && member.model !== pinnedModel) {
+                        continue;
+                    }
+                }
                 const caps = member.capabilities;
                 // 状态键与知识库键分开：channelState / 换号锁 / 冷却 / 计费 / registry 委托用复合键
                 // （接入id::渠道id），模型评分 / 实测健康分 / 官方性 / 归类 / 人工名单 / 上下文上限
@@ -743,8 +779,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
             // 梯队门（放在所有门卫最前）：
             // - 正常选路跳过候选与备选梯队，它们只在正常渠道接不住时上场；
             // - 只跑某一梯队时，其它梯队一条不碰（正常渠道刚才已经试过了）。
+            // - 会话锁定渠道（02-17）不按梯队门拦：会话绑到候选 / 备选渠道后继续用那条，不被正常梯队抢回。
             const tierInfo = tierGate.resolve(rawChannelIdOf(provider));
-            if (tierInfo.tier !== runTier) {
+            if (!pinnedProvider && tierInfo.tier !== runTier) {
                 if (tierInfo.tier === TIER_CANDIDATE) {
                     rejectProvider(provider, 'candidateHeld', '候选渠道：正常渠道能接时不参与选路');
                 } else if (tierInfo.tier === TIER_BACKUP) {
@@ -758,6 +795,14 @@ export function createScheduler({ config, channelState, registry, metrics = null
             const state = channelState.stateOf(provider);
             // 并发上限：按渠道单独配的覆盖优先，没配跟随全局值（取法与 proxy 抢位置同一份）
             const maxInFlight = channelState.maxInFlightOf(provider);
+            // 会话锁位（02-17）：新会话按渠道并发上限分配锁位，已绑定会话数达到上限的渠道不再出票
+            if (!pinnedProvider && sessionHeldOf) {
+                const held = Number(sessionHeldOf(provider));
+                if (Number.isFinite(held) && held >= maxInFlight) {
+                    rejectProvider(provider, 'sessionSlotsFull', `已绑定 ${held} 个会话 / 并发上限 ${maxInFlight}`);
+                    continue;
+                }
+            }
             if (state.inFlight >= maxInFlight) {
                 rejectProvider(provider, 'inFlightFull', `处理中 ${state.inFlight} / 上限 ${maxInFlight}`);
                 continue;
@@ -953,6 +998,37 @@ export function createScheduler({ config, channelState, registry, metrics = null
             // 探测模式要回「为什么 0 条」，真实选路保持返回 null
             if (probe) {
                 return buildProbeResult([]);
+            }
+            // 会话锁定渠道没选上：把原因回给调用方（忙 → 排队等位；不可用 → 解绑重选）
+            if (pinnedProvider && pinOut && typeof pinOut === 'object') {
+                let reason = '';
+                let detail = '';
+                for (const item of rejected) {
+                    if (item.provider === pinnedProvider) {
+                        reason = item.reason;
+                        detail = item.detail;
+                        break;
+                    }
+                }
+                if (!reason) {
+                    for (const item of droppedMembers) {
+                        if (item.provider !== pinnedProvider) {
+                            continue;
+                        }
+                        if (pinnedModel && item.model !== pinnedModel) {
+                            continue;
+                        }
+                        reason = item.reason;
+                        detail = item.detail;
+                        break;
+                    }
+                }
+                if (!reason) {
+                    reason = 'pinnedUnavailable';
+                    detail = '锁定渠道本轮没有可服务条目';
+                }
+                pinOut.reason = reason;
+                pinOut.detail = detail;
             }
             return null;
         }

@@ -1334,3 +1334,96 @@ test('429 账号门槛：同族跨 provider 且跨模型条目的账号取并集
     const picked = scheduler.select({ pools, accounts, body: bodyOf() });
     assert.equal(picked?.familyAccountCount, 3, 'u1/u2/u3 去重并集是 3 个号（共享的 u2 不重复计）');
 });
+
+test('会话渠道锁（02-17）：已绑定渠道时只走锁定渠道，其它渠道不参与', () => {
+    // 正常排序 a 在 b 前（渠道名兜底 a < b）；会话锁在 b 上时只能选 b
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'm1', 'acc-a'),
+            memberOf('b', 'm1', 'acc-b')
+        ]
+    });
+    const body = bodyOf();
+    assert.equal(scheduler.select({ pools, accounts, body })?.provider, 'a');
+    const pinned = scheduler.select({
+        pools,
+        accounts,
+        body,
+        sessionPin: { provider: 'b', model: 'm1' }
+    });
+    assert.equal(pinned?.provider, 'b', '会话锁定 b 后不能再选 a');
+    assert.equal(pinned?.model, 'm1');
+});
+
+test('会话渠道锁（02-17）：锁定渠道在候选梯队也不被梯队门拦，照旧绑定', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'm1', 'acc-a'),
+            memberOf('b', 'm1', 'acc-b')
+        ],
+        routing: { candidateProviders: ['b'] }
+    });
+    const body = bodyOf();
+    assert.equal(scheduler.select({ pools, accounts, body })?.provider, 'a', '正常梯队只走 a');
+    const pinned = scheduler.select({
+        pools,
+        accounts,
+        body,
+        sessionPin: { provider: 'b', model: 'm1' }
+    });
+    assert.equal(pinned?.provider, 'b', '绑到候选渠道的会话继续走 b，不被正常梯队抢回');
+});
+
+test('会话渠道锁（02-17）：锁定渠道忙时回 busy 原因，不可用时回真实原因', () => {
+    const { scheduler, channelState, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc-a')],
+        routing: { maxInFlightPerChannel: 1 }
+    });
+    const body = bodyOf();
+    assert.equal(channelState.tryAcquire('a', 1), true);
+    const busyOut = {};
+    const busy = scheduler.select({
+        pools,
+        accounts,
+        body,
+        sessionPin: { provider: 'a', model: 'm1' },
+        pinOut: busyOut
+    });
+    assert.equal(busy, null);
+    assert.equal(busyOut.reason, 'inFlightFull', '满并发是忙，调用方等位不切渠道');
+    channelState.release('a');
+
+    channelState.backoffChannel('a', 60, '上游 5xx 退避');
+    const coolOut = {};
+    const cooling = scheduler.select({
+        pools,
+        accounts,
+        body,
+        sessionPin: { provider: 'a', model: 'm1' },
+        pinOut: coolOut
+    });
+    assert.equal(cooling, null);
+    assert.equal(coolOut.reason, 'channelCooling', '退避是不可用，调用方解绑重选');
+});
+
+test('会话渠道锁（02-17）：新会话按渠道并发上限分配会话锁位，满位渠道不出票', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [
+            memberOf('a', 'm1', 'acc-a'),
+            memberOf('b', 'm1', 'acc-b')
+        ],
+        routing: { maxInFlightPerChannel: 1 }
+    });
+    const body = bodyOf();
+    const fullA = (provider) => {
+        if (provider === 'a') {
+            return 1;
+        }
+        return 0;
+    };
+    const picked = scheduler.select({ pools, accounts, body, sessionHeldOf: fullA });
+    assert.equal(picked?.provider, 'b', 'a 已锁满 1 个会话（并发上限 1）→ 新会话去 b');
+    const allFull = () => 1;
+    const none = scheduler.select({ pools, accounts, body, sessionHeldOf: allFull });
+    assert.equal(none, null, '全部渠道会话锁位都满 → 本轮不出票，交给候选 / 备选或排队');
+});
