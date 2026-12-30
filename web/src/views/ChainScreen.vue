@@ -1119,27 +1119,33 @@ onBeforeUnmount(() => {
                             </span>
                         </span>
                         <span class="cs-chain-stack">
-                            <span class="cs-chain-models">
-                                <span
-                                    v-for="model in row.models"
-                                    :key="model.key"
-                                    class="cs-model-chip"
-                                    :title="model.title"
-                                >
-                                    <em>{{ model.label }}</em>
-                                    <b v-if="model.count > 1">×{{ model.count }}</b>
+                            <span class="cs-chain-row">
+                                <span class="cs-chain-row-label is-model">模型</span>
+                                <span class="cs-chain-models">
+                                    <span
+                                        v-for="model in row.models"
+                                        :key="model.key"
+                                        class="cs-model-chip"
+                                        :title="model.title"
+                                    >
+                                        <em>{{ model.label }}</em>
+                                        <b v-if="model.count > 1">×{{ model.count }}</b>
+                                    </span>
+                                    <span v-if="row.models.length === 0" class="cs-more-chip">—</span>
                                 </span>
-                                <span v-if="row.models.length === 0" class="cs-more-chip">—</span>
                             </span>
-                            <span class="cs-chain-channels">
-                                <span
-                                    v-for="channel in row.channels"
-                                    :key="channel.id"
-                                    class="cs-channel-chip"
-                                    :title="channel.id"
-                                >
-                                    <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
-                                    <em>{{ channel.label }}</em>
+                            <span class="cs-chain-row">
+                                <span class="cs-chain-row-label is-channel">渠道</span>
+                                <span class="cs-chain-channels">
+                                    <span
+                                        v-for="channel in row.channels"
+                                        :key="channel.id"
+                                        class="cs-channel-chip"
+                                        :title="channel.id"
+                                    >
+                                        <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
+                                        <em>{{ channel.label }}</em>
+                                    </span>
                                 </span>
                             </span>
                         </span>
@@ -1883,13 +1889,47 @@ onBeforeUnmount(() => {
 .cs-chain-stack {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
+}
+
+/* 每行固定一个「模型 / 渠道」标签列，展开再多芯片也分得清哪行是什么 */
+.cs-chain-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    min-width: 0;
+}
+
+.cs-chain-row-label {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    padding: 2px 0;
+    border-radius: 6px;
+    font-size: clamp(9px, 0.64vw, 11px);
+    font-weight: 650;
+    line-height: 1.35;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+}
+
+.cs-chain-row-label.is-model {
+    background: rgba(79, 70, 229, 0.12);
+    color: #4338ca;
+}
+
+.cs-chain-row-label.is-channel {
+    background: rgba(14, 165, 233, 0.12);
+    color: #0369a1;
 }
 
 .cs-chain-models,
 .cs-chain-channels {
     display: flex;
+    flex: 1 1 auto;
     flex-wrap: wrap;
     align-items: center;
     gap: 5px;
