@@ -645,6 +645,57 @@ export async function runMakeupNow() {
 }
 
 /**
+ * 自定义签到（05-19，独立于每日签到）：状态、刷新、配置、密钥、手动领取、滑块自检。
+ */
+export async function fetchCustomCheckinStatus() {
+    return requestJson('/api/router/custom-checkin/status');
+}
+
+export async function refreshCustomCheckinAccounts() {
+    return requestJson('/api/router/custom-checkin/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+export async function saveCustomCheckinConfig(patch) {
+    return requestJson('/api/router/custom-checkin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+    });
+}
+
+export async function saveCustomCheckinSecrets(payload) {
+    return requestJson('/api/router/custom-checkin/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+}
+
+export async function runCustomCheckinNow(tails) {
+    const body = {};
+    if (Array.isArray(tails)) {
+        body.tails = tails;
+    }
+    return requestJson('/api/router/custom-checkin/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}
+
+export async function runCustomCheckinSelfTest() {
+    return requestJson('/api/router/custom-checkin/selftest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
  * 保存签到配置（整块 checkinMakeup）：与运行参数同一套保存路径，
  * revision 对不上时后端返回 409。
  */
