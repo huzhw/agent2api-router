@@ -20,6 +20,8 @@ const REFRESH_MS = 5000;
 
 const channels = ref([]);
 const routing = ref(null);
+/** 会话锁绑定明细（02-17）：每条 { sessionIdMasked, provider, model, familyKey, until, lastUsedAt } */
+const sessionBindings = ref([]);
 const updatedAt = ref(0);
 const loading = ref(false);
 /** 最近一次拉取失败的原话：首轮读不到时别再摆「没有进行中的请求」误导人 */
@@ -43,6 +45,11 @@ async function pull() {
     try {
         const status = await fetchStatus();
         channels.value = Array.isArray(status.channels) ? status.channels : [];
+        if (Array.isArray(status.sessionBindings)) {
+            sessionBindings.value = status.sessionBindings;
+        } else {
+            sessionBindings.value = [];
+        }
         // 并发上限 / 换号锁时长都跟运行参数走：status 里现成带着 routing，不用另发请求
         if (status.routing) {
             routing.value = status.routing;
@@ -82,11 +89,12 @@ onBeforeUnmount(() => {
     }
 });
 
-/** 只显示「三列里有内容」的渠道：有进行中的请求 / 换号锁 / 暂停号；先后跟渠道顺位（排序表口径）。 */
+/** 只显示「有内容」的渠道：有进行中的请求 / 换号锁 / 会话锁 / 暂停号；先后跟渠道顺位（排序表口径）。 */
 const allBusyChannels = computed(() => (
     (channels.value || [])
         .filter(channel => (
             channel.inFlight > 0 || channel.switchLocked || (channel.cooldowns?.length > 0)
+            || (channel.sessionLock?.held > 0)
         ))
         .sort((left, right) => providerRank(left.provider) - providerRank(right.provider))
 ));
@@ -133,19 +141,30 @@ watch(accessOptions, (options) => {
     accessFilter.value = 'all';
 });
 
-/** 顶部读数：活跃渠道数、进行中请求数、换号锁、暂停中的号。 */
+/** 顶部读数：活跃渠道数、进行中请求数、换号锁、会话锁、暂停中的号。 */
 const stats = computed(() => {
     let inFlight = 0;
     let locked = 0;
     let cooling = 0;
+    // 会话锁按渠道族去重计数（同族多行展示时不能重复加）
+    const boundFamilies = new Set();
+    let sessions = 0;
     for (const channel of busyChannels.value) {
         inFlight += Number(channel.inFlight) || 0;
         if (channel.switchLocked) {
             locked += 1;
         }
         cooling += channel.cooldowns?.length ?? 0;
+        const lock = channel.sessionLock;
+        if (lock && lock.held > 0) {
+            const key = lock.familyKey || channel.provider;
+            if (!boundFamilies.has(key)) {
+                boundFamilies.add(key);
+                sessions += Number(lock.held) || 0;
+            }
+        }
     }
-    return { channels: busyChannels.value.length, inFlight, locked, cooling };
+    return { channels: busyChannels.value.length, inFlight, locked, cooling, sessions };
 });
 
 /** 换号锁时长（运行参数 switchLockSec，秒）：读不到显示「一段时间」兜底。 */
@@ -227,6 +246,45 @@ function coolingTitle(channel) {
         })
         .join('，');
 }
+
+/** 某渠道族上的会话锁绑定（按最近使用倒序），给会话锁列的悬停明细用。 */
+function sessionBindingsOf(channel) {
+    const familyKey = channel.sessionLock?.familyKey || channel.provider;
+    return sessionBindings.value.filter(item => item.familyKey === familyKey);
+}
+
+/** 会话锁剩余时长（毫秒）：10 分钟滑动续期，到点即释放。 */
+function sessionRemainingMs(until) {
+    return Math.max(0, Number(until) - nowTick.value);
+}
+
+/** 会话锁列主文案：已绑会话数 / 锁位上限；没有绑定返回空串（页面显示 —）。 */
+function sessionLockText(channel) {
+    const lock = channel.sessionLock;
+    if (!lock || !(lock.held > 0)) {
+        return '';
+    }
+    return `${lock.held}/${lock.slots} 个会话`;
+}
+
+/** 会话锁列悬停明细：每个绑定会话的打码 id、模型与剩余时长。 */
+function sessionLockTitle(channel) {
+    const lock = channel.sessionLock;
+    const slotText = `已绑 ${lock?.held ?? 0} / 锁位 ${lock?.slots ?? 0}（锁位 = 渠道并发上限）`;
+    const rows = sessionBindingsOf(channel).map(item => {
+        const remain = sessionRemainingMs(item.until);
+        let left = '即将过期';
+        if (remain > 0) {
+            left = `剩 ${fmtDuration(remain)}`;
+        }
+        return `${item.sessionIdMasked} · ${item.model || '未知模型'} · ${left}`;
+    });
+    const lines = [slotText, '同会话 10 分钟内固定走本渠道（每次请求滑动续期）'];
+    for (const row of rows) {
+        lines.push(row);
+    }
+    return lines.join('\n');
+}
 </script>
 
 <template>
@@ -269,7 +327,7 @@ function coolingTitle(channel) {
                 <div class="live-stat">
                     <div class="live-stat-label">活跃渠道</div>
                     <div class="live-stat-value">{{ fmtInt(stats.channels) }}</div>
-                    <div class="live-stat-hint">有进行中的请求 / 换号锁 / 暂停号</div>
+                    <div class="live-stat-hint">有进行中的请求 / 会话锁 / 换号锁 / 暂停号</div>
                 </div>
                 <div class="live-stat">
                     <div class="live-stat-label">进行中的请求</div>
@@ -285,6 +343,11 @@ function coolingTitle(channel) {
                     <div class="live-stat-label">暂停中的账号</div>
                     <div class="live-stat-value">{{ fmtInt(stats.cooling) }}</div>
                     <div class="live-stat-hint">被限流或拒绝后暂停</div>
+                </div>
+                <div class="live-stat">
+                    <div class="live-stat-label">会话锁</div>
+                    <div class="live-stat-value">{{ fmtInt(stats.sessions) }}</div>
+                    <div class="live-stat-hint">同会话 10 分钟内固定走同渠道（每次请求续期）</div>
                 </div>
             </div>
 
@@ -309,7 +372,7 @@ function coolingTitle(channel) {
             <!-- 空态：图标 + 一句说明 -->
             <div v-else-if="busyChannels.length === 0" class="live-empty">
                 <span class="live-empty-icon"><Icon name="pulse" /></span>
-                <p>现在没有进行中的请求、换号锁或暂停中的号。</p>
+                <p>现在没有进行中的请求、会话锁、换号锁或暂停中的号。</p>
                 <span>等 DSH / ZCode 开始用这个入口，这里就会显示谁在干活。</span>
             </div>
 
@@ -318,7 +381,7 @@ function coolingTitle(channel) {
                     <div class="live-section-head">
                         <div class="live-section-title-wrap">
                             <span class="live-section-title">活跃渠道</span>
-                            <span class="live-section-sub">一个渠道一个账号 · 默认最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可单独调） · 换号锁只挡换号，不挡请求</span>
+                            <span class="live-section-sub">一个渠道一个账号 · 默认最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可单独调） · 会话锁按并发上限分锁位（同会话 10 分钟固定走同渠道） · 换号锁只挡换号，不挡请求</span>
                         </div>
                         <span class="live-count">{{ busyChannels.length }} 个渠道</span>
                     </div>
@@ -328,6 +391,7 @@ function coolingTitle(channel) {
                                 <col class="c-ch" />
                                 <col class="c-acc" />
                                 <col class="c-doing" />
+                                <col class="c-session" />
                                 <col class="c-lock" />
                                 <col class="c-rest" />
                             </colgroup>
@@ -336,6 +400,7 @@ function coolingTitle(channel) {
                                     <th>渠道</th>
                                     <th>当前账号</th>
                                     <th>进行中</th>
+                                    <th>会话锁</th>
                                     <th>换号稳定锁</th>
                                     <th>暂停中的账号</th>
                                 </tr>
@@ -365,6 +430,16 @@ function coolingTitle(channel) {
                                     <td class="num">
                                         <span v-if="channel.inFlight > 0" class="live-state is-ok">
                                             <i class="live-dot"></i>{{ channel.inFlight }} 个
+                                        </span>
+                                        <span v-else class="live-idle">—</span>
+                                    </td>
+                                    <td class="num">
+                                        <span
+                                            v-if="sessionLockText(channel)"
+                                            class="live-state is-session"
+                                            :title="sessionLockTitle(channel)"
+                                        >
+                                            <i class="live-dot"></i>{{ sessionLockText(channel) }}
                                         </span>
                                         <span v-else class="live-idle">—</span>
                                     </td>
@@ -439,9 +514,10 @@ function coolingTitle(channel) {
     align-items: center;
 }
 
+/* 统计条：五张卡并排（会话锁卡用紫色条） */
 .live-stats {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 10px;
     padding: 12px 16px 0;
     flex-shrink: 0;
@@ -479,6 +555,10 @@ function coolingTitle(channel) {
 
 .live-stat:nth-child(4)::before {
     background: linear-gradient(180deg, #fb7185 0%, #dc2626 100%);
+}
+
+.live-stat:nth-child(5)::before {
+    background: linear-gradient(180deg, #a78bfa 0%, #7c3aed 100%);
 }
 
 .live-stat-label {
@@ -576,23 +656,27 @@ function coolingTitle(channel) {
 }
 
 .live-table col.c-ch {
-    width: 24%;
+    width: 22%;
 }
 
 .live-table col.c-acc {
-    width: 24%;
+    width: 20%;
 }
 
 .live-table col.c-doing {
-    width: 12%;
+    width: 10%;
+}
+
+.live-table col.c-session {
+    width: 15%;
 }
 
 .live-table col.c-lock {
-    width: 18%;
+    width: 15%;
 }
 
 .live-table col.c-rest {
-    width: 22%;
+    width: 18%;
 }
 
 .live-table th {
@@ -714,6 +798,13 @@ function coolingTitle(channel) {
     color: #b91c1c;
     border-color: #f6c9c9;
     background: linear-gradient(180deg, #fff6f6 0%, #ffeded 100%);
+}
+
+/* 会话锁 chip：靛紫系，与换号锁琥珀 / 暂停红区分开 */
+.live-state.is-session {
+    color: #5b21b6;
+    border-color: #ddd0f8;
+    background: linear-gradient(180deg, #faf7ff 0%, #f1ebff 100%);
 }
 
 .live-idle {

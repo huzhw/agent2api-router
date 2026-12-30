@@ -46,6 +46,7 @@ import { createChannelRank } from './channelRank.js';
 import { createRequestArchive } from './requestArchive.js';
 import { createCreditDaily } from './creditDaily.js';
 import { createChannelState } from './channelState.js';
+import { createSessionBinding } from './sessionBinding.js';
 import { createStatePersistence } from './statePersistence.js';
 import { buildPublicModelIdentity } from './publicModelIdentity.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -209,6 +210,8 @@ setInterval(pruneTaskFails, 24 * 60 * 60 * 1000).unref();
 // 惩罚状态 Redis 持久化：先建持久化层与渠道状态，registry 的活跃号续期要用它们
 const persistence = createStatePersistence({ redis: config.redis, logLine });
 const channelState = createChannelState(config, persistence);
+// 会话 → 渠道绑定锁（02-17）：在 index.js 建、proxy 注入同一份，实时状态页才能读出绑定数
+const sessionBinding = createSessionBinding();
 // 渠道排序表：所有页面渠道先后的唯一真源，定时任务按消耗账本累计刷新（registry 只读它）
 const channelRank = createChannelRank({ pool: routingStore.pool, logLine });
 // 余额区间限制（迟滞开关）：Router 选路层按来源读数判断「攒分中 / 放量中」，
@@ -4018,8 +4021,44 @@ app.get('/api/router/status', async () => {
         return egress ? { egress: egress.key, egressLabel: egress.label } : null;
     };
 
+    /** 会话锁读数（02-17）：绑定快照扫一次，渠道行只数本族，明细统一打码下发 */
+    const now = Date.now();
+    const bindingRows = sessionBinding.snapshot(now).map(item => {
+        const text = String(item.sessionId ?? '');
+        let masked = text;
+        if (text.length > 12) {
+            masked = `${text.slice(0, 6)}…${text.slice(-4)}`;
+        }
+        return {
+            sessionIdMasked: masked,
+            provider: item.provider,
+            model: item.model,
+            familyKey: item.familyKey,
+            /** 到期时刻（毫秒）：前端按 nowTick 自走倒计时（10 分钟滑动续期，每次请求都续） */
+            until: item.until,
+            lastUsedAt: item.at
+        };
+    });
+    const sessionHeldByFamily = new Map();
+    for (const row of bindingRows) {
+        const held = sessionHeldByFamily.get(row.familyKey) ?? 0;
+        sessionHeldByFamily.set(row.familyKey, held + 1);
+    }
+    /** 渠道族 → 该渠道的会话锁位上限（与 proxy 选路同口径：渠道并发上限） */
+    const sessionSlotsOf = (provider) => {
+        const familyKey = channelState.familyKeyOf(provider);
+        let limit = 1;
+        const raw = Number(channelState.maxInFlightOf(provider));
+        if (Number.isFinite(raw) && raw >= 1) {
+            limit = Math.floor(raw);
+        }
+        return { held: sessionHeldByFamily.get(familyKey) ?? 0, slots: limit, familyKey };
+    };
+
     const channels = channelState.snapshot().map(channel => ({
         ...channel,
+        /** 会话锁读数（02-17）：本族已绑定会话数 / 锁位上限（锁位 = 渠道并发上限） */
+        sessionLock: sessionSlotsOf(channel.provider),
         /** 族成员渠道 id（单成员族 = 独立渠道）；前端把族键状态摊回成员渠道显示 */
         members: membersOfFamily(channel.provider),
         activeAccountName: accountNameOf(channel.activeAccountId),
@@ -4041,6 +4080,8 @@ app.get('/api/router/status', async () => {
 
     return {
         channels,
+        /** 会话锁绑定明细（02-17）：sessionId 打码，页面悬停看「哪个会话绑在哪条渠道、还剩多久」 */
+        sessionBindings: bindingRows,
         /** 特性限制（账号不支持工具调用）与模型条目排除，管理台展示用 */
         restrictions: channelState.restrictions(),
         /** 惩罚状态持久化模式：redis / memory（降级）/ disabled */
@@ -5304,7 +5345,8 @@ registerProxy({
         if (dailyCallLimit) {
             dailyCallLimit.record(accountId);
         }
-    }
+    },
+    sessionBinding
 });
 
 // 非接口路径回退到 index.html（前端单页），接口路径返回 404 JSON。
