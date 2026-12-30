@@ -730,6 +730,68 @@ const detailErrorText = computed(() => {
     return `读取换号明细失败：${text}`;
 });
 
+/**
+ * 错误原文 → 人话：
+ * 上游错误常带一长串 JSON（甚至截断），这里优先取 `message` 字段，
+ * 保留「上游 503」这种前缀；解析不了才退回压成一行的截断文本。
+ */
+function humanErrorOf(raw) {
+    const text = textOf(raw).trim();
+    if (!text) {
+        return '';
+    }
+    let prefix = text;
+    let payload = null;
+    const brace = text.indexOf('{');
+    if (brace >= 0) {
+        prefix = text.slice(0, brace).trim();
+        const jsonText = text.slice(brace).trim();
+        try {
+            payload = JSON.parse(jsonText);
+        } catch {
+            payload = null;
+        }
+    }
+    let message = '';
+    if (payload && typeof payload === 'object') {
+        if (payload.error) {
+            if (typeof payload.error === 'string') {
+                message = payload.error;
+            } else if (typeof payload.error.message === 'string') {
+                message = payload.error.message;
+            }
+        }
+        if (!message && typeof payload.message === 'string') {
+            message = payload.message;
+        }
+    }
+    if (!message) {
+        // JSON 被截断时 parse 会失败，直接从原文里抠 message 文本
+        const match = text.match(/"message"\s*:\s*"([\s\S]*?)(?:"|$)/);
+        if (match && match[1]) {
+            message = match[1];
+        }
+    }
+    if (message) {
+        const cleanMessage = message.replace(/\\"/g, '"').replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim();
+        if (cleanMessage) {
+            let cleanPrefix = prefix.replace(/[:：]\s*$/, '').trim();
+            if (!cleanPrefix) {
+                return cleanMessage;
+            }
+            if (cleanMessage.indexOf(cleanPrefix) === 0 || cleanMessage.indexOf('上游') >= 0) {
+                return cleanMessage;
+            }
+            return `${cleanPrefix}，${cleanMessage}`;
+        }
+    }
+    let clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length > 120) {
+        clean = `${clean.slice(0, 120)}…`;
+    }
+    return clean;
+}
+
 /** 换号事件 → 页面行；去掉原始账号，统一脱敏成短号 */
 const switchRows = computed(() => {
     const list = Array.isArray(detail.switches) ? detail.switches : [];
@@ -769,17 +831,13 @@ const switchRows = computed(() => {
         if (fromAccountRaw) {
             fromAccount = maskAccount(accountShort(fromAccountRaw));
         }
-        let toAccount = '—';
+        let toAccount = '';
         if (toAccountRaw) {
             toAccount = maskAccount(accountShort(toAccountRaw));
         }
         let hasFrom = false;
         if (fromProvider || fromAccountRaw) {
             hasFrom = true;
-        }
-        let fromSideLabel = '新启用';
-        if (hasFrom) {
-            fromSideLabel = '换自';
         }
 
         let reason = textOf(event.reasonText);
@@ -799,9 +857,18 @@ const switchRows = computed(() => {
             }
         }
         const failErrorFull = textOf(event.failError);
-        let failError = failErrorFull;
-        if (failError.length > 220) {
-            failError = `${failError.slice(0, 220)}…`;
+        const humanError = humanErrorOf(event.failError);
+        let reasonLine = reason;
+        if (humanError) {
+            reasonLine = humanError;
+        } else if (failStatusText && reason) {
+            if (reason.indexOf('上游') >= 0 || reason.indexOf('连接') >= 0) {
+                reasonLine = `${reason}（${failStatusText}）`;
+            } else {
+                reasonLine = `${failStatusText}，${reason}`;
+            }
+        } else if (!reasonLine) {
+            reasonLine = failStatusText;
         }
 
         let modelText = textOf(event.toModel);
@@ -825,13 +892,23 @@ const switchRows = computed(() => {
         const ts = numOf(event.ts);
         const attempt = numOf(event.attempt);
         const requestId = textOf(event.requestId);
+        const tipParts = [fmtFullTime(ts)];
+        if (requestId) {
+            tipParts.push(`请求 ${requestId}`);
+        }
+        if (attempt > 0) {
+            tipParts.push(`第 ${attempt} 次尝试`);
+        }
+        if (tierText) {
+            tipParts.push(tierText);
+        }
+        if (failErrorFull) {
+            tipParts.push(`错误原文：${failErrorFull}`);
+        }
         rows.push({
             key: `${requestId}-${attempt}-${ts}-${index}`,
             time: fmtClock(ts),
             fullTime: fmtFullTime(ts),
-            requestShort: shortRequestId(requestId),
-            requestId,
-            attempt,
             causeLabel,
             causeTone,
             fromProvider,
@@ -841,13 +918,9 @@ const switchRows = computed(() => {
             fromAccount,
             toAccount,
             hasFrom,
-            fromSideLabel,
-            reason,
-            failStatusText,
-            failError,
-            failErrorFull,
+            reasonLine,
             modelText,
-            tierText
+            tip: tipParts.join(' · ')
         });
         index += 1;
     }
@@ -1296,58 +1369,44 @@ onBeforeUnmount(() => {
                             :class="`is-${item.causeTone}`"
                         >
                             <span class="cs-event-node"><i></i></span>
-                            <article class="cs-event-card">
+                            <article class="cs-event-card" :title="item.tip">
                                 <header class="cs-event-head">
                                     <span class="cs-event-time" :title="item.fullTime">{{ item.time }}</span>
                                     <span class="cs-event-cause" :class="`is-${item.causeTone}`">{{ item.causeLabel }}</span>
-                                    <span v-if="item.attempt > 0" class="cs-event-chip">第 {{ item.attempt }} 次尝试</span>
-                                    <span v-if="item.tierText" class="cs-event-chip">{{ item.tierText }}</span>
                                 </header>
 
                                 <div class="cs-event-route">
-                                    <div class="cs-event-side is-from">
-                                        <span class="cs-event-side-label">{{ item.fromSideLabel }}</span>
-                                        <template v-if="item.hasFrom">
-                                            <span class="cs-event-channel">
-                                                <ProviderLogo
-                                                    :provider="item.fromProvider"
-                                                    :label="item.fromProviderLabel"
-                                                    :size="16"
-                                                    :radius="4"
-                                                />
-                                                <em>{{ item.fromProviderLabel }}</em>
-                                            </span>
-                                            <span v-if="item.fromAccount" class="cs-event-account">{{ item.fromAccount }}</span>
-                                        </template>
-                                        <span v-else class="cs-event-none">无旧号（首次激活）</span>
-                                    </div>
+                                    <span v-if="item.hasFrom" class="cs-event-endpoint is-from">
+                                        <ProviderLogo
+                                            :provider="item.fromProvider"
+                                            :label="item.fromProviderLabel"
+                                            :size="16"
+                                            :radius="4"
+                                        />
+                                        <em>{{ item.fromProviderLabel }}</em>
+                                        <small v-if="item.fromAccount">({{ item.fromAccount }})</small>
+                                    </span>
+                                    <span v-else class="cs-event-none">无旧号（首次激活）</span>
                                     <span class="cs-event-arrow">→</span>
-                                    <div class="cs-event-side is-to">
-                                        <span class="cs-event-side-label">换到</span>
-                                        <span class="cs-event-channel">
-                                            <ProviderLogo
-                                                :provider="item.toProvider"
-                                                :label="item.toProviderLabel"
-                                                :size="16"
-                                                :radius="4"
-                                            />
-                                            <em>{{ item.toProviderLabel }}</em>
-                                        </span>
-                                        <span class="cs-event-account">{{ item.toAccount }}</span>
-                                    </div>
+                                    <span class="cs-event-endpoint is-to">
+                                        <ProviderLogo
+                                            :provider="item.toProvider"
+                                            :label="item.toProviderLabel"
+                                            :size="16"
+                                            :radius="4"
+                                        />
+                                        <em>{{ item.toProviderLabel }}</em>
+                                        <small v-if="item.toAccount">({{ item.toAccount }})</small>
+                                    </span>
                                 </div>
 
-                                <p class="cs-event-reason">{{ item.reason }}</p>
-
-                                <div class="cs-event-meta">
-                                    <span v-if="item.modelText" class="cs-event-chip is-model">{{ item.modelText }}</span>
-                                    <span v-if="item.failStatusText" class="cs-event-chip is-danger">{{ item.failStatusText }}</span>
-                                    <span
-                                        v-if="item.failError"
-                                        class="cs-event-error"
-                                        :title="item.failErrorFull"
-                                    >{{ item.failError }}</span>
-                                    <span class="cs-event-req" :title="item.requestId">{{ item.requestShort }}</span>
+                                <div class="cs-event-line">
+                                    <span class="cs-event-line-label">原因</span>
+                                    <span class="cs-event-line-text is-reason">{{ item.reasonLine }}</span>
+                                </div>
+                                <div v-if="item.modelText" class="cs-event-line">
+                                    <span class="cs-event-line-label">模型</span>
+                                    <span class="cs-event-line-text">{{ item.modelText }}</span>
                                 </div>
                             </article>
                         </li>
@@ -2577,77 +2636,43 @@ onBeforeUnmount(() => {
     color: var(--cs-info);
 }
 
-.cs-event-chip {
-    padding: 2px 7px;
-    border-radius: 6px;
-    background: rgba(100, 116, 139, 0.1);
-    color: var(--cs-muted);
-    font-size: clamp(9.5px, 0.66vw, 11px);
-    white-space: nowrap;
-}
-
-.cs-event-chip.is-model {
-    background: rgba(79, 70, 229, 0.08);
-    color: #4338ca;
-}
-
-.cs-event-chip.is-danger {
-    background: var(--cs-danger-soft);
-    color: var(--cs-danger);
-}
-
 .cs-event-route {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     margin-top: 10px;
 }
 
-.cs-event-side {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    padding: 8px 10px;
-    border-radius: 10px;
-    background: rgba(248, 250, 252, 0.9);
-    border: 1px solid var(--cs-line);
-}
-
-.cs-event-side.is-to {
-    background: rgba(238, 242, 255, 0.65);
-    border-color: rgba(79, 70, 229, 0.16);
-}
-
-.cs-event-side-label {
-    color: var(--cs-faint);
-    font-size: clamp(9px, 0.62vw, 10.5px);
-    font-weight: 600;
-    letter-spacing: 0.04em;
-}
-
-.cs-event-channel {
+.cs-event-endpoint {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     min-width: 0;
+    padding: 5px 9px;
+    border: 1px solid var(--cs-line);
+    border-radius: 9px;
+    background: rgba(248, 250, 252, 0.92);
 }
 
-.cs-event-channel em {
-    overflow: hidden;
+.cs-event-endpoint.is-to {
+    border-color: rgba(79, 70, 229, 0.16);
+    background: rgba(238, 242, 255, 0.7);
+}
+
+.cs-event-endpoint em {
     font-size: clamp(11px, 0.78vw, 13px);
     font-style: normal;
     font-weight: 650;
-    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.cs-event-account {
+.cs-event-endpoint small {
     color: var(--cs-muted);
     font-family: var(--font-mono);
     font-size: clamp(10px, 0.7vw, 11.5px);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .cs-event-none {
@@ -2662,36 +2687,36 @@ onBeforeUnmount(() => {
     line-height: 1;
 }
 
-.cs-event-reason {
-    margin: 9px 0 0;
-    color: var(--cs-text-soft);
-    font-size: clamp(11px, 0.78vw, 12.5px);
-    line-height: 1.45;
-}
-
-.cs-event-meta {
+.cs-event-line {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
+    align-items: flex-start;
+    gap: 8px;
     margin-top: 8px;
 }
 
-.cs-event-error {
-    flex: 1 1 200px;
-    overflow: hidden;
-    color: var(--cs-danger);
-    font-size: clamp(9.5px, 0.66vw, 11px);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+.cs-event-line-label {
+    flex: 0 0 auto;
+    min-width: 30px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(100, 116, 139, 0.1);
+    color: var(--cs-muted);
+    font-size: clamp(9px, 0.62vw, 10.5px);
+    font-weight: 650;
+    line-height: 1.5;
 }
 
-.cs-event-req {
-    margin-left: auto;
-    color: var(--cs-faint);
-    font-family: var(--font-mono);
-    font-size: clamp(9.5px, 0.66vw, 11px);
-    white-space: nowrap;
+.cs-event-line-text {
+    min-width: 0;
+    color: var(--cs-text-soft);
+    font-size: clamp(11px, 0.78vw, 12.5px);
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+.cs-event-line-text.is-reason {
+    color: var(--cs-text);
+    font-weight: 600;
 }
 
 .cs-drawer-foot {
