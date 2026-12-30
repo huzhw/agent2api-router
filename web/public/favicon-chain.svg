@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Agent2API 链路大屏">
+    <!-- 背景：琥珀橙渐变圆角方块，与管理台绿色圆形、网关蓝色方块区分开 -->
+    <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#f59e0b" />
+            <stop offset="1" stop-color="#ea580c" />
+        </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="32" height="32" rx="8" fill="url(#bg)" />
+    <!-- 链环：表示实时链路 -->
+    <g transform="translate(2 2) scale(1.1667)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </g>
+</svg>

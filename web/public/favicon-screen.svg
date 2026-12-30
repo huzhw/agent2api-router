@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Agent2API 监控大屏">
+    <!-- 背景：紫红渐变圆角方块，与管理台绿色圆形、网关蓝色方块区分开 -->
+    <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#7c3aed" />
+            <stop offset="1" stop-color="#c026d3" />
+        </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="32" height="32" rx="8" fill="url(#bg)" />
+    <!-- 监测脉冲线：表示监控大屏的实时读数 -->
+    <path d="M4.8 16.4 H9.6 L12.1 9.2 L15.9 22.8 L18.6 12.6 L20.7 16.4 H27.2" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
