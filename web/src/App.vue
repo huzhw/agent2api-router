@@ -197,7 +197,7 @@ const STATIC_BUSINESSES = [
                 title: '运营',
                 items: [
                     { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-                    { id: 'customcheckin', label: '自定义签到', icon: 'calendar', hint: '官方需手动点领的积分（小浣熊每日积分）：Edge 过滑块领取，独立于每日签到' },
+                    { id: 'customcheckin', label: '自定义签到', icon: 'calendar', hint: '官方需手动点领的积分（小浣熊每日积分）：专用 Chromium 浏览器过验证领取，独立于每日签到' },
                     { id: 'makeuplogs', label: '签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试 / 本次所得' },
                     { id: 'creditdaily', label: '每日积分', icon: 'stack', hint: '每个号每天多了多少积分、其中多少是签到得的（按天 / 按渠道 / 逐号，只读）' },
                     { id: 'balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Router 按渠道节拍逐号查余额（发现网关自动查询开着会自动关闭）' },
@@ -1120,7 +1120,7 @@ for (const id of ['mp-accounts', 'mp-limiters', 'mp-models', 'mp-mapping', 'mp-o
  * 三套菜单：
  * 1) 顶部：子系统（路由中心 / 各接入，按 /api/router/access 动态生成）；
  * 2) 最左：常用页面，常显；
- * 3) 第三套：不常用页面，点击「日志与诊断 / 模型知识库 / 策略与设置 / 模型与能力」才展开。
+ * 3) 第三套：左栏底部族入口（NAV_SUBMENUS，如「运行与模型」「模型池配置」「策略与设置」），点族入口进族，子页在内容区导航卡片里切换。
  */
 const NAV_COMMON = {
     route: [
@@ -1131,11 +1131,10 @@ const NAV_COMMON = {
     ],
     agent2api: [
         // 账号放第一项：进这块接入先看号（接入总览仍保留页面与深链，页面头右上角可进）
-        { title: '核心运行', ids: ['accounts', 'limiters', 'balancerange', 'a2a-overview', 'a2a-stats', 'models'] },
-        { title: '签到与巡检', ids: ['makeup', 'customcheckin', 'makeuplogs', 'balancepatrol'] },
-        { title: '日志', ids: ['acc-requests', 'changes'] },
+        // 左栏只常显账号/限制与签到高频 6 页，其余收进下方 NAV_SUBMENUS.agent2api 族入口，页面 id 与深链不变
+        { title: '核心运行', ids: ['accounts', 'limiters', 'balancerange'] },
+        { title: '签到与巡检', ids: ['makeup', 'customcheckin', 'balancepatrol'] }
         // 保留积分（reserve）功能已停用，左栏不展示；页面、接口与 #/reserve 深链都保留
-        { title: '任务与规则', ids: ['acc-tasks', 'a2a-auto', 'acc-rules'] }
     ],
     zcode2api: [
         { title: '核心运行', ids: ['z2a-accounts', 'z2a-quota', 'z2a-tiers', 'z2a-models', 'z2a-settings'] },
@@ -1195,6 +1194,24 @@ const NAV_SUBMENUS = {
         }
     ],
     agent2api: [
+        {
+            key: 'overview-models',
+            label: '运行与模型',
+            icon: 'stack',
+            ids: ['a2a-overview', 'a2a-stats', 'models']
+        },
+        {
+            key: 'logs',
+            label: '日志与记录',
+            icon: 'list',
+            ids: ['acc-requests', 'makeuplogs', 'changes']
+        },
+        {
+            key: 'tasks-rules',
+            label: '任务与规则',
+            icon: 'clock',
+            ids: ['acc-tasks', 'a2a-auto', 'acc-rules']
+        },
         {
             key: 'models',
             label: '模型池配置',
