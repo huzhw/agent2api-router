@@ -156,6 +156,13 @@ function shortRequestId(id) {
 // ── 实时链路（会话分组） ────────────────────────────────────
 
 /**
+ * 链路固定顺序：会话首次出现时按出现先后分配序号（新会话置顶），后续刷新不再按最近活动重排，
+ * 避免每 5 秒轮询卡片上下乱跳。会话从最近流水窗口滚出后清掉序号，下次再出现按新会话置顶。
+ */
+const chainOrder = new Map();
+let chainOrderSeq = 0;
+
+/**
  * 最近请求流水的会话分组。
  *
  * 同一 sessionId 归一条链路；没有 sessionId 的请求按 requestId 各自算一条匿名链路。
@@ -376,7 +383,27 @@ const chainList = computed(() => {
             resultText
         });
     }
+    // 固定顺序：先按最近活动排（首轮的新会话按活跃度从新到旧），再给首次出现的会话分配更大的序号；
+    // 之后新会话拿更大的序号置顶，老卡片序号不变、位置不动。
     list.sort((left, right) => right.lastAt - left.lastAt);
+    const activeKeys = new Set();
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+        const item = list[index];
+        activeKeys.add(item.key);
+        let order = chainOrder.get(item.key);
+        if (order === undefined) {
+            chainOrderSeq += 1;
+            order = chainOrderSeq;
+            chainOrder.set(item.key, order);
+        }
+        item.order = order;
+    }
+    for (const key of [...chainOrder.keys()]) {
+        if (!activeKeys.has(key)) {
+            chainOrder.delete(key);
+        }
+    }
+    list.sort((left, right) => right.order - left.order);
     return list;
 });
 
@@ -705,11 +732,34 @@ const detailCountText = computed(() => {
     return fmtInt(detail.total);
 });
 
+/** 这些换号事件涉及多少个请求（按 requestId 去重） */
+const detailRequestCount = computed(() => {
+    const list = Array.isArray(detail.switches) ? detail.switches : [];
+    const ids = new Set();
+    for (const event of list) {
+        if (!event) {
+            continue;
+        }
+        const id = textOf(event.requestId);
+        if (id) {
+            ids.add(id);
+        }
+    }
+    return ids.size;
+});
+
+const detailRequestCountText = computed(() => {
+    if (!detail.loaded) {
+        return '—';
+    }
+    return fmtInt(detailRequestCount.value);
+});
+
 const detailFooterText = computed(() => {
     if (!detail.loaded) {
         return '正在读取当日换号明细';
     }
-    return `共 ${fmtInt(detail.total)} 条换号 · 当日全部`;
+    return `共 ${fmtInt(detail.total)} 条换号事件 · ${fmtInt(detailRequestCount.value)} 个请求 · 当日全部`;
 });
 
 const detailUpdatedText = computed(() => {
@@ -907,6 +957,12 @@ const switchRows = computed(() => {
         }
         rows.push({
             key: `${requestId}-${attempt}-${ts}-${index}`,
+            ts,
+            attempt,
+            requestId,
+            causeRaw: cause,
+            reasonRaw: textOf(event.reason),
+            failStatusRaw: textOf(event.failStatus),
             time: fmtClock(ts),
             fullTime: fmtFullTime(ts),
             causeLabel,
@@ -925,6 +981,160 @@ const switchRows = computed(() => {
         index += 1;
     }
     return rows;
+});
+
+/** 展开「同路线多次换号」明细的卡片 key 集合 */
+const expandedSwitchKeys = ref(new Set());
+
+function toggleSwitchGroup(key) {
+    const next = new Set(expandedSwitchKeys.value);
+    if (next.has(key)) {
+        next.delete(key);
+    } else {
+        next.add(key);
+    }
+    expandedSwitchKeys.value = next;
+}
+
+/**
+ * 换号卡片（合并视图）：
+ * - 同一 requestId 的多条换号事件串成一条链（旧 → 新，如 Loomy → AMD → Genpilot）；
+ * - 路线（起点渠道 → 终点渠道，串链则含中间渠道）+ 原因 + 模型相同的链合并成一张卡，
+ *   显示 ×N 次与最近时间；卡片里点「展开明细」或悬停标题可看每次时间与请求号。
+ */
+const switchGroups = computed(() => {
+    const rows = switchRows.value;
+    if (rows.length === 0) {
+        return [];
+    }
+    // 1) 按请求分组，同一请求的多次换号串成一条链
+    const chainBuckets = [];
+    const bucketByRequest = new Map();
+    for (const row of rows) {
+        if (!row.requestId) {
+            chainBuckets.push({ rows: [row] });
+            continue;
+        }
+        const bucket = bucketByRequest.get(row.requestId);
+        if (bucket) {
+            bucket.rows.push(row);
+        } else {
+            const created = { rows: [row] };
+            bucketByRequest.set(row.requestId, created);
+            chainBuckets.push(created);
+        }
+    }
+    const chains = [];
+    for (const bucket of chainBuckets) {
+        const events = bucket.rows.slice().sort((left, right) => {
+            if (left.ts !== right.ts) {
+                return left.ts - right.ts;
+            }
+            return left.attempt - right.attempt;
+        });
+        const first = events[0];
+        const last = events[events.length - 1];
+        const steps = [];
+        if (first.hasFrom) {
+            steps.push({
+                provider: first.fromProvider,
+                label: first.fromProviderLabel,
+                account: first.fromAccount
+            });
+        }
+        for (const event of events) {
+            steps.push({
+                provider: event.toProvider,
+                label: event.toProviderLabel,
+                account: event.toAccount
+            });
+        }
+        // 链路里只要有一跳是失败触发，就按「失败触发」标红
+        let causeLabel = last.causeLabel;
+        let causeTone = last.causeTone;
+        for (const event of events) {
+            if (event.causeRaw === 'failure') {
+                causeLabel = '失败触发';
+                causeTone = 'danger';
+                break;
+            }
+        }
+        const routeKey = steps.map(step => step.provider).join('>');
+        const reasonKey = events.map(event => `${event.causeRaw}:${event.reasonRaw}:${event.failStatusRaw}`).join('|');
+        const signature = `${routeKey}|${reasonKey}|${last.modelText}`;
+        const tipText = events.map(event => event.tip).join(' ； ');
+        chains.push({
+            signature,
+            ts: last.ts,
+            time: last.time,
+            fullTime: last.fullTime,
+            causeLabel,
+            causeTone,
+            steps,
+            reasonLine: last.reasonLine,
+            modelText: last.modelText,
+            requestId: last.requestId,
+            attempt: last.attempt,
+            eventCount: events.length,
+            tip: tipText
+        });
+    }
+    // 2) 同一路线（含原因、模型）的链合并成一张卡
+    const groupByKey = new Map();
+    const groups = [];
+    for (const chain of chains) {
+        let group = groupByKey.get(chain.signature);
+        if (!group) {
+            group = {
+                key: chain.signature,
+                ts: chain.ts,
+                time: chain.time,
+                fullTime: chain.fullTime,
+                causeLabel: chain.causeLabel,
+                causeTone: chain.causeTone,
+                steps: chain.steps,
+                reasonLine: chain.reasonLine,
+                modelText: chain.modelText,
+                count: 0,
+                occurrences: [],
+                tipLines: []
+            };
+            groupByKey.set(chain.signature, group);
+            groups.push(group);
+        }
+        group.count += 1;
+        group.tipLines.push(`${chain.time} 请求 ${shortRequestId(chain.requestId)}：${chain.reasonLine}`);
+        let attemptLabel = '请求前换号';
+        if (chain.attempt > 0) {
+            attemptLabel = `第 ${chain.attempt} 次尝试`;
+        }
+        if (chain.eventCount > 1) {
+            attemptLabel = `${attemptLabel} · 连换 ${chain.eventCount} 次`;
+        }
+        group.occurrences.push({
+            key: `${chain.requestId}-${chain.ts}`,
+            time: chain.time,
+            fullTime: chain.fullTime,
+            requestShort: shortRequestId(chain.requestId),
+            attemptLabel,
+            tip: chain.tip
+        });
+        if (chain.ts > group.ts) {
+            group.ts = chain.ts;
+            group.time = chain.time;
+            group.fullTime = chain.fullTime;
+            group.causeLabel = chain.causeLabel;
+            group.causeTone = chain.causeTone;
+            group.steps = chain.steps;
+            group.reasonLine = chain.reasonLine;
+            group.modelText = chain.modelText;
+        }
+    }
+    for (const group of groups) {
+        group.tip = group.tipLines.join('\n');
+    }
+    groups.sort((left, right) => right.ts - left.ts);
+    return groups;
 });
 
 async function loadDetail(row) {
@@ -1240,7 +1450,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <footer class="cs-panel-foot">
-                    <span>按最近活动排序</span>
+                    <span>新会话置顶 · 老会话位置固定不跳</span>
                     <span class="cs-panel-foot-right">共 {{ fmtInt(chainList.length) }} 条链路</span>
                 </footer>
             </section>
@@ -1339,6 +1549,7 @@ onBeforeUnmount(() => {
                             <span>请求 <b>{{ fmtInt(selectedChain.requests) }}</b></span>
                             <span v-if="selectedChain.attempts > selectedChain.requests">尝试 <b>{{ fmtInt(selectedChain.attempts) }}</b></span>
                             <span>换号 <b>{{ detailCountText }}</b></span>
+                            <span>涉及请求 <b>{{ detailRequestCountText }}</b></span>
                             <span>Token <b>{{ selectedChain.tokenText }}</b></span>
                         </div>
                     </div>
@@ -1363,7 +1574,7 @@ onBeforeUnmount(() => {
 
                     <ol v-else class="cs-timeline">
                         <li
-                            v-for="item in switchRows"
+                            v-for="item in switchGroups"
                             :key="item.key"
                             class="cs-event"
                             :class="`is-${item.causeTone}`"
@@ -1373,31 +1584,27 @@ onBeforeUnmount(() => {
                                 <header class="cs-event-head">
                                     <span class="cs-event-time" :title="item.fullTime">{{ item.time }}</span>
                                     <span class="cs-event-cause" :class="`is-${item.causeTone}`">{{ item.causeLabel }}</span>
+                                    <span v-if="item.count > 1" class="cs-event-count">×{{ item.count }}</span>
+                                    <span v-if="item.steps.length > 2" class="cs-event-chain">连换 {{ item.steps.length - 1 }} 次</span>
                                 </header>
 
                                 <div class="cs-event-route">
-                                    <span v-if="item.hasFrom" class="cs-event-endpoint is-from">
-                                        <ProviderLogo
-                                            :provider="item.fromProvider"
-                                            :label="item.fromProviderLabel"
-                                            :size="16"
-                                            :radius="4"
-                                        />
-                                        <em>{{ item.fromProviderLabel }}</em>
-                                        <small v-if="item.fromAccount">({{ item.fromAccount }})</small>
-                                    </span>
-                                    <span v-else class="cs-event-none">无旧号（首次激活）</span>
-                                    <span class="cs-event-arrow">→</span>
-                                    <span class="cs-event-endpoint is-to">
-                                        <ProviderLogo
-                                            :provider="item.toProvider"
-                                            :label="item.toProviderLabel"
-                                            :size="16"
-                                            :radius="4"
-                                        />
-                                        <em>{{ item.toProviderLabel }}</em>
-                                        <small v-if="item.toAccount">({{ item.toAccount }})</small>
-                                    </span>
+                                    <template v-for="(step, stepIndex) in item.steps" :key="`${step.provider}-${stepIndex}`">
+                                        <span
+                                            v-if="stepIndex > 0"
+                                            class="cs-event-arrow"
+                                        >→</span>
+                                        <span class="cs-event-endpoint" :class="{ 'is-to': stepIndex === item.steps.length - 1 }">
+                                            <ProviderLogo
+                                                :provider="step.provider"
+                                                :label="step.label"
+                                                :size="16"
+                                                :radius="4"
+                                            />
+                                            <em>{{ step.label }}</em>
+                                            <small v-if="step.account">({{ step.account }})</small>
+                                        </span>
+                                    </template>
                                 </div>
 
                                 <div class="cs-event-line">
@@ -1407,6 +1614,29 @@ onBeforeUnmount(() => {
                                 <div v-if="item.modelText" class="cs-event-line">
                                     <span class="cs-event-line-label">模型</span>
                                     <span class="cs-event-line-text">{{ item.modelText }}</span>
+                                </div>
+
+                                <div v-if="item.count > 1" class="cs-event-occurrences">
+                                    <button
+                                        class="cs-event-toggle"
+                                        type="button"
+                                        @click="toggleSwitchGroup(item.key)"
+                                    >
+                                        <span v-if="expandedSwitchKeys.has(item.key)">收起明细</span>
+                                        <span v-else>展开 {{ item.count }} 次明细</span>
+                                    </button>
+                                    <ul v-if="expandedSwitchKeys.has(item.key)" class="cs-occurrence-list">
+                                        <li
+                                            v-for="one in item.occurrences"
+                                            :key="one.key"
+                                            class="cs-occurrence"
+                                            :title="one.tip"
+                                        >
+                                            <span class="cs-occurrence-time">{{ one.time }}</span>
+                                            <span class="cs-occurrence-request">{{ one.requestShort }}</span>
+                                            <span class="cs-occurrence-attempt">{{ one.attemptLabel }}</span>
+                                        </li>
+                                    </ul>
                                 </div>
                             </article>
                         </li>
@@ -2636,6 +2866,28 @@ onBeforeUnmount(() => {
     color: var(--cs-info);
 }
 
+/* 同路线合并后的次数徽标 */
+.cs-event-count {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.07);
+    color: var(--cs-text-soft);
+    font-family: var(--font-mono);
+    font-size: clamp(9.5px, 0.66vw, 11px);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 一个请求内连续换号多次的提示 */
+.cs-event-chain {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--cs-warn-soft);
+    color: var(--cs-warn);
+    font-size: clamp(9.5px, 0.66vw, 11px);
+    font-weight: 650;
+}
+
 .cs-event-route {
     display: flex;
     flex-wrap: wrap;
@@ -2717,6 +2969,63 @@ onBeforeUnmount(() => {
 .cs-event-line-text.is-reason {
     color: var(--cs-text);
     font-weight: 600;
+}
+
+/* 同路线多次换号的明细展开 */
+.cs-event-occurrences {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--cs-line);
+}
+
+.cs-event-toggle {
+    padding: 2px 9px;
+    border: 1px solid var(--cs-line);
+    border-radius: 999px;
+    background: rgba(248, 250, 252, 0.9);
+    color: var(--cs-text-soft);
+    font-size: clamp(10px, 0.7vw, 11.5px);
+    font-weight: 650;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.cs-event-toggle:hover {
+    border-color: rgba(79, 70, 229, 0.24);
+    background: var(--cs-brand-soft);
+    color: var(--cs-brand);
+}
+
+.cs-occurrence-list {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.cs-occurrence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 10px;
+    padding: 3px 0;
+    color: var(--cs-muted);
+    font-size: clamp(10px, 0.7vw, 11.5px);
+}
+
+.cs-occurrence-time {
+    font-family: var(--font-mono);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--cs-text-soft);
+}
+
+.cs-occurrence-request {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-occurrence-attempt {
+    color: var(--cs-faint);
 }
 
 .cs-drawer-foot {
