@@ -12,7 +12,6 @@ import { fmtClock, fmtFullTime, fmtInt, fmtTokensZh, accountShort } from '../for
 import { maskAccount } from '../mask.js';
 import { bareProvider, isOkRow, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
-import { shortLabelOf } from '../../../shared/channelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
 
@@ -112,21 +111,21 @@ const todaySwitchCount = computed(() => {
 
 // ── 渠道名称 ────────────────────────────────────────────────
 
-/** 渠道短名：简称表优先，没登记退回裸 id，再退回带接入的显示名 */
+/** 渠道显示名：统一走共享渠道名表（自定义渠道显示网关配置的具体名字），认不到再退回裸 id */
 function channelLabelOf(provider) {
     const text = textOf(provider);
     if (!text) {
         return '—';
     }
-    const bare = bareProvider(text);
-    const short = shortLabelOf(bare);
-    if (short && short !== bare) {
-        return short;
+    const label = providerLabel(text, { withAccess: false });
+    if (label && label !== '—') {
+        return label;
     }
+    const bare = bareProvider(text);
     if (bare) {
         return bare;
     }
-    return providerLabel(text, { withAccess: false });
+    return text;
 }
 
 function tokenTextOf(tokens) {
