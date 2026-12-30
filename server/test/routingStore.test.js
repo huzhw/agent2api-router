@@ -198,3 +198,11 @@ test('按族并发上限：normalizeRouting 保留合法覆盖，缺失时为空
     // 全局值仍然独立归一（不因为新增覆盖键而失效）
     assert.equal(normalizeRouting({ maxInFlightPerChannel: 4, channelLimits: { workbuddy: 1 } }).maxInFlightPerChannel, 4);
 });
+
+test('推理参数去重白名单：归一为小写去重，缺省为空数组', () => {
+    assert.deepEqual(normalizeRouting({}).reasoningDedupeProviders, []);
+    assert.deepEqual(
+        normalizeRouting({ reasoningDedupeProviders: [' AMD-Token-Factory ', 'amd-token-factory', '', 123] }).reasoningDedupeProviders,
+        ['amd-token-factory']
+    );
+});

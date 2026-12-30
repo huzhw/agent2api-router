@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText } from '../src/proxy.js';
+import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText, normalizeDuplicateReasoning } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
 
 /**
@@ -1237,6 +1237,97 @@ test('换号原因带 1 小时锁：零额度 / 限制器原因换号后补 1 �
                 assert.equal(special.length, 1, `${reason} 换号应补一把 3600 秒换号锁`);
             }
         }
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+/**
+ * 推理参数去重（2026-12-30）：
+ * 客户端同时发 reasoning_effort 与 reasoning.effort 时，按渠道白名单删掉 reasoning.effort、
+ * 保留顶层档位；不在白名单的渠道原样透传。
+ */
+test('推理参数去重：同时存在两套档位时删 reasoning.effort，保留 summary 与顶层档位', () => {
+    const input = { reasoning_effort: 'max', reasoning: { effort: 'max', summary: 'auto' }, temperature: 0.2 };
+    const result = normalizeDuplicateReasoning(input);
+    assert.equal(result.reasoning_effort, 'max');
+    assert.deepEqual(result.reasoning, { summary: 'auto' });
+    assert.equal(result.temperature, 0.2);
+    assert.deepEqual(input.reasoning, { effort: 'max', summary: 'auto' }, '不修改原对象');
+
+    const emptyAfter = normalizeDuplicateReasoning({ reasoningEffort: 'high', reasoning: { effort: 'high' } });
+    assert.equal(emptyAfter.reasoningEffort, 'high');
+    assert.equal(Object.prototype.hasOwnProperty.call(emptyAfter, 'reasoning'), false, 'reasoning 变空后删掉整个对象');
+});
+
+test('推理参数去重：只出现一套（或没有）时原样返回同一对象', () => {
+    const onlyTop = { reasoning_effort: 'max', messages: [] };
+    assert.equal(normalizeDuplicateReasoning(onlyTop), onlyTop);
+    const onlyObject = { reasoning: { effort: 'max', summary: 'auto' } };
+    assert.equal(normalizeDuplicateReasoning(onlyObject), onlyObject);
+    const nullEffort = { reasoning_effort: 'max', reasoning: { effort: null } };
+    assert.equal(normalizeDuplicateReasoning(nullEffort), nullEffort);
+    assert.equal(normalizeDuplicateReasoning(null), null);
+    assert.equal(normalizeDuplicateReasoning('x'), 'x');
+});
+
+test('推理参数去重：转发时只对白名单命中渠道生效', async () => {
+    const originalFetch = globalThis.fetch;
+    const bodies = [];
+    globalThis.fetch = async (url, options) => {
+        bodies.push(JSON.parse(options.body));
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async json() {
+                return { id: 'x', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+            },
+            async text() {
+                return '';
+            }
+        };
+    };
+    try {
+        async function sendWith(provider) {
+            const { handlers } = await registerTestProxy({
+                provider,
+                routing: { reasoningDedupeProviders: ['amd-token-factory'] },
+                accessHub: {
+                    getPools: () => [],
+                    snapshot: () => ({ accounts: [] }),
+                    resolveTarget: () => ({
+                        ok: true,
+                        accessId: 'agent2api',
+                        channelId: 'amd-token-factory',
+                        baseUrl: 'http://gw.local:18795',
+                        apiKey: 'gw-key',
+                        outboundModel: 'DeepSeek-V4.1-Flash',
+                        headers: {}
+                    })
+                }
+            });
+            const reply = await fakeReply();
+            await handlers['POST /v1/chat/completions'](
+                {
+                    body: {
+                        model: 'acct-x',
+                        messages: [{ role: 'user', content: 'hi' }],
+                        stream: false,
+                        reasoning_effort: 'max',
+                        reasoning: { effort: 'max', summary: 'auto' }
+                    },
+                    headers: {}
+                },
+                reply
+            );
+        }
+        await sendWith('agent2api::amd-token-factory');
+        assert.equal(bodies[0].reasoning_effort, 'max');
+        assert.deepEqual(bodies[0].reasoning, { summary: 'auto' });
+        await sendWith('agent2api::other-provider');
+        assert.equal(bodies[1].reasoning_effort, 'max');
+        assert.deepEqual(bodies[1].reasoning, { effort: 'max', summary: 'auto' }, '白名单外渠道原样透传');
     } finally {
         globalThis.fetch = originalFetch;
     }

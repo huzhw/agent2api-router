@@ -76,6 +76,12 @@ const GROUPS = [
         extra: 'backup'
     },
     {
+        title: '推理参数去重',
+        hint: '客户端同时发 reasoning_effort 和 reasoning.effort 时，只对白名单渠道删掉 reasoning.effort',
+        fields: [],
+        extra: 'reasoningDedupe'
+    },
+    {
         title: '估算与换大规格',
         hint: '估算请求大小 · 什么时候换更大的规格 · 输出需求怎么定档',
         fields: [
@@ -164,6 +170,10 @@ const config = useRoutingConfig({
         patch.poolDeadMemberThreshold = routing.poolDeadMemberThreshold ?? 2;
         patch.candidateProviders = Array.isArray(routing.candidateProviders) ? [...routing.candidateProviders] : [];
         patch.backupProviders = Array.isArray(routing.backupProviders) ? [...routing.backupProviders] : [];
+        patch.reasoningDedupeProviders = [];
+        if (Array.isArray(routing.reasoningDedupeProviders)) {
+            patch.reasoningDedupeProviders = [...routing.reasoningDedupeProviders];
+        }
         return patch;
     },
     diff(current, original) {
@@ -204,6 +214,17 @@ const config = useRoutingConfig({
             count += 1;
         }
         if (JSON.stringify(current.backupProviders ?? []) !== JSON.stringify(original.backupProviders ?? [])) {
+            count += 1;
+        }
+        let currentDedupe = [];
+        if (Array.isArray(current.reasoningDedupeProviders)) {
+            currentDedupe = current.reasoningDedupeProviders;
+        }
+        let originalDedupe = [];
+        if (Array.isArray(original.reasoningDedupeProviders)) {
+            originalDedupe = original.reasoningDedupeProviders;
+        }
+        if (JSON.stringify(currentDedupe) !== JSON.stringify(originalDedupe)) {
             count += 1;
         }
         return count;
@@ -402,6 +423,25 @@ const backupList = computed({
 const candidateSelectOptions = computed(() => tierSelectOptions(candidateList.value));
 const backupSelectOptions = computed(() => tierSelectOptions(backupList.value));
 
+/** 推理参数去重白名单（按渠道）：只在两套推理档位同时出现时删 reasoning.effort；留空 = 不处理。 */
+const reasoningDedupeList = computed({
+    get() {
+        const list = routing.value.reasoningDedupeProviders;
+        if (Array.isArray(list)) {
+            return list;
+        }
+        return [];
+    },
+    set(value) {
+        if (Array.isArray(value)) {
+            routing.value.reasoningDedupeProviders = [...value];
+        } else {
+            routing.value.reasoningDedupeProviders = [];
+        }
+    }
+});
+const reasoningDedupeSelectOptions = computed(() => tierSelectOptions(reasoningDedupeList.value));
+
 /**
  * 下拉项渲染：显示「渠道名（族键）」，让人在选择时就知道存的是哪个键；
  * 列表外的族键（Router 还没同步到）额外标「列表外」。
@@ -451,6 +491,7 @@ function addTierKey(list, text) {
 
 const manualCandidateKey = ref('');
 const manualBackupKey = ref('');
+const manualReasoningDedupeKey = ref('');
 
 function addCandidateKey() {
     candidateList.value = addTierKey(candidateList.value, manualCandidateKey.value);
@@ -460,6 +501,11 @@ function addCandidateKey() {
 function addBackupKey() {
     backupList.value = addTierKey(backupList.value, manualBackupKey.value);
     manualBackupKey.value = '';
+}
+
+function addReasoningDedupeKey() {
+    reasoningDedupeList.value = addTierKey(reasoningDedupeList.value, manualReasoningDedupeKey.value);
+    manualReasoningDedupeKey.value = '';
 }
 
 /** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
@@ -643,6 +689,35 @@ ensureChannelMeta().catch(() => {});
                                         @keyup.enter="addBackupKey"
                                     />
                                     <button type="button" class="pp-tier-add" @click="addBackupKey">加入</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-if="group.extra === 'reasoningDedupe'" class="pp-row">
+                            <div class="pp-text">
+                                <span class="pp-label">推理参数去重（白名单渠道）</span>
+                                <span class="pp-key">reasoningDedupeProviders</span>
+                                <span class="pp-hint">客户端同时发 reasoning_effort（或 reasoningEffort）和 reasoning.effort 时，只对这里的渠道删掉 reasoning.effort、保留顶层档位（reasoning 里的其它字段如 summary 原样保留），避免上游报「两个推理参数不能同时出现」；留空 = 不处理。保存即生效</span>
+                            </div>
+                            <div class="pp-tier">
+                                <n-select
+                                    v-model:value="reasoningDedupeList"
+                                    multiple
+                                    filterable
+                                    size="small"
+                                    :options="reasoningDedupeSelectOptions"
+                                    :render-label="renderTierOption"
+                                    :theme-overrides="controlTheme"
+                                    placeholder="选要做去重的渠道（留空 = 不处理）"
+                                />
+                                <div class="pp-tier-manual">
+                                    <n-input
+                                        v-model:value="manualReasoningDedupeKey"
+                                        size="small"
+                                        placeholder="手动补渠道 id（如刚建的渠道）"
+                                        :theme-overrides="controlTheme"
+                                        @keyup.enter="addReasoningDedupeKey"
+                                    />
+                                    <button type="button" class="pp-tier-add" @click="addReasoningDedupeKey">加入</button>
                                 </div>
                             </div>
                         </div>

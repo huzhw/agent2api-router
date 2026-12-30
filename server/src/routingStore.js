@@ -104,7 +104,7 @@ export function taskFailRowOf(row) {
  * 读库时按块解析，写库时按块序列化；新增整块配置往这里加。
  */
 const JSON_KEYS = ['modelCapability', 'modelAliases', 'checkinMakeup', 'balancePatrol', 'balanceRange', 'dailyCallLimit', 'visionDisabledProviders', 'visionEnabledProviders',
-    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders', 'backupProviders'];
+    'toolDisabledProviders', 'toolEnabledProviders', 'contextLimits', 'gatewayReserve', 'access', 'candidateProviders', 'backupProviders', 'reasoningDedupeProviders'];
 
 /**
  * 按族并发上限的下限 / 上限（与全局 maxInFlightPerChannel 同一档）。
@@ -396,6 +396,8 @@ export function normalizeRouting(input) {
     routing.candidateProviders = normalizeTierList(candidateSource);
     // 备选渠道名单（第三梯队）：候选也接不住时才上场。名单顺序 = 梯队内优先级，靠前先上。
     routing.backupProviders = normalizeTierList(source.backupProviders);
+    // 推理参数去重白名单：小写去空白去重，空数组 = 不处理任何渠道
+    routing.reasoningDedupeProviders = normalizeTierList(source.reasoningDedupeProviders);
 
     // 稳定锁续期：补锁目标不能小于触发阈值，否则每次请求都触发补锁、锁永远不缩
     if (routing.switchLockRefreshWithinSec > routing.switchLockRefreshToSec) {

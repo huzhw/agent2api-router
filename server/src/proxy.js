@@ -6,6 +6,7 @@ import { requestNeedsImages } from './requestFeatures.js';
 import { FIXED_FAILURE_SEC, ROUTING_DURATION_DEFAULTS, EXTERNAL_INFLIGHT_POLICY } from '../../shared/failureDurations.js';
 import { targetOf } from '../../shared/externalInflight.js';
 import { accessIdOf, rawChannelIdOf } from '../../shared/accessKey.js';
+import { matchesProviderName } from '../../shared/channelFamily.js';
 import { TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../shared/channelTier.js';
 import { egressScopeOf } from './egressScope.js';
 import { channelAccountKey } from './scheduler.js';
@@ -243,6 +244,46 @@ export function shouldPunishChannel(decision) {
         && decision.accountModelExcludeSec == null
         && decision.visionBlockSec == null;
     return !(decision.retryable !== true && noPenalty);
+}
+
+/**
+ * 推理参数去重（按渠道白名单调用）：
+ * 客户端同时发了顶层档位（reasoning_effort / reasoningEffort）与 reasoning.effort 时，
+ * 删掉 reasoning.effort、保留顶层档位；reasoning 里的其它键（如 summary）原样保留，
+ * 变空才删掉整个 reasoning 对象。只出现一套时原样返回（不复制、不改字节）。
+ *
+ * @param {unknown} body 客户端请求体
+ * @returns {object} 处理后的请求体（无重复时返回原对象）
+ */
+export function normalizeDuplicateReasoning(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return body;
+    }
+    let hasTopLevel = false;
+    if (Object.prototype.hasOwnProperty.call(body, 'reasoning_effort') && body.reasoning_effort != null) {
+        hasTopLevel = true;
+    } else if (Object.prototype.hasOwnProperty.call(body, 'reasoningEffort') && body.reasoningEffort != null) {
+        hasTopLevel = true;
+    }
+    if (!hasTopLevel) {
+        return body;
+    }
+    const reasoning = body.reasoning;
+    if (!reasoning || typeof reasoning !== 'object' || Array.isArray(reasoning)) {
+        return body;
+    }
+    if (!Object.prototype.hasOwnProperty.call(reasoning, 'effort') || reasoning.effort == null) {
+        return body;
+    }
+    const nextReasoning = { ...reasoning };
+    delete nextReasoning.effort;
+    const next = { ...body };
+    if (Object.keys(nextReasoning).length > 0) {
+        next.reasoning = nextReasoning;
+    } else {
+        delete next.reasoning;
+    }
+    return next;
 }
 
 export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null }) {
@@ -1578,7 +1619,15 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 logLine('proxy', `日调用计数失败（不影响转发）：${reason}`);
             }
         }
-        const payload = { ...body, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
+        let dedupeProviders = [];
+        if (Array.isArray(routing.reasoningDedupeProviders)) {
+            dedupeProviders = routing.reasoningDedupeProviders;
+        }
+        let outboundBody = body;
+        if (matchesProviderName(rawChannelIdOf(picked.provider), dedupeProviders)) {
+            outboundBody = normalizeDuplicateReasoning(body);
+        }
+        const payload = { ...outboundBody, model: external, ...clampOutputTokens(body, picked.modelMaxOutputTokens) };
         const slowFirstByteMs = seconds(routing.slowFirstByteSec, ROUTING_DURATION_DEFAULTS.slowFirstByteSec) * 1000;
         const controller = new AbortController();
         let slowHit = false;

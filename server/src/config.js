@@ -268,6 +268,13 @@ export const DEFAULTS = {
          * **名单顺序即梯队内优先级**：靠前先上场，同梯队内位次相同再按评分 / 健康分等原口径排。
          */
         backupProviders: [],
+        /**
+         * 推理参数去重白名单（渠道 id / 族键）：
+         * 客户端同时发 reasoning_effort（或 reasoningEffort）和 reasoning.effort 时，
+         * 只对名单里的渠道删掉 reasoning.effort、保留顶层档位，避免上游 400
+         * 「两个推理参数不能同时出现」。空数组 = 不处理任何渠道。
+         */
+        reasoningDedupeProviders: [],
         /** 429 升级计数窗口（秒）：默认 1 小时 */
         rateLimitEscalateWindowSec: ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec,
         /** 429 升级后的锁号时长（秒）：默认 30 分钟 */
