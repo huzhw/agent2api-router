@@ -7,7 +7,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess, fetchCreditDaily, fetchCustomCheckinStatus } from '../api.js';
+import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess, fetchCreditDaily, fetchCustomCheckinStatus, fetchMakeupStatus } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { soonestCreditExpiry } from '../../../shared/creditExpiry.js';
@@ -79,12 +79,14 @@ const detailAccount = ref(null);
 /** 渠道模型清单：provider → 模型数组。账号权限未上报时用它的条数当模型数。 */
 const providerModels = ref(new Map());
 /**
- * 今日 +N 徽章的两份只读数据源：
+ * 今日 +N 徽章的三份只读数据源（展示层兼容链用）：
  * - todayCredits：账号 id → 当日台账行（含 added 与 checkin_credit，只覆盖 Agent2API 那条线）；
- * - customTodayEntries：网关账号 id（gatewayAccountId）→ 自定义签到账号项（给无网关采样的号兜底）。
- * 读不到哪份就留空 Map，只影响兼容链对应档位，不影响账号页其它读数。
+ * - makeupToday：每日签到状态（date + 按账号 id 建的 items Map，给无网关余额采样、台账无行的号兜底）；
+ * - customTodayEntries：网关账号 id（gatewayAccountId）→ 自定义签到账号项（小浣熊兜底）。
+ * 读不到哪份就留空 Map / 空 date，只影响兼容链对应档位，不影响账号页其它读数。
  */
 const todayCredits = ref(new Map());
+const makeupToday = ref({ date: '', items: new Map() });
 const customTodayEntries = ref(new Map());
 let badgeRequestSeq = 0;
 let timer = null;
@@ -249,17 +251,64 @@ async function loadCustomTodayCredits(seq) {
     }
 }
 
+/**
+ * 读一次每日签到状态（兼容链第三级：给无网关余额采样、台账无行的已签成号兜底）。
+ *
+ * 只读 `/api/router/makeup/status`（后端带缓存，不触发签到或上游领取）；
+ * 按 account.id 精确匹配 items，循环里不发请求。
+ *
+ * @param {number} seq 本轮兼容数据源刷新序号（旧响应直接丢弃）
+ */
+async function loadMakeupToday(seq) {
+    if (props.accessId) {
+        if (props.accessId !== 'agent2api') {
+            return;
+        }
+    }
+    try {
+        const payload = await fetchMakeupStatus();
+        if (seq !== badgeRequestSeq) {
+            return;
+        }
+        let date = '';
+        let list = [];
+        if (payload && payload.today && typeof payload.today === 'object') {
+            if (typeof payload.today.date === 'string') {
+                date = payload.today.date;
+            }
+            if (Array.isArray(payload.today.items)) {
+                list = payload.today.items;
+            }
+        }
+        const map = new Map();
+        for (const item of list) {
+            if (!item || item.id === null || item.id === undefined) {
+                continue;
+            }
+            const id = String(item.id);
+            if (id !== '') {
+                map.set(id, item);
+            }
+        }
+        makeupToday.value = { date, items: map };
+    } catch {
+        // 每日签到状态读不到不阻断账号页，只影响兼容链第三级
+    }
+}
+
 /** 刷新「今日 +N」徽章数据源（每次各批量拉一次，不在账号循环里发请求） */
 function loadBadgeSources() {
     const seq = badgeRequestSeq + 1;
     badgeRequestSeq = seq;
     loadTodayCredits(seq);
+    loadMakeupToday(seq);
     loadCustomTodayCredits(seq);
 }
 
 /**
  * 取某账号「今日 +N」徽章完整视图（文案 / 悬浮说明 / 命中档位）。
- * 兼容链判据收口在 shared/todayAddedBadge.js：台账 added → 台账 checkin_credit → 自定义签到今日 credit。
+ * 兼容链判据收口在 shared/todayAddedBadge.js：
+ * 台账 added → 台账 checkin_credit → 每日签到今日所得 → 自定义签到今日 credit。
  *
  * @param {object} account 账号行
  * @returns {{text:string, title:string, source:string}} 徽章视图
@@ -273,12 +322,18 @@ function todayAddedView(account) {
     if (id && todayCredits.value.has(id)) {
         ledgerRow = todayCredits.value.get(id);
     }
+    let makeupItem = null;
+    if (id && makeupToday.value.items.has(id)) {
+        makeupItem = makeupToday.value.items.get(id);
+    }
     let customEntry = null;
     if (id && customTodayEntries.value.has(id)) {
         customEntry = customTodayEntries.value.get(id);
     }
     return resolveTodayAddedBadge({
         ledgerRow,
+        makeupItem,
+        makeupDate: makeupToday.value.date,
         customEntry,
         todayDayKey: beijingDayKey(Date.now()),
         formatAmount: fmtAmount
@@ -286,7 +341,7 @@ function todayAddedView(account) {
 }
 
 /**
- * 今日 +N 徽章文案：按三级兼容链取正数值；三档都取不到返回空串不显示徽章（不写 +0）。
+ * 今日 +N 徽章文案：按四级兼容链取正数值；四档都取不到返回空串不显示徽章（不写 +0）。
  *
  * @param {object} account 账号行
  * @returns {string} 徽章文案；无读数返回空串
@@ -1273,7 +1328,7 @@ function detailRows(account) {
                                                 </div>
                                             </template>
                                         </div>
-                                        <!-- 今日 +N 徽章：依次兼容台账 added → 台账签到所得 → 自定义签到今日积分，都没有正数不显示 -->
+                                        <!-- 今日 +N 徽章：依次兼容台账 added → 台账签到所得 → 每日签到今日所得 → 自定义签到今日积分，都没有正数不显示 -->
                                         <div v-if="todayAddedBadge(account)" class="usage-added" :title="todayAddedTitle(account)">
                                             {{ todayAddedBadge(account) }}
                                         </div>
