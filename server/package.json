@@ -17,5 +17,8 @@
         "ioredis": "^6.1.0",
         "mysql2": "^3.25.0",
         "undici": "7.29.1"
+    },
+    "optionalDependencies": {
+        "playwright-core": "^1.66.1"
     }
 }
