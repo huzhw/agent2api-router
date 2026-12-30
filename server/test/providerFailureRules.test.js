@@ -27,14 +27,14 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + workbuddy 六条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 两条 + workbuddy 六条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
     // workbuddy 六条挂在裸渠道 id 'workbuddy' 上：会话吊销 + 模型级限流 + 额度用尽 + 号该模型不可用 + 号不可用 + 号池抽干
     // （外加一条并发闸 inflight-limit-wb，它由 shared/externalInflight.js 的闸目标生成）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -630,6 +630,104 @@ test('trae 其它 5xx：不套模型排除，走通用渠道退避', () => {
     assert.equal(decision.kind, 'serverError');
     assert.equal(decision.modelExcludeSec, null);
     assert.equal(decision.channelBackoffSec, 10);
+});
+
+test('Trae 4011 协议拒绝（access_rejected / 4011 [U002]）：锁号 24 小时，不罚渠道、不进熔断', () => {
+    const cases = [
+        {
+            status: 429,
+            provider: 'trae-cn',
+            body: bodyOf({
+                message: 'Trae CN: access_rejected [U002] (code 4011): Trae CN answers this to requests that don\'t come from its own app, so it isn\'t a rate limit and waiting won\'t clear it.',
+                type: 'rate_limit_error',
+                code: null
+            })
+        },
+        {
+            status: 403,
+            provider: 'trae',
+            body: bodyOf({
+                message: 'Trae 上游拒绝访问（v5，HTTP 403，业务码 4011 [U002]），可能是网关校验未通过或账号受限'
+            })
+        }
+    ];
+    for (const item of cases) {
+        const decision = classifyFailure({
+            status: item.status,
+            bodyText: item.body,
+            routing,
+            provider: item.provider
+        });
+        assert.equal(decision.kind, 'traeAccessRejected');
+        assert.equal(decision.retryable, true);
+        assert.equal(decision.passthrough, false);
+        assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.traeAccessRejectedLock);
+        assert.equal(decision.accountCooldownSec, 24 * 3600);
+        assert.equal(decision.channelBackoffSec, null, '不退避渠道：trae 与 trae-cn 同族，退避会连累还能用的 Trae 渠道');
+        assert.equal(decision.punishChannel, false);
+        assert.equal(decision.modelExcludeSec, null);
+        assert.equal(decision.accountModelExcludeSec, null);
+        assert.ok(!FUSE_COUNTED_KINDS.includes(decision.kind), '不走条目熔断计数，避免连累同族 Trae 的模型条目');
+        assert.match(decision.reason, /Trae 4011/);
+    }
+    // 文案大小写不固定也认
+    const upper = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({ message: 'Trae CN: ACCESS_REJECTED [U002] (code 4011)' }),
+        routing,
+        provider: 'trae-cn'
+    });
+    assert.equal(upper.kind, 'traeAccessRejected');
+});
+
+test('Trae 4011 规则不误伤普通限流、额度与别的渠道 / 接入', () => {
+    const plain429 = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({
+            code: 'trae_rate_limited',
+            message: "Trae CN: We're sorry, your requests have exceeded the rate limit. Please wait and try again later. (code 4011)"
+        }),
+        routing,
+        provider: 'trae-cn'
+    });
+    assert.equal(plain429.kind, 'rateLimit');
+
+    const quota = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({ message: 'Trae CN: Your requests have exceeded the quota.' }),
+        routing,
+        provider: 'trae-cn'
+    });
+    assert.equal(quota.kind, 'quota');
+
+    const otherProvider = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({ message: 'Trae CN: access_rejected [U002] (code 4011)' }),
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.equal(otherProvider.kind, 'rateLimit');
+
+    const otherAccess = classifyFailure({
+        status: 429,
+        bodyText: bodyOf({ message: 'Trae CN: access_rejected [U002] (code 4011)' }),
+        routing,
+        provider: 'trae',
+        accessId: 'zcode2api'
+    });
+    assert.equal(otherAccess.kind, 'rateLimit');
+});
+
+test('锁规则目录：Trae 4011 协议拒绝只对 Agent2API 出', () => {
+    const payload = buildLockRules(routing, { accessId: 'agent2api' });
+    const penalty = payload.groups.find(group => group.key === 'penalty');
+    assert.ok(penalty, '必须有惩罚型锁分组');
+    assert.ok(penalty.rules.some(rule => rule.key === 'traeAccessRejected'), '锁规则目录漏了 Trae 4011 协议拒绝');
+
+    const z2a = buildLockRules(routing, { accessId: 'zcode2api' });
+    const z2aPenalty = z2a.groups.find(group => group.key === 'penalty');
+    assert.ok(z2aPenalty, 'zcode2api 必须有惩罚型锁分组');
+    assert.equal(z2aPenalty.rules.some(rule => rule.key === 'traeAccessRejected'), false);
 });
 
 test('codearts 内容审核拒答 81011：不锁号，条目排除 60 秒换渠道', () => {

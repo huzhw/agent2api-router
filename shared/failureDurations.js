@@ -54,6 +54,12 @@ export const FIXED_FAILURE_SEC = {
     loomyChannelBackoff: 3600,
     /** Trae 传输失败：该「渠道 × 模型」条目排除 1 小时 */
     traeModelExclude: 3600,
+    /**
+     * Trae 4011 协议级拒绝（access_rejected / 业务码 4011 [U002]）：该号锁 24 小时。
+     * 上游明确说不是短时限流（等待 / 重登 / 换号都不恢复）：锁该号 24 小时避免反复白撞；
+     * 不退避渠道 —— 渠道退避按族键存档，trae 与 trae-cn 同族，会把还在正常服务的 Trae 渠道一起停掉。
+     */
+    traeAccessRejectedLock: 24 * 3600,
     /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
     codeartsContentRefuseExclude: 60,
     /**

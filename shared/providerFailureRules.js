@@ -42,6 +42,14 @@ export const TABBIT_BAD_STATUSES = [400, 413, 422];
 export const TRAE_TRANSPORT_STATUSES = [502];
 
 /**
+ * Trae 4011 协议级拒绝文案标识：Trae CN 插件回 `access_rejected [U002] (code 4011)`，
+ * WASM 插件 403 回「业务码 4011 [U002]」。不认裸 4011：其它 4011 回执（短时限流 / 额度）
+ * 仍走各自分级，避免误伤成 24 小时锁号。
+ */
+export const TRAE_ACCESS_REJECTED_WORD = 'access_rejected';
+export const TRAE_ACCESS_REJECTED_CODE_WORD = '4011 [U002]';
+
+/**
  * CodeArts 请求体上限码：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下
  * （实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）。
  * 这是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
@@ -620,6 +628,28 @@ export const PROVIDER_FAILURE_RULES = [
             retryable: true,
             modelExcludeSec: FIXED_FAILURE_SEC.traeModelExclude,
             reason: `Trae 传输失败（模型条目排除 ${asHours(FIXED_FAILURE_SEC.traeModelExclude)}）`
+        }
+    },
+    {
+        id: 'trae-access-rejected-4011',
+        access: ACCESS_AGENT2API,
+        provider: 'trae',
+        label: 'Trae 4011 协议拒绝（access_rejected）',
+        match: {
+            // 不锁状态码：实测 Trae CN 插件包成 429、WASM 插件回 403，按专用文案认更稳
+            ignoreCase: true,
+            messageIncludes: [TRAE_ACCESS_REJECTED_WORD, TRAE_ACCESS_REJECTED_CODE_WORD]
+        },
+        decision: {
+            kind: 'traeAccessRejected',
+            retryable: true,
+            // 协议级拒绝：不是号坏、也不是短时限流；锁该号 24 小时避免反复白撞，本单换号 / 换渠道重试。
+            // 不退避渠道（渠道退避按族键存，trae 与 trae-cn 同族，会连累还能用的 Trae 渠道）、
+            // 不罚换号锁、不用熔断计数的 kind（避免把同族 Trae 的模型条目一并排除）。
+            accountCooldownSec: FIXED_FAILURE_SEC.traeAccessRejectedLock,
+            channelBackoffSec: null,
+            punishChannel: false,
+            reason: `Trae 4011 协议拒绝（access_rejected：该号锁 ${asHours(FIXED_FAILURE_SEC.traeAccessRejectedLock)}，不退避渠道，本单换号 / 换渠道重试）`
         }
     },
     {

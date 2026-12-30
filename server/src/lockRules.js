@@ -32,6 +32,8 @@ import {
     LOOMY_BAD_STATUSES,
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES,
+    TRAE_ACCESS_REJECTED_WORD,
+    TRAE_ACCESS_REJECTED_CODE_WORD,
     CODEARTS_INVALID_INPUT_CODE,
     CODEARTS_CONTENT_REFUSE_MARKER,
     CODEARTS_CONTENT_BLOCKED_CODE,
@@ -502,6 +504,18 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `排除 ${asDuration(FIXED_FAILURE_SEC.traeModelExclude)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · trae-transport-502'
+        },
+        {
+            key: 'traeAccessRejected',
+            access: ACCESS_AGENT2API,
+            label: 'Trae 4011 协议拒绝（access_rejected）',
+            trigger: `trae / trae-cn 的失败文案含「${TRAE_ACCESS_REJECTED_WORD}」或「${TRAE_ACCESS_REJECTED_CODE_WORD}」（不限状态码；`
+                + '实测 Trae CN 429 + access_rejected [U002] (code 4011)、Trae 403 + 业务码 4011 [U002]）',
+            scope: '账号',
+            action: '只锁该号 24 小时，本单换号 / 换渠道重试；不退避渠道（同族 Trae 渠道照常）、不罚渠道换号锁、不计条目熔断',
+            current: `${asDuration(FIXED_FAILURE_SEC.traeAccessRejectedLock)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · trae-access-rejected-4011'
         },
         {
             key: 'zcode2apiModelUnavailable',
