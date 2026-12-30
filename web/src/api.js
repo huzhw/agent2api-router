@@ -364,6 +364,23 @@ export async function fetchSwitches(limit = 50) {
 }
 
 /**
+ * 某条链路（会话或单个请求）今天全部换号明细。
+ * 换号流水只有 requestId，后端按当天请求流水映射到会话，返回精简后的换号事件。
+ *
+ * @param {{sessionId?: string, requestId?: string}} options 会话 id 或请求 id（二选一）
+ */
+export async function fetchSessionSwitches({ sessionId = '', requestId = '' } = {}) {
+    const params = new URLSearchParams();
+    if (sessionId) {
+        params.set('sessionId', sessionId);
+    }
+    if (requestId) {
+        params.set('requestId', requestId);
+    }
+    return requestJson(`/api/router/switches?${params.toString()}`);
+}
+
+/**
  * 路由配置读写：GET 当前值（含配置来源与数据库信息）；
  * PUT 写 MySQL 并立即生效，revision 对不上时后端返回 409。
  */

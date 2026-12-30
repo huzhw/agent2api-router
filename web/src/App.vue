@@ -964,6 +964,14 @@ function openBigScreen() {
 }
 
 /**
+ * 另开链路大屏窗口：只放实时链路与可用渠道，点击链路看当日全部换号明细。
+ * 与监控大屏一样是独立页 `/chain-screen.html`，不进菜单。
+ */
+function openChainScreen() {
+    window.open('/chain-screen.html', '_blank', 'noopener');
+}
+
+/**
  * 网关发布页地址：只放行 http(s)。
  * pageUrl 来自网关自己的更新接口（/api/update/status），不是用户输入；但万一上游回
  * `javascript:` 之类协议，拼进 href 就成了脚本执行面 —— 这里按白名单挡掉，退回 `#`。
@@ -1714,9 +1722,15 @@ const maskToggleTip = computed(() => {
                         <!-- 监控大屏：另开一个独立窗口挂墙看（不进左栏菜单，这里是唯一入口） -->
                         <button
                             class="btn small"
-                            title="另开一个监控大屏窗口（深色 · 一屏十三块 · 每 5 秒刷新）"
+                            title="另开一个监控大屏窗口（一屏十三块 · 每 5 秒刷新）"
                             @click="openBigScreen"
                         >大屏</button>
+                        <!-- 链路屏：只保留实时链路与可用渠道，点击链路看当日全部换号明细 -->
+                        <button
+                            class="btn small"
+                            title="另开一个链路大屏窗口（实时链路 · 可用渠道 · 点击链路看全部换号）"
+                            @click="openChainScreen"
+                        >链路屏</button>
                         <!-- 接入总览不在左栏了（进接入先看账号），这里给兜底入口：那页放着接入启停开关 -->
                         <button
                             v-if="overviewJump"
