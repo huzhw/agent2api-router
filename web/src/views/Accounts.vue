@@ -7,10 +7,11 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import ChannelRail from '../components/ChannelRail.vue';
 import { ensureIcons } from '../icons.js';
 import { providerTint } from '../providerTint.js';
-import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess, fetchCreditDaily } from '../api.js';
+import { emptyState, fetchState, fetchModels, fetchFamilies, forceRefresh, fetchAccessState, fetchCatalog, refreshAccess, fetchCreditDaily, fetchCustomCheckinStatus } from '../api.js';
 import { fmtClock, fmtAmount, fmtFullTime, toMillis } from '../format.js';
 import { usageSummary, usageDetailLines, usageTitleOf, balanceAggregateView, usageUnitLabel, fmtNumber } from '../usageReadings.js';
 import { soonestCreditExpiry } from '../../../shared/creditExpiry.js';
+import { resolveTodayAddedBadge, beijingDayKey } from '../../../shared/todayAddedBadge.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 
 /**
@@ -78,12 +79,14 @@ const detailAccount = ref(null);
 /** 渠道模型清单：provider → 模型数组。账号权限未上报时用它的条数当模型数。 */
 const providerModels = ref(new Map());
 /**
- * 今日新增积分：账号 id → 当日台账行。
- *
- * 只给 Agent2API 专属页用（台账只覆盖 Agent2API 那条线）。读的是 Router 自己的
- * 台账表，读不到就不显示徽章 —— 不影响本页其它读数。
+ * 今日 +N 徽章的两份只读数据源：
+ * - todayCredits：账号 id → 当日台账行（含 added 与 checkin_credit，只覆盖 Agent2API 那条线）；
+ * - customTodayEntries：网关账号 id（gatewayAccountId）→ 自定义签到账号项（给无网关采样的号兜底）。
+ * 读不到哪份就留空 Map，只影响兼容链对应档位，不影响账号页其它读数。
  */
 const todayCredits = ref(new Map());
+const customTodayEntries = ref(new Map());
+let badgeRequestSeq = 0;
 let timer = null;
 
 /**
@@ -170,19 +173,30 @@ async function loadModelCatalog() {
  *
  * 台账只覆盖 Agent2API 那条线；别的接入（props.accessId 有值）不读 ——
  * 那些渠道的余额口径不一样，硬套会显示错的数。
- * 读失败保持空表：余额格照常显示，只是不带「今日新增」徽章。
+ * 读失败保持原值：余额格照常显示，只是不带「今日 +N」徽章。
+ *
+ * @param {number} seq 本轮兼容数据源刷新序号（旧响应直接丢弃）
  */
-async function loadTodayCredits() {
+async function loadTodayCredits(seq) {
     if (props.accessId) {
         return;
     }
     try {
         const payload = await fetchCreditDaily(2);
-        const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+        if (seq !== badgeRequestSeq) {
+            return;
+        }
+        let rows = [];
+        if (payload && Array.isArray(payload.rows)) {
+            rows = payload.rows;
+        }
         const map = new Map();
         // 台账按日期倒序返回；同号多行时取最新那天（今天）
         for (const row of rows) {
-            const id = String(row?.account_id ?? '');
+            let id = '';
+            if (row && row.account_id !== null && row.account_id !== undefined) {
+                id = String(row.account_id);
+            }
             if (!id) {
                 continue;
             }
@@ -197,67 +211,111 @@ async function loadTodayCredits() {
 }
 
 /**
- * 今日新增徽章：这个号今天多了多少积分。
+ * 读一次自定义签到状态（小浣熊「今日 +N」兼容链第三级的数据源）。
  *
- * 读不到（没台账 / 算不出）返回空串 —— 不显示徽章，也不写 0。
- * **涨了 0 也不显示**：与本页「今天 N」徽章同一惯例 —— 徽章是给「有变化」用的，
- * 每天都显示「+0」是噪音（页面上几十个号全挂 +0，等于没信息）。
- * 口径：当日新增 = 余额涨的那部分（含签到 / 赠送 / 充值），不等于签到所得。
+ * 只读 Router 本地状态文件，不触发任何领取或上游请求；按 gatewayAccountId 建 Map，
+ * 供账号行按 account.id 精确匹配，绝不拿手机号尾号猜账号。
+ *
+ * @param {number} seq 本轮兼容数据源刷新序号（旧响应直接丢弃）
+ */
+async function loadCustomTodayCredits(seq) {
+    if (props.accessId) {
+        if (props.accessId !== 'agent2api') {
+            return;
+        }
+    }
+    try {
+        const payload = await fetchCustomCheckinStatus();
+        if (seq !== badgeRequestSeq) {
+            return;
+        }
+        let list = [];
+        if (payload && Array.isArray(payload.accounts)) {
+            list = payload.accounts;
+        }
+        const map = new Map();
+        for (const item of list) {
+            if (!item || item.gatewayAccountId === null || item.gatewayAccountId === undefined) {
+                continue;
+            }
+            const id = String(item.gatewayAccountId);
+            if (id !== '') {
+                map.set(id, item);
+            }
+        }
+        customTodayEntries.value = map;
+    } catch {
+        // 自定义签到状态读不到不阻断账号页，只影响兼容链第三级
+    }
+}
+
+/** 刷新「今日 +N」徽章数据源（每次各批量拉一次，不在账号循环里发请求） */
+function loadBadgeSources() {
+    const seq = badgeRequestSeq + 1;
+    badgeRequestSeq = seq;
+    loadTodayCredits(seq);
+    loadCustomTodayCredits(seq);
+}
+
+/**
+ * 取某账号「今日 +N」徽章完整视图（文案 / 悬浮说明 / 命中档位）。
+ * 兼容链判据收口在 shared/todayAddedBadge.js：台账 added → 台账 checkin_credit → 自定义签到今日 credit。
+ *
+ * @param {object} account 账号行
+ * @returns {{text:string, title:string, source:string}} 徽章视图
+ */
+function todayAddedView(account) {
+    let id = '';
+    if (account && account.id !== null && account.id !== undefined) {
+        id = String(account.id);
+    }
+    let ledgerRow = null;
+    if (id && todayCredits.value.has(id)) {
+        ledgerRow = todayCredits.value.get(id);
+    }
+    let customEntry = null;
+    if (id && customTodayEntries.value.has(id)) {
+        customEntry = customTodayEntries.value.get(id);
+    }
+    return resolveTodayAddedBadge({
+        ledgerRow,
+        customEntry,
+        todayDayKey: beijingDayKey(Date.now()),
+        formatAmount: fmtAmount
+    });
+}
+
+/**
+ * 今日 +N 徽章文案：按三级兼容链取正数值；三档都取不到返回空串不显示徽章（不写 +0）。
  *
  * @param {object} account 账号行
  * @returns {string} 徽章文案；无读数返回空串
  */
 function todayAddedBadge(account) {
-    const row = todayCredits.value.get(String(account?.id ?? ''));
-    if (!row) {
-        return '';
-    }
-    const added = row.added;
-    if (added === null || added === undefined) {
-        return '';
-    }
-    if (!(Number(added) > 0)) {
-        return '';
-    }
-    const unit = String(row.unit ?? '积分');
-    return `今日 +${fmtAmount(added)} ${unit}`;
+    return todayAddedView(account).text;
 }
 
 /**
- * 今日新增的悬浮说明：新增多少、其中签到得了多少、口径是什么。
+ * 今日 +N 悬浮说明：写清当前显示的是哪一档口径（当日余额新增 / 签到所得 / 自定义签到积分）。
  *
  * @param {object} account 账号行
  * @returns {string} 悬浮说明
  */
 function todayAddedTitle(account) {
-    const row = todayCredits.value.get(String(account?.id ?? ''));
-    if (!row) {
-        return '';
-    }
-    const lines = [];
-    if (row.added === null || row.added === undefined) {
-        lines.push('今日新增算不出来（网关余额采样缺数据）——不是「今天没涨」');
-    } else {
-        lines.push(`今日新增 ${fmtAmount(row.added)} ${row.unit ?? '积分'}`);
-    }
-    if (row.checkin_credit !== null && row.checkin_credit !== undefined) {
-        lines.push(`其中签到所得 ${fmtAmount(row.checkin_credit)} ${row.unit ?? '积分'}`);
-    }
-    lines.push('口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值');
-    if (row.added_kind === 'fixed') {
-        lines.push('Trae CN · Magpie 不写余额采样，当日新增跟 Trae 当天一致（值转借）');
-    }
-    return lines.join('\n');
+    return todayAddedView(account).title;
 }
 
 onMounted(() => {
     load();
     loadModelCatalog();
-    loadTodayCredits();
+    loadBadgeSources();
     loadFamilies();
     window.addEventListener('keydown', onKeydown);
     // 定时器先于 ensureIcons 启动：图标请求慢、组件中途卸载时也不会留下「卸载后才创建」的野轮询
-    timer = setInterval(() => load(false), REFRESH_MS);
+    timer = setInterval(() => {
+        load(false);
+        loadBadgeSources();
+    }, REFRESH_MS);
     ensureIcons().catch(() => {
         // 图标读不到只影响 logo，不影响账号数据
     });
@@ -1215,7 +1273,7 @@ function detailRows(account) {
                                                 </div>
                                             </template>
                                         </div>
-                                        <!-- 今日新增积分（余额涨的那部分，含签到 / 赠送 / 充值；读不到不显示） -->
+                                        <!-- 今日 +N 徽章：依次兼容台账 added → 台账签到所得 → 自定义签到今日积分，都没有正数不显示 -->
                                         <div v-if="todayAddedBadge(account)" class="usage-added" :title="todayAddedTitle(account)">
                                             {{ todayAddedBadge(account) }}
                                         </div>
