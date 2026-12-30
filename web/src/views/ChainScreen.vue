@@ -162,7 +162,7 @@ function shortRequestId(id) {
  * 同一 sessionId 归一条链路；没有 sessionId 的请求按 requestId 各自算一条匿名链路。
  * 统计口径：请求数按 requestId 去重（重试多次只算一次），尝试数按流水行数；
  * 模型 / 渠道 / Token 只取每个请求最后一次尝试（重试中间行不重复计数），
- * 模型按知识库家族合并（最多展示 2 个家族，其余折 +N）；渠道按出现次数倒序（最多 2 个）。
+ * 模型按知识库家族合并后全部展示；渠道按出现次数倒序后全部展示（放不下自动换行）。
  * 换号次数优先取 monitor.switches.bySession（后端按当天完整流水算），monitor 未到时写「—」。
  */
 const chainList = computed(() => {
@@ -326,7 +326,7 @@ const chainList = computed(() => {
         }
 
         const models = [];
-        for (const item of modelList.slice(0, 2)) {
+        for (const item of modelList) {
             models.push({
                 key: item.key,
                 label: item.label,
@@ -334,21 +334,13 @@ const chainList = computed(() => {
                 title: item.members.join(' / ')
             });
         }
-        let modelMore = modelList.length - 2;
-        if (modelMore < 0) {
-            modelMore = 0;
-        }
         const channels = [];
-        for (const item of providerEntries.slice(0, 2)) {
+        for (const item of providerEntries) {
             channels.push({
                 id: item[0],
                 label: channelLabelOf(item[0]),
                 count: item[1]
             });
-        }
-        let channelMore = providerEntries.length - 2;
-        if (channelMore < 0) {
-            channelMore = 0;
         }
         list.push({
             key: group.key,
@@ -359,9 +351,7 @@ const chainList = computed(() => {
             requests: requestCount,
             attempts: group.attempts,
             models,
-            modelMore,
             channels,
-            channelMore,
             switchCount: switches,
             switchCountText: switchCountTextOf(switches),
             tokens,
@@ -1140,7 +1130,6 @@ onBeforeUnmount(() => {
                                     <em>{{ model.label }}</em>
                                     <b v-if="model.count > 1">×{{ model.count }}</b>
                                 </span>
-                                <span v-if="row.modelMore > 0" class="cs-more-chip">+{{ row.modelMore }}</span>
                                 <span v-if="row.models.length === 0" class="cs-more-chip">—</span>
                             </span>
                             <span class="cs-chain-channels">
@@ -1153,7 +1142,6 @@ onBeforeUnmount(() => {
                                     <ProviderLogo :provider="channel.id" :label="channel.label" :size="12" :radius="3" />
                                     <em>{{ channel.label }}</em>
                                 </span>
-                                <span v-if="row.channelMore > 0" class="cs-more-chip">+{{ row.channelMore }}</span>
                             </span>
                         </span>
                         <span class="cs-chain-side">
