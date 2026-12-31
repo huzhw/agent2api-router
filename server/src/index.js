@@ -757,7 +757,7 @@ const checkinMakeup = createCheckinMakeup({
     logLine
 });
 
-// 自定义签到（05-19）：独立于每日签到，处理官方需手动点领 + 滑块验证的积分（当前为小浣熊）
+// 自定义签到（05-19）：独立于每日签到，处理官方需手动点领 + 人机验证的积分（当前为小浣熊，走 ZCode Agent + 浏览器 MCP 领取）
 const customCheckinClient = createGatewayClient(config);
 const customCheckinGatewayDb = createGatewayDb({ config });
 const customCheckin = createCustomCheckin({

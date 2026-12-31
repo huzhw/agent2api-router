@@ -1,19 +1,19 @@
 /**
  * 自定义签到模块（05-19）：独立于「每日签到（自动签到）」的手动领取能力。
  *
- * 首项能力：小浣熊（商汤）每日积分浏览器领取（官方自 2026-12-09 起改为手动点领 + 阿里云滑块验证）。
+ * 首项能力：小浣熊（商汤）每日积分由笔记本 ZCode Agent + 浏览器 MCP 打开官网页面领取。
  *
  * 边界与红线：
  * - 与 checkinMakeup（每日签到/自动签到）完全隔离：不改它的队列、进度分母、重试次数与失败分级；
  * - 定时由 Router 进程内定时器执行（随 Router 服务启停），不使用 Windows 计划任务；
  * - 出口代理严格跟随网关该账号当前绑定，代理不可用宁可跳过也不回退直连；
- * - 密钥（云码 token、各账号密码）只落 dataDir 下的 custom-checkin-secrets.json（部署时锁定 NTFS ACL，
+ * - 密钥（各账号密码）只落 dataDir 下的 custom-checkin-secrets.json（部署时锁定 NTFS ACL，
  *   更新时直接覆盖写以保留文件 ACL，不用 temp+rename 换 inode），接口只回「配没配」与手机号掩码；
  * - 非敏感状态落 dataDir/custom-checkin-state.json（开关、时间点、最近一次结果、防重 slot、自检结果）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { runSingleAccountClaim, runCaptchaSelfTest } from './claimRunner.js';
+import { runSingleAccountClaim, runAgentSelfTest } from './agentClaimRunner.js';
 import { resolveAccountProxyPolicy, parseProxyPoolItems } from './proxyPolicy.js';
 import { maskPhoneText } from './browserSession.js';
 
@@ -180,6 +180,7 @@ export function createCustomCheckin(deps) {
     const stateFile = path.join(dataDir, 'custom-checkin-state.json');
     const profilesDir = path.join(dataDir, 'custom-checkin-profiles');
     const debugDir = path.join(dataDir, 'custom-checkin-debug');
+    const agentRoot = path.join(dataDir, 'custom-checkin-agent');
 
     /**
      * 本地模块日志（统一加 custom-checkin 前缀，密钥脱敏由 redactText 处理）。
@@ -189,14 +190,11 @@ export function createCustomCheckin(deps) {
     }
 
     /**
-     * 敏感串脱敏：把当前 secrets 里的密码与云码 token 从文本中抹掉。
+     * 敏感串脱敏：把当前 secrets 里的密码从文本中抹掉。
      */
     function redactLocal(text) {
         let out = str(text);
         const s = loadSecrets();
-        if (s.yimaToken && out.includes(s.yimaToken)) {
-            out = out.split(s.yimaToken).join('***');
-        }
         for (const v of Object.values(s.passwords)) {
             if (v && out.includes(v)) {
                 out = out.split(v).join('***');
@@ -210,14 +208,11 @@ export function createCustomCheckin(deps) {
      */
     function loadSecrets() {
         if (!fs.existsSync(secretsFile)) {
-            return { yimaToken: '', passwords: {}, bindings: [] };
+            return { passwords: {}, bindings: [] };
         }
         try {
             const j = JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
-            const next = { yimaToken: '', passwords: {}, bindings: [] };
-            if (j && j.yimaToken) {
-                next.yimaToken = String(j.yimaToken).trim();
-            }
+            const next = { passwords: {}, bindings: [] };
             if (j && j.passwords && typeof j.passwords === 'object') {
                 next.passwords = j.passwords;
             }
@@ -226,7 +221,7 @@ export function createCustomCheckin(deps) {
             }
             return next;
         } catch {
-            return { yimaToken: '', passwords: {}, bindings: [] };
+            return { passwords: {}, bindings: [] };
         }
     }
 
@@ -408,7 +403,6 @@ export function createCustomCheckin(deps) {
             config: state.config,
             running,
             secrets: {
-                hasYimaToken: Boolean(secrets.yimaToken),
                 bindingCount: secrets.bindings.length,
                 passwordConfiguredCount
             },
@@ -556,7 +550,7 @@ export function createCustomCheckin(deps) {
             if (running) {
                 running.doneCount = doneCount;
                 running.currentTail = String(binding.phone).slice(-4);
-                running.note = '正在处理尾号 ' + String(binding.phone).slice(-4) + '（打开独立浏览器与出口）';
+                running.note = '正在处理尾号 ' + String(binding.phone).slice(-4) + '（登录态导出与 Agent 浏览器领取）';
             }
 
             // 号间间隔：非第一个号才等
@@ -615,7 +609,6 @@ export function createCustomCheckin(deps) {
                         message: '未配置该手机号的登录密码'
                     };
                 } else {
-                    const usableTypeRef = { type: '' };
                     let currentSession = null;
                     let timerHandle = null;
                     const timeoutPromise = new Promise((resolve) => {
@@ -649,10 +642,9 @@ export function createCustomCheckin(deps) {
                                 deps: {
                                     profilesDir,
                                     debugDir,
-                                    yimaToken: secrets.yimaToken,
-                                    headless: true,
+                                    dataDir,
+                                    agentRoot,
                                     log,
-                                    usableTypeRef,
                                     todayKey,
                                     onSessionReady: (s) => {
                                         currentSession = s;
@@ -756,53 +748,29 @@ export function createCustomCheckin(deps) {
     }
 
     /**
-     * 手动触发零副作用滑块自检（同样占用运行锁，防止与领取同时跑两个浏览器抢资源）。
+     * 手动触发零副作用 Agent 浏览器自检（同样占用运行锁，防止与领取同时跑两个浏览器抢资源）。
      */
     function runSelfTestNow() {
         if (running) {
             return { ok: false, reason: 'running', message: '当前已有任务正在执行（' + running.triggerLabel + '），请等它跑完' };
         }
-        const secrets = loadSecrets();
-        if (!secrets.yimaToken) {
-            return { ok: false, reason: 'bad_request', message: '尚未配置云码打码 token' };
-        }
-        if (secrets.bindings.length === 0) {
-            return { ok: false, reason: 'bad_request', message: '尚未配置账号绑定（自检借用首个绑定账号的出口代理）' };
-        }
 
         running = {
             mode: 'selftest',
-            triggerLabel: '滑块链路自检',
+            triggerLabel: 'Agent 浏览器自检',
             startedAt: nowBjText(),
             currentTail: '',
             doneCount: 0,
             totalCount: 1,
-            note: '正在启动浏览器触发滑块（自检绝不提交业务请求）'
+            note: '正在启动 ZCode Agent + 浏览器 MCP 打开小浣熊官网首页（自检不登录、不提交业务请求）'
         };
 
         setImmediate(async () => {
             try {
-                const gwAccounts = await fetchGatewayAccounts();
-                const poolItems = readProxyPoolItems();
-                const firstBinding = secrets.bindings[0];
-                let gwAccount = null;
-                for (const g of gwAccounts) {
-                    if (String(g.id) === String(firstBinding.gatewayAccountId)) {
-                        gwAccount = g;
-                        break;
-                    }
-                }
-                let pol = { available: false, reason: '未找到首个绑定账号的网关代理配置', label: '', proxyConfig: null };
-                if (gwAccount) {
-                    pol = resolveAccountProxyPolicy(gwAccount, poolItems);
-                }
-                const res = await runCaptchaSelfTest({
-                    profilesDir,
-                    debugDir,
-                    yimaToken: secrets.yimaToken,
-                    headless: true,
-                    log,
-                    proxyPolicy: pol
+                const res = await runAgentSelfTest({
+                    agentRoot,
+                    dataDir,
+                    log
                 });
                 state.selfTest = res;
                 saveState();
@@ -818,7 +786,7 @@ export function createCustomCheckin(deps) {
             }
         });
 
-        return { ok: true, reason: 'started', message: '滑块自检已开始，完成后页面自动显示结果' };
+        return { ok: true, reason: 'started', message: 'Agent 浏览器自检已开始，完成后页面自动显示结果' };
     }
 
     /**
@@ -833,19 +801,10 @@ export function createCustomCheckin(deps) {
     }
 
     /**
-     * 保存密钥（只写不回显）：传了非空 yimaToken / passwordUpdates 才覆盖对应项；返回脱敏状态。
+     * 保存密钥（只写不回显）：传了非空 passwordUpdates 才覆盖对应项；返回脱敏状态。
      */
     function saveSecretsInput(input) {
         const secrets = loadSecrets();
-        if (input && input.yimaToken !== undefined) {
-            const t = String(input.yimaToken).trim();
-            if (t) {
-                if (t.length < 10) {
-                    return { ok: false, message: '云码 token 长度异常（过短）' };
-                }
-                secrets.yimaToken = t;
-            }
-        }
         if (input && input.passwords && typeof input.passwords === 'object' && !Array.isArray(input.passwords)) {
             for (const [key, pwd] of Object.entries(input.passwords)) {
                 const p = String(pwd).trim();
@@ -868,7 +827,7 @@ export function createCustomCheckin(deps) {
             }
         }
         saveSecrets(secrets);
-        log('INFO', '自定义签到密钥已更新（仅回显配置状态，不回明文）');
+        log('INFO', '自定义签到账号密码已更新（仅回显配置状态，不回明文）');
         return { ok: true, status: buildStatus() };
     }
 

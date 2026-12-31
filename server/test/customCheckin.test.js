@@ -12,8 +12,15 @@ import {
     shouldSkipInEvening,
     createCustomCheckin
 } from '../src/customCheckin/index.js';
-import { classifyClaimAction, claimStatusLabel } from '../src/customCheckin/claimRunner.js';
-import { parseYimaResponse, recognizeYimaSlideDistance } from '../src/customCheckin/yimaClient.js';
+import {
+    buildAgentClaimPrompt,
+    buildAgentRunEnv,
+    buildAgentSelfTestPrompt,
+    claimStatusLabel,
+    findBundledChromium,
+    parseAgentCliOutput,
+    parseAgentMarker
+} from '../src/customCheckin/agentClaimRunner.js';
 import { resolveAccountProxyPolicy, parseProxyPoolItems } from '../src/customCheckin/proxyPolicy.js';
 import {
     encryptRaccoonCredential,
@@ -23,7 +30,7 @@ import {
 } from '../src/customCheckin/browserSession.js';
 
 /**
- * 自定义签到（05-19）单元测试：全部只测纯函数与内存 mock 调度，绝不启动浏览器、不访问真实网关或云码。
+ * 自定义签到（05-19）单元测试：全部只测纯函数与内存 mock 调度，绝不启动浏览器、不访问真实网关或真实 Agent。
  */
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,77 +70,108 @@ test('补跑跳过判断：只按「北京今天已领成」跳过，昨天的�
     assert.equal(shouldSkipInEvening(null, today), false);
 });
 
-test('daily-claim 返回码分级：成功读积分，缺积分写 null 不冒充 0，1000204/1000205/1000206/1000207 各归各位', () => {
-    const ok = classifyClaimAction(200, { code: 0, data: { status: 'claimed', granted_points: 300, available_points: 1286 } });
-    assert.equal(ok.action, 'success');
-    assert.equal(ok.credit, 300);
-    assert.equal(ok.remaining, 1286);
+test('Agent 结果解析：JSON 输出取 response，回退原文；标记行按最后一行抽取并容错', () => {
+    const j = parseAgentCliOutput('\uFEFF{"sessionId":"s1","response":"done\\nXHX_AGENT_RESULT: {\\"outcome\\":\\"claimed\\",\\"code\\":0,\\"message\\":\\"ok\\"}","usage":{}}');
+    assert.equal(j.response.includes('XHX_AGENT_RESULT:'), true);
+    const plain = parseAgentCliOutput('  普通文本回复  ');
+    assert.equal(plain.response, '普通文本回复');
+    const brokenJson = parseAgentCliOutput('日志行\n{"response":"截取成功"}\n尾部');
+    assert.equal(brokenJson.response, '截取成功');
 
-    const okNoCredit = classifyClaimAction(200, { code: 0, data: { status: 'claimed' } });
-    assert.equal(okNoCredit.action, 'success');
-    assert.equal(okNoCredit.credit, null);
-    assert.equal(okNoCredit.remaining, null);
+    const m1 = parseAgentMarker(j.response, 'XHX_AGENT_RESULT:');
+    assert.equal(m1.found, true);
+    assert.equal(m1.data.outcome, 'claimed');
+    assert.equal(m1.data.code, 0);
 
-    assert.equal(classifyClaimAction(200, { code: 1000201, message: 'captcha_invalid' }).action, 'retry');
-    assert.equal(classifyClaimAction(200, { code: 1000204 }).action, 'already');
-    assert.equal(classifyClaimAction(200, { code: 1000205 }).action, 'processing');
-    assert.equal(classifyClaimAction(200, { code: 1000206 }).action, 'retry');
-    assert.equal(classifyClaimAction(200, { code: 1000207 }).action, 'retry');
-    assert.equal(classifyClaimAction(500, null).action, 'retry');
+    const m2 = parseAgentMarker('第一行\nXHX_AGENT_RESULT: {"outcome":"already_claimed","code":null,"message":"已领"}\n结尾说明', 'XHX_AGENT_RESULT:');
+    assert.equal(m2.found, true);
+    assert.equal(m2.data.outcome, 'already_claimed');
+    assert.equal(m2.data.message, '已领');
 
-    assert.equal(claimStatusLabel('claimed'), '领取成功');
-    assert.equal(claimStatusLabel('skipped_proxy'), '代理不可用已跳过');
+    const m3 = parseAgentMarker('没有标记的回复', 'XHX_AGENT_RESULT:');
+    assert.equal(m3.found, false);
+    const m4 = parseAgentMarker('XHX_AGENT_RESULT: {bad json}', 'XHX_AGENT_RESULT:');
+    assert.equal(m4.found, false);
+
+    const s1 = parseAgentMarker('XHX_SELFTEST: {"ok":true,"title":"商汤小浣熊"}', 'XHX_SELFTEST:');
+    assert.equal(s1.found, true);
+    assert.equal(s1.data.title, '商汤小浣熊');
 });
 
-test('云码响应解析与候选类型回退：10004 换下一类型，余额不足/权限错误直接停止不换类型', async () => {
-    const t10004 = parseYimaResponse({ code: 10004, msg: '无此验证类型' });
-    assert.equal(t10004.typeNotSupported, true);
-    assert.equal(t10004.fatal, false);
+test('Agent 提示词包含官网领取关键步骤与标记；自检提示词只开首页不领取', () => {
+    const claimPrompt = buildAgentClaimPrompt();
+    assert.equal(claimPrompt.includes('https://xiaohuanxiong.com/work/home?lang=zh'), true);
+    assert.equal(claimPrompt.includes('.account-card-points'), true);
+    assert.equal(claimPrompt.includes('领取积分'), true);
+    assert.equal(claimPrompt.includes('aliyunCaptcha-sliding-slider'), true);
+    assert.equal(claimPrompt.includes('tab.cua.drag'), true);
+    assert.equal(claimPrompt.includes('XHX_AGENT_RESULT'), true);
+    assert.equal(claimPrompt.includes('browser-use:control-browser'), true);
 
-    const tFatal = parseYimaResponse({ code: 10002 });
-    assert.equal(tFatal.fatal, true);
+    const selfPrompt = buildAgentSelfTestPrompt();
+    assert.equal(selfPrompt.includes('https://xiaohuanxiong.com/'), true);
+    assert.equal(selfPrompt.includes('XHX_SELFTEST'), true);
+    assert.equal(selfPrompt.includes('不要登录'), true);
+});
 
-    const tOk = parseYimaResponse({ code: 10000, data: { code: 10000, data: '137' } });
-    assert.equal(tOk.ok, true);
-    assert.equal(tOk.distance, 137);
-
-    // mock：20226 不支持，22222 返回 142
-    const calls = [];
-    const usableRef = { type: '' };
-    const rec = await recognizeYimaSlideDistance({
-        token: 'fake-token',
-        imageBuffer: Buffer.from('fake-png'),
-        log: () => {},
-        usableTypeRef: usableRef,
-        postJson: async (apiPath, body) => {
-            calls.push(body.type);
-            if (body.type === '20226') {
-                return { code: 10004, msg: '无此验证类型' };
-            }
-            return { code: 10000, data: { code: 10000, data: '142' } };
-        }
+test('Agent 子进程环境隔离：USERPROFILE 指向 Agent 家目录，显式 provider/settings，代理变量按需注入与清除', () => {
+    const base = {
+        PATH: 'C:\\Windows',
+        ZCODE_SESSION_ID: 'sess-old',
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: 'C:\\old\\provider_config.json',
+        XHX_AGENT_PROXY_SERVER: 'http://127.0.0.1:1'
+    };
+    const homeDir = path.resolve('D:/ServerStack/router-app/server/data/custom-checkin-agent/home');
+    const env = buildAgentRunEnv(base, {
+        homeDir,
+        providerConfigFile: path.join(homeDir, '.zcode', 'v2', 'provider_config.json'),
+        settingsFile: path.join(homeDir, '.zcode', 'cli', 'setting.json'),
+        proxyServer: 'http://127.0.0.1:7072'
     });
-    assert.equal(rec.distance, 142);
-    assert.equal(rec.type, '22222');
-    assert.deepEqual(calls, ['20226', '22222']);
-    assert.equal(usableRef.type, '22222');
+    assert.equal(env.USERPROFILE, homeDir);
+    assert.equal(env.HOME, homeDir);
+    assert.equal(env.ZCODE_SESSION_ID, undefined);
+    assert.equal(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, path.join(homeDir, '.zcode', 'v2', 'provider_config.json'));
+    assert.equal(env.ZCODE_CLI_SETTINGS_FILE, path.join(homeDir, '.zcode', 'cli', 'setting.json'));
+    assert.equal(env.XHX_AGENT_PROXY_SERVER, 'http://127.0.0.1:7072');
+    assert.equal(base.USERPROFILE, undefined);
 
-    // mock：余额不足直接抛错且只调用 1 次
-    let fatalCalls = 0;
-    await assert.rejects(
-        recognizeYimaSlideDistance({
-            token: 'fake-token',
-            imageBuffer: Buffer.from('x'),
-            log: () => {},
-            usableTypeRef: { type: '' },
-            postJson: async () => {
-                fatalCalls += 1;
-                return { code: 10002, msg: '余额不足' };
-            }
-        }),
-        /余额不足/
-    );
-    assert.equal(fatalCalls, 1);
+    const envDirect = buildAgentRunEnv(base, {
+        homeDir,
+        providerConfigFile: path.join(homeDir, '.zcode', 'v2', 'provider_config.json'),
+        settingsFile: path.join(homeDir, '.zcode', 'cli', 'setting.json'),
+        proxyServer: ''
+    });
+    assert.equal(envDirect.XHX_AGENT_PROXY_SERVER, undefined);
+
+    assert.equal(claimStatusLabel('claimed'), '领取成功');
+    assert.equal(claimStatusLabel('already_claimed'), '今日已领');
+    assert.equal(claimStatusLabel('skipped_proxy'), '代理不可用已跳过');
+    assert.equal(claimStatusLabel('failed'), '领取失败');
+});
+
+test('专用 Chromium 查找：优先版本号更高的 chromium-* 目录，环境变量可显式覆盖', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-chromium-'));
+    const prev = process.env.XHX_AGENT_CHROMIUM_EXE;
+    try {
+        delete process.env.XHX_AGENT_CHROMIUM_EXE;
+        fs.mkdirSync(path.join(tmpDir, 'chromium-100', 'chrome-win64'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'chromium-100', 'chrome-win64', 'chrome.exe'), 'x');
+        fs.mkdirSync(path.join(tmpDir, 'chromium-200', 'chrome-win64'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'chromium-200', 'chrome-win64', 'chrome.exe'), 'x');
+        const found = findBundledChromium(tmpDir);
+        assert.equal(found, path.join(tmpDir, 'chromium-200', 'chrome-win64', 'chrome.exe'));
+
+        process.env.XHX_AGENT_CHROMIUM_EXE = 'C:\\custom\\chrome.exe';
+        assert.equal(findBundledChromium(tmpDir), 'C:\\custom\\chrome.exe');
+    } finally {
+        if (prev === undefined) {
+            delete process.env.XHX_AGENT_CHROMIUM_EXE;
+        } else {
+            process.env.XHX_AGENT_CHROMIUM_EXE = prev;
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });
 
 test('出口代理策略：直连放行、代理池账密正确组装且标签不含密码、节点缺失/停用绝不回退直连', () => {
@@ -222,12 +260,12 @@ test('浏览器根目录解析：显式参数 > PLAYWRIGHT_BROWSERS_PATH 环境�
     }
 });
 
-test('模块运行锁与接口脱敏：并发手动触发第二次判 running；密码与 token 绝不出现在 status JSON', async () => {
+test('模块运行锁与接口脱敏：并发手动触发第二次判 running；密码与旧云码 token 绝不出现在 status JSON', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
-    const secretToken = 'yima-SECRET-token-12345';
+    const legacyYimaToken = 'yima-LEGACY-token-12345';
     const secretPwd = 'Pwd-SECRET-98765';
     fs.writeFileSync(path.join(tmpDir, 'custom-checkin-secrets.json'), JSON.stringify({
-        yimaToken: secretToken,
+        yimaToken: legacyYimaToken,
         passwords: { '19300003414': secretPwd },
         bindings: [
             { gatewayAccountId: 'acct-1', phone: '19300003414', nickname: 'H副-3414' }
@@ -257,7 +295,8 @@ test('模块运行锁与接口脱敏：并发手动触发第二次判 running；
 
     try {
         const s0 = mod.status();
-        assert.equal(s0.secrets.hasYimaToken, true);
+        assert.equal(Object.prototype.hasOwnProperty.call(s0.secrets, 'hasYimaToken'), false);
+        assert.equal(s0.secrets.passwordConfiguredCount, 1);
         assert.equal(s0.accounts.length, 1);
         assert.equal(s0.accounts[0].phoneMasked, '193****3414');
         assert.equal(s0.accounts[0].hasPassword, true);
@@ -281,7 +320,7 @@ test('模块运行锁与接口脱敏：并发手动触发第二次判 running；
         // 人为把密码塞到结果 message 中，验证接口出口统一脱敏
         const stateFile = path.join(tmpDir, 'custom-checkin-state.json');
         const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-        st.results['acct-1'].message = '异常回显了密码 ' + secretPwd + ' 与 token ' + secretToken;
+        st.results['acct-1'].message = '异常回显了密码 ' + secretPwd;
         fs.writeFileSync(stateFile, JSON.stringify(st, null, 2), 'utf8');
         // 重新加载模块读取磁盘 state
         const mod2 = createCustomCheckin({
@@ -293,7 +332,7 @@ test('模块运行锁与接口脱敏：并发手动触发第二次判 running；
         });
         const dumped = JSON.stringify(mod2.status());
         assert.equal(dumped.includes(secretPwd), false);
-        assert.equal(dumped.includes(secretToken), false);
+        assert.equal(dumped.includes(legacyYimaToken), false);
 
         // 密钥保存按尾号传键时归一到完整手机号；不匹配的尾号拒绝写入
         const saveOk = mod2.saveSecretsInput({ passwords: { '3414': 'New-Pwd-2026' } });
@@ -301,6 +340,7 @@ test('模块运行锁与接口脱敏：并发手动触发第二次判 running；
         const savedRaw = JSON.parse(fs.readFileSync(path.join(tmpDir, 'custom-checkin-secrets.json'), 'utf8'));
         assert.equal(savedRaw.passwords['19300003414'], 'New-Pwd-2026');
         assert.equal(savedRaw.passwords['3414'], undefined);
+        assert.equal(savedRaw.yimaToken, undefined);
 
         const saveBad = mod2.saveSecretsInput({ passwords: { '9999': 'Should-Not-Save' } });
         assert.equal(saveBad.ok, false);
