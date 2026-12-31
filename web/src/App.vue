@@ -197,7 +197,7 @@ const STATIC_BUSINESSES = [
                 title: '运营',
                 items: [
                     { id: 'makeup', label: '每日签到', icon: 'calendar', hint: 'Router 全天错峰签到；网关主轮与补签轮自动停用' },
-                    { id: 'customcheckin', label: '自定义签到', icon: 'calendar', hint: '官方需手动点领的积分（小浣熊每日积分）：专用 Chromium 浏览器过验证领取，独立于每日签到' },
+                    { id: 'customcheckin', label: '自定义签到', icon: 'calendar', hint: '官方需手动点领的积分（小浣熊每日积分）：ZCode Agent + 浏览器 MCP 领取，独立于每日签到' },
                     { id: 'makeuplogs', label: '签到日志', icon: 'list', hint: '今天 Router 签到的逐号明细：计划时刻 / 状态 / 已试 / 本次所得' },
                     { id: 'creditdaily', label: '每日积分', icon: 'stack', hint: '每个号每天多了多少积分、其中多少是签到得的（按天 / 按渠道 / 逐号，只读）' },
                     { id: 'balancepatrol', label: '余额巡检', icon: 'sliders', hint: 'Router 按渠道节拍逐号查余额（发现网关自动查询开着会自动关闭）' },
@@ -676,7 +676,7 @@ const VIEW_META = {
     'a2a-auto': { title: '自动行为说明', subtitle: 'Router 会自动写 Agent2API 网关的几个任务：触发时机 · 判定规则 · 写的接口 · 当前参数 · 最近一次' },
     tasklogs: { title: '任务失败记录', subtitle: '定时任务失败记录 · 落库跨重启可查 · 新的在前 · 可按接入筛选' },
     makeup: { title: '每日签到', subtitle: 'Router 全天错峰签到 · 网关主轮与补签轮自动停用' },
-    customcheckin: { title: '自定义签到', subtitle: '官方需手动点领的积分（小浣熊每日积分）· 浏览器过滑块领取 · 独立于每日签到不占其队列与进度' },
+    customcheckin: { title: '自定义签到', subtitle: '官方需手动点领的积分（小浣熊每日积分）· ZCode Agent + 浏览器 MCP 领取 · 独立于每日签到不占其队列与进度' },
     balancepatrol: { title: '余额巡检', subtitle: 'Router 按渠道节拍逐号查余额 · 网关自动查询开着会被自动关闭（写不掉才暂停）' },
     balancerange: { title: '余额区间限制', subtitle: '积分攒到上限才放量 · 一直用到下限再停下攒分（标记不跨天清零 · Router 只管选路不改网关）' },
     reserve: { title: '保留积分', subtitle: '按渠道每天轮换网关的余额跳过阈值 · 停用只停轮换，网关侧阈值要点「还原网关阈值」才清' },

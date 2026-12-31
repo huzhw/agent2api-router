@@ -15,7 +15,8 @@ import {
  *
  * 定位：处理「官方要求用户手动点领、普通 HTTP 签到过不去验证码」的积分，当前为小浣熊每日积分。
  * - 定时由 Router 进程内定时器执行（不依赖 Windows 计划任务），不进入每日签到的队列、分母与重试规则；
- * - 密钥只写不回显：云码 token 与账号密码留空表示不修改，页面只展示「已配置 / 未配置」；
+ * - 领取由笔记本 ZCode Agent + 浏览器 MCP 打开小浣熊官网页面完成，Router 负责登录态导出与跑后官方状态核对；
+ * - 密钥只写不回显：账号密码留空表示不修改，页面只展示「已配置 / 未配置」；
  * - 页面只读本地状态接口轮询（有任务在跑时 3 秒一次，平时 15 秒一次），离开页面即清理定时器。
  */
 const data = ref(null);
@@ -30,7 +31,6 @@ const draft = reactive({
     mainTime: '09:30',
     eveningTime: '18:40'
 });
-const tokenInput = ref('');
 const passwordInputs = reactive({});
 
 /** 把后端 status 同步进表单草稿（只在非用户编辑冲突时覆盖简单默认值） */
@@ -106,10 +106,6 @@ async function onSaveConfig() {
 
 async function onSaveSecrets() {
     const payload = {};
-    const t = tokenInput.value.trim();
-    if (t) {
-        payload.yimaToken = t;
-    }
     const pw = {};
     let hasPw = false;
     for (const [phone, val] of Object.entries(passwordInputs)) {
@@ -122,19 +118,18 @@ async function onSaveSecrets() {
     if (hasPw) {
         payload.passwords = pw;
     }
-    if (!payload.yimaToken && !payload.passwords) {
-        showError('没有填写新的 token 或密码：留空的项不会修改');
+    if (!payload.passwords) {
+        showError('没有填写新的密码：留空的项不会修改');
         return;
     }
     acting.value = true;
     try {
         const next = await saveCustomCheckinSecrets(payload);
         applyStatus(next);
-        tokenInput.value = '';
         for (const k of Object.keys(passwordInputs)) {
             passwordInputs[k] = '';
         }
-        showOk('密钥已安全写入本地受限文件（页面不回显明文）');
+        showOk('密码已安全写入本地受限文件（页面不回显明文）');
     } catch (err) {
         showError('保存密钥失败：' + err.message);
     } finally {
@@ -167,10 +162,10 @@ async function onSelfTest() {
     acting.value = true;
     try {
         const res = await runCustomCheckinSelfTest();
-        showOk(res.message || '滑块自检已开始');
+        showOk(res.message || 'Agent 浏览器自检已开始');
         await pullStatus(true);
     } catch (err) {
-        showError('启动滑块自检失败：' + err.message);
+        showError('启动 Agent 浏览器自检失败：' + err.message);
     } finally {
         acting.value = false;
     }
@@ -199,14 +194,7 @@ const secretsInfo = computed(() => {
     if (data.value && data.value.secrets) {
         return data.value.secrets;
     }
-    return { hasYimaToken: false, passwordConfiguredCount: 0, bindingCount: 0 };
-});
-
-const yimaTokenStatusText = computed(() => {
-    if (secretsInfo.value.hasYimaToken) {
-        return '已配置';
-    }
-    return '未配置';
+    return { passwordConfiguredCount: 0, bindingCount: 0 };
 });
 
 const passwordSummaryText = computed(() => {
@@ -391,7 +379,7 @@ onBeforeUnmount(() => {
     <div class="cc-page">
         <div class="cc-toolbar">
             <div class="cc-toolbar-note">
-                独立于「每日签到」运行：不占自动签到队列、不计入自动签到进度分母 · 当前支持小浣熊每日积分
+                独立于「每日签到」运行：不占自动签到队列、不计入自动签到进度分母 · 当前支持小浣熊每日积分（ZCode Agent + 浏览器 MCP 领取）
             </div>
             <div class="cc-toolbar-actions">
                 <span class="chip status info" v-if="isRunning">正在执行</span>
@@ -416,44 +404,41 @@ onBeforeUnmount(() => {
                 <div class="cc-card-head">
                     <div>
                         <div class="cc-card-title">定时自动领取</div>
-                        <div class="cc-card-sub">由 Router 服务内置定时器执行 · 随 Router 启停 · 不用 Windows 计划任务</div>
+                        <div class="cc-card-sub">由 Router 服务内置定时器执行 · 调用笔记本 ZCode Agent + 浏览器 MCP 领取 · 随 Router 启停 · 不用 Windows 计划任务</div>
                     </div>
-                    <NSwitch :value="draft.enabled" @update:value="(v) => { draft.enabled = v; }" />
                 </div>
-                <div class="cc-form-row">
-                    <label class="cc-label">主轮开始时间（北京时间）</label>
-                    <input v-model="draft.mainTime" type="time" class="cc-input time-input" />
-                </div>
-                <div class="cc-form-row">
-                    <label class="cc-label">补跑轮时间（只补当天未领成的号）</label>
-                    <input v-model="draft.eveningTime" type="time" class="cc-input time-input" />
+                <div class="cc-time-row">
+                    <div class="cc-time-item">
+                        <label class="cc-label">主轮开始时间（北京时间）</label>
+                        <input v-model="draft.mainTime" type="time" class="cc-input time-input" />
+                    </div>
+                    <div class="cc-time-item">
+                        <label class="cc-label">补跑轮时间（只补当天未领成的号）</label>
+                        <input v-model="draft.eveningTime" type="time" class="cc-input time-input" />
+                    </div>
                 </div>
                 <div class="cc-actions-line">
+                    <NSwitch :value="draft.enabled" @update:value="(v) => { draft.enabled = v; }" />
+                    <span class="cc-muted">定时开关：{{ draftEnabledText }}</span>
                     <button class="btn primary small" :disabled="acting" @click="onSaveConfig">保存定时设置</button>
-                    <span class="cc-muted">开关：{{ draftEnabledText }}</span>
                 </div>
                 <div class="cc-help">
                     主轮：到点后先随机错峰 0–10 分钟，4 个号串行且号与号之间随机隔 10–20 分钟；
-                    补跑轮：今天已经领到的号自动跳过，只补失败的号。出口代理始终跟随网关绑定，代理失效宁可跳过也不改直连。
+                    补跑轮：今天已经领到的号自动跳过，只补失败的号。每个号只调用 Agent 浏览器跑 1 轮，失败留给补跑轮或次日，不连续重试；
+                    出口代理始终跟随网关绑定，代理失效或 Agent 运行时缺少代理注入时宁可跳过也不改直连。
                 </div>
             </section>
 
             <section class="cc-card">
                 <div class="cc-card-head">
                     <div>
-                        <div class="cc-card-title">打码平台与密钥（只写不回显）</div>
-                        <div class="cc-card-sub">密码与 token 保存在笔记本本地受限权限文件中，不进 MySQL、不进日志、不回传明文</div>
+                        <div class="cc-card-title">账号登录密码（只写不回显）</div>
+                        <div class="cc-card-sub">密码保存在笔记本本地受限权限文件中，不进 MySQL、不进日志、不回传明文；领取由 ZCode Agent + 浏览器 MCP 执行</div>
                     </div>
-                    <span class="chip status info">{{ yimaTokenStatusText }}</span>
-                </div>
-                <div class="cc-form-row">
-                    <label class="cc-label">云码打码 token（当前：{{ yimaTokenStatusText }}）</label>
-                    <input v-model="tokenInput" type="password" class="cc-input" placeholder="粘贴新 token 后保存（留空不修改）" autocomplete="off" />
                 </div>
                 <div class="cc-muted-line">{{ passwordSummaryText }}（以下账号密码均独立保存）</div>
-                <details class="cc-details">
-                    <summary>展开修改账号登录密码（4 个手机号）</summary>
-                    <div v-for="row in accountsList" :key="row.gatewayAccountId" class="cc-form-row">
+                <div class="cc-password-grid">
+                    <div v-for="row in accountsList" :key="row.gatewayAccountId" class="cc-password-item">
                         <label class="cc-label">{{ row.phoneMasked }}（尾号 {{ row.tail }}）</label>
                         <input
                             v-model="passwordInputs[row.tail]"
@@ -463,34 +448,28 @@ onBeforeUnmount(() => {
                             autocomplete="off"
                         />
                     </div>
-                </details>
+                </div>
                 <div class="cc-actions-line">
-                    <button class="btn primary small" :disabled="acting" @click="onSaveSecrets">保存填写的密钥</button>
+                    <button class="btn primary small" :disabled="acting" @click="onSaveSecrets">保存填写的密码</button>
                     <span class="cc-muted">保存成功后输入框会自动清空</span>
                 </div>
             </section>
         </div>
 
-        <section class="cc-card">
-            <div class="cc-card-head">
-                <div>
-                    <div class="cc-card-title">滑块链路自检（零业务副作用）</div>
-                    <div class="cc-card-sub">走官方同参数阿里云验证：无痕验证被小浣熊复核拒绝后自动升级为滑块，按滑块类型直接拖动到最右或云码识图 + 轨迹拖动；拿到验证参数立即停下，绝不提交领取、不发短信</div>
-                </div>
-                <button class="btn small" :disabled="acting || isRunning" @click="onSelfTest">运行滑块自检</button>
-            </div>
-            <div v-if="selfTestInfo" class="cc-selftest-box">
-                <div class="cc-selftest-top">
-                    <span :class="selfTestChipClass(selfTestInfo)">
+        <section class="cc-card cc-selftest-strip">
+            <div class="cc-selftest-main">
+                <div class="cc-selftest-head">
+                    <span class="cc-card-title">Agent 浏览器自检（零业务副作用）</span>
+                    <span v-if="selfTestInfo" :class="selfTestChipClass(selfTestInfo)">
                         {{ selfTestBadgeText(selfTestInfo) }}
                     </span>
-                    <span class="cc-muted">本次云码消耗积分：{{ fmtPoints(selfTestInfo.costScore) }}</span>
-                    <span class="cc-muted">剩余云码积分：{{ fmtPoints(selfTestInfo.scoreAfter) }}</span>
-                    <span class="cc-muted">{{ selfTestInfo.finishedAt }}</span>
+                    <span v-if="selfTestInfo" class="cc-muted">{{ selfTestInfo.finishedAt }}</span>
+                    <button class="btn small" :disabled="acting || isRunning" @click="onSelfTest">运行 Agent 自检</button>
                 </div>
-                <div class="cc-selftest-msg">{{ selfTestInfo.message }}</div>
+                <div class="cc-card-sub">调用 ZCode Agent + 浏览器 MCP 无头浏览器打开小浣熊官网首页并读取页面标题；不登录账号、不点领取、不提交任何业务请求</div>
+                <div v-if="selfTestInfo" class="cc-selftest-msg">{{ selfTestInfo.message }}</div>
+                <div v-else class="cc-help">还没有跑过自检。点右上角按钮验证「ZCode Agent → 浏览器 MCP 启动无头浏览器 → 打开小浣熊官网首页」整条链路，全程不登录账号、不碰小浣熊积分与短信。</div>
             </div>
-            <div v-else class="cc-help">还没有跑过自检。点右上角按钮验证「无痕验证升级滑块 → 轨迹拖动 / 云码识图 → 拿到验证参数」整条链路，全程不碰小浣熊积分与短信。</div>
         </section>
 
         <section class="cc-card">
@@ -568,8 +547,8 @@ onBeforeUnmount(() => {
 .cc-page {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding-bottom: 20px;
+    gap: 10px;
+    padding-bottom: 8px;
 }
 
 .cc-toolbar {
@@ -627,8 +606,8 @@ onBeforeUnmount(() => {
 
 .cc-grid-2 {
     display: grid;
-    grid-template-columns: 48% 52%;
-    gap: 14px;
+    grid-template-columns: 50% 50%;
+    gap: 10px;
 }
 
 @media (max-width: 1200px) {
@@ -642,7 +621,7 @@ onBeforeUnmount(() => {
     background-color: var(--panel, #ffffff);
     border: 1px solid var(--vr-card-border, #e2e8f0);
     border-radius: var(--radius, 10px);
-    padding: 16px;
+    padding: 11px 14px;
     box-shadow: var(--vr-card-shadow, none);
 }
 
@@ -651,7 +630,11 @@ onBeforeUnmount(() => {
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 12px;
+    margin-bottom: 7px;
+}
+
+.cc-card-head > div {
+    min-width: 0;
 }
 
 .cc-card-title {
@@ -661,44 +644,58 @@ onBeforeUnmount(() => {
 }
 
 .cc-card-sub {
-    margin-top: 3px;
+    margin-top: 2px;
     font-size: 12px;
+    line-height: 1.45;
     color: var(--muted, #64748b);
 }
 
-.cc-form-row {
+.cc-time-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 12px;
-    margin-bottom: 10px;
+    margin-bottom: 2px;
+}
+
+.cc-time-item {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
 }
 
 .cc-label {
-    width: 44%;
-    font-size: 13px;
+    font-size: 12px;
+    line-height: 1.35;
     color: var(--text, #0f172a);
 }
 
 .cc-input {
     flex: 1;
     min-width: 0;
-    padding: 7px 10px;
+    padding: 5px 8px;
     border: 1px solid var(--vr-card-border, #cbd5e1);
     border-radius: var(--radius-sm, 8px);
     background: var(--panel, #ffffff);
     color: var(--text, #0f172a);
-    font-size: 13px;
+    font-size: 12px;
 }
 
 .time-input {
-    max-width: 40%;
+    max-width: 150px;
 }
 
 .cc-actions-line {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-top: 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.cc-actions-line :deep(.n-switch) {
+    flex-shrink: 0;
 }
 
 .cc-muted {
@@ -709,49 +706,67 @@ onBeforeUnmount(() => {
 .cc-muted-line {
     font-size: 12px;
     color: var(--muted, #64748b);
-    margin-bottom: 6px;
+    margin-bottom: 4px;
 }
 
 .cc-help {
-    margin-top: 10px;
+    margin-top: 7px;
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.5;
     color: var(--muted, #64748b);
 }
 
-.cc-details {
-    margin-bottom: 8px;
+.cc-password-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 12px;
+}
+
+.cc-password-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cc-password-item .cc-label {
+    width: 158px;
+    flex-shrink: 0;
     font-size: 12px;
 }
 
-.cc-details summary {
-    cursor: pointer;
-    color: var(--text, #334155);
-    margin-bottom: 8px;
+@media (max-width: 760px) {
+    .cc-password-grid {
+        grid-template-columns: 100%;
+    }
 }
 
-.cc-selftest-box {
+.cc-selftest-strip {
+    padding: 9px 14px;
+}
+
+.cc-selftest-head {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
-.cc-selftest-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
+.cc-selftest-head .btn {
+    margin-left: auto;
 }
 
 .cc-selftest-msg {
-    font-size: 13px;
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.45;
     color: var(--text, #0f172a);
 }
 
 .cc-head-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
     justify-content: flex-end;
 }
@@ -769,7 +784,7 @@ onBeforeUnmount(() => {
 
 .cc-table th {
     text-align: left;
-    padding: 9px 8px;
+    padding: 5px 8px;
     font-size: 12px;
     color: var(--muted, #64748b);
     border-bottom: 1px solid var(--vr-card-border, #e2e8f0);
@@ -777,7 +792,7 @@ onBeforeUnmount(() => {
 }
 
 .cc-table td {
-    padding: 11px 8px;
+    padding: 6px 8px;
     vertical-align: top;
     border-bottom: 1px solid var(--vr-card-border, #eef2f7);
 }
@@ -785,17 +800,19 @@ onBeforeUnmount(() => {
 .cc-cell-main {
     color: var(--text, #0f172a);
     font-weight: 550;
+    line-height: 1.35;
     word-break: break-word;
 }
 
 .cc-cell-sub {
-    margin-top: 4px;
+    margin-top: 2px;
     font-size: 12px;
+    line-height: 1.4;
     color: var(--muted, #64748b);
 }
 
 .cc-wrap-text {
-    line-height: 1.5;
+    line-height: 1.45;
 }
 
 .cc-empty {
