@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput } from 'naive-ui';
 import { fetchFamilies } from '../api.js';
 import { fmtClock } from '../format.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, familyLabelOf } from '../composables/useChannelMeta.js';
 import Icon from '../components/Icon.vue';
 
 /**
@@ -225,7 +225,7 @@ function isPrimary(item, id) {
                 >
                     <header class="fam-card-head">
                         <div class="fam-card-title">
-                            <span class="fam-name" :title="memberLabel(item.key)">{{ memberLabel(item.key) }}</span>
+                            <span class="fam-name" :title="familyLabelOf(item.key)">{{ familyLabelOf(item.key) }}</span>
                             <code class="fam-key" :title="item.key">{{ item.key }}</code>
                         </div>
                         <div class="fam-badges">

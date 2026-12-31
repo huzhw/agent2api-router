@@ -1,5 +1,6 @@
 <script setup>
 import { accessIdOfRow } from '../composables/useChannelMeta.js';
+import { familyBrandLabelOf } from '../../../shared/channelMeta.js';
 import AccessChip from '../components/AccessChip.vue';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NInput, NSelect } from 'naive-ui';
@@ -549,6 +550,13 @@ const familyGroups = computed(() => {
         block.groups.push(group);
         block.members.push(group.id);
         block.counts.total += group.counts.total;
+    }
+    // 多成员族带标题去地区版本词（AutoClaw 国内版 + 国际版 → AutoClaw）；
+    // 单成员族不渲染族带，渠道全名保持原样
+    for (const block of blocks) {
+        if (block.members.length > 1) {
+            block.label = familyBrandLabelOf(block.label);
+        }
     }
     return blocks;
 });

@@ -2,6 +2,8 @@ import { ref } from 'vue';
 import { fetchState, fetchFamilies, fetchAccessChannels, fetchChannelOrder, fetchAccess, fetchConfig } from '../api.js';
 // 梯队判据与后端同一份（shared/channelTier.js）：候选 = 第二梯队，备选 = 第三梯队
 import { buildChannelTierGate, TIER_NORMAL, TIER_CANDIDATE, TIER_BACKUP } from '../../../shared/channelTier.js';
+// 族名派生（多成员族去地区版本词）与后端同一份
+import { familyBrandLabelOf } from '../../../shared/channelMeta.js';
 
 /**
  * 渠道元信息共享层：显示名（labels）、渠道顺位（providerOrder）、原始渠道列表、渠道族。
@@ -338,6 +340,22 @@ export function providerLabel(provider, options = {}) {
         return `${text}（${accessLabelOf(accessId)}）`;
     }
     return text;
+}
+
+/**
+ * 渠道族显示名：多成员族去掉主渠道显示名尾部的地区版本词（AutoClaw 国内版 → AutoClaw），
+ * 单成员族沿用渠道显示名（只有它自己，不需要品牌化）。
+ *
+ * @param {string} provider 复合键或旧裸渠道 id（族键 / 成员均可）
+ * @returns {string} 族显示名
+ */
+export function familyLabelOf(provider) {
+    const label = providerLabel(provider);
+    const members = familyMembersOf(provider);
+    if (members.length <= 1) {
+        return label;
+    }
+    return familyBrandLabelOf(label);
 }
 
 /**

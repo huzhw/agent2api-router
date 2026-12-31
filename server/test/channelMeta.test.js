@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lookupChannelMeta, isSuspectModel } from '../../shared/channelMeta.js';
+import { lookupChannelMeta, isSuspectModel, familyBrandLabelOf } from '../../shared/channelMeta.js';
 import { lookupRouteVerdict } from '../../shared/routeMeta.js';
 import { matchProviderRule } from '../src/providerFailureRules.js';
 
@@ -145,4 +145,17 @@ test('专属失败规则按族命中：只认实际存在的族成员，base 不
     assert.equal(matchProviderRule({ provider: 'trae-cn', status: 502, code: 'trae_transport' })?.id, 'trae-transport-502');
     // 没这条规则的渠道不吃（不按后缀硬猜）
     assert.equal(matchProviderRule({ provider: 'loomy-plugin', status: 502, code: 'trae_transport' }), null);
+});
+
+test('族名去地区版本词：多成员族只留品牌名', () => {
+    assert.equal(familyBrandLabelOf('AutoClaw 国内版'), 'AutoClaw');
+    assert.equal(familyBrandLabelOf('AutoClaw 国际版'), 'AutoClaw');
+    assert.equal(familyBrandLabelOf('Qoder 中国版'), 'Qoder');
+    assert.equal(familyBrandLabelOf('千问办公 国内版'), '千问办公');
+    // 没有地区后缀 / 无空格分隔 / 空值都原样返回
+    assert.equal(familyBrandLabelOf('Trae'), 'Trae');
+    assert.equal(familyBrandLabelOf('商汤小浣熊 · Magpie'), '商汤小浣熊 · Magpie');
+    assert.equal(familyBrandLabelOf('AutoClaw国内版'), 'AutoClaw国内版');
+    assert.equal(familyBrandLabelOf(''), '');
+    assert.equal(familyBrandLabelOf(null), '');
 });

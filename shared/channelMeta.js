@@ -344,3 +344,25 @@ export function shortLabelOf(providerId) {
         ? PROVIDER_SHORT_LABELS[key]
         : key;
 }
+
+/** 地区版本后缀：多成员族名去掉主渠道显示名尾部的地区词，只留品牌名（AutoClaw 国内版 → AutoClaw）。 */
+const FAMILY_REGION_SUFFIX = /\s+(?:国内版|中国版|国际版|国内|国际)$/u;
+
+/**
+ * 渠道族显示名：去掉渠道显示名尾部的地区版本词（要求前面有空格），
+ * 不符合格式或去完为空时原样返回；单成员族不调用本函数（保留渠道全名）。
+ *
+ * @param {string} label 主渠道显示名（如「AutoClaw 国内版」）
+ * @returns {string} 族显示名（如「AutoClaw」）
+ */
+export function familyBrandLabelOf(label) {
+    const text = String(label ?? '').trim();
+    if (!text) {
+        return '';
+    }
+    const stripped = text.replace(FAMILY_REGION_SUFFIX, '').trim();
+    if (!stripped) {
+        return text;
+    }
+    return stripped;
+}
