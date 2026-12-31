@@ -475,7 +475,7 @@ onBeforeUnmount(() => {
             <div class="cc-card-head">
                 <div>
                     <div class="cc-card-title">滑块链路自检（零业务副作用）</div>
-                    <div class="cc-card-sub">走官方同参数阿里云验证：风控良好免滑块直过，弹出滑块时云码识图 + 轨迹拖动；拿到验证参数立即停下，绝不提交领取、不发短信</div>
+                    <div class="cc-card-sub">走官方同参数阿里云验证：无痕验证被小浣熊复核拒绝后自动升级为滑块，按滑块类型直接拖动到最右或云码识图 + 轨迹拖动；拿到验证参数立即停下，绝不提交领取、不发短信</div>
                 </div>
                 <button class="btn small" :disabled="acting || isRunning" @click="onSelfTest">运行滑块自检</button>
             </div>
@@ -490,7 +490,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="cc-selftest-msg">{{ selfTestInfo.message }}</div>
             </div>
-            <div v-else class="cc-help">还没有跑过自检。点右上角按钮验证「阿里云验证能否顺利拿到验证参数」（含免滑块直过与滑块打码两种情形），全程不碰小浣熊积分与短信。</div>
+            <div v-else class="cc-help">还没有跑过自检。点右上角按钮验证「无痕验证升级滑块 → 轨迹拖动 / 云码识图 → 拿到验证参数」整条链路，全程不碰小浣熊积分与短信。</div>
         </section>
 
         <section class="cc-card">

@@ -5,6 +5,8 @@
  * - 背景图取弹窗内可见且面积最大的 img（或带背景图的大 div），用元素截图传云码：
  *   截图尺寸与屏幕显示尺寸一致，天然规避高清原图（2 倍宽）导致的距离翻倍误差；
  * - 鼠标按住把手向右移动 Δx，拼图块同步移动 Δx，因此移动距离直接取云码返回距离；
+ * - 「拖动到最右边」滑块（#aliyunCaptcha-sliding-body / #aliyunCaptcha-sliding-slider）没有背景图，
+ *   直接把把手从轨道左端拖到右端，不调用云码；
  * - 结果优先读页面内 `window.__xhxClaimResult`（由页面里 captchaVerifyCallback 写入）。
  */
 import fs from 'node:fs';
@@ -59,6 +61,8 @@ export async function locateSliderParts(page) {
         btnHandle: null,
         bgBox: null,
         btnBox: null,
+        slideToEnd: false,
+        trackBox: null,
         detail: '',
         htmlSnippet: '',
         popupText: ''
@@ -134,6 +138,36 @@ export async function locateSliderParts(page) {
                 break;
             }
         }
+    }
+
+    // 阿里云「拖动到最右边」滑块（SLIDING）：没有背景图，只需把把手 #aliyunCaptcha-sliding-slider
+    // 沿轨道 #aliyunCaptcha-sliding-body 从最左拖到最右，不需要云码识图
+    const trackList = await popup.locator('#aliyunCaptcha-sliding-body').elementHandles();
+    const sliderList = await popup.locator('#aliyunCaptcha-sliding-slider').elementHandles();
+    if (trackList.length > 0 && sliderList.length > 0) {
+        const trackBox = await trackList[0].boundingBox();
+        const sliderBox = await sliderList[0].boundingBox();
+        if (trackBox && sliderBox) {
+            result.slideToEnd = true;
+            result.trackBox = trackBox;
+            result.bgHandle = null;
+            result.bgBox = null;
+            result.btnHandle = sliderList[0];
+            result.btnBox = sliderBox;
+        }
+    }
+
+    if (result.slideToEnd === true) {
+        let trackText = '未找到';
+        if (result.trackBox) {
+            trackText = Math.round(result.trackBox.width) + 'x' + Math.round(result.trackBox.height);
+        }
+        let handleText = '未找到';
+        if (result.btnBox) {
+            handleText = Math.round(result.btnBox.width) + 'x' + Math.round(result.btnBox.height);
+        }
+        result.detail = '拖动到最右滑块（轨道 ' + trackText + '、把手 ' + handleText + '）、弹窗提示「' + result.popupText + '」';
+        return result;
     }
 
     if (result.bgHandle) {
@@ -355,13 +389,16 @@ export async function solveSliderLoop(args) {
         const partsDeadline = Date.now() + 12000;
         while (Date.now() < partsDeadline) {
             parts = await locateSliderParts(page);
+            if (parts.slideToEnd === true && parts.btnHandle) {
+                break;
+            }
             if (parts.bgHandle && parts.btnHandle) {
                 break;
             }
             await sleepMs(800);
         }
 
-        if (!parts || !parts.bgHandle || !parts.btnHandle) {
+        if (!parts || !parts.btnHandle || (parts.slideToEnd !== true && !parts.bgHandle)) {
             let detail = '未知';
             if (parts) {
                 detail = parts.detail;
@@ -379,25 +416,36 @@ export async function solveSliderLoop(args) {
             return { body: null, status: 0, reason: '单号本次打码拖动次数已达硬上限，停止以防刷接口' };
         }
 
-        let bgShot;
-        try {
-            bgShot = await parts.bgHandle.screenshot({ timeout: 8000 });
-        } catch {
-            log('WARN', '背景图截图失败（弹窗可能正在刷新），稍后重试');
-            await sleepMs(1000);
-            continue;
-        }
-
-        budget.left -= 1;
-        let rec;
-        try {
-            rec = await recognizeYimaSlideDistance({ token: yimaToken, imageBuffer: bgShot, log, usableTypeRef });
-        } catch (err) {
-            let msg = String(err);
-            if (err && err.message) {
-                msg = String(err.message);
+        let distance = 0;
+        if (parts.slideToEnd === true) {
+            // 「拖动到最右边」滑块没有背景图：直接算把手从轨道左端到右端的位移，不消耗云码积分
+            distance = parts.trackBox.x + parts.trackBox.width - parts.btnBox.width - parts.btnBox.x;
+            if (distance < 1) {
+                distance = parts.trackBox.width - parts.btnBox.width;
             }
-            return { body: null, status: 0, reason: '云码识别失败：' + msg };
+            budget.left -= 1;
+        } else {
+            let bgShot;
+            try {
+                bgShot = await parts.bgHandle.screenshot({ timeout: 8000 });
+            } catch {
+                log('WARN', '背景图截图失败（弹窗可能正在刷新），稍后重试');
+                await sleepMs(1000);
+                continue;
+            }
+
+            budget.left -= 1;
+            let rec;
+            try {
+                rec = await recognizeYimaSlideDistance({ token: yimaToken, imageBuffer: bgShot, log, usableTypeRef });
+            } catch (err) {
+                let msg = String(err);
+                if (err && err.message) {
+                    msg = String(err.message);
+                }
+                return { body: null, status: 0, reason: '云码识别失败：' + msg };
+            }
+            distance = rec.distance;
         }
 
         let btnBox = await parts.btnHandle.boundingBox();
@@ -406,8 +454,8 @@ export async function solveSliderLoop(args) {
         }
         const startX = btnBox.x + btnBox.width / 2;
         const startY = btnBox.y + btnBox.height / 2;
-        log('INFO', '已定位滑块（' + parts.detail + '），模拟轨迹拖动 ' + rec.distance + ' px');
-        await dragWithHumanTrack(page, startX, startY, rec.distance);
+        log('INFO', '已定位滑块（' + parts.detail + '），模拟轨迹拖动 ' + distance + ' px');
+        await dragWithHumanTrack(page, startX, startY, distance);
         hasDragged = true;
 
         const afterDragDeadline = Date.now() + 12000;

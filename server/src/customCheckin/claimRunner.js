@@ -6,7 +6,8 @@
  * - 领取：POST /api/web/points/v2/daily-claim/prepare（body {}）拿 claim_token
  *   → 阿里云验证码 2.0（SceneId=1pkmy0x3, prefix=hk1r5l, region=cn, popup 滑块）拿 captcha_param
  *   → POST /api/web/points/v2/daily-claim（body { claim_token, captcha_param }）；
- * - 返回码处理：1000204 已领取（算完成）；1000205 处理中（等 20 秒查状态/账单核对）；1000206 失败 / 1000207 过期
+ * - 返回码处理：1000201 验证码无效（首轮无痕结果被拒时由 SDK 重新初始化升级为滑块，同轮累计 2 次才判失败）；
+ *   1000204 已领取（算完成）；1000205 处理中（等 20 秒查状态/账单核对）；1000206 失败 / 1000207 过期
  *   （旧 claim_token 作废，必须重新 prepare）。单号最多 3 轮，滑块识别拖动总次数硬封顶 6 次。
  */
 import path from 'node:path';
@@ -25,6 +26,8 @@ import { queryYimaScore } from './yimaClient.js';
 const MAX_ATTEMPTS = 3;
 /** 单号一次运行滑块识别拖动硬上限 */
 const MAX_SLIDE_DRags_PER_RUN = 6;
+/** 单轮遇到 1000201（验证码无效）时最多容忍次数：第 1 次升级为滑块，第 2 次落回执结束本轮 */
+const MAX_CAPTCHA_INVALID_HITS = 2;
 /** 阿里云验证码官方场景参数 */
 const CAPTCHA_SCENE_ID = '1pkmy0x3';
 const CAPTCHA_PREFIX = 'hk1r5l';
@@ -203,7 +206,8 @@ async function confirmGrantedToday(session, token, todayKey) {
 }
 
 /**
- * 页面内初始化官方参数一致的阿里云滑块并触发弹窗；回调里提交 daily-claim 并把响应写到 window.__xhxClaimResult。
+ * 页面内初始化官方参数一致的阿里云滑块并触发弹窗；回调里提交 daily-claim 并把终态响应写到
+ * window.__xhxClaimResult（1000201 且未达上限时不落回执，交给 SDK 重新初始化升级为滑块）。
  */
 async function startClaimCaptcha(page, token, claimToken, attemptNo) {
     return page.evaluate(async (arg) => {
@@ -216,7 +220,9 @@ async function startClaimCaptcha(page, token, claimToken, attemptNo) {
         }
         window.__xhxCapInst = null;
         window.__xhxClaimResult = null;
+        window.__xhxReinitPending = false;
         window.__xhxAuthToken = arg.token;
+        let captchaInvalidHits = 0;
 
         if (typeof window.initAliyunCaptcha !== 'function') {
             window.AliyunCaptchaConfig = { region: 'cn', prefix: 'hk1r5l' };
@@ -275,9 +281,31 @@ async function startClaimCaptcha(page, token, claimToken, attemptNo) {
                             })
                         });
                         const j = await r.json();
+                        let code = NaN;
+                        if (j && j.code !== undefined && j.code !== null) {
+                            code = Number(j.code);
+                        }
+                        const claimedOk = Boolean(j && code === 0 && j.data && j.data.status === 'claimed');
+                        window.__xhxReinitPending = false;
+                        if (code === 1000201) {
+                            captchaInvalidHits += 1;
+                            if (captchaInvalidHits < arg.maxCaptchaInvalidHits) {
+                                // 1000201（captcha_invalid）：无痕验证结果被小浣熊复核拒绝时常见。
+                                // 不落最终回执，返回 captchaResult:false 让 SDK 重新初始化（TRACELESS 升级为 SLIDING 滑块），
+                                // 滑块由外层云码识图 + 轨迹拖动，拿到新参数后用同一个 claim_token 再次提交
+                                window.__xhxReinitPending = true;
+                                return { captchaResult: false, bizResult: false };
+                            }
+                        }
                         window.__xhxClaimResult = { httpStatus: r.status, body: j };
-                        const ok = Boolean(j && j.code === 0 && j.data && j.data.status === 'claimed');
-                        return { captchaResult: true, bizResult: ok };
+                        if (claimedOk) {
+                            return { captchaResult: true, bizResult: true };
+                        }
+                        if (code === 1000206) {
+                            // 1000206 是业务失败（验证码本身已通过），按官方口径回 captchaResult=true
+                            return { captchaResult: true, bizResult: false };
+                        }
+                        return { captchaResult: false, bizResult: false };
                     } catch (e) {
                         window.__xhxClaimResult = {
                             httpStatus: 0,
@@ -301,8 +329,8 @@ async function startClaimCaptcha(page, token, claimToken, attemptNo) {
             const st = window.getComputedStyle(popup);
             visible = st.display !== 'none' && st.visibility !== 'hidden' && popup.getClientRects().length > 0;
         }
-        // 已拿到无感直过回执或滑块弹窗已显示时不重复调 show（避免重置正在进行的验证）
-        if (!window.__xhxClaimResult && !visible && window.__xhxCapInst && typeof window.__xhxCapInst.show === 'function') {
+        // 已拿到最终回执、正在等 SDK 重新初始化（无痕升级滑块）或滑块弹窗已显示时不重复调 show
+        if (!window.__xhxClaimResult && !window.__xhxReinitPending && !visible && window.__xhxCapInst && typeof window.__xhxCapInst.show === 'function') {
             try {
                 window.__xhxCapInst.show();
             } catch (e) {
@@ -310,7 +338,7 @@ async function startClaimCaptcha(page, token, claimToken, attemptNo) {
             }
         }
         return { ok: true, message: '' };
-    }, { token, claimToken, attemptNo });
+    }, { token, claimToken, attemptNo, maxCaptchaInvalidHits: MAX_CAPTCHA_INVALID_HITS });
 }
 
 /**
@@ -665,6 +693,8 @@ export async function runCaptchaSelfTest(deps) {
 
         const trig = await session.page.evaluate(async () => {
             window.__xhxClaimResult = null;
+            window.__xhxReinitPending = false;
+            window.__xhxSelfTestTries = 0;
             if (typeof window.initAliyunCaptcha !== 'function') {
                 window.AliyunCaptchaConfig = { region: 'cn', prefix: 'hk1r5l' };
                 await new Promise((resolve) => {
@@ -705,6 +735,14 @@ export async function runCaptchaSelfTest(deps) {
                 },
                 captchaVerifyCallback: async (captchaVerifyParam) => {
                     // 自检模式：绝不请求任何业务接口！拿到参数即视为滑块通过
+                    window.__xhxSelfTestTries += 1;
+                    if (window.__xhxSelfTestTries === 1) {
+                        // 首轮多为无痕验证（TRACELESS），不代表云码识图 + 拖动链路可过：
+                        // 主动返回失败让 SDK 重新初始化升级为滑块，第二轮回调才记录参数并结束
+                        window.__xhxReinitPending = true;
+                        return { captchaResult: false, bizResult: false };
+                    }
+                    window.__xhxReinitPending = false;
                     let len = 0;
                     if (captchaVerifyParam) {
                         len = String(captchaVerifyParam).length;
@@ -722,7 +760,7 @@ export async function runCaptchaSelfTest(deps) {
             btn.click();
             await new Promise((r) => setTimeout(r, 3000));
             const p = document.getElementById('aliyunCaptcha-window-popup');
-            if (!p && window.__xhxCapInst && typeof window.__xhxCapInst.show === 'function') {
+            if (!p && !window.__xhxReinitPending && window.__xhxCapInst && typeof window.__xhxCapInst.show === 'function') {
                 try {
                     window.__xhxCapInst.show();
                 } catch (e) {
@@ -745,13 +783,12 @@ export async function runCaptchaSelfTest(deps) {
                 budget: { left: 6 },
                 debugDir
             });
-            if (solved.body && solved.body.testOnly === true && Number(solved.body.captchaParamLength) > 0) {
+            if (solved.body && solved.body.testOnly === true && Number(solved.body.captchaParamLength) > 0 && solved.dragged === true) {
                 ok = true;
-                if (solved.dragged === true) {
-                    message = '滑块自检通过！滑块拖动成功并已拿到阿里云验证参数（长度 ' + solved.body.captchaParamLength + '），未提交任何业务请求';
-                } else {
-                    message = '滑块自检通过！阿里云直接放行验证参数（长度 ' + solved.body.captchaParamLength + '，风控评分良好走免滑块直过、未消耗打码积分），未提交任何业务请求';
-                }
+                message = '滑块自检通过！无痕验证被升级为滑块后，轨迹拖动成功拿到阿里云验证参数（长度 ' + solved.body.captchaParamLength + '），未提交任何业务请求';
+            } else if (solved.body && solved.body.testOnly === true && Number(solved.body.captchaParamLength) > 0) {
+                ok = false;
+                message = '滑块自检未通过：未发生滑块拖动就拿到验证参数（长度 ' + solved.body.captchaParamLength + '），轨迹拖动链路未被验证';
             } else {
                 message = '滑块自检未通过：' + solved.reason;
             }

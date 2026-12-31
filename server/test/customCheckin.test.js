@@ -74,6 +74,7 @@ test('daily-claim 返回码分级：成功读积分，缺积分写 null 不冒�
     assert.equal(okNoCredit.credit, null);
     assert.equal(okNoCredit.remaining, null);
 
+    assert.equal(classifyClaimAction(200, { code: 1000201, message: 'captcha_invalid' }).action, 'retry');
     assert.equal(classifyClaimAction(200, { code: 1000204 }).action, 'already');
     assert.equal(classifyClaimAction(200, { code: 1000205 }).action, 'processing');
     assert.equal(classifyClaimAction(200, { code: 1000206 }).action, 'retry');
