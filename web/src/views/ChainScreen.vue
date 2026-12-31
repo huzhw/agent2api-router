@@ -4,11 +4,12 @@ import {
     fetchAvailability,
     fetchMonitor,
     fetchRequests,
-    fetchSessionSwitches
+    fetchSessionSwitches,
+    fetchStatus
 } from '../api.js';
 import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
-import { fmtClock, fmtFullTime, fmtInt, fmtTokensZh, accountShort } from '../format.js';
+import { fmtClock, fmtDuration, fmtFullTime, fmtInt, fmtTokensZh, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
 import { bareProvider, isOkRow, shortSession } from '../components/ro/roFormat.js';
 import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
@@ -21,13 +22,15 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
  * 定位：与 `/screen.html` 并列的独立入口，不加载 App.vue、不进菜单；
  * 管理台顶栏「链路屏」按钮或直接访问地址打开。
  *
- * 版面：顶带（时钟 / 实时状态 / 更新于）+ 左宽右窄两栏。
+ * 版面：顶带（时钟 / 实时状态 / 更新于 / 今日换号 / 换号锁 / 会话锁）+ 左宽右窄两栏。
  * - 左栏「实时链路」：按会话（无 sessionId 按 requestId）聚合最近请求，展示请求数、Token、
- *   模型家族、渠道与今日换号次数；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
- * - 右栏「可用渠道」：与选路同一套门卫的实时探测结果（可用 / 候选 / 备选 / 不可用 + 原因）。
+ *   模型家族、渠道、今日换号次数与会话锁；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
+ * - 右栏「可用渠道」：与选路同一套门卫的实时探测结果（可用 / 候选 / 备选 / 不可用 + 原因），
+ *   每行另挂换号锁 / 会话锁徽标（读 status 快照，按族键 join）。
  *
- * 取数节奏：实时链路与可用渠道 5 秒；今日换号次数 15 秒（monitor 缓存 30 秒）；
+ * 取数节奏：实时链路与可用渠道 5 秒；今日换号次数与锁读数 15 秒（monitor 缓存 30 秒）；
  * 抽屉打开时随每轮刷新同步重拉该链路换号明细。接口失败保留上一次读数，顶带挂红条，不把失败画成 0。
+ * 锁倒计时按每秒 clock 自走，不等轮询。
  *
  * 口径红线：
  * - 没有数据写「—」，不拿 0 冒充；
@@ -44,6 +47,12 @@ const updatedAt = ref(0);
 const error = ref('');
 /** 大时钟：每秒一跳，与数据刷新无关 */
 const clock = ref(Date.now());
+/** status 接口的渠道运行时快照（换号锁 / 会话锁读数挂在这里）；读不到保留上次读数 */
+const statusChannels = ref([]);
+/** 会话锁绑定明细（status.sessionBindings，sessionId 已打码） */
+const sessionBindings = ref([]);
+/** status 至少成功读到过一次：没读到时不把锁汇总画成 0 */
+const statusLoaded = ref(false);
 
 const FAST_MS = 5000;
 const SLOW_MS = 15000;
@@ -151,6 +160,205 @@ function shortRequestId(id) {
         return `…${text.slice(-8)}`;
     }
     return text;
+}
+
+// ── 锁读数（换号锁 / 会话锁） ────────────────────────────────
+
+/**
+ * status.channels 按渠道族键建索引：provider 就是族键，与可用渠道行的 family 同键。
+ * 冷渠道（没流过量的族）不在这条快照里，join 不到就当作没有锁，不编造 0。
+ */
+const channelByFamily = computed(() => {
+    const map = new Map();
+    for (const channel of statusChannels.value) {
+        if (!channel) {
+            continue;
+        }
+        const family = textOf(channel.provider);
+        if (!family) {
+            continue;
+        }
+        map.set(family, channel);
+    }
+    return map;
+});
+
+/** sessionBindings 按打码会话 id 建索引（左栏链路按全量 sessionId 同公式打码后比对） */
+const bindingByMasked = computed(() => {
+    const map = new Map();
+    for (const item of sessionBindings.value) {
+        if (!item) {
+            continue;
+        }
+        const masked = textOf(item.sessionIdMasked);
+        if (!masked) {
+            continue;
+        }
+        map.set(masked, item);
+    }
+    return map;
+});
+
+/** 会话 id 打码：与 status 接口下发 sessionIdMasked 同一公式（>12 位取前 6…后 4，否则原样） */
+function maskedSessionOf(sessionId) {
+    const text = textOf(sessionId);
+    if (text.length > 12) {
+        return `${text.slice(0, 6)}…${text.slice(-4)}`;
+    }
+    return text;
+}
+
+/** 锁剩余毫秒：按每秒 clock 自走，负数与非法值归 0 */
+function lockRemainingMs(until) {
+    const remaining = Number(until) - clock.value;
+    if (!Number.isFinite(remaining)) {
+        return 0;
+    }
+    if (remaining <= 0) {
+        return 0;
+    }
+    return remaining;
+}
+
+/** 锁倒计时文案：到点后等下一次 status 轮询把行清掉，期间显示「即将解锁」 */
+function lockCountdownText(until) {
+    const remaining = lockRemainingMs(until);
+    if (remaining <= 0) {
+        return '即将解锁';
+    }
+    return `剩 ${fmtDuration(remaining)}`;
+}
+
+/** 渠道族 → 换号锁徽标（只剩锁期内的族；没锁返回 null） */
+function switchLockChip(family) {
+    const channel = channelByFamily.value.get(family);
+    if (!channel) {
+        return null;
+    }
+    const until = Number(channel.switchLockUntil);
+    if (!Number.isFinite(until) || until <= clock.value) {
+        return null;
+    }
+    const remaining = lockRemainingMs(until);
+    return {
+        key: 'switch',
+        cls: 'is-switch',
+        text: `换号锁 ${lockCountdownText(until)}`,
+        tip: `换号锁：解冻于 ${fmtFullTime(until)}，剩余 ${fmtDuration(remaining)}`
+            + '（零额度 / 限制器拦下换号至少 1 小时），只挡换号不挡请求'
+    };
+}
+
+/** 渠道族 → 会话锁徽标（已绑会话数 / 锁位上限；没绑定返回 null） */
+function sessionLockChip(family) {
+    const channel = channelByFamily.value.get(family);
+    if (!channel) {
+        return null;
+    }
+    const lock = channel.sessionLock;
+    if (!lock) {
+        return null;
+    }
+    const held = numOf(lock.held, 0);
+    const slots = numOf(lock.slots, 0);
+    if (held <= 0) {
+        return null;
+    }
+    const lines = [
+        `已绑 ${held} / 锁位 ${slots}（锁位 = 渠道并发上限）`,
+        '同会话 10 分钟内固定走本渠道（每次请求滑动续期）'
+    ];
+    for (const item of sessionBindings.value) {
+        if (!item) {
+            continue;
+        }
+        if (item.familyKey !== family) {
+            continue;
+        }
+        let left = '即将过期';
+        const remaining = lockRemainingMs(item.until);
+        if (remaining > 0) {
+            left = `剩 ${fmtDuration(remaining)}`;
+        }
+        let model = textOf(item.model);
+        if (!model) {
+            model = '未知模型';
+        }
+        lines.push(`${item.sessionIdMasked} · ${model} · ${left}`);
+    }
+    return {
+        key: 'session',
+        cls: 'is-session',
+        text: `会话 ${held}/${slots}`,
+        tip: lines.join('\n')
+    };
+}
+
+/** 渠道族的两把锁徽标（换号锁在前、会话锁在后；都没有返回空数组） */
+function lockChipsOf(family) {
+    const chips = [];
+    const switchChip = switchLockChip(family);
+    if (switchChip) {
+        chips.push(switchChip);
+    }
+    const sessionChip = sessionLockChip(family);
+    if (sessionChip) {
+        chips.push(sessionChip);
+    }
+    return chips;
+}
+
+/** 顶带锁汇总：换号锁中的渠道数 + 会话锁已绑会话数（status 没读到过返回 null，不写 0） */
+const lockSummary = computed(() => {
+    if (!statusLoaded.value) {
+        return null;
+    }
+    const now = clock.value;
+    let switchLocked = 0;
+    let sessions = 0;
+    for (const channel of statusChannels.value) {
+        if (!channel) {
+            continue;
+        }
+        const until = Number(channel.switchLockUntil);
+        if (Number.isFinite(until) && until > now) {
+            switchLocked += 1;
+        }
+        const lock = channel.sessionLock;
+        if (lock) {
+            sessions += numOf(lock.held, 0);
+        }
+    }
+    return { switchLocked, sessions };
+});
+
+const lockSummaryTip = computed(() => {
+    if (!lockSummary.value) {
+        return '还没读到锁读数';
+    }
+    return '换号锁：锁定期内不换号（只挡换号不挡请求）；会话锁：同会话 10 分钟内固定走同渠道（每次请求滑动续期）';
+});
+
+/** 链路行会话锁徽标文案：绑定的锁没过期才显示「会话锁 剩 X」，没绑定或已过期返回空串 */
+function chainSessionLockText(row) {
+    if (!row.sessionLockFamily) {
+        return '';
+    }
+    const remaining = lockRemainingMs(row.sessionLockUntil);
+    if (remaining <= 0) {
+        return '';
+    }
+    return `会话锁 剩 ${fmtDuration(remaining)}`;
+}
+
+/** 链路行会话锁悬停：绑到哪条渠道族、哪个模型、到期时刻 */
+function chainSessionLockTip(row) {
+    let model = row.sessionLockModel;
+    if (!model) {
+        model = '未知模型';
+    }
+    return `会话锁：已绑 ${channelLabelOf(row.sessionLockFamily)} · ${model}，`
+        + `到期 ${fmtFullTime(row.sessionLockUntil)}（同会话 10 分钟内固定走本渠道，每次请求滑动续期）`;
 }
 
 // ── 实时链路（会话分组） ────────────────────────────────────
@@ -364,6 +572,19 @@ const chainList = computed(() => {
             resultText = '成功';
         }
 
+        // 会话锁（02-17）：全量 sessionId 按 status 同公式打码后，与绑定明细的 sessionIdMasked 比对
+        let sessionLockUntil = 0;
+        let sessionLockFamily = '';
+        let sessionLockModel = '';
+        if (group.sessionId) {
+            const bound = bindingByMasked.value.get(maskedSessionOf(group.sessionId));
+            if (bound) {
+                sessionLockUntil = numOf(bound.until, 0);
+                sessionLockFamily = textOf(bound.familyKey);
+                sessionLockModel = textOf(bound.model);
+            }
+        }
+
         list.push({
             key: group.key,
             sessionId: group.sessionId,
@@ -380,7 +601,10 @@ const chainList = computed(() => {
             lastAt,
             time: fmtClock(lastAt),
             tone,
-            resultText
+            resultText,
+            sessionLockUntil,
+            sessionLockFamily,
+            sessionLockModel
         });
     }
     // 固定顺序：先按最近活动排（首轮的新会话按活跃度从新到旧），再给首次出现的会话分配更大的序号；
@@ -676,6 +900,8 @@ const availabilityRows = computed(() => {
             accounts,
             accountsText,
             tip: tipParts.join(' · '),
+            // 两把锁徽标（换号锁 / 会话锁）：按族键 join status 渠道快照，clock 每秒自走倒计时
+            lockChips: lockChipsOf(family),
             order: index
         });
         index += 1;
@@ -1286,17 +1512,31 @@ async function pullFast() {
     }
 }
 
-/** 慢节奏读数（15 秒）：今日换号次数按会话汇总 */
+/** 慢节奏读数（15 秒）：今日换号次数按会话汇总 + 换号锁 / 会话锁读数（status） */
 async function pullSlow() {
     if (slowInFlight) {
         return;
     }
     slowInFlight = true;
     try {
-        const monitorData = await fetchMonitor();
-        monitor.value = monitorData;
-    } catch {
+        const [monitorData, statusData] = await Promise.all([
+            fetchMonitor().catch(() => null),
+            fetchStatus().catch(() => null)
+        ]);
         // 换号次数读不到保留上一次读数，不占顶带红条
+        if (monitorData) {
+            monitor.value = monitorData;
+        }
+        // 锁读数同样：读不到保留上一次读数，不占顶带红条（status 的锁字段没读到过时不画汇总，不写 0）
+        if (statusData) {
+            if (Array.isArray(statusData.channels)) {
+                statusChannels.value = statusData.channels;
+            }
+            if (Array.isArray(statusData.sessionBindings)) {
+                sessionBindings.value = statusData.sessionBindings;
+            }
+            statusLoaded.value = true;
+        }
     } finally {
         slowInFlight = false;
     }
@@ -1359,6 +1599,8 @@ onBeforeUnmount(() => {
                 <span class="cs-fact">每 5 秒刷新</span>
                 <span class="cs-fact">更新于 <b>{{ updatedText }}</b></span>
                 <span v-if="todaySwitchCount !== null" class="cs-fact">今日换号 <b>{{ fmtInt(todaySwitchCount) }}</b></span>
+                <span v-if="lockSummary !== null" class="cs-fact" :title="lockSummaryTip">换号锁 <b>{{ fmtInt(lockSummary.switchLocked) }}</b></span>
+                <span v-if="lockSummary !== null" class="cs-fact" :title="lockSummaryTip">会话锁 <b>{{ fmtInt(lockSummary.sessions) }}</b></span>
                 <span v-if="error" class="cs-fact is-danger" :title="error">
                     <i class="cs-dot is-danger"></i>读取失败 · 显示上次数据
                 </span>
@@ -1436,6 +1678,13 @@ onBeforeUnmount(() => {
                             <span v-if="row.pairs.length === 0" class="cs-more-chip">—</span>
                         </span>
                         <span class="cs-chain-side">
+                            <span
+                                v-if="chainSessionLockText(row)"
+                                class="cs-session-lock"
+                                :title="chainSessionLockTip(row)"
+                            >
+                                {{ chainSessionLockText(row) }}
+                            </span>
                             <span class="cs-switch-badge" :class="{ 'is-zero': row.switchCount === 0 }">
                                 换号 {{ row.switchCountText }}
                             </span>
@@ -1518,6 +1767,15 @@ onBeforeUnmount(() => {
                             <span class="cs-avail-sub">
                                 <template v-if="row.state !== 'blocked'">{{ row.modelText }}</template>
                                 <template v-else>{{ row.reasonText }}</template>
+                            </span>
+                            <span v-if="row.lockChips.length > 0" class="cs-avail-locks">
+                                <span
+                                    v-for="chip in row.lockChips"
+                                    :key="chip.key"
+                                    class="cs-lock-chip"
+                                    :class="chip.cls"
+                                    :title="chip.tip"
+                                >{{ chip.text }}</span>
                             </span>
                         </span>
                         <span class="cs-avail-count">{{ row.accountsText }}</span>
@@ -2289,6 +2547,19 @@ onBeforeUnmount(() => {
     font-weight: 500;
 }
 
+/* 左栏链路卡会话锁徽标：靛紫系，与换算次数琥珀 / 结果色区分开 */
+.cs-session-lock {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(91, 33, 182, 0.1);
+    color: #5b21b6;
+    font-size: clamp(10px, 0.7vw, 12px);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
 .cs-chain-result {
     display: inline-flex;
     align-items: center;
@@ -2535,6 +2806,35 @@ onBeforeUnmount(() => {
     font-size: clamp(9.5px, 0.68vw, 11px);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 右栏渠道行的两把锁徽标：换号锁琥珀 / 会话锁靛紫（与实时状态页同系） */
+.cs-avail-locks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 5px;
+    margin-top: 1px;
+}
+
+.cs-lock-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: clamp(9px, 0.62vw, 10.5px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.cs-lock-chip.is-switch {
+    background: var(--cs-warn-soft);
+    color: var(--cs-warn);
+}
+
+.cs-lock-chip.is-session {
+    background: rgba(91, 33, 182, 0.1);
+    color: #5b21b6;
 }
 
 .cs-avail-count {
