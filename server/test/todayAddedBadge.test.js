@@ -14,7 +14,6 @@ test('兼容链第一级：台账 added > 0 时优先用原主口径，压过后
         ledgerRow: { added: 50, added_kind: 'curve', checkin_credit: 50, unit: '积分' },
         makeupItem: { status: 'done', credit: 50, message: '+50 积分' },
         makeupDate: TODAY,
-        customEntry: { todayDone: true, lastResult: { dayKey: TODAY, credit: 300 } },
         todayDayKey: TODAY
     });
     assert.equal(view.source, 'added');
@@ -125,57 +124,13 @@ test('兼容链第三级防误认：status 非 done、makeupDate 非当天或为
     }).source, 'none');
 });
 
-test('兼容链第四级：第三级无有效值时回落自定义签到今日积分（小浣熊场景）', () => {
-    const customEntry = {
-        todayDone: true,
-        lastResult: { dayKey: TODAY, status: 'already_claimed', credit: 500 }
-    };
-    // 场景 A：台账无行，也不在每日签到 items 里
-    const noRow = resolveTodayAddedBadge({ ledgerRow: null, customEntry, todayDayKey: TODAY });
-    assert.equal(noRow.source, 'custom');
-    assert.equal(noRow.text, '今日 +500 积分');
-    assert.ok(noRow.title.includes('不进每日签到队列'));
-
-    // 场景 B：makeupItem 为 failed / 无积分时继续往下落
-    const afterFailedMakeup = resolveTodayAddedBadge({
-        ledgerRow: { added: 0, checkin_credit: null, unit: '积分' },
-        makeupItem: { status: 'failed', credit: null, message: '失败' },
-        makeupDate: TODAY,
-        customEntry,
-        todayDayKey: TODAY
-    });
-    assert.equal(afterFailedMakeup.source, 'custom');
-    assert.equal(afterFailedMakeup.text, '今日 +500 积分');
-});
-
-test('兼容链第四级防过期：dayKey 不是今天、todayDone=false、todayDayKey 为空都不认', () => {
-    const stale = resolveTodayAddedBadge({
-        customEntry: { todayDone: true, lastResult: { dayKey: '2026-12-29', credit: 300 } },
-        todayDayKey: TODAY
-    });
-    assert.equal(stale.source, 'none');
-    assert.equal(stale.text, '');
-
-    const notDone = resolveTodayAddedBadge({
-        customEntry: { todayDone: false, lastResult: { dayKey: TODAY, credit: 300 } },
-        todayDayKey: TODAY
-    });
-    assert.equal(notDone.source, 'none');
-
-    const emptyToday = resolveTodayAddedBadge({
-        customEntry: { todayDone: true, lastResult: { dayKey: TODAY, credit: 300 } },
-        todayDayKey: ''
-    });
-    assert.equal(emptyToday.source, 'none');
-});
-
-test('四档都无正数时不显示徽章，绝不拿 0 或负数冒充', () => {
+test('三档都无正数时不显示徽章，绝不拿 0 或负数冒充', () => {
     const cases = [
         {},
         { ledgerRow: { added: 0, checkin_credit: 0 } },
         { ledgerRow: { added: -5, checkin_credit: -10 } },
         { ledgerRow: { added: 'abc', checkin_credit: '' } },
-        { ledgerRow: { added: null, checkin_credit: null }, makeupItem: { status: 'done', credit: 0, message: '签到成功' }, makeupDate: TODAY, customEntry: { todayDone: true, lastResult: { dayKey: TODAY, credit: null } } }
+        { ledgerRow: { added: null, checkin_credit: null }, makeupItem: { status: 'done', credit: 0, message: '签到成功' }, makeupDate: TODAY }
     ];
     for (const input of cases) {
         const view = resolveTodayAddedBadge({ ...input, todayDayKey: TODAY });
@@ -190,5 +145,4 @@ test('自定义 formatAmount 生效于各级展示', () => {
     assert.equal(resolveTodayAddedBadge({ ledgerRow: { added: 12.5, unit: '积分' }, todayDayKey: TODAY, formatAmount: fmt }).text, '今日 +12.50 积分');
     assert.equal(resolveTodayAddedBadge({ ledgerRow: { added: 0, checkin_credit: 400, unit: 'credits' }, todayDayKey: TODAY, formatAmount: fmt }).text, '今日 +400.00 credits');
     assert.equal(resolveTodayAddedBadge({ makeupItem: { status: 'done', credit: 50, message: '+50 积分' }, makeupDate: TODAY, todayDayKey: TODAY, formatAmount: fmt }).text, '今日 +50.00 积分');
-    assert.equal(resolveTodayAddedBadge({ customEntry: { todayDone: true, lastResult: { dayKey: TODAY, credit: 300 } }, todayDayKey: TODAY, formatAmount: fmt }).text, '今日 +300.00 积分');
 });

@@ -11,11 +11,8 @@ import { parseClaimAmount } from './creditDaily.js';
  * 2. `ledgerRow.checkin_credit`（台账签到所得）—— `added` 为 0 / null / 缺行时的兼容回落；
  * 3. `makeupItem`（每日签到今日所得，`/api/router/makeup/status` 的 `today.items` 项）—— 前两级无正值时，
  *    仅当 `makeupDate === todayDayKey` 且 `item.status === 'done'` 时，优先取 `item.credit`、
- *    取不到再用 `parseClaimAmount(item.message)` 兜底；通用所有渠道，覆盖无网关余额采样的号；
- * 4. `customEntry`（自定义签到今日结果）—— 仅当 `todayDone === true`、
- *    `lastResult.dayKey` 等于传入的北京当天 `todayDayKey`、`lastResult.credit` 为正数时采用；
- *    调用方须先按 `account.id === gatewayAccountId` 精确匹配好对应账号的项。
- * 四档都取不到正数时返回空 `text`（前端不画徽章，绝不拿 0 冒充）。
+ *    取不到再用 `parseClaimAmount(item.message)` 兜底；通用所有渠道，覆盖无网关余额采样的号。
+ * 三档都取不到正数时返回空 `text`（前端不画徽章，绝不拿 0 冒充）。
  */
 
 /**
@@ -65,10 +62,9 @@ export function beijingDayKey(ts) {
  * @param {object|null} [input.ledgerRow] 台账行（含 added / added_kind / checkin_credit / unit）
  * @param {object|null} [input.makeupItem] 每日签到今日项（含 status / credit / message）
  * @param {string} [input.makeupDate] 每日签到状态里的 today.date（YYYY-MM-DD）
- * @param {object|null} [input.customEntry] 自定义签到账号项（含 todayDone / lastResult）
  * @param {string} input.todayDayKey 北京当天日期键（YYYY-MM-DD）
  * @param {(n:number)=>string} [input.formatAmount] 数字格式化函数（默认 String）
- * @returns {{text:string, title:string, source:string}} 徽章文本 / 悬浮说明 / 来源档（added|checkin|makeup|custom|none）
+ * @returns {{text:string, title:string, source:string}} 徽章文本 / 悬浮说明 / 来源档（added|checkin|makeup|none）
  */
 export function resolveTodayAddedBadge(input = {}) {
     let ledgerRow = null;
@@ -82,10 +78,6 @@ export function resolveTodayAddedBadge(input = {}) {
     let makeupDate = '';
     if (typeof input.makeupDate === 'string') {
         makeupDate = input.makeupDate;
-    }
-    let customEntry = null;
-    if (input.customEntry && typeof input.customEntry === 'object') {
-        customEntry = input.customEntry;
     }
     let todayDayKey = '';
     if (typeof input.todayDayKey === 'string') {
@@ -181,27 +173,6 @@ export function resolveTodayAddedBadge(input = {}) {
         }
     }
 
-    // 第四级：自定义签到今日结果（严格校验当天 dayKey 与成功状态，防拿昨天旧结果冒充今天）
-    if (customEntry && customEntry.todayDone === true && customEntry.lastResult) {
-        const lastResult = customEntry.lastResult;
-        let resultDayKey = '';
-        if (typeof lastResult.dayKey === 'string') {
-            resultDayKey = lastResult.dayKey;
-        }
-        const customCredit = positiveNumberOrNull(lastResult.credit);
-        if (todayDayKey !== '' && resultDayKey === todayDayKey && customCredit !== null) {
-            const lines = [];
-            lines.push('当前显示：自定义签到今日积分 ' + formatAmount(customCredit) + ' 积分');
-            lines.push('来源：自定义签到（官方今日已领，积分读自今日账单；不进每日签到队列）');
-            lines.push('兼容原因：该号在台账无可用余额曲线新增或签到所得，回落显示自定义签到结果');
-            return {
-                text: '今日 +' + formatAmount(customCredit) + ' 积分',
-                title: lines.join('\n'),
-                source: 'custom'
-            };
-        }
-    }
-
-    // 四档都没读到正值：不显示徽章，不拿 0 冒充
+    // 三档都没读到正值：不显示徽章，不拿 0 冒充
     return { text: '', title: '', source: 'none' };
 }
