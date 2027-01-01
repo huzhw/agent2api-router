@@ -55,7 +55,6 @@
         "overflowPolicy": "queue",
         "estimateCharsPerToken": 1.5,
         "defaultMaxTokens": 16000,
-        "tierUpgradeContext": 200000,
         "groupApplyDelayMs": 60
     }
 }

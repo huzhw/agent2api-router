@@ -31,8 +31,10 @@ import {
  *   ⑦ 负载：处理中最少 → 最久没服务 → 渠道名；
  *   ⑧ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
  *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按模型评分高的先选，其余键顺序不变。
- * - 档位按本轮上下文 / 输出选最小够用：上下文 >200K 必须 ≥1M 档；输出需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)，
- *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；档位只做硬门槛，不参与挑模型；
+ * - 档位按本轮上下文 / 输出选最小够用：上下文优先用同一会话上一单成功响应的实际 prompt_tokens 校准字符估算
+ *   （无历史才直接用字符估算），并受对外模型最大上下文封顶；输出需求 = min(客户端声明, 实测 P95 × 安全系数,
+ *   tierOutputCap, 对外模型最大输出)，不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；
+ *   按档表顺次找第一条「上下文够 && 输出够」的规格，不按固定升级线一步跳最大档；档位只做硬门槛，不参与挑模型；
  * - 模型在渠道里按「模型评分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
  * - 带图请求只走视觉可用条目（人工三态 > 目录声明；运行时失败始终优先）；
  *   纯文本请求不看视觉，无视觉渠道照常接活；
@@ -229,18 +231,76 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }
 
     /**
+     * 用同会话上一单成功响应的实际 prompt_tokens 校准本轮字符估算：
+     * 校准比例 = 上次真实 prompt_tokens ÷ 上次字符估算值，乘到本轮字符估算上。
+     * 没样本 / 样本字段不合法时原样返回字符估算（首单、无会话 id 等）。
+     *
+     * @param {number} estimate 本轮字符估算值
+     * @param {{promptTokens: number, estimate: number}|null} contextSample 会话上下文样本
+     * @returns {number} 本轮上下文 token 估计
+     */
+    function calibrateContextTokens(estimate, contextSample) {
+        const raw = Number(estimate);
+        if (!Number.isFinite(raw) || raw <= 0) {
+            return 0;
+        }
+        if (!contextSample || typeof contextSample !== 'object') {
+            return raw;
+        }
+        const promptTokens = Number(contextSample.promptTokens);
+        const sampleEstimate = Number(contextSample.estimate);
+        if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+            return raw;
+        }
+        if (!Number.isFinite(sampleEstimate) || sampleEstimate <= 0) {
+            return raw;
+        }
+        const ratio = promptTokens / sampleEstimate;
+        const calibrated = Math.ceil(raw * ratio);
+        if (calibrated < 1) {
+            return 1;
+        }
+        return calibrated;
+    }
+
+    /**
+     * 正整数上限取值：0 / 负数 / 非数字都当作没配（返回 null）。
+     *
+     * @param {*} value 配置值
+     * @returns {number|null}
+     */
+    function positiveLimit(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num) || num <= 0) {
+            return null;
+        }
+        return num;
+    }
+
+    /**
      * 输出需求（决定档位）。客户端声明的是上限不是需求：照 /v1/models 广告值抄回来的 300K 会把
-     * 小输出规格的成员全挡在门外。三个上限取最小：
+     * 小输出规格的成员全挡在门外。几个上限取最小：
      *   ① 客户端声明（max_tokens / max_completion_tokens；不传用 defaultMaxTokens）——真要长输出时该升照升；
      *   ② 实测 P95 × tierEstimateSafety —— 池内候选「渠道 × 模型」里最高的那个 P95，随负载自动升降；
-     *   ③ tierOutputCap —— 实测被极端值顶高时兜底（0 = 不封顶）。
-     * 样本不足（没有一条候选凑够 minSamples 条真实输出）跳过 ②，只看 ① 与 ③。
+     *   ③ tierOutputCap —— 实测被极端值顶高时兜底（0 = 这一项不封顶）；
+     *   ④ publicModelMaxOutputTokens —— 对外模型最大输出，客户端看到的上限也是选路需求上限。
+     * 样本不足（没有一条候选凑够 minSamples 条真实输出）跳过 ②，只看 ① 与 ③④。
      * 返回值带来源，换号流水要写清这次档位是按哪个算的。
      */
     function outputNeed(body, pools = null) {
         const requested = Number(body?.max_tokens ?? body?.max_completion_tokens ?? 0);
         const declared = requested > 0 ? requested : (Number(routing.defaultMaxTokens) || 16000);
-        const cap = Number(routing.tierOutputCap ?? 0);
+        const configuredCap = Number(routing.tierOutputCap ?? 0);
+        const publicOutputMax = Number(routing.publicModelMaxOutputTokens ?? 0);
+        let cap = 0;
+        if (Number.isFinite(configuredCap) && configuredCap > 0) {
+            cap = configuredCap;
+        }
+        if (Number.isFinite(publicOutputMax) && publicOutputMax > 0) {
+            if (cap <= 0 || publicOutputMax < cap) {
+                cap = publicOutputMax;
+            }
+        }
         let estimate = null;
         if (metrics && typeof metrics.outputP95Of === 'function') {
             const safety = Number(routing.tierEstimateSafety) > 0 ? Number(routing.tierEstimateSafety) : 1;
@@ -259,7 +319,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 estimate = Math.ceil(maxP95 * safety);
             }
         }
-        // 三个上限取最小；来源记最终生效的那个，审计时能对上
+        // 各项上限取最小；来源记最终生效的那个，审计时能对上
         let need = declared;
         let source = 'declared';
         if (estimate !== null && estimate < need) {
@@ -270,16 +330,18 @@ export function createScheduler({ config, channelState, registry, metrics = null
             need = cap;
             source = 'cap';
         }
-        return { need, declared, estimate, cap: cap > 0 ? cap : null, source };
+        let effectiveCap = null;
+        if (cap > 0) {
+            effectiveCap = cap;
+        }
+        return { need, declared, estimate, cap: effectiveCap, source };
     }
 
     /**
-     * 档位：上下文超过升级线（默认 200K）按「表内最大上下文档」起步，否则按「表内最小上下文档」；
-     * 输出超过最高档输出返回 null，由模型选择兜底挑最大输出的条目。
-     *
-     * 两头都取档位表自己的值（min / max，不假设数组顺序）：原来最大档硬编码 1000000、
-     * 最小档硬编码 300000，自定义档位表（比如只配一条 500K/64K）在「上下文超过升级线」时
-     * 永远匹配不到任何档 → 返回 null，档位门槛整条失效，128K 上下文的成员也会接 300K 的请求。
+     * 档位：按本轮上下文与输出需求，在档位表里选「第一条都够用」的规格（最小够用）。
+     * 需求同时受对外模型规格约束：上下文不超过 publicModelMaxInputTokens，
+     * 输出不超过 publicModelMaxOutputTokens；不再按固定升级线一步跳表内最大档。
+     * 输出超过档表最高输出（或没有档位表）返回 null，由调用方候选挑最大输出的条目兜底。
      */
     function tierFor(contextTokens, outputTokens) {
         const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
@@ -289,20 +351,28 @@ export function createScheduler({ config, channelState, registry, metrics = null
         if (contexts.length === 0) {
             return null;
         }
-        // 起步档的上下文线还要盖住本轮实际上下文：只按「升级线」决定起步档时，
-        // 升级线被配到比表内最小档上下文更大（如升级线 500K、最小档 250K）会出现
-        // 400K 的请求按最小档 250K 起步、档位门槛判定通过（memberTier >= 1），
-        // 于是 250K 上下文的模型接下 400K 请求 —— 上游只能回参数/上下文错误。
-        // 取「升级线起步档」与「实际上下文」的较大者；实际上下文超过表内最大档时仍按最大档起步
-        // （保留原来的兜底语义，不让超长请求把档位门槛整条关掉）。
-        const upgradeNeed = contextTokens > Number(routing.tierUpgradeContext ?? 200000)
-            ? Math.max(...contexts)
-            : Math.min(...contexts);
-        const requested = Number(contextTokens);
-        const cappedRequested = Number.isFinite(requested) ? Math.min(requested, Math.max(...contexts)) : 0;
-        const contextNeed = Math.max(upgradeNeed, cappedRequested);
+        let contextNeed = Number(contextTokens);
+        if (!Number.isFinite(contextNeed) || contextNeed < 0) {
+            contextNeed = 0;
+        }
+        const inputLimit = positiveLimit(routing.publicModelMaxInputTokens);
+        if (inputLimit !== null && contextNeed > inputLimit) {
+            contextNeed = inputLimit;
+        }
+        const maxTierContext = Math.max(...contexts);
+        if (contextNeed > maxTierContext) {
+            contextNeed = maxTierContext;
+        }
+        let outputNeedTokens = Number(outputTokens);
+        if (!Number.isFinite(outputNeedTokens) || outputNeedTokens < 0) {
+            outputNeedTokens = 0;
+        }
+        const outputLimit = positiveLimit(routing.publicModelMaxOutputTokens);
+        if (outputLimit !== null && outputNeedTokens > outputLimit) {
+            outputNeedTokens = outputLimit;
+        }
         for (const tier of tiers) {
-            if (Number(tier?.context) >= contextNeed && Number(tier?.output) >= outputTokens) {
+            if (Number(tier?.context) >= contextNeed && Number(tier?.output) >= outputNeedTokens) {
                 return tier;
             }
         }
@@ -339,6 +409,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
      * @param {object|null} [options.pinOut] 接收 `sessionPin` 未命中原因的对象 `{ reason, detail }`（由本函数写）。
      * @param {function|null} [options.sessionHeldOf] 新会话选路的渠道会话锁位占用数 `(provider) => number`：
      *        与渠道并发上限比较，`held >= maxInFlight` 的渠道本轮不出票，避免多个会话挤到同一条渠道。
+     * @param {object|null} [options.contextSample] 同会话上一单成功响应的上下文样本 `{ promptTokens, estimate }`：
+     *        用于校准本轮字符估算（拿不到就按字符估算）；只影响定档的上下文大小，不写任何状态。
      */
     function select({
         pools,
@@ -350,10 +422,17 @@ export function createScheduler({ config, channelState, registry, metrics = null
         probe = false,
         sessionPin = null,
         pinOut = null,
-        sessionHeldOf = null
+        sessionHeldOf = null,
+        contextSample = null
     }) {
         const now = Date.now();
-        const contextTokens = estimateContextTokens(body);
+        const contextEstimate = estimateContextTokens(body);
+        const calibratedContextTokens = calibrateContextTokens(contextEstimate, contextSample);
+        const inputLimit = positiveLimit(routing.publicModelMaxInputTokens);
+        let contextTokens = calibratedContextTokens;
+        if (inputLimit !== null && contextTokens > inputLimit) {
+            contextTokens = inputLimit;
+        }
         const outputPlan = outputNeed(body, pools);
         const outputTokens = outputPlan.need;
         const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
@@ -1163,6 +1242,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
             score: picked.sticky,
             tier,
             contextTokens,
+            // 本轮原始字符估算（未校准）：成功响应用来记会话上下文样本，供下一轮算校准比例
+            contextEstimate,
             outputTokens,
             // 档位是怎么算出来的（声明 / 实测 / 封顶哪个说了算），换号流水要能回放
             outputPlan,

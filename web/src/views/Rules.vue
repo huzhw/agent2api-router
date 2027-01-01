@@ -266,7 +266,7 @@ const modelRows = computed(() => {
                             </td>
                         </tr>
                         <tr :title="`档位只做硬门槛，不参与挑模型：
-请求越小越先用小规格；上下文超过 ${fmtTokens(routing.tierUpgradeContext)} 必须 ≥1M 档，输出超过最高档才兜底挑最大输出的模型。`">
+请求越小越先用小规格；上下文优先用同会话上一单实际 prompt_tokens 校准字符估算、且不超过对外模型最大上下文（${fmtTokens(routing.publicModelMaxInputTokens)}），输出需求受对外模型最大输出与 tierOutputCap 约束；顺次找第一条「上下文够 && 输出够」的规格（最小够用），输出超过最高档才兜底挑最大输出的模型。`">
                             <td>
                                 <div class="rules-rule-name">
                                     <span class="rules-step-no">3</span>
@@ -278,12 +278,13 @@ const modelRows = computed(() => {
                             </td>
                             <td>
                                 <div class="rules-caps">
-                                    <span class="rules-cap">上下文 ≤ {{ fmtTokens(routing.tierUpgradeContext) }} token</span>
+                                    <span class="rules-cap">上下文按实际用量校准</span>
+                                    <span class="rules-cap">上下文 ≤ {{ fmtTokens(routing.publicModelMaxInputTokens) }} token</span>
                                     <span class="rules-cap">输出在规格上限内</span>
                                 </div>
                             </td>
                             <td>
-                                <span class="rules-cap result">超限才升大规格</span>
+                                <span class="rules-cap result">够用就不升档</span>
                             </td>
                         </tr>
                         <tr :title="`渠道内挑模型：
@@ -317,7 +318,7 @@ const modelRows = computed(() => {
             </section>
 
             <div class="rules-notice info">
-                两条硬规矩：请求超过 {{ fmtTokens(routing.tierUpgradeContext) }} token 必须换更大的规格；
+                两条硬规矩：按本轮上下文 / 输出选最小够用的规格（上下文与输出需求都不超过「对外模型」页的最大上下文 / 最大输出）；
                 这个渠道没有能服务该规格的模型，就直接换渠道，不为规格硬换账号。
             </div>
 

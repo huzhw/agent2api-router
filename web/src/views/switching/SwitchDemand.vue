@@ -40,17 +40,17 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                     <tbody>
                         <tr>
                             <td>上下文</td>
-                            <td>消息字符数 ÷ {{ eff.charsPerToken }}（宁多勿少，向上取整；每条消息另加 8 字开销）</td>
+                            <td>优先用同一会话上一单成功响应的实际 prompt_tokens 校准字符估算（没有历史时按消息字符数 ÷ {{ eff.charsPerToken }}，宁多勿少，向上取整；每条消息另加 8 字开销）；再按对外模型最大上下文 {{ fmtTokens(eff.publicMaxInput) }} 封顶</td>
                         </tr>
                         <tr>
-                            <td>输出要多少（三个取最小）</td>
+                            <td>输出要多少（各上限取最小）</td>
                             <td>① 客户端说要多大：请求里的 max_tokens / max_completion_tokens，不传按 {{ fmtTokens(eff.defaultMaxTokens) }} 算；<br />
                                 ② 最近实际吐多大：每个「渠道×模型」留最近 {{ eff.tierEstimateWindow }} 条成功请求的真实输出，取第 95% 大的那条再乘 {{ eff.tierEstimateSafety }}（样本不足跳过这条）；<br />
-                                ③ 封顶：最多算到 {{ fmtTokens(eff.tierOutputCap) }}，防止个别超长请求把档位顶上去</td>
+                                ③ 封顶：最多算到 {{ fmtTokens(eff.outputCapLimit) }}（对外模型最大输出 {{ fmtTokens(eff.publicMaxOutput) }} 与 tierOutputCap {{ fmtTokens(eff.tierOutputCap) }} 取小，0 = 不额外封顶）</td>
                         </tr>
                         <tr>
                             <td>定档</td>
-                            <td>上下文门槛：没超 {{ fmtTokens(eff.upgradeCtx) }} 按 {{ fmtTokens(eff.tierFirst) }} 算，超了按 {{ fmtTokens(eff.tierTop) }} 算；再按「输出要多少」顺次找第一条「上下文够 && 输出够」的规格</td>
+                            <td>按上下文与输出需求，顺次找第一条「上下文够 && 输出够」的规格（最小够用），不再按固定门槛一步跳最大档</td>
                         </tr>
                     </tbody>
                 </table>

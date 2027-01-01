@@ -200,11 +200,10 @@ export const DEFAULTS = {
         overflowPolicy: 'queue',
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
-        tierUpgradeContext: 200000,
         /**
-         * 输出需求封顶：档位按 min(客户端声明, 实测 P95 × 安全系数, 这个值) 算。
-         * 客户端声明的是上限（照 /v1/models 广告值抄回 300K），不是本轮真要吐的量；拿声明值定档会把
-         * 小输出规格的成员全挡在外面。0 = 不封顶（退回只看声明值的老口径）。
+         * 输出需求封顶：档位按 min(客户端声明, 实测 P95 × 安全系数, 这个值, 对外模型最大输出) 算。
+         * 客户端声明的是上限（照 /v1/models 广告值抄回），不是本轮真要吐的量；拿声明值定档会把
+         * 小输出规格的成员全挡在外面。0 = 这一项不封顶（仍受对外模型最大输出约束）。
          */
         tierOutputCap: 64000,
         /** 输出需求实测系数：近窗口真实输出的 P95 乘这个数当需求，留余量 */
@@ -219,8 +218,9 @@ export const DEFAULTS = {
         requestLogKeep: 200,
         /**
          * 对外模型清单（GET /v1/models 下发给客户端的那一条统一代理模型）。
-         * 选路不看这几个值：客户端传什么 model 名都照样按档位选渠道与号；
-         * 它们只决定客户端「看到什么名字、按什么规格算上下文」。
+         * 客户端传什么 model 名都照样按档位选渠道与号；名字只决定客户端「看到什么名字」。
+         * 最大上下文 / 最大输出同时作为选路需求上限：上下文需求不超过最大上下文，输出需求不超过最大输出，
+         * 档位按「最小够用」选，不会超过这两个规格能覆盖的档。
          * id / name 留空 = 按池成员自动拼（publicModelIdentity.js）：
          * 形如 A2A-deepseek4.1f+glm5.3f+minimax3.1f-pool，池里模型升级名字跟着变，不用改配置；
          * 想钉死一个名字在页面「对外模型」填，填了就用填的。
@@ -229,10 +229,10 @@ export const DEFAULTS = {
         publicModelName: '',
         /** 自动拼 id / 名字时是否把非 flash（旗舰）家族也拼进去：默认只报 flash 档 */
         publicModelIncludeFlagship: false,
-        /** 对外广告的最大上下文（token）：客户端会照这个值估算自己的输入上限 */
-        publicModelMaxInputTokens: 1000000,
-        /** 对外广告的最大输出（token）：客户端会照这个值抄进 max_tokens */
-        publicModelMaxOutputTokens: 300000,
+        /** 对外最大上下文（token）：对外广告上限，同时封顶选路的本轮上下文需求 */
+        publicModelMaxInputTokens: 500000,
+        /** 对外最大输出（token）：对外广告上限，同时封顶选路的输出需求 */
+        publicModelMaxOutputTokens: 100000,
         /**
          * 429 升级锁号：同一个渠道（族）在最近 N 分钟内累计撞满这么多次限流，
          * 且涉及至少 rateLimitEscalateAccounts 个不同账号，就当「结构性不够用」锁一段时间。

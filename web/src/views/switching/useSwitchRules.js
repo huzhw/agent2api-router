@@ -63,9 +63,21 @@ export function useSwitchRules() {
      */
     const eff = computed(() => {
         const r = routing.value;
-        const tiers = Array.isArray(r.tiers) && r.tiers.length > 0 ? r.tiers : [];
         const charsPerToken = numOr(r.estimateCharsPerToken, 1.5);
         const defaultMaxTokens = numOr(r.defaultMaxTokens, 16000);
+        let publicMaxInput = numOr(r.publicModelMaxInputTokens, 500000);
+        if (publicMaxInput <= 0) {
+            publicMaxInput = 500000;
+        }
+        let publicMaxOutput = numOr(r.publicModelMaxOutputTokens, 100000);
+        if (publicMaxOutput <= 0) {
+            publicMaxOutput = 100000;
+        }
+        const tierOutputCap = numOr(r.tierOutputCap, 64000);
+        let outputCapLimit = publicMaxOutput;
+        if (tierOutputCap > 0 && tierOutputCap < publicMaxOutput) {
+            outputCapLimit = tierOutputCap;
+        }
         return {
             lock: numOr(r.switchLockSec, ROUTING_DURATION_DEFAULTS.switchLockSec),
             lockRefreshWithin: numOr(r.switchLockRefreshWithinSec, ROUTING_DURATION_DEFAULTS.switchLockRefreshWithinSec),
@@ -92,8 +104,10 @@ export function useSwitchRules() {
             retryRatio: numOr(r.retryBudgetRatio, 0.2),
             charsPerToken: charsPerToken > 0 ? charsPerToken : 1.5,
             defaultMaxTokens: defaultMaxTokens > 0 ? defaultMaxTokens : 16000,
-            upgradeCtx: numOr(r.tierUpgradeContext, 200000),
-            tierOutputCap: numOr(r.tierOutputCap, 64000),
+            publicMaxInput,
+            publicMaxOutput,
+            outputCapLimit,
+            tierOutputCap,
             tierEstimateSafety: numOr(r.tierEstimateSafety, 1.5),
             tierEstimateWindow: numOr(r.tierEstimateWindow, 50),
             // 升级计数与 config.js DEFAULTS.routing.rateLimitEscalateCount 同值（当前 3；此前写 5，页面兜底与后端默认分叉）
@@ -102,10 +116,7 @@ export function useSwitchRules() {
             escalateAccounts: numOr(r.rateLimitEscalateAccounts, 2),
             escalateSameAccountCount: numOr(r.rateLimitEscalateSameAccountCount, 6),
             escalateWindow: numOr(r.rateLimitEscalateWindowSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateWindowSec),
-            escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec),
-            // 最低档上下文兜底与 config.js 出厂 tiers[0].context 同值（此前写 300000，换环境会露馅）
-            tierFirst: tiers[0]?.context ?? 250000,
-            tierTop: tiers[tiers.length - 1]?.context ?? 1000000
+            escalateBlock: numOr(r.rateLimitEscalateBlockSec, ROUTING_DURATION_DEFAULTS.rateLimitEscalateBlockSec)
         };
     });
 
@@ -123,7 +134,7 @@ export function useSwitchRules() {
     /** 各环的悬停长说明：配置数字实时拼进文案；必须 :title 绑定，普通属性不插值。 */
     const stageTitles = computed(() => {
         const e = eff.value;
-        const stage1 = `① 上下文：消息字符数 ÷ ${e.charsPerToken}（宁多勿少，向上取整；每条消息另加 8 字开销）；\n② 输出要多少（三个里取最小的那个）：\n    · 客户端说要多大：请求里的 max_tokens / max_completion_tokens；不传按 ${fmtTokens(e.defaultMaxTokens)} 算\n    · 最近实际吐多大：每个「渠道×模型」留最近 ${e.tierEstimateWindow} 条成功请求的真实输出，取第 95% 大的那条再乘 ${e.tierEstimateSafety}（样本不足就跳过这条）\n    · 封顶：输出要多少最多算到 ${fmtTokens(e.tierOutputCap)}，防止个别超长请求把档位顶上去\n③ 定档：上下文没超 ${fmtTokens(e.upgradeCtx)} 按 ${fmtTokens(e.tierFirst)} 的上下文门槛算，超了按 ${fmtTokens(e.tierTop)} 算；再按输出要多少顺次找第一条「上下文够 && 输出够」的规格；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
+        const stage1 = `① 上下文：优先用同一会话上一单成功响应的实际 prompt_tokens 校准字符估算（没有历史时按消息字符数 ÷ ${e.charsPerToken}，宁多勿少，向上取整；每条消息另加 8 字开销）；再按对外模型最大上下文 ${fmtTokens(e.publicMaxInput)} 封顶；\n② 输出要多少（各上限取最小的那个）：\n    · 客户端说要多大：请求里的 max_tokens / max_completion_tokens；不传按 ${fmtTokens(e.defaultMaxTokens)} 算\n    · 最近实际吐多大：每个「渠道×模型」留最近 ${e.tierEstimateWindow} 条成功请求的真实输出，取第 95% 大的那条再乘 ${e.tierEstimateSafety}（样本不足就跳过这条）\n    · 封顶：输出要多少最多算到 ${fmtTokens(e.outputCapLimit)}（对外模型最大输出 ${fmtTokens(e.publicMaxOutput)} 与 tierOutputCap ${fmtTokens(e.tierOutputCap)} 取小，0 = 不额外封顶）\n③ 定档：按上下文与输出需求，顺次找第一条「上下文够 && 输出够」的规格（最小够用），不再按固定门槛一步跳最大档；\n④ 输出比最大规格还大：不卡档位，渠道内改挑输出最大的条目兜底。`;
         const stage2 = `渠道候选 11 关（全过才有票，逐关淘汰）：\n① 档位够：模型池号（人工指定优先）≥ 这个请求要的档；\n② 没停用：「模型清单」里没被停用（目录没同步时放行）；\n③ 条目没被排除：不在 route_empty 的临时排除期（能力未声明 ${fmtDuration(FIXED_FAILURE_SEC.routeEmptyCapabilityExclude * 1000)} / 其它 ${fmtDuration(e.routeEmptyRetry * 1000)}），每百万 token 价没超上限；\n④ 有号可用：该「渠道×模型」下至少 1 个账号过 11 项检查；\n⑤ 并发没满：进行中 < ${e.maxInFlight}（跨池跨模型合计）；\n⑥ 没在换号：换号互斥；\n⑦ 渠道没冷却：5xx / 连不上 / 返回非 JSON 的退避（${e.backoff} 秒）、慢请求退避（${e.slowBackoff} 秒）都已到期；\n⑧ 换号档放行：活跃号能接这个请求 / 渠道还没活跃号 / 进行中清零且锁空闲——三选一；\n⑨ 视觉够（只挡带图请求）：人工三态（跟随目录 / 有 / 无）优先于目录声明，运行时图片屏蔽始终优先；\n⑩ 工具够（只挡带工具请求）：人工三态（跟随目录 / 支持 / 不支持）优先于目录声明；账号被上游标过「不支持工具」的逐个跳过；\n⑪ 上下文够：请求估算 ≤ min(目录声明, 人工上限, 自动上限)，超了跳过该条目。\n活跃号接不了这个请求且进行中没清零时，宁可整渠道不接，也不硬换号。`;
         const stage3 = `渠道内先挑「代表模型」：模型评分高 → 官方来源 → 档位最小（人工指定优先，最小够用）→ 上下文最小 → 输出最小 → 池内顺位。\n再跨渠道排主次：尝试顺序（1 起，按渠道「本单可服务条目」的最小规格档从小到大；低档有实测且差距到阈值时高档越档先试，中性不让位）→ 模型评分 → 实测健康分 → 官方来源 → 换号档（直连 > 激活 > 换号）→ 进行中最少 → 最久没服务 → 渠道名。\n口径可切：「运行参数」页「渠道优先顺序」选 capDesc 就退回老口径（直接按模型评分高的先上）。\n档位装不下时渠道内反过来：谁输出大挑谁；跨渠道仍按上面的键排序。`;
         const stage4 = `选号三档（从轻到重）：\n① 活跃号直连——活跃号能接这个请求直接用，不算换号（只在活跃号能服务的模型条目里挑）；\n② 首次激活——渠道还没活跃号，第一次给它定号，同样上锁 ${fmtDuration(e.lock * 1000)}；\n③ 换号——渠道内最后手段，两段式：拿锁（没在换号 + 锁空闲 + 进行中清零）→ 换 → 再锁 ${fmtDuration(e.lock * 1000)}（同渠道两次换号至少隔这么久；零额度 / 网关限制器拦下导致的换号锁至少 ${FIXED_FAILURE_SEC.blockedSwitchLockSec} 秒 = 1 小时，只加不缩）。\n惩罚类失败（不含额度耗尽、纯客户端错误等豁免项）会给该渠道加换号锁 ${e.failLock} 秒（独立于账号锁）：锁期内「锁空闲」不成立，换号档不可用，请求只能换其他渠道。\n挑号：从轮换游标位置起挑下一个过检查的号，挑之前再核 8 项检查（单号组不重核），全不中整个请求重选。`;

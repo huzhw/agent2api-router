@@ -1131,8 +1131,8 @@ test('/v1/models：对外模型 id 与广告规格按 routing 现读，留空按
     const auto = await build({ publicModelId: '', publicModelName: '' })();
     assert.equal(auto.data[0].id, 'A2A-glm5.3f-pool');
     assert.equal(auto.data[0].name, 'GLM 5.3 Flash');
-    assert.equal(auto.data[0].max_input_tokens, 1000000);
-    assert.equal(auto.data[0].max_output_tokens, 300000);
+    assert.equal(auto.data[0].max_input_tokens, 500000);
+    assert.equal(auto.data[0].max_output_tokens, 100000);
 
     // 旗舰开关打开：非 flash 家族也拼进 id（这里池里只有 flash 成员，结果与关着一致）
     const flagship = await build({ publicModelIncludeFlagship: true })();

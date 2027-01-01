@@ -67,7 +67,6 @@ function routingOf(extra = {}) {
         switchLockSec: 20,
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
-        tierUpgradeContext: 200000,
         useObservedMetrics: true,
         observedWeight: 1,
         observedMinSamples: 5,
@@ -1032,10 +1031,9 @@ test('复合键：计价与 registry 委托用复合键，知识库相关仍按�
     assert.ok(seen.routable.every(key => key === provider), '可路由判定拿到的账号 provider 是复合键');
 });
 
-test('自定义档位表：档位两头取表自己的值，不再写死 1M / 300K', () => {
-    // 原实现「上下文超过升级线」时把 contextNeed 定成写死的 1000000：
-    // 自定义档位表（只有一条 500K/64K）永远匹配不到 → tierFor 返回 null →
-    // 档位硬门槛整条失效（memberTier >= 0 恒真），128K 上下文的成员也接 300K 大请求。
+test('自定义档位表：按表内规格判够不够，不写死 1M / 300K', () => {
+    // 档位门槛按档位表自己的上下文 / 输出判断，不再写死上下文档；
+    // 自定义档位表只有一条 500K/64K 时：300K 上下文够用 → 落唯一档；100K 输出超过最大输出 → null。
     const { scheduler } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
         routing: { tiers: [{ id: 'only', label: '唯一档', context: 500000, output: 64000 }] }
@@ -1043,28 +1041,93 @@ test('自定义档位表：档位两头取表自己的值，不再写死 1M / 30
     const small = scheduler.tierFor(10000, 1000);
     assert.equal(small?.id, 'only', '小请求落唯一档');
     const big = scheduler.tierFor(300000, 1000);
-    assert.equal(big?.id, 'only', '超过升级线的请求也按表内最大档起步，不返回 null');
+    assert.equal(big?.id, 'only', '装得下 300K 上下文的唯一档照样选中，不返回 null');
     // 输出超过表内最大输出 → null（调用方候选挑最大输出的条目），口径不变
     assert.equal(scheduler.tierFor(10000, 100000), null);
 });
 
-test('自定义升级线高于最小档上下文：起步档必须盖住本轮实际上下文', () => {
-    // 升级线配成 500K、最小档只有 250K 上下文时，400K 的请求不能按最小档起步：
-    // 否则档位门槛 memberTier >= 1 会放行 250K 上下文的模型去接 400K 请求。
+test('档位选最小够用：上下文 / 输出都按档位表顺次找第一条够用的档', () => {
+    // 400K 上下文装不进 250K 小档 → 落 1M 大档；超长请求压到表内最大档；
+    // 不再存在「超过固定升级线就一步跳最大档」的特殊分支。
     const { scheduler } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
         routing: {
-            tierUpgradeContext: 500000,
             tiers: [
                 { id: 'small', label: '小档', context: 250000, output: 30000 },
                 { id: 'big', label: '大档', context: 1000000, output: 300000 }
             ]
         }
     });
-    assert.equal(scheduler.tierFor(100000, 1000)?.id, 'small', '远小于最小档的请求仍按最小档');
-    assert.equal(scheduler.tierFor(400000, 1000)?.id, 'big', '超过最小档上下文的请求必须按大档起步');
-    // 超过表内最大档上下文：仍按最大档起步（与原来「超长请求压到最大档」的语义一致）
+    assert.equal(scheduler.tierFor(100000, 1000)?.id, 'small', '装得下小档就落小档');
+    assert.equal(scheduler.tierFor(400000, 1000)?.id, 'big', '装不下小档才落大档');
     assert.equal(scheduler.tierFor(2000000, 1000)?.id, 'big', '超长请求压到表内最大档，不返回 null');
+});
+
+test('对外模型规格封顶：500K 上下文 / 100K 输出下永远到不了 1M 的 t6', () => {
+    // 生产档表：t1 250K、t2~t5 500K、t6 1M；对外模型 500K 上下文 / 100K 输出、输出封顶 64K。
+    const tiers = [
+        { id: 't1', label: '小请求', context: 250000, output: 30000 },
+        { id: 't2', label: '长文小输出', context: 500000, output: 30000 },
+        { id: 't3', label: '标准', context: 500000, output: 60000 },
+        { id: 't4', label: '中等输出', context: 500000, output: 100000 },
+        { id: 't5', label: '大输出', context: 500000, output: 200000 },
+        { id: 't6', label: '超大输出', context: 1000000, output: 300000 }
+    ];
+    const { scheduler } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: {
+            tiers,
+            publicModelMaxInputTokens: 500000,
+            publicModelMaxOutputTokens: 100000,
+            tierOutputCap: 64000
+        },
+        metrics: metricsWithP95(() => null)
+    });
+    // 复现事故数字：估算上下文 219267、输出 3200 → 最小够用的 t1，不再跳 t6
+    assert.equal(scheduler.tierFor(219267, 3200)?.id, 't1', '219K / 3.2K 应落 t1，不是 t6');
+    // 即使上下文超过 500K，也按对外最大上下文封顶 → 落 500K 档，不会选 1M 的 t6
+    assert.equal(scheduler.tierFor(800000, 3200)?.id, 't2', '超过对外最大上下文按 500K 封顶，不落 t6');
+    // 输出超过对外最大输出 / 输出封顶时同样被压住：100K 输出落 t4，不会摸到 t5/t6
+    assert.equal(scheduler.tierFor(120000, 150000)?.id, 't4', '输出需求被对外 100K 封顶，落 t4');
+    // 走 select：声明 250K 输出 → 输出需求被 100K 封顶（100K < tierOutputCap 64K? 64K 更小 → 64K → t4）
+    const body = bodyOf({ max_tokens: 250000 });
+    const picked = scheduler.select({ pools: [poolOf('p1', [memberOf('a', 'm1', 'acc1')])], accounts: [accountOf('a', 'acc1')], body });
+    assert.equal(picked.outputTokens, 64000, '输出需求 = min(声明 250K, 对外 100K, 封顶 64K) = 64K');
+    assert.equal(picked.tier?.id, 't4', '64K 输出落 t4，不落 t6');
+});
+
+test('同会话实际用量校准：上一单实际 12.5 万 / 估 25 万，本轮 26.7 万估回收成 13.3 万落小档', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: {
+            publicModelMaxInputTokens: 500000,
+            publicModelMaxOutputTokens: 100000,
+            tiers: [
+                { id: 'small', label: '小档', context: 250000, output: 30000 },
+                { id: 'mid', label: '中档', context: 500000, output: 30000 },
+                { id: 'big', label: '大档', context: 1000000, output: 300000 }
+            ]
+        }
+    });
+    // 消息内容 40 万字符 → 原始字符估算 = ceil((400000 + 8) / 1.5) = 266672，超过小档 250K
+    const body = bodyOf({
+        messages: [{ role: 'user', content: 'x'.repeat(400000) }],
+        max_tokens: 16
+    });
+    const raw = scheduler.select({ pools, accounts, body });
+    assert.equal(raw.contextEstimate, 266672, '原始字符估算 266672');
+    assert.equal(raw.tier?.id, 'mid', '没有样本时按原始估算落中档');
+
+    // 上一单：字符估算 250000、上游实际 prompt_tokens 125000（比例 0.5）
+    const calibrated = scheduler.select({
+        pools,
+        accounts,
+        body,
+        contextSample: { promptTokens: 125000, estimate: 250000 }
+    });
+    assert.equal(calibrated.contextEstimate, 266672, '原始估算仍保留，供下一轮记样本');
+    assert.equal(calibrated.contextTokens, 133336, '校准后上下文 = ceil(266672 × 0.5)');
+    assert.equal(calibrated.tier?.id, 'small', '校准后落回小档');
 });
 
 test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输入）', () => {

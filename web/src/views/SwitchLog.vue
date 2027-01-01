@@ -195,7 +195,7 @@ function tierNumbers(event) {
     return `上下文 ${fmtTokens(event.contextTokens)} · 需求 ${fmtTokens(event.outputTokens)}`;
 }
 
-/** 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 配置封顶。 */
+/** 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 封顶（对外模型最大输出与 tierOutputCap 取小）。 */
 function outputSourceText(event) {
     if (!event) {
         return '';
@@ -204,7 +204,7 @@ function outputSourceText(event) {
         return `实测 P95×系数（声明 ${fmtInt(event.outputDeclared)}）`;
     }
     if (event.outputSource === 'cap') {
-        return `配置封顶 ${fmtInt(event.outputCap)}（声明 ${fmtInt(event.outputDeclared)}）`;
+        return `封顶 ${fmtInt(event.outputCap)}（声明 ${fmtInt(event.outputDeclared)}）`;
     }
     return `客户端声明 ${fmtInt(event.outputTokens)}`;
 }

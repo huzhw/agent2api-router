@@ -12,6 +12,7 @@ import { egressScopeOf } from './egressScope.js';
 import { channelAccountKey } from './scheduler.js';
 import { entryFuse } from './entryFuse.js';
 import { createSessionBinding } from './sessionBinding.js';
+import { createSessionContext } from './sessionContext.js';
 import { modelDisableStore } from './modelDisableStore.js';
 import { ENTRY_FUSE_POLICY } from '../../shared/failureDurations.js';
 import { buildPublicModelIdentity, FALLBACK_PUBLIC_MODEL_ID } from './publicModelIdentity.js';
@@ -43,9 +44,9 @@ const FORWARD_DISPATCHER = new UndiciAgent({
  * 选路不看这些名字（调度器按上下文/输出档位选渠道与号）。
  */
 
-/** 对外统一模型上报规格的出厂默认值（页面可改，存 routing.publicModelMaxInputTokens / ...OutputTokens）。选路仍按成员能力与档位，不看这两个数。 */
-const PUBLIC_MAX_INPUT_TOKENS_DEFAULT = 1000000;
-const PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT = 300000;
+/** 对外统一模型上报规格的出厂默认值（页面可改，存 routing.publicModelMaxInputTokens / ...OutputTokens）。选路按这两个上限封顶本轮上下文 / 输出需求，把它们当对外承诺的规格约束。 */
+const PUBLIC_MAX_INPUT_TOKENS_DEFAULT = 500000;
+const PUBLIC_MAX_OUTPUT_TOKENS_DEFAULT = 100000;
 
 /** Agent2API 出站会话头的入站来源头名（Fastify 已把入站头名转小写），按数组顺序取第一个非空值。 */
 const AGENT2API_SESSION_INPUT_HEADERS = ['x-session-id', 'session-id', 'session_id'];
@@ -287,12 +288,17 @@ export function normalizeDuplicateReasoning(body) {
     return next;
 }
 
-export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null, sessionBinding = null }) {
+export function registerProxy({ app, config, registry, scheduler, channelState, store, switchLog, waitQueue, externalInflight = null, accessHub = null, dailyCallCounter = null, sessionBinding = null, sessionContext = null }) {
     const routing = config.routing ?? {};
     // 会话 → 渠道绑定锁（02-17）：没注入就自己建一份（进程内共享，重启后第一单重绑）
     let bindingStore = sessionBinding;
     if (!bindingStore) {
         bindingStore = createSessionBinding();
+    }
+    // 会话 → 实际上下文样本：成功响应的 usage.prompt_tokens 用来校准下一轮字符估算
+    let contextStore = sessionContext;
+    if (!contextStore) {
+        contextStore = createSessionContext();
     }
     /** 会话锁定渠道「此刻忙」的未命中原因：排队等位（不释放绑定）；其余原因按不可用释放改绑 */
     const SESSION_BIND_BUSY_REASONS = new Set(['inFlightFull', 'externalInflightFull', 'switching', 'activeBusy']);
@@ -320,6 +326,30 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
         }
         return 1;
+    }
+
+    /**
+     * 记下成功响应的实际上下文样本：真实 prompt_tokens + 本轮原始字符估算值。
+     * 下一轮同一会话选路时用两者比例校准字符估算（避免实际 9 万被估成 20 万）。
+     * 没有会话 id / 没有 usage.prompt_tokens / 选中结果没有原始估算时静默跳过。
+     *
+     * @param {string} sessionIdValue 会话 id
+     * @param {object} pickedValue 本轮选中的渠道（带 contextEstimate）
+     * @param {object|null} usage 上游响应 usage
+     */
+    function noteSessionContext(sessionIdValue, pickedValue, usage) {
+        if (!sessionIdValue || !usage) {
+            return;
+        }
+        const promptTokens = Number(usage.prompt_tokens);
+        if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+            return;
+        }
+        const estimate = Number(pickedValue?.contextEstimate);
+        if (!Number.isFinite(estimate) || estimate <= 0) {
+            return;
+        }
+        contextStore.note(sessionIdValue, { promptTokens, estimate });
     }
 
     /**
@@ -1018,6 +1048,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const requestId = newRequestId();
         // 会话标识：整个请求只解析一次，会话锁（02-17）与请求流水共用同一份
         const sessionId = sessionIdOf(request, body);
+        // 同会话上一单成功响应的实际上下文样本（没有就 null，调度器按字符估算）
+        const contextSample = contextStore.lookup(sessionId);
         // 新会话选路的渠道会话锁位门卫：渠道已绑定的会话数 >= 并发上限时本轮不出票
         let sessionHeldGate = null;
         if (sessionId) {
@@ -1126,7 +1158,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
                 channelTier: TIER_CANDIDATE,
-                sessionHeldOf: sessionHeldGate
+                sessionHeldOf: sessionHeldGate,
+                contextSample
             });
             if (!picked) {
                 return null;
@@ -1156,7 +1189,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
                 channelTier: TIER_BACKUP,
-                sessionHeldOf: sessionHeldGate
+                sessionHeldOf: sessionHeldGate,
+                contextSample
             });
             if (!picked) {
                 return null;
@@ -1190,7 +1224,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         excludeEntries: excludedEntries,
                         channelTier: TIER_NORMAL,
                         sessionPin: { provider: bound.provider, model: bound.model },
-                        pinOut
+                        pinOut,
+                        contextSample
                     });
                     if (pinned) {
                         const acquired = acquirePick(pinned);
@@ -1219,7 +1254,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 exclude: limiterBlockedKeys,
                 excludeEntries: excludedEntries,
                 channelTier: TIER_NORMAL,
-                sessionHeldOf: sessionHeldGate
+                sessionHeldOf: sessionHeldGate,
+                contextSample
             });
             if (normal) {
                 const acquired = acquirePick(normal);
@@ -1978,6 +2014,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return bodyFailure('上游返回非 JSON');
             }
             const usage = json.usage ?? null;
+            noteSessionContext(sessionId, picked, usage);
             record({
                 status: response.status,
                 promptTokens: usage?.prompt_tokens ?? null,
@@ -2257,6 +2294,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
         });
         if (!interrupted) {
+            noteSessionContext(sessionId, picked, usage);
             noteAccessUsage(picked, usage);
         }
         return { handled: true };

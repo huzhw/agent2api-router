@@ -83,13 +83,12 @@ const GROUPS = [
         extra: 'reasoningDedupe'
     },
     {
-        title: '估算与换大规格',
-        hint: '估算请求大小 · 什么时候换更大的规格 · 输出需求怎么定档',
+        title: '估算与定档',
+        hint: '估算请求大小 · 按实际会话用量校准 · 输出需求怎么定档',
         fields: [
-            { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '越小越保守（更早换大规格）', min: 0.1, step: 0.1, precision: 1 },
+            { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '没有同会话实际 prompt_tokens 历史时的回退估算，越小越保守（更早升大规格）', min: 0.1, step: 0.1, precision: 1 },
             { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
-            { key: 'tierUpgradeContext', label: '请求超过多少 token 就用更大的规格', hint: '换大规格的门槛；默认 20 万，超过后请求走 1M 档起步', min: 0, step: 10000 },
-            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「声明值 / 实测 P95×系数 / 这个封顶」三者取最小；0 = 不封顶（只看客户端声明）', min: 0, step: 1000 },
+            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「声明值 / 实测 P95×系数 / 这个封顶 / 对外模型最大输出」取最小；0 = 这一项不封顶（仍受对外模型最大输出约束）', min: 0, step: 1000 },
             { key: 'tierEstimateSafety', label: '实测输出安全系数', hint: '实测 P95 × 这个系数当需求，留余量；默认 1.5', min: 0.1, step: 0.1, precision: 1 },
             { key: 'tierEstimateWindow', label: '实测输出取最近多少条', hint: '每个渠道×模型保留最近多少条真实输出算 P95；样本不足跳过实测（改完需重启服务）', min: 1, step: 10 }
         ]
@@ -512,13 +511,23 @@ function addReasoningDedupeKey() {
     manualReasoningDedupeKey.value = '';
 }
 
-/** 顶部读数：配置来源、并发上限、号冷却、升档线。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
+/** 对外模型规格读数：上下文 / 输出两个上限一起显示，配置未加载时显示占位符。 */
+const publicLimitText = computed(() => {
+    const input = routing.value.publicModelMaxInputTokens;
+    const output = routing.value.publicModelMaxOutputTokens;
+    if (input === null || input === undefined || output === null || output === undefined) {
+        return '—';
+    }
+    return `${input} / ${output}`;
+});
+
+/** 顶部读数：配置来源、并发上限、号冷却、对外模型上限。账号暂停带实时换算（1200 → ≈ 20 分钟）。 */
 const stats = computed(() => ([
     { label: '配置来源', value: source.value === 'mysql' ? '数据库' : '本地文件', hint: db.value?.database ?? '—' },
     { label: '单渠道同时处理', value: routing.value.maxInFlightPerChannel ?? '—', hint: '全局默认值；单渠道在「限制器配置」页单独覆盖' },
     { label: '账号暂停', value: routing.value.accountCooldownSec ?? '—',
         hint: `秒 · ${fmtSecondsHuman(routing.value.accountCooldownSec).replace('= ', '≈ ')}` },
-    { label: '换大规格门槛', value: routing.value.tierUpgradeContext ?? '—', hint: 'token' }
+    { label: '对外模型上限', value: publicLimitText.value, hint: '上下文 / 输出 token' }
 ]));
 
 onMounted(refresh);

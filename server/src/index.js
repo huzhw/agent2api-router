@@ -3205,7 +3205,7 @@ app.put('/api/router/config', async (request, reply) => {
         configSource = 'mysql';
         // 留一版快照：保存是把三张表整份重写，旧值当场没了，回滚只能靠快照（写失败内部吞掉）
         await recordConfigSnapshot(config, saved.routing, saved.revision, 'panel', '页面保存');
-        logLine('config', `策略已保存到 MySQL（revision ${saved.revision}）：并发 ${saved.routing.maxInFlightPerChannel} / 升级线 ${saved.routing.tierUpgradeContext} / ${saved.routing.tiers.length} 档`);
+        logLine('config', `策略已保存到 MySQL（revision ${saved.revision}）：并发 ${saved.routing.maxInFlightPerChannel} / 对外规格 ${saved.routing.publicModelMaxInputTokens}/${saved.routing.publicModelMaxOutputTokens} / ${saved.routing.tiers.length} 档`);
         await registry.syncRoutingGroups();
         return {
             ok: true,

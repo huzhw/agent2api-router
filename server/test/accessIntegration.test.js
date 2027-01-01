@@ -193,7 +193,6 @@ function routingOf(extra = {}) {
         switchLockSec: 0,
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
-        tierUpgradeContext: 200000,
         useObservedMetrics: true,
         observedWeight: 1,
         observedMinSamples: 5,
@@ -334,31 +333,30 @@ test('用例 1：两接入合并后池里同时有 agent2api::a 与 zcode2api::z
     assert.equal(picked.tier?.id, 't1');
 });
 
-test('用例 2：Agent2API 渠道退避后改选 zcode2api；t2 需求不被 maxTier=4 挡掉', () => {
+test('用例 2：Agent2API 渠道退避后改选 zcode2api；小请求按最小够用档落 t1', () => {
     const { agent2api, zcode2api } = buildTwoAccessAdapters();
-    // tierUpgradeContext 调小：让「上下文超线 → 必须 1M 档」这条规则在本轮生效，请求落 t2
-    const router = createRouter([agent2api, zcode2api], { tierUpgradeContext: 100 });
     const body = bodyOf({
         messages: [{ role: 'user', content: 'x'.repeat(300) }],
         max_tokens: 1000
     });
+    const router = createRouter([agent2api, zcode2api]);
 
     const first = pick(router, body);
     assert.equal(first?.provider, 'agent2api::a', '退避前先选小规格的 Agent2API 渠道');
-    assert.equal(first?.tier?.id, 't2', '本轮需求应落在 t2');
+    assert.equal(first?.tier?.id, 't1', '小请求落最小够用档 t1');
 
     router.channelState.backoffChannel('agent2api::a', 60, '测试渠道退避');
     const second = pick(router, body);
     assert.equal(second?.provider, 'zcode2api::z', 'Agent2API 退避后改选 zcode2api');
     assert.equal(second?.accountId, 'z1');
     assert.equal(second?.model, 'glm-5.4');
-    assert.equal(second?.tier?.id, 't2');
+    assert.equal(second?.tier?.id, 't1');
 
     const zcodeMember = memberOf(router, 'zcode2api::z');
     assert.equal(zcodeMember?.maxTier, 4, 'GLM 1M / 128K 应归到 t4');
     assert.equal(zcodeMember?.capabilities?.maxInputTokens, 1000000);
     assert.equal(zcodeMember?.capabilities?.maxOutputTokens, 128000);
-    assert.ok(zcodeMember.maxTier >= 2, 't2 需求在 t4 能力范围内，不应被档位挡掉');
+    assert.ok(zcodeMember.maxTier >= 1, 't1 需求在 t4 能力范围内，不应被档位挡掉');
 });
 
 test('用例 3：zcode2api 账号本侧冷却后换同渠道另一个号；单号 key 未就绪的号不被选中', () => {

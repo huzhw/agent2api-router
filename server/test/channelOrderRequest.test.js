@@ -51,7 +51,6 @@ function routingOf(extra = {}) {
         switchLockSec: 20,
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
-        tierUpgradeContext: 200000,
         useObservedMetrics: true,
         observedWeight: 1,
         observedMinSamples: 5,
