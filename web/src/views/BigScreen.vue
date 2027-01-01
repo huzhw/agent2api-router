@@ -14,7 +14,7 @@ import ProviderLogo from '../components/ProviderLogo.vue';
 import { ensureIcons } from '../icons.js';
 import { fmtClock, fmtInt, fmtTokensZh } from '../format.js';
 import { accountText, accessOfProvider, bareProvider, fmtMs, isOkRow, shortProviderOf, shortSession } from '../components/ro/roFormat.js';
-import { ensureChannelMeta, providerLabel, isCandidateProvider, isBackupProvider } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, familyLabelOf, isCandidateProvider, isBackupProvider } from '../composables/useChannelMeta.js';
 import { shortLabelOf } from '../../../shared/channelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
@@ -573,7 +573,7 @@ const availabilityRows = computed(() => {
             tone,
             candidate: row.candidate === true || state === 'candidate',
             backup: row.backup === true || state === 'backup',
-            label: providerLabel(family),
+            label: familyLabelOf(family),
             model: row.model ?? '',
             accounts: numOf(row.accounts),
             reason,

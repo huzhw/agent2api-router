@@ -10,6 +10,7 @@ import { fmtNumber, isCreditUnit, usageUnitLabel } from '../usageReadings.js';
 import { maskAccount, maskAccountName } from '../mask.js';
 import { providerTint } from '../providerTint.js';
 import { splitChannelKey } from '../../../shared/accessKey.js';
+import { familyBrandLabelOf } from '../../../shared/channelMeta.js';
 
 /**
  * 限制器配置页（只读）：每个账号在 Agent2API 网关里的生效条件组 + 此刻判定。
@@ -156,6 +157,21 @@ function firstNonEmpty(values) {
         }
     }
     return '';
+}
+
+/**
+ * 渠道族显示名：多成员族去掉渠道名尾部的地区版本词（AutoClaw 国内版 → AutoClaw），
+ * 单成员族保留渠道全名（与「渠道族」页、账号与余额页同一口径）。
+ *
+ * @param {string} label 族内渠道显示名
+ * @param {number} memberCount 族内成员渠道数
+ * @returns {string} 族显示名
+ */
+function familyLabelFor(label, memberCount) {
+    if (memberCount > 1) {
+        return familyBrandLabelOf(label);
+    }
+    return label;
 }
 
 /** 弹窗行：已配置项排前面，其余按中文名排；列表外（已删渠道）的旧配置也列出来方便清理 */
@@ -330,15 +346,36 @@ async function loadChannelLimits() {
         }
         dailyForm.value = { enabled: dlEnabled, providers: dlProviders };
         const famOpts = [];
+        const famCounts = new Map();
+        const rangeProviders = [];
         if (rangeInfo && Array.isArray(rangeInfo.providers)) {
             for (const item of rangeInfo.providers) {
                 const fam = firstNonEmpty([item?.family, item?.provider]).toLowerCase();
-                if (fam && !famOpts.some(opt => opt.family === fam)) {
-                    const label = firstNonEmpty([item?.label, item?.provider, fam]);
-                    const logo = firstNonEmpty([item?.provider, fam]);
-                    famOpts.push({ family: fam, label, logoProvider: logo });
+                if (!fam) {
+                    continue;
                 }
+                let count = famCounts.get(fam);
+                if (count === undefined) {
+                    famCounts.set(fam, 1);
+                } else {
+                    famCounts.set(fam, count + 1);
+                }
+                rangeProviders.push({ item, fam });
             }
+        }
+        for (const entry of rangeProviders) {
+            if (famOpts.some(opt => opt.family === entry.fam)) {
+                continue;
+            }
+            const item = entry.item;
+            const rawLabel = firstNonEmpty([item?.label, item?.provider, entry.fam]);
+            let memberCount = famCounts.get(entry.fam);
+            if (memberCount === undefined) {
+                memberCount = 1;
+            }
+            const label = familyLabelFor(rawLabel, memberCount);
+            const logo = firstNonEmpty([item?.provider, entry.fam]);
+            famOpts.push({ family: entry.fam, label, logoProvider: logo });
         }
         dailyFamilyOptions.value = famOpts;
         const families = new Map();
@@ -352,17 +389,26 @@ async function loadChannelLimits() {
             if (channelId && !idMap[channelId]) {
                 idMap[channelId] = key;
             }
-            if (!families.has(key)) {
+            let entry = families.get(key);
+            if (entry === undefined) {
                 let label = key;
                 if (channel?.label) {
                     label = String(channel.label).trim();
                 } else if (channelId) {
                     label = channelId;
                 }
-                families.set(key, { key, name: label || key });
+                if (!label) {
+                    label = key;
+                }
+                entry = { key, label, memberCount: 0 };
+                families.set(key, entry);
             }
+            entry.memberCount += 1;
         }
-        channelLimitFamilies.value = [...families.values()];
+        channelLimitFamilies.value = [...families.values()].map(entry => ({
+            key: entry.key,
+            name: familyLabelFor(entry.label, entry.memberCount)
+        }));
         channelIdToFamilyKey.value = idMap;
     } catch {
         // 读不到不阻断本页：并发块退化成只有已配项，账号条件组照常展示

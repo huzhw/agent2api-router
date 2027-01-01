@@ -12,7 +12,7 @@ import { ensureIcons } from '../icons.js';
 import { fmtClock, fmtDuration, fmtFullTime, fmtInt, fmtTokensZh, accountShort } from '../format.js';
 import { maskAccount } from '../mask.js';
 import { bareProvider, fmtMs, isOkRow, shortSession, statusTextOf, statusToneOf } from '../components/ro/roFormat.js';
-import { ensureChannelMeta, providerLabel } from '../composables/useChannelMeta.js';
+import { ensureChannelMeta, providerLabel, familyLabelOf } from '../composables/useChannelMeta.js';
 import { describeReason } from '../../../shared/switchReasons.js';
 import { resolveModelGroup } from '../../../shared/modelMeta.js';
 
@@ -1180,7 +1180,7 @@ const availabilityRows = computed(() => {
         rows.push({
             key: family,
             family,
-            label: providerLabel(family),
+            label: familyLabelOf(family),
             state,
             stateLabel,
             tone,

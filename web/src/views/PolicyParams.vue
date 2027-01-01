@@ -6,6 +6,7 @@ import { ensureChannelMeta, providerLabel, useChannelMeta } from '../composables
 import { askConfirm } from '../confirm.js';
 import { fmtClock, fmtSecondsHuman } from '../format.js';
 import { ROUTING_DURATION_DEFAULTS, FIXED_FAILURE_SEC } from '../../../shared/failureDurations.js';
+import { familyBrandLabelOf } from '../../../shared/channelMeta.js';
 
 /**
  * 运行参数页：同时处理、换账号后锁定、暂停、排队、估算与升档。
@@ -340,7 +341,7 @@ const tierBaseAlias = computed(() => {
     return map;
 });
 
-/** 一个族键（或基名）的展示名：族内第一个有标签的渠道名；都没有就退回键本身。 */
+/** 一个族键（或基名）的展示名：族内第一个有标签的渠道名；多成员族去地区版本词；都没有就退回键本身。 */
 function tierFamilyLabel(familyKey) {
     const text = String(familyKey ?? '').trim();
     const key = tierBaseAlias.value[text] ?? text;
@@ -348,6 +349,9 @@ function tierFamilyLabel(familyKey) {
     for (const member of members) {
         const label = providerLabel(member, { withAccess: false });
         if (label && label !== member) {
+            if (members.length > 1) {
+                return familyBrandLabelOf(label);
+            }
             return label;
         }
     }
