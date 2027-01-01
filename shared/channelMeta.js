@@ -206,6 +206,16 @@ const CHANNELS = {
         upstream: 'direct',
         issues: []
     },
+    // Kimi Code（网关内置插件渠道 agent2api-wasm-kimi，裸渠道 id = kimi）：Moonshot 官方
+    // Kimi Code 订阅，模型经 Kimi Code 官方接口直转，权重是 Kimi 自家模型；
+    // 与旧自定义提供商「Kimi-Plus订阅」同一条上游，定性沿用官方直转。
+    kimi: {
+        label: '官方平台',
+        desc: 'Moonshot Kimi Code（官方编程订阅）；模型经 Kimi Code 官方接口直转',
+        relay: 'official',
+        upstream: 'direct',
+        issues: []
+    },
     monkeycode: {
         label: '平台自接',
         desc: '长亭科技开源企业级 AI 开发平台，上游模型由部署方自行接入',

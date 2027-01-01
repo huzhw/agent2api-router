@@ -51,6 +51,17 @@ test('权重来源：zcode-plugin 的 GLM 模型按官转判定，官方性不�
     assert.equal(verdict.source, 'channel');
 });
 
+test('权重来源：Kimi Code（内置插件渠道 kimi）按官转判定，k3.2-flash 不再「渠道未收录」', () => {
+    const meta = lookupChannelMeta('kimi');
+    assert.equal(meta?.label, '官方平台');
+    assert.equal(meta?.relay, 'official');
+    assert.equal(meta?.upstream, 'direct');
+    const verdict = lookupRouteVerdict('kimi', 'k3.2-flash');
+    assert.equal(verdict.verdict, 'direct');
+    assert.equal(verdict.source, 'channel');
+    assert.notEqual(verdict.reason, '渠道未收录');
+});
+
 test('权重来源：trae-cn 继承 trae 的转售定性（-10% 档，不是未收录）', () => {
     const verdict = lookupRouteVerdict('trae-cn', 'glm-5.3-flash-max');
     assert.equal(verdict.verdict, 'resale');

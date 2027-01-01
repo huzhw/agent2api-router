@@ -41,6 +41,16 @@ test('Kimi-K3.2 系独立成行：不被 kimi-k3 前缀并进 Kimi-K3', () => {
     assert.equal(resolveModelGroup('raccoon', 'kimi-k3', {}).key, 'kimi-k3');
 });
 
+test('Kimi Code 订阅官方 id 归一：k3 / k3.1-pro / kimi-for-coding 各归对应条目', () => {
+    assert.equal(resolveModelGroup('kimi', 'k3.2-flash', {}).key, 'kimi-k32f');
+    assert.equal(resolveModelGroup('kimi', 'k3', {}).key, 'kimi-k3');
+    assert.equal(resolveModelGroup('kimi', 'k3-256k', {}).key, 'kimi-k3');
+    assert.equal(resolveModelGroup('kimi', 'k3.1-pro', {}).key, 'kimi-k31');
+    assert.equal(resolveModelGroup('kimi', 'k3.1-pro-highspeed', {}).key, 'kimi-k31');
+    assert.equal(resolveModelGroup('kimi', 'kimi-for-coding', {}).key, 'kimi-k28p');
+    assert.equal(resolveModelGroup('kimi', 'kimi-for-coding-highspeed', {}).key, 'kimi-k27c');
+});
+
 test('没配归类：知识库认不出才独立成行（行键 = 归一 id，meta 为 null）', () => {
     const orphan = resolveModelGroup('somechannel', 'totally-unknown-model-x', {});
     assert.equal(orphan.key, 'totally-unknown-model-x');
