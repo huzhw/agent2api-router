@@ -60,6 +60,14 @@ export const FIXED_FAILURE_SEC = {
      * 不退避渠道 —— 渠道退避按族键存档，trae 与 trae-cn 同族，会把还在正常服务的 Trae 渠道一起停掉。
      */
     traeAccessRejectedLock: 24 * 3600,
+    /**
+     * Trae 推理内容循环（reasoning content loop detected）：只排除该「渠道 × 模型」条目 60 秒。
+     * 模型思考内容陷入循环重复时 Trae CN 上游主动终止本单（业务码 4000013，实测流内错误帧：
+     * 已输出 2699 块思考内容、约 7.2 万字后报错）；同渠道同模型下一单很可能再犯，
+     * 不锁号、不退避渠道（trae 与 trae-cn 同族，退避会连累还能用的 Trae 渠道）、
+     * 不加失败换号锁，只排除该条目一小段，下一单换渠道 / 换模型重试。
+     */
+    traeReasoningLoopExclude: 60,
     /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
     codeartsContentRefuseExclude: 60,
     /**

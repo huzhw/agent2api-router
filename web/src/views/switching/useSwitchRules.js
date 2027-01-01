@@ -143,6 +143,7 @@ OfficeAce 未接入华为云 MaaS（400，MaaSNotLinked）→ 冷却该号 ${fmt
 Zcode2API 模型不可用（404，unsupported_model / model_not_allowed / model not found）→ 只排除该「渠道 × 模型」条目 ${FIXED_FAILURE_SEC.zcode2apiModelExclude} 秒（固定值），不锁号、不退避渠道，本单换渠道重试；
 Zcode2API 专用 key / 账号凭证被拒（401 / 403）→ 只冷却该号 ${Math.round(FIXED_FAILURE_SEC.zcode2apiAuthLock / 60)} 分钟（固定值），不退避渠道、不加失败换号锁，本单换渠道重试；
 AMD Token Factory 模型容量满（429 或流内错误帧，文案含「is at capacity」/ model_concurrency_rate_limit_exceeded）→ 只排除该「渠道 × 模型」条目 ${FIXED_FAILURE_SEC.amdModelCapacityExclude} 秒（固定值），不锁号、不退避渠道、不加失败换号锁；首帧错误帧本单换渠道重试，流内错误帧本单已开始输出、下一单绕开；
+Trae 推理内容循环（流内错误帧，文案含「reasoning content loop」）→ 只排除该「渠道 × 模型」条目 ${FIXED_FAILURE_SEC.traeReasoningLoopExclude} 秒（固定值），不锁号、不退避渠道、不加失败换号锁；首帧错误帧本单换渠道重试，流内错误帧本单已开始输出、下一单绕开；
 WorkBuddy 模型级限流（429 / 上游 6004，文案含「超出频率限制」「切换其他模型」或 hub 的模型冷却提示）→ 只排除该「号 × 模型」到上游 reset 时刻（24 小时信任上限，保 60 秒下限），不锁整号、不走出口连带、不退避渠道、不加失败换号锁，同号其它模型和其它号照常，本单换号 / 换渠道重试。`;
         return { stage1, stage2, stage3, stage4, stage5, stageVendor };
     });

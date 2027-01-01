@@ -378,6 +378,18 @@ ROW_TEXT['amd-token-factory-model-capacity'] = {
     rowClass: 'row-chan'
 };
 
+// Trae 推理内容循环：Trae CN 检测到模型思考内容循环重复后终止本单，按条目短排除处置
+ROW_TEXT['trae-reasoning-loop'] = {
+    how: 'Trae / Trae CN 返回流内错误帧（HTTP 200 之后）或错误体，文案含「reasoning content loop」'
+        + '（Trae CN: reasoning content loop detected，业务码 4000013，不分大小写）',
+    who: '该「渠道 × 模型」条目',
+    lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.traeReasoningLoopExclude * 1000)}（固定值）`,
+    impact: () => '模型思考内容陷入循环重复，被 Trae CN 上游中途终止（单次生成问题、与账号无关）：'
+        + '不锁号、不退避渠道、不加失败换号锁；只排除该条目一段时间。'
+        + '首帧错误帧（还没写回客户端）本单换渠道重试；流内错误帧（已开始输出）本单只能失败收口，下一单绕开该条目',
+    rowClass: 'row-chan'
+};
+
 // WorkBuddy 模型级限流（2026-12-22 加）：6004 只限「一个号 × 一个模型」，
 // 按通用 429 会把整号（+ 出口连带）锁到 reset_at（实测近 22 小时）
 ROW_TEXT['workbuddy2api-model-rate-limit'] = {

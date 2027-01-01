@@ -50,6 +50,15 @@ export const TRAE_ACCESS_REJECTED_WORD = 'access_rejected';
 export const TRAE_ACCESS_REJECTED_CODE_WORD = '4011 [U002]';
 
 /**
+ * Trae 推理内容循环：上游检测到模型思考内容（reasoning）反复循环时主动终止本单，
+ * 回执「Trae CN: reasoning content loop detected」（业务码 4000013，实测 2027-01-01 流内错误帧：
+ * 已输出 2699 块思考内容、约 7.2 万字后报错，retryable=false）。
+ * 这是单次生成 / 模型侧的问题，不是号坏也不是整条渠道故障：不锁号、不退避渠道、不加失败换号锁，
+ * 只排除该「渠道 × 模型」条目一小段，下一单绕开；首帧错误帧本单就能换渠道重试。
+ */
+export const TRAE_REASONING_LOOP_WORD = 'reasoning content loop';
+
+/**
  * CodeArts 请求体上限码：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下
  * （实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）。
  * 这是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
@@ -660,6 +669,31 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `Trae 4011 协议拒绝（access_rejected：该号锁 ${asHours(FIXED_FAILURE_SEC.traeAccessRejectedLock)}，不退避渠道，本单换号 / 换渠道重试）`
+        }
+    },
+    {
+        id: 'trae-reasoning-loop',
+        access: ACCESS_AGENT2API,
+        provider: 'trae',
+        label: 'Trae 推理内容循环（reasoning content loop）',
+        match: {
+            // 不锁状态码：实测以流内错误帧（HTTP 200 之后）形态出现、没有 HTTP 状态码，
+            // 识别只认上游原文的循环文案（Trae CN: reasoning content loop detected），不看状态码（03-01）。
+            ignoreCase: true,
+            messageIncludes: [TRAE_REASONING_LOOP_WORD]
+        },
+        decision: {
+            kind: 'reasoningLoop',
+            retryable: true,
+            // 单次生成 / 模型侧问题：不锁号、不退避渠道（trae 与 trae-cn 同族，退避会连累还能用的
+            // Trae 渠道）、不加失败换号锁；只排除该「渠道 × 模型」条目一小段，下一单绕开。
+            // 首帧错误帧（还没写回客户端）本单换渠道重试；流内错误帧本单只能失败收口。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.traeReasoningLoopExclude,
+            punishChannel: false,
+            reason: `Trae 推理内容循环（该「渠道 × 模型」条目排除 ${asMinutes(FIXED_FAILURE_SEC.traeReasoningLoopExclude)}，`
+                + '不锁号、不退避渠道，本单换渠道重试）'
         }
     },
     {

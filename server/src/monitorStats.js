@@ -124,6 +124,10 @@ function failKindOf(row) {
     if (String(row?.failKind || '') === 'modelCapacity') {
         return { code: 'model_capacity', label: '模型容量满' };
     }
+    // 推理内容循环（Trae CN 流内错误帧，HTTP 200、流水 status 0）：单独一档，不混进「中断 / 无响应」。
+    if (String(row?.failKind || '') === 'reasoningLoop') {
+        return { code: 'reasoning_loop', label: '推理循环' };
+    }
     const status = Number(row?.status);
     if (status === 429) {
         return { code: 'rate_limit', label: '429 限流' };

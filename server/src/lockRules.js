@@ -34,6 +34,7 @@ import {
     TRAE_TRANSPORT_STATUSES,
     TRAE_ACCESS_REJECTED_WORD,
     TRAE_ACCESS_REJECTED_CODE_WORD,
+    TRAE_REASONING_LOOP_WORD,
     CODEARTS_INVALID_INPUT_CODE,
     CODEARTS_CONTENT_REFUSE_MARKER,
     CODEARTS_CONTENT_BLOCKED_CODE,
@@ -532,6 +533,19 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             current: `${asDuration(FIXED_FAILURE_SEC.traeAccessRejectedLock)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · trae-access-rejected-4011'
+        },
+        {
+            key: 'traeReasoningLoop',
+            access: ACCESS_AGENT2API,
+            label: 'Trae 推理内容循环（reasoning content loop）',
+            trigger: `trae / trae-cn 的失败文案含「${TRAE_REASONING_LOOP_WORD}」（不限状态码；`
+                + '实测 Trae CN 流内错误帧「Trae CN: reasoning content loop detected」、业务码 4000013）',
+            scope: '渠道 × 模型（条目）',
+            action: '不锁号、不退避渠道（同族 Trae 渠道照常）、不加失败换号锁；只排除该条目，'
+                + '首帧错误帧本单换渠道重试，流内错误帧本单只能失败收口、下一单绕开',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.traeReasoningLoopExclude)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · trae-reasoning-loop'
         },
         {
             key: 'zcode2apiModelUnavailable',
