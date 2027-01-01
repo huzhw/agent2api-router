@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
     fetchAvailability,
+    fetchConfig,
     fetchMonitor,
     fetchRequests,
     fetchSessionSwitches,
@@ -24,7 +25,8 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
  *
  * 版面：顶带（时钟 / 实时状态 / 更新于 / 今日换号 / 换号锁 / 会话锁）+ 左宽右窄两栏。
  * - 左栏「实时链路」：按会话（无 sessionId 按 requestId）聚合最近请求，展示请求数、Token、
- *   模型家族、渠道、今日换号次数与会话锁；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
+ *   模型家族、渠道、最近档位（含档位名）与实际上下文 / 输出大小、今日换号次数与会话锁；
+ *   点击任意链路在右侧抽屉展开该链路当日全部换号明细；
  * - 右栏「可用渠道」：与选路同一套门卫的实时探测结果（可用 / 候选 / 备选 / 不可用 + 原因），
  *   每行另挂换号锁 / 会话锁徽标（读 status 快照，按族键 join）。
  *
@@ -43,6 +45,8 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
 const requests = ref([]);
 const availability = ref(null);
 const monitor = ref(null);
+/** 档位 id → 中文名（如 t1 → 小请求）：读路由配置 tiers，读不到时卡片只显示档位 id */
+const tierLabels = ref({});
 const updatedAt = ref(0);
 const error = ref('');
 /** 大时钟：每秒一跳，与数据刷新无关 */
@@ -531,6 +535,8 @@ let chainOrderSeq = 0;
  * 组合以「模型家族 + 渠道」为键累计次数并全部展示（放不下自动换行），
  * 最近一次请求落到的组合标为最新（页面高亮）。
  * 换号次数优先取 monitor.switches.bySession（后端按当天完整流水算），monitor 未到时写「—」。
+ * 档位取最近一次请求的 tier（中文名读配置 tiers）；上下文 / 输出取最近一次带实际用量的请求
+ * 的 prompt_tokens / completion_tokens，查不到写「—」，不拿 0 冒充。
  */
 const chainList = computed(() => {
     const rows = Array.isArray(requests.value) ? requests.value : [];
@@ -621,6 +627,9 @@ const chainList = computed(() => {
         let ok = true;
         let lastRow = null;
         let latestPairKey = '';
+        /** 最近一次带实际用量的请求行（prompt_tokens > 0），上下文 / 输出大小取它 */
+        let usageRow = null;
+        let usageAt = 0;
         for (const finalRow of group.rowsByRequest.values()) {
             tokens += numOf(finalRow.totalTokens);
             const model = textOf(finalRow.upstreamModel);
@@ -667,6 +676,13 @@ const chainList = computed(() => {
                 ok = isOkRow(finalRow);
                 lastRow = finalRow;
                 latestPairKey = pairKey;
+            }
+            const promptTokens = Number(finalRow.promptTokens);
+            if (Number.isFinite(promptTokens) && promptTokens > 0) {
+                if (usageRow === null || ts >= usageAt) {
+                    usageRow = finalRow;
+                    usageAt = ts;
+                }
             }
         }
         const pairList = [...pairMap.values()].sort((left, right) => {
@@ -743,6 +759,44 @@ const chainList = computed(() => {
             lastDurationText = fmtMs(numOf(lastRow.durationMs, -1));
         }
 
+        // 档位：取最近一次请求（含失败尝试）的 tier；中文名读配置 tiers，没配置时只显示 id
+        let tierText = '—';
+        let tierTip = '最近一次请求没有档位记录';
+        if (lastRow) {
+            const tierId = textOf(lastRow.tier);
+            if (tierId) {
+                const tierName = textOf(tierLabels.value[tierId]);
+                if (tierName) {
+                    tierText = `${tierId} ${tierName}`;
+                } else {
+                    tierText = tierId;
+                }
+                tierTip = `最近一次请求档位：${tierText}`;
+            }
+        }
+
+        // 实际上下文 / 输出：取最近一次带实际用量的请求，查不到写「—」，不拿 0 冒充
+        let contextText = '—';
+        let contextTip = '还没有带实际用量的请求记录';
+        let outputText = '—';
+        let outputTip = '还没有带实际用量的请求记录';
+        if (usageRow) {
+            const promptTokens = Number(usageRow.promptTokens);
+            if (Number.isFinite(promptTokens) && promptTokens > 0) {
+                contextText = fmtTokensZh(promptTokens);
+                contextTip = `实际上下文 ${fmtInt(promptTokens)} tokens（最近一次带实际用量的请求 prompt_tokens）`;
+            }
+            outputTip = '该请求没有输出用量记录';
+            const completionRaw = usageRow.completionTokens;
+            if (completionRaw !== null && completionRaw !== undefined && completionRaw !== '') {
+                const completionTokens = Number(completionRaw);
+                if (Number.isFinite(completionTokens) && completionTokens >= 0) {
+                    outputText = fmtTokensZh(completionTokens);
+                    outputTip = `实际输出 ${fmtInt(completionTokens)} tokens（最近一次带实际用量的请求 completion_tokens）`;
+                }
+            }
+        }
+
         // 会话锁（02-17）：全量 sessionId 按 status 同公式打码后，与绑定明细的 sessionIdMasked 比对
         let sessionLockUntil = 0;
         let sessionLockFamily = '';
@@ -774,6 +828,12 @@ const chainList = computed(() => {
             time: fmtClock(lastAt),
             lastAccountText,
             lastDurationText,
+            tierText,
+            tierTip,
+            contextText,
+            contextTip,
+            outputText,
+            outputTip,
             tone,
             resultText,
             sessionLockUntil,
@@ -1943,6 +2003,36 @@ function onKeydown(event) {
 
 // ── 取数 ────────────────────────────────────────────────────
 
+/**
+ * 档位 id → 中文名：链路卡片显示档位用（t1 小请求）。
+ * 只读路由配置的 tiers；读不到保留现有映射，卡片只显示档位 id，不拦链路读数。
+ */
+async function loadTierLabels() {
+    try {
+        const payload = await fetchConfig();
+        let tiers = null;
+        if (payload && payload.routing) {
+            tiers = payload.routing.tiers;
+        }
+        const map = {};
+        if (Array.isArray(tiers)) {
+            for (const tier of tiers) {
+                if (!tier) {
+                    continue;
+                }
+                const id = textOf(tier.id);
+                const label = textOf(tier.label);
+                if (id && label) {
+                    map[id] = label;
+                }
+            }
+        }
+        tierLabels.value = map;
+    } catch (failure) {
+        // 配置接口失败不动现有映射：档位只显示 id
+    }
+}
+
 /** 快节奏读数（5 秒）：请求流水 + 可用渠道；抽屉打开时顺带刷新该链路换号明细 */
 async function pullFast() {
     if (fastInFlight) {
@@ -2018,6 +2108,7 @@ onMounted(() => {
     ensureIcons().catch(() => {
         // 图标拉不到只退回首字母色块，不影响读数
     });
+    loadTierLabels();
     pullAll();
     fastTimer = setInterval(pullFast, FAST_MS);
     slowTimer = setInterval(pullSlow, SLOW_MS);
@@ -2177,6 +2268,12 @@ onBeforeUnmount(() => {
                             </span>
                             <span class="cs-chain-subline">
                                 <span class="cs-sub-account" :title="`当前账号（脱敏）：${row.lastAccountText}`">账号 {{ row.lastAccountText }}</span>
+                                <span class="cs-sub-sep">·</span>
+                                <span class="cs-sub-tier" :title="row.tierTip">档位 <b>{{ row.tierText }}</b></span>
+                                <span class="cs-sub-sep">·</span>
+                                <span class="cs-sub-usage" :title="row.contextTip">上下文 <b>{{ row.contextText }}</b></span>
+                                <span class="cs-sub-sep">·</span>
+                                <span class="cs-sub-usage" :title="row.outputTip">输出 <b>{{ row.outputText }}</b></span>
                                 <span class="cs-sub-sep">·</span>
                                 <span class="cs-sub-cost">最近耗时 <b>{{ row.lastDurationText }}</b></span>
                             </span>
@@ -3284,7 +3381,9 @@ onBeforeUnmount(() => {
     font-size: 0;
 }
 
-.cs-sub-cost b {
+.cs-sub-cost b,
+.cs-sub-tier b,
+.cs-sub-usage b {
     color: var(--cs-text-soft);
     font-family: var(--font-mono);
     font-weight: 650;
