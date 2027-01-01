@@ -25,11 +25,12 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
  *
  * 版面：顶带（时钟 / 实时状态 / 更新于 / 今日换号 / 换号锁 / 会话锁）+ 左宽右窄两栏。
  * - 左栏「实时链路」：按会话（无 sessionId 按 requestId）聚合最近请求，第一列显示会话标题
- *   （ZCode 钩子经本机日报管家同步到 Router 内存的标题，没有标题回退 sessionId 短码），
- *   展示请求数、Token、模型家族、渠道、最近档位（含档位名）与实际上下文 / 输出大小、
- *   今日换号次数与会话锁；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
+ *   （ZCode 钩子经本机日报管家同步到 Router 内存的标题，没有标题回退 sessionId 短码，
+ *   最多两行、超长才出省略号），展示请求数、Token、模型家族、渠道、最近档位（含档位名）
+ *   与实际上下文 / 输出大小、今日换号次数与会话锁；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
  * - 右栏「可用渠道」：与选路同一套门卫的实时探测结果（可用 / 候选 / 备选 / 不可用 + 原因），
- *   每行另挂换号锁 / 会话锁徽标（读 status 快照，按族键 join）。
+ *   每行另挂换号锁 / 会话锁徽标（读 status 快照，按族键 join）；
+ *   底部梯队简报常驻展示候选 / 备选 / 不可用计数与淘汰原因，不用滚动翻找。
  *
  * 取数节奏：实时链路与可用渠道 5 秒；今日换号次数与锁读数 15 秒（monitor 缓存 30 秒）；
  * 抽屉打开时随每轮刷新同步重拉该链路换号明细。接口失败保留上一次读数，顶带挂红条，不把失败画成 0。
@@ -1458,6 +1459,48 @@ const availabilityGroups = computed(() => {
     return groups;
 });
 
+/**
+ * 右栏底部梯队简报（候选 / 备选 / 不可用三段）：把三档「各自单独计」的读数固定摊在一块，
+ * 渠道行滚出视口时也不用滚动翻找；每段没配置 / 没内容时不占位，全空整块隐藏。
+ */
+const availBriefGroups = computed(() => {
+    const payload = availability.value;
+    if (!availabilityOk.value || !payload) {
+        return [];
+    }
+    const briefs = [];
+    const blockedRows = availabilityRows.value.filter((row) => row.state === 'blocked');
+    const reasonText = reasonSummaryOf(payload.rejected, payload.dropped);
+    if (blockedRows.length > 0 && reasonText) {
+        briefs.push({
+            key: 'blocked',
+            tone: 'off',
+            title: '不可用渠道淘汰原因',
+            countText: fmtInt(blockedRows.length),
+            lines: [reasonText]
+        });
+    }
+    if (candidateCounts.value) {
+        briefs.push({
+            key: 'candidate',
+            tone: 'warn',
+            title: '第二梯队（候选）',
+            countText: `${fmtInt(candidateCounts.value.available)} / ${fmtInt(candidateCounts.value.total)}`,
+            lines: ['正常渠道能接单时候选不参与，接不住才上场']
+        });
+    }
+    if (backupCounts.value) {
+        briefs.push({
+            key: 'backup',
+            tone: 'info',
+            title: '第三梯队（备选）',
+            countText: `${fmtInt(backupCounts.value.available)} / ${fmtInt(backupCounts.value.total)}`,
+            lines: ['正常与候选渠道都接不住时才上场']
+        });
+    }
+    return briefs;
+});
+
 /** 右栏底部渐隐：只在下方还有未露出的内容时出现，滚到底自动消失 */
 const availHasMore = ref(false);
 
@@ -2568,6 +2611,22 @@ onBeforeUnmount(() => {
                     <div v-if="availHasMore" class="cs-scroll-fade" aria-hidden="true"></div>
                 </div>
 
+                <!-- 梯队简报：候选 / 备选 / 不可用计数与原因固定摊在底部，不用滚动翻找 -->
+                <div v-if="availBriefGroups.length > 0" class="cs-avail-brief">
+                    <div
+                        v-for="brief in availBriefGroups"
+                        :key="brief.key"
+                        class="cs-brief-item"
+                        :class="`is-${brief.tone}`"
+                    >
+                        <div class="cs-brief-head">
+                            <span class="cs-brief-title">{{ brief.title }}</span>
+                            <b class="cs-brief-count">{{ brief.countText }}</b>
+                        </div>
+                        <p v-for="(line, lineIndex) in brief.lines" :key="lineIndex" class="cs-brief-line">{{ line }}</p>
+                    </div>
+                </div>
+
                 <footer class="cs-panel-foot">
                     <span>与选路共用同一套门卫</span>
                     <span class="cs-panel-foot-right">候选 / 备选单独计</span>
@@ -3288,7 +3347,7 @@ onBeforeUnmount(() => {
     position: relative;
     display: grid;
     flex: 0 0 auto;
-    grid-template-columns: 196px 224px minmax(0, 1fr) auto;
+    grid-template-columns: 248px 224px minmax(0, 1fr) auto;
     grid-template-areas: "id metrics center side";
     align-items: center;
     gap: clamp(12px, 1.05vw, 20px);
@@ -3352,7 +3411,7 @@ onBeforeUnmount(() => {
 
 .cs-chain-session {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 7px;
     min-width: 0;
 }
@@ -3370,6 +3429,17 @@ onBeforeUnmount(() => {
 /* 会话标题是中文正文，不用等宽字体，避免中文逐字间距过大 */
 .cs-chain-session em.is-named {
     font-family: inherit;
+}
+
+/* 有标题时最多两行：长标题截两行出省略号，短标题单行高度不变（圆点与首行对齐） */
+.cs-chain-session em.is-named {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    line-height: 1.35;
+    white-space: normal;
+    word-break: break-all;
 }
 
 .cs-chain-time {
@@ -3991,8 +4061,10 @@ onBeforeUnmount(() => {
 .cs-avail-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
+    flex: 1 1 auto;
     align-items: center;
     gap: 11px;
+    max-height: 96px;
     padding: 9px 11px;
     border: 1px solid rgba(15, 23, 42, 0.05);
     border-radius: 12px;
@@ -4166,6 +4238,96 @@ onBeforeUnmount(() => {
     border-radius: 0 0 10px 10px;
     background: linear-gradient(180deg, rgba(247, 250, 253, 0), rgba(246, 249, 253, 0.96) 82%);
     pointer-events: none;
+}
+
+/* ── 右栏梯队简报：候选 / 备选 / 不可用计数固定摊在底部 ─────
+   列表滚出视口的读数在这里常驻可见，同时填掉渠道少时的底部留白；
+   flex: 0 0 auto 不参与伸展，行数多时列表自己滚，简报高度随内容收。 */
+.cs-avail-brief {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 2px;
+    padding: 9px clamp(14px, 1.2vw, 18px) 11px;
+    border-top: 1px solid var(--cs-line);
+    background: rgba(248, 250, 253, 0.6);
+}
+
+.cs-brief-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.cs-brief-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.cs-brief-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--cs-text-soft);
+    font-size: clamp(10.5px, 0.74vw, 12px);
+    font-weight: 650;
+}
+
+.cs-brief-title::before {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cs-faint);
+    content: "";
+}
+
+.cs-brief-item.is-warn .cs-brief-title::before {
+    background: #f59e0b;
+}
+
+.cs-brief-item.is-info .cs-brief-title::before {
+    background: var(--cs-info);
+}
+
+.cs-brief-item.is-off .cs-brief-title::before {
+    background: var(--cs-faint);
+}
+
+.cs-brief-count {
+    color: var(--cs-text);
+    font-family: var(--font-mono);
+    font-size: clamp(11px, 0.78vw, 12.5px);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-brief-item.is-warn .cs-brief-count {
+    color: var(--cs-warn);
+}
+
+.cs-brief-item.is-info .cs-brief-count {
+    color: var(--cs-info);
+}
+
+.cs-brief-item.is-off .cs-brief-count {
+    color: var(--cs-muted);
+}
+
+.cs-brief-line {
+    margin: 0;
+    overflow: hidden;
+    color: var(--cs-muted);
+    font-size: clamp(9.5px, 0.68vw, 11px);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
 }
 
 /* ── 圆点 ───────────────────────────────────────────────── */
@@ -4800,7 +4962,7 @@ onBeforeUnmount(() => {
 /* 中等桌面宽度：链路卡改两行网格（上行标识/指标/状态，下行通栏组合），杜绝渠道名与模型名互挤 */
 @media (max-width: 1560px) {
     .cs-chain-card {
-        grid-template-columns: minmax(150px, 1fr) 212px auto;
+        grid-template-columns: minmax(180px, 1fr) 212px auto;
         grid-template-areas:
             "id metrics side"
             "center center center";
@@ -4876,6 +5038,7 @@ onBeforeUnmount(() => {
     .cs-skeleton-card,
     .cs-avail-meter-fill,
     .cs-avail-row,
+    .cs-avail-brief,
     .cs-pulse-bar,
     .cs-chain-card,
     .cs-chain-chevron,
