@@ -101,10 +101,16 @@ test('Agent 结果解析：JSON 输出取 response，回退原文；标记行按
 test('Agent 提示词包含官网领取关键步骤与标记；自检提示词只开首页不领取', () => {
     const claimPrompt = buildAgentClaimPrompt();
     assert.equal(claimPrompt.includes('https://xiaohuanxiong.com/work/home?lang=zh'), true);
-    assert.equal(claimPrompt.includes('.account-card-points'), true);
+    // 绝不点积分数字：它打开的是「设置」弹窗，遮罩会盖住侧边栏领取卡片
+    assert.equal(claimPrompt.includes('locator(".account-card-points")'), false);
+    assert.equal(claimPrompt.includes('section[aria-label="今日积分待领取"] button:not([hidden]):not([aria-label="关闭"])'), true);
+    assert.equal(claimPrompt.includes('office:daily-claim:'), true);
     assert.equal(claimPrompt.includes('领取积分'), true);
     assert.equal(claimPrompt.includes('aliyunCaptcha-sliding-slider'), true);
     assert.equal(claimPrompt.includes('tab.cua.drag'), true);
+    // 脚本整段包进 try/catch：异常也写结果 JSON，带插件报错原文
+    assert.equal(claimPrompt.includes('脚本异常：'), true);
+    assert.equal(claimPrompt.includes('intercepts pointer events'), true);
     assert.equal(claimPrompt.includes('XHX_AGENT_RESULT'), true);
     assert.equal(claimPrompt.includes('browser-use:control-browser'), true);
 

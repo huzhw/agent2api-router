@@ -4,7 +4,7 @@
  * 流程：
  * - 生产浏览器会话（按网关代理出口）负责登录、防串号、读取官方状态与导出临时登录态；
  * - 临时登录态写入 Agent 家目录的 browser-state.json，交给笔记本 ZCode CLI + browser-use 浏览器 MCP
- *   打开小浣熊官网首页，点积分数字 → 弹窗点「领取积分」→ 拖阿里云滑块 → 回读官方状态；
+ *   打开小浣熊官网首页，等侧边栏「今日积分待领取」卡片自动出现 → 点卡片里的「领取积分」→ 拖阿里云滑块 → 回读官方状态；
  * - Agent 跑完后由生产浏览器会话再次核对 setting_info 与今日 daily_grant 账单，确认到账才算成功；
  * - 代理号由本地 HTTP CONNECT 中转桥承接，并通过 XHX_AGENT_PROXY_SERVER 注入 Agent 浏览器启动参数，
  *   代理不可用或运行时未带代理补丁一律跳过，绝不回退直连。
@@ -279,7 +279,8 @@ export function buildAgentClaimPrompt() {
 const browserPluginRoot = process.env.ZCODE_PLUGIN_ROOT ?? process.env.CLAUDE_PLUGIN_ROOT;
 if (!browserPluginRoot) {
   nodeRepl.write(JSON.stringify({ outcome: "failed", code: null, message: "Browser plugin root is unavailable" }));
-} else {
+} else try {
+  // 整段包进 try/catch：任何异常都在结尾写出结果 JSON（带插件报错原文），不让模型转述
   const { join } = await import("node:path");
   const { pathToFileURL } = await import("node:url");
   const browserClientUrl = pathToFileURL(join(browserPluginRoot, "scripts", "browser-client.mjs")).href;
@@ -307,37 +308,66 @@ if (!browserPluginRoot) {
   } else if (st.status !== "claimable") {
     nodeRepl.write(JSON.stringify({ outcome: "failed", code: null, message: "官方当前状态为 " + st.status + "（非可领取状态）" }));
   } else {
-    await tab.playwright.evaluate(() => {
-      if (window.__xhxAgentCapture) return;
-      window.__xhxAgentCapture = [];
-      const orig = window.fetch;
-      window.fetch = async function(...args) {
-        const resp = await orig.apply(this, args);
-        try {
-          const u = String((args[0] && args[0].url) || args[0] || "");
-          if (u.includes("/daily-claim")) {
-            resp.clone().json().then((j) => window.__xhxAgentCapture.push({ u, status: resp.status, body: j })).catch(() => {});
+    // 当天可领时，侧边栏会自动显示「今日积分待领取」卡片（section 的 aria-label 是标题），卡片里才是真正的「领取积分」按钮。
+    // 绝不点积分数字 .account-card-points：那会打开「设置」弹窗，全屏遮罩会盖住整页、拦截按钮点击。
+    // 卡片是异步渲染的，而插件 locator 单次等待上限只有 3 秒，所以手动轮询最多 10 秒。
+    const cardButtonSelector = 'section[aria-label="今日积分待领取"] button:not([hidden]):not([aria-label="关闭"])';
+    const findClaimButton = async () => {
+      const endAt = Date.now() + 10000;
+      while (Date.now() < endAt) {
+        const candidate = tab.playwright.locator(cardButtonSelector).first();
+        const cnt = await candidate.count();
+        if (cnt > 0) {
+          const visible = await candidate.isVisible();
+          if (visible) {
+            return candidate;
           }
-        } catch (e) {}
-        return resp;
-      };
-    });
-    await tab.playwright.locator(".account-card-points").click();
-    await tab.playwright.waitForTimeout(1500);
-    let claimBtn = tab.playwright.getByRole("button", { name: "领取积分", exact: true });
-    let btnCount = await claimBtn.count();
-    if (btnCount === 0) {
-      claimBtn = tab.playwright.getByText("领取积分", { exact: true });
-      btnCount = await claimBtn.count();
-    }
-    if (btnCount === 0) {
-      const body = await tab.playwright.evaluate(() => String(document.body.innerText || ""));
-      if (body.includes("每日积分已领取")) {
-        nodeRepl.write(JSON.stringify({ outcome: "already_claimed", code: null, message: "弹窗显示每日积分已领取" }));
-      } else {
-        nodeRepl.write(JSON.stringify({ outcome: "failed", code: null, message: "打开积分弹窗后未找到领取积分按钮" }));
+        }
+        await tab.playwright.waitForTimeout(1000);
       }
+      return null;
+    };
+    let claimBtn = await findClaimButton();
+    if (!claimBtn) {
+      // 卡片当天被关过会写本地标记（office:daily-claim:*）不再自动弹出：清掉标记刷新一次再看
+      await tab.playwright.evaluate(() => {
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i);
+          if (key) {
+            if (key.indexOf("office:daily-claim:") === 0) {
+              keys.push(key);
+            }
+          }
+        }
+        for (const key of keys) {
+          localStorage.removeItem(key);
+        }
+      });
+      await tab.goto("https://xiaohuanxiong.com/work/home?lang=zh");
+      await tab.playwright.waitForLoadState({ state: "domcontentloaded" });
+      await tab.playwright.waitForTimeout(5000);
+      claimBtn = await findClaimButton();
+    }
+    if (!claimBtn) {
+      nodeRepl.write(JSON.stringify({ outcome: "failed", code: null, message: "侧边栏未出现今日积分待领取卡片（官方状态可领，但卡片 10 秒内未渲染）" }));
     } else {
+      // 拦截 /daily-claim 响应，失败时取官方回执文案（刷新后钩子会丢，所以放在点击前最后装）
+      await tab.playwright.evaluate(() => {
+        if (window.__xhxAgentCapture) return;
+        window.__xhxAgentCapture = [];
+        const orig = window.fetch;
+        window.fetch = async function(...args) {
+          const resp = await orig.apply(this, args);
+          try {
+            const u = String((args[0] && args[0].url) || args[0] || "");
+            if (u.includes("/daily-claim")) {
+              resp.clone().json().then((j) => window.__xhxAgentCapture.push({ u, status: resp.status, body: j })).catch(() => {});
+            }
+          } catch (e) {}
+          return resp;
+        }
+      });
       await claimBtn.click();
       let drags = 0;
       let lastError = "";
@@ -415,6 +445,22 @@ if (!browserPluginRoot) {
       }
     }
   }
+} catch (e) {
+  // 插件报错原文很长，只留关键段：有「intercepts pointer events」就截出是哪个元素挡住了点击
+  let text = "";
+  if (e && e.message) {
+    text = String(e.message);
+  } else {
+    text = String(e);
+  }
+  text = text.replace(/\\s+/g, " ");
+  const idx = text.indexOf("intercepts pointer events");
+  if (idx > 0) {
+    text = text.slice(Math.max(0, idx - 220), idx + 24);
+  } else {
+    text = text.slice(0, 300);
+  }
+  nodeRepl.write(JSON.stringify({ outcome: "failed", code: null, message: "脚本异常：" + text }));
 }
 \`\`\`
 
