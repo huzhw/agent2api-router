@@ -68,6 +68,13 @@ export const FIXED_FAILURE_SEC = {
      * 不加失败换号锁，只排除该条目一小段，下一单换渠道 / 换模型重试。
      */
     traeReasoningLoopExclude: 60,
+    /**
+     * Trae 空收尾（ended its turn unfinished / answered nothing）：只排除该「渠道 × 模型」条目 60 秒。
+     * Trae agent 任务把 turn 结束了却全程零输出（没说话也没调工具，2027-01-02 实测流内错误帧），
+     * 属单次生成 / 模型侧偶发问题，与账号无关：不锁号、不退避渠道（trae 与 trae-cn 同族，
+     * 退避会连累还能用的 Trae 渠道）、不加失败换号锁，只排除该条目一小段，下一单绕开。
+     */
+    traeEmptyTurnExclude: 60,
     /** CodeArts 内容审核拒答（81011.403）：该「渠道 × 模型」条目排除 60 秒 */
     codeartsContentRefuseExclude: 60,
     /**

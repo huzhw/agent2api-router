@@ -128,6 +128,10 @@ function failKindOf(row) {
     if (String(row?.failKind || '') === 'reasoningLoop') {
         return { code: 'reasoning_loop', label: '推理循环' };
     }
+    // Trae 空收尾（agent 任务 turn 结束但零输出，流内错误帧，HTTP 200、流水 status 0）：单独一档。
+    if (String(row?.failKind || '') === 'emptyTurn') {
+        return { code: 'empty_turn', label: '空收尾' };
+    }
     const status = Number(row?.status);
     if (status === 429) {
         return { code: 'rate_limit', label: '429 限流' };

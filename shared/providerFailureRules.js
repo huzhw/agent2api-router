@@ -59,6 +59,16 @@ export const TRAE_ACCESS_REJECTED_CODE_WORD = '4011 [U002]';
 export const TRAE_REASONING_LOOP_WORD = 'reasoning content loop';
 
 /**
+ * Trae 空收尾：agent 任务把自己的 turn 结束了却全程零输出（没说话也没调任何工具）。
+ * 网关插件把这种情况包成错误帧（文案来自 agentv3.mjs）：
+ *   - completed=false 时「Trae's agent task ended its turn unfinished, with nothing said」
+ *   - 正常收尾但零产出时「Trae's agent task answered nothing」（同族空产出一起认）
+ * 实测（2027-01-02）以流内错误帧（HTTP 200 之后）形态出现、没有 HTTP 状态码，识别只认
+ * 稳定英文片段、不看状态码（03-01）。这是单次生成 / 会话态偶发问题，不是号坏也不是渠道故障。
+ */
+export const TRAE_EMPTY_TURN_WORDS = ['ended its turn unfinished', 'answered nothing'];
+
+/**
  * CodeArts 请求体上限码：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下
  * （实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）。
  * 这是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
@@ -693,6 +703,31 @@ export const PROVIDER_FAILURE_RULES = [
             modelExcludeSec: FIXED_FAILURE_SEC.traeReasoningLoopExclude,
             punishChannel: false,
             reason: `Trae 推理内容循环（该「渠道 × 模型」条目排除 ${asMinutes(FIXED_FAILURE_SEC.traeReasoningLoopExclude)}，`
+                + '不锁号、不退避渠道，本单换渠道重试）'
+        }
+    },
+    {
+        id: 'trae-empty-turn',
+        access: ACCESS_AGENT2API,
+        provider: 'trae',
+        label: 'Trae 空收尾（turn 结束但零输出）',
+        match: {
+            // 不锁状态码：实测以流内错误帧（HTTP 200 之后）形态出现、没有 HTTP 状态码，
+            // 识别只认插件错误帧的稳定英文片段（两条空产出文案都认），不看状态码（03-01）。
+            ignoreCase: true,
+            messageIncludes: TRAE_EMPTY_TURN_WORDS
+        },
+        decision: {
+            kind: 'emptyTurn',
+            retryable: true,
+            // 单次生成 / 会话态偶发问题：不锁号、不退避渠道（trae 与 trae-cn 同族，退避会连累还能用的
+            // Trae 渠道）、不加失败换号锁；只排除该「渠道 × 模型」条目一小段，下一单绕开。
+            // 首帧错误帧（还没写回客户端）本单换渠道重试；流内错误帧本单只能失败收口。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.traeEmptyTurnExclude,
+            punishChannel: false,
+            reason: `Trae 空收尾（该「渠道 × 模型」条目排除 ${asMinutes(FIXED_FAILURE_SEC.traeEmptyTurnExclude)}，`
                 + '不锁号、不退避渠道，本单换渠道重试）'
         }
     },

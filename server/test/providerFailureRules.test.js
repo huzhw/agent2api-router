@@ -27,14 +27,14 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（amd-token-factory 一条 + lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 三条 + workbuddy 六条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（amd-token-factory 一条 + lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 四条 + workbuddy 六条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
     // workbuddy 六条挂在裸渠道 id 'workbuddy' 上：会话吊销 + 模型级限流 + 额度用尽 + 号该模型不可用 + 号不可用 + 号池抽干
     // （外加一条并发闸 inflight-limit-wb，它由 shared/externalInflight.js 的闸目标生成）
-    assert.deepEqual(providers, ['amd-token-factory', 'codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['amd-token-factory', 'codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -792,6 +792,55 @@ test('Trae 推理内容循环（reasoning content loop）：流内错误帧按�
     const z2a = buildLockRules(routing, { accessId: 'zcode2api' });
     const z2aPenalty = z2a.groups.find(group => group.key === 'penalty');
     assert.equal(z2aPenalty.rules.some(rule => rule.key === 'traeReasoningLoop'), false);
+});
+
+test('Trae 空收尾（ended its turn unfinished / answered nothing）：流内错误帧按条目排除 60 秒，不锁号、不罚渠道', () => {
+    const message = "Trae's agent task ended its turn unfinished, with nothing said";
+    const decision = classifyStreamFrameFailure({
+        message,
+        routing,
+        provider: 'trae-cn',
+        accessId: 'agent2api'
+    });
+    assert.ok(decision, '流内错误帧要先查渠道规则表');
+    assert.equal(decision.kind, 'emptyTurn');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.modelExcludeSec, FIXED_FAILURE_SEC.traeEmptyTurnExclude);
+    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不退避渠道：trae 与 trae-cn 同族');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁');
+    assert.ok(!FUSE_COUNTED_KINDS.includes(decision.kind), '不进条目熔断计数');
+    assert.match(decision.reason, /Trae 空收尾/);
+
+    // 同族空产出另一条文案（正常收尾但零输出）同样命中，大小写不敏感
+    const otherMessage = "Trae's agent task answered nothing";
+    const otherDecision = classifyStreamFrameFailure({
+        message: otherMessage,
+        routing,
+        provider: 'trae',
+        accessId: 'agent2api'
+    });
+    assert.equal(otherDecision.kind, 'emptyTurn');
+    assert.equal(otherDecision.modelExcludeSec, FIXED_FAILURE_SEC.traeEmptyTurnExclude);
+
+    // HTTP 错误体形态（普通 200 / 502 状态码）同样命中
+    const body = bodyOf({ message: "Trae's agent task Ended Its Turn Unfinished, With Nothing Said" });
+    const httpDecision = classifyFailure({ status: 200, bodyText: body, routing, provider: 'trae' });
+    assert.equal(httpDecision.kind, 'emptyTurn');
+    assert.equal(httpDecision.modelExcludeSec, FIXED_FAILURE_SEC.traeEmptyTurnExclude);
+
+    // 别的渠道同文案不命中，退回连接层失败口径
+    assert.equal(classifyStreamFrameFailure({ message, routing, provider: 'autoclaw', accessId: 'agent2api' }), null);
+    // 别的接入不命中
+    assert.equal(classifyStreamFrameFailure({ message, routing, provider: 'trae', accessId: 'zcode2api' }), null);
+
+    // 锁规则目录同步列出（只对 Agent2API 出）
+    const payload = buildLockRules(routing, { accessId: 'agent2api' });
+    const penalty = payload.groups.find(group => group.key === 'penalty');
+    assert.ok(penalty.rules.some(rule => rule.key === 'traeEmptyTurn'), '锁规则目录漏了 Trae 空收尾');
+    const z2a = buildLockRules(routing, { accessId: 'zcode2api' });
+    const z2aPenalty = z2a.groups.find(group => group.key === 'penalty');
+    assert.equal(z2aPenalty.rules.some(rule => rule.key === 'traeEmptyTurn'), false);
 });
 
 test('锁规则目录：Trae 4011 协议拒绝只对 Agent2API 出', () => {
