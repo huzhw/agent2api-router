@@ -44,6 +44,8 @@ import {
     MEOO_PROJECT_INVALID_WORD,
     MEOO_NO_PROJECT_AK_WORD,
     QWENWORK_REFUSED_CODE,
+    AMD_MODEL_CAPACITY_WORD,
+    AMD_MODEL_CAPACITY_CODE,
     OFFICEACE_AUTH_INVALID_MARKER,
     OFFICEACE_AUTH_INVALID_WORDS,
     OFFICEACE_MAAS_NOT_LINKED_CODE,
@@ -466,6 +468,20 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
                 + `条目排除 ${asDuration(FIXED_FAILURE_SEC.qwenworkRefusedModelExclude)}（固定策略值）`,
             params: [],
             source: 'providerFailureRules.js · qwenwork-upstream-refused'
+        },
+        {
+            key: 'amdModelCapacity',
+            access: ACCESS_AGENT2API,
+            label: 'AMD Token Factory 模型容量满（429 at capacity）',
+            trigger: `amd-token-factory 返回 429 或流内错误帧，文案含「${AMD_MODEL_CAPACITY_WORD}」`
+                + `或「${AMD_MODEL_CAPACITY_CODE}」（模型级并发满，同渠道其它模型照常）`,
+            scope: '渠道 × 模型（条目）',
+            action: '不锁号、不退避渠道、不加失败换号锁；只排除该「渠道 × 模型」条目，同渠道其它模型照常。'
+                + '首帧错误帧（还没写回客户端）本单换渠道重试；流内错误帧本单已开始输出、只能失败收口，'
+                + '下一单绕开该条目',
+            current: `条目排除 ${asDuration(FIXED_FAILURE_SEC.amdModelCapacityExclude)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · amd-token-factory-model-capacity'
         },
         {
             key: 'officeaceAuthInvalid',

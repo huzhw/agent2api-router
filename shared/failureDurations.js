@@ -93,6 +93,14 @@ export const FIXED_FAILURE_SEC = {
     qwenworkRefusedAccountLock: 1800,
     /** qwenwork 上游拒绝访问：该「渠道 × 模型」条目排除 60 秒 */
     qwenworkRefusedModelExclude: 60,
+    /**
+     * AMD Token Factory 模型容量满（429 + `is at capacity` / `model_concurrency_rate_limit_exceeded`）：
+     * 只排除该「渠道 × 模型」条目 60 秒，不锁号、不退避渠道、不加失败换号锁。
+     * 上游原话是「Model '...' is at capacity; you can also use another model. Please retry in 5 seconds」，
+     * 是模型级并发满、不是这个号被限流，也不是整条渠道坏了；5 秒后上游自己让重试，条目排除 60 秒
+     * 避免同一会话下一单立刻撞回同一条目（实测 2027-01-01 高峰每隔几分钟撞一次、客户端反复报错）。
+     */
+    amdModelCapacityExclude: 60,
     /** route_empty 且能力未声明：条目排除 30 分钟（目录问题，重试也白搭） */
     routeEmptyCapabilityExclude: 1800,
     /** 单号组在网关侧缺失：该号短冷却 60 秒 */

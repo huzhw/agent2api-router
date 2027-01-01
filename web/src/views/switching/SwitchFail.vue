@@ -98,10 +98,10 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td>冷却该号；失败换号锁 {{ eff.failLock }} 秒同时生效，本单换渠道重试；不当凭证失效长锁</td>
                         </tr>
                         <tr class="row-chan">
-                            <td>流式首帧就是上游错误帧（上游过载 / 服务繁忙，如「Built-in model service is currently overloaded」）</td>
-                            <td>整条渠道</td>
-                            <td class="num">{{ eff.backoff }} 秒</td>
-                            <td>首块就到、客户端还没收到任何字节：不锁号，直接换渠道重试（最多 {{ eff.attempts }} 次转发）；同块已带正文或半行 JSON 不在此列，照常透传、流结束后按连接层罚渠道</td>
+                            <td>流式首帧就是上游错误帧（命中渠道专属规则按规则处置；其余上游过载 / 服务繁忙，如「Built-in model service is currently overloaded」）</td>
+                            <td>整条渠道（过载）/ 条目（渠道规则）</td>
+                            <td class="num">{{ eff.backoff }} 秒（过载）；渠道规则按「渠道专属失败」页</td>
+                            <td>首块就到、客户端还没收到任何字节：不锁号，直接换渠道重试（最多 {{ eff.attempts }} 次转发）；命中渠道规则的按规则处置（如 AMD Token Factory 模型容量满只排除该条目）；同块已带正文或半行 JSON 不在此列，照常透传、流结束后按流内错误帧处置</td>
                         </tr>
                         <tr class="row-acct">
                             <td>401 上游凭证失效</td>
@@ -175,16 +175,16 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                             <td class="num">—</td>
                             <td>本次直接结束，不重试不冷却</td>
                         </tr>
-                        <tr class="row-none">
+                        <tr class="row-chan">
                             <td>流式传输中断（已开始输出）</td>
-                            <td>—</td>
-                            <td class="num">—</td>
-                            <td>客户端已经收到内容、换不了渠道：本次结束、不重试；流内的上游错误帧按连接层记一次失败并退避该渠道（上面「首帧就是错误帧」那行会在写回前换渠道重试，不在此列）</td>
+                            <td>条目 / 渠道</td>
+                            <td class="num">按帧内文案</td>
+                            <td>客户端已经收到内容、换不了渠道：本次结束、不重试；流内的上游错误帧先按帧内文案匹配渠道专属规则（如 AMD Token Factory 模型容量满 → 只排除该「渠道 × 模型」条目），未命中按连接层记一次失败并退避该渠道；同时释放会话绑定，下一单重新选路改绑（上面「首帧就是错误帧」那行会在写回前换渠道重试，不在此列）</td>
                         </tr>
                     </tbody>
                 </table>
                 <div class="plan-notice info">
-                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / Zcode2API / WorkBuddy2API 模型级限流）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
+                    渠道专属失败（LobsterAI / Loomy / Trae / Tabbit / CodeArts / OfficeAce / qwenwork / AMD Token Factory / Zcode2API / WorkBuddy2API 模型级限流）的识别条件、锁定时长与影响面，见「渠道专属失败」页；本页只讲通用分级。
                 </div>
                 <div class="plan-sw-cap">重试与兜底</div>
                 <table class="plan-table plan-switch-table">
@@ -201,11 +201,11 @@ const { loading, updatedAt, refreshLocal, eff, overflowLine, stageTitles } = use
                     <tbody>
                         <tr>
                             <td>只重试这些</td>
-                            <td>429（含 429 额度耗尽）/ 402 / 403·400 额度耗尽 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts / WorkBuddy2API 模型级限流）见「渠道专属失败」页；未命中渠道规则与额度规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
+                            <td>429（含 429 额度耗尽）/ 402 / 403·400 额度耗尽 / 5xx / 连不上 / 超时 / 慢首字 / 403 上游繁忙 / 上游过载（流式首帧错误帧）/ 401 上游凭证失效 / 403 特性限制 / 号×模型不可用 / 网关 503「所有启用中的账号都被限制器拦下」；渠道专属（Loomy / Tabbit / Trae / LobsterAI / CodeArts / AMD Token Factory / WorkBuddy2API 模型级限流）见「渠道专属失败」页；未命中渠道规则与额度规则的 400、未识别 403（凭证）、网关自身 Key 失效的 401、能力未声明不重试，直接把上游状态码回给客户端</td>
                         </tr>
                         <tr>
                             <td>渠道专属失败</td>
-                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效 / qwenwork 上游拒绝 / Zcode2API 模型不可用 / WorkBuddy2API 模型级限流（429 + 6004，只排除该号 × 该模型到 reset 时刻）的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
+                            <td>LobsterAI 40301 / 40302 / Loomy 4xx / Trae 传输失败 / Tabbit 工具预算 / CodeArts 请求体 10 MiB 上限 / OfficeAce AppKey 失效 / qwenwork 上游拒绝 / AMD Token Factory 模型容量满 / Zcode2API 模型不可用 / WorkBuddy2API 模型级限流（429 + 6004，只排除该号 × 该模型到 reset 时刻）的识别条件与锁定时长，见「渠道专属失败」页；本页只列通用分级</td>
                         </tr>
                         <tr>
                             <td>同渠道失败</td>

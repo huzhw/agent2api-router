@@ -64,14 +64,14 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
             `规则 ${rule.id} 的 access 取值非法：${rule.access}`
         );
     }
-    // 现有 28 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
+    // 现有 29 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
     const agentRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_AGENT2API);
     const writtenAgentRules = agentRules.filter(rule => !rule.id.startsWith('inflight-limit-'));
     const zcodeRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_ZCODE2API);
-    assert.equal(writtenAgentRules.length, 28, 'Agent2API 手写规则应保持 28 条（22 + WorkBuddy 六条）');
+    assert.equal(writtenAgentRules.length, 29, 'Agent2API 手写规则应保持 29 条（22 + WorkBuddy 六条 + AMD Token Factory 模型容量满一条）');
     // 闸规则按闸目标归属：WorkBuddy 走 Agent2API 网关的官方 workbuddy 插件（provider='workbuddy'）
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
-    assert.equal(agentRules.length, 28 + agentInflightRules.length);
+    assert.equal(agentRules.length, 29 + agentInflightRules.length);
     // WorkBuddy 六条规则属 agent2api 接入、provider='workbuddy'（2026-12-25 从旧 hub 迁到网关官方插件）
     // （外加一条并发闸 inflight-limit-workbuddy，它由 shared/externalInflight.js 的闸目标生成）
     const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.provider === 'workbuddy');

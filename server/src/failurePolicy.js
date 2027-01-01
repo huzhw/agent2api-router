@@ -146,18 +146,29 @@ export function isUpstreamOverloaded({ message = '' } = {}) {
 }
 
 /**
- * 流式首帧错误帧的失败判定：只在「首块就是错误帧、还没写回客户端」时用。
+ * 流式错误帧的失败判定：首帧错误帧（还没写回客户端）与流内错误帧（已开始输出）共用。
  *
- * 命中过载 / 繁忙 → 可重试 + 渠道短退避（服务级瞬时问题：不锁号、不计条目熔断），
- * 由外层换渠道重试；返回 null 表示不归这条规则管，调用方维持原行为
- * （把错误帧照转给客户端，事后按连接层罚渠道）。
+ * 判定顺序：
+ * 1. 先按帧内错误文案匹配渠道专属规则表（如 AMD Token Factory 模型容量满 → 只排除该「渠道 × 模型」
+ *    条目，不锁号、不退避渠道）；流内错误帧没有 HTTP 状态码，规则按文案 / 业务码识别；
+ * 2. 未命中渠道规则，且文案是过载 / 服务繁忙 → 可重试 + 渠道短退避（服务级瞬时问题：
+ *    不锁号、不计条目熔断），由外层换渠道重试；
+ * 3. 都不是返回 null，调用方维持原行为（首帧：把错误帧照转给客户端；流内：按连接层失败收口）。
  *
  * @param {object} input
  * @param {string} input.message 错误帧里的文案
  * @param {object} input.routing 当前路由配置
- * @returns {object|null} 失败决策；null = 不是过载类错误帧
+ * @param {string} [input.provider] 渠道裸 id（规则表按族键匹配；不传则跳过渠道规则）
+ * @param {string} [input.accessId] 接入 id（缺省 agent2api，规则按接入隔离）
+ * @returns {object|null} 失败决策；null = 不归渠道规则 / 过载规则管
  */
-export function classifyStreamFrameFailure({ message = '', routing = {} } = {}) {
+export function classifyStreamFrameFailure({ message = '', routing = {}, provider = '', accessId = 'agent2api' } = {}) {
+    if (provider !== '') {
+        const providerRule = matchProviderRule({ provider, status: 0, code: '', message, accessId });
+        if (providerRule) {
+            return decision({ ...providerRule.decision });
+        }
+    }
     if (!isUpstreamOverloaded({ message })) {
         return null;
     }

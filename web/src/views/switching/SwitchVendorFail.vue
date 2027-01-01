@@ -366,6 +366,18 @@ ROW_TEXT['modelscope-no-provider-400'] = {
     rowClass: 'row-chan'
 };
 
+// AMD Token Factory 模型容量满：429 / 流内错误帧按模型级并发满处置，只排除条目、不锁号不退渠道
+ROW_TEXT['amd-token-factory-model-capacity'] = {
+    how: 'AMD Token Factory 返回 429 或流内错误帧（HTTP 200 之后），文案含「is at capacity」'
+        + '或「model_concurrency_rate_limit_exceeded」（Model \'...\' is at capacity; you can also use another model）',
+    who: '该「渠道 × 模型」条目',
+    lock: () => `排除 ${fmtDuration(FIXED_FAILURE_SEC.amdModelCapacityExclude * 1000)}（固定值）`,
+    impact: () => '上游模型级并发满（同渠道其它模型照常、与账号无关）：不锁号、不退避渠道、不加失败换号锁；'
+        + '只排除该条目一段时间。首帧错误帧（还没写回客户端）本单换渠道重试；'
+        + '流内错误帧（已开始输出）本单只能失败收口，下一单绕开该条目',
+    rowClass: 'row-chan'
+};
+
 // WorkBuddy 模型级限流（2026-12-22 加）：6004 只限「一个号 × 一个模型」，
 // 按通用 429 会把整号（+ 出口连带）锁到 reset_at（实测近 22 小时）
 ROW_TEXT['workbuddy2api-model-rate-limit'] = {

@@ -120,6 +120,10 @@ function failKindOf(row) {
     if (String(row?.failKind || '') === 'upstreamOverloaded') {
         return { code: 'upstream_overloaded', label: '上游过载' };
     }
+    // 模型容量满（首帧 / 流内错误帧，HTTP 200 或 429、流水 status 0）：单独一档，不混进「中断 / 无响应」。
+    if (String(row?.failKind || '') === 'modelCapacity') {
+        return { code: 'model_capacity', label: '模型容量满' };
+    }
     const status = Number(row?.status);
     if (status === 429) {
         return { code: 'rate_limit', label: '429 限流' };

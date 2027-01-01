@@ -279,7 +279,7 @@ function sessionLockTitle(channel) {
         }
         return `${item.sessionIdMasked} · ${item.model || '未知模型'} · ${left}`;
     });
-    const lines = [slotText, '同会话 10 分钟内固定走本渠道（每次请求滑动续期）'];
+    const lines = [slotText, '同会话 10 分钟内固定走本渠道（每次请求滑动续期；失败换渠道 / 流内错误帧时释放改绑）'];
     for (const row of rows) {
         lines.push(row);
     }
@@ -347,7 +347,7 @@ function sessionLockTitle(channel) {
                 <div class="live-stat">
                     <div class="live-stat-label">会话锁</div>
                     <div class="live-stat-value">{{ fmtInt(stats.sessions) }}</div>
-                    <div class="live-stat-hint">同会话 10 分钟内固定走同渠道（每次请求续期）</div>
+                    <div class="live-stat-hint">同会话 10 分钟内固定走同渠道（每次请求续期；失败换渠道 / 流内错误帧时释放改绑）</div>
                 </div>
             </div>
 
@@ -381,7 +381,7 @@ function sessionLockTitle(channel) {
                     <div class="live-section-head">
                         <div class="live-section-title-wrap">
                             <span class="live-section-title">活跃渠道</span>
-                            <span class="live-section-sub">一个渠道一个账号 · 默认最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可单独调） · 会话锁按并发上限分锁位（同会话 10 分钟固定走同渠道） · 换号锁只挡换号，不挡请求</span>
+                            <span class="live-section-sub">一个渠道一个账号 · 默认最多同时处理 {{ maxInFlight === null ? '—' : maxInFlight }} 个请求（单渠道可单独调） · 会话锁按并发上限分锁位（同会话 10 分钟固定走同渠道，失败换渠道 / 流内错误帧时释放改绑） · 换号锁只挡换号，不挡请求</span>
                         </div>
                         <span class="live-count">{{ busyChannels.length }} 个渠道</span>
                     </div>

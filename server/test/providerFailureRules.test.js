@@ -27,16 +27,54 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 两条 + workbuddy 六条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（amd-token-factory 一条 + lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 两条 + workbuddy 六条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
     // workbuddy 六条挂在裸渠道 id 'workbuddy' 上：会话吊销 + 模型级限流 + 额度用尽 + 号该模型不可用 + 号不可用 + 号池抽干
     // （外加一条并发闸 inflight-limit-wb，它由 shared/externalInflight.js 的闸目标生成）
-    assert.deepEqual(providers, ['codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['amd-token-factory', 'codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
+});
+
+test('AMD Token Factory 模型容量满（429 at capacity）：只排除该条目，不锁号、不退避渠道', () => {
+    // 实测原文（2027-01-01 流内错误帧 / 普通 429 同文案）：模型级并发满，不是号被限流
+    const body = bodyOf({
+        message: "AMD Token Factory 上游返回 429: Model 'DeepSeek-V4.1-Flash' is at capacity; "
+            + 'you can also use another model. Please retry in 5 seconds. [model_concurrency_rate_limit_exceeded]'
+    });
+    const decision = classifyFailure({
+        status: 429,
+        bodyText: body,
+        routing,
+        provider: 'amd-token-factory'
+    });
+    assert.equal(decision.kind, 'modelCapacity');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.modelExcludeSec, FIXED_FAILURE_SEC.amdModelCapacityExclude);
+    assert.equal(decision.accountCooldownSec, null, '不是号被限流：不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不是整条渠道坏了：不退避渠道');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁');
+    assert.ok(!FUSE_COUNTED_KINDS.includes(decision.kind), '容量满不进入条目熔断计数');
+
+    // 别的渠道同文案不命中 AMD 规则（仍走通用 429 限流分支）
+    const other = classifyFailure({
+        status: 429,
+        bodyText: body,
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.notEqual(other.kind, 'modelCapacity');
+
+    // 锁规则目录同步列出这条规则（只对 Agent2API 出）
+    const payload = buildLockRules(routing, { accessId: 'agent2api' });
+    const penalty = payload.groups.find(group => group.key === 'penalty');
+    assert.ok(penalty.rules.some(rule => rule.key === 'amdModelCapacity'), '锁规则目录漏了 AMD 模型容量满');
+    const z2a = buildLockRules(routing, { accessId: 'zcode2api' });
+    const z2aPenalty = z2a.groups.find(group => group.key === 'penalty');
+    assert.equal(z2aPenalty.rules.some(rule => rule.key === 'amdModelCapacity'), false);
 });
 
 test('匹配器：loomy 400 命中，401 不命中', () => {

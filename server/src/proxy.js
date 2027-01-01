@@ -510,6 +510,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 return '403 上游繁忙（换号重试）';
             case 'upstreamOverloaded':
                 return '上游过载（换渠道重试）';
+            case 'modelCapacity':
+                return '模型容量满（排除条目后换渠道重试）';
             case 'channelFreeze':
                 return '40302 风控（锁号+冻渠道）';
             case 'timeout':
@@ -533,6 +535,23 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             default:
                 return '上游失败冷却';
         }
+    }
+
+    /**
+     * 流式错误帧处置的日志文案：按失败决策实际落地的惩罚写人话（退避渠道 / 排除条目 / 冷却号）。
+     * 首帧错误帧（换渠道重试）与流内错误帧（本单只能失败收口）共用。
+     */
+    function streamPunishText(decision) {
+        if (decision.channelBackoffSec !== null) {
+            return `已退避该渠道 ${decision.channelBackoffSec} 秒`;
+        }
+        if (decision.modelExcludeSec !== null) {
+            return `已排除该「渠道 × 模型」条目 ${decision.modelExcludeSec} 秒`;
+        }
+        if (decision.accountCooldownSec !== null) {
+            return `已冷却该号 ${Math.round(Number(decision.accountCooldownSec))} 秒`;
+        }
+        return '已记录失败';
     }
 
     /**
@@ -2007,7 +2026,12 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         const firstText = new TextDecoder().decode(firstChunk.value, { stream: true });
         const frameProbe = readStreamFrameError(firstText);
         if (frameProbe && !frameProbe.hasContent) {
-            const frameDecision = classifyStreamFrameFailure({ message: frameProbe.message, routing });
+            const frameDecision = classifyStreamFrameFailure({
+                message: frameProbe.message,
+                routing,
+                provider: rawChannelIdOf(picked.provider),
+                accessId: accessIdOf(picked.provider) || 'agent2api'
+            });
             if (frameDecision) {
                 controller.abort();
                 reply.raw.off('close', onClose);
@@ -2020,8 +2044,8 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 // 流水用长截断（与 HTTP 错误体同口径，保识别关键词）；日志与客户端文案保持短截断
                 record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, FLOW_ERROR_MAX_LEN)}`, failKind: frameDecision.kind });
                 logLine('proxy', `流首帧错误（换渠道重试）：${picked.provider} ${picked.model}（${safeFrameMsg.slice(0, 120)}）`
-                    + `——已退避该渠道 ${frameDecision.channelBackoffSec} 秒`);
-                return { handled: false, error: `上游过载：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
+                    + `——${streamPunishText(frameDecision)}`);
+                return { handled: false, error: `流首帧错误：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
             }
         }
         const raw = reply.raw;
@@ -2199,11 +2223,26 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // 只对「流内错误帧」罚：流空闲超时 / 读失败维持原口径，不在这次改动范围里放大惩罚面。
         let streamFailKind = null;
         if (frameError && streamError && !clientGone) {
-            const decision = classifyFailure({ kind: 'network', status: 0, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
+            // 流内错误帧先按帧内文案匹配渠道专属规则（如 AMD Token Factory 模型容量满 → 只排除条目）；
+            // 未命中再按连接层失败处置（退避渠道，与旧口径一致）。
+            let decision = classifyStreamFrameFailure({
+                message: streamError.message,
+                routing,
+                provider: rawChannelIdOf(picked.provider),
+                accessId: accessIdOf(picked.provider) || 'agent2api'
+            });
+            if (!decision) {
+                decision = classifyFailure({ kind: 'network', status: 0, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
+            }
             applyFailureDecision(picked, decision);
             streamFailKind = decision.kind;
+            // 流已 hijack、本单换不了渠道重试：释放会话绑定（02-17），下一单重新选路改绑，
+            // 不再粘在刚出错的渠道上继续撞同一条目。
+            if (sessionId) {
+                bindingStore.release(sessionId);
+            }
             logLine('proxy', `流内错误帧：${picked.provider} ${picked.model}（${streamError.message}）`
-                + '——已退避该渠道，本单客户端已收到错误');
+                + `——${streamPunishText(decision)}，本单客户端已收到错误`);
         }
         record({
             started: startedAt,

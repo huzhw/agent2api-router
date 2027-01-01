@@ -189,6 +189,16 @@ export const MODELSCOPE_NO_PROVIDER_WORD = 'has no provider supported';
 export const QWENWORK_REFUSED_CODE = 'runtime_upstream_error';
 
 /**
+ * AMD Token Factory 模型容量满：上游回 429，文案「Model 'DeepSeek-V4.1-Flash' is at capacity;
+ * you can also use another model. Please retry in 5 seconds. [model_concurrency_rate_limit_exceeded]」。
+ * 网关可能把它放在 HTTP 429 里，也可能在流式响应已经开始（HTTP 200 SSE）后包成流内错误帧。
+ * 这是模型级并发满（同渠道其它模型照常、与账号无关），不是该号被限流、也不是整条渠道坏了：
+ * 只排除该「渠道 × 模型」条目一小段，下一单绕开它，本单能重试（首帧）就换渠道重试。
+ */
+export const AMD_MODEL_CAPACITY_WORD = 'is at capacity';
+export const AMD_MODEL_CAPACITY_CODE = 'model_concurrency_rate_limit_exceeded';
+
+/**
  * OfficeAce AppKey 失效标识：华为 MaaS 回 401 + `error_code: APIG.1009`，
  * 文案「AppKey or AppSecret is invalid」（实测 2026-12-07 多次，网关把它包成
  * `{error:{message:"OfficeAce（华为 MaaS）返回 HTTP 401：{...}"}}`，没有顶层 code）。
@@ -650,6 +660,30 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: null,
             punishChannel: false,
             reason: `Trae 4011 协议拒绝（access_rejected：该号锁 ${asHours(FIXED_FAILURE_SEC.traeAccessRejectedLock)}，不退避渠道，本单换号 / 换渠道重试）`
+        }
+    },
+    {
+        id: 'amd-token-factory-model-capacity',
+        access: ACCESS_AGENT2API,
+        provider: 'amd-token-factory',
+        label: 'AMD Token Factory 模型容量满（429 at capacity）',
+        match: {
+            // 不锁状态码：同一句文案会在 HTTP 429 与流内错误帧（HTTP 200 之后）两种形态出现，
+            // 识别只认上游原文的容量满文案 / 业务码（OR），不看状态码（03-01）。
+            messageIncludes: [AMD_MODEL_CAPACITY_WORD, AMD_MODEL_CAPACITY_CODE],
+            ignoreCase: true
+        },
+        decision: {
+            kind: 'modelCapacity',
+            retryable: true,
+            // 模型级并发满：不锁号（同号其它模型照常）、不退避渠道（不是整条渠道坏）、
+            // 不加失败换号锁；只排除该「渠道 × 模型」条目一小段，本单换渠道重试。
+            accountCooldownSec: null,
+            channelBackoffSec: null,
+            modelExcludeSec: FIXED_FAILURE_SEC.amdModelCapacityExclude,
+            punishChannel: false,
+            reason: `AMD Token Factory 模型容量满（该「渠道 × 模型」条目排除 ${asMinutes(FIXED_FAILURE_SEC.amdModelCapacityExclude)}，`
+                + '不锁号、不退避渠道，本单换渠道重试）'
         }
     },
     {

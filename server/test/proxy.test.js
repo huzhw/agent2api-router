@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText, normalizeDuplicateReasoning } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
+import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 
 /**
  * 缺组识别回归（2026-12-01）：
@@ -1330,5 +1331,182 @@ test('推理参数去重：转发时只对白名单命中渠道生效', async ()
         assert.deepEqual(bodies[1].reasoning, { effort: 'max', summary: 'auto' }, '白名单外渠道原样透传');
     } finally {
         globalThis.fetch = originalFetch;
+    }
+});
+
+/**
+ * 流内错误帧命中渠道规则（03-13）：
+ * AMD Token Factory 模型容量满在流已开始输出后到达 —— 按帧内文案走渠道规则，只排除该「渠道 × 模型」
+ * 条目（不锁号、不退避渠道、不加失败换号锁），并释放会话绑定，下一单重新选路。
+ */
+test('流内错误帧命中渠道规则：排除该条目并释放会话绑定，不按连接层退避', async () => {
+    const { Writable } = await import('node:stream');
+    const chunks = [
+        new TextEncoder().encode('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n'),
+        new TextEncoder().encode('data: {"error":{"message":"AMD Token Factory 上游返回 429: AMD Token Factory 上游返回 429: Model \'DeepSeek-V4.1-Flash\' is at capacity; you can also use another model. Please retry in 5 seconds. [model_concurrency_rate_limit_exceeded]"}}\n\n'),
+        new TextEncoder().encode('data: [DONE]\n\n')
+    ];
+    let served = 0;
+    const originalFetch = globalThis.fetch;
+    process.env.AGENT2API_API_KEY = 'test-key';
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (served >= chunks.length) {
+                            return { done: true, value: undefined };
+                        }
+                        const value = chunks[served];
+                        served += 1;
+                        return { done: false, value };
+                    }
+                };
+            }
+        }
+    });
+    const waitQueue = createWaitQueue({ tickMs: 1000 });
+    try {
+        const handlers = {};
+        const app = {
+            get(path, handler) {
+                handlers[`GET ${path}`] = handler;
+            },
+            post(path, handler) {
+                handlers[`POST ${path}`] = handler;
+            }
+        };
+        const { registerProxy } = await import('../src/proxy.js');
+        const records = [];
+        const excluded = [];
+        const released = [];
+        const bound = [];
+        const backoffs = [];
+        const switchLocks = [];
+        const channelState = {
+            stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
+            tryAcquire: () => true,
+            maxInFlightOf: () => 2,
+            release: () => {},
+            isSwitching: () => false,
+            isChannelCooling: () => false,
+            isSwitchLocked: () => false,
+            accountBlockReason: () => null,
+            isAccountUsable: () => true,
+            isFeatureBlocked: () => false,
+            isVisionBlocked: () => false,
+            contextCapOf: () => null,
+            nextCursor: () => 0,
+            beginSwitch: () => true,
+            completeSwitch: () => {},
+            activate: () => {},
+            refreshSwitchLock: () => false,
+            lockSwitch: (...args) => {
+                switchLocks.push(args);
+            },
+            cooldownAccount: () => {},
+            backoffChannel: (...args) => {
+                backoffs.push(args);
+            },
+            noteRateLimit: () => ({ strikes: 0, escalated: false }),
+            blockFeature: () => {},
+            excludeModel: (...args) => {
+                excluded.push(args);
+            },
+            excludeAccountModel: () => {},
+            blockVision: () => {},
+            capContext: () => {},
+            accountCooldownRemaining: () => 0
+        };
+        const picked = {
+            provider: 'agent2api::amd-token-factory',
+            accountId: 'a1',
+            model: 'DeepSeek-V4.1-Flash',
+            score: 0,
+            tier: null,
+            contextTokens: 100,
+            outputTokens: 100,
+            modelMaxOutputTokens: 0,
+            outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+            switchInfo: null,
+            trace: null
+        };
+        const sessionBinding = {
+            lookup: () => null,
+            bind: (...args) => {
+                bound.push(args);
+                return true;
+            },
+            release: (id) => {
+                released.push(id);
+                return true;
+            },
+            heldOf: () => 0,
+            snapshot: () => []
+        };
+        registerProxy({
+            app,
+            config: {
+                routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+                gateway: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'AGENT2API_API_KEY', apiKeyFile: 'x' }
+            },
+            registry: {
+                getPools: () => [],
+                state: { accounts: [] },
+                hasAcctGroup: () => true,
+                entryPricing: () => null,
+                catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+                isModelEnabled: () => true,
+                isAccountRoutable: () => true
+            },
+            scheduler: { select: () => picked },
+            channelState,
+            store: { record: entry => records.push(entry) },
+            switchLog: { record() {} },
+            waitQueue,
+            sessionBinding
+        });
+        const raw = new Writable({
+            write(chunk, enc, cb) {
+                cb();
+            }
+        });
+        raw.writeHead = () => {};
+        const reply = {
+            raw,
+            hijack() {},
+            code() {
+                return reply;
+            },
+            header() {
+                return reply;
+            },
+            send() {
+                return reply;
+            }
+        };
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: { 'x-session-id': 'sess-amd-1' } };
+        await handlers['POST /v1/chat/completions'](request, reply);
+
+        assert.equal(bound.length, 1, '占到并发位后绑会话');
+        assert.equal(released.includes('sess-amd-1'), true, '流内错误帧收口要释放会话绑定，下一单重新选路');
+        assert.equal(excluded.length, 1, '命中渠道规则：排除该条目一次');
+        assert.equal(excluded[0][0], 'agent2api::amd-token-factory');
+        assert.equal(excluded[0][1], 'DeepSeek-V4.1-Flash');
+        assert.equal(excluded[0][2], FIXED_FAILURE_SEC.amdModelCapacityExclude, '排除时长走时长真源');
+        assert.equal(backoffs.length, 0, '命中渠道规则不再按连接层退避渠道');
+        assert.equal(switchLocks.length, 0, '不锁号、不加失败换号锁');
+        assert.equal(records.length, 1);
+        assert.equal(records[0].failKind, 'modelCapacity');
+        assert.equal(records[0].ok, false);
+        assert.equal(records[0].status, 0);
+        assert.ok(String(records[0].error).includes('at capacity'));
+    } finally {
+        waitQueue.stop();
+        globalThis.fetch = originalFetch;
+        delete process.env.AGENT2API_API_KEY;
     }
 });

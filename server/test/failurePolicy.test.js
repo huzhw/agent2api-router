@@ -712,6 +712,30 @@ test('流式首帧错误帧：非过载文案不归这条规则管（返回 null
     assert.equal(classifyStreamFrameFailure({ message: '', routing }), null);
 });
 
+test('流式错误帧先匹配渠道专属规则：AMD Token Factory 模型容量满 → 只排除条目、不罚渠道', () => {
+    const message = "AMD Token Factory 上游返回 429: AMD Token Factory 上游返回 429: Model 'DeepSeek-V4.1-Flash' "
+        + 'is at capacity; you can also use another model. Please retry in 5 seconds. [model_concurrency_rate_limit_exceeded]';
+    const decision = classifyStreamFrameFailure({
+        message,
+        routing,
+        provider: 'amd-token-factory',
+        accessId: 'agent2api'
+    });
+    assert.ok(decision, '流内 / 首帧错误帧都要先查渠道规则表');
+    assert.equal(decision.kind, 'modelCapacity');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.modelExcludeSec, FIXED_FAILURE_SEC.amdModelCapacityExclude);
+    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不退避渠道');
+    assert.equal(decision.punishChannel, false, '不加失败换号锁');
+    assert.ok(decision.reason.includes('AMD Token Factory'));
+
+    // 同文案换别的渠道：不命中渠道规则，也不含过载词 → 返回 null，调用方维持连接层失败口径
+    assert.equal(classifyStreamFrameFailure({ message, routing, provider: 'autoclaw', accessId: 'agent2api' }), null);
+    // 不传 provider 时跳过渠道规则（既有调用方口径不变）
+    assert.equal(classifyStreamFrameFailure({ message, routing }), null);
+});
+
 test('流式首帧错误帧探测：完整错误帧认出来，带正文 / 半行 / 空 error 都不算', () => {
     // 完整错误帧（DevEco 实测形态）
     const frame = readStreamFrameError('data: {"error":{"message":"Built-in model service is currently overloaded. Please retry later."}}\n\ndata: [DONE]\n\n');
