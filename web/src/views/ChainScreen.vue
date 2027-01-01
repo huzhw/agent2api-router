@@ -24,9 +24,10 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
  * 管理台顶栏「链路屏」按钮或直接访问地址打开。
  *
  * 版面：顶带（时钟 / 实时状态 / 更新于 / 今日换号 / 换号锁 / 会话锁）+ 左宽右窄两栏。
- * - 左栏「实时链路」：按会话（无 sessionId 按 requestId）聚合最近请求，展示请求数、Token、
- *   模型家族、渠道、最近档位（含档位名）与实际上下文 / 输出大小、今日换号次数与会话锁；
- *   点击任意链路在右侧抽屉展开该链路当日全部换号明细；
+ * - 左栏「实时链路」：按会话（无 sessionId 按 requestId）聚合最近请求，第一列显示会话标题
+ *   （ZCode 钩子经本机日报管家同步到 Router 内存的标题，没有标题回退 sessionId 短码），
+ *   展示请求数、Token、模型家族、渠道、最近档位（含档位名）与实际上下文 / 输出大小、
+ *   今日换号次数与会话锁；点击任意链路在右侧抽屉展开该链路当日全部换号明细；
  * - 右栏「可用渠道」：与选路同一套门卫的实时探测结果（可用 / 候选 / 备选 / 不可用 + 原因），
  *   每行另挂换号锁 / 会话锁徽标（读 status 快照，按族键 join）。
  *
@@ -43,6 +44,10 @@ import { resolveModelGroup } from '../../../shared/modelMeta.js';
 // ── 读数 ────────────────────────────────────────────────────
 
 const requests = ref([]);
+/** 会话 id → 会话标题：随 /api/router/requests 返回，只读 Router 内存缓存（没标题的会话不在表里） */
+const sessionTitles = ref({});
+/** 会话标题同步状态：Router 内存缓存最近一次收到标题的时刻 / 条数（大屏显示「已连接 / 未连接」） */
+const sessionTitleStatus = ref(null);
 const availability = ref(null);
 const monitor = ref(null);
 /** 档位 id → 中文名（如 t1 → 小请求）：读路由配置 tiers，读不到时卡片只显示档位 id */
@@ -723,11 +728,32 @@ const chainList = computed(() => {
             });
         }
 
+        // 第一列标题：优先用同步来的会话标题，没有就退回 sessionId 短码
         let title = '匿名';
+        let hasTitle = false;
         if (group.sessionId) {
-            title = shortSession(group.sessionId);
+            const named = textOf(sessionTitles.value[group.sessionId]).trim();
+            if (named) {
+                title = named;
+                hasTitle = true;
+            } else {
+                title = shortSession(group.sessionId);
+            }
         } else if (group.requestId) {
             title = `匿名 · ${shortRequestId(group.requestId)}`;
+        }
+        // 悬停提示：有标题时显示「标题 · 完整 id」，没标题时就是完整 id
+        let fullId = '';
+        if (group.sessionId) {
+            fullId = group.sessionId;
+        } else {
+            fullId = group.requestId;
+        }
+        let tip = fullId;
+        if (hasTitle) {
+            tip = `${title} · ${fullId}`;
+        } else if (group.sessionId) {
+            tip = `未收到会话标题 · ${fullId}`;
         }
 
         let switches = null;
@@ -818,6 +844,8 @@ const chainList = computed(() => {
             sessionId: group.sessionId,
             requestId: group.requestId,
             title,
+            hasTitle,
+            tip,
             full: group.sessionId ? group.sessionId : group.requestId,
             requests: requestCount,
             attempts: group.attempts,
@@ -896,6 +924,61 @@ const chainRows = computed(() => {
         return right.order - left.order;
     });
     return list;
+});
+
+/**
+ * 会话标题功能连接状态：给大屏一个一眼能看出的「在用没有」。
+ * - 从没收到过标题同步 → 未连接（第一列显示 sessionId 短码）；
+ * - 24 小时内收到过 → 已连接（显示缓存条数、当前链路命中数与最近同步时刻）；
+ * - 超过 24 小时没收到 → 提示长时间未同步（钩子停了 / 最近没开会话都可能）。
+ */
+const titleSyncState = computed(() => {
+    if (updatedAt.value <= 0) {
+        return {
+            tone: 'muted',
+            text: '会话标题读取中',
+            tip: '页面刚打开，正在读取会话标题同步状态（来自 /api/router/requests 的 sessionTitleStatus）'
+        };
+    }
+    const status = sessionTitleStatus.value;
+    let lastSyncAt = 0;
+    let cached = 0;
+    if (status && typeof status === 'object') {
+        lastSyncAt = numOf(status.lastSyncAt, 0);
+        cached = numOf(status.size, 0);
+    }
+    let named = 0;
+    const rows = chainList.value;
+    for (const row of rows) {
+        if (row && row.hasTitle) {
+            named += 1;
+        }
+    }
+    const total = rows.length;
+    if (lastSyncAt <= 0) {
+        return {
+            tone: 'muted',
+            text: '会话标题未连接',
+            tip: '还没收到 ZCode 钩子推送的会话标题：第一列暂时显示 sessionId 短码。'
+                + '检查 ZCode 钩子（UserPromptSubmit / Stop）是否注册、日报管家与 Router 是否在运行'
+        };
+    }
+    const stamp = fmtFullTime(lastSyncAt);
+    const ago = agoTextOf(lastSyncAt);
+    if (clock.value - lastSyncAt <= 24 * 60 * 60 * 1000) {
+        return {
+            tone: 'ok',
+            text: '会话标题已连接',
+            tip: `ZCode 钩子经日报管家转发正常：已缓存 ${cached} 条标题，当前 ${total} 条链路里 ${named} 条有标题；`
+                + `最近一次同步 ${stamp}（${ago}）`
+        };
+    }
+    return {
+        tone: 'warn',
+        text: '会话标题超 24 小时未同步',
+        tip: `上次同步在 ${stamp}（${ago}），可能 ZCode 最近没开会话或钩子 / 转发中断；`
+            + `已缓存的标题照常显示，没标题的链路照常显示 sessionId 短码`
+    };
 });
 
 /** 链路汇总：N 条链路 · M 次请求（按 requestId 去重） */
@@ -2078,6 +2161,18 @@ async function pullFast() {
             fetchAvailability().catch(() => null)
         ]);
         requests.value = Array.isArray(requestData?.requests) ? requestData.requests : [];
+        // 会话标题映射：接口没给就按空表处理，大屏第一列回退 sessionId 短码
+        let titleMap = {};
+        if (requestData && requestData.sessionTitles && typeof requestData.sessionTitles === 'object') {
+            titleMap = requestData.sessionTitles;
+        }
+        sessionTitles.value = titleMap;
+        // 会话标题同步状态：接口没给（旧版 Router）按未连接处理，不编造
+        let titleStatus = null;
+        if (requestData && requestData.sessionTitleStatus && typeof requestData.sessionTitleStatus === 'object') {
+            titleStatus = requestData.sessionTitleStatus;
+        }
+        sessionTitleStatus.value = titleStatus;
         if (availabilityData) {
             availability.value = availabilityData;
         }
@@ -2242,10 +2337,15 @@ onBeforeUnmount(() => {
                         </span>
                         <div>
                             <h2>实时链路</h2>
-                            <p>会话 → 请求 → 渠道 · 点击查看该链路全部换号</p>
+                            <p>会话标题 → 请求 → 渠道 · 点击查看该链路全部换号</p>
                         </div>
                     </div>
-                    <div class="cs-panel-meta">{{ chainSummary }}</div>
+                    <div class="cs-panel-head-right">
+                        <span class="cs-title-conn" :class="`is-${titleSyncState.tone}`" :title="titleSyncState.tip">
+                            <i class="cs-title-conn-dot"></i>{{ titleSyncState.text }}
+                        </span>
+                        <div class="cs-panel-meta">{{ chainSummary }}</div>
+                    </div>
                 </header>
 
                 <div class="cs-chain-list">
@@ -2254,14 +2354,14 @@ onBeforeUnmount(() => {
                         :key="row.key"
                         class="cs-chain-card"
                         :class="[`is-${row.tone}`, { 'is-active': row.key === selectedKey }]"
-                        :title="row.full"
+                        :title="row.tip"
                         @click="selectChain(row)"
                     >
                         <span class="cs-chain-rail"></span>
                         <span class="cs-chain-id">
                             <span class="cs-chain-session">
                                 <i class="cs-dot" :class="`is-${row.tone}`"></i>
-                                <em :title="row.full">{{ row.title }}</em>
+                                <em :class="{ 'is-named': row.hasTitle }" :title="row.tip">{{ row.title }}</em>
                             </span>
                             <span class="cs-chain-time">{{ row.time }} · {{ agoTextOf(row.lastAt) }}</span>
                         </span>
@@ -2490,7 +2590,7 @@ onBeforeUnmount(() => {
                             </span>
                         </div>
                         <div class="cs-drawer-heading">
-                            <h3 :title="selectedChain.full">{{ selectedChain.title }}</h3>
+                            <h3 :title="selectedChain.tip">{{ selectedChain.title }}</h3>
                             <button
                                 v-if="selectedChain.full"
                                 type="button"
@@ -3091,8 +3191,49 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 }
 
-.cs-panel-meta {
+.cs-panel-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
+    min-width: 0;
+}
+
+/* 会话标题连接状态：一眼能看出 ZCode 钩子 → 日报管家 → Router 这条链在不在用 */
+.cs-title-conn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--cs-line);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.7);
+    color: var(--cs-muted);
+    font-size: clamp(10px, 0.7vw, 12px);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.cs-title-conn-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.cs-title-conn.is-ok {
+    border-color: rgba(5, 150, 105, 0.24);
+    background: var(--cs-ok-soft);
+    color: var(--cs-ok);
+}
+
+.cs-title-conn.is-warn {
+    border-color: rgba(180, 83, 9, 0.26);
+    background: var(--cs-warn-soft);
+    color: var(--cs-warn);
+}
+
+.cs-panel-meta {
     padding: 5px 11px;
     border-radius: 999px;
     background: rgba(79, 70, 229, 0.08);
@@ -3224,6 +3365,11 @@ onBeforeUnmount(() => {
     font-weight: 650;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 会话标题是中文正文，不用等宽字体，避免中文逐字间距过大 */
+.cs-chain-session em.is-named {
+    font-family: inherit;
 }
 
 .cs-chain-time {

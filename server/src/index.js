@@ -46,6 +46,7 @@ import { createRequestArchive } from './requestArchive.js';
 import { createCreditDaily } from './creditDaily.js';
 import { createChannelState } from './channelState.js';
 import { createSessionBinding } from './sessionBinding.js';
+import { createSessionTitles } from './sessionTitles.js';
 import { createStatePersistence } from './statePersistence.js';
 import { buildPublicModelIdentity } from './publicModelIdentity.js';
 import { createWaitQueue } from './waitQueue.js';
@@ -713,6 +714,8 @@ externalInflight.start();
 const scheduler = createScheduler({ config, channelState, registry: accessHub, metrics, externalInflight });
 const store = createStateStore(config);
 const switchLog = createSwitchLog(config);
+// 会话标题内存缓存：主力机 ZCode 钩子经本机日报管家转发过来，大屏第一列显示标题用（不落库、不写文件）
+const sessionTitles = createSessionTitles();
 
 /**
  * 当前族表 Map（familyKeyOf 要 Map，channelState 给的是数组快照）。
@@ -5219,10 +5222,51 @@ app.get('/api/router/gateway-update', async () => gatewayUpdate.status());
 
 /**
  * 请求流水尾部（内存环形 + data/requests-YYYYMMDD.jsonl）。
+ * 附带当前流水涉及会话的标题映射 sessionTitles（只读内存缓存，没有标题的会话不在映射里）
+ * 与会话标题同步状态 sessionTitleStatus（大屏显示「会话标题已连接 / 未连接」用）。
  */
-app.get('/api/router/requests', async (request) => ({
-    requests: store.recentRequests(Number(request.query?.limit ?? 50))
-}));
+app.get('/api/router/requests', async (request) => {
+    const requests = store.recentRequests(Number(request.query?.limit ?? 50));
+    const sessionIds = [];
+    for (const row of requests) {
+        if (!row) {
+            continue;
+        }
+        const sessionId = row.sessionId;
+        if (typeof sessionId === 'string' && sessionId) {
+            sessionIds.push(sessionId);
+        }
+    }
+    return {
+        requests,
+        sessionTitles: sessionTitles.pick(sessionIds),
+        sessionTitleStatus: sessionTitles.stats()
+    };
+});
+
+/**
+ * 会话标题同步入口（只写内存缓存，不落库、不写文件）。
+ * 主力机 ZCode 钩子经本机日报管家转发过来；只收 sessionId + title，缺字段回 400。
+ */
+app.post('/api/router/zcode-session-title', async (request, reply) => {
+    const body = request.body;
+    let sessionId = '';
+    let title = '';
+    if (body && typeof body === 'object') {
+        if (typeof body.sessionId === 'string') {
+            sessionId = body.sessionId;
+        }
+        if (typeof body.title === 'string') {
+            title = body.title;
+        }
+    }
+    const saved = sessionTitles.set(sessionId, title);
+    if (!saved) {
+        reply.code(400).send({ error: '缺少有效的 sessionId 或 title' });
+        return;
+    }
+    return { ok: true, sessionId: saved.sessionId, title: saved.title, changed: saved.changed };
+});
 
 /**
  * 换号流水尾部（内存环形 + data/switches-YYYYMMDD.jsonl）。
