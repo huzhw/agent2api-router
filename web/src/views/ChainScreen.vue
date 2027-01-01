@@ -522,9 +522,12 @@ function chainSessionLockTip(row) {
 /**
  * 链路固定顺序：会话首次出现时按出现先后分配序号（新会话置顶），后续刷新不再按最近活动重排，
  * 避免每 5 秒轮询卡片上下乱跳。会话从最近流水窗口滚出后清掉序号，下次再出现按新会话置顶。
+ * 展示顺序在 chainRows 再按空闲分组：超过 CHAIN_IDLE_MS 没有新请求的会话排到活跃会话后面。
  */
 const chainOrder = new Map();
 let chainOrderSeq = 0;
+/** 空闲阈值：超过 20 分钟没有新请求的会话在链路大屏排到活跃会话后面 */
+const CHAIN_IDLE_MS = 20 * 60 * 1000;
 
 /**
  * 最近请求流水的会话分组。
@@ -862,6 +865,36 @@ const chainList = computed(() => {
         }
     }
     list.sort((left, right) => right.order - left.order);
+    return list;
+});
+
+/**
+ * 链路展示顺序：超过 CHAIN_IDLE_MS 没有新请求的会话排到活跃会话后面，
+ * 两段内部仍按固定序号倒序（新会话置顶、老会话位置不跳）。
+ * 独立成轻量 computed 只依赖 clock 与 chainList，每秒只对已有行引用重排，不重算流水聚合；
+ * 空闲是瞬时状态：跨过 20 分钟那一刻下沉一次，之后来新请求 lastAt 刷新就回到原固定序号的位置。
+ * lastAt 读不到（<=0）不判空闲，留在活跃段，避免误动。
+ */
+const chainRows = computed(() => {
+    const nowMs = clock.value;
+    const list = chainList.value.slice();
+    list.sort((left, right) => {
+        let leftIdle = false;
+        if (left.lastAt > 0 && nowMs - left.lastAt > CHAIN_IDLE_MS) {
+            leftIdle = true;
+        }
+        let rightIdle = false;
+        if (right.lastAt > 0 && nowMs - right.lastAt > CHAIN_IDLE_MS) {
+            rightIdle = true;
+        }
+        if (leftIdle !== rightIdle) {
+            if (leftIdle) {
+                return 1;
+            }
+            return -1;
+        }
+        return right.order - left.order;
+    });
     return list;
 });
 
@@ -2217,7 +2250,7 @@ onBeforeUnmount(() => {
 
                 <div class="cs-chain-list">
                     <button
-                        v-for="row in chainList"
+                        v-for="row in chainRows"
                         :key="row.key"
                         class="cs-chain-card"
                         :class="[`is-${row.tone}`, { 'is-active': row.key === selectedKey }]"
@@ -2341,7 +2374,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <footer class="cs-panel-foot">
-                    <span>新会话置顶 · 老会话位置固定不跳 · 点击卡片看当日换号</span>
+                    <span>新会话置顶 · 老会话位置固定不跳 · 超过 20 分钟无新请求排到最后 · 点击卡片看当日换号</span>
                     <span class="cs-panel-foot-right">共 {{ fmtInt(chainList.length) }} 条链路</span>
                 </footer>
             </section>
