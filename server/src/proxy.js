@@ -329,9 +329,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
     }
 
     /**
-     * 记下成功响应的实际上下文样本：真实 prompt_tokens + 本轮原始字符估算值。
-     * 下一轮同一会话选路时用两者比例校准字符估算（避免实际 9 万被估成 20 万）。
-     * 没有会话 id / 没有 usage.prompt_tokens / 选中结果没有原始估算时静默跳过。
+     * 记下成功响应的实际用量样本：上游返回的 prompt_tokens / completion_tokens / total_tokens
+     * + 本轮原始字符粗估。下一轮同一会话选路时以返回 token 数为锚、只补新增内容粗估。
+     * 没有会话 id / 没有 usage 时静默跳过（不覆盖旧样本）。
      *
      * @param {string} sessionIdValue 会话 id
      * @param {object} pickedValue 本轮选中的渠道（带 contextEstimate）
@@ -341,15 +341,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         if (!sessionIdValue || !usage) {
             return;
         }
-        const promptTokens = Number(usage.prompt_tokens);
-        if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
-            return;
-        }
         const estimate = Number(pickedValue?.contextEstimate);
         if (!Number.isFinite(estimate) || estimate <= 0) {
             return;
         }
-        contextStore.note(sessionIdValue, { promptTokens, estimate });
+        contextStore.note(sessionIdValue, {
+            promptTokens: usage.prompt_tokens,
+            completionTokens: usage.completion_tokens,
+            totalTokens: usage.total_tokens,
+            estimate
+        });
     }
 
     /**
@@ -1522,8 +1523,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             tier: picked.tier?.id ?? null,
             tierLabel: picked.tier?.label ?? null,
             contextTokens: picked.contextTokens,
+            // 上下文需求怎么算的：usage 以上一单返回 token 为锚；estimate 本轮字符粗估（首单 / 历史压缩）
+            contextSource: picked.contextSource ?? 'estimate',
             outputTokens: picked.outputTokens,
-            // 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 封顶；三个候选值一并记，事后能复算
+            // 输出需求是怎么定的：declared 客户端声明 / usage 上一单返回 completion_tokens / cap 封顶；三个候选值一并记，事后能复算
             outputSource: picked.outputPlan?.source ?? 'declared',
             outputDeclared: picked.outputPlan?.declared ?? null,
             outputEstimate: picked.outputPlan?.estimate ?? null,

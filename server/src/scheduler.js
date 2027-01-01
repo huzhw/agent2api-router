@@ -31,9 +31,10 @@ import {
  *   ⑦ 负载：处理中最少 → 最久没服务 → 渠道名；
  *   ⑧ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
  *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按模型评分高的先选，其余键顺序不变。
- * - 档位按本轮上下文 / 输出选最小够用：上下文优先用同一会话上一单成功响应的实际 prompt_tokens 校准字符估算
- *   （无历史才直接用字符估算），并受对外模型最大上下文封顶；输出需求 = min(客户端声明, 实测 P95 × 安全系数,
- *   tierOutputCap, 对外模型最大输出)，不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；
+ * - 档位按本轮上下文 / 输出选最小够用：上下文以同会话上一单成功响应返回的 usage 为锚
+ *   （total_tokens 为锚，只补新增内容粗估差值；首单 / 无样本才纯字符粗估），并受对外模型最大上下文封顶；
+ *   输出需求 = min(客户端声明, 上一单返回的 completion_tokens, tierOutputCap, 对外模型最大输出)，
+ *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；
  *   按档表顺次找第一条「上下文够 && 输出够」的规格，不按固定升级线一步跳最大档；档位只做硬门槛，不参与挑模型；
  * - 模型在渠道里按「模型评分 → 官方性 → 规格最小（省成本）」挑；`-1017` 与普通版是独立条目，各自按能力判断；
  * - 带图请求只走视觉可用条目（人工三态 > 目录声明；运行时失败始终优先）；
@@ -231,36 +232,61 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }
 
     /**
-     * 用同会话上一单成功响应的实际 prompt_tokens 校准本轮字符估算：
-     * 校准比例 = 上次真实 prompt_tokens ÷ 上次字符估算值，乘到本轮字符估算上。
-     * 没样本 / 样本字段不合法时原样返回字符估算（首单、无会话 id 等）。
+     * 本轮上下文需求：以同会话上一单成功响应返回的 usage 为锚，只对上次之后新增内容做粗估。
      *
-     * @param {number} estimate 本轮字符估算值
-     * @param {{promptTokens: number, estimate: number}|null} contextSample 会话上下文样本
-     * @returns {number} 本轮上下文 token 估计
+     * 口径（02-03）：
+     * - 无样本 / 样本不合法（首单、无会话 id、上次响应没带 usage）：直接用本轮字符粗估；
+     * - 本轮粗估反而比上次小：历史被压缩或改写，不叠加旧值，回到本轮粗估；
+     * - 正常追加：锚 = 上一单返回的 total_tokens（缺失时 prompt + completion）；
+     *   增量 = max(0, 本轮粗估 - 上次粗估 - 上一单 completion_tokens)
+     *   —— 上一单回复原文已包含在 total_tokens 里，又会出现在本轮请求体里，必须扣掉避免重复计。
+     * 返回值不带封顶，调用方统一按对外最大上下文收敛。
+     *
+     * @param {number} estimate 本轮字符粗估
+     * @param {{promptTokens: number, completionTokens: number|null, totalTokens: number, estimate: number}|null} contextSample 会话样本
+     * @returns {{tokens: number, source: string}} 上下文需求与来源（usage / estimate）
      */
-    function calibrateContextTokens(estimate, contextSample) {
+    function contextTokensFor(estimate, contextSample) {
         const raw = Number(estimate);
         if (!Number.isFinite(raw) || raw <= 0) {
-            return 0;
+            return { tokens: 0, source: 'estimate' };
         }
         if (!contextSample || typeof contextSample !== 'object') {
-            return raw;
+            return { tokens: raw, source: 'estimate' };
         }
         const promptTokens = Number(contextSample.promptTokens);
         const sampleEstimate = Number(contextSample.estimate);
         if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
-            return raw;
+            return { tokens: raw, source: 'estimate' };
         }
         if (!Number.isFinite(sampleEstimate) || sampleEstimate <= 0) {
-            return raw;
+            return { tokens: raw, source: 'estimate' };
         }
-        const ratio = promptTokens / sampleEstimate;
-        const calibrated = Math.ceil(raw * ratio);
-        if (calibrated < 1) {
-            return 1;
+        if (raw < sampleEstimate) {
+            return { tokens: raw, source: 'estimate' };
         }
-        return calibrated;
+        let completionKnown = 0;
+        if (contextSample.completionTokens !== null
+            && contextSample.completionTokens !== undefined
+            && contextSample.completionTokens !== '') {
+            const completionValue = Number(contextSample.completionTokens);
+            if (Number.isFinite(completionValue) && completionValue >= 0) {
+                completionKnown = completionValue;
+            }
+        }
+        let totalTokens = Number(contextSample.totalTokens);
+        if (!Number.isFinite(totalTokens) || totalTokens <= 0 || totalTokens < promptTokens) {
+            totalTokens = promptTokens + completionKnown;
+        }
+        let delta = raw - sampleEstimate - completionKnown;
+        if (delta < 0) {
+            delta = 0;
+        }
+        let tokens = totalTokens + delta;
+        if (tokens < 1) {
+            tokens = 1;
+        }
+        return { tokens, source: 'usage' };
     }
 
     /**
@@ -279,15 +305,17 @@ export function createScheduler({ config, channelState, registry, metrics = null
 
     /**
      * 输出需求（决定档位）。客户端声明的是上限不是需求：照 /v1/models 广告值抄回来的 300K 会把
-     * 小输出规格的成员全挡在门外。几个上限取最小：
-     *   ① 客户端声明（max_tokens / max_completion_tokens；不传用 defaultMaxTokens）——真要长输出时该升照升；
-     *   ② 实测 P95 × tierEstimateSafety —— 池内候选「渠道 × 模型」里最高的那个 P95，随负载自动升降；
-     *   ③ tierOutputCap —— 实测被极端值顶高时兜底（0 = 这一项不封顶）；
+     * 小输出规格的成员全挡在门外。取以下上限的最小：
+     *   ① 客户端声明（max_tokens / max_completion_tokens；不传用 defaultMaxTokens）；
+     *   ② 同会话上一单成功响应返回的 completion_tokens（上一轮实际吐了多少；首单无返回数跳过）；
+     *   ③ tierOutputCap（0 = 这一项不封顶）；
      *   ④ publicModelMaxOutputTokens —— 对外模型最大输出，客户端看到的上限也是选路需求上限。
-     * 样本不足（没有一条候选凑够 minSamples 条真实输出）跳过 ②，只看 ① 与 ③④。
-     * 返回值带来源，换号流水要写清这次档位是按哪个算的。
+     * 返回值带来源（declared / usage / cap），换号流水要写清这次档位是按哪个算的。
+     *
+     * @param {object} body 请求体
+     * @param {{completionTokens: number|null}|null} [contextSample] 会话样本
      */
-    function outputNeed(body, pools = null) {
+    function outputNeed(body, contextSample = null) {
         const requested = Number(body?.max_tokens ?? body?.max_completion_tokens ?? 0);
         const declared = requested > 0 ? requested : (Number(routing.defaultMaxTokens) || 16000);
         const configuredCap = Number(routing.tierOutputCap ?? 0);
@@ -301,30 +329,21 @@ export function createScheduler({ config, channelState, registry, metrics = null
                 cap = publicOutputMax;
             }
         }
-        let estimate = null;
-        if (metrics && typeof metrics.outputP95Of === 'function') {
-            const safety = Number(routing.tierEstimateSafety) > 0 ? Number(routing.tierEstimateSafety) : 1;
-            let maxP95 = 0;
-            for (const pool of pools ?? []) {
-                for (const member of pool.members ?? []) {
-                    // 实测样本按裸渠道 id 记账（流水里的渠道是接入内的渠道 id），复合键查不到样本
-                    const channelId = rawChannelIdOf(member.provider);
-                    const p95 = metrics.outputP95Of(channelId, member.model);
-                    if (p95 !== null && p95 > maxP95) {
-                        maxP95 = p95;
-                    }
+        let sampleNeed = null;
+        if (contextSample && typeof contextSample === 'object') {
+            const raw = contextSample.completionTokens;
+            if (raw !== null && raw !== undefined && raw !== '') {
+                const value = Number(raw);
+                if (Number.isFinite(value) && value >= 0) {
+                    sampleNeed = Math.ceil(value);
                 }
             }
-            if (maxP95 > 0) {
-                estimate = Math.ceil(maxP95 * safety);
-            }
         }
-        // 各项上限取最小；来源记最终生效的那个，审计时能对上
         let need = declared;
         let source = 'declared';
-        if (estimate !== null && estimate < need) {
-            need = estimate;
-            source = 'observed';
+        if (sampleNeed !== null && sampleNeed < need) {
+            need = sampleNeed;
+            source = 'usage';
         }
         if (cap > 0 && cap < need) {
             need = cap;
@@ -334,7 +353,7 @@ export function createScheduler({ config, channelState, registry, metrics = null
         if (cap > 0) {
             effectiveCap = cap;
         }
-        return { need, declared, estimate, cap: effectiveCap, source };
+        return { need, declared, estimate: sampleNeed, cap: effectiveCap, source };
     }
 
     /**
@@ -409,8 +428,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
      * @param {object|null} [options.pinOut] 接收 `sessionPin` 未命中原因的对象 `{ reason, detail }`（由本函数写）。
      * @param {function|null} [options.sessionHeldOf] 新会话选路的渠道会话锁位占用数 `(provider) => number`：
      *        与渠道并发上限比较，`held >= maxInFlight` 的渠道本轮不出票，避免多个会话挤到同一条渠道。
-     * @param {object|null} [options.contextSample] 同会话上一单成功响应的上下文样本 `{ promptTokens, estimate }`：
-     *        用于校准本轮字符估算（拿不到就按字符估算）；只影响定档的上下文大小，不写任何状态。
+     * @param {object|null} [options.contextSample] 同会话上一单成功响应返回的样本
+     *        `{ promptTokens, completionTokens, totalTokens, estimate }`：
+     *        上下文以 totalTokens 为锚补新增粗估、输出用 completionTokens；拿不到就按本轮粗估 / 声明值。
      */
     function select({
         pools,
@@ -427,13 +447,14 @@ export function createScheduler({ config, channelState, registry, metrics = null
     }) {
         const now = Date.now();
         const contextEstimate = estimateContextTokens(body);
-        const calibratedContextTokens = calibrateContextTokens(contextEstimate, contextSample);
+        const contextPlan = contextTokensFor(contextEstimate, contextSample);
+        let contextTokens = contextPlan.tokens;
+        const contextSource = contextPlan.source;
         const inputLimit = positiveLimit(routing.publicModelMaxInputTokens);
-        let contextTokens = calibratedContextTokens;
         if (inputLimit !== null && contextTokens > inputLimit) {
             contextTokens = inputLimit;
         }
-        const outputPlan = outputNeed(body, pools);
+        const outputPlan = outputNeed(body, contextSample);
         const outputTokens = outputPlan.need;
         const tiers = Array.isArray(routing.tiers) && routing.tiers.length > 0 ? routing.tiers : USAGE_TIERS;
         const tier = tierFor(contextTokens, outputTokens);
@@ -647,13 +668,41 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     }
                 }
                 const memberTier = Number(member.maxTier) || 0;
-                const serves = tier ? (memberTier >= tierIdx) : true;
-                if (!serves) {
-                    rejectMember(member.provider, member.model, 'tierTooLow', `条目最高 ${memberTier} 档 < 本轮 ${tierIdx} 档`, null);
-                    if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
-                        activeEntryDrops.set(member.provider, 'tierTooLow');
+                if (tier) {
+                    if (memberTier < tierIdx) {
+                        rejectMember(member.provider, member.model, 'tierTooLow', `条目最高 ${memberTier} 档 < 本轮 ${tierIdx} 档`, null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'tierTooLow');
+                        }
+                        continue;
                     }
-                    continue;
+                } else {
+                    // 档位表没有够用档（如输出需求超过表内最高输出）：不能跳过门禁放行全部条目，
+                    // 必须按成员真实能力过滤，上下文 / 输出装不下的条目直接淘汰
+                    const maxInput = Number(caps?.maxInputTokens);
+                    if (!Number.isFinite(maxInput) || maxInput <= 0 || contextTokens > maxInput) {
+                        let inputDetail = '模型目录未声明上下文上限';
+                        if (Number.isFinite(maxInput) && maxInput > 0) {
+                            inputDetail = `本轮约 ${contextTokens} token，超过模型目录上下文上限 ${maxInput}`;
+                        }
+                        rejectMember(member.provider, member.model, 'contextCap', inputDetail, null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'contextCap');
+                        }
+                        continue;
+                    }
+                    const maxOutput = Number(caps?.maxOutputTokens);
+                    if (!Number.isFinite(maxOutput) || maxOutput <= 0 || outputTokens > maxOutput) {
+                        let outputDetail = '模型目录未声明输出上限';
+                        if (Number.isFinite(maxOutput) && maxOutput > 0) {
+                            outputDetail = `条目最大输出 ${maxOutput} < 本轮输出需求 ${outputTokens}`;
+                        }
+                        rejectMember(member.provider, member.model, 'tierTooLow', outputDetail, null);
+                        if (activeAccount && (member.accounts ?? []).includes(activeAccount)) {
+                            activeEntryDrops.set(member.provider, 'tierTooLow');
+                        }
+                        continue;
+                    }
                 }
                 if (registry.isModelEnabled(member.provider, member.model) === false) {
                     rejectMember(member.provider, member.model, 'modelDisabled', '模型已停用', null);
@@ -1242,7 +1291,9 @@ export function createScheduler({ config, channelState, registry, metrics = null
             score: picked.sticky,
             tier,
             contextTokens,
-            // 本轮原始字符估算（未校准）：成功响应用来记会话上下文样本，供下一轮算校准比例
+            // 上下文需求来源：usage（以上一单返回 token 为锚 + 新增粗估）/ estimate（本轮字符粗估）
+            contextSource,
+            // 本轮原始字符估算（未锚定）：成功响应用来记会话样本，供下一轮算新增差值
             contextEstimate,
             outputTokens,
             // 档位是怎么算出来的（声明 / 实测 / 封顶哪个说了算），换号流水要能回放

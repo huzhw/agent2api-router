@@ -195,13 +195,16 @@ function tierNumbers(event) {
     return `上下文 ${fmtTokens(event.contextTokens)} · 需求 ${fmtTokens(event.outputTokens)}`;
 }
 
-/** 输出需求是怎么定的：declared 客户端声明 / observed 实测 P95×系数 / cap 封顶（对外模型最大输出与 tierOutputCap 取小）。 */
+/** 输出需求是怎么定的：declared 客户端声明 / usage 上一单返回 completion_tokens / cap 封顶（对外模型最大输出与 tierOutputCap 取小）。 */
 function outputSourceText(event) {
     if (!event) {
         return '';
     }
+    if (event.outputSource === 'usage') {
+        return `上一单返回 ${fmtInt(event.outputEstimate)}（声明 ${fmtInt(event.outputDeclared)}）`;
+    }
     if (event.outputSource === 'observed') {
-        return `实测 P95×系数（声明 ${fmtInt(event.outputDeclared)}）`;
+        return `旧口径实测 P95×系数（声明 ${fmtInt(event.outputDeclared)}）`;
     }
     if (event.outputSource === 'cap') {
         return `封顶 ${fmtInt(event.outputCap)}（声明 ${fmtInt(event.outputDeclared)}）`;
@@ -209,7 +212,7 @@ function outputSourceText(event) {
     return `客户端声明 ${fmtInt(event.outputTokens)}`;
 }
 
-/** 档位列悬停：定档口径 + 三个候选值（声明 / 实测 / 封顶），事后能复算。 */
+/** 档位列悬停：定档口径 + 候选值（声明 / 上一单返回 / 封顶），事后能复算。 */
 function tierTitle(event) {
     if (!event) {
         return '';
@@ -217,10 +220,14 @@ function tierTitle(event) {
     const context = fmtInt(event.contextTokens);
     const need = fmtInt(event.outputTokens);
     const declared = fmtInt(event.outputDeclared ?? event.outputTokens);
-    const estimate = event.outputEstimate === null || event.outputEstimate === undefined ? '无样本' : fmtInt(event.outputEstimate);
+    const estimate = event.outputEstimate === null || event.outputEstimate === undefined ? '无（首单）' : fmtInt(event.outputEstimate);
     const cap = event.outputCap === null || event.outputCap === undefined ? '不封顶' : fmtInt(event.outputCap);
-    return `上下文 ${context} · 本轮输出需求 ${need}`
-        + `；需求 = min(声明 ${declared}，实测 P95×系数 ${estimate}，封顶 ${cap})，取最小的那个定档`
+    let contextSource = '本轮字符粗估';
+    if (event.contextSource === 'usage') {
+        contextSource = '上一单返回 token + 新增粗估';
+    }
+    return `上下文 ${context}（${contextSource}） · 本轮输出需求 ${need}`
+        + `；需求 = min(声明 ${declared}，上一单返回 completion_tokens ${estimate}，封顶 ${cap})，取最小的那个定档`
         + `；声明值只是客户端允许的上限，不是实际吐出量，实际用量看「全局请求流水」页`;
 }
 

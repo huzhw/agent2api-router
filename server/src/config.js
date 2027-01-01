@@ -201,15 +201,11 @@ export const DEFAULTS = {
         estimateCharsPerToken: 1.5,
         defaultMaxTokens: 16000,
         /**
-         * 输出需求封顶：档位按 min(客户端声明, 实测 P95 × 安全系数, 这个值, 对外模型最大输出) 算。
+         * 输出需求封顶：档位按 min(客户端声明, 同会话上一单返回的 completion_tokens, 这个值, 对外模型最大输出) 算。
          * 客户端声明的是上限（照 /v1/models 广告值抄回），不是本轮真要吐的量；拿声明值定档会把
          * 小输出规格的成员全挡在外面。0 = 这一项不封顶（仍受对外模型最大输出约束）。
          */
         tierOutputCap: 64000,
-        /** 输出需求实测系数：近窗口真实输出的 P95 乘这个数当需求，留余量 */
-        tierEstimateSafety: 1.5,
-        /** 输出需求实测窗口：每个「渠道 × 模型」保留最近多少条真实输出算 P95；样本不足跳过实测、只看声明值与封顶 */
-        tierEstimateWindow: 50,
         groupApplyDelayMs: 60,
         modelTiers: {},
         /** 换号流水：内存环形保留条数（按天 JSONL 固定留 7 天） */

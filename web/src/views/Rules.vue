@@ -266,7 +266,7 @@ const modelRows = computed(() => {
                             </td>
                         </tr>
                         <tr :title="`档位只做硬门槛，不参与挑模型：
-请求越小越先用小规格；上下文优先用同会话上一单实际 prompt_tokens 校准字符估算、且不超过对外模型最大上下文（${fmtTokens(routing.publicModelMaxInputTokens)}），输出需求受对外模型最大输出与 tierOutputCap 约束；顺次找第一条「上下文够 && 输出够」的规格（最小够用），输出超过最高档才兜底挑最大输出的模型。`">
+请求越小越先用小规格；上下文以同会话上一单返回的 token 数为锚 + 新增粗估、且不超过对外模型最大上下文（${fmtTokens(routing.publicModelMaxInputTokens)}），输出需求取客户端声明、上一单返回 completion_tokens、tierOutputCap 与对外模型最大输出中的最小；顺次找第一条「上下文够 && 输出够」的规格（最小够用），输出超过最高档才兜底挑最大输出的模型。`">
                             <td>
                                 <div class="rules-rule-name">
                                     <span class="rules-step-no">3</span>
@@ -278,7 +278,7 @@ const modelRows = computed(() => {
                             </td>
                             <td>
                                 <div class="rules-caps">
-                                    <span class="rules-cap">上下文按实际用量校准</span>
+                                    <span class="rules-cap">上下文以上一单实际 token 为锚</span>
                                     <span class="rules-cap">上下文 ≤ {{ fmtTokens(routing.publicModelMaxInputTokens) }} token</span>
                                     <span class="rules-cap">输出在规格上限内</span>
                                 </div>

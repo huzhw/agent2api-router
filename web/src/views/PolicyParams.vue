@@ -84,13 +84,11 @@ const GROUPS = [
     },
     {
         title: '估算与定档',
-        hint: '估算请求大小 · 按实际会话用量校准 · 输出需求怎么定档',
+        hint: '估算请求大小 · 按上一单返回 token 定档 · 输出需求怎么定',
         fields: [
-            { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '没有同会话实际 prompt_tokens 历史时的回退估算，越小越保守（更早升大规格）', min: 0.1, step: 0.1, precision: 1 },
+            { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '没有同会话上一单返回 token 时的回退估算，越小越保守（更早升大规格）', min: 0.1, step: 0.1, precision: 1 },
             { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
-            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「声明值 / 实测 P95×系数 / 这个封顶 / 对外模型最大输出」取最小；0 = 这一项不封顶（仍受对外模型最大输出约束）', min: 0, step: 1000 },
-            { key: 'tierEstimateSafety', label: '实测输出安全系数', hint: '实测 P95 × 这个系数当需求，留余量；默认 1.5', min: 0.1, step: 0.1, precision: 1 },
-            { key: 'tierEstimateWindow', label: '实测输出取最近多少条', hint: '每个渠道×模型保留最近多少条真实输出算 P95；样本不足跳过实测（改完需重启服务）', min: 1, step: 10 }
+            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「客户端声明 / 上一单返回的 completion_tokens / 这个封顶 / 对外模型最大输出」取最小；0 = 这一项不封顶（仍受对外模型最大输出约束）', min: 0, step: 1000 }
         ]
     },
     {

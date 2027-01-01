@@ -67,8 +67,8 @@ export function createChannelMetrics(config) {
     const refreshMs = Math.max(5, Number(routing.metricsRefreshSec ?? ROUTING_DURATION_DEFAULTS.metricsRefreshSec)) * 1000;
     const minSamples = Math.max(1, Number(routing.observedMinSamples ?? 5));
     const warmupMs = 60 * 60 * 1000;
-    // 输出需求实测窗口：每个「渠道 × 模型」保留最近多少条真实输出算 P95（档位定需求用，与上面的健康分无关）
-    const outputWindow = Math.max(1, Number(routing.tierEstimateWindow ?? 50));
+    // 输出 P95 读数窗口：保留最近 50 条真实输出（仅快照读数，档位输出需求已改用上一单返回的 completion_tokens）
+    const outputWindow = 50;
 
     /** provider\u0000model（小写）→ 指标 */
     const entries = new Map();

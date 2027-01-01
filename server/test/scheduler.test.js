@@ -352,51 +352,70 @@ test('成本模式关闭：不参与比价，按渠道名候选', () => {
 });
 
 /**
- * 档位需求（2026-12-01）：
+ * 档位需求：
  * 客户端声明的 max_tokens 是上限不是需求——ZCode 每条都照 /v1/models 广告的 300K 回填，
- * 拿它定档会把 maxTier<6 的成员全部挡掉（实际输出 P99 不到 2 万）。
- * 定稿公式：需求 = min(客户端声明, 实测 P95 × 安全系数, tierOutputCap)。
+ * 拿它定档会把 maxTier<6 的成员全部挡掉；输出需求改用同会话上一单返回的 completion_tokens。
+ * 定稿公式：需求 = min(客户端声明, 上一单返回 completion_tokens, tierOutputCap, 对外最大输出)。
  */
 
-/** 造一个只提供 outputP95Of 的假 metrics */
-function metricsWithP95(p95Of) {
-    return {
-        scoreOf: () => ({ score: 50, neutral: true, ttftMs: null, successRate: null, samples: 0 }),
-        outputP95Of: p95Of
-    };
-}
-
-test('档位需求：声明 300K + 实测 P95 1.7 万 → 按实测算，落 t1', () => {
+test('档位需求：声明 300K + 上一单返回 completion_tokens 1.7 万 → 按返回数算，落 t1', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
-        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
-        metrics: metricsWithP95(() => 17773)
+        routing: { tierOutputCap: 64000 }
     });
-    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
-    assert.equal(picked.outputPlan.source, 'observed', '实测值比声明和封顶都小，应取实测');
-    assert.equal(picked.outputTokens, Math.ceil(17773 * 1.5), '需求 = P95 × 1.5');
-    assert.equal(picked.tier?.id, 't1', '26659 落在 t1（≤3 万）');
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 300000 }),
+        contextSample: { promptTokens: 1000, completionTokens: 17773, totalTokens: 18773, estimate: 1000 }
+    });
+    assert.equal(picked.outputPlan.source, 'usage', '上一单返回数比声明和封顶都小，应取返回数');
+    assert.equal(picked.outputTokens, 17773, '需求 = 上一单 completion_tokens');
+    assert.equal(picked.tier?.id, 't1', '17773 落在 t1（≤3 万）');
 });
 
-test('档位需求：声明 300K 但没有实测样本 → 按封顶 64000 落 t4', () => {
+test('档位需求：不再看全池所有模型的最高 P95，只看本会话上一单返回数', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
         routing: { tierOutputCap: 64000 },
-        metrics: metricsWithP95(() => null)
+        metrics: {
+            scoreOf: () => ({ score: 50, neutral: true, ttftMs: null, successRate: null, samples: 0 }),
+            outputP95Of: () => 200000
+        }
+    });
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 300000 }),
+        contextSample: { promptTokens: 1000, completionTokens: 3200, totalTokens: 4200, estimate: 1000 }
+    });
+    assert.equal(picked.outputPlan.source, 'usage');
+    assert.equal(picked.outputTokens, 3200, '全池 P95 再高也不影响本单');
+    assert.equal(picked.tier?.id, 't1');
+});
+
+test('档位需求：声明 300K 但没有上一单样本 → 按封顶 64000 落 t4', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: { tierOutputCap: 64000 }
     });
     const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
-    assert.equal(picked.outputPlan.source, 'cap', '没样本时封顶说了算');
+    assert.equal(picked.outputPlan.source, 'cap', '没有返回数时封顶说了算');
     assert.equal(picked.outputTokens, 64000);
     assert.equal(picked.tier?.id, 't4', '64000 落在 t4（t3 上限 6 万）');
 });
 
-test('档位需求：客户端声明比实测小 → 以声明为准（不硬塞大规格）', () => {
+test('档位需求：客户端声明比上一单返回小 → 以声明为准（不硬塞大规格）', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
-        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
-        metrics: metricsWithP95(() => 17773)
+        routing: { tierOutputCap: 64000 }
     });
-    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 5000 }) });
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 5000 }),
+        contextSample: { promptTokens: 1000, completionTokens: 17773, totalTokens: 18773, estimate: 1000 }
+    });
     assert.equal(picked.outputPlan.source, 'declared');
     assert.equal(picked.outputTokens, 5000);
     assert.equal(picked.tier?.id, 't1');
@@ -405,8 +424,7 @@ test('档位需求：客户端声明比实测小 → 以声明为准（不硬塞
 test('档位需求：封顶关掉（0）+ 声明 25 万 → 真长输出该升照升，落 t6', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
-        routing: { tierOutputCap: 0 },
-        metrics: metricsWithP95(() => null)
+        routing: { tierOutputCap: 0 }
     });
     const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 250000 }) });
     assert.equal(picked.outputPlan.cap, null, '封顶关掉时不记 cap');
@@ -414,14 +432,18 @@ test('档位需求：封顶关掉（0）+ 声明 25 万 → 真长输出该升�
     assert.equal(picked.tier?.id, 't6');
 });
 
-test('档位需求：实测被极端值顶高时，封顶候选（不冲 t5/t6）', () => {
+test('档位需求：上一单返回数被极端值顶高时，封顶压住（不冲 t5/t6）', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
-        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
-        metrics: metricsWithP95(() => 200000)
+        routing: { tierOutputCap: 64000 }
     });
-    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
-    assert.equal(picked.outputTokens, 64000, 'P95×1.5=30 万，被 6.4 万封顶压住');
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 300000 }),
+        contextSample: { promptTokens: 1000, completionTokens: 200000, totalTokens: 201000, estimate: 1000 }
+    });
+    assert.equal(picked.outputTokens, 64000, '上一单返回 20 万，被 6.4 万封顶压住');
     assert.equal(picked.outputPlan.source, 'cap');
     assert.equal(picked.tier?.id, 't4');
 });
@@ -433,11 +455,15 @@ test('档位需求：小规格成员在低档需求下重新进候选', () => {
             memberOf('a', 'small', 'acc1', { maxTier: 3, capabilities: { maxInputTokens: 1000000, maxOutputTokens: 64000, supportsToolCall: true } }),
             memberOf('b', 'big', 'acc2')
         ],
-        routing: { tierOutputCap: 64000, tierEstimateSafety: 1.5 },
-        metrics: metricsWithP95(() => 17773)
+        routing: { tierOutputCap: 64000 }
     });
-    // 声明 300K 但实测需求只有 2.6 万 → 两档成员都能接；a 顺位更前（小能力渠道先试）
-    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 300000 }) });
+    // 声明 300K 但上一单只吐了 1.7 万 → 两档成员都能接；a 顺位更前（小能力渠道先试）
+    const picked = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 300000 }),
+        contextSample: { promptTokens: 1000, completionTokens: 17773, totalTokens: 18773, estimate: 1000 }
+    });
     assert.ok(picked, '低档需求下不该没有候选');
     assert.equal(picked.tier?.id, 't1');
 });
@@ -1080,8 +1106,7 @@ test('对外模型规格封顶：500K 上下文 / 100K 输出下永远到不了 
             publicModelMaxInputTokens: 500000,
             publicModelMaxOutputTokens: 100000,
             tierOutputCap: 64000
-        },
-        metrics: metricsWithP95(() => null)
+        }
     });
     // 复现事故数字：估算上下文 219267、输出 3200 → 最小够用的 t1，不再跳 t6
     assert.equal(scheduler.tierFor(219267, 3200)?.id, 't1', '219K / 3.2K 应落 t1，不是 t6');
@@ -1096,7 +1121,7 @@ test('对外模型规格封顶：500K 上下文 / 100K 输出下永远到不了 
     assert.equal(picked.tier?.id, 't4', '64K 输出落 t4，不落 t6');
 });
 
-test('同会话实际用量校准：上一单实际 12.5 万 / 估 25 万，本轮 26.7 万估回收成 13.3 万落小档', () => {
+test('上下文需求：以上一单返回 total_tokens 为锚，只补新增粗估并扣掉上一单 completion_tokens', () => {
     const { scheduler, pools, accounts } = setup({
         members: [memberOf('a', 'm1', 'acc1')],
         routing: {
@@ -1116,18 +1141,60 @@ test('同会话实际用量校准：上一单实际 12.5 万 / 估 25 万，本�
     });
     const raw = scheduler.select({ pools, accounts, body });
     assert.equal(raw.contextEstimate, 266672, '原始字符估算 266672');
+    assert.equal(raw.contextSource, 'estimate', '没有样本时来源是字符粗估');
     assert.equal(raw.tier?.id, 'mid', '没有样本时按原始估算落中档');
 
-    // 上一单：字符估算 250000、上游实际 prompt_tokens 125000（比例 0.5）
-    const calibrated = scheduler.select({
+    // 上一单返回：total 143000（prompt 140000 + completion 3000），当时字符粗估 250000
+    // 本轮增量 = 266672 - 250000 - 3000 = 13672；上下文 = 143000 + 13672 = 156672 → 小档
+    const anchored = scheduler.select({
         pools,
         accounts,
         body,
-        contextSample: { promptTokens: 125000, estimate: 250000 }
+        contextSample: { promptTokens: 140000, completionTokens: 3000, totalTokens: 143000, estimate: 250000 }
     });
-    assert.equal(calibrated.contextEstimate, 266672, '原始估算仍保留，供下一轮记样本');
-    assert.equal(calibrated.contextTokens, 133336, '校准后上下文 = ceil(266672 × 0.5)');
-    assert.equal(calibrated.tier?.id, 'small', '校准后落回小档');
+    assert.equal(anchored.contextEstimate, 266672, '原始估算仍保留，供下一轮记样本');
+    assert.equal(anchored.contextSource, 'usage', '有返回样本时以返回 token 为锚');
+    assert.equal(anchored.contextTokens, 156672, '上下文 = 上一单 total + 扣掉回复后的新增粗估');
+    assert.equal(anchored.tier?.id, 'small', '锚定后落回小档');
+
+    // 增量算出来是负数时按 0，不低于上一单 total（本轮粗估与上次持平，无新增内容）
+    const flat = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 16 }),
+        contextSample: { promptTokens: 140000, completionTokens: 3000, totalTokens: 143000, estimate: 7 }
+    });
+    assert.equal(flat.contextTokens, 143000, '没有新增内容时以上一单 total 为准');
+
+    // 历史被压缩 / 改写：本轮粗估反而比上次小 → 直接按本轮粗估，不叠加旧 total
+    const compacted = scheduler.select({
+        pools,
+        accounts,
+        body: bodyOf({ max_tokens: 16 }),
+        contextSample: { promptTokens: 140000, completionTokens: 3000, totalTokens: 143000, estimate: 100000 }
+    });
+    assert.equal(compacted.contextSource, 'estimate');
+    assert.equal(compacted.contextTokens, compacted.contextEstimate, '历史压缩时按本轮粗估');
+});
+
+test('档位为空时按成员真实能力过滤：输出上限不够的条目被淘汰', () => {
+    // 档位表只有 1 条、最大输出 30000；本单输出需求 64000 → tierFor 返回 null
+    const smallMember = memberOf('a', 'small', 'acc1', {
+        maxTier: 1,
+        capabilities: { maxInputTokens: 1000000, maxOutputTokens: 30000, supportsToolCall: true }
+    });
+    const enoughMember = memberOf('b', 'enough', 'acc2', {
+        maxTier: 1,
+        capabilities: { maxInputTokens: 1000000, maxOutputTokens: 100000, supportsToolCall: true }
+    });
+    const { scheduler, pools, accounts } = setup({
+        pools: [[smallMember], [enoughMember]],
+        routing: { tiers: [{ id: 'only', label: '唯一档', context: 500000, output: 30000 }] }
+    });
+    const picked = scheduler.select({ pools, accounts, body: bodyOf({ max_tokens: 64000 }) });
+    assert.ok(picked, '输出够用的成员仍可选');
+    assert.equal(picked.tier, null, '档位表没有覆盖该输出的档');
+    assert.equal(picked.provider, 'b', '输出上限只有 3 万的成员被淘汰，不能放行');
 });
 
 test('上下文估算：极深嵌套的 tool_calls / tools 不爆栈（外部输入）', () => {

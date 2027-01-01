@@ -40,12 +40,12 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                     <tbody>
                         <tr>
                             <td>上下文</td>
-                            <td>优先用同一会话上一单成功响应的实际 prompt_tokens 校准字符估算（没有历史时按消息字符数 ÷ {{ eff.charsPerToken }}，宁多勿少，向上取整；每条消息另加 8 字开销）；再按对外模型最大上下文 {{ fmtTokens(eff.publicMaxInput) }} 封顶</td>
+                            <td>以同一会话上一单成功响应返回的 token 数为锚（total_tokens，缺省用 prompt_tokens + completion_tokens），只补本轮新增内容的粗估差值（扣掉上一单回复的 completion_tokens）；首单、没有会话 id 或历史压缩时按消息字符数 ÷ {{ eff.charsPerToken }} 粗估（每条消息另加 8 字开销；宁多勿少，向上取整）；再按对外模型最大上下文 {{ fmtTokens(eff.publicMaxInput) }} 封顶</td>
                         </tr>
                         <tr>
                             <td>输出要多少（各上限取最小）</td>
                             <td>① 客户端说要多大：请求里的 max_tokens / max_completion_tokens，不传按 {{ fmtTokens(eff.defaultMaxTokens) }} 算；<br />
-                                ② 最近实际吐多大：每个「渠道×模型」留最近 {{ eff.tierEstimateWindow }} 条成功请求的真实输出，取第 95% 大的那条再乘 {{ eff.tierEstimateSafety }}（样本不足跳过这条）；<br />
+                                ② 上一单实际吐多大：同一会话上一单成功响应返回的 completion_tokens（首单没有返回数就跳过这条）；<br />
                                 ③ 封顶：最多算到 {{ fmtTokens(eff.outputCapLimit) }}（对外模型最大输出 {{ fmtTokens(eff.publicMaxOutput) }} 与 tierOutputCap {{ fmtTokens(eff.tierOutputCap) }} 取小，0 = 不额外封顶）</td>
                         </tr>
                         <tr>

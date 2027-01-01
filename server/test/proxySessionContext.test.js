@@ -72,19 +72,36 @@ function fakeReply() {
     return reply;
 }
 
-test('会话上下文样本：成功响应记实际 prompt_tokens，下一轮同会话选路带 contextSample', async () => {
+test('会话上下文样本：成功响应记实际 usage，下一轮同会话选路带 contextSample；无 usage 不覆盖旧样本', async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = async () => ({
-        ok: true,
-        status: 200,
-        headers: { get: () => 'application/json' },
-        async json() {
-            return { id: 'x', usage: { prompt_tokens: 1200, completion_tokens: 1, total_tokens: 1201 } };
-        },
-        async text() {
-            return '';
+    let callCount = 0;
+    globalThis.fetch = async () => {
+        callCount += 1;
+        if (callCount === 2) {
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => 'application/json' },
+                async json() {
+                    return { id: 'x' };
+                },
+                async text() {
+                    return '';
+                }
+            };
         }
-    });
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async json() {
+                return { id: 'x', usage: { prompt_tokens: 1200, completion_tokens: 1, total_tokens: 1201 } };
+            },
+            async text() {
+                return '';
+            }
+        };
+    };
     try {
         const samples = [];
         const scheduler = {
@@ -153,10 +170,17 @@ test('会话上下文样本：成功响应记实际 prompt_tokens，下一轮同
         await handlers['POST /v1/chat/completions'](request, reply1);
         const reply2 = fakeReply();
         await handlers['POST /v1/chat/completions'](request, reply2);
+        const reply3 = fakeReply();
+        await handlers['POST /v1/chat/completions'](request, reply3);
 
-        assert.equal(samples.length, 2, '两单都走了正常选路');
+        assert.equal(samples.length, 3, '三单都走了正常选路');
         assert.equal(samples[0], null, '首单还没有实际用量样本');
-        assert.deepEqual(samples[1], { promptTokens: 1200, estimate: 1500 }, '第二单带上一单实际 prompt_tokens 与估算值');
+        assert.deepEqual(
+            samples[1],
+            { promptTokens: 1200, completionTokens: 1, totalTokens: 1201, estimate: 1500 },
+            '第二单带上一单返回的 prompt / completion / total 与当时字符粗估'
+        );
+        assert.deepEqual(samples[2], samples[1], '第二单响应没带 usage，不覆盖上一单样本');
     } finally {
         globalThis.fetch = originalFetch;
     }
