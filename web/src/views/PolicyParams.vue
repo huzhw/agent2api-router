@@ -88,7 +88,7 @@ const GROUPS = [
         fields: [
             { key: 'estimateCharsPerToken', label: '几个字符算 1 个 token', hint: '没有同会话上一单返回 token 时的回退估算，越小越保守（更早升大规格）', min: 0.1, step: 0.1, precision: 1 },
             { key: 'defaultMaxTokens', label: '客户端没要求时默认输出多少 token', hint: '客户端没指定输出长度时的默认值', min: 1, step: 1000 },
-            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「客户端声明 / 上一单返回的 completion_tokens / 这个封顶 / 对外模型最大输出」取最小；0 = 这一项不封顶（仍受对外模型最大输出约束）', min: 0, step: 1000 }
+            { key: 'tierOutputCap', label: '输出需求封顶（token）', hint: '档位按「客户端声明 / 上一单返回的 completion_tokens / 这个封顶 / 对外模型最大输出」取最小；0 = 这一项不封顶（仍受对外模型最大输出约束）；建议对齐档位表输出线（如 60000），卡在两档中间会让按封顶算的请求直接跳到下一档', min: 0, step: 1000 }
         ]
     },
     {

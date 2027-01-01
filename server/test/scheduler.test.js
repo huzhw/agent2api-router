@@ -1145,7 +1145,8 @@ test('上下文需求：以上一单返回 total_tokens 为锚，只补新增粗
     assert.equal(raw.tier?.id, 'mid', '没有样本时按原始估算落中档');
 
     // 上一单返回：total 143000（prompt 140000 + completion 3000），当时字符粗估 250000
-    // 本轮增量 = 266672 - 250000 - 3000 = 13672；上下文 = 143000 + 13672 = 156672 → 小档
+    // 比例 = 140000 / 250000 = 0.56；粗估差折成真 token = round(16672 × 0.56) = 9336；
+    // 扣上一单回复后增量 = 9336 - 3000 = 6336；上下文 = 143000 + 6336 = 149336 → 小档
     const anchored = scheduler.select({
         pools,
         accounts,
@@ -1154,16 +1155,21 @@ test('上下文需求：以上一单返回 total_tokens 为锚，只补新增粗
     });
     assert.equal(anchored.contextEstimate, 266672, '原始估算仍保留，供下一轮记样本');
     assert.equal(anchored.contextSource, 'usage', '有返回样本时以返回 token 为锚');
-    assert.equal(anchored.contextTokens, 156672, '上下文 = 上一单 total + 扣掉回复后的新增粗估');
+    assert.equal(anchored.contextTokens, 149336, '上下文 = 上一单 total + 按比例折算并扣掉回复后的新增量');
     assert.equal(anchored.tier?.id, 'small', '锚定后落回小档');
 
     // 增量算出来是负数时按 0，不低于上一单 total（本轮粗估与上次持平，无新增内容）
+    const flatBody = bodyOf({
+        messages: [{ role: 'user', content: 'x'.repeat(374992) }],
+        max_tokens: 16
+    });
     const flat = scheduler.select({
         pools,
         accounts,
-        body: bodyOf({ max_tokens: 16 }),
-        contextSample: { promptTokens: 140000, completionTokens: 3000, totalTokens: 143000, estimate: 7 }
+        body: flatBody,
+        contextSample: { promptTokens: 140000, completionTokens: 3000, totalTokens: 143000, estimate: 250000 }
     });
+    assert.equal(flat.contextEstimate, 250000, '构造的本轮粗估与上次一致');
     assert.equal(flat.contextTokens, 143000, '没有新增内容时以上一单 total 为准');
 
     // 历史被压缩 / 改写：本轮粗估反而比上次小 → 直接按本轮粗估，不叠加旧 total
@@ -1175,6 +1181,58 @@ test('上下文需求：以上一单返回 total_tokens 为锚，只补新增粗
     });
     assert.equal(compacted.contextSource, 'estimate');
     assert.equal(compacted.contextTokens, compacted.contextEstimate, '历史压缩时按本轮粗估');
+});
+
+test('上下文增量按样本比例折成真 token：不虚高跨档；比例失真回退粗估', () => {
+    const { scheduler, pools, accounts } = setup({
+        members: [memberOf('a', 'm1', 'acc1')],
+        routing: {
+            publicModelMaxInputTokens: 500000,
+            publicModelMaxOutputTokens: 100000,
+            tiers: [
+                { id: 'small', label: '小档', context: 250000, output: 30000 },
+                { id: 'mid', label: '中档', context: 500000, output: 30000 },
+                { id: 'big', label: '大档', context: 1000000, output: 300000 }
+            ]
+        }
+    });
+    // 粗估从 220000 涨到 360000：粗估差 14 万是字符口径，直接当 token 叠会算成 260000（虚高落中档）。
+    // 比例 = 120000/220000，折算后差值 = round(140000 * 120000/220000) = 76364，
+    // 扣回复 2000 → 增量 74364，上下文 = 122000 + 74364 = 196364 → 小档
+    const body = bodyOf({
+        messages: [{ role: 'user', content: 'x'.repeat(360000 * 1.5 - 8) }],
+        max_tokens: 16
+    });
+    const scaled = scheduler.select({
+        pools,
+        accounts,
+        body,
+        contextSample: { promptTokens: 120000, completionTokens: 2000, totalTokens: 122000, estimate: 220000 }
+    });
+    assert.equal(scaled.contextEstimate, 360000, '构造的本轮粗估为 360000');
+    assert.equal(scaled.contextSource, 'usage', '正常追加按 usage 锚定');
+    assert.equal(scaled.contextTokens, 196364, '新增量先按比例折成真 token 再扣回复');
+    assert.equal(scaled.tier?.id, 'small', '实际约 19.6 万上下文应落小档，不虚高到中档');
+
+    // 比例过高（如图片 token 占比高，prompt 10 万但粗估只有 1 万 → 比例 10）：失真回退本轮粗估
+    const highRatio = scheduler.select({
+        pools,
+        accounts,
+        body,
+        contextSample: { promptTokens: 100000, completionTokens: 500, totalTokens: 100500, estimate: 10000 }
+    });
+    assert.equal(highRatio.contextSource, 'estimate');
+    assert.equal(highRatio.contextTokens, 360000, '比例超过上限按本轮粗估');
+
+    // 比例过低（prompt 1 万但粗估 22 万 → 比例约 0.045 < 0.1）：同样回退本轮粗估
+    const lowRatio = scheduler.select({
+        pools,
+        accounts,
+        body,
+        contextSample: { promptTokens: 10000, completionTokens: 500, totalTokens: 10500, estimate: 220000 }
+    });
+    assert.equal(lowRatio.contextSource, 'estimate');
+    assert.equal(lowRatio.contextTokens, 360000, '比例低于下限按本轮粗估');
 });
 
 test('档位为空时按成员真实能力过滤：输出上限不够的条目被淘汰', () => {

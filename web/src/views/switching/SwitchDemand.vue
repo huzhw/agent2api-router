@@ -40,7 +40,7 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                     <tbody>
                         <tr>
                             <td>上下文</td>
-                            <td>以同一会话上一单成功响应返回的 token 数为锚（total_tokens，缺省用 prompt_tokens + completion_tokens），只补本轮新增内容的粗估差值（扣掉上一单回复的 completion_tokens）；首单、没有会话 id 或历史压缩时按消息字符数 ÷ {{ eff.charsPerToken }} 粗估（每条消息另加 8 字开销；宁多勿少，向上取整）；再按对外模型最大上下文 {{ fmtTokens(eff.publicMaxInput) }} 封顶</td>
+                            <td>以同一会话上一单成功响应返回的 token 数为锚（total_tokens，缺省用 prompt_tokens + completion_tokens），新增粗估差值先按「上一单真实 prompt_tokens ÷ 上次字符粗估」折成真 token，再扣掉上一单回复的 completion_tokens；首单、没有会话 id、历史压缩（本轮粗估比上次小）或样本比例失真时按消息字符数 ÷ {{ eff.charsPerToken }} 粗估（每条消息另加 8 字开销；宁多勿少，向上取整）；再按对外模型最大上下文 {{ fmtTokens(eff.publicMaxInput) }} 封顶</td>
                         </tr>
                         <tr>
                             <td>输出要多少（各上限取最小）</td>

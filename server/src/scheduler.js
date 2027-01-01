@@ -32,7 +32,8 @@ import {
  *   ⑧ 成本（costMode=tiebreak 时）/ 渠道名：兜底。
  *   capDesc 口径（channelPriorityMode=capDesc）退回老口径：不按规格分批，直接按模型评分高的先选，其余键顺序不变。
  * - 档位按本轮上下文 / 输出选最小够用：上下文以同会话上一单成功响应返回的 usage 为锚
- *   （total_tokens 为锚，只补新增内容粗估差值；首单 / 无样本才纯字符粗估），并受对外模型最大上下文封顶；
+ *   （total_tokens 为锚，新增粗估差值先按样本比例折成真 token 再扣上一单 completion_tokens；首单 / 无样本才纯字符粗估），
+ *   并受对外模型最大上下文封顶；
  *   输出需求 = min(客户端声明, 上一单返回的 completion_tokens, tierOutputCap, 对外模型最大输出)，
  *   不拿声明值定档（声明是上限，照广告值抄回来恒 300K 会把小规格成员全挡掉）；
  *   按档表顺次找第一条「上下文够 && 输出够」的规格，不按固定升级线一步跳最大档；档位只做硬门槛，不参与挑模型；
@@ -46,6 +47,14 @@ import {
  *
  * 排序键的实现（打分、尝试顺序、跨渠道比较器）都在 channelOrder.js，与「调度排序」页共用同一份。
  */
+
+/**
+ * 会话样本「真 token / 字符粗估」比例的合理区间：正常文本会话粗估高于真 token（比例多落在 0.3～0.6），
+ * 中文密度高时真 token 可能多于字符粗估（比例 > 1，所以上限不能卡 1）；图片 / 音频等非文本 token
+ * 计进了 prompt_tokens 却不进字符粗估，会把比例抬得很高，超出区间说明样本失真，回退本轮字符粗估。
+ */
+const SAMPLE_RATIO_MIN = 0.1;
+const SAMPLE_RATIO_MAX = 3;
 
 /**
  * 「渠道 + 账号」排除键：本单重试时用来记住哪些号已经试过且不该再试。
@@ -237,9 +246,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
      * 口径（02-03）：
      * - 无样本 / 样本不合法（首单、无会话 id、上次响应没带 usage）：直接用本轮字符粗估；
      * - 本轮粗估反而比上次小：历史被压缩或改写，不叠加旧值，回到本轮粗估；
+     * - 样本比例失真：比例 = prompt_tokens / 上次粗估不在合理区间（如图片 token 占比过高把比例抬高），
+     *   增量折算不可信，回退本轮粗估；
      * - 正常追加：锚 = 上一单返回的 total_tokens（缺失时 prompt + completion）；
-     *   增量 = max(0, 本轮粗估 - 上次粗估 - 上一单 completion_tokens)
-     *   —— 上一单回复原文已包含在 total_tokens 里，又会出现在本轮请求体里，必须扣掉避免重复计。
+     *   增量 = max(0, round((本轮粗估 - 上次粗估) × (prompt_tokens / 上次粗估)) - 上一单 completion_tokens)
+     *   —— 粗估差先按比例折成真 token，再扣上一单回复（回复已在 total_tokens 里、又会出现在本轮请求体里），
+     *      避免拿虚胖的字符粗估差直接当真 token 叠加导致虚高。
      * 返回值不带封顶，调用方统一按对外最大上下文收敛。
      *
      * @param {number} estimate 本轮字符粗估
@@ -265,6 +277,10 @@ export function createScheduler({ config, channelState, registry, metrics = null
         if (raw < sampleEstimate) {
             return { tokens: raw, source: 'estimate' };
         }
+        const ratio = promptTokens / sampleEstimate;
+        if (!Number.isFinite(ratio) || ratio < SAMPLE_RATIO_MIN || ratio > SAMPLE_RATIO_MAX) {
+            return { tokens: raw, source: 'estimate' };
+        }
         let completionKnown = 0;
         if (contextSample.completionTokens !== null
             && contextSample.completionTokens !== undefined
@@ -278,7 +294,8 @@ export function createScheduler({ config, channelState, registry, metrics = null
         if (!Number.isFinite(totalTokens) || totalTokens <= 0 || totalTokens < promptTokens) {
             totalTokens = promptTokens + completionKnown;
         }
-        let delta = raw - sampleEstimate - completionKnown;
+        const scaledDelta = Math.round((raw - sampleEstimate) * ratio);
+        let delta = scaledDelta - completionKnown;
         if (delta < 0) {
             delta = 0;
         }
