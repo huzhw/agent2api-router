@@ -5,13 +5,10 @@
  * ① 「这个号今天多了多少积分？」—— 余额涨了的那部分（含签到、赠送、充值）；
  * ② 「这次签到得了多少积分？」—— 签到回执里的具体金额。
  *
- * ── 为什么 ① 要分两档口径 ──────────────────────────────────────
- * 网关的 `account_credit_daily` 只在一天结束时才结算「当日已用」，
- * 所以：
- * - 已结算的日子：当日新增 =（今日末次余额 − 昨日末次余额）+ 当日已用 —— 精确；
- * - 当天（还没结算）：只有余额采样曲线，只能把「余额上涨的部分」加起来 —— 估算。
- * 两档在页面上必须分开标注（`exact` / `estimate`），估算档写「（估）」，
- * 不把两种口径混在同一张表里让人对不上账。
+ * ── 两档口径 ─────────────────────────────────────────────────────
+ * 主口径是余额曲线：把余额上涨的部分加起来（含签到、赠送、充值）。
+ * 曲线为 0、但网关已结算的「当日已用」> 0 时，用结算值补位（`settled`）。
+ * 两档在页面上按 `curve` / `settled` 标出，不混成一套说法。
  *
  * ── 为什么主口径是「曲线」而不是「末次差 + 已用」────────────────────
  * 网关的「当日已用」（`account_credit_daily.credit_used`）只统计**消耗**，
@@ -26,12 +23,6 @@
  * - 曲线值（余额上涨累计）> 0 → 用曲线值（标 `curve`）；
  * - 曲线值 = 0 但结算值 > 0（当天确实涨过、只是后来被刷回）→ 用结算值（标 `settled`）；
  * - 两法都拿不到 → 读不到（页面写「—」），绝不拿 0 冒充。
- *
- * ── 补一档：跟 Trae 一致（`fixed`）──────────────────────────────
- * 网关不为 script 插件渠道（trae-cn）写余额采样，它的曲线永远是空的。
- * trae-cn 与 trae 同一套签到奖励，所以当天签到成功、且自己没有曲线数据时，
- * 当日新增直接取 trae 当天的值（标 `fixed`，不冒充实测曲线）；
- * 自己有数据时优先用自己的，不借。
  *
  * 曲线值的算法：跨夜上涨（今天首笔采样相对昨天末笔采样的上涨）+ 当天内所有相邻采样的上涨。
  * 前者补「夜里签到、早上第一笔采样才看到」那一笔，后者补「白天分多次到账」。
@@ -48,13 +39,6 @@
 /** 口径档位：曲线（余额上涨累计，主口径）/ 结算（网关已结算值，补曲线为 0 的场景）。 */
 export const CREDIT_ADDED_CURVE = 'curve';
 export const CREDIT_ADDED_SETTLED = 'settled';
-/** 口径档位：跟 Trae 一致（trae-cn 不写余额采样，当天签到成功时直接取 Trae 当天的值）。 */
-export const CREDIT_ADDED_FIXED = 'fixed';
-/** 值转借的渠道：Trae CN · Magpie（网关 script 插件渠道，没有余额采样）。 */
-export const TRAE_CN_PROVIDER = 'trae-cn';
-/** 兼容旧名：曲线口径即「精确」的估算式。 */
-export const CREDIT_ADDED_EXACT = CREDIT_ADDED_CURVE;
-export const CREDIT_ADDED_ESTIMATE = CREDIT_ADDED_CURVE;
 
 /**
  * 数值字段 → number 或 null（空串、非数字都算「不知道」，不落成 0）。
@@ -314,41 +298,6 @@ export function computeDailyAdded({ samplesByDay, day, used = null }) {
         kind: CREDIT_ADDED_SETTLED,
         balanceEnd: last.remaining,
         samples
-    };
-}
-
-/**
- * trae-cn 的「当日新增」跟 trae 一致：判定能不能借 trae 当天的值。
- *
- * 为什么要这一档：网关不为 script 插件渠道（trae-cn）写余额采样，
- * 它自己的曲线永远是空的；但它与 trae 同一套签到奖励，当天签到成功时，
- * 当日新增直接取 trae 当天的值（标 `fixed`，不冒充实测曲线）。
- * 自己有结果时优先用自己的，不借。
- *
- * @param {object} input 判定输入
- * @param {string} input.provider 账号所属渠道
- * @param {boolean} input.hasOwnResult 该号该天是否已有自测结果（curve / settled）
- * @param {boolean} input.checkinOk 当天签到是否成功（网关 checkin_records ok=1）
- * @param {number|null} input.sourceAdded trae 当天的当日新增（null = trae 那边也没有）
- * @returns {{added:number, kind:string}|null} 借到的值；不该借返回 null
- */
-export function resolveBorrowedAdded({ provider, hasOwnResult, checkinOk, sourceAdded }) {
-    if (provider !== TRAE_CN_PROVIDER) {
-        return null;
-    }
-    if (hasOwnResult) {
-        return null;
-    }
-    if (!checkinOk) {
-        return null;
-    }
-    const value = numberOrNull(sourceAdded);
-    if (value === null) {
-        return null;
-    }
-    return {
-        added: Math.round(value * 10000) / 10000,
-        kind: CREDIT_ADDED_FIXED
     };
 }
 

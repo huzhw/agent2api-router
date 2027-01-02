@@ -14,11 +14,8 @@ import {
     normalizeClaimCredit,
     summarizeByDay,
     summarizeByDayProvider,
-    resolveBorrowedAdded,
     CREDIT_ADDED_CURVE,
-    CREDIT_ADDED_SETTLED,
-    CREDIT_ADDED_FIXED,
-    TRAE_CN_PROVIDER
+    CREDIT_ADDED_SETTLED
 } from '../../shared/creditDaily.js';
 
 /**
@@ -194,63 +191,6 @@ test('computeDailyAdded 余额只降不涨 → 记 0（今天确实没涨，有�
     const result = computeDailyAdded({ samplesByDay: grouped, day: '2026-12-26', used: 0 });
     assert.equal(result.kind, CREDIT_ADDED_SETTLED);
     assert.equal(result.added, 0);
-});
-
-test('resolveBorrowedAdded trae-cn 签到成功 → 取 trae 当天的值（fixed 档）', () => {
-    const result = resolveBorrowedAdded({
-        provider: TRAE_CN_PROVIDER,
-        hasOwnResult: false,
-        checkinOk: true,
-        sourceAdded: 50
-    });
-    assert.deepEqual(result, { added: 50, kind: CREDIT_ADDED_FIXED });
-});
-
-test('resolveBorrowedAdded trae-cn 没签到 → 不借（null）', () => {
-    const result = resolveBorrowedAdded({
-        provider: TRAE_CN_PROVIDER,
-        hasOwnResult: false,
-        checkinOk: false,
-        sourceAdded: 50
-    });
-    assert.equal(result, null);
-});
-
-test('resolveBorrowedAdded trae-cn 自己有结果 → 优先用自己的，不借', () => {
-    const result = resolveBorrowedAdded({
-        provider: TRAE_CN_PROVIDER,
-        hasOwnResult: true,
-        checkinOk: true,
-        sourceAdded: 50
-    });
-    assert.equal(result, null);
-});
-
-test('resolveBorrowedAdded trae 当天没有值 → 不写（不拿 0 冒充）', () => {
-    const result = resolveBorrowedAdded({
-        provider: TRAE_CN_PROVIDER,
-        hasOwnResult: false,
-        checkinOk: true,
-        sourceAdded: null
-    });
-    assert.equal(result, null);
-});
-
-test('resolveBorrowedAdded 别的渠道不借；trae 当天是 0 就借 0', () => {
-    const other = resolveBorrowedAdded({
-        provider: 'trae',
-        hasOwnResult: false,
-        checkinOk: true,
-        sourceAdded: 50
-    });
-    assert.equal(other, null);
-    const zero = resolveBorrowedAdded({
-        provider: TRAE_CN_PROVIDER,
-        hasOwnResult: false,
-        checkinOk: true,
-        sourceAdded: 0
-    });
-    assert.deepEqual(zero, { added: 0, kind: CREDIT_ADDED_FIXED });
 });
 
 test('parseClaimAmount 认得现网各种回执写法', () => {

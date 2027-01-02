@@ -38,7 +38,7 @@
 - **区间限制读数**：有读数照判迟滞（不按 6 小时 / `stale` 判过期放行），读数缺失 / 查询失败判跳过、**绝不拿 0 冒充**、不清放量标记 → `04-06`
 - 余额区间限制是**迟滞**：读数 ≥ `ceil` 才放量，掉到 `floor` 才重新攒分（攒分停选只是账号门卫，**不放宽换号锁**）；标记按账号持久化、**不跨天清零**；来源下拉直接选网关限制器参数 `sourceId`（`account`=总积分，精确按 id 读数，旧 `window` 配置兼容照旧）；**绝不定时或保存时写网关限制器**（与网关互不覆盖），只有页面手动点「同步到网关」才写一次（只对 agent2api、只改精确匹配来源组的 `threshold`、**不改 `sourceId`、不猜第一个组**、与保留积分共用 `limiterWriteLock` 串行）→ `04-07`～`04-09`
 - **单号日调用上限**只放 Router 门卫（默认关闭，按渠道族配，保存严格校验 400），超限只跳过该号到北京次日 0 点，**不写网关 `limiterGroups` / 冷却锁、不放宽换号锁**；限制器页「网关条件组命中」与「Router 自有闸」分开显示与计数，禁写「网关标记受限」 → `04-11` / `04-12`
-- **每日新增积分**主口径是**余额曲线**（跨夜上涨 + 日内正向增量），不是「末次差 + 已用」（每日回满型渠道会整段漏掉）；曲线为 0 才用网关结算值；trae-cn 无余额采样，当天签到成功且自己没有曲线时取 trae 当天值（档位 `fixed`，自己有结果优先用自己的，trae 无值不写）；算不出写「—」**不拿 0 冒充**；禁加「新增 / 余额倍数」阈值（余额清零后一次性到账几百是正常场景）；台账落自己表 `router_credit_daily`（只读网关、upsert 覆盖不累加、留 400 天），**单位不跨渠道相加** → `04-13`～`04-15`
+- **每日新增积分**主口径是**余额曲线**（跨夜上涨 + 日内正向增量），不是「末次差 + 已用」（每日回满型渠道会整段漏掉）；曲线为 0 才用网关结算值；「今日 +N」徽章只认当天台账行、没有就回落签到所得；算不出写「—」**不拿 0 冒充**；禁加「新增 / 余额倍数」阈值（余额清零后一次性到账几百是正常场景）；台账落自己表 `router_credit_daily`（只读网关、upsert 覆盖不累加、留 400 天），**单位不跨渠道相加** → `04-13`～`04-14`
 
 **`05` 签到与余额巡检**
 - 网关两类自动签到由 Router **每 5 分钟自动停掉**，签到全部由 Router 跑；主轮全天错峰、23:30 封顶，每个号不得早于平台自带窗口（条目默认 `time` 不是渠道下限）；晚场轮 19:00–22:00 **只补 Trae**，22:00 后绝不上游 → `05-01`～`05-05`
@@ -66,4 +66,4 @@
 - 查笔记本生产健康 `xh http://192.168.1.3:18796/healthz`（JSON 用 `jq`）；查笔记本 `/api/router/*` 要在笔记本本机（或经 WinRM）请求 `http://127.0.0.1:18796/api/...`（`/api/*` 有 Host 白名单，跨机用 `192.168.1.3` 会 403）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；主力机依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
 - 笔记本发版 / 重启：`node scripts/deploy-laptop.mjs --dry-run`（只读差异）/ `node scripts/deploy-laptop.mjs`（只同步不重启）/ `node scripts/deploy-laptop.mjs --restart`（同步并重启 Running 服务；Stopped 服务只在正式切换时显式 `--start`），走 WinRM 凭据 `C:\Users\Administrator\.laptop-ops-cred.xml`；笔记本 NSSM 路径 `D:\ServerStack\nssm\nssm.exe`；项目级技能：`router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，`upgrade-agent2api-gateway`（笔记本网关升级 / 回滚）= `node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs`，`balance-range-setup`（余额区间限制的判定与配置，文档型）= `skills/balance-range-setup/SKILL.md`，真身都在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-08`～`08-12`、`08-15`
 
-最后修改：2027-01-01
+最后修改：2027-01-02

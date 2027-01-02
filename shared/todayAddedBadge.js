@@ -59,7 +59,7 @@ export function beijingDayKey(ts) {
  * 解析「今日 +N」徽章文案与悬浮说明。
  *
  * @param {object} input 输入
- * @param {object|null} [input.ledgerRow] 台账行（含 added / added_kind / checkin_credit / unit）
+ * @param {object|null} [input.ledgerRow] 台账行（含 stat_date / added / added_kind / checkin_credit / unit）
  * @param {object|null} [input.makeupItem] 每日签到今日项（含 status / credit / message）
  * @param {string} [input.makeupDate] 每日签到状态里的 today.date（YYYY-MM-DD）
  * @param {string} input.todayDayKey 北京当天日期键（YYYY-MM-DD）
@@ -88,6 +88,15 @@ export function resolveTodayAddedBadge(input = {}) {
         formatAmount = input.formatAmount;
     }
 
+    // 台账行必须是「今天」那一行：昨天/更早的行不能当「今日 +N」显示。
+    // 采集有先后，今天还没采样时接口仍会返回昨天的行；不拦就会把昨天的数搬到今天。
+    if (ledgerRow && ledgerRow.stat_date !== null && ledgerRow.stat_date !== undefined) {
+        const rowDay = String(ledgerRow.stat_date).trim();
+        if (rowDay !== '' && todayDayKey !== '' && rowDay !== todayDayKey) {
+            ledgerRow = null;
+        }
+    }
+
     // 单位缺省写「积分」，显式判空不用短路兜底
     let unit = '积分';
     if (ledgerRow) {
@@ -109,9 +118,6 @@ export function resolveTodayAddedBadge(input = {}) {
             lines.push('其中签到所得 ' + formatAmount(ledgerRow.checkin_credit) + ' ' + unit);
         }
         lines.push('口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值');
-        if (ledgerRow.added_kind === 'fixed') {
-            lines.push('Trae CN · Magpie 不写余额采样，当日新增跟 Trae 当天一致（值转借）');
-        }
         return {
             text: '今日 +' + formatAmount(added) + ' ' + unit,
             title: lines.join('\n'),

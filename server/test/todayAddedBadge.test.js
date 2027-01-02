@@ -23,14 +23,22 @@ test('兼容链第一级：台账 added > 0 时优先用原主口径，压过后
     assert.ok(view.title.includes('口径：当日新增 = 余额涨的那部分，含签到 / 赠送 / 充值'));
 });
 
-test('兼容链第一级：fixed 档位保留原「值转借」提示与缺省单位', () => {
-    const view = resolveTodayAddedBadge({
-        ledgerRow: { added: 50, added_kind: 'fixed', checkin_credit: 50, unit: null },
+test('兼容链第一级：台账行不是今天时不认，避免把昨天的数显示成今天', () => {
+    const stale = resolveTodayAddedBadge({
+        ledgerRow: { stat_date: '2026-12-29', added: 550, added_kind: 'curve', checkin_credit: 50, unit: '积分' },
+        makeupItem: { status: 'done', credit: 50, message: '+50 积分' },
+        makeupDate: TODAY,
         todayDayKey: TODAY
     });
-    assert.equal(view.source, 'added');
-    assert.equal(view.text, '今日 +50 积分');
-    assert.ok(view.title.includes('值转借'));
+    assert.equal(stale.source, 'makeup');
+    assert.equal(stale.text, '今日 +50 积分');
+
+    const today = resolveTodayAddedBadge({
+        ledgerRow: { stat_date: TODAY, added: 50, added_kind: 'curve', checkin_credit: 50, unit: '积分' },
+        todayDayKey: TODAY
+    });
+    assert.equal(today.source, 'added');
+    assert.equal(today.text, '今日 +50 积分');
 });
 
 test('兼容链第二级：added=0 但 checkin_credit 有值（MiniMax Code 场景）回落显示签到所得', () => {

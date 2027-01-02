@@ -18,7 +18,6 @@ import { maskAccount, maskAccountName } from '../mask.js';
  * ── 口径（判据在 shared/creditDaily.js，后端与前端同一份）────────────
  * - 「当日新增」= 余额涨的那部分，含签到 / 赠送 / 充值，**不等于**签到所得；
  * - 档位 `curve` = 余额上涨累计（主口径）；`settled` = 曲线为 0 时用网关结算值；
- *   `fixed` = 跟 Trae 一致（Trae CN · Magpie 无余额采样，当天签到成功时取 Trae 当天的值）；
  * - 算不出（缺采样）写「—」，绝不拿 0 冒充「今天没涨」；
  * - 单位不跨渠道相加：积分 / credits / 魔粒各算各的，页面上分开列。
  *
@@ -129,8 +128,7 @@ function fmtExact(value) {
 }
 
 /**
- * 档位文案：曲线口径是主口径；结算口径是补位（余额被刷回固定值时用）；
- * `fixed` 是 trae-cn 的值转借（跟 Trae 当天一致，不冒充实测曲线）。
+ * 档位文案：曲线口径是主口径；结算口径是补位（余额被刷回固定值时用）。
  */
 function kindText(kind) {
     if (kind === 'curve') {
@@ -138,9 +136,6 @@ function kindText(kind) {
     }
     if (kind === 'settled') {
         return '网关结算';
-    }
-    if (kind === 'fixed') {
-        return '跟 Trae 一致';
     }
     return '—';
 }
@@ -176,9 +171,6 @@ function addedCell(row) {
     }
     if (row?.checkin_source === 'receipt') {
         parts.push('签到所得来自回执原文解析（网关结构化字段缺失）');
-    }
-    if (row?.added_kind === 'fixed') {
-        parts.push('Trae CN · Magpie 不写余额采样，当日新增跟 Trae 当天一致（值转借）');
     }
     return { text: `${fmtExact(added)} ${unit}`, title: parts.join('\n') };
 }
@@ -329,7 +321,7 @@ onBeforeUnmount(() => {
                 <span class="cd-note-title">口径</span>
                 <ul>
                     <li>「当日新增」= 余额涨的那部分，含签到 / 赠送 / 充值，<b>不等于</b>签到所得；两者分开列。</li>
-                    <li>档位「余额曲线」= 按余额采样累计上涨（主口径）；「网关结算」= 曲线为 0 时用网关的当日已用补；「跟 Trae 一致」= Trae CN · Magpie 无余额采样，当天签到成功时取 Trae 当天的值。</li>
+                    <li>档位「余额曲线」= 按余额采样累计上涨（主口径）；「网关结算」= 曲线为 0 时用网关的当日已用补。</li>
                     <li>多钱包渠道（如 ModelScope 的每日 / 每月 / 长期积分）里网关采样只覆盖一个钱包，这类渠道的当日新增会偏小。</li>
                     <li>数据源是 Router 自己的台账表（只读网关采样后落的）；后台每 10 分钟补今天、每天 04:20 结算昨天。</li>
                 </ul>

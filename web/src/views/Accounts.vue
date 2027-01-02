@@ -192,7 +192,7 @@ async function loadTodayCredits(seq) {
             rows = payload.rows;
         }
         const map = new Map();
-        // 台账按日期倒序返回；同号多行时取最新那天（今天）
+        // 台账按日期倒序返回；同号多行时先取最新一行，是否算今天由 resolveTodayAddedBadge 按 stat_date 校验
         for (const row of rows) {
             let id = '';
             if (row && row.account_id !== null && row.account_id !== undefined) {
