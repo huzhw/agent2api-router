@@ -11,6 +11,7 @@ import { createRegistry } from './registry.js';
 import { createGatewayClient } from './gatewayClient.js';
 import { isSafeScriptIconFile } from './providerIcons.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
+import { createCustomCheckin } from './customCheckin/index.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { createBalanceRange, validateBalanceRangeInput } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
@@ -759,6 +760,22 @@ const checkinMakeup = createCheckinMakeup({
     logLine
 });
 
+// 自定义签到（小浣熊每日积分）：网关导出登录态 → 本机 workbuddy2api-hub 导入并领取，
+// 凭证只在调用轮内存里传（不落盘不进日志）；hub 版本与升级检查一并归这里展示
+const customCheckinClient = createGatewayClient(config);
+const customCheckin = createCustomCheckin({
+    dataDir: DATA_DIR,
+    logLine,
+    gatewayClient: {
+        /** 导出网关全量账号（含 accessToken）；每次现读 Key，Key 不落地 */
+        async exportAccounts(timeoutMs) {
+            customCheckinClient.setKey(readGatewayKey(config));
+            return customCheckinClient.exportAccounts(timeoutMs);
+        }
+    },
+    hubBaseUrl: process.env.WB_HUB_BASE_URL
+});
+
 // 保留积分（网关层）：每天把「余额低于阈值跳过」限制器的阈值换成当天随机值写回网关账号
 const reserveClient = createGatewayClient(config);
 const gatewayReserve = createGatewayReserve({
@@ -994,6 +1011,8 @@ scheduleConfigRecovery();
 // 先自动停掉网关自动签到，再启动 Router 自己的签到轮
 gatewayCheckinSwitch.start();
 checkinMakeup.start();
+// 自定义签到（小浣熊每日积分）：进程内定时主轮/晚场轮，启动 10 秒后先刷账号快照与版本检查
+customCheckin.start();
 // 余额巡检：按渠道排节拍逐号查余额（网关自动查询需先关闭，巡检每拍开跑前会再核对）
 balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
@@ -4630,6 +4649,60 @@ app.get('/api/router/makeup/status', async () => ({
 // GET 不再吃 force=1（跳缓存会真打网关 API，GET 可被跨站 <img> 触发）；手动刷新走 POST。
 app.get('/api/router/makeup/gateway', async () => gatewayCheckinSwitch.status(false));
 app.post('/api/router/makeup/gateway/refresh', async () => gatewayCheckinSwitch.status(true));
+
+// ---- 自定义签到（小浣熊每日积分，与上方每日签到完全独立）----
+// GET 只读本地状态快照（不打网关、不打 hub、不开浏览器，防跨站 <img> 触发外部动作）
+app.get('/api/router/custom-checkin/status', async () => customCheckin.status());
+
+// 手动同步并刷新：网关导出 → hub 导入 + 读 hub 账号清单与当前版本（不开浏览器、不领取）
+app.post('/api/router/custom-checkin/refresh', async (request, reply) => {
+    const result = await customCheckin.refreshSnapshot();
+    if (!result.ok) {
+        reply.code(502).send({ error: result.message });
+        return;
+    }
+    return result.status;
+});
+
+// 保存定时配置（严格校验，非法回 400）
+app.post('/api/router/custom-checkin/config', async (request, reply) => {
+    try {
+        let body = {};
+        if (request.body) {
+            body = request.body;
+        }
+        return customCheckin.saveConfig(body);
+    } catch (err) {
+        if (err && err.isValidation) {
+            reply.code(400).send({ error: String(err.message) });
+            return;
+        }
+        throw err;
+    }
+});
+
+// 手动立即领取：uids 传 hub 账号 uid 数组（单号领取），不传 = 全部号；跑着时回 409
+app.post('/api/router/custom-checkin/run', async (request, reply) => {
+    let body = {};
+    if (request.body) {
+        body = request.body;
+    }
+    const result = customCheckin.runNow({ uids: body.uids });
+    if (!result.ok) {
+        if (result.reason === 'running') {
+            reply.code(409).send({ error: result.message });
+            return;
+        }
+        reply.code(400).send({ error: result.message });
+        return;
+    }
+    return result;
+});
+
+// 版本与升级检查：hub 当前版本 + Router 直查 GitHub 最新发布（结果落状态缓存 6 小时）
+app.post('/api/router/custom-checkin/hub/check-update', async () => ({
+    versionCheck: await customCheckin.refreshVersionCheck()
+}));
 
 /**
  * 签到中心每渠道进度（总览渠道卡右下角「已签 x / y」）：

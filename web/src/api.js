@@ -685,6 +685,49 @@ export async function fetchBalancePatrol() {
 }
 
 /**
+ * 自定义签到（小浣熊每日积分，独立于每日签到）：状态、刷新、配置、手动领取、版本检查。
+ */
+export async function fetchCustomCheckinStatus() {
+    return requestJson('/api/router/custom-checkin/status');
+}
+
+export async function refreshCustomCheckinAccounts() {
+    return requestJson('/api/router/custom-checkin/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+export async function saveCustomCheckinConfig(patch) {
+    return requestJson('/api/router/custom-checkin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+    });
+}
+
+export async function runCustomCheckinNow(uids) {
+    const body = {};
+    if (Array.isArray(uids)) {
+        body.uids = uids;
+    }
+    return requestJson('/api/router/custom-checkin/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}
+
+export async function checkCustomCheckinHubUpdate() {
+    return requestJson('/api/router/custom-checkin/hub/check-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
  * 手动立即巡检：逐渠道各查一个号（后台串行跑）。巡检没开 / 正在跑时后端回 409。
  */
 export async function runBalancePatrolNow() {

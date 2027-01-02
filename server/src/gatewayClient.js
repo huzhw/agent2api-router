@@ -153,6 +153,22 @@ export function createGatewayClient(config) {
             };
         },
         /**
+         * 导出全部账号（GET /api/accounts/export，含 accessToken）。
+         * 只由「自定义签到」同步小浣熊登录态使用：调用方只取 raccoon-plugin 的
+         * accessToken 原样转发给本机 hub，不落盘、不进日志、不进接口返回。
+         */
+        async exportAccounts(timeoutMs = 30 * 1000) {
+            const payload = await getJson('/api/accounts/export', timeoutMs);
+            let data = payload;
+            if (payload && payload.data && typeof payload.data === 'object') {
+                data = payload.data;
+            }
+            if (data && Array.isArray(data.accounts)) {
+                return data.accounts;
+            }
+            return [];
+        },
+        /**
          * 写账号的限制器条件组（PATCH /api/accounts/{id} 的 limiterGroups）。
          *
          * 网关的限制器是整组替换语义：调用方必须把当前整组原样带回、只改要改的阈值，
