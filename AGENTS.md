@@ -47,6 +47,7 @@
 - 余额巡检与网关自动余额查询**互斥是硬的**（保存时 409 + 运行期每拍复核）；查询分三档错峰（组锁 20 秒 / 全局 gap / 新号错开）→ `05-11` / `05-14` / `05-16`
 - 余额巡检查询失败按连续失败次数退避（≥5 分钟起翻倍、60 分钟封顶，成功一次即恢复），退避中不被新请求拉前；失败只标「余额查询异常」，**绝不锁号或影响对话选路** → `05-17`
 - **签到所得**读网关 claim 的结构化字段 `credit` / `streak`（回执文案正则只作兜底 —— 历史上只有约 1/4 的回执写了数量）；读不到写「—」，`credit=0` 归成「今天没新到账」**不显示 0 积分** → `05-18`
+- 自定义签到（小浣熊 / Loomy）必须复用该账号在网关绑定的代理出口（小浣熊经 hub 代理槽 + 本机桥、Loomy 带节点代理），节点缺失 / 停用 / 参数不全直接跳过该号，**绝不回退直连**；凭证与代理账密只在内存 / stdin，不落盘不进日志 → `05-19`
 
 **`06` 接入层**
 - 内核只认 AccessHub；**加一家接入只写适配器 + 配置**，内核不改 → `06-01` / `06-03`
@@ -66,4 +67,4 @@
 - 查笔记本生产健康 `xh http://192.168.1.3:18796/healthz`（JSON 用 `jq`）；查笔记本 `/api/router/*` 要在笔记本本机（或经 WinRM）请求 `http://127.0.0.1:18796/api/...`（`/api/*` 有 Host 白名单，跨机用 `192.168.1.3` 会 403）；查库用 DBX（库 `daily_panel`）只读排查 `router_*`，写库走管理台；查代码用 codegraph 先 explore 再改；主力机依赖安装 `npm install --registry=https://registry.npmmirror.com`（`server/` 与 `web/` 分别装）
 - 笔记本发版 / 重启：`node scripts/deploy-laptop.mjs --dry-run`（只读差异）/ `node scripts/deploy-laptop.mjs`（只同步不重启）/ `node scripts/deploy-laptop.mjs --restart`（同步并重启 Running 服务；Stopped 服务只在正式切换时显式 `--start`），走 WinRM 凭据 `C:\Users\Administrator\.laptop-ops-cred.xml`；笔记本 NSSM 路径 `D:\ServerStack\nssm\nssm.exe`；项目级技能：`router-rule-audit`（只读审计）= `node skills/router-rule-audit/scripts/audit.mjs`，`upgrade-agent2api-gateway`（笔记本网关升级 / 回滚）= `node skills/upgrade-agent2api-gateway/scripts/upgrade-gateway.mjs`，`balance-range-setup`（余额区间限制的判定与配置，文档型）= `skills/balance-range-setup/SKILL.md`，真身都在 `skills/`、本机 `.zcode/skills/` 是 Junction → `08-08`～`08-12`、`08-15`
 
-最后修改：2027-01-02
+最后修改：2027-01-03
