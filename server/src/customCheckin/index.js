@@ -20,6 +20,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { startSocksBridge } from './socksBridge.js';
+import { resolveAccountProxyPolicy, parseProxyPoolItems, canBridgeSocks5 } from './proxyPolicy.js';
 
 /** 默认定时配置：主轮 09:37、晚场轮 20:37（北京），与外置计划任务同一时刻 */
 export const DEFAULT_CUSTOM_CHECKIN_CONFIG = {
@@ -36,6 +38,15 @@ export const TICK_MS = 30 * 1000;
 
 /** hub 上游仓库（版本检查用） */
 export const HUB_REPOSITORY = 'thntime/workbuddy2api-hub';
+
+/** Router 托管在 hub 里的代理槽 id 前缀（每次同步只替换这一前缀，保留面板手工配的槽） */
+const MANAGED_SLOT_PREFIX = 'gw-';
+
+/** 代理不可用 / 网关里找不到账号时绑定的阻断槽 id（连本机 1 端口，失败也不回退直连） */
+export const BLOCKED_SLOT_ID = 'gw-blocked';
+
+/** 阻断槽的地址：本机未监听的端口，hub 无论 HTTP 探测还是浏览器领取都只会连接失败 */
+const DEAD_PROXY_SLOT_URL = 'http://127.0.0.1:1';
 
 /** GitHub releases API（Router 侧直查，不走 hub 的 /updates/check） */
 const GITHUB_RELEASES_URL = 'https://api.github.com/repos/' + HUB_REPOSITORY + '/releases?per_page=10';
@@ -377,6 +388,30 @@ export function jwtUserId(token) {
 }
 
 /**
+ * 按网关出口策略生成 Router 托管在 hub 里的代理槽 id（纯函数）。
+ * - 直连号不需要槽，返回空串（同步时会清掉 hub 侧旧绑定）；
+ * - 代理池号按网关 proxyId 一一对应生成稳定 id，节点缺失/停用时用同一个 id 指向阻断槽地址；
+ * - 没写 proxyId 的非直连号统一落到阻断槽，绝不回退直连。
+ *
+ * @param {object} policy resolveAccountProxyPolicy 的返回
+ * @returns {string}
+ */
+export function hubSlotIdForPolicy(policy) {
+    if (!policy || policy.mode === 'direct') {
+        return '';
+    }
+    let rawId = '';
+    if (policy.proxyId) {
+        rawId = String(policy.proxyId);
+    }
+    if (!rawId) {
+        return BLOCKED_SLOT_ID;
+    }
+    const safeId = rawId.replace(/[^A-Za-z0-9._-]/g, '_');
+    return MANAGED_SLOT_PREFIX + safeId;
+}
+
+/**
  * 创建自定义签到模块实例。
  *
  * @param {object} deps 外部依赖注入（单测用内存替身，不碰真实网关 / hub / 外网）
@@ -419,6 +454,19 @@ export function createCustomCheckin(deps) {
     if (typeof deps.jitterMaxMin === 'number' && deps.jitterMaxMin >= 0) {
         jitterMaxMin = deps.jitterMaxMin;
     }
+
+    // 只读读取网关 kv.proxyPool 原值（由 index.js 包好只读网关库 SQL；单测可注入替身）
+    let readProxyPoolKv = null;
+    if (typeof deps.readProxyPoolKv === 'function') {
+        readProxyPoolKv = deps.readProxyPoolKv;
+    }
+    // 本地 HTTP CONNECT 中转桥工厂（单测注入替身，不真监听端口）
+    let startBridge = startSocksBridge;
+    if (typeof deps.startBridge === 'function') {
+        startBridge = deps.startBridge;
+    }
+    // Router 托管的本地中转桥：slotId -> { key, serverUrl, close }
+    const bridges = new Map();
 
     const stateFile = path.join(dataDir, 'custom-checkin-state.json');
 
@@ -594,20 +642,180 @@ export function createCustomCheckin(deps) {
                 credits,
                 checkin,
                 disabled: a.disabled === true,
-                needsRelogin: a.needs_relogin === true
+                needsRelogin: a.needs_relogin === true,
+                proxySlot: str(a.proxy_slot)
             });
         }
         return rows;
     }
 
     /**
-     * 从网关导出 raccoon-plugin 账号并导入 hub（只导 access_token，不带 refresh_token；
-     * uid 留空时 hub 自己解 JWT sub）。返回计数与人话文案。
+     * 只读网关代理池（kv.proxyPool）；读取失败按空池处理（代理号直接判不可用，绝不回退直连）。
+     * @returns {{ items: Array<object>, error: string }}
      */
-    async function syncGatewayTokens() {
-        const exported = await gatewayClient.exportAccounts();
-        const items = [];
-        const names = {};
+    function loadProxyPoolItems() {
+        if (!readProxyPoolKv) {
+            return { items: [], error: '尚未接入网关代理池读取，代理号按不可用处理' };
+        }
+        try {
+            const raw = readProxyPoolKv();
+            return { items: parseProxyPoolItems(raw), error: '' };
+        } catch (err) {
+            return { items: [], error: '读取网关代理池失败：' + err.message };
+        }
+    }
+
+    /**
+     * 为某个网关代理节点准备本地 HTTP CONNECT 中转桥（复用已启动的同节点桥）。
+     *
+     * @param {string} slotId 对应 hub 代理槽 id
+     * @param {object} proxyConfig 上游 SOCKS5 配置（含账号密码，只在内存使用）
+     * @returns {Promise<string>} 本机桥地址 http://127.0.0.1:<port>
+     */
+    async function ensureBridge(slotId, proxyConfig) {
+        const key = JSON.stringify({
+            server: proxyConfig.server,
+            username: proxyConfig.username,
+            password: proxyConfig.password
+        });
+        const existing = bridges.get(slotId);
+        if (existing) {
+            if (existing.key === key) {
+                return existing.serverUrl;
+            }
+            try {
+                await existing.close();
+            } catch {
+                // 旧桥关闭失败不影响重建
+            }
+            bridges.delete(slotId);
+        }
+        const bridge = await startBridge(proxyConfig);
+        bridges.set(slotId, {
+            key,
+            serverUrl: bridge.serverUrl,
+            close: bridge.close
+        });
+        return bridge.serverUrl;
+    }
+
+    /**
+     * 两个代理槽列表在 Router 关心的字段上是否等价（id / name / url / enabled）。
+     *
+     * @param {Array<object>} left 当前 hub 槽列表
+     * @param {Array<object>} right 期望槽列表
+     * @returns {boolean}
+     */
+    function slotsEquivalent(left, right) {
+        if (left.length !== right.length) {
+            return false;
+        }
+        const map = new Map();
+        for (const slot of left) {
+            if (!slot || typeof slot !== 'object') {
+                continue;
+            }
+            map.set(str(slot.id), slot);
+        }
+        for (const slot of right) {
+            const old = map.get(str(slot.id));
+            if (!old) {
+                return false;
+            }
+            if (str(old.name) !== str(slot.name)) {
+                return false;
+            }
+            if (str(old.url) !== str(slot.url)) {
+                return false;
+            }
+            let oldEnabled = true;
+            let newEnabled = true;
+            if (old.enabled === false) {
+                oldEnabled = false;
+            }
+            if (slot.enabled === false) {
+                newEnabled = false;
+            }
+            if (oldEnabled !== newEnabled) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 把 Router 托管的代理槽同步进 hub：保留非 gw- 前缀的手工槽，整体替换 gw- 前缀槽。
+     * hub 保存后会对账号重新 apply_proxy_slots，账号绑定 id 相同即拿到最新本机桥地址。
+     *
+     * @param {Array<object>} managedSlots 托管槽列表
+     */
+    async function syncHubProxySlots(managedSlots) {
+        const data = await hubCall('GET', '/proxy/slots', undefined, 15 * 1000);
+        let current = [];
+        if (data && Array.isArray(data.slots)) {
+            current = data.slots;
+        }
+        const kept = [];
+        for (const slot of current) {
+            if (!slot || typeof slot !== 'object') {
+                continue;
+            }
+            const id = str(slot.id);
+            if (id.indexOf(MANAGED_SLOT_PREFIX) === 0) {
+                continue;
+            }
+            kept.push(slot);
+        }
+        const next = kept.concat(managedSlots);
+        if (slotsEquivalent(current, next)) {
+            return;
+        }
+        await hubCall('POST', '/proxy/slots/save', { slots: next }, 15 * 1000);
+    }
+
+    /**
+     * 读 hub 账号索引（GET /raccoon/accounts/export）：该接口内部用 trigger_auto=False，
+     * 不会触发 hub 自动探测，适合在绑定代理之前安全取 uid / note / 现有绑定 / 现有 token。
+     * 返回值里的 accessToken 只在内存里用于比对，**绝不写状态、日志或接口**。
+     *
+     * @returns {Promise<Array<{ uid: string, note: string, nickname: string, accessToken: string, proxySlot: string }>>}
+     */
+    async function listHubExportAccounts() {
+        const data = await hubCall('GET', '/raccoon/accounts/export', undefined, 30 * 1000);
+        let raw = [];
+        if (data && Array.isArray(data.accounts)) {
+            raw = data.accounts;
+        } else if (data && data.data && Array.isArray(data.data.accounts)) {
+            raw = data.data.accounts;
+        }
+        const rows = [];
+        for (const a of raw) {
+            if (!a || typeof a !== 'object' || !a.uid) {
+                continue;
+            }
+            let token = '';
+            if (typeof a.access_token === 'string') {
+                token = a.access_token;
+            }
+            rows.push({
+                uid: String(a.uid),
+                note: str(a.note),
+                nickname: str(a.nickname),
+                accessToken: token,
+                proxySlot: str(a.proxy_slot)
+            });
+        }
+        return rows;
+    }
+
+    /**
+     * 从网关导出里筛出 raccoon-plugin 账号（保留内存里的 token 与代理绑定，供同步使用）。
+     *
+     * @param {Array<object>} exported 网关导出账号列表
+     * @returns {Array<object>}
+     */
+    function parseGatewayRaccoonAccounts(exported) {
+        const rows = [];
         for (const a of exported) {
             if (!a || typeof a !== 'object') {
                 continue;
@@ -630,61 +838,249 @@ export function createCustomCheckin(deps) {
             if (typeof a.name === 'string') {
                 name = a.name.trim();
             }
-            const item = { access_token: token, nickname: name, note: name };
-            let uid = '';
-            if (typeof a.uid === 'string') {
-                uid = a.uid.trim();
+            let gatewayId = '';
+            if (typeof a.id === 'string') {
+                gatewayId = a.id.trim();
             }
-            if (uid) {
-                item.uid = uid;
+            if (!gatewayId) {
+                gatewayId = name;
             }
-            let nameKey = uid;
-            if (!nameKey) {
-                // 网关导出通常不带 uid：按与 hub 相同的口径解 JWT 得到 hub uid
-                nameKey = jwtUserId(token);
+            let proxyBind = null;
+            if (a.proxy && typeof a.proxy === 'object') {
+                proxyBind = a.proxy;
             }
-            if (nameKey) {
-                names[nameKey] = name;
-            }
-            items.push(item);
+            rows.push({ gatewayId, name, token, proxyBind });
         }
-        if (items.length === 0) {
-            return { ok: false, imported: 0, failed: 0, message: '网关导出里没有 raccoon-plugin 账号', names };
-        }
-        const resp = await hubCall('POST', '/raccoon/accounts/import', { accounts: items }, HUB_IMPORT_TIMEOUT_MS);
-        let imported = 0;
-        let failed = 0;
-        let message = '';
-        if (resp && typeof resp === 'object') {
-            imported = numOrNull(resp.imported);
-            if (imported === null) {
-                imported = 0;
-            }
-            failed = numOrNull(resp.failed);
-            if (failed === null) {
-                failed = 0;
-            }
-            message = str(resp.message);
-        }
-        if (imported > 0 || message) {
-            return { ok: true, imported, failed, message: '已同步网关登录态（导入 ' + imported + ' / 失败 ' + failed + '）', names };
-        }
-        return { ok: true, imported, failed, message: '已同步网关登录态', names };
+        return rows;
     }
 
     /**
-     * 把网关侧显示名并进 hub 账号快照（hub 只记昵称，网关改名时页面要看到最新名）。
+     * 同步网关登录态 + 网关出口绑定，并返回带出口信息的 hub 账号快照。
+     *
+     * 顺序（每一步都为了不在绑定前触发 hub 自动探测直连）：
+     * ① 网关导出 raccoon-plugin 账号与代理绑定，只读网关库拿到代理池；
+     * ② 每个代理节点起本机中转桥（失败则槽指向阻断地址，绝不直连）；
+     * ③ 把托管代理槽写进 hub；
+     * ④ 用 hub /raccoon/accounts/export（不触发自动探测）取现有账号，先按网关绑定改写 hub 账号代理；
+     * ⑤ 只对新增或 token 变化的号调 hub 导入（带上 proxy_slot，导入后再刷新快照）；
+     * ⑥ 读 hub 账号清单，合并展示信息与出口一致性。
+     *
+     * @returns {Promise<{ accounts: Array<object>, message: string, proxyPoolError: string }>}
      */
-    function applyGatewayNames(accounts, names) {
-        if (!names || typeof names !== 'object') {
-            return;
+    async function prepareHubAccounts() {
+        const exported = await gatewayClient.exportAccounts();
+        const gwRows = parseGatewayRaccoonAccounts(exported);
+        if (gwRows.length === 0) {
+            throw new Error('网关导出里没有 raccoon-plugin 账号');
         }
-        for (const row of accounts) {
-            const gwName = names[row.uid];
-            if (gwName) {
-                row.gatewayName = gwName;
+        const poolInfo = loadProxyPoolItems();
+        if (poolInfo.error) {
+            log('WARN', poolInfo.error);
+        }
+
+        const gatewayInfos = [];
+        const managedSlots = new Map();
+        managedSlots.set(BLOCKED_SLOT_ID, {
+            id: BLOCKED_SLOT_ID,
+            name: '网关代理不可用（阻断，不回退直连）',
+            url: DEAD_PROXY_SLOT_URL,
+            enabled: true
+        });
+
+        for (const row of gwRows) {
+            let gwView = {};
+            if (row.proxyBind) {
+                gwView = { proxy: row.proxyBind };
+            }
+            const policy = resolveAccountProxyPolicy(gwView, poolInfo.items);
+            const expectedSlot = hubSlotIdForPolicy(policy);
+            let available = policy.available === true;
+            let reason = policy.reason;
+            let slotUrl = DEAD_PROXY_SLOT_URL;
+            if (policy.mode === 'pool') {
+                if (available) {
+                    if (!canBridgeSocks5(policy.proxyConfig.protocol)) {
+                        available = false;
+                        reason = '该代理节点协议不支持本地中转桥（仅支持 socks5），拒绝回退直连';
+                    } else {
+                        try {
+                            slotUrl = await ensureBridge(expectedSlot, policy.proxyConfig);
+                        } catch (err) {
+                            available = false;
+                            reason = '启动本地代理中转桥失败：' + err.message;
+                            slotUrl = DEAD_PROXY_SLOT_URL;
+                        }
+                    }
+                }
+                if (!managedSlots.has(expectedSlot)) {
+                    managedSlots.set(expectedSlot, {
+                        id: expectedSlot,
+                        name: policy.label,
+                        url: slotUrl,
+                        enabled: true
+                    });
+                } else if (available) {
+                    const existingSlot = managedSlots.get(expectedSlot);
+                    if (existingSlot.url !== slotUrl) {
+                        existingSlot.url = slotUrl;
+                        existingSlot.name = policy.label;
+                    }
+                }
+            }
+            gatewayInfos.push({
+                gatewayId: row.gatewayId,
+                name: row.name,
+                token: row.token,
+                hubUid: '',
+                attached: false,
+                proxyLabel: policy.label,
+                proxyAvailable: available,
+                proxyReason: reason,
+                expectedSlot
+            });
+        }
+
+        await syncHubProxySlots(Array.from(managedSlots.values()));
+
+        const hubExport = await listHubExportAccounts();
+        for (const hubRow of hubExport) {
+            let matched = null;
+            for (const info of gatewayInfos) {
+                if (info.hubUid) {
+                    continue;
+                }
+                if (info.name && info.name === hubRow.note) {
+                    matched = info;
+                    break;
+                }
+            }
+            if (!matched) {
+                // hub 里多出来的账号（网关已删除/改名）：绑到阻断槽，防止它自动探测直连
+                if (hubRow.proxySlot !== BLOCKED_SLOT_ID) {
+                    try {
+                        await hubCall('POST', '/raccoon/accounts/proxy', {
+                            uid: hubRow.uid,
+                            slot_id: BLOCKED_SLOT_ID
+                        }, 30 * 1000);
+                    } catch (err) {
+                        log('WARN', '阻断未匹配 hub 账号直连失败（不参与本侧领取）：' + err.message);
+                    }
+                }
+                continue;
+            }
+            matched.hubUid = hubRow.uid;
+            if (hubRow.proxySlot !== matched.expectedSlot) {
+                await hubCall('POST', '/raccoon/accounts/proxy', {
+                    uid: hubRow.uid,
+                    slot_id: matched.expectedSlot
+                }, 30 * 1000);
             }
         }
+
+        const importItems = [];
+        for (const info of gatewayInfos) {
+            let hubRow = null;
+            for (const h of hubExport) {
+                if (h.uid === info.hubUid) {
+                    hubRow = h;
+                    break;
+                }
+            }
+            let sameToken = false;
+            if (hubRow && hubRow.accessToken === info.token) {
+                sameToken = true;
+            }
+            if (sameToken) {
+                continue;
+            }
+            const item = {
+                access_token: info.token,
+                nickname: info.name,
+                note: info.name
+            };
+            if (info.expectedSlot) {
+                item.proxy_slot = info.expectedSlot;
+            }
+            importItems.push(item);
+        }
+        let syncMessage = '网关登录态无变化，未重复导入';
+        if (importItems.length > 0) {
+            const resp = await hubCall('POST', '/raccoon/accounts/import', { accounts: importItems }, HUB_IMPORT_TIMEOUT_MS);
+            let imported = 0;
+            let failed = 0;
+            if (resp && typeof resp === 'object') {
+                const importedNum = numOrNull(resp.imported);
+                if (importedNum !== null) {
+                    imported = importedNum;
+                }
+                const failedNum = numOrNull(resp.failed);
+                if (failedNum !== null) {
+                    failed = failedNum;
+                }
+            }
+            syncMessage = '已同步网关登录态（导入 ' + imported + ' / 失败 ' + failed + '）';
+        }
+
+        const hubAccounts = await listHubAccounts();
+        for (const row of hubAccounts) {
+            let info = null;
+            for (const g of gatewayInfos) {
+                if (g.hubUid && g.hubUid === row.uid) {
+                    info = g;
+                    break;
+                }
+            }
+            if (!info) {
+                for (const g of gatewayInfos) {
+                    if (g.attached) {
+                        continue;
+                    }
+                    if (g.name && g.name === row.note) {
+                        info = g;
+                        break;
+                    }
+                }
+            }
+            if (!info) {
+                row.gatewayMatched = false;
+                row.gatewayName = '';
+                row.proxyLabel = '未匹配网关账号';
+                row.proxyAvailable = false;
+                row.proxyReason = '网关 raccoon-plugin 中找不到该账号，不参与领取';
+                row.expectedSlot = '';
+                row.proxyConsistent = false;
+                continue;
+            }
+            info.attached = true;
+            info.hubUid = row.uid;
+            row.gatewayMatched = true;
+            row.gatewayName = info.name;
+            row.proxyLabel = info.proxyLabel;
+            row.proxyAvailable = info.proxyAvailable;
+            row.proxyReason = info.proxyReason;
+            row.expectedSlot = info.expectedSlot;
+            if (row.proxySlot !== info.expectedSlot) {
+                // 兜底再绑一次（正常流程在上面已绑好；这里失败就判不可用，绝不带错出口领取）
+                try {
+                    await hubCall('POST', '/raccoon/accounts/proxy', {
+                        uid: row.uid,
+                        slot_id: info.expectedSlot
+                    }, 30 * 1000);
+                    row.proxySlot = info.expectedSlot;
+                } catch (err) {
+                    row.proxyAvailable = false;
+                    row.proxyReason = 'hub 代理绑定失败，不参与领取：' + err.message;
+                }
+            }
+            row.proxyConsistent = row.proxySlot === info.expectedSlot;
+            if (!row.proxyConsistent) {
+                row.proxyAvailable = false;
+                if (!row.proxyReason) {
+                    row.proxyReason = 'hub 代理绑定与网关不一致，不参与领取';
+                }
+            }
+        }
+        return { accounts: hubAccounts, message: syncMessage, proxyPoolError: poolInfo.error };
     }
 
     /**
@@ -842,6 +1238,38 @@ export function createCustomCheckin(deps) {
             finishedAt: '',
             trigger
         };
+        // 出口门禁：不确认代理绝不调 hub 领取（防回退直连 / 跨号串出口）
+        if (account.gatewayMatched !== true) {
+            return {
+                ...base,
+                status: 'skipped',
+                stage: 'gateway_unmatched',
+                message: '网关 raccoon-plugin 中找不到该账号，不参与领取',
+                finishedAt: nowBjText()
+            };
+        }
+        if (account.proxyAvailable !== true) {
+            let reason = str(account.proxyReason);
+            if (!reason) {
+                reason = '网关代理绑定不可用';
+            }
+            return {
+                ...base,
+                status: 'skipped',
+                stage: 'proxy_unavailable',
+                message: '出口不可用，拒绝直连：' + reason,
+                finishedAt: nowBjText()
+            };
+        }
+        if (account.proxyConsistent !== true) {
+            return {
+                ...base,
+                status: 'failed',
+                stage: 'proxy_unbound',
+                message: 'hub 代理绑定与网关不一致，拒绝领取',
+                finishedAt: nowBjText()
+            };
+        }
         // 启动（hub 对同号并发任务会回 running，落到下面照常轮询等它）
         try {
             const startRes = await hubCall('POST', '/raccoon/accounts/daily-claim', { uid }, 30 * 1000);
@@ -930,35 +1358,28 @@ export function createCustomCheckin(deps) {
     async function executeBatch(runSpec) {
         const { mode, uids, trigger } = runSpec;
         const todayKey = beijingParts(nowFn()).date;
-        // ① 同步网关登录态：失败不阻断（hub 里还有上一轮导入的登录态，先用它领）
+        // ① 同步网关登录态与出口绑定：失败本轮直接中止（不确认代理绝不盲跑）
         let syncNote = '';
-        let gwNames = null;
-        try {
-            const s = await syncGatewayTokens();
-            state.lastSyncAt = nowBjText();
-            syncNote = s.message;
-            gwNames = s.names;
-            log('INFO', '同步网关登录态：' + s.message);
-        } catch (err) {
-            syncNote = '同步网关登录态失败（沿用 hub 现有登录态继续）：' + err.message;
-            log('WARN', syncNote);
-        }
-        // ② 读 hub 账号清单（读不到本轮直接中止，不盲跑）
         let hubAccounts = [];
         try {
-            hubAccounts = await listHubAccounts();
+            const prepared = await prepareHubAccounts();
+            hubAccounts = prepared.accounts;
+            state.lastSyncAt = nowBjText();
+            syncNote = prepared.message;
+            if (prepared.proxyPoolError) {
+                syncNote += '；' + prepared.proxyPoolError;
+            }
+            log('INFO', '同步网关登录态与出口：' + syncNote);
         } catch (err) {
-            state.lastRunSummary = nowBjText() + '：本轮中止 —— 读 hub 账号失败：' + err.message;
+            state.lastRunSummary = nowBjText() + '：本轮中止 —— 同步网关登录态/出口失败：' + err.message;
             saveState();
             log('ERROR', state.lastRunSummary);
             running = null;
             return;
         }
-        // 网关名字并进快照（列表页显示用）
-        applyGatewayNames(hubAccounts, gwNames);
         state.hubAccounts = hubAccounts;
-        // ③ 按模式筛目标
-        let targets = hubAccounts.filter((a) => !a.disabled);
+        // ② 按模式筛目标（只处理能匹配到网关账号的号）
+        let targets = hubAccounts.filter((a) => !a.disabled && a.gatewayMatched === true);
         if (mode === 'manual' && Array.isArray(uids) && uids.length > 0) {
             const wanted = new Set(uids.map((u) => String(u)));
             targets = targets.filter((a) => wanted.has(String(a.uid)));
@@ -1089,6 +1510,14 @@ export function createCustomCheckin(deps) {
                 // hub 的 note 字段就是导入时写进网关账号名（sync 每轮覆盖写）
                 gatewayName = str(a.note);
             }
+            let proxyLabel = str(a.proxyLabel);
+            if (!proxyLabel) {
+                proxyLabel = '未同步';
+            }
+            let proxyReason = str(a.proxyReason);
+            if (a.proxyAvailable !== true && !proxyReason) {
+                proxyReason = '尚未同步网关出口，刷新后再领取';
+            }
             const row = {
                 uid,
                 nickname,
@@ -1096,6 +1525,13 @@ export function createCustomCheckin(deps) {
                 disabled: a.disabled === true,
                 needsRelogin: a.needsRelogin === true,
                 credits: numOrNull(a.credits),
+                gatewayMatched: a.gatewayMatched === true,
+                proxyLabel,
+                proxyAvailable: a.proxyAvailable === true,
+                proxyReason,
+                proxySlot: str(a.proxySlot),
+                expectedSlot: str(a.expectedSlot),
+                proxyConsistent: a.proxyConsistent === true,
                 checkinStatus: '',
                 checkinMessage: '',
                 checkinAt: '',
@@ -1162,11 +1598,13 @@ export function createCustomCheckin(deps) {
      */
     async function refreshSnapshot() {
         try {
-            const sync = await syncGatewayTokens();
-            const hubAccounts = await listHubAccounts();
-            applyGatewayNames(hubAccounts, sync.names);
-            state.hubAccounts = hubAccounts;
+            const prepared = await prepareHubAccounts();
+            state.hubAccounts = prepared.accounts;
             state.lastSyncAt = nowBjText();
+            let syncMessage = prepared.message;
+            if (prepared.proxyPoolError) {
+                syncMessage += '；' + prepared.proxyPoolError;
+            }
             try {
                 const upd = await hubCall('GET', '/updates', undefined, 10 * 1000);
                 if (upd && typeof upd.current_version === 'string' && upd.current_version.trim()) {
@@ -1183,11 +1621,11 @@ export function createCustomCheckin(deps) {
                 // hub 版本读不到不挡账号刷新
             }
             saveState();
-            log('INFO', '刷新 hub 账号：' + sync.message);
-            return { ok: true, message: sync.message, status: buildStatus() };
+            log('INFO', '刷新 hub 账号：' + syncMessage);
+            return { ok: true, message: syncMessage, status: buildStatus() };
         } catch (err) {
             log('WARN', '刷新 hub 账号失败：' + err.message);
-            return { ok: false, message: '读取 hub 账号失败：' + err.message };
+            return { ok: false, message: '读取 hub 账号或同步出口失败：' + err.message };
         }
     }
 
@@ -1313,6 +1751,14 @@ export function createCustomCheckin(deps) {
             clearTimeout(timer);
             timer = null;
         }
+        for (const entry of bridges.values()) {
+            try {
+                Promise.resolve(entry.close()).catch(() => {});
+            } catch {
+                // 关闭本地桥失败不影响退出
+            }
+        }
+        bridges.clear();
     }
 
     return {

@@ -728,6 +728,49 @@ export async function checkCustomCheckinHubUpdate() {
 }
 
 /**
+ * 自定义签到 · Loomy 每日签到（独立于小浣熊）：状态、刷新、配置、手动领取、求解器版本检查。
+ */
+export async function fetchLoomyCheckinStatus() {
+    return requestJson('/api/router/custom-checkin/loomy/status');
+}
+
+export async function refreshLoomyCheckinAccounts() {
+    return requestJson('/api/router/custom-checkin/loomy/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+export async function saveLoomyCheckinConfig(patch) {
+    return requestJson('/api/router/custom-checkin/loomy/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+    });
+}
+
+export async function runLoomyCheckinNow(uids) {
+    const body = {};
+    if (Array.isArray(uids)) {
+        body.uids = uids;
+    }
+    return requestJson('/api/router/custom-checkin/loomy/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+}
+
+export async function checkLoomySolverUpdate() {
+    return requestJson('/api/router/custom-checkin/loomy/solver/check-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    });
+}
+
+/**
  * 手动立即巡检：逐渠道各查一个号（后台串行跑）。巡检没开 / 正在跑时后端回 409。
  */
 export async function runBalancePatrolNow() {

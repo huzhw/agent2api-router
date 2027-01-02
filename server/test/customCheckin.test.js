@@ -15,9 +15,12 @@ import {
     claimRowStatus,
     shouldSkipInEvening,
     jwtUserId,
+    hubSlotIdForPolicy,
+    BLOCKED_SLOT_ID,
     createCustomCheckin,
     DEFAULT_CUSTOM_CHECKIN_CONFIG
 } from '../src/customCheckin/index.js';
+import { resolveAccountProxyPolicy, parseProxyPoolItems, canBridgeSocks5 } from '../src/customCheckin/proxyPolicy.js';
 
 /**
  * 自定义签到（小浣熊每日积分）单元测试：只测纯函数与内存替身调度，
@@ -58,6 +61,8 @@ function makeFakeFetch(calls, options = {}) {
         {
             uid: '1001',
             nickname: '小浣熊甲',
+            note: '网关甲',
+            proxy_slot: '',
             credits: { remain: 88 },
             checkin: { status: 'already', message: '今日每日积分已到账', checked_at: '2027-01-02 10:00:00' },
             disabled: false,
@@ -66,6 +71,22 @@ function makeFakeFetch(calls, options = {}) {
     ];
     if (options.hubAccounts) {
         hubAccounts = options.hubAccounts;
+    }
+    let hubExportAccounts = [
+        {
+            uid: '1001',
+            nickname: '小浣熊甲',
+            note: '网关甲',
+            access_token: 'tok-secret-1001',
+            proxy_slot: ''
+        }
+    ];
+    if (options.hubExportAccounts) {
+        hubExportAccounts = options.hubExportAccounts;
+    }
+    let proxySlots = [];
+    if (options.proxySlots) {
+        proxySlots = options.proxySlots;
     }
     let releases = [
         { tag_name: 'v2.9.7.0', draft: false, prerelease: false, published_at: '2027-01-01T02:34:37Z', html_url: 'https://github.com/thntime/workbuddy2api-hub/releases/tag/v2.9.7.0' },
@@ -87,11 +108,34 @@ function makeFakeFetch(calls, options = {}) {
         if (url === GITHUB_URL) {
             return fakeResponse(releases);
         }
+        if (url.endsWith('/proxy/slots') && method === 'GET') {
+            return fakeResponse({ slots: proxySlots });
+        }
+        if (url.endsWith('/proxy/slots/save') && method === 'POST') {
+            proxySlots = body.slots;
+            return fakeResponse({ slots: proxySlots });
+        }
+        if (url.endsWith('/raccoon/accounts/export') && method === 'GET') {
+            return fakeResponse({ accounts: hubExportAccounts });
+        }
         if (url.endsWith('/raccoon/accounts') && method === 'GET') {
             return fakeResponse({ accounts: hubAccounts });
         }
+        if (url.endsWith('/raccoon/accounts/proxy') && method === 'POST') {
+            for (const a of hubAccounts) {
+                if (String(a.uid) === String(body.uid)) {
+                    a.proxy_slot = body.slot_id;
+                }
+            }
+            for (const a of hubExportAccounts) {
+                if (String(a.uid) === String(body.uid)) {
+                    a.proxy_slot = body.slot_id;
+                }
+            }
+            return fakeResponse({ ok: true, uid: body.uid, proxy_slot: body.slot_id });
+        }
         if (url.endsWith('/raccoon/accounts/import') && method === 'POST') {
-            return fakeResponse({ imported: 1, failed: 0, message: '已导入 1 个小浣熊账号' });
+            return fakeResponse({ imported: body.accounts.length, failed: 0, message: '已导入 ' + body.accounts.length + ' 个小浣熊账号' });
         }
         if (url.endsWith('/raccoon/accounts/daily-claim') && method === 'POST') {
             if (body && body.mode === 'status') {
@@ -125,7 +169,7 @@ function makeModule(overrides = {}) {
                 return overrides.exportAccounts();
             }
             return [
-                { provider: 'raccoon-plugin', accessToken: 'tok-secret-1001', uid: '1001', name: '网关甲' },
+                { id: 'gw-1', provider: 'raccoon-plugin', accessToken: 'tok-secret-1001', uid: '1001', name: '网关甲', proxy: { source: 'direct' } },
                 { provider: 'trae', accessToken: 'tok-other', uid: '9', name: '别的渠道' }
             ];
         }
@@ -137,6 +181,18 @@ function makeModule(overrides = {}) {
         gatewayClient,
         hubBaseUrl: 'http://127.0.0.1:8788',
         fetchImpl,
+        readProxyPoolKv: () => {
+            if (overrides.proxyPoolKv !== undefined) {
+                return overrides.proxyPoolKv;
+            }
+            return JSON.stringify({ items: [] });
+        },
+        startBridge: async (proxyConfig) => {
+            if (overrides.startBridge) {
+                return overrides.startBridge(proxyConfig);
+            }
+            return { serverUrl: 'http://127.0.0.1:5555', close: async () => {} };
+        },
         nowFn: overrides.nowFn,
         pollIntervalMs: 5,
         pollTimeoutMs: 500,
@@ -243,7 +299,7 @@ test('晚场跳过判断：只按北京今天已领成跳过，昨天的不算�
     );
 });
 
-test('刷新账号 + 版本检查：导入只带 access_token，版本能对比，token 不落盘不进状态', async () => {
+test('刷新账号 + 版本检查：登录态未变不重复导入，版本能对比，token 不落盘不进状态', async () => {
     const { mod, dir, calls } = makeModule();
     const refreshed = await mod.refreshSnapshot();
     assert.equal(refreshed.ok, true);
@@ -253,13 +309,12 @@ test('刷新账号 + 版本检查：导入只带 access_token，版本能对比�
     assert.equal(st.accounts[0].gatewayName, '网关甲');
     assert.equal(st.accounts[0].credits, 88);
     assert.equal(st.accounts[0].checkinStatus, 'already');
+    assert.equal(st.accounts[0].proxyAvailable, true);
+    assert.equal(st.accounts[0].proxyConsistent, true);
+    assert.equal(st.accounts[0].proxyLabel, '直连（与网关一致）');
 
     const importCall = calls.find((c) => c.url.endsWith('/raccoon/accounts/import'));
-    assert.ok(importCall);
-    assert.equal(importCall.body.accounts.length, 1);
-    assert.equal(importCall.body.accounts[0].access_token, 'tok-secret-1001');
-    assert.equal(Object.prototype.hasOwnProperty.call(importCall.body.accounts[0], 'refresh_token'), false);
-    assert.equal(importCall.body.accounts[0].uid, '1001');
+    assert.equal(importCall, undefined);
 
     const vc = await mod.refreshVersionCheck();
     assert.equal(vc.currentVersion, '2.9.8.0');
@@ -270,6 +325,170 @@ test('刷新账号 + 版本检查：导入只带 access_token，版本能对比�
     const stateText = fs.readFileSync(path.join(dir, 'custom-checkin-state.json'), 'utf8');
     assert.equal(stateText.includes('tok-secret-1001'), false);
     assert.equal(JSON.stringify(mod.status()).includes('tok-secret-1001'), false);
+});
+
+test('网关登录态变化才导入 hub：只导 access_token，按出口策略带 proxy_slot', async () => {
+    const poolKv = JSON.stringify({
+        items: [
+            { id: 'px-1', name: '节点甲', protocol: 'socks5', host: '1.2.3.4', port: 3330, username: 'user1', password: 'pass1', enabled: true }
+        ]
+    });
+    const { mod, calls } = makeModule({
+        proxyPoolKv: poolKv,
+        exportAccounts: () => [
+            { id: 'gw-1', provider: 'raccoon-plugin', accessToken: 'tok-new', name: '网关甲', proxy: { source: 'pool', proxyId: 'px-1' } }
+        ],
+        fetchOptions: {
+            hubExportAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', access_token: 'tok-old', proxy_slot: '' }
+            ],
+            hubAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', proxy_slot: '', credits: { remain: 1 }, checkin: null, disabled: false, needs_relogin: false }
+            ]
+        }
+    });
+    const refreshed = await mod.refreshSnapshot();
+    assert.equal(refreshed.ok, true);
+    const importCall = calls.find((c) => c.url.endsWith('/raccoon/accounts/import'));
+    assert.ok(importCall);
+    assert.equal(importCall.body.accounts.length, 1);
+    assert.equal(importCall.body.accounts[0].access_token, 'tok-new');
+    assert.equal(importCall.body.accounts[0].proxy_slot, 'gw-px-1');
+    assert.equal(Object.prototype.hasOwnProperty.call(importCall.body.accounts[0], 'refresh_token'), false);
+});
+
+test('小浣熊出口对齐：按网关绑定在 hub 建代理槽并绑定，凭据不落盘', async () => {
+    const poolKv = JSON.stringify({
+        items: [
+            { id: 'px-1', name: '节点甲', protocol: 'socks5', host: '1.2.3.4', port: 3330, username: 'user1', password: 'pass1', enabled: true }
+        ]
+    });
+    const bridgeCalls = [];
+    const { mod, dir, calls } = makeModule({
+        proxyPoolKv: poolKv,
+        exportAccounts: () => [
+            { id: 'gw-1', provider: 'raccoon-plugin', accessToken: 'tok-secret-1001', name: '网关甲', proxy: { source: 'pool', proxyId: 'px-1' } }
+        ],
+        fetchOptions: {
+            hubExportAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', access_token: 'tok-secret-1001', proxy_slot: '' }
+            ],
+            hubAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', proxy_slot: '', credits: { remain: 88 }, checkin: null, disabled: false, needs_relogin: false }
+            ]
+        },
+        startBridge: async (cfg) => {
+            bridgeCalls.push(cfg);
+            return { serverUrl: 'http://127.0.0.1:6123', close: async () => {} };
+        }
+    });
+    const res = await mod.refreshSnapshot();
+    assert.equal(res.ok, true);
+    assert.equal(bridgeCalls.length, 1);
+    assert.equal(bridgeCalls[0].server, 'socks5://1.2.3.4:3330');
+    assert.equal(bridgeCalls[0].username, 'user1');
+    assert.equal(bridgeCalls[0].password, 'pass1');
+
+    const saveCall = calls.find((c) => c.url.endsWith('/proxy/slots/save'));
+    assert.ok(saveCall);
+    const managed = saveCall.body.slots.find((s) => s.id === 'gw-px-1');
+    assert.ok(managed);
+    assert.equal(managed.url, 'http://127.0.0.1:6123');
+    const blocked = saveCall.body.slots.find((s) => s.id === BLOCKED_SLOT_ID);
+    assert.ok(blocked);
+    assert.equal(blocked.url, 'http://127.0.0.1:1');
+
+    const bindCall = calls.find((c) => c.url.endsWith('/raccoon/accounts/proxy'));
+    assert.ok(bindCall);
+    assert.equal(bindCall.body.uid, '1001');
+    assert.equal(bindCall.body.slot_id, 'gw-px-1');
+
+    const st = mod.status();
+    assert.equal(st.accounts[0].proxyAvailable, true);
+    assert.equal(st.accounts[0].proxyConsistent, true);
+    assert.equal(st.accounts[0].proxyLabel.includes('节点甲'), true);
+    const stateText = fs.readFileSync(path.join(dir, 'custom-checkin-state.json'), 'utf8');
+    assert.equal(stateText.includes('pass1'), false);
+    assert.equal(stateText.includes('http://127.0.0.1:6123'), false);
+    assert.equal(stateText.includes('tok-secret-1001'), false);
+});
+
+test('小浣熊出口门禁：代理节点缺失绑阻断槽并跳过领取，绝不调 hub 领取', async () => {
+    const { mod, calls } = makeModule({
+        proxyPoolKv: JSON.stringify({ items: [] }),
+        exportAccounts: () => [
+            { id: 'gw-1', provider: 'raccoon-plugin', accessToken: 'tok-secret-1001', name: '网关甲', proxy: { source: 'pool', proxyId: 'px-missing' } }
+        ],
+        fetchOptions: {
+            hubExportAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', access_token: 'tok-secret-1001', proxy_slot: '' }
+            ],
+            hubAccounts: [
+                { uid: '1001', nickname: '小浣熊甲', note: '网关甲', proxy_slot: '', credits: { remain: 88 }, checkin: null, disabled: false, needs_relogin: false }
+            ]
+        }
+    });
+    await mod.refreshSnapshot();
+    const st = mod.status();
+    assert.equal(st.accounts[0].proxyAvailable, false);
+    assert.equal(st.accounts[0].proxyReason.includes('不存在'), true);
+    const saveCall = calls.find((c) => c.url.endsWith('/proxy/slots/save'));
+    const deadSlot = saveCall.body.slots.find((s) => s.id === 'gw-px-missing');
+    assert.ok(deadSlot);
+    assert.equal(deadSlot.url, 'http://127.0.0.1:1');
+    const bindCall = calls.find((c) => c.url.endsWith('/raccoon/accounts/proxy'));
+    assert.equal(bindCall.body.slot_id, 'gw-px-missing');
+
+    mod.runNow({});
+    const done = await waitUntil(() => mod.status().running === null);
+    assert.equal(done, true);
+    const row = mod.status().accounts[0];
+    assert.equal(row.lastResult.status, 'skipped');
+    assert.equal(row.lastResult.stage, 'proxy_unavailable');
+    const claimStart = calls.find((c) => c.url.endsWith('/raccoon/accounts/daily-claim'));
+    assert.equal(claimStart, undefined);
+});
+
+test('网关代理策略：缺失/停用/无节点/协议不支持都判不可用且不回落直连', () => {
+    const pool = parseProxyPoolItems(JSON.stringify({
+        items: [
+            { id: 'px-1', name: '节点甲', protocol: 'socks5', host: '1.2.3.4', port: 3330, username: 'user1', password: 'pass1', enabled: true },
+            { id: 'px-off', name: '节点乙', protocol: 'socks5', host: '1.2.3.5', port: 3330, enabled: false },
+            { id: 'px-ftp', name: '节点丙', protocol: 'ftp', host: '1.2.3.6', port: 21, enabled: true }
+        ]
+    }));
+    const direct = resolveAccountProxyPolicy({ proxy: { source: 'direct' } }, pool);
+    assert.equal(direct.mode, 'direct');
+    assert.equal(direct.available, true);
+    assert.equal(hubSlotIdForPolicy(direct), '');
+
+    const pooled = resolveAccountProxyPolicy({ proxy: { source: 'pool', proxyId: 'px-1' } }, pool);
+    assert.equal(pooled.available, true);
+    assert.equal(pooled.proxyConfig.server, 'socks5://1.2.3.4:3330');
+    assert.equal(pooled.proxyConfig.username, 'user1');
+    assert.equal(pooled.proxyConfig.password, 'pass1');
+    assert.equal(pooled.label.includes('pass1'), false);
+    assert.equal(pooled.label.includes('user1'), false);
+    assert.equal(hubSlotIdForPolicy(pooled), 'gw-px-1');
+    assert.equal(canBridgeSocks5(pooled.proxyConfig.protocol), true);
+    assert.equal(canBridgeSocks5('http'), false);
+
+    const missing = resolveAccountProxyPolicy({ proxy: { source: 'pool', proxyId: 'px-none' } }, pool);
+    assert.equal(missing.available, false);
+    assert.equal(missing.reason.includes('不存在'), true);
+    assert.equal(hubSlotIdForPolicy(missing), 'gw-px-none');
+
+    const disabled = resolveAccountProxyPolicy({ proxy: { source: 'pool', proxyId: 'px-off' } }, pool);
+    assert.equal(disabled.available, false);
+    assert.equal(disabled.reason.includes('停用'), true);
+
+    const noId = resolveAccountProxyPolicy({ proxy: { source: 'pool' } }, pool);
+    assert.equal(noId.available, false);
+    assert.equal(hubSlotIdForPolicy(noId), BLOCKED_SLOT_ID);
+
+    const badProto = resolveAccountProxyPolicy({ proxy: { source: 'pool', proxyId: 'px-ftp' } }, pool);
+    assert.equal(badProto.available, false);
+    assert.equal(badProto.reason.includes('协议'), true);
 });
 
 test('手动领取指定号：轮询拿到结果后记账、今天已领算完成', async () => {

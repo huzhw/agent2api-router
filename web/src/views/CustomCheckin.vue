@@ -8,6 +8,7 @@ import {
     runCustomCheckinNow,
     checkCustomCheckinHubUpdate
 } from '../api.js';
+import CustomCheckinLoomy from './CustomCheckinLoomy.vue';
 
 /**
  * 自定义签到页（独立于「每日签到」）。
@@ -25,6 +26,7 @@ const acting = ref(false);
 const errorText = ref('');
 const okText = ref('');
 const nowTick = ref(Date.now());
+const activeTab = ref('raccoon');
 
 const draft = reactive({
     enabled: true,
@@ -453,9 +455,22 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="cc-page">
+        <div class="cc-tabs">
+            <button
+                class="cc-tab"
+                :class="{ active: activeTab === 'raccoon' }"
+                @click="activeTab = 'raccoon'"
+            >小浣熊每日积分</button>
+            <button
+                class="cc-tab"
+                :class="{ active: activeTab === 'loomy' }"
+                @click="activeTab = 'loomy'"
+            >Loomy 每日签到</button>
+        </div>
+        <template v-if="activeTab === 'raccoon'">
         <div class="cc-toolbar">
             <div class="cc-toolbar-note">
-                独立于「每日签到」运行：不占自动签到队列、不计入自动签到进度分母 · 当前支持小浣熊每日积分（笔记本 workbuddy2api-hub 自动过滑块领取）
+                独立于「每日签到」运行：不占自动签到队列、不计入自动签到进度分母 · 当前支持小浣熊每日积分（笔记本 workbuddy2api-hub 自动过滑块领取，按网关绑定出口走代理）
             </div>
             <div class="cc-toolbar-actions">
                 <span class="chip status info" v-if="isRunning">正在执行</span>
@@ -559,15 +574,17 @@ onBeforeUnmount(() => {
             <div class="cc-table-wrap">
                 <table class="cc-table">
                     <colgroup>
-                        <col style="width: 20%" />
-                        <col style="width: 9%" />
-                        <col style="width: 20%" />
-                        <col style="width: 39%" />
-                        <col style="width: 12%" />
+                        <col style="width: 17%" />
+                        <col style="width: 17%" />
+                        <col style="width: 7%" />
+                        <col style="width: 16%" />
+                        <col style="width: 33%" />
+                        <col style="width: 10%" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>账号</th>
+                            <th>出口代理</th>
                             <th>积分余额</th>
                             <th>hub 今日探测</th>
                             <th>最近领取结果</th>
@@ -579,6 +596,14 @@ onBeforeUnmount(() => {
                             <td>
                                 <div class="cc-cell-main">{{ row.nickname }}</div>
                                 <div class="cc-cell-sub">{{ rowGatewayNote(row) }}</div>
+                            </td>
+                            <td>
+                                <div class="cc-cell-main">{{ row.proxyLabel }}</div>
+                                <div class="cc-cell-sub" v-if="row.proxyAvailable === true">
+                                    <span class="chip status ok" v-if="row.proxyConsistent === true">已绑定网关出口</span>
+                                    <span class="chip status warn" v-else>绑定待确认</span>
+                                </div>
+                                <div class="cc-cell-sub" v-else>{{ row.proxyReason }}</div>
                             </td>
                             <td>
                                 <div class="cc-cell-main">{{ rowCreditsText(row) }}</div>
@@ -602,12 +627,14 @@ onBeforeUnmount(() => {
                             </td>
                         </tr>
                         <tr v-if="accountsList.length === 0">
-                            <td colspan="5" class="cc-empty">还没有 hub 账号快照，点右上角「同步并刷新账号」读取</td>
+                            <td colspan="6" class="cc-empty">还没有 hub 账号快照，点右上角「同步并刷新账号」读取</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
         </section>
+        </template>
+        <CustomCheckinLoomy v-else />
     </div>
 </template>
 
@@ -617,6 +644,31 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: 10px;
     padding-bottom: 8px;
+}
+
+.cc-tabs {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid var(--vr-card-border, #e2e8f0);
+    padding-bottom: 6px;
+}
+
+.cc-tab {
+    padding: 6px 14px;
+    border: 1px solid var(--vr-card-border, #cbd5e1);
+    border-radius: var(--radius-sm, 8px);
+    background: var(--panel, #ffffff);
+    color: var(--text, #0f172a);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.cc-tab.active {
+    border-color: #4f46e5;
+    background: #eef2ff;
+    color: #4338ca;
+    font-weight: 650;
 }
 
 .cc-toolbar {

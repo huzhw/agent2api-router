@@ -12,6 +12,7 @@ import { createGatewayClient } from './gatewayClient.js';
 import { isSafeScriptIconFile } from './providerIcons.js';
 import { createCheckinMakeup, TICK_MS as CHECKIN_MAKEUP_TICK_MS } from './checkinMakeup.js';
 import { createCustomCheckin } from './customCheckin/index.js';
+import { createLoomyCheckin } from './customCheckin/loomy.js';
 import { createGatewayReserve, TICK_MS as GATEWAY_RESERVE_TICK_MS } from './gatewayReserve.js';
 import { createBalanceRange, validateBalanceRangeInput } from './balanceRange.js';
 import { buildLimiterSnapshot } from './limiterView.js';
@@ -760,20 +761,51 @@ const checkinMakeup = createCheckinMakeup({
     logLine
 });
 
-// 自定义签到（小浣熊每日积分）：网关导出登录态 → 本机 workbuddy2api-hub 导入并领取，
-// 凭证只在调用轮内存里传（不落盘不进日志）；hub 版本与升级检查一并归这里展示
+// 自定义签到（小浣熊每日积分 + Loomy 每日签到）：网关导出登录态，按网关绑定出口执行，
+// 凭证只在调用轮内存里传（不落盘不进日志）；小浣熊经本机 workbuddy2api-hub 领取并展示其版本
 const customCheckinClient = createGatewayClient(config);
+const customCheckinProxyDb = createGatewayDb({ config });
+
+/** 导出网关全量账号（含 accessToken 与代理绑定）；每次现读 Key，Key 不落地 */
+async function exportCustomCheckinAccounts(timeoutMs) {
+    customCheckinClient.setKey(readGatewayKey(config));
+    return customCheckinClient.exportAccounts(timeoutMs);
+}
+
+/** 只读网关库取代理池原值（kv.proxyPool）；读取失败由调用模块按空池处理（代理号判不可用） */
+function readCustomCheckinProxyPoolKv() {
+    return customCheckinProxyDb.withDb((db) => {
+        const row = db.prepare('SELECT value FROM kv WHERE key = ?').get('proxyPool');
+        if (row && typeof row.value === 'string') {
+            return row.value;
+        }
+        return '';
+    });
+}
+
 const customCheckin = createCustomCheckin({
     dataDir: DATA_DIR,
     logLine,
     gatewayClient: {
         /** 导出网关全量账号（含 accessToken）；每次现读 Key，Key 不落地 */
         async exportAccounts(timeoutMs) {
-            customCheckinClient.setKey(readGatewayKey(config));
-            return customCheckinClient.exportAccounts(timeoutMs);
+            return exportCustomCheckinAccounts(timeoutMs);
         }
     },
+    readProxyPoolKv: readCustomCheckinProxyPoolKv,
     hubBaseUrl: process.env.WB_HUB_BASE_URL
+});
+
+// Loomy 每日签到：网关导出登录态，Python 脚本按账号代理出口领取（极验 V4 由 PyPasser 求解）
+const loomyCheckin = createLoomyCheckin({
+    dataDir: DATA_DIR,
+    logLine,
+    gatewayClient: {
+        async exportAccounts(timeoutMs) {
+            return exportCustomCheckinAccounts(timeoutMs);
+        }
+    },
+    readProxyPoolKv: readCustomCheckinProxyPoolKv
 });
 
 // 保留积分（网关层）：每天把「余额低于阈值跳过」限制器的阈值换成当天随机值写回网关账号
@@ -1013,6 +1045,8 @@ gatewayCheckinSwitch.start();
 checkinMakeup.start();
 // 自定义签到（小浣熊每日积分）：进程内定时主轮/晚场轮，启动 10 秒后先刷账号快照与版本检查
 customCheckin.start();
+// 自定义签到（Loomy 每日签到）：进程内定时主轮/晚场轮，启动 10 秒后先自检求解器并刷账号
+loomyCheckin.start();
 // 余额巡检：按渠道排节拍逐号查余额（网关自动查询需先关闭，巡检每拍开跑前会再核对）
 balancePatrol.start();
 // 保留积分：每分钟看一次到没到点；开机时今天没跑过就补跑（开关关着则什么都不做）
@@ -4702,6 +4736,60 @@ app.post('/api/router/custom-checkin/run', async (request, reply) => {
 // 版本与升级检查：hub 当前版本 + Router 直查 GitHub 最新发布（结果落状态缓存 6 小时）
 app.post('/api/router/custom-checkin/hub/check-update', async () => ({
     versionCheck: await customCheckin.refreshVersionCheck()
+}));
+
+// ---- 自定义签到 · Loomy 每日签到（独立于小浣熊与每日签到）----
+// GET 只读本地状态快照（不打网关、不跑 Python）
+app.get('/api/router/custom-checkin/loomy/status', async () => loomyCheckin.status());
+
+// 手动刷新：导出网关 Loomy 账号 + 自检求解器 + 逐号只读探测积分与签到状态
+app.post('/api/router/custom-checkin/loomy/refresh', async (request, reply) => {
+    const result = await loomyCheckin.refreshSnapshot();
+    if (!result.ok) {
+        reply.code(502).send({ error: result.message });
+        return;
+    }
+    return result.status;
+});
+
+// 保存 Loomy 定时配置（严格校验，非法回 400）
+app.post('/api/router/custom-checkin/loomy/config', async (request, reply) => {
+    try {
+        let body = {};
+        if (request.body) {
+            body = request.body;
+        }
+        return loomyCheckin.saveConfig(body);
+    } catch (err) {
+        if (err && err.isValidation) {
+            reply.code(400).send({ error: String(err.message) });
+            return;
+        }
+        throw err;
+    }
+});
+
+// 手动立即领取 Loomy：uids 传网关账号 uid 数组（单号领取），不传 = 全部号；跑着时回 409
+app.post('/api/router/custom-checkin/loomy/run', async (request, reply) => {
+    let body = {};
+    if (request.body) {
+        body = request.body;
+    }
+    const result = loomyCheckin.runNow({ uids: body.uids });
+    if (!result.ok) {
+        if (result.reason === 'running') {
+            reply.code(409).send({ error: result.message });
+            return;
+        }
+        reply.code(400).send({ error: result.message });
+        return;
+    }
+    return result;
+});
+
+// 求解器版本检查：已安装 PyPasser 版本 + PyPI 最新版（结果落状态缓存 6 小时）
+app.post('/api/router/custom-checkin/loomy/solver/check-update', async () => ({
+    versionCheck: await loomyCheckin.refreshVersionCheck()
 }));
 
 /**
