@@ -1510,3 +1510,187 @@ test('流内错误帧命中渠道规则：排除该条目并释放会话绑定�
         delete process.env.AGENT2API_API_KEY;
     }
 });
+
+/**
+ * 流内错误帧后客户端立刻断开（Loomy 长流超时实测形态）：
+ * 上游先输出大量内容，流内错误帧转发给客户端后客户端立即断开连接。
+ * 这次失败仍必须按上游错误帧处置：Loomy 502 超时规则 → 整条渠道退避（不锁号）、
+ * 释放会话绑定，流水记「流中断」而不是「客户端断开」。
+ */
+test('流内错误帧后客户端立刻断开：仍按上游失败退避渠道并释放会话绑定', async () => {
+    const { Writable } = await import('node:stream');
+    const chunks = [
+        new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n\n'),
+        new TextEncoder().encode('data: {"error":{"code":"loomy_upstream","message":"上游返回 502: 响应超时，请重试","type":"upstream_error"}}\n\n')
+    ];
+    let served = 0;
+    let raw = null;
+    const originalFetch = globalThis.fetch;
+    process.env.AGENT2API_API_KEY = 'test-key';
+    globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (served >= chunks.length) {
+                            // 模拟客户端收到错误帧后立刻断开：close 先到，随后上游读取以 abort 失败
+                            raw.emit('close');
+                            throw new Error('This operation was aborted');
+                        }
+                        const value = chunks[served];
+                        served += 1;
+                        return { done: false, value };
+                    }
+                };
+            }
+        }
+    });
+    const waitQueue = createWaitQueue({ tickMs: 1000 });
+    try {
+        const handlers = {};
+        const app = {
+            get(path, handler) {
+                handlers[`GET ${path}`] = handler;
+            },
+            post(path, handler) {
+                handlers[`POST ${path}`] = handler;
+            }
+        };
+        const { registerProxy } = await import('../src/proxy.js');
+        const records = [];
+        const backoffs = [];
+        const switchLocks = [];
+        const cooldowns = [];
+        const excluded = [];
+        const released = [];
+        const bound = [];
+        const channelState = {
+            stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
+            tryAcquire: () => true,
+            maxInFlightOf: () => 2,
+            release: () => {},
+            isSwitching: () => false,
+            isChannelCooling: () => false,
+            isSwitchLocked: () => false,
+            accountBlockReason: () => null,
+            isAccountUsable: () => true,
+            isFeatureBlocked: () => false,
+            isVisionBlocked: () => false,
+            contextCapOf: () => null,
+            nextCursor: () => 0,
+            beginSwitch: () => true,
+            completeSwitch: () => {},
+            activate: () => {},
+            refreshSwitchLock: () => false,
+            lockSwitch: (...args) => {
+                switchLocks.push(args);
+            },
+            cooldownAccount: (...args) => {
+                cooldowns.push(args);
+            },
+            backoffChannel: (...args) => {
+                backoffs.push(args);
+            },
+            noteRateLimit: () => ({ strikes: 0, escalated: false }),
+            blockFeature: () => {},
+            excludeModel: (...args) => {
+                excluded.push(args);
+            },
+            excludeAccountModel: () => {},
+            blockVision: () => {},
+            capContext: () => {},
+            accountCooldownRemaining: () => 0
+        };
+        const picked = {
+            provider: 'agent2api::loomy',
+            accountId: 'a1',
+            model: 'GLM-5.3-Flash',
+            score: 0,
+            tier: null,
+            contextTokens: 100,
+            outputTokens: 100,
+            modelMaxOutputTokens: 0,
+            outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+            switchInfo: null,
+            trace: null
+        };
+        const sessionBinding = {
+            lookup: () => null,
+            bind: (...args) => {
+                bound.push(args);
+                return true;
+            },
+            release: (id) => {
+                released.push(id);
+                return true;
+            },
+            heldOf: () => 0,
+            snapshot: () => []
+        };
+        registerProxy({
+            app,
+            config: {
+                routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+                gateway: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'AGENT2API_API_KEY', apiKeyFile: 'x' }
+            },
+            registry: {
+                getPools: () => [],
+                state: { accounts: [] },
+                hasAcctGroup: () => true,
+                entryPricing: () => null,
+                catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+                isModelEnabled: () => true,
+                isAccountRoutable: () => true
+            },
+            scheduler: { select: () => picked },
+            channelState,
+            store: { record: entry => records.push(entry) },
+            switchLog: { record() {} },
+            waitQueue,
+            sessionBinding
+        });
+        raw = new Writable({
+            write(chunk, enc, cb) {
+                cb();
+            }
+        });
+        raw.writeHead = () => {};
+        const reply = {
+            raw,
+            hijack() {},
+            code() {
+                return reply;
+            },
+            header() {
+                return reply;
+            },
+            send() {
+                return reply;
+            }
+        };
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: { 'x-session-id': 'sess-loomy-1' } };
+        await handlers['POST /v1/chat/completions'](request, reply);
+
+        assert.equal(bound.length, 1, '占到并发位后绑会话');
+        assert.equal(released.includes('sess-loomy-1'), true, '客户端收到错误帧后断开也要释放会话绑定');
+        assert.equal(backoffs.length, 1, 'Loomy 502 超时命中渠道规则：退避整条渠道');
+        assert.equal(backoffs[0][0], 'agent2api::loomy');
+        assert.equal(backoffs[0][1], FIXED_FAILURE_SEC.loomyTimeoutBackoff, '退避时长走时长真源');
+        assert.equal(cooldowns.length, 0, '不锁号');
+        assert.equal(excluded.length, 0, '不排除条目');
+        assert.equal(switchLocks.length, 1, '渠道级失败仍加失败换号锁');
+        assert.equal(records.length, 1);
+        assert.equal(records[0].failKind, 'timeout');
+        assert.equal(records[0].ok, false);
+        assert.equal(records[0].status, 0);
+        assert.ok(String(records[0].error).includes('流中断：上游返回 502: 响应超时'));
+        assert.equal(records[0].error === '客户端断开', false, '不能把上游错误帧后的断开误记成客户端断开');
+    } finally {
+        waitQueue.stop();
+        globalThis.fetch = originalFetch;
+        delete process.env.AGENT2API_API_KEY;
+    }
+});

@@ -30,6 +30,7 @@ import {
     LOBSTERAI_CREDIT_CODE,
     LOBSTERAI_REJECT_MESSAGE,
     LOOMY_BAD_STATUSES,
+    LOOMY_UPSTREAM_TIMEOUT_WORD,
     TABBIT_BAD_STATUSES,
     TRAE_TRANSPORT_STATUSES,
     TRAE_ACCESS_REJECTED_WORD,
@@ -363,6 +364,17 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
                 + `渠道退避 ${asDuration(FIXED_FAILURE_SEC.loomyChannelBackoff)}（固定策略值，不可配、不抖动）`,
             params: [],
             source: 'providerFailureRules.js · loomy-upstream-bad-request'
+        },
+        {
+            key: 'loomyUpstreamTimeout',
+            access: ACCESS_AGENT2API,
+            label: 'Loomy 上游 502 超时',
+            trigger: `loomy 返回文案含「${LOOMY_UPSTREAM_TIMEOUT_WORD}」（流内错误帧也认）`,
+            scope: '整条渠道（不锁号）',
+            action: '整条渠道退避，不锁号、不排除条目：流内错误帧已开始输出本单只能失败收口，下一单重新选路；首帧错误帧本单换渠道重试',
+            current: `渠道退避 ${asDuration(FIXED_FAILURE_SEC.loomyTimeoutBackoff)}（固定策略值，不可配、不抖动）`,
+            params: [],
+            source: 'providerFailureRules.js · loomy-upstream-timeout'
         },
         {
             key: 'tabbitToolsBudget',

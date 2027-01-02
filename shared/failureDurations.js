@@ -52,6 +52,12 @@ export const FIXED_FAILURE_SEC = {
     loomyAccountLock: 2 * 3600,
     /** Loomy 上游 4xx：整条渠道退避 1 小时 */
     loomyChannelBackoff: 3600,
+    /**
+     * Loomy 上游 502 超时（流内错误帧文案「上游返回 502: 响应超时」）：整条渠道退避 10 分钟。
+     * 长流请求跑到上游超时（实测 606 秒），超时不是账号坏、也不是请求参数不兼容：
+     * 不锁号、只退避渠道，下一单避开 Loomy 一段时间，避免反复接上同一条必超时的渠道。
+     */
+    loomyTimeoutBackoff: 10 * 60,
     /** Trae 传输失败：该「渠道 × 模型」条目排除 1 小时 */
     traeModelExclude: 3600,
     /**

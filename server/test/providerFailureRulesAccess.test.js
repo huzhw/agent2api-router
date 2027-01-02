@@ -64,14 +64,14 @@ test('规则表：每一条都有显式 access，且取值合法', () => {
             `规则 ${rule.id} 的 access 取值非法：${rule.access}`
         );
     }
-    // 现有 31 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
+    // 现有 32 条手写 Agent2API 规则（外部并发闸条目另按 shared/externalInflight.js 的目标数生成）
     const agentRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_AGENT2API);
     const writtenAgentRules = agentRules.filter(rule => !rule.id.startsWith('inflight-limit-'));
     const zcodeRules = PROVIDER_FAILURE_RULES.filter(rule => rule.access === ACCESS_ZCODE2API);
-    assert.equal(writtenAgentRules.length, 31, 'Agent2API 手写规则应保持 31 条（22 + WorkBuddy 六条 + AMD Token Factory 模型容量满一条 + Trae 推理内容循环一条 + Trae 空收尾一条）');
+    assert.equal(writtenAgentRules.length, 32, 'Agent2API 手写规则应保持 32 条（23 + WorkBuddy 六条 + AMD Token Factory 模型容量满一条 + Trae 推理内容循环一条 + Trae 空收尾一条）');
     // 闸规则按闸目标归属：WorkBuddy 走 Agent2API 网关的官方 workbuddy 插件（provider='workbuddy'）
     const agentInflightRules = agentRules.filter(rule => rule.id.startsWith('inflight-limit-'));
-    assert.equal(agentRules.length, 31 + agentInflightRules.length);
+    assert.equal(agentRules.length, 32 + agentInflightRules.length);
     // WorkBuddy 六条规则属 agent2api 接入、provider='workbuddy'（2026-12-25 从旧 hub 迁到网关官方插件）
     // （外加一条并发闸 inflight-limit-workbuddy，它由 shared/externalInflight.js 的闸目标生成）
     const workbuddyRules = PROVIDER_FAILURE_RULES.filter(rule => rule.provider === 'workbuddy');
@@ -476,7 +476,7 @@ test('buildLockRules：zcode2api 出自己两条 + 通用规则，不出 Agent2A
     assert.ok(penaltyKeys.includes('channelBackoff'));
     assert.ok(penaltyKeys.includes('switchLock'));
     // Agent2API 专属不出
-    for (const key of ['lobsterRisk', 'loomyUpstream', 'externalInflight', 'gatewayLimiterBlocked', 'noGroup', 'modelExclusion']) {
+    for (const key of ['lobsterRisk', 'loomyUpstream', 'loomyUpstreamTimeout', 'externalInflight', 'gatewayLimiterBlocked', 'noGroup', 'modelExclusion']) {
         assert.equal(penaltyKeys.includes(key), false, `zcode2api 不应看到 Agent2API 专属规则 ${key}`);
     }
     // 资格门是选路阶段的通用门，对每个接入都出

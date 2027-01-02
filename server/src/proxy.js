@@ -2136,6 +2136,55 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 }, streamIdleMs);
             }
         };
+        /**
+         * 扫一行上游 SSE：识别流内错误帧与 usage。
+         * 流读取循环和收尾的残留 tail 共用这一份，避免末尾没换行的错误帧被漏掉。
+         */
+        const scanSseLine = (line) => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) {
+                return;
+            }
+            const dataPart = trimmed.slice(5).trim();
+            if (!dataPart || dataPart === '[DONE]') {
+                return;
+            }
+            // 流内错误帧（网关把上游断流包成 `data: {"error":{...}}` + `[DONE]` 正常收尾）：
+            // 这时 HTTP 状态已是 200，旧实现只透传不解析，流水把这次记成 ok:true 成功 ——
+            // 既不罚渠道也不再换号，客户端却只收到半截回答（2026-12-13 Trae 断流实证：
+            // 客户端报 Model request failed，Router 流水显示 200/成功/无 usage）。
+            // 记下第一帧的错误文案，流结束后按失败收口（此时已 hijack、内容已发，
+            // 换不了渠道，但至少罚对渠道 + 别把失败统计成成功）。
+            if (!streamError && dataPart.includes('"error"')) {
+                try {
+                    const parsed = JSON.parse(dataPart);
+                    const frameErrorValue = parsed?.error;
+                    // 只认非空对象 / 非空串：正常 chunk 可能带 error:null / error:"" 占位
+                    if (frameErrorValue
+                        && (typeof frameErrorValue === 'object' || (typeof frameErrorValue === 'string' && frameErrorValue.trim() !== ''))) {
+                        const frameText = typeof frameErrorValue === 'string'
+                            ? frameErrorValue
+                            : String(frameErrorValue.message ?? frameErrorValue.code ?? '上游流中断');
+                        streamError = new Error(frameText);
+                        frameError = true;
+                    }
+                } catch {
+                    // 半行 JSON 忽略，等下一块
+                }
+            }
+            // 只认含 "usage" 的行：原来还要求 total_tokens 同时出现，只回
+            // prompt/completion_tokens 的最终 chunk 会被丢掉，流水 usage 记 null
+            if (dataPart.includes('"usage"')) {
+                try {
+                    const parsed = JSON.parse(dataPart);
+                    if (parsed.usage) {
+                        usage = parsed.usage;
+                    }
+                } catch {
+                    // 半行 JSON 忽略，等下一块
+                }
+            }
+        };
         try {
             while (true) {
                 if (!chunk) {
@@ -2154,6 +2203,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (streamClosed()) {
                     clientGone = true;
                     break;
+                }
+                // 先解析再写：错误帧解析不能受客户端随后断开 / 写背压影响 —— 客户端收到上游错误帧
+                // 后通常会立刻断开，若先等写完再解析，提前 break 会把这次上游失败误记成「客户端断开」。
+                tail += decoder.decode(value, { stream: true });
+                const lines = tail.split('\n');
+                tail = lines.pop() ?? '';
+                for (const line of lines) {
+                    scanSseLine(line);
                 }
                 // 背压：write 返回 false = 客户端收不过来，等 drain 再继续读上游，
                 // 否则上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端是内存膨胀点）。
@@ -2178,54 +2235,6 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                         break;
                     }
                 }
-                tail += decoder.decode(value, { stream: true });
-                const lines = tail.split('\n');
-                tail = lines.pop() ?? '';
-                for (const line of lines) {
-                    const trimmed = line.trim();
-                    if (!trimmed.startsWith('data:')) {
-                        continue;
-                    }
-                    const dataPart = trimmed.slice(5).trim();
-                    if (!dataPart || dataPart === '[DONE]') {
-                        continue;
-                    }
-                    // 流内错误帧（网关把上游断流包成 `data: {"error":{...}}` + `[DONE]` 正常收尾）：
-                    // 这时 HTTP 状态已是 200，旧实现只透传不解析，流水把这次记成 ok:true 成功 ——
-                    // 既不罚渠道也不再换号，客户端却只收到半截回答（2026-12-13 Trae 断流实证：
-                    // 客户端报 Model request failed，Router 流水显示 200/成功/无 usage）。
-                    // 记下第一帧的错误文案，流结束后按失败收口（此时已 hijack、内容已发，
-                    // 换不了渠道，但至少罚对渠道 + 别把失败统计成成功）。
-                    if (!streamError && dataPart.includes('"error"')) {
-                        try {
-                            const parsed = JSON.parse(dataPart);
-                            const frameErrorValue = parsed?.error;
-                            // 只认非空对象 / 非空串：正常 chunk 可能带 error:null / error:"" 占位
-                            if (frameErrorValue
-                                && (typeof frameErrorValue === 'object' || (typeof frameErrorValue === 'string' && frameErrorValue.trim() !== ''))) {
-                                const frameText = typeof frameErrorValue === 'string'
-                                    ? frameErrorValue
-                                    : String(frameErrorValue.message ?? frameErrorValue.code ?? '上游流中断');
-                                streamError = new Error(frameText);
-                                frameError = true;
-                            }
-                        } catch {
-                            // 半行 JSON 忽略，等下一块
-                        }
-                    }
-                    // 只认含 "usage" 的行：原来还要求 total_tokens 同时出现，只回
-                    // prompt/completion_tokens 的最终 chunk 会被丢掉，流水 usage 记 null
-                    if (dataPart.includes('"usage"')) {
-                        try {
-                            const parsed = JSON.parse(dataPart);
-                            if (parsed.usage) {
-                                usage = parsed.usage;
-                            }
-                        } catch {
-                            // 半行 JSON 忽略，等下一块
-                        }
-                    }
-                }
             }
             raw.end();
         } catch (error) {
@@ -2233,8 +2242,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // AbortError 的文案（This operation was aborted）没有排查信息
             streamError = streamError || error;
             // 已 hijack 的流中断：给客户端补一条 SSE 错误事件再收尾，
-            // 不让客户端收到无提示的半截流（客户端按 SSE 解析能立刻看到错误）
-            if (!clientGone) {
+            // 不让客户端收到无提示的半截流（客户端按 SSE 解析能立刻看到错误）；
+            // 上游已经发过流内错误帧时不再补第二条，避免覆盖原始错误。
+            if (!clientGone && !frameError) {
                 try {
                     raw.write(`data: ${JSON.stringify({ error: { message: '上游流中断（Router）', type: 'upstream_error', code: 'stream_interrupted' } })}\n\n`);
                 } catch {
@@ -2253,6 +2263,14 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             }
             reply.raw.off('close', onClose);
         }
+        // 上游最后一帧可能没有换行：把残留 tail 与解码器尾部一并扫一遍（正常收尾 / 读中断都扫）。
+        tail += decoder.decode();
+        if (tail !== '') {
+            for (const line of tail.split('\n')) {
+                scanSseLine(line);
+            }
+            tail = '';
+        }
         // 流式中断（上游断流 / 客户端提前断开）不算成功：状态记 0，请求流水按失败统计；
         // 正常走完的流才记上游 2xx。ok 显式标一次，页面以后可直接按它判。
         const interrupted = Boolean(streamError) || clientGone;
@@ -2261,8 +2279,10 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         // （退避渠道 + 换号锁），后续请求换其他渠道，别让它接着接。
         // 不罚的话这条渠道会一直以「每次都半截」的形态吃流量（2026-12-13 Trae 实证）。
         // 只对「流内错误帧」罚：流空闲超时 / 读失败维持原口径，不在这次改动范围里放大惩罚面。
+        // 注意不能带 !clientGone：客户端收到上游错误帧后通常会立刻断开，错误帧已经解析出来时
+        // 仍要按上游失败处置（否则不罚渠道、不释放会话绑定，流水还会误记「客户端断开」）。
         let streamFailKind = null;
-        if (frameError && streamError && !clientGone) {
+        if (frameError && streamError) {
             // 流内错误帧先按帧内文案匹配渠道专属规则（如 AMD Token Factory 模型容量满 → 只排除条目）；
             // 未命中再按连接层失败处置（退避渠道，与旧口径一致）。
             let decision = classifyStreamFrameFailure({
@@ -2281,8 +2301,9 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             if (sessionId) {
                 bindingStore.release(sessionId);
             }
+            const closeNote = clientGone ? '（客户端收到错误帧后断开）' : '';
             logLine('proxy', `流内错误帧：${picked.provider} ${picked.model}（${streamError.message}）`
-                + `——${streamPunishText(decision)}，本单客户端已收到错误`);
+                + `——${streamPunishText(decision)}${closeNote}，本单客户端已收到错误`);
         }
         record({
             started: startedAt,
@@ -2294,7 +2315,7 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             stream: true,
             ok: !interrupted,
             failKind: streamFailKind,
-            error: clientGone ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
+            error: clientGone && !frameError ? '客户端断开' : (streamError ? `流中断：${streamError.message}` : null)
         });
         if (!interrupted) {
             noteSessionContext(sessionId, picked, usage);

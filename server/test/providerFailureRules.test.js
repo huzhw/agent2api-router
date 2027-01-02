@@ -27,14 +27,14 @@ function bodyOf(payload) {
     return JSON.stringify({ error: payload });
 }
 
-test('规则表：渠道规则齐全且 id 不重复（amd-token-factory 一条 + lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 四条 + workbuddy 六条）', () => {
+test('规则表：渠道规则齐全且 id 不重复（amd-token-factory 一条 + lobsterai 三条 + raccoon 三条 + meoo 三条 + minimax-code 两条 + modelscope 两条 + zcode2api 两条 + magpie 两条 + trae 四条 + workbuddy 六条 + loomy 两条）', () => {
     const providers = PROVIDER_FAILURE_RULES.map(rule => rule.provider).sort();
     // 末尾两条 zcode2api 规则挂在裸渠道 id 'zcode' 上（接入归属由 access 字段区分）；
     // 外部并发闸的目标渠道随 shared/externalInflight.js 增减：现在只有 workbuddy2api 直连接入的 wb 渠道
     // （旧的自定义提供商渠道与面板池入口渠道都已撤掉）；magpie 的两条也挂在 raccoon 上（access='magpie'）
     // workbuddy 六条挂在裸渠道 id 'workbuddy' 上：会话吊销 + 模型级限流 + 额度用尽 + 号该模型不可用 + 号不可用 + 号池抽干
     // （外加一条并发闸 inflight-limit-wb，它由 shared/externalInflight.js 的闸目标生成）
-    assert.deepEqual(providers, ['amd-token-factory', 'codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
+    assert.deepEqual(providers, ['amd-token-factory', 'codearts', 'codearts', 'codearts', 'codearts', 'lobsterai', 'lobsterai', 'lobsterai', 'loomy', 'loomy', 'meoo', 'meoo', 'meoo', 'minimax-code', 'minimax-code', 'modelscope', 'modelscope', 'officeace', 'officeace', 'qwenwork', 'raccoon', 'raccoon', 'raccoon', 'tabbit', 'trae', 'trae', 'trae', 'trae', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'workbuddy', 'zcode', 'zcode']);
     const ids = PROVIDER_FAILURE_RULES.map(rule => rule.id);
     assert.equal(new Set(ids).size, ids.length);
 });
@@ -106,6 +106,43 @@ test('loomy 上游 4xx：锁号 2 小时 + 渠道退避 1 小时，本单换渠�
     assert.equal(decision.accountCooldownSec, FIXED_FAILURE_SEC.loomyAccountLock);
     assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.loomyChannelBackoff);
     assert.match(decision.reason, /loomy/);
+});
+
+test('loomy 上游 502 超时（流内错误帧）：只退避渠道 10 分钟，不锁号、本单换渠道重试', () => {
+    const decision = classifyStreamFrameFailure({
+        message: '上游返回 502: 响应超时，请重试',
+        routing,
+        provider: 'loomy',
+        accessId: 'agent2api'
+    });
+    assert.ok(decision, '流内错误帧要先查渠道规则表');
+    assert.equal(decision.kind, 'timeout');
+    assert.equal(decision.retryable, true);
+    assert.equal(decision.accountCooldownSec, null, '超时是渠道问题，不锁号');
+    assert.equal(decision.channelBackoffSec, FIXED_FAILURE_SEC.loomyTimeoutBackoff);
+    assert.equal(decision.channelBackoffSec, 600);
+    assert.equal(decision.modelExcludeSec, null, '不退避模型条目');
+    assert.match(decision.reason, /loomy 上游 502 超时/);
+
+    // 别的渠道同文案不命中 loomy 规则（过载词也没有 → null，由调用方按连接层失败兜底）
+    const other = classifyStreamFrameFailure({
+        message: '上游返回 502: 响应超时，请重试',
+        routing,
+        provider: 'autoclaw',
+        accessId: 'agent2api'
+    });
+    assert.equal(other, null);
+
+    // 普通 HTTP 502 带同一句文案也命中（按文案识别，不靠状态码）
+    const http = classifyFailure({
+        status: 502,
+        bodyText: bodyOf({ code: 'loomy_upstream', message: '上游返回 502: 响应超时，请重试' }),
+        routing,
+        provider: 'loomy'
+    });
+    assert.equal(http.kind, 'timeout');
+    assert.equal(http.channelBackoffSec, FIXED_FAILURE_SEC.loomyTimeoutBackoff);
+    assert.equal(http.accountCooldownSec, null);
 });
 
 test('LobsterAI 40302：迁到规则表后行为不变（含 403 状态也优先于凭证分类）', () => {

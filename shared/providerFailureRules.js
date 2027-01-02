@@ -35,6 +35,13 @@ export const LOBSTERAI_CREDIT_CODE = 40301;
 /** Loomy 上游 4xx：插件错误策略把 400 / 413 / 422 判为「请求参数不兼容」，要求换 provider */
 export const LOOMY_BAD_STATUSES = [400, 413, 422];
 
+/**
+ * Loomy 上游 502 超时文案标识：网关/插件在流内错误帧里回
+ * `{code:'loomy_upstream', message:'上游返回 502: 响应超时，请重试'}`（实测长流跑到 606 秒）。
+ * 流内错误帧没有 HTTP 状态码，只能按这句稳定文案识别；只退避渠道、不锁号。
+ */
+export const LOOMY_UPSTREAM_TIMEOUT_WORD = '上游返回 502: 响应超时';
+
 /** Tabbit 网页端工具声明预算：超预算时上游回 400，换渠道可接 */
 export const TABBIT_BAD_STATUSES = [400, 413, 422];
 
@@ -499,6 +506,20 @@ export const PROVIDER_FAILURE_RULES = [
             channelBackoffSec: FIXED_FAILURE_SEC.loomyChannelBackoff,
             reason: `loomy 上游 4xx（锁号 ${asHours(FIXED_FAILURE_SEC.loomyAccountLock)}`
                 + ` + 渠道退避 ${asHours(FIXED_FAILURE_SEC.loomyChannelBackoff)}）`
+        }
+    },
+    {
+        id: 'loomy-upstream-timeout',
+        access: ACCESS_AGENT2API,
+        provider: 'loomy',
+        label: 'Loomy 上游 502 超时',
+        match: { messageIncludes: [LOOMY_UPSTREAM_TIMEOUT_WORD] },
+        decision: {
+            kind: 'timeout',
+            retryable: true,
+            accountCooldownSec: null,
+            channelBackoffSec: FIXED_FAILURE_SEC.loomyTimeoutBackoff,
+            reason: `loomy 上游 502 超时（渠道退避 ${asMinutes(FIXED_FAILURE_SEC.loomyTimeoutBackoff)}，不锁号，本单换渠道重试）`
         }
     },
     {

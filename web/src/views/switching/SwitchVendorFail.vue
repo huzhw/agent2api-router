@@ -227,6 +227,13 @@ const ROW_TEXT = {
         impact: () => `插件判定请求参数不兼容、要求换 provider；本单换渠道重试，客户端拿到正常回答；冻结期间整条 Loomy 不接新单，${fmtDuration(FIXED_FAILURE_SEC.loomyChannelBackoff * 1000)} 后坏号仍在冷却、自动改用同渠道其它号`,
         rowClass: 'row-acct'
     },
+    'loomy-upstream-timeout': {
+        how: 'Loomy 上游 502 超时（文案含「上游返回 502: 响应超时」）',
+        who: '整条渠道（不锁号）',
+        lock: () => `渠道退避 ${fmtDuration(FIXED_FAILURE_SEC.loomyTimeoutBackoff * 1000)}（固定值）`,
+        impact: () => '长流请求上游超时（实测 606 秒后回流内错误帧）；不锁号、不排除条目；流内错误帧已开始输出本单只能失败收口，下一单重新选路避开 Loomy；首帧错误帧本单换渠道重试',
+        rowClass: 'row-chan'
+    },
     'trae-transport-502': {
         how: 'Trae 传输失败（502，trae_transport / 文案「上游未接受本次请求」）',
         who: '该「渠道 × 模型」条目',
