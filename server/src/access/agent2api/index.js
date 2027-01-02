@@ -272,6 +272,10 @@ function mapAccount(account, context) {
         // 契约字段名是 cooldownUntil，值取自 registry 的 coolingUntil；两个名字都给，兼容内核旧字段
         cooldownUntil: numberOrZero(account?.coolingUntil),
         coolingUntil: numberOrZero(account?.coolingUntil),
+        /** 网关侧模型级限流（小写模型 id → 恢复毫秒）：只挡该号 × 该模型，不折成整号冷却 */
+        gatewayModelLimits: account?.gatewayModelLimits && typeof account.gatewayModelLimits === 'object'
+            ? { ...account.gatewayModelLimits }
+            : {},
         limited: account?.limited === true,
         lastError: textOf(account?.limitedReason),
         /** 受限原因（内核门卫认的原因码）：余额区间限制攒分中 = 'balanceRange' */

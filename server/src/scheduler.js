@@ -65,6 +65,34 @@ export function channelAccountKey(provider, accountId) {
 }
 
 /**
+ * 账号在某个模型上被网关侧模型级限流的恢复时刻（毫秒；0 = 没限）。
+ *
+ * 网关账号的 rateLimits 按模型记（如 WorkBuddy 6004 只限 deepseek-v4.1-flash），
+ * 契约账号把它归一成 gatewayModelLimits（小写模型 id → 恢复时刻）；这里只跳过
+ * 「号 × 模型」，同号其它模型照常参与选路。
+ *
+ * @param {object} account 契约归一后的账号
+ * @param {string} model 模型 id
+ * @param {number} [now] 当前毫秒时间
+ * @returns {number} 恢复时刻（毫秒）；0 = 没被限
+ */
+export function gatewayModelLimitUntil(account, model, now = Date.now()) {
+    const limits = account?.gatewayModelLimits;
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
+        return 0;
+    }
+    const key = String(model ?? '').trim().toLowerCase();
+    if (!key) {
+        return 0;
+    }
+    const until = Number(limits[key]);
+    if (!Number.isFinite(until) || until <= now) {
+        return 0;
+    }
+    return until;
+}
+
+/**
  * 受限账号的门卫原因码细分（纯函数）：把「零额度硬闸」与「网关限制器账号级命中」
  * 从统一的 `notRoutable` 里分出来，供换号流水审计与「零额度 / 限制器拦下换号锁至少 1 小时」
  * 规则识别（`02-16`）。
@@ -786,6 +814,12 @@ export function createScheduler({ config, channelState, registry, metrics = null
                     // GLM-5.4 照常）：只跳过这个组合，同号其他模型照常，不锁整号。
                     if (registry.isAccountModelBlocked?.(accountId, member.model, member.provider)) {
                         blockedAccounts.push({ accountId, reason: 'limiterModelBlocked' });
+                        continue;
+                    }
+                    // 网关侧模型级限流（如 WorkBuddy 6004 只限 deepseek-v4.1-flash 这个模型）：
+                    // 只跳过该「号 × 模型」，同号其它模型照常；不再折成整号冷却。
+                    if (gatewayModelLimitUntil(account, member.model, now) > 0) {
+                        blockedAccounts.push({ accountId, reason: 'gatewayModelRateLimit' });
                         continue;
                     }
                     if (!registry.isAccountRoutable(account)) {

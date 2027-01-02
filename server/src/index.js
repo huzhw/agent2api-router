@@ -52,7 +52,7 @@ import { buildPublicModelIdentity } from './publicModelIdentity.js';
 import { createWaitQueue } from './waitQueue.js';
 import { createChannelMetrics } from './channelMetrics.js';
 import { collectMonitor, collectSessionSwitches } from './monitorStats.js';
-import { createScheduler, orderAccountsForPick } from './scheduler.js';
+import { createScheduler, gatewayModelLimitUntil, orderAccountsForPick } from './scheduler.js';
 import { buildAvailabilityRows, summarizeTiers } from './availabilityRows.js';
 import { createExternalInflight } from './externalInflight.js';
 import { modelDisableStore } from './modelDisableStore.js';
@@ -2752,6 +2752,9 @@ app.get('/api/router/ranking', async () => {
             }
             return '不可路由';
         }
+        if (gatewayModelLimitUntil(account, model, now) > 0) {
+            return '号 × 模型被网关限流';
+        }
         if (accessHub.isAccountModelBlocked(account.id, model, provider)) {
             return '号 × 模型被拦';
         }
@@ -4238,6 +4241,31 @@ app.get('/api/router/locks', async () => {
                 accountId: account.id,
                 until: account.coolingUntil && account.coolingUntil > now ? account.coolingUntil : null,
                 reason: gatewayLimitedReason(account.limitedReason, account.balanceRange),
+                inferred: false,
+                accountName: account.name
+            });
+        }
+    }
+
+    // ⑦-2 网关侧模型级限流（账号 rateLimits[模型].resetAt）：只挡该号 × 该模型，
+    // 同号其它模型照常（如 WorkBuddy 6004 只限 deepseek-v4.1-flash）
+    for (const account of registry.state.accounts ?? []) {
+        const limits = account.gatewayModelLimits;
+        if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
+            continue;
+        }
+        for (const [model, value] of Object.entries(limits)) {
+            const until = Number(value) || 0;
+            if (until <= now) {
+                continue;
+            }
+            locks.push({
+                type: 'gatewayModelLimit',
+                provider: account.provider,
+                accountId: account.id,
+                model,
+                until,
+                reason: `网关侧模型限流：只挡该号在 ${model} 模型上的服务，同号其他模型照常`,
                 inferred: false,
                 accountName: account.name
             });

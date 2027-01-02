@@ -901,8 +901,8 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'limited',
             access: ACCESS_WILDCARD,
             label: BLOCK_REASONS.notRoutable,
-            trigger: '网关 listLimited = true；余额读数 ≤ 0（读数为当前快照，超过 10 分钟未刷新成功则放行）；'
-                + '或余额低于该号配置的阈值',
+            trigger: '余额读数 ≤ 0（读数为当前快照，超过 10 分钟未刷新成功则放行）；'
+                + '或余额低于该号配置的阈值；或账号级限制器命中',
             scope: '账号',
             action: '不参与选路；到网关解除限制或充值',
             current: '阈值按号在网关里配（lowBalance.threshold）；余额归零的硬闸不依赖网关限制器，充值 / 签到补分后下一轮同步自动恢复',
@@ -952,6 +952,17 @@ function buildGateRules(routing, accessId = ACCESS_AGENT2API) {
             current: '跟随余额快照（60 秒一轮），不设 TTL、不写 Redis',
             params: [],
             source: 'registry.js · isAccountModelBlocked'
+        },
+        {
+            key: 'gatewayModelRateLimit',
+            access: ACCESS_AGENT2API,
+            label: BLOCK_REASONS.gatewayModelRateLimit,
+            trigger: '网关账号 rateLimits[上游模型].resetAt 未到（模型级限流，如 WorkBuddy 6004 只限一个号的一个模型）',
+            scope: '账号 × 模型',
+            action: '只跳过这个号在这个模型上的服务，同号其他模型照常用；到 resetAt 自动恢复',
+            current: '跟随网关账号快照（15 秒一轮），不设 TTL、不写 Redis',
+            params: [],
+            source: 'registry.js · gatewayModelLimitsOf / scheduler.js · gatewayModelLimitUntil'
         },
         {
             key: 'tierTooLow',

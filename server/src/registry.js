@@ -71,6 +71,68 @@ export function limiterModelKey(model) {
 }
 
 /**
+ * 账号级冷却截止时刻（纯函数，导出给测试）。
+ *
+ * 只认账号级来源：routingCooldowns/@account、providerCooldown、upstreamCooldownUntil。
+ * **不合并 raw.rateLimits**：网关的 rateLimits 按「上游模型名 → resetAt」记
+ * 「号 × 模型」限流（如 WorkBuddy 6004 只限一个号的一个模型），折成账号级冷却会让
+ * 同号其它模型一起被门卫拦下，与模型级限流规则矛盾；模型级限流由
+ * gatewayModelLimitsOf 单独抽出，调度器按「号 × 模型」跳过。
+ *
+ * 到期时刻统一按毫秒收口（shared/timeUnits.js）：网关个别渠道给 10 位秒（Trae 实见），
+ * 不收口会被当成 1970 年 → 冷却判定失效，冷却中的号照常被派单。
+ */
+export function accountCoolingUntilOf(raw, now = Date.now()) {
+    const candidates = [
+        raw?.routingCooldowns?.['@account']?.resetAt,
+        raw?.providerCooldown?.resetAt,
+        raw?.upstreamCooldownUntil
+    ];
+    let max = 0;
+    for (const value of candidates) {
+        const resetAt = sharedToEpochMs(value);
+        if (resetAt > now && resetAt > max) {
+            max = resetAt;
+        }
+    }
+    return max;
+}
+
+/**
+ * 网关侧模型级限流表（纯函数，导出给测试）。
+ *
+ * 来源：网关账号的 `rateLimits`（键是上游模型名，值带 resetAt；如 WorkBuddy 6004
+ * 写入 `rateLimits["deepseek-v4.1-flash"].resetAt`，scope=model）。只保留还没到期的
+ * 条目，模型键统一小写（与 limiterModelKey 同口径，Router 模型目录大小写不固定）。
+ *
+ * @param {object} raw 网关原始账号
+ * @param {number} [now] 当前毫秒时间
+ * @returns {Object<string, number>} 小写模型 id → 恢复时刻（毫秒）；{} = 无模型级限流
+ */
+export function gatewayModelLimitsOf(raw, now = Date.now()) {
+    const limits = {};
+    const source = raw?.rateLimits;
+    if (!source || typeof source !== 'object' || Array.isArray(source)) {
+        return limits;
+    }
+    for (const [model, item] of Object.entries(source)) {
+        const key = limiterModelKey(model);
+        if (!key) {
+            continue;
+        }
+        const resetAt = sharedToEpochMs(item?.resetAt);
+        if (resetAt <= now) {
+            continue;
+        }
+        const prev = Number(limits[key]) || 0;
+        if (resetAt > prev) {
+            limits[key] = resetAt;
+        }
+    }
+    return limits;
+}
+
+/**
  * 余额读数是否已归零、且读数足够新鲜（零额度硬闸，纯函数，导出给测试）。
  *
  * 判据：
@@ -511,31 +573,11 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
     }
 
     /**
-     * 账号当前冷却截止时刻：取各冷却源的最大值（与网关 routing.rs 的判定口径一致）。
-     *
-     * 到期时刻统一按毫秒收口（shared/timeUnits.js）：网关个别渠道给 10 位秒（Trae 实见），
-     * 不收口会被当成 1970 年 → 冷却判定失效，冷却中的号照常被派单。
+     * 账号当前冷却截止时刻：取各账号级冷却源的最大值（与网关 routing.rs 的账号级判定口径一致）。
+     * rateLimits 是按模型记的，不在这里折算成整号冷却（见 accountCoolingUntilOf）。
      */
     function cooldownUntil(raw) {
-        const candidates = [
-            raw?.routingCooldowns?.['@account']?.resetAt,
-            raw?.providerCooldown?.resetAt,
-            raw?.upstreamCooldownUntil
-        ];
-        if (raw?.rateLimits && typeof raw.rateLimits === 'object') {
-            for (const item of Object.values(raw.rateLimits)) {
-                candidates.push(item?.resetAt);
-            }
-        }
-        const now = Date.now();
-        let max = 0;
-        for (const value of candidates) {
-            const resetAt = toEpochMs(value);
-            if (resetAt > now && resetAt > max) {
-                max = resetAt;
-            }
-        }
-        return max;
+        return accountCoolingUntilOf(raw);
     }
 
     /**
@@ -867,6 +909,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         // 这里不收口的话，秒级时间戳会被判成「1970 年就过期」。
         const expiresAt = toEpochMs(raw?.expiresAt);
         const coolingUntil = cooldownUntil(raw);
+        const gatewayModelLimits = gatewayModelLimitsOf(raw);
         const balance = balanceOf(id, usage, sorting);
         const permissions = raw?.pluginModelPermissions;
         const modelsKnown = permissions?.known === true;
@@ -877,14 +920,15 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
         const balanceShort = Boolean(balance && !balance.unlimited
             && balance.remaining !== null && threshold > 0 && balance.remaining < threshold);
         const cooling = coolingUntil > Date.now();
-        const limited = raw?.listLimited === true || cooling || balanceShort;
+        // 网关 listLimited 是「有任意模型受限」的粗汇总（含 rateLimits 的模型级限流），
+        // 不能拿来判整号不可路由；整号限制只认账号级冷却 / 余额阈值，其余由下面
+        // withQuotaSignals 的零额度、区间、日上限、账号级限制器判定补充。
+        const limited = cooling || balanceShort;
         let limitedReason = '';
         if (cooling) {
             limitedReason = 'cooldown';
         } else if (balanceShort) {
             limitedReason = 'balance';
-        } else if (raw?.listLimited === true) {
-            limitedReason = 'gateway';
         }
         // 出口读数：host/port 决定「上游看到哪个 IP」，是锁作用域按出口分的依据，必须留住
         // （label 只是人在网关页起的名字，可改可重名，不当键用）
@@ -925,6 +969,8 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
             canRefresh,
             expiresAt,
             coolingUntil,
+            /** 网关侧模型级限流（小写模型 id → 恢复毫秒）：只挡该号 × 该模型，同号其它模型照常 */
+            gatewayModelLimits,
             limited,
             limitedReason,
             // 余额跳过阈值（保留积分每日写回的值，与 balance 读数同单位）；0 = 没配
@@ -1454,6 +1500,7 @@ export function createRegistry(config, { routingStore = null, persistenceHooks =
                 account.expiresAt,
                 account.limited,
                 account.coolingUntil,
+                account.gatewayModelLimits,
                 account.maxConcurrent,
                 account.priority
             ]));

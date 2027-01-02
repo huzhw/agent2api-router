@@ -435,6 +435,44 @@ function accountBlockText(account, blockCode, routable) {
 }
 
 /**
+ * 号 × 模型排除列表：Router 本侧排除（如 WorkBuddy 6004 规则写入的 accountModelExclusion）
+ * 与网关侧模型级限流（账号快照 rateLimits 归一出来的 gatewayModelLimits）合并展示。
+ * 同一模型两边都有时保留恢复时刻更晚的那条；只列还没到期的。
+ */
+function modelExclusionsOf(account, routerExclusions, now) {
+    const merged = new Map();
+    for (const item of Array.isArray(routerExclusions) ? routerExclusions : []) {
+        const model = textOf(item?.model);
+        const until = Number(item?.until) || 0;
+        if (!model || until <= now) {
+            continue;
+        }
+        merged.set(model.toLowerCase(), { ...item, model, until, reason: textOf(item?.reason) });
+    }
+    const gatewayLimits = account?.gatewayModelLimits;
+    if (gatewayLimits && typeof gatewayLimits === 'object' && !Array.isArray(gatewayLimits)) {
+        for (const [model, value] of Object.entries(gatewayLimits)) {
+            const until = Number(value) || 0;
+            if (!model || until <= now) {
+                continue;
+            }
+            const key = model.toLowerCase();
+            const existing = merged.get(key);
+            if (existing && existing.until >= until) {
+                continue;
+            }
+            merged.set(key, {
+                model,
+                until,
+                reason: '网关侧模型限流（只挡该号在这个模型上，同号其他模型照常）',
+                at: 0
+            });
+        }
+    }
+    return [...merged.values()];
+}
+
+/**
  * 通用接入「账号与额度」页读数（形状对齐 /api/router/access/accounts，供 AccessGenericAccounts.vue 用）。
  *
  * 在接入层快照之外，把调度侧的运行时读数一起拼进来：
@@ -641,8 +679,8 @@ export function buildAccessAccountsView(snapshot, accessId, options = {}) {
                     snapshotAt: Number(account.usage?.snapshotAt) || 0
                 }
                 : null,
-            /** Router 本侧号 × 模型排除（如 WorkBuddy 6004 模型限流）；空数组 = 没有 */
-            modelExclusions: exclusionsByAccount.get(`${family}\u0000${account.id}`) ?? [],
+            /** 号 × 模型排除：Router 本侧（如 WorkBuddy 6004）+ 网关侧模型级限流（rateLimits[模型]） */
+            modelExclusions: modelExclusionsOf(account, exclusionsByAccount.get(`${family}\u0000${account.id}`) ?? [], now),
             /** 适配器附加的只读读数（如 workbuddy 的模型级限流 / 逐号额度窗口 / 逐号积分），页面按需展示 */
             meta: account.meta ?? {}
         };

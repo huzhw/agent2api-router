@@ -87,6 +87,26 @@ export function normalizeChannel(raw) {
 }
 
 /**
+ * 归一网关侧模型级限流表（可选，跨接入通用）：
+ * 键为模型 id（统一小写，与调度器模型名比较），值为恢复时刻毫秒；空对象 = 没有模型级限流。
+ */
+function normalizeGatewayModelLimits(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return out;
+    }
+    for (const [model, value] of Object.entries(raw)) {
+        const key = textOf(model).toLowerCase();
+        const until = numberOrNull(value);
+        if (!key || until === null || until <= 0) {
+            continue;
+        }
+        out[key] = until;
+    }
+    return out;
+}
+
+/**
  * 归一账号。
  *
  * 账号 id 必须在所有接入之间唯一（各家网关的 id 形态不同，实际不会撞）；
@@ -175,6 +195,8 @@ export function normalizeAccount(raw) {
         coolingUntil,
         /** 页面/适配器沿用的别名 */
         cooldownUntil: coolingUntil,
+        /** 网关侧模型级限流（小写模型 id → 恢复毫秒）：只挡该号 × 该模型，同号其它模型照常 */
+        gatewayModelLimits: normalizeGatewayModelLimits(raw?.gatewayModelLimits),
         failStreak: numberOrNull(raw?.failStreak),
         lastOkAt: numberOrNull(raw?.lastOkAt),
         lastError: textOf(raw?.lastError),

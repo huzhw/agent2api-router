@@ -161,8 +161,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>⑥ 网关侧冷却</td>
-                            <td>网关同步快照里这个号不在冷却</td>
-                            <td>上游报额度打满，网关先把它歇了</td>
+                            <td>网关同步快照里这个号没有账号级冷却（routingCooldowns/@account / providerCooldown / upstreamCooldownUntil）</td>
+                            <td>上游报额度打满，网关按账号级把它歇了；模型级限流不在这里，按「号 × 模型」单独挡</td>
                         </tr>
                         <tr>
                             <td>⑦ 本侧冷却</td>
@@ -171,8 +171,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>⑧ 没被限制</td>
-                            <td>没被网关标受限、余额没低于阈值（余额读数 ≤ 0 且读数新鲜也算拦下）</td>
-                            <td>网关 listLimited / 余额低于阈值 / 余额归零（停用、重登、过期在前面的门已拦）</td>
+                            <td>没被账号级限制器拦下、余额没低于阈值（余额读数 ≤ 0 且读数新鲜也算拦下）</td>
+                            <td>账号级限制器命中 / 余额低于阈值 / 余额归零；网关 listLimited 是含模型级限流的粗汇总，不用于整号门卫（停用、重登、过期在前面的门已拦）</td>
                         </tr>
                         <tr>
                             <td>⑨ 工具特性</td>
@@ -186,8 +186,8 @@ const { loading, updatedAt, refreshLocal, eff, stageTitles } = useSwitchRules();
                         </tr>
                         <tr>
                             <td>⑪ 号×模型权限</td>
-                            <td>这个号没被标「没这个模型的权限」；也没被网关限制器按模型拦下</td>
-                            <td>上游报过「该号没这个模型的权限」（如豆包工作），或网关限制器只对这一个模型命中（如 GLM-5.3-Flash 额度用尽、GLM-5.4 照常）—— 都只挡这个号在这个模型上的服务，同号其他模型照常用</td>
+                            <td>这个号没被标「没这个模型的权限」；也没被网关限制器按模型拦下；也没被网关按模型限流（rateLimits[模型]）</td>
+                            <td>上游报过「该号没这个模型的权限」（如豆包工作），或网关限制器只对这一个模型命中（如 GLM-5.3-Flash 额度用尽、GLM-5.4 照常），或网关模型级限流（如 WorkBuddy 6004 只限一个号的一个模型）—— 都只挡这个号在这个模型上的服务，同号其他模型照常用</td>
                         </tr>
                     </tbody>
                 </table>
