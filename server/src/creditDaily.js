@@ -9,6 +9,8 @@ import {
     parseClaimAmount,
     summarizeByDay,
     summarizeByDayProvider,
+    extractBalanceReading,
+    shouldStoreSample,
     CREDIT_ADDED_CURVE
 } from '../../shared/creditDaily.js';
 
@@ -16,19 +18,24 @@ import {
  * 每日新增积分 / 签到所得积分台账（Router 自有，只读网关库 + 写自己那张表）。
  *
  * ── 数据来源（全部只读网关 SQLite `~/.agent2api/agent2api.db`）────────────
- * - `account_credit_snapshots`（`wallet_type='balance:remaining'`）：逐次余额采样，
+ * - `account_credit_snapshots`（`wallet_type='balance:remaining'`）：网关逐次余额采样，
  *   用来算「余额曲线」；
+ * - `account_usage_records`：各号最新余额读数（`usage` JSON）；网关见到
+ *   `available: null` 就放弃、不为这类渠道（小浣熊 / Trae CN / CodeArts / OfficeAce）
+ *   写采样，由 Router 用 `extractBalanceReading` 自采，补进 `router_credit_sample`；
  * - `account_credit_daily`：逐号逐日「当日已用」（网关每天结算完才写），用来算精确档；
  * - `checkin_records`：签到回执原文，兜底解析「签到所得」；
  * - `accounts`：账号 id → 渠道 / 显示名。
  *
- * ── 为什么自己落一张表 ───────────────────────────────────────────────
+ * ── 为什么自己落表 ───────────────────────────────────────────────────
  * 网关的采样与结算只留约 20 天（`account_credit_daily_days`），过了就查不到。
- * Router 落自己的表，历史不受网关保留期限制；网关清库也不影响这张表
+ * Router 落自己的表，历史不受网关保留期限制；网关清库也不影响这些表
  * （与消耗账本同一条红线：网关清台账不缩面板累计）。
+ * `router_credit_sample` 只补网关没在采样的号：余额变了就记，没变满 30 分钟
+ * 心跳记一条；网关近 24 小时有采样的号不重复采。
  *
  * ── 写入方只有本模块 ─────────────────────────────────────────────────
- * 只写 `router_credit_daily`；**绝不写网关库**（01-01 红线）。
+ * 只写 `router_credit_daily` / `router_credit_sample`；**绝不写网关库**（01-01 红线）。
  * `daily_panel.a2a_balance_snap` 是 daily-report-panel 写的，本模块不碰。
  *
  * ── 口径两档（判据在 shared/creditDaily.js，前后端同一份）──────────────
@@ -67,6 +74,9 @@ const MAX_SAMPLES = 20000;
 
 /** 余额采样钱包类型：只认这一个（其余是上游的 meter 口径，与余额不同源）。 */
 const BALANCE_WALLET = 'balance:remaining';
+
+/** 网关近 24 小时内有余额采样 → 认为它在采这个号，Router 不再重复写自采。 */
+const GATEWAY_COVER_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 取非空字符串。
@@ -127,9 +137,9 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
     let failStreak = 0;
 
     /**
-     * 建表兜底：`router_credit_daily`（幂等）。
+     * 建表兜底：`router_credit_daily` + `router_credit_sample`（幂等）。
      *
-     * 为什么建在 db.js 之外：本表只属于这个模块，建表语句跟着走更清楚
+     * 为什么建在 db.js 之外：这两张表只属于这个模块，建表语句跟着走更清楚
      * （消耗账本三张表也是各自建各自的）。
      *
      * @returns {Promise<void>}
@@ -159,6 +169,15 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
   KEY idx_router_credit_provider (provider, stat_date),
   KEY idx_router_credit_account (account_id, stat_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Router 每日新增积分台账(只读网关采样,自己落库;单位不跨渠道相加)'`);
+        await x(`CREATE TABLE IF NOT EXISTS router_credit_sample (
+  account_id    VARCHAR(160) NOT NULL COMMENT '网关账号 id',
+  ts            BIGINT NOT NULL COMMENT '采样时刻(毫秒;取网关 last_success_at)',
+  remaining     DECIMAL(20,4) NOT NULL COMMENT '余额读数',
+  unit          VARCHAR(16) NOT NULL DEFAULT '' COMMENT '单位(credits/积分;不跨渠道相加)',
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (account_id, ts),
+  KEY idx_router_credit_sample_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Router 自采余额采样(补网关不写采样的渠道;按账号+时刻唯一)'`);
         tableReady = true;
     }
 
@@ -217,33 +236,169 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
     }
 
     /**
-     * 读余额采样序列（账号 id → 采样列表，按 ts 升序）。
+     * 把网关不写采样的号的余额读数补进 `router_credit_sample`。
      *
-     * @returns {Map<string, Array<{ts:number, remaining:number}>>} 账号 → 采样
+     * 网关的 `extract_remaining_balance` 见到 `available: null` 就直接放弃，
+     * 小浣熊 / Trae CN / CodeArts / OfficeAce 这类插件渠道一条采样都没有；
+     * 这里用 `extractBalanceReading` 从它们的 usage 里取数（继续看 quotaSources / windows）。
+     * 规则：网关近 24 小时有采样的号跳过（它自己已经在写，不重复）；
+     * 余额变了就记，没变满心跳（`shouldStoreSample`）才记一条。
+     * 采样时刻取网关 `last_success_at`（查询失败不会更新它，避免把旧读数当新采样）。
+     *
+     * @returns {Promise<number>} 本轮落库条数
      */
-    function readSamples() {
-        const rows = gateway.withDb(db => db.prepare(
-            `SELECT account_id, ts, credit_remaining FROM account_credit_snapshots
-              WHERE wallet_type = ?
-              ORDER BY account_id, ts`
-        ).all(BALANCE_WALLET));
-        const byAccount = new Map();
-        for (const row of Array.isArray(rows) ? rows : []) {
+    async function collectOwnSamples() {
+        // ① 网关近 24 小时内有过余额采样的账号：跳过（它自己已经在写）
+        let snapRows = [];
+        try {
+            snapRows = gateway.withDb(db => db.prepare(
+                `SELECT account_id, MAX(ts) AS last_ts FROM account_credit_snapshots
+                  WHERE wallet_type = ?
+                  GROUP BY account_id`
+            ).all(BALANCE_WALLET));
+        } catch {
+            snapRows = [];
+        }
+        const covered = new Set();
+        const cutoff = Date.now() - GATEWAY_COVER_MS;
+        for (const row of Array.isArray(snapRows) ? snapRows : []) {
             const accountId = textOf(row?.account_id);
-            const ts = Number(row?.ts);
-            const remaining = numberOrNull(row?.credit_remaining);
-            if (!accountId || !Number.isFinite(ts) || ts <= 0 || remaining === null) {
+            const lastTs = Number(row?.last_ts);
+            if (!accountId || !Number.isFinite(lastTs)) {
                 continue;
             }
-            const list = byAccount.get(accountId) ?? [];
-            list.push({ ts, remaining });
-            byAccount.set(accountId, list);
-            // 单账号采样点过多时只留最近的一段（老的算不进「今天」）
+            if (lastTs >= cutoff) {
+                covered.add(accountId);
+            }
+        }
+        // ② 各号最新余额读数（只认查询成功过的行：失败时 usage 还是旧值）
+        let usageRows = [];
+        try {
+            usageRows = gateway.withDb(db => db.prepare(
+                `SELECT account_id, usage, last_success_at FROM account_usage_records
+                  WHERE last_success_at > 0`
+            ).all());
+        } catch {
+            return 0;
+        }
+        // ③ Router 自采表里各号最近一条（判要不要写）
+        const prevRows = await q(
+            `SELECT s.account_id, s.ts, s.remaining
+               FROM router_credit_sample s
+               JOIN (SELECT account_id, MAX(ts) AS max_ts FROM router_credit_sample GROUP BY account_id) m
+                 ON m.account_id = s.account_id AND m.max_ts = s.ts`
+        ).catch(() => []);
+        const prevByAccount = new Map();
+        for (const row of Array.isArray(prevRows) ? prevRows : []) {
+            const accountId = textOf(row?.account_id);
+            if (!accountId) {
+                continue;
+            }
+            prevByAccount.set(accountId, {
+                ts: Number(row?.ts),
+                remaining: numberOrNull(row?.remaining)
+            });
+        }
+        // ④ 内存判断 → 批量写
+        let written = 0;
+        for (const row of Array.isArray(usageRows) ? usageRows : []) {
+            const accountId = textOf(row?.account_id);
+            if (!accountId || covered.has(accountId)) {
+                continue;
+            }
+            const ts = Number(row?.last_success_at);
+            if (!Number.isFinite(ts) || ts <= 0) {
+                continue;
+            }
+            let parsed = null;
+            try {
+                parsed = JSON.parse(textOf(row?.usage));
+            } catch {
+                parsed = null;
+            }
+            const reading = extractBalanceReading(parsed);
+            if (!reading) {
+                continue;
+            }
+            let prev = null;
+            if (prevByAccount.has(accountId)) {
+                prev = prevByAccount.get(accountId);
+            }
+            if (!shouldStoreSample(prev, { ts, remaining: reading.remaining })) {
+                continue;
+            }
+            try {
+                await x(
+                    `INSERT INTO router_credit_sample (account_id, ts, remaining, unit)
+                     VALUES (?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE remaining = VALUES(remaining), unit = VALUES(unit)`,
+                    [accountId, ts, reading.remaining, reading.unit]
+                );
+                written += 1;
+            } catch (error) {
+                logLine('credit-daily', `自采余额采样写入失败（${accountId}）：${error?.message || error}`);
+            }
+        }
+        return written;
+    }
+
+    /**
+     * 读余额采样序列（账号 id → 采样列表，按 ts 升序）。
+     *
+     * 合并两个来源：网关 `account_credit_snapshots`（balance:remaining）与
+     * Router 自采 `router_credit_sample`（补网关不写采样的渠道）；同一时刻只留一条。
+     *
+     * @returns {Promise<Map<string, Array<{ts:number, remaining:number}>>>} 账号 → 采样
+     */
+    async function readSamples() {
+        /** 账号 id → (ts → remaining)：同一时刻两条来源只留一条 */
+        const byAccount = new Map();
+        const push = (accountId, ts, remaining) => {
+            if (!accountId || !Number.isFinite(ts) || ts <= 0 || remaining === null) {
+                return;
+            }
+            let bucket = byAccount.get(accountId);
+            if (!bucket) {
+                bucket = new Map();
+                byAccount.set(accountId, bucket);
+            }
+            if (!bucket.has(ts)) {
+                bucket.set(ts, remaining);
+            }
+        };
+        // ① 网关采样
+        let rows = [];
+        try {
+            rows = gateway.withDb(db => db.prepare(
+                `SELECT account_id, ts, credit_remaining FROM account_credit_snapshots
+                  WHERE wallet_type = ?
+                  ORDER BY account_id, ts`
+            ).all(BALANCE_WALLET));
+        } catch {
+            rows = [];
+        }
+        for (const row of Array.isArray(rows) ? rows : []) {
+            push(textOf(row?.account_id), Number(row?.ts), numberOrNull(row?.credit_remaining));
+        }
+        // ② Router 自采（补 available: null 的渠道）
+        const ownRows = await q(
+            'SELECT account_id, ts, remaining FROM router_credit_sample ORDER BY account_id, ts'
+        ).catch(() => []);
+        for (const row of Array.isArray(ownRows) ? ownRows : []) {
+            push(textOf(row?.account_id), Number(row?.ts), numberOrNull(row?.remaining));
+        }
+        // ③ 按时刻升序；单账号采样点过多时只留最近的一段（老的算不进「今天」）
+        const out = new Map();
+        for (const [accountId, bucket] of byAccount.entries()) {
+            const list = [...bucket.entries()]
+                .map(([ts, remaining]) => ({ ts, remaining }))
+                .sort((left, right) => left.ts - right.ts);
             if (list.length > MAX_SAMPLES) {
                 list.splice(0, list.length - MAX_SAMPLES);
             }
+            out.set(accountId, list);
         }
-        return byAccount;
+        return out;
     }
 
     /**
@@ -375,7 +530,9 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
                 ? structured
                 : (typeof claimsProvider === 'function' ? claimsProvider() : new Map());
             const accounts = readAccounts({ registry });
-            const samples = readSamples();
+            // 先补网关不写采样的渠道（available: null 的插件号）→ 再统一读两源采样
+            const ownWritten = await collectOwnSamples();
+            const samples = await readSamples();
             const used = readDailyUsed();
             const units = readUnits();
             const checkins = readCheckinClaims({ structured: claims });
@@ -410,7 +567,7 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
             await writeRows(rows);
             lastSync = { at: Date.now(), ok: true, error: '', trigger: 'collect' };
             failStreak = 0;
-            return { ok: true, rows: rows.length, days: targetDays };
+            return { ok: true, rows: rows.length, days: targetDays, ownSamples: ownWritten };
         } catch (error) {
             failStreak += 1;
             const message = error?.message || String(error);
@@ -439,7 +596,7 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
         const today = localDayKey(Date.now());
         try {
             await ensureTable();
-            const samples = readSamples();
+            const samples = await readSamples();
             // 网关库里出现过的所有日子（按采样，不按结算表 —— 结算表少一天）
             const allDays = new Set();
             for (const list of samples.values()) {
@@ -528,7 +685,14 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
                 const usage = textOf(row?.usage);
                 if (usage) {
                     const parsed = JSON.parse(usage);
-                    unit = textOf(parsed?.unit);
+                    // 与自采读数同一把尺：优先取读数里的单位（如 credits），
+                    // 插件渠道（小浣熊 / Trae CN）顶层没有 unit，数字在 quotaSources 里
+                    const reading = extractBalanceReading(parsed);
+                    if (reading) {
+                        unit = reading.unit;
+                    } else {
+                        unit = textOf(parsed?.unit);
+                    }
                 }
             } catch {
                 unit = '';
@@ -649,6 +813,11 @@ export function createCreditDaily({ config, pool, registry = null, claimsProvide
             [KEEP_DAYS]
         );
         const removed = Number(result?.affectedRows ?? 0);
+        // 自采采样与台账同保留期（按时刻清理，保留 KEEP_DAYS 天）
+        const cutoffTs = Date.now() - KEEP_DAYS * 24 * 60 * 60 * 1000;
+        await x('DELETE FROM router_credit_sample WHERE ts < ?', [cutoffTs]).catch(error => {
+            logLine('credit-daily', `每日积分自采采样清理失败：${error?.message || error}`);
+        });
         if (removed > 0) {
             logLine('credit-daily', `每日积分台账清理：删掉 ${removed} 行（保留 ${KEEP_DAYS} 天）`);
         }

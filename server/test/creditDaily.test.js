@@ -14,6 +14,9 @@ import {
     normalizeClaimCredit,
     summarizeByDay,
     summarizeByDayProvider,
+    extractBalanceReading,
+    shouldStoreSample,
+    SAMPLE_HEARTBEAT_MS,
     CREDIT_ADDED_CURVE,
     CREDIT_ADDED_SETTLED
 } from '../../shared/creditDaily.js';
@@ -263,4 +266,145 @@ test('汇总时 added 为 null 的行不进合计（算不出 ≠ 0）', () => {
     const days = summarizeByDay(rows);
     assert.equal(days[0].units[0].amount, 30);
     assert.equal(days[0].accounts, 1);
+});
+
+test('extractBalanceReading 优先 totalLeft / available 数字', () => {
+    // workbuddy 旧形状
+    assert.deepEqual(
+        extractBalanceReading({ totalLeft: 2678, credits: [], quotaSources: [] }),
+        { remaining: 2678, unit: '积分' }
+    );
+    // dumate / minimax 形状：available 数字 + 顶层 unit
+    assert.deepEqual(
+        extractBalanceReading({ available: 2140, unit: '积分', wallets: [] }),
+        { remaining: 2140, unit: '积分' }
+    );
+    assert.deepEqual(
+        extractBalanceReading({ available: 791.39, unit: 'credits' }),
+        { remaining: 791.39, unit: 'credits' }
+    );
+});
+
+test('extractBalanceReading available 显式 null 不阻断，继续看唯一 quotaSources（小浣熊 / Trae CN / CodeArts / OfficeAce）', () => {
+    // 小浣熊（raccoon-plugin）：available null + 唯一 window:script:Credits（credits）
+    assert.deepEqual(
+        extractBalanceReading({
+            available: null,
+            quotaSources: [{ id: 'window:script:Credits', unit: 'credits', remaining: 2072 }],
+            windows: [
+                { key: 'script:Daily pool', aside: true, unit: 'credits', remaining: 1980 },
+                { key: 'script:Credits', aside: false, unit: 'credits', remaining: 2072 }
+            ]
+        }),
+        { remaining: 2072, unit: 'credits' }
+    );
+    // trae-cn：带 resetsAt 也照取（网关 rolling 判据挡掉的正是这类）
+    assert.deepEqual(
+        extractBalanceReading({
+            available: null,
+            quotaSources: [{ id: 'window:script:Credits', unit: 'credits', remaining: 1159.88, resetsAt: 1800378872000 }]
+        }),
+        { remaining: 1159.88, unit: 'credits' }
+    );
+    // codearts-plugin：剩 0 也是合法数字
+    assert.deepEqual(
+        extractBalanceReading({
+            available: null,
+            quotaSources: [{ id: 'window:script:总积分', unit: 'credits', remaining: 0 }]
+        }),
+        { remaining: 0, unit: 'credits' }
+    );
+    // officeace-plugin：单位为「积分」
+    assert.deepEqual(
+        extractBalanceReading({
+            available: null,
+            quotaSources: [{ id: 'window:script:总积分', unit: '积分', remaining: 0 }]
+        }),
+        { remaining: 0, unit: '积分' }
+    );
+});
+
+test('extractBalanceReading 多源 / 无单位 / 非积分单位 / unlimited 一律不猜', () => {
+    // 多 quotaSources：多钱包不猜、不相加
+    assert.equal(extractBalanceReading({
+        available: null,
+        quotaSources: [
+            { id: 'daily_credits', unit: 'credits', remaining: 0 },
+            { id: 'monthly_credits', unit: 'credits', remaining: 6.4342 }
+        ]
+    }), null);
+    // zcode-plugin：窗口单位为空，不是积分余额
+    assert.equal(extractBalanceReading({
+        available: null,
+        quotaSources: [{ id: 'window:script:5 hours', unit: '', remaining: 2000 }],
+        windows: [{ key: 'script:5 hours', unit: '', remaining: 2000 }]
+    }), null);
+    // 百分比 / 货币 / token 单位跳过
+    assert.equal(extractBalanceReading({ available: 99, unit: '%' }), null);
+    assert.equal(extractBalanceReading({ available: 12.5, unit: '$' }), null);
+    assert.equal(extractBalanceReading({ available: 128405964, unit: 'tokens' }), null);
+    assert.equal(extractBalanceReading({
+        available: null,
+        quotaSources: [{ id: 'x', unit: '%', remaining: 50 }]
+    }), null);
+    // 不限量没有数字
+    assert.equal(extractBalanceReading({ unlimited: true, available: 100 }), null);
+    // 空 / 坏输入
+    assert.equal(extractBalanceReading(null), null);
+    assert.equal(extractBalanceReading({}), null);
+});
+
+test('extractBalanceReading quotaSources 没有有效源时再退到唯一非 aside 窗口', () => {
+    assert.deepEqual(
+        extractBalanceReading({
+            available: null,
+            quotaSources: [],
+            windows: [
+                { key: 'daily', aside: true, unit: 'credits', remaining: 999 },
+                { key: 'main', aside: false, unit: 'credits', remaining: 120 }
+            ]
+        }),
+        { remaining: 120, unit: 'credits' }
+    );
+    // 两个有效主窗口 → 不猜
+    assert.equal(extractBalanceReading({
+        available: null,
+        quotaSources: [],
+        windows: [
+            { key: 'a', aside: false, unit: 'credits', remaining: 120 },
+            { key: 'b', aside: false, unit: 'credits', remaining: 80 }
+        ]
+    }), null);
+});
+
+test('shouldStoreSample 余额变了就写、没变满心跳才写、同一时刻不重复', () => {
+    const ts = new Date('2026-12-26T10:00:00').getTime();
+    // 首次（prev 为空）→ 写
+    assert.equal(shouldStoreSample(null, { ts, remaining: 100 }), true);
+    // 同一时刻 / 更早 → 不写
+    assert.equal(shouldStoreSample({ ts, remaining: 100 }, { ts, remaining: 90 }), false);
+    assert.equal(shouldStoreSample({ ts, remaining: 100 }, { ts: ts - 1000, remaining: 90 }), false);
+    // 余额变了 → 写（哪怕只隔 1 分钟）
+    assert.equal(shouldStoreSample(
+        { ts, remaining: 100 },
+        { ts: ts + 60 * 1000, remaining: 100.5 }
+    ), true);
+    // 余额没变、未满心跳 → 不写
+    assert.equal(shouldStoreSample(
+        { ts, remaining: 100 },
+        { ts: ts + SAMPLE_HEARTBEAT_MS - 1, remaining: 100 }
+    ), false);
+    // 余额没变、满心跳 → 写
+    assert.equal(shouldStoreSample(
+        { ts, remaining: 100 },
+        { ts: ts + SAMPLE_HEARTBEAT_MS, remaining: 100 }
+    ), true);
+    // 浮点噪声不算变化（4 位小数）
+    assert.equal(shouldStoreSample(
+        { ts, remaining: 100 },
+        { ts: ts + 60 * 1000, remaining: 100.00001 }
+    ), false);
+    // 坏读数（null / 非有限）不写
+    assert.equal(shouldStoreSample(null, { ts, remaining: null }), false);
+    assert.equal(shouldStoreSample(null, { ts: 0, remaining: 100 }), false);
 });

@@ -10,6 +10,12 @@
  * 曲线为 0、但网关已结算的「当日已用」> 0 时，用结算值补位（`settled`）。
  * 两档在页面上按 `curve` / `settled` 标出，不混成一套说法。
  *
+ * ── 余额读数从 usage 里提取（Router 自采）──────────────────────────
+ * 网关只为 `available` / `totalLeft` 是数字的形状写余额采样；`available` 显式为 null 的
+ * 插件渠道（小浣熊 / Trae CN / CodeArts / OfficeAce）数字只在 `quotaSources` / `windows` 里，
+ * 网关一条采样都不写。`extractBalanceReading` 按同一把尺补上这类渠道的取数，
+ * 由 Router 自采落库（判据在这里，前后端同一份）。
+ *
  * ── 为什么主口径是「曲线」而不是「末次差 + 已用」────────────────────
  * 网关的「当日已用」（`account_credit_daily.credit_used`）只统计**消耗**，
  * 它不知道平台每天回满的赠送额度（每日赠送积分 / 每日刷新额度这类）。
@@ -299,6 +305,158 @@ export function computeDailyAdded({ samplesByDay, day, used = null }) {
         balanceEnd: last.remaining,
         samples
     };
+}
+
+/** 非积分单位（小写比较）：百分比、货币、token、次数、时长 —— 这些数字不是余额积分。 */
+const NON_CREDIT_UNITS = new Set([
+    '%', 'percent', 'percentage',
+    '$', 'usd', '¥', '￥', 'cny', 'rmb', '€', 'eur', '元', '美元',
+    'token', 'tokens',
+    '次', '次数', '条',
+    'request', 'requests', 'req', 'reqs', 'call', 'calls',
+    'time', 'times', '秒', 'sec', 'secs', 'second', 'seconds',
+    '分钟', 'min', 'mins', 'minute', 'minutes',
+    '小时', 'hr', 'hrs', 'hour', 'hours'
+]);
+
+/**
+ * 单位是不是非积分单位（空单位不算，由调用方另判）。
+ *
+ * @param {unknown} rawUnit 单位原文
+ * @returns {boolean} true = 非积分单位
+ */
+function isNonCreditUnit(rawUnit) {
+    const unit = textOf(rawUnit).toLowerCase();
+    if (!unit) {
+        return false;
+    }
+    return NON_CREDIT_UNITS.has(unit);
+}
+
+/**
+ * 从网关 usage JSON 提取一条余额读数（Router 自采用，纯函数）。
+ *
+ * 取值顺序：`totalLeft` → `available`（数字）→ 唯一有效 `quotaSources` → 唯一有效主窗口。
+ * 网关自己预见 `available: null` 就整份放弃；这里不放弃，继续从 `quotaSources` / `windows`
+ * 里找数字（小浣熊 / Trae CN / CodeArts / OfficeAce 的形状）。
+ * 「有效」= 数字有限 + 单位非空且不是百分比 / 货币 / token / 次数 / 时长；
+ * 多源（不是恰好一个）不猜、不相加，返回 null；读不出绝不拿 0 冒充。
+ *
+ * @param {unknown} usage 网关 `account_usage_records.usage` 解析后的对象
+ * @returns {{remaining:number, unit:string}|null} 余额读数；读不出返回 null
+ */
+export function extractBalanceReading(usage) {
+    if (!usage || typeof usage !== 'object') {
+        return null;
+    }
+    // 不限量没有数字
+    if (usage.unlimited === true) {
+        return null;
+    }
+    const topUnit = textOf(usage.unit);
+    if (topUnit && isNonCreditUnit(topUnit)) {
+        return null;
+    }
+    // ① totalLeft（WorkBuddy 旧形状）
+    const totalLeft = numberOrNull(usage.totalLeft);
+    if (totalLeft !== null) {
+        return { remaining: totalLeft, unit: topUnit || '积分' };
+    }
+    // ② available 数字（多数渠道）；显式 null 不阻断，继续往下找
+    const available = numberOrNull(usage.available);
+    if (available !== null) {
+        return { remaining: available, unit: topUnit || '积分' };
+    }
+    // ③ quotaSources：恰好一个有效数字源才取（多源说明有多份额度，不猜不相加）
+    const sources = [];
+    for (const source of Array.isArray(usage.quotaSources) ? usage.quotaSources : []) {
+        if (!source || typeof source !== 'object') {
+            continue;
+        }
+        if (source.localOnly === true || source.localEstimate === true) {
+            continue;
+        }
+        const remaining = numberOrNull(source.remaining);
+        const unit = textOf(source.unit);
+        if (remaining === null || !unit || isNonCreditUnit(unit)) {
+            continue;
+        }
+        sources.push({ remaining, unit });
+    }
+    if (sources.length === 1) {
+        return sources[0];
+    }
+    if (sources.length > 1) {
+        return null;
+    }
+    // ④ windows：恰好一个「非 aside」的有效主窗口才取
+    const windows = [];
+    for (const win of Array.isArray(usage.windows) ? usage.windows : []) {
+        if (!win || typeof win !== 'object' || win.aside === true) {
+            continue;
+        }
+        const remaining = numberOrNull(win.remaining);
+        const unit = textOf(win.unit);
+        if (remaining === null || !unit || isNonCreditUnit(unit)) {
+            continue;
+        }
+        windows.push({ remaining, unit });
+    }
+    if (windows.length === 1) {
+        return windows[0];
+    }
+    return null;
+}
+
+/** Router 自采余额采样的心跳间隔：余额没变时最迟这么久补一条（保证每天有基准采样点）。 */
+export const SAMPLE_HEARTBEAT_MS = 30 * 60 * 1000;
+
+/**
+ * 四舍五入到 4 位小数（与台账 DECIMAL(20,4) 精度一致，挡浮点噪声）。
+ *
+ * @param {number} value 数值
+ * @returns {number} 4 位小数
+ */
+export function round4(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+        return 0;
+    }
+    return Math.round(num * 10000) / 10000;
+}
+
+/**
+ * 一条候选采样要不要写进 `router_credit_sample`（纯函数）。
+ *
+ * 规则：采样时刻必须严格晚于已有采样；余额变了就写；没变时只有距上次采样
+ * 满心跳间隔（SAMPLE_HEARTBEAT_MS）才写一条 —— 否则闲置号会每轮重复落同值行。
+ *
+ * @param {{ts:number, remaining:number}|null} prev 该号已存的最近一条采样
+ * @param {{ts:number, remaining:number}} next 本轮读数（ts 用网关 last_success_at）
+ * @returns {boolean} true = 写
+ */
+export function shouldStoreSample(prev, next) {
+    const ts = Number(next?.ts);
+    const remaining = numberOrNull(next?.remaining);
+    if (!Number.isFinite(ts) || ts <= 0 || remaining === null) {
+        return false;
+    }
+    if (!prev) {
+        return true;
+    }
+    const prevTs = Number(prev?.ts);
+    const prevRemaining = numberOrNull(prev?.remaining);
+    if (!Number.isFinite(prevTs) || prevTs <= 0 || prevRemaining === null) {
+        return true;
+    }
+    // 同一时刻或更早的读数已经处理过，不重复写
+    if (ts <= prevTs) {
+        return false;
+    }
+    if (round4(remaining) !== round4(prevRemaining)) {
+        return true;
+    }
+    return ts - prevTs >= SAMPLE_HEARTBEAT_MS;
 }
 
 /**
