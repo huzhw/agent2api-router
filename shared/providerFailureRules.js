@@ -69,12 +69,17 @@ export const TRAE_REASONING_LOOP_WORD = 'reasoning content loop';
 export const TRAE_EMPTY_TURN_WORDS = ['ended its turn unfinished', 'answered nothing'];
 
 /**
- * CodeArts 请求体上限码：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下
- * （实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）。
- * 这是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
+ * CodeArts 请求体上限码（两种形态，同一堵墙）：
+ * - 旧形态（插件自查）：插件转发前自查请求体超过上游 10 MiB 硬上限时主动拦下，HTTP 400 +
+ *   `codearts_invalid_input`（实测文案「CodeArts 请求约 10.1 MiB，超过上游 10 MiB 上限」，2026-12-05）；
+ * - 新形态（上游直拒）：插件没拦住、由上游网关直接拒绝，HTTP 413 + `InferHub.001001005.400`
+ *   （实测文案「CodeArts 网关只接受 10 MB 以内的请求，这次请求有 10.0 MB（通常是对话里的图片）…」，
+ *   2027-01-02，号 13146248578 的 deepseek-v4.1-flash-1017）。
+ * 都是渠道容量不是客户端参数错：10 MiB 只属于 CodeArts 一家（accio 64 MiB、deepseek-web 32 MiB 都更宽），
  * 换渠道大概率能接，按「渠道参数 / 上下文不兼容」处理。
  */
 export const CODEARTS_INVALID_INPUT_CODE = 'codearts_invalid_input';
+export const CODEARTS_GATEWAY_LIMIT_CODE = 'InferHub.001001005.400';
 
 /**
  * CodeArts 内容审核拒答标识：上游（华为 ModelArts InferHub）把入参判为不该回答的内容时，
@@ -521,7 +526,14 @@ export const PROVIDER_FAILURE_RULES = [
         access: ACCESS_AGENT2API,
         provider: 'codearts',
         label: 'CodeArts 请求体超上游 10 MiB 上限',
-        match: { codes: [CODEARTS_INVALID_INPUT_CODE] },
+        match: {
+            // 两种形态同一堵墙（OR）：插件自查的 400 + codearts_invalid_input，与
+            // 上游网关直拒的 413 + InferHub.001001005.400（插件没拦住时的漏网形态，
+            // 通用分支会把 413 判成纯客户端错误原样透传、整单失败不换渠道）
+            statuses: [400, 413],
+            codes: [CODEARTS_INVALID_INPUT_CODE, CODEARTS_GATEWAY_LIMIT_CODE],
+            messageIncludes: ['网关只接受 10 MB']
+        },
         decision: {
             kind: 'channelIncompatible',
             retryable: true,

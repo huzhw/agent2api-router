@@ -380,8 +380,9 @@ function buildPenaltyRules(routing, accessId = ACCESS_AGENT2API) {
             key: 'codeartsBodyLimit',
             access: ACCESS_AGENT2API,
             label: 'CodeArts 请求体超 10 MiB 上限',
-            trigger: `codearts 返回错误码 ${CODEARTS_INVALID_INPUT_CODE}`
-                + '（插件转发前自查请求体超过上游 10 MiB 硬上限，文案「CodeArts 请求约 N MiB」）',
+            trigger: `codearts 返回 400 / 413，错误码 ${CODEARTS_INVALID_INPUT_CODE}（插件转发前自查，`
+                + '文案「CodeArts 请求约 N MiB」）或 InferHub.001001005.400（上游网关直拒，'
+                + '文案「CodeArts 网关只接受 10 MB 以内的请求」）',
             scope: '渠道 × 模型（条目）',
             action: '本单换渠道；大请求（估算 ≥ 10 万 token）顺带记该条目的上下文上限，后续同样大的请求绕开',
             current: `上下文上限保留 ${asDuration(num(routing.contextCapSec, ROUTING_DURATION_DEFAULTS.contextCapSec))}`,

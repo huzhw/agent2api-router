@@ -440,6 +440,60 @@ test('codearts 请求体超 10 MiB：换渠道 + 大请求记上下文上限', (
     assert.equal(plain.retryable, false);
 });
 
+test('codearts 上游网关直拒 413（InferHub.001001005.400）：换渠道，不再按客户端错误透传', () => {
+    // 实测报错原文（2027-01-02，笔记本生产流水 requests-20270102.jsonl）：
+    // 插件没拦住、上游网关直接拒绝：HTTP 413 + InferHub.001001005.400（正文带同码后缀）
+    const body = bodyOf({
+        code: 'InferHub.001001005.400',
+        message: 'CodeArts 网关只接受 10 MB 以内的请求，这次请求有 10.0 MB（通常是对话里的图片）。'
+            + '请新开会话、压缩上下文，或去掉较大的图片后再试 (InferHub.001001005.400)',
+        type: 'invalid_request_error'
+    });
+    const decision = classifyFailure({
+        status: 413,
+        bodyText: body,
+        routing,
+        provider: 'codearts-plugin',
+        contextTokens: 841234
+    });
+    assert.equal(decision.kind, 'channelIncompatible', '渠道容量问题，不是客户端参数错');
+    assert.equal(decision.retryable, true, '换渠道大概率能接，必须允许本单重试');
+    assert.equal(decision.passthrough, false, '不能把 413 原样回给客户端');
+    assert.equal(decision.accountCooldownSec, null, '不锁号');
+    assert.equal(decision.channelBackoffSec, null, '不退避整条渠道');
+    assert.equal(decision.punishChannel, false, '不罚渠道换号锁');
+    assert.equal(decision.contextCapTokens, Math.floor(841234 * 0.8), '大请求顺带记上下文上限');
+
+    // 大请求才记上限：小请求只换渠道
+    const small = classifyFailure({
+        status: 413,
+        bodyText: body,
+        routing,
+        provider: 'codearts',
+        contextTokens: 8000
+    });
+    assert.equal(small.kind, 'channelIncompatible');
+    assert.equal(small.contextCapTokens, null);
+
+    // 插件没透出业务码时认文案
+    const byMessage = classifyFailure({
+        status: 413,
+        bodyText: bodyOf({ message: 'CodeArts 网关只接受 10 MB 以内的请求，这次请求有 10.0 MB' }),
+        routing,
+        provider: 'codearts'
+    });
+    assert.equal(byMessage.kind, 'channelIncompatible');
+
+    // 别的渠道不可能发这个码：同码不同渠道仍按客户端错误透传
+    const otherProvider = classifyFailure({
+        status: 413,
+        bodyText: body,
+        routing,
+        provider: 'autoclaw'
+    });
+    assert.equal(otherProvider.kind, 'badRequest');
+});
+
 test('codearts 积分耗尽 TM.00001050：只冷却该号 30 分钟，本单换渠道重试', () => {
     // 实测报错原文（2026-12-07 20:27）：上游 400 + 通用壳码 codearts_upstream，正文带上游业务码
     const body = bodyOf({
