@@ -54,13 +54,19 @@ const AGENT2API_SESSION_INPUT_HEADERS = ['x-session-id', 'session-id', 'session_
 const AGENT2API_SESSION_INPUT_MAX_LEN = 256;
 
 /**
- * SSE 首块之后的流空闲上限（毫秒）：上游超过这么久没有新块就 abort，给客户端补一条 SSE 错误事件。
+ * SSE 首块之后的流空闲上限（毫秒）：上游超过这么久没有「真实进度帧」就 abort，
+ * 给客户端补一条 SSE 错误事件。
+ *
+ * 只被真实内容帧（正文 / 推理 / 工具调用）或流内错误帧重置；空 delta、role 首帧、
+ * finish_reason、usage 末帧、[DONE] 与注释保活行都不续命 —— 否则上游半开连接只要
+ * 定时吐一帧空块就能把并发位无限拖住，直到网关自己 600 秒超时才断流。
+ * 120 秒兼顾长思考停顿（推理帧本身会续命）与故障收口速度。
  *
  * 不读 routing.streamIdleTimeoutSec：routing 的键白名单由 config.js 的 DEFAULTS.routing 派生，
- * 那里没有这个键，读出来永远是 undefined（等于写死 300 秒），留着会让人以为页面能改。
+ * 那里没有这个键，读出来永远是 undefined，留着会让人以为页面能改。
  * 要变成可配参数，得先在 DEFAULTS.routing 里加键（跨分片），这里再改回读配置。
  */
-const STREAM_IDLE_TIMEOUT_MS = 300 * 1000;
+const STREAM_IDLE_TIMEOUT_MS = 120 * 1000;
 
 /**
  * 客户端声明的 model / 回显到错误文案与流水的最大长度。
@@ -177,6 +183,103 @@ export function readStreamFrameError(text) {
         return null;
     }
     return { message, hasContent };
+}
+
+/**
+ * 这一块 SSE 文本是不是「纯注释行块」：至少有一个非空行，且所有非空行都以 `:` 开头（SSE 注释），
+ * 没有 `data:` / `event:` / `id:` 等真实字段行。
+ *
+ * 网关对下游流式连接有心跳保活（streamKeepalive，默认开、每 15 秒一帧 `: keepalive\n\n`）：
+ * 上游长时间静默时网关先发注释行保活链路。注释行不是上游数据，不能当「首块」——
+ * 否则真实数据要等几十秒的请求会被心跳提前 hijack 开流、清掉慢检测定时器，
+ * 之后上游断连折成的错误帧已经换不了渠道（2027-01-02 OpenCode Go 10054 实测：
+ * 首字 15.0 秒 = 心跳帧、24~33 秒才死，客户端只看到「模型请求失败，原因未知」）。
+ * 混有 `data:` 等真实字段行的块（哪怕同时带注释）不算，照常按真实块处理。
+ * 导出给测试用。
+ */
+export function isCommentOnlySseChunk(text) {
+    let hasLine = false;
+    for (const line of String(text ?? '').split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed === '') {
+            continue;
+        }
+        hasLine = true;
+        if (!trimmed.startsWith(':')) {
+            return false;
+        }
+    }
+    return hasLine;
+}
+
+/**
+ * 解析后的 SSE 帧是否代表「真实进度」：流空闲计时器只被这种帧重置。
+ *
+ * 真实进度 = 流内错误帧，或带非空正文 / 推理内容 / 工具调用的 choice（也兼容顶层文本 delta）。
+ * 空 delta、只带 role 的首帧、finish_reason 末帧、usage-only 帧都不算 —— 它们只是保活壳，
+ * 不能让半开连接无限续命。导出给测试用。
+ *
+ * @param {object} frame JSON.parse 后的 SSE data 帧
+ * @returns {boolean} 是否重置流空闲计时
+ */
+export function streamFrameHasProgress(frame) {
+    if (!frame || typeof frame !== 'object') {
+        return false;
+    }
+    const errorValue = frame.error;
+    if (errorValue
+        && (typeof errorValue === 'object' || (typeof errorValue === 'string' && errorValue.trim() !== ''))) {
+        return true;
+    }
+    if (typeof frame.delta === 'string' && frame.delta !== '') {
+        return true;
+    }
+    if (frame.delta && typeof frame.delta === 'object') {
+        if (typeof frame.delta.text === 'string' && frame.delta.text !== '') {
+            return true;
+        }
+        if (typeof frame.delta.thinking === 'string' && frame.delta.thinking !== '') {
+            return true;
+        }
+    }
+    const choices = Array.isArray(frame.choices) ? frame.choices : [];
+    for (const choice of choices) {
+        if (!choice || typeof choice !== 'object') {
+            continue;
+        }
+        if (typeof choice.text === 'string' && choice.text !== '') {
+            return true;
+        }
+        const delta = choice.delta ?? choice.message ?? null;
+        if (!delta || typeof delta !== 'object') {
+            continue;
+        }
+        if (typeof delta.content === 'string' && delta.content !== '') {
+            return true;
+        }
+        if (Array.isArray(delta.content) && delta.content.length > 0) {
+            return true;
+        }
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content !== '') {
+            return true;
+        }
+        if (typeof delta.reasoning === 'string' && delta.reasoning !== '') {
+            return true;
+        }
+        if (typeof delta.thinking === 'string' && delta.thinking !== '') {
+            return true;
+        }
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+            return true;
+        }
+        if (delta.function_call && typeof delta.function_call === 'object' && Object.keys(delta.function_call).length > 0) {
+            return true;
+        }
+        if (delta.audio && typeof delta.audio === 'object' && Object.keys(delta.audio).length > 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -2040,9 +2143,24 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             return bodyFailure('上游响应没有正文');
         }
         const reader = response.body.getReader();
+        // 首块循环：SSE 注释行块（网关心跳保活 `: keepalive`）不算首块，继续等真实数据帧。
+        // 慢检测定时器保持计时：真实数据超过 slowFirstByteSec 仍按慢渠道换渠道重试；
+        // 客户端断开 / 流读失败照常收口。done = 上游一个数据帧都没给（流为空）。
         let firstChunk = null;
+        const decoder = new TextDecoder();
         try {
-            firstChunk = await reader.read();
+            while (true) {
+                const chunk = await reader.read();
+                if (chunk.done) {
+                    firstChunk = chunk;
+                    break;
+                }
+                if (isCommentOnlySseChunk(decoder.decode(chunk.value, { stream: true }))) {
+                    continue;
+                }
+                firstChunk = chunk;
+                break;
+            }
         } catch (error) {
             clearSlowTimer();
             reply.raw.off('close', onClose);
@@ -2057,36 +2175,43 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             reply.raw.off('close', onClose);
             return bodyFailure('上游流为空');
         }
-        // 首帧错误帧预检（hijack 之前）：上游把「服务过载」这类瞬时故障包成 HTTP 200 +
-        // `data:{"error":{...}}` 错误帧（DevEco 内置模型服务 overloaded 实测），此时客户端
-        // 一个字节都没收到 —— 在这里判出来就能 abort 这次尝试、换渠道真正重试，而不是
+        // 首帧错误帧预检（hijack 之前）：上游把瞬时故障包成 HTTP 200 +
+        // `data:{"error":{...}}` 错误帧（DevEco 内置模型服务 overloaded 实测、
+        // OpenCode Go 上游断连 10054 实测），此时客户端一个字节都没收到 ——
+        // 在这里判出来就能 abort 这次尝试、换渠道真正重试，而不是
         // hijack 之后才罚渠道、客户端收一句「auth_failed 不重试」。
-        // 只认能完整 JSON.parse 且文案命中过载的帧；带正文（choices 里有内容）的块照常透传；
-        // 半行 JSON / 其它错误文案维持原行为，不放大重试面。
+        // 判定顺序：先匹配渠道专属规则 / 过载文案；都没命中回落连接层失败
+        // （退避渠道 + 换渠道重试），与流内错误帧（03-13）未命中的口径一致 ——
+        // 首帧是「一个字节都没发给客户端」的最优重试点，透传等于放弃跨渠道兜底。
+        // 带正文（choices 里有内容）的块照常透传；半行 JSON 留给 hijack 之后的流内解析。
+        // 预检单独用新解码器：流循环里的 decoder 会再解一次首块（tail 累积），共用会把跨块多字节解坏
         const firstText = new TextDecoder().decode(firstChunk.value, { stream: true });
         const frameProbe = readStreamFrameError(firstText);
         if (frameProbe && !frameProbe.hasContent) {
-            const frameDecision = classifyStreamFrameFailure({
+            let frameDecision = classifyStreamFrameFailure({
                 message: frameProbe.message,
                 routing,
                 provider: rawChannelIdOf(picked.provider),
                 accessId: accessIdOf(picked.provider) || 'agent2api'
             });
-            if (frameDecision) {
-                controller.abort();
-                reply.raw.off('close', onClose);
-                if (clientGone) {
-                    record({ status: 0, error: '客户端断开' });
-                    return { handled: true };
-                }
-                applyFailureDecision(picked, frameDecision);
-                const safeFrameMsg = maskPhoneInText(frameProbe.message);
-                // 流水用长截断（与 HTTP 错误体同口径，保识别关键词）；日志与客户端文案保持短截断
-                record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, FLOW_ERROR_MAX_LEN)}`, failKind: frameDecision.kind });
-                logLine('proxy', `流首帧错误（换渠道重试）：${picked.provider} ${picked.model}（${safeFrameMsg.slice(0, 120)}）`
-                    + `——${streamPunishText(frameDecision)}`);
-                return { handled: false, error: `流首帧错误：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
+            if (!frameDecision) {
+                // 未命中渠道规则也不是过载文案：按连接层失败处置（渠道短退避，不锁号），
+                // 本单换渠道重试 —— 与「没拿到响应的 network」同一档
+                frameDecision = classifyFailure({ kind: 'network', status: 0, routing, accessId: accessIdOf(picked.provider) || 'agent2api' });
             }
+            controller.abort();
+            reply.raw.off('close', onClose);
+            if (clientGone) {
+                record({ status: 0, error: '客户端断开' });
+                return { handled: true };
+            }
+            applyFailureDecision(picked, frameDecision);
+            const safeFrameMsg = maskPhoneInText(frameProbe.message);
+            // 流水用长截断（与 HTTP 错误体同口径，保识别关键词）；日志与客户端文案保持短截断
+            record({ status: 0, error: `上游流首帧错误：${safeFrameMsg.slice(0, FLOW_ERROR_MAX_LEN)}`, failKind: frameDecision.kind });
+            logLine('proxy', `流首帧错误（换渠道重试）：${picked.provider} ${picked.model}（${safeFrameMsg.slice(0, 120)}）`
+                + `——${streamPunishText(frameDecision)}`);
+            return { handled: false, error: `流首帧错误：${safeFrameMsg.slice(0, 160)}`, status: 0, decision: frameDecision, bodyText: '' };
         }
         const raw = reply.raw;
         /**
@@ -2116,38 +2241,46 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
         let streamError = null;
         /** 这条流是否出现过上游错误帧（区别于空闲超时 / 读失败，只有它要罚渠道） */
         let frameError = false;
-        const decoder = new TextDecoder();
         let chunk = firstChunk;
         // 流空闲计时器（审查 P1-2）：bodyTimeout 关掉后首块没有任何上限，上游半开连接
         // （LB 静默丢连接 / 上游 OOM）会让 read() 永远 pending，并发位被无限占用。
-        // 每收到一块重置；空闲超过 STREAM_IDLE_TIMEOUT_MS 就 abort 上游，
+        // 只在收到真实进度帧时重置；空闲超过 STREAM_IDLE_TIMEOUT_MS 就 abort 上游，
         // 客户端已收到流（hijack 已发生），补一条 SSE 错误事件让客户端知道流断了。
         const streamIdleMs = STREAM_IDLE_TIMEOUT_MS;
-        let idleTimer = setTimeout(() => {
+        const onIdleTimeout = () => {
             streamError = new Error(`流空闲超过 ${Math.round(streamIdleMs / 1000)} 秒（上游半开连接）`);
             controller.abort();
-        }, streamIdleMs);
+        };
+        let idleTimer = setTimeout(onIdleTimeout, streamIdleMs);
         const bumpIdle = () => {
             if (idleTimer) {
                 clearTimeout(idleTimer);
-                idleTimer = setTimeout(() => {
-                    streamError = new Error(`流空闲超过 ${Math.round(streamIdleMs / 1000)} 秒（上游半开连接）`);
-                    controller.abort();
-                }, streamIdleMs);
+                idleTimer = setTimeout(onIdleTimeout, streamIdleMs);
             }
         };
         /**
-         * 扫一行上游 SSE：识别流内错误帧与 usage。
+         * 扫一行上游 SSE：识别流内错误帧、usage 与真实进度帧。
          * 流读取循环和收尾的残留 tail 共用这一份，避免末尾没换行的错误帧被漏掉。
+         * 返回 true 表示这一行是真实进度帧（内容 / 推理 / 工具调用 / 错误帧），用于重置空闲计时。
          */
         const scanSseLine = (line) => {
             const trimmed = line.trim();
             if (!trimmed.startsWith('data:')) {
-                return;
+                return false;
             }
             const dataPart = trimmed.slice(5).trim();
             if (!dataPart || dataPart === '[DONE]') {
-                return;
+                return false;
+            }
+            let parsed = null;
+            try {
+                parsed = JSON.parse(dataPart);
+            } catch {
+                // 半行 JSON 忽略，等下一块
+                return false;
+            }
+            if (!parsed || typeof parsed !== 'object') {
+                return false;
             }
             // 流内错误帧（网关把上游断流包成 `data: {"error":{...}}` + `[DONE]` 正常收尾）：
             // 这时 HTTP 状态已是 200，旧实现只透传不解析，流水把这次记成 ok:true 成功 ——
@@ -2155,35 +2288,22 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
             // 客户端报 Model request failed，Router 流水显示 200/成功/无 usage）。
             // 记下第一帧的错误文案，流结束后按失败收口（此时已 hijack、内容已发，
             // 换不了渠道，但至少罚对渠道 + 别把失败统计成成功）。
-            if (!streamError && dataPart.includes('"error"')) {
-                try {
-                    const parsed = JSON.parse(dataPart);
-                    const frameErrorValue = parsed?.error;
-                    // 只认非空对象 / 非空串：正常 chunk 可能带 error:null / error:"" 占位
-                    if (frameErrorValue
-                        && (typeof frameErrorValue === 'object' || (typeof frameErrorValue === 'string' && frameErrorValue.trim() !== ''))) {
-                        const frameText = typeof frameErrorValue === 'string'
-                            ? frameErrorValue
-                            : String(frameErrorValue.message ?? frameErrorValue.code ?? '上游流中断');
-                        streamError = new Error(frameText);
-                        frameError = true;
-                    }
-                } catch {
-                    // 半行 JSON 忽略，等下一块
+            if (!streamError) {
+                const frameErrorValue = parsed.error;
+                // 只认非空对象 / 非空串：正常 chunk 可能带 error:null / error:"" 占位
+                if (frameErrorValue
+                    && (typeof frameErrorValue === 'object' || (typeof frameErrorValue === 'string' && frameErrorValue.trim() !== ''))) {
+                    const frameText = typeof frameErrorValue === 'string'
+                        ? frameErrorValue
+                        : String(frameErrorValue.message ?? frameErrorValue.code ?? '上游流中断');
+                    streamError = new Error(frameText);
+                    frameError = true;
                 }
             }
-            // 只认含 "usage" 的行：原来还要求 total_tokens 同时出现，只回
-            // prompt/completion_tokens 的最终 chunk 会被丢掉，流水 usage 记 null
-            if (dataPart.includes('"usage"')) {
-                try {
-                    const parsed = JSON.parse(dataPart);
-                    if (parsed.usage) {
-                        usage = parsed.usage;
-                    }
-                } catch {
-                    // 半行 JSON 忽略，等下一块
-                }
+            if (parsed.usage) {
+                usage = parsed.usage;
             }
+            return streamFrameHasProgress(parsed);
         };
         try {
             while (true) {
@@ -2195,7 +2315,6 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 if (done) {
                     break;
                 }
-                bumpIdle();
                 if (!firstAt) {
                     firstAt = Date.now();
                 }
@@ -2209,8 +2328,16 @@ export function registerProxy({ app, config, registry, scheduler, channelState, 
                 tail += decoder.decode(value, { stream: true });
                 const lines = tail.split('\n');
                 tail = lines.pop() ?? '';
+                let progressed = false;
                 for (const line of lines) {
-                    scanSseLine(line);
+                    if (scanSseLine(line)) {
+                        progressed = true;
+                    }
+                }
+                // 只有真实进度帧才给空闲计时续命：空块 / 保活 / role 首帧 / usage 末帧不重置，
+                // 避免上游半开连接靠定时保活把本单拖到网关 600 秒超时。
+                if (progressed) {
+                    bumpIdle();
                 }
                 // 背压：write 返回 false = 客户端收不过来，等 drain 再继续读上游，
                 // 否则上游数据会全量积压在 Node 写缓冲里（挂反代 / 弱网客户端是内存膨胀点）。

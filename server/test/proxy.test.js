@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText, normalizeDuplicateReasoning } from '../src/proxy.js';
+import { isMissingGroupResponse, publicModelCapabilities, shouldPunishChannel, maskPhoneInText, normalizeDuplicateReasoning, streamFrameHasProgress, isCommentOnlySseChunk } from '../src/proxy.js';
 import { createWaitQueue } from '../src/waitQueue.js';
 import { FIXED_FAILURE_SEC } from '../../shared/failureDurations.js';
 
@@ -1692,5 +1692,613 @@ test('流内错误帧后客户端立刻断开：仍按上游失败退避渠道�
         waitQueue.stop();
         globalThis.fetch = originalFetch;
         delete process.env.AGENT2API_API_KEY;
+    }
+});
+
+/**
+ * 流空闲超时测试夹具：fetch 返回受控 SSE reader，测试按时间点推 chunk 或结束流；
+ * close 负责停等待队列、恢复 fetch 与环境变量。
+ */
+async function createIdleStreamHarness() {
+    const { Writable } = await import('node:stream');
+    const { registerProxy } = await import('../src/proxy.js');
+    const encoder = new TextEncoder();
+    const originalFetch = globalThis.fetch;
+    process.env.AGENT2API_API_KEY = 'test-key';
+    let signal = null;
+    const queued = [];
+    const pendingReads = [];
+    const rejectPending = () => {
+        const list = pendingReads.splice(0);
+        for (const item of list) {
+            item.reject(new Error('This operation was aborted'));
+        }
+    };
+    const resolveChunk = (chunk) => {
+        const waiter = pendingReads.shift();
+        if (waiter) {
+            waiter.resolve(chunk);
+            return;
+        }
+        queued.push(chunk);
+    };
+    globalThis.fetch = async (url, options) => {
+        signal = options.signal;
+        if (signal) {
+            signal.addEventListener('abort', rejectPending, { once: true });
+        }
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/event-stream' },
+            body: {
+                getReader() {
+                    return {
+                        read() {
+                            if (queued.length > 0) {
+                                return Promise.resolve(queued.shift());
+                            }
+                            if (signal && signal.aborted) {
+                                return Promise.reject(new Error('This operation was aborted'));
+                            }
+                            return new Promise((resolve, reject) => {
+                                pendingReads.push({ resolve, reject });
+                            });
+                        }
+                    };
+                }
+            }
+        };
+    };
+    const handlers = {};
+    const app = {
+        get(path, handler) {
+            handlers[`GET ${path}`] = handler;
+        },
+        post(path, handler) {
+            handlers[`POST ${path}`] = handler;
+        }
+    };
+    const records = [];
+    const written = [];
+    const waitQueue = createWaitQueue({ tickMs: 1000 });
+    const channelState = {
+        stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
+        tryAcquire: () => true,
+        maxInFlightOf: () => 2,
+        release: () => {},
+        isSwitching: () => false,
+        isChannelCooling: () => false,
+        isSwitchLocked: () => false,
+        accountBlockReason: () => null,
+        isAccountUsable: () => true,
+        isFeatureBlocked: () => false,
+        isVisionBlocked: () => false,
+        contextCapOf: () => null,
+        nextCursor: () => 0,
+        beginSwitch: () => true,
+        completeSwitch: () => {},
+        activate: () => {},
+        refreshSwitchLock: () => false,
+        lockSwitch: () => {},
+        cooldownAccount: () => {},
+        backoffChannel: () => {},
+        noteRateLimit: () => ({ strikes: 0, escalated: false }),
+        blockFeature: () => {},
+        excludeModel: () => {},
+        excludeAccountModel: () => {},
+        blockVision: () => {},
+        capContext: () => {},
+        accountCooldownRemaining: () => 0
+    };
+    const picked = {
+        provider: 'agent2api::loomy',
+        accountId: 'a1',
+        model: 'GLM-5.3-Flash',
+        score: 0,
+        tier: null,
+        contextTokens: 100,
+        outputTokens: 100,
+        modelMaxOutputTokens: 0,
+        outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+        switchInfo: null,
+        trace: null
+    };
+    const sessionBinding = {
+        lookup: () => null,
+        bind: () => true,
+        release: () => true,
+        heldOf: () => 0,
+        snapshot: () => []
+    };
+    registerProxy({
+        app,
+        config: {
+            routing: { proxyAttempts: 1, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0 },
+            gateway: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'AGENT2API_API_KEY', apiKeyFile: 'x' }
+        },
+        registry: {
+            getPools: () => [],
+            state: { accounts: [] },
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+            isModelEnabled: () => true,
+            isAccountRoutable: () => true
+        },
+        scheduler: { select: () => picked },
+        channelState,
+        store: { record: entry => records.push(entry) },
+        switchLog: { record() {} },
+        waitQueue,
+        sessionBinding
+    });
+    const raw = new Writable({
+        write(chunk, enc, cb) {
+            written.push(Buffer.from(chunk).toString('utf8'));
+            cb();
+        }
+    });
+    raw.writeHead = () => {};
+    const reply = {
+        raw,
+        hijack() {},
+        code() {
+            return reply;
+        },
+        header() {
+            return reply;
+        },
+        send() {
+            return reply;
+        }
+    };
+    return {
+        handlers,
+        reply,
+        records,
+        written,
+        pushText(text) {
+            resolveChunk({ done: false, value: encoder.encode(text) });
+        },
+        endStream() {
+            resolveChunk({ done: true, value: undefined });
+        },
+        async flush() {
+            await new Promise(resolve => setImmediate(resolve));
+            await new Promise(resolve => setImmediate(resolve));
+        },
+        close() {
+            waitQueue.stop();
+            globalThis.fetch = originalFetch;
+            delete process.env.AGENT2API_API_KEY;
+        }
+    };
+}
+
+/**
+ * 流帧进度判定（03-14）：只有内容 / 推理 / 工具调用 / 错误帧才算真实进度；
+ * 空 delta、role 首帧、finish_reason、usage 末帧与 [DONE] 都不重置空闲计时。
+ */
+test('流帧进度判定：只认内容 / 推理 / 工具 / 错误，空块与保活不算', () => {
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"role":"assistant"}}]}')), false, 'role 首帧不算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{}}]}')), false, '空 delta 不算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"content":""}}]}')), false, '空正文不算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{},"finish_reason":"stop"}]}')), false, 'finish_reason 不算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"usage":{"prompt_tokens":1,"completion_tokens":2}}')), false, 'usage-only 不算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"content":"你好"}}]}')), true, '正文算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"reasoning_content":"思考中"}}]}')), true, '推理内容算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"reasoning":"思考中"}}]}')), true, 'reasoning 算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"choices":[{"delta":{"tool_calls":[{"id":"call_1"}]}}]}')), true, '工具调用算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"error":{"message":"上游返回 502: 响应超时"}}')), true, '错误帧算进度');
+    assert.equal(streamFrameHasProgress(JSON.parse('{"error":null}')), false, 'error:null 不算进度');
+    assert.equal(streamFrameHasProgress(null), false, '空帧不算进度');
+});
+
+/**
+ * 流空闲超时（03-14）：保活 / 空块 / role / usage 帧都不能给半开连接续命；
+ * 120 秒内没有真实内容帧就 abort 上游，按流中断收口，不重试也不罚渠道。
+ */
+test('流空闲计时：空块 / 保活帧不续命，120 秒没有真实内容帧即中断', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const harness = await createIdleStreamHarness();
+    try {
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        const running = harness.handlers['POST /v1/chat/completions'](request, harness.reply);
+        harness.pushText('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n');
+        await harness.flush();
+        t.mock.timers.tick(110 * 1000);
+        harness.pushText(': keep-alive\n\n');
+        harness.pushText('data: {"choices":[{"delta":{}}],"usage":null}\n\n');
+        harness.pushText('data: {"usage":{"prompt_tokens":1,"completion_tokens":0}}\n\n');
+        await harness.flush();
+        t.mock.timers.tick(11 * 1000);
+        await harness.flush();
+        harness.endStream();
+        await running;
+        assert.equal(harness.records.length, 1, '超时后应记一次流水');
+        assert.equal(harness.records[0].status, 0);
+        assert.equal(harness.records[0].ok, false);
+        assert.equal(harness.records[0].failKind, null);
+        assert.ok(String(harness.records[0].error).includes('流空闲超过 120 秒'), '超过 120 秒无真实内容帧应判定空闲超时');
+        assert.ok(harness.written.join('').includes('stream_interrupted'), '中断时给客户端补 SSE 错误事件');
+    } finally {
+        harness.close();
+        t.mock.timers.reset();
+    }
+});
+
+/**
+ * 流空闲超时（03-14）：真实内容帧会重置计时；总时长超过 120 秒但每段都有内容时继续流。
+ */
+test('流空闲计时：真实内容帧重置计时，跨过原截止时间仍继续', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const harness = await createIdleStreamHarness();
+    try {
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        const running = harness.handlers['POST /v1/chat/completions'](request, harness.reply);
+        harness.pushText('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n');
+        await harness.flush();
+        t.mock.timers.tick(110 * 1000);
+        harness.pushText('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n');
+        await harness.flush();
+        t.mock.timers.tick(30 * 1000);
+        await harness.flush();
+        assert.equal(harness.records.length, 0, '内容帧已重置计时，总 140 秒不应触发 120 秒空闲中断');
+        harness.pushText('data: [DONE]\n\n');
+        await harness.flush();
+        harness.endStream();
+        await running;
+        assert.equal(harness.records.length, 1);
+        assert.equal(harness.records[0].status, 200);
+        assert.equal(harness.records[0].ok, true);
+        assert.equal(harness.records[0].error, null);
+    } finally {
+        harness.close();
+        t.mock.timers.reset();
+    }
+});
+
+/**
+ * 首块预检测试夹具：按尝试顺序给每轮 fetch 配独立的 SSE 流；
+ * 选路按尝试顺序切换渠道（picks 用完复用最后一个）；流读完后可保持挂起，
+ * 用来验证慢首字超时。close 负责停等待队列、恢复 fetch 与环境变量。
+ */
+async function createFirstChunkHarness({ streams, picks, routing = {} }) {
+    const { Writable } = await import('node:stream');
+    const { registerProxy } = await import('../src/proxy.js');
+    const encoder = new TextEncoder();
+    const originalFetch = globalThis.fetch;
+    process.env.AGENT2API_API_KEY = 'test-key';
+    let fetchCount = 0;
+    globalThis.fetch = async (url, options) => {
+        const spec = streams[fetchCount] ?? { chunks: [], keepOpen: false };
+        fetchCount += 1;
+        let index = 0;
+        const signal = options?.signal ?? null;
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/event-stream' },
+            body: {
+                getReader() {
+                    return {
+                        read() {
+                            if (index < spec.chunks.length) {
+                                const value = encoder.encode(spec.chunks[index]);
+                                index += 1;
+                                return Promise.resolve({ done: false, value });
+                            }
+                            if (spec.keepOpen !== true) {
+                                return Promise.resolve({ done: true, value: undefined });
+                            }
+                            if (signal && signal.aborted) {
+                                return Promise.reject(new Error('This operation was aborted'));
+                            }
+                            return new Promise((resolve, reject) => {
+                                if (signal) {
+                                    signal.addEventListener('abort', () => reject(new Error('This operation was aborted')), { once: true });
+                                }
+                            });
+                        }
+                    };
+                }
+            }
+        };
+    };
+    const handlers = {};
+    const app = {
+        get(path, handler) {
+            handlers[`GET ${path}`] = handler;
+        },
+        post(path, handler) {
+            handlers[`POST ${path}`] = handler;
+        }
+    };
+    const records = [];
+    const written = [];
+    const backoffs = [];
+    const cooldowns = [];
+    let selectCount = 0;
+    const makePicked = (item) => ({
+        provider: item.provider,
+        accountId: item.accountId,
+        model: item.model,
+        score: 0,
+        tier: null,
+        contextTokens: 100,
+        outputTokens: 100,
+        modelMaxOutputTokens: 0,
+        outputPlan: { source: 'declared', declared: 100, estimate: null, cap: null },
+        switchInfo: null,
+        trace: null
+    });
+    const channelState = {
+        stateOf: () => ({ activeAccountId: 'a1', inFlight: 0, switching: false, switchLockUntil: 0, lastServedAt: 0 }),
+        tryAcquire: () => true,
+        maxInFlightOf: () => 2,
+        release: () => {},
+        isSwitching: () => false,
+        isChannelCooling: () => false,
+        isSwitchLocked: () => false,
+        accountBlockReason: () => null,
+        isAccountUsable: () => true,
+        isFeatureBlocked: () => false,
+        isVisionBlocked: () => false,
+        contextCapOf: () => null,
+        nextCursor: () => 0,
+        beginSwitch: () => true,
+        completeSwitch: () => {},
+        activate: () => {},
+        refreshSwitchLock: () => false,
+        lockSwitch: () => {},
+        cooldownAccount: (...args) => {
+            cooldowns.push(args);
+        },
+        backoffChannel: (...args) => {
+            backoffs.push(args);
+        },
+        noteRateLimit: () => ({ strikes: 0, escalated: false }),
+        blockFeature: () => {},
+        excludeModel: () => {},
+        excludeAccountModel: () => {},
+        blockVision: () => {},
+        capContext: () => {},
+        accountCooldownRemaining: () => 0
+    };
+    const sessionBinding = {
+        lookup: () => null,
+        bind: () => true,
+        release: () => true,
+        heldOf: () => 0,
+        snapshot: () => []
+    };
+    const waitQueue = createWaitQueue({ tickMs: 1000 });
+    registerProxy({
+        app,
+        config: {
+            routing: { proxyAttempts: picks.length, queueTimeoutSec: 1, queueMaxDepthPerChannel: 5, overflowPolicy: 'reject', slowFirstByteSec: 0, ...routing },
+            gateway: { baseUrl: 'http://127.0.0.1:1', apiKeyEnv: 'AGENT2API_API_KEY', apiKeyFile: 'x' }
+        },
+        registry: {
+            getPools: () => [],
+            state: { accounts: [] },
+            hasAcctGroup: () => true,
+            entryPricing: () => null,
+            catalogPricing: () => ({ currency: 'cny', fxRate: null }),
+            isModelEnabled: () => true,
+            isAccountRoutable: () => true
+        },
+        scheduler: {
+            select: () => {
+                const index = Math.min(selectCount, picks.length - 1);
+                selectCount += 1;
+                return makePicked(picks[index]);
+            }
+        },
+        channelState,
+        store: { record: entry => records.push(entry) },
+        switchLog: { record() {} },
+        waitQueue,
+        sessionBinding
+    });
+    const raw = new Writable({
+        write(chunk, enc, cb) {
+            written.push(Buffer.from(chunk).toString('utf8'));
+            cb();
+        }
+    });
+    raw.writeHead = () => {};
+    const reply = {
+        raw,
+        statusCode: null,
+        body: null,
+        hijack() {},
+        code(status) {
+            reply.statusCode = status;
+            return reply;
+        },
+        header() {
+            return reply;
+        },
+        send(body) {
+            reply.body = body;
+            return reply;
+        }
+    };
+    return {
+        handlers,
+        reply,
+        records,
+        written,
+        backoffs,
+        cooldowns,
+        fetchCount: () => fetchCount,
+        async flush() {
+            await new Promise(resolve => setImmediate(resolve));
+            await new Promise(resolve => setImmediate(resolve));
+        },
+        close() {
+            waitQueue.stop();
+            globalThis.fetch = originalFetch;
+            delete process.env.AGENT2API_API_KEY;
+        }
+    };
+}
+
+/**
+ * 首块预检（03-13）：纯 SSE 注释行块（网关心跳保活 `: keepalive`）不算首块；
+ * 至少有一个非空行且全部以 `:` 开头才算，混有 data / event 等真实字段行不算。
+ */
+test('SSE 注释行块判定：只有纯注释行块算保活', () => {
+    assert.equal(isCommentOnlySseChunk(': keepalive\n\n'), true, '单行心跳是纯注释块');
+    assert.equal(isCommentOnlySseChunk(': keep-alive\n: ping\n\n'), true, '多行注释块');
+    assert.equal(isCommentOnlySseChunk(''), false, '空文本不算');
+    assert.equal(isCommentOnlySseChunk('  \n\n'), false, '纯空白不算');
+    assert.equal(isCommentOnlySseChunk('data: {"choices":[]}\n\n'), false, 'data 行是真实数据');
+    assert.equal(isCommentOnlySseChunk('event: message\n\n'), false, 'event 行是真实字段');
+    assert.equal(isCommentOnlySseChunk(': keepalive\n\ndata: {"choices":[]}\n\n'), false, '注释混真实字段按真实块处理');
+});
+
+/**
+ * 首块预检（03-13）：心跳注释行不算首块；心跳后的首个真实帧若是错误帧且未命中渠道规则，
+ * 回落连接层失败（退避该渠道、不锁号），本单换渠道重试。
+ */
+test('首块预检：心跳注释行跳过，首帧错误帧未命中规则回落连接层并换渠道重试', async () => {
+    const firstProvider = 'agent2api::custom-ea99d68e1da3';
+    const secondProvider = 'agent2api::loomy';
+    const harness = await createFirstChunkHarness({
+        streams: [
+            {
+                chunks: [
+                    ': keepalive\n\n',
+                    'data: {"error":{"type":"upstream_error","message":"上游请求失败（直连）: error sending request for url (https://opencode.ai/zen/go/v1/chat/completions) → client error (SendRequest) → connection error → 远程主机强迫关闭了一个现有的连接。 (os error 10054)"}}\n\n'
+                ],
+                keepOpen: false
+            },
+            {
+                chunks: [
+                    'data: {"choices":[{"delta":{"content":"第二渠道回答"}}]}\n\n',
+                    'data: [DONE]\n\n'
+                ],
+                keepOpen: false
+            }
+        ],
+        picks: [
+            { provider: firstProvider, accountId: 'a1', model: 'deepseek-v4.1-flash' },
+            { provider: secondProvider, accountId: 'a2', model: 'GLM-5.3-Flash' }
+        ],
+        routing: { channelBackoffSec: 10 }
+    });
+    try {
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        await harness.handlers['POST /v1/chat/completions'](request, harness.reply);
+        assert.equal(harness.fetchCount(), 2, '首帧错误帧换渠道重试一次');
+        assert.equal(harness.backoffs.length, 1, '第一条渠道按连接层失败退避');
+        assert.equal(harness.backoffs[0][0], firstProvider);
+        assert.equal(harness.backoffs[0][1], 10);
+        assert.equal(harness.cooldowns.length, 0, '连接层失败不锁号');
+        assert.equal(harness.records.length, 2, '两次尝试各记一条流水');
+        assert.equal(harness.records[0].attempt, 0);
+        assert.equal(harness.records[0].status, 0);
+        assert.equal(harness.records[0].failKind, 'network');
+        assert.ok(String(harness.records[0].error).includes('上游流首帧错误'));
+        assert.ok(String(harness.records[0].error).includes('os error 10054'));
+        assert.equal(harness.records[1].attempt, 1);
+        assert.equal(harness.records[1].provider, secondProvider);
+        assert.equal(harness.records[1].status, 200);
+        assert.equal(harness.records[1].ok, true);
+        const body = harness.written.join('');
+        assert.ok(body.includes('第二渠道回答'), '客户端收到第二渠道正文');
+        assert.equal(body.includes(': keepalive'), false, '心跳注释行不转给客户端');
+    } finally {
+        harness.close();
+    }
+});
+
+/**
+ * 首块预检（03-13）：只收到心跳注释行不清慢首字定时器；
+ * 真实数据超过 slowFirstByteSec 未到仍按 timeout 处置（退避渠道 + 冷却账号）并换渠道重试。
+ */
+test('首块预检：只有心跳注释行不解除慢首字定时，超时仍按 timeout 换渠道', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const firstProvider = 'agent2api::custom-ea99d68e1da3';
+    const secondProvider = 'agent2api::loomy';
+    const harness = await createFirstChunkHarness({
+        streams: [
+            { chunks: [': keepalive\n\n'], keepOpen: true },
+            {
+                chunks: [
+                    ': keepalive\n\n',
+                    'data: {"choices":[{"delta":{"content":"重试成功"}}]}\n\n',
+                    'data: [DONE]\n\n'
+                ],
+                keepOpen: false
+            }
+        ],
+        picks: [
+            { provider: firstProvider, accountId: 'a1', model: 'deepseek-v4.1-flash' },
+            { provider: secondProvider, accountId: 'a2', model: 'GLM-5.3-Flash' }
+        ],
+        routing: { slowFirstByteSec: 1, slowChannelBackoffSec: 120, slowAccountCooldownSec: 600 }
+    });
+    try {
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        const running = harness.handlers['POST /v1/chat/completions'](request, harness.reply);
+        await harness.flush();
+        t.mock.timers.tick(1000);
+        await harness.flush();
+        await running;
+        assert.equal(harness.records.length, 2, '超时后换渠道重试一次');
+        assert.equal(harness.records[0].status, 0);
+        assert.equal(harness.records[0].failKind, 'timeout');
+        assert.equal(harness.cooldowns.length, 1, '慢首字超时按决策冷却该号');
+        assert.equal(harness.cooldowns[0][0], firstProvider);
+        assert.ok(harness.cooldowns[0][2] > 0, '冷却时长来自 timeout 决策（带抖动）');
+        assert.equal(harness.backoffs.length, 1, '慢首字超时退避该渠道');
+        assert.equal(harness.backoffs[0][0], firstProvider);
+        assert.equal(harness.backoffs[0][1], 120);
+        assert.equal(harness.records[1].provider, secondProvider);
+        assert.equal(harness.records[1].status, 200);
+        assert.equal(harness.records[1].ok, true);
+        const body = harness.written.join('');
+        assert.ok(body.includes('重试成功'), '第二渠道正文透传给客户端');
+        assert.equal(body.includes(': keepalive'), false, '心跳注释行不转给客户端');
+    } finally {
+        harness.close();
+        t.mock.timers.reset();
+    }
+});
+
+/**
+ * 首块预检（03-13）：心跳注释行后收到真实正文帧时照常开流透传，流记成功。
+ */
+test('首块预检：心跳后的真实内容帧照常透传并记成功流水', async () => {
+    const harness = await createFirstChunkHarness({
+        streams: [
+            {
+                chunks: [
+                    ': keepalive\n\n',
+                    ': keepalive\n\n',
+                    'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',
+                    'data: [DONE]\n\n'
+                ],
+                keepOpen: false
+            }
+        ],
+        picks: [{ provider: 'agent2api::loomy', accountId: 'a1', model: 'GLM-5.3-Flash' }]
+    });
+    try {
+        const request = { body: { model: 'pool', messages: [], stream: true }, headers: {} };
+        await harness.handlers['POST /v1/chat/completions'](request, harness.reply);
+        assert.equal(harness.records.length, 1);
+        assert.equal(harness.records[0].status, 200);
+        assert.equal(harness.records[0].ok, true);
+        assert.equal(harness.records[0].error, null);
+        const body = harness.written.join('');
+        assert.ok(body.includes('你好'), '心跳后的正文照常透传');
+        assert.equal(body.includes(': keepalive'), false, '心跳注释行不占首块也不转给客户端');
+    } finally {
+        harness.close();
     }
 });
